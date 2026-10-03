@@ -13,7 +13,7 @@ export interface Placed {
   readonly key: string;
   /** What the mark assigns; `undefined` for a retraction, which renders nothing and wins alike. */
   readonly value: MergeScalar | undefined;
-  readonly scalars: readonly string[];
+  readonly scalars: ReadonlySet<string>;
   readonly window: Window;
 }
 
@@ -177,40 +177,32 @@ export class Window {
   }
 
   /**
-   * Per rendered scalar of the text `container`, the marks that render there, each key's highest
-   * mark winning and a retraction rendering nothing, in walk order and by key.
+   * The marks that render on each of `scalars`, given the marks held on its path: per key the
+   * highest of those whose window covers it — it names the scalar, or its author had not seen the
+   * insertion that wrote it — a retraction rendering nothing, in walk order and by key.
    */
-  static async render(
-    order: Order,
-    container: string,
-    marks: readonly Placed[],
-    rendered: readonly string[],
-  ): Promise<Rendered[]> {
-    const winners = new Map<string, Map<string, Placed>>();
-    const offer = (scalar: string, mark: Placed) => {
-      const keys = winners.get(scalar) ?? new Map<string, Placed>();
-      const held = keys.get(mark.key);
-      if (held === undefined || comparePriority(held.priority, mark.priority) < 0) {
-        keys.set(mark.key, mark);
+  static render(
+    scalars: readonly {
+      readonly scalar: string;
+      readonly op: string;
+      readonly marks: readonly string[];
+    }[],
+    marks: ReadonlyMap<string, Placed>,
+  ): Rendered[] {
+    return scalars.flatMap(({ scalar, op, marks: held }) => {
+      const winners = new Map<string, Placed>();
+      for (const id of held) {
+        const mark = marks.get(id);
+        if (mark === undefined) throw new Finding(`arena mark ${id} is not held`);
+        if (!mark.scalars.has(scalar) && mark.window.known.has(op)) continue;
+        const best = winners.get(mark.key);
+        if (best === undefined || comparePriority(best.priority, mark.priority) < 0) {
+          winners.set(mark.key, mark);
+        }
       }
-      winners.set(scalar, keys);
-    };
-    for (const mark of marks) {
-      const { window } = mark;
-      if (window.kind === "skip") continue;
-      const named = new Set(mark.scalars);
-      for (const scalar of named) offer(scalar, mark);
-      const span = await window.ranks(order, container);
-      if (span === undefined) continue;
-      for (const unit of await order.units(container, span[0], span[1])) {
-        if (unit.retractions !== undefined || named.has(unit.scalar)) continue;
-        if (!window.known.has(unit.op)) offer(unit.scalar, mark);
-      }
-    }
-    return rendered.flatMap((item) =>
-      [...(winners.get(item) ?? new Map<string, Placed>())]
+      return [...winners]
         .toSorted(([left], [right]) => compareText(left, right))
-        .flatMap(([key, { value }]) => (value === undefined ? [] : [{ item, key, value }])),
-    );
+        .flatMap(([key, { value }]) => (value === undefined ? [] : [{ item: scalar, key, value }]));
+    });
   }
 }

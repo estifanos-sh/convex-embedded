@@ -9,7 +9,7 @@ import { Arena } from "./arena";
 import { Fields, type Tail } from "./field";
 import { Held } from "./held";
 import { Lookup } from "./lookup";
-import { Window } from "./marks";
+import { type Placed, Window } from "./marks";
 import { Order, Unindexable } from "./order";
 import { Finding, Tree, type TreeRead } from "./tree";
 import { Paths } from "../../merge/clock";
@@ -321,34 +321,33 @@ export class View {
       }
       case "text": {
         const length = await this.order.length(container);
-        const scalars = await this.order.scalars(container, 0, length);
-        const marks = (
-          await Tree.scan(this.root, JSON.stringify(["mark", container]), this.read)
-        ).flatMap(([, payload]) =>
-          Held.decode(payload).map((held) => {
-            const operation = operationOf(held);
-            if (
-              (operation.type !== "textMarkAssign" && operation.type !== "textMarkRetract") ||
-              held.window === undefined
-            ) {
-              throw new Finding(`arena mark ${held.id} is malformed`);
-            }
-            return {
-              id: held.id,
-              priority: priorityOf(held),
-              key: operation.key,
-              value: operation.type === "textMarkAssign" ? operation.value : undefined,
-              scalars: operation.scalarIds,
-              window: Window.decode(held.window),
-            };
-          }),
-        );
+        const rendered = await this.order.marked(container, 0, length);
+        const marks = new Map<string, Placed>();
+        for (const id of new Set(rendered.flatMap((each) => each.marks))) {
+          const payload = await this.values.get(JSON.stringify(["mark", container, id]));
+          const [held] = payload === undefined ? [] : Held.decode(payload);
+          const operation = held === undefined ? undefined : operationOf(held);
+          if (
+            held?.window === undefined ||
+            (operation?.type !== "textMarkAssign" && operation?.type !== "textMarkRetract")
+          ) {
+            throw new Finding(`arena mark ${id} is malformed`);
+          }
+          marks.set(id, {
+            id,
+            priority: priorityOf(held),
+            key: operation.key,
+            value: operation.type === "textMarkAssign" ? operation.value : undefined,
+            scalars: new Set(operation.scalarIds),
+            window: Window.decode(held.window),
+          });
+        }
         return {
           observation: {
             kind,
             text: await this.order.text(container, 0, length),
-            scalars,
-            marks: await Window.render(this.order, container, marks, scalars),
+            scalars: rendered.map(({ scalar }) => scalar),
+            marks: Window.render(rendered, marks),
           },
           owners: [],
         };

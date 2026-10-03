@@ -408,6 +408,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         operation.affinity,
         knows,
       );
+      await order.place(operation.containerId, operation.id, window, operation.scalarIds);
       const frozen = new Held(
         held.height,
         held.id,

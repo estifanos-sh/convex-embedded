@@ -8,6 +8,7 @@ import type { SlotBoundary } from "../../merge/state";
 import { Held } from "./held";
 import type { Lookup } from "./lookup";
 import { Finding, Tree, type TreeRead } from "./tree";
+import { Window } from "./marks";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -66,6 +67,8 @@ interface Item {
    */
   value?: MergeScalar;
   readonly run?: Run;
+  /** The marks whose windows hold this item whole but not the page it sits in, sorted. */
+  marks?: string[];
 }
 
 /** One child of an interior page: its key, digest, and subtree totals. */
@@ -85,6 +88,8 @@ interface Page {
   up: string | null;
   items: Item[];
   children: Child[];
+  /** The marks whose windows hold this page's subtree whole but not its parent's, sorted. */
+  marks: string[];
   /** The digest of the bytes it was read as; absent for a page this update made. */
   readonly stored?: string;
 }
@@ -167,6 +172,10 @@ const shownBefore = (run: Run, count: number) => {
   return count - hidden;
 };
 
+/** `marks` with `mark`, sorted and once. */
+const sortedWith = (marks: readonly string[], mark: string): string[] =>
+  marks.includes(mark) ? [...marks] : [...marks, mark].toSorted();
+
 /** `spans` sorted, with neighbours that touch and share their retractions joined. */
 const joined = (spans: readonly Span[]): Span[] => {
   const out: Span[] = [];
@@ -241,7 +250,7 @@ const runItem = (
  */
 export class Order {
   /** The values-index tags whose entries are the order's, never an operation's. */
-  static readonly tags: ReadonlySet<string> = new Set(["e", "o"]);
+  static readonly tags: ReadonlySet<string> = new Set(["e", "o", "b"]);
 
   /** Whether `operation` changes a container's order. */
   static ordering(this: void, operation: Operation): boolean {
@@ -339,7 +348,16 @@ export class Order {
         : page.children.map(({ key, digest, total, shown, lowest: least }) =>
             least === null ? [key, digest, total, shown] : [key, digest, total, shown, ...least],
           );
-    return encoder.encode(JSON.stringify([page.up, entries]));
+    const items = page.items.flatMap((item) =>
+      item.marks === undefined || item.marks.length === 0 ? [] : [[item.id, ...item.marks]],
+    );
+    return encoder.encode(
+      JSON.stringify(
+        page.marks.length === 0 && items.length === 0
+          ? [page.up, entries]
+          : [page.up, entries, page.marks, items],
+      ),
+    );
   }
 
   /** A value as an item carries it, or `undefined` for anything else. */
@@ -414,9 +432,16 @@ export class Order {
   static #decode(container: string, level: number, key: string, bytes: ArrayBuffer): Page {
     const malformed = () => new Finding(`order page ${Order.#position(container, level, key)}`);
     const parsed: unknown = JSON.parse(decoder.decode(bytes));
-    if (!Array.isArray(parsed) || parsed.length !== 2) throw malformed();
-    const [up, entries]: unknown[] = parsed;
-    if ((up !== null && typeof up !== "string") || !Array.isArray(entries)) throw malformed();
+    if (!Array.isArray(parsed) || (parsed.length !== 2 && parsed.length !== 4)) throw malformed();
+    const [up, entries, marks = [], marked = []]: unknown[] = parsed;
+    if (
+      (up !== null && typeof up !== "string") ||
+      !Array.isArray(entries) ||
+      !Array.isArray(marks) ||
+      !Array.isArray(marked)
+    ) {
+      throw malformed();
+    }
     const count = (value: unknown) => {
       if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw malformed();
       return value;
@@ -432,6 +457,7 @@ export class Order {
       up,
       items: [],
       children: [],
+      marks: marks.map(text),
       stored: Tree.digest(new Uint8Array(bytes)),
     };
     for (const entry of entries) {
@@ -479,6 +505,13 @@ export class Order {
       }
       page.items.push(item);
     }
+    for (const entry of marked) {
+      if (!Array.isArray(entry)) throw malformed();
+      const [id, ...held]: unknown[] = entry;
+      const item = page.items.find((each) => each.id === text(id));
+      if (item === undefined || held.length === 0) throw malformed();
+      item.marks = held.map(text);
+    }
     return page;
   }
 
@@ -510,7 +543,7 @@ export class Order {
   }
 
   #made(container: string, level: number, key: string, up: string | null): Page {
-    const page: Page = { container, level, key, up, items: [], children: [] };
+    const page: Page = { container, level, key, up, items: [], children: [], marks: [] };
     this.#pages.set(Order.#position(container, level, key), page);
     this.#dirty.add(page);
     return page;
@@ -772,6 +805,8 @@ export class Order {
         throw new Finding(`order page ${Order.#position(container, depth, name)} is ended twice`);
       }
       const right = this.#made(container, depth, name, page.up);
+      // A mark holding a page whole holds each half of it.
+      right.marks = [...page.marks];
       if (depth === 0) {
         right.items = page.items.splice(at);
         for (const moved of right.items) {
@@ -789,6 +824,10 @@ export class Order {
       if (page.up === null) {
         parent = this.#made(container, depth + 1, START, null);
         parent.children.push({ key: page.key, digest: "", ...Order.#sum(page) });
+        // A mark that held the old top holds the new one whole, so it moves up to it.
+        parent.marks = page.marks;
+        page.marks = [];
+        right.marks = [];
         page.up = START;
         right.up = START;
         this.#tops.set(container, { level: depth + 1 });
@@ -801,6 +840,42 @@ export class Order {
     }
     this.#home(item, leaf);
     for (const each of touched) await this.#refresh(each);
+    // A split can leave a page whose every item or child a mark holds: it holds the page instead.
+    for (const each of touched) await this.#lift(each);
+  }
+
+  /**
+   * Hold on `page` itself every mark each of its items (or children) holds, so a mark is held only
+   * where its parent is not held whole; carried up while the parent's every child then holds it.
+   */
+  async #lift(page: Page): Promise<void> {
+    let lifted: string[];
+    if (page.level === 0) {
+      const [first, ...rest] = page.items;
+      lifted = (first?.marks ?? []).filter((mark) =>
+        rest.every((item) => item.marks?.includes(mark) === true),
+      );
+      if (lifted.length === 0) return;
+      for (const item of page.items) {
+        const marks = (item.marks ?? []).filter((mark) => !lifted.includes(mark));
+        item.marks = marks.length === 0 ? undefined : marks;
+      }
+    } else {
+      const children = await Promise.all(page.children.map((child) => this.#child(page, child)));
+      const [first, ...rest] = children;
+      lifted = (first?.marks ?? []).filter((mark) =>
+        rest.every((child) => child.marks.includes(mark)),
+      );
+      if (lifted.length === 0) return;
+      for (const child of children) {
+        child.marks = child.marks.filter((mark) => !lifted.includes(mark));
+        this.#dirty.add(child);
+      }
+    }
+    for (const mark of lifted) page.marks = sortedWith(page.marks, mark);
+    this.#dirty.add(page);
+    const parent = await this.#parent(page);
+    if (parent !== undefined) await this.#lift(parent.parent);
   }
 
   /** The rank of the first item at or after `from` whose priority is below `stamp`. */
@@ -867,6 +942,255 @@ export class Order {
     };
     const top = await this.#topPage(container);
     if (count > 0 && top !== undefined) await visit(top);
+    if (left > 0) throw new Unindexable(`order of ${container} renders fewer than ${from + count}`);
+    return out;
+  }
+
+  /**
+   * Hold the mark `mark` on the text `container` where its `window` holds the walk whole: the
+   * highest pages and items inside it, an item boundary cut at each end. A mark naming only what
+   * it names holds each named scalar alone. Each anchor it starts beside or ends through records
+   * it (a `b` entry), so an insertion there finds the marks its place moves.
+   */
+  async place(
+    container: string,
+    mark: string,
+    window: Window,
+    named: readonly string[],
+  ): Promise<void> {
+    if (window.kind === "skip") return;
+    if (window.kind === "named") {
+      for (const scalar of named) {
+        const rank = await this.rank(container, scalar);
+        if (rank === undefined) continue;
+        await this.#bound(container, scalar, mark, "a");
+        await this.#bound(container, scalar, mark, "e");
+        await this.#cover(container, mark, rank, rank + 1, true);
+      }
+      return;
+    }
+    const [start, startHeld] = window.start;
+    const [end, endHeld] = window.end;
+    if (!startHeld) await this.#bound(container, start ?? START, mark, "s");
+    if (startHeld && start !== null) await this.#bound(container, start, mark, "a");
+    if (endHeld && end !== null) await this.#bound(container, end, mark, "e");
+    const span = await window.ranks(this, container);
+    if (span !== undefined) await this.#cover(container, mark, span[0], span[1], true);
+  }
+
+  /**
+   * The marks of `container` bounded at `anchor`, each with how: starting beside it (`s`) or at it
+   * (`a`), or ending through it (`e`).
+   */
+  async #bounds(container: string, anchor: string): Promise<[string, string][]> {
+    const payload = await this.#place(Order.#key("b", container, anchor));
+    if (payload === undefined) return [];
+    const parsed: unknown = JSON.parse(payload);
+    if (!Array.isArray(parsed)) throw new Finding(`order bounds of ${anchor} are malformed`);
+    return parsed.map((entry: unknown): [string, string] => {
+      const [mark, side]: unknown[] = Array.isArray(entry) ? entry : [];
+      if (typeof mark !== "string" || (side !== "s" && side !== "a" && side !== "e")) {
+        throw new Finding(`order bounds of ${anchor} are malformed`);
+      }
+      return [mark, side];
+    });
+  }
+
+  async #bound(
+    container: string,
+    anchor: string,
+    mark: string,
+    side: "s" | "a" | "e",
+  ): Promise<void> {
+    const held = await this.#bounds(container, anchor);
+    if (held.some(([each, at]) => each === mark && at === side)) return;
+    this.#entries.set(
+      Order.#key("b", container, anchor),
+      JSON.stringify(
+        [...held, [mark, side]].toSorted(([left, a], [right, b]) =>
+          left === right ? (a < b ? -1 : 1) : left < right ? -1 : 1,
+        ),
+      ),
+    );
+  }
+
+  /**
+   * Hold (or, `add` false, release) `mark` over the units `[from, to)` of `container`: on each
+   * page or item inside them whole whose parent is not. A page or item that holds a mark has no
+   * descendant that does, so a release stops at a holder; below a page that holds it nowhere, an
+   * insertion may have left it on the page's items, so a release looks there too.
+   */
+  async #cover(
+    container: string,
+    mark: string,
+    from: number,
+    to: number,
+    add: boolean,
+  ): Promise<void> {
+    if (from >= to) return;
+    if (add) {
+      await this.#align(container, from);
+      await this.#align(container, to);
+    }
+    const top = await this.#topPage(container);
+    if (top !== undefined) await this.#hold(top, 0, from, to, mark, add);
+  }
+
+  /** Cut the run holding the units at `rank - 1` and `rank` there, so an item starts at `rank`. */
+  async #align(container: string, rank: number): Promise<void> {
+    if (rank <= 0 || rank >= (await this.total(container))) return;
+    const unit = await this.#unit(container, rank - 1);
+    if (unit.includes("/")) await this.#scalar(container, unit, true);
+  }
+
+  async #hold(
+    page: Page,
+    start: number,
+    from: number,
+    to: number,
+    mark: string,
+    add: boolean,
+  ): Promise<void> {
+    const whole = from <= start && start + Order.#sum(page).total <= to;
+    const held = page.marks.includes(mark);
+    if (add ? whole : held) {
+      page.marks = add ? sortedWith(page.marks, mark) : page.marks.filter((each) => each !== mark);
+      this.#dirty.add(page);
+      return;
+    }
+    let at = start;
+    if (page.level === 0) {
+      for (const item of page.items) {
+        if (from <= at && at + item.items <= to) {
+          const marks = add
+            ? sortedWith(item.marks ?? [], mark)
+            : (item.marks ?? []).filter((each) => each !== mark);
+          item.marks = marks.length === 0 ? undefined : marks;
+          this.#dirty.add(page);
+        }
+        at += item.items;
+      }
+      return;
+    }
+    for (const child of page.children) {
+      if (at < to && at + child.total > from) {
+        await this.#hold(await this.#child(page, child), at, from, to, mark, add);
+      }
+      at += child.total;
+    }
+  }
+
+  /** The marks held on `unit`'s path: its item's, and every page's above it. */
+  async #holding(container: string, unit: string): Promise<{ item: string[]; pages: string[] }> {
+    const found = await this.#scalar(container, unit, false);
+    const item = found?.page.items[found.at];
+    if (found === undefined || item === undefined) return { item: [], pages: [] };
+    const pages = [...found.page.marks];
+    for (
+      let at = await this.#parent(found.page);
+      at !== undefined;
+      at = await this.#parent(at.parent)
+    ) {
+      pages.push(...at.parent.marks);
+    }
+    return { item: item.marks ?? [], pages };
+  }
+
+  /**
+   * Carry the marks across an insertion of the items `placed` between the units `after` and
+   * `before` (`null` at either edge): they lie inside every window holding `after` that does not
+   * end through it, and every window starting beside `after`. A mark held on a page above them
+   * whose window ends through `after` or starts at `before` no longer holds that page whole, and
+   * one the items lie inside that holds no page above them (they may start a page of their own)
+   * does not hold them yet: each is held again from its anchors, at what it holds whole.
+   */
+  async #carry(
+    container: string,
+    after: string | null,
+    before: string | null,
+    placed: readonly Item[],
+  ): Promise<void> {
+    const bounds = await this.#bounds(container, after ?? START);
+    const through = new Set(bounds.flatMap(([mark, side]) => (side === "e" ? [mark] : [])));
+    const at = before === null ? [] : await this.#bounds(container, before);
+    const outside = new Set([
+      ...through,
+      ...at.flatMap(([mark, side]) => (side === "a" ? [mark] : [])),
+    ]);
+    const held = after === null ? undefined : await this.#holding(container, after);
+    const inside = [
+      ...[...(held?.item ?? []), ...(held?.pages ?? [])].filter((mark) => !through.has(mark)),
+      ...bounds.flatMap(([mark, side]) => (side === "s" ? [mark] : [])),
+    ];
+    const recovered = new Set<string>();
+    for (const item of placed) {
+      const { pages } = await this.#holding(container, item.id);
+      for (const mark of inside) if (!pages.includes(mark)) recovered.add(mark);
+      for (const mark of pages) if (outside.has(mark)) recovered.add(mark);
+    }
+    for (const mark of recovered) await this.#recover(container, mark);
+  }
+
+  /** Release `mark` from where it is held and hold it again from its window's anchors. */
+  async #recover(container: string, mark: string): Promise<void> {
+    const payload = await this.values.get(JSON.stringify(["mark", container, mark]));
+    const held = payload === undefined ? undefined : Held.decode(payload)[0];
+    if (held?.window === undefined) throw new Finding(`order mark ${mark} is not held`);
+    const span = await Window.decode(held.window).ranks(this, container);
+    if (span === undefined) return;
+    await this.#cover(container, mark, span[0], span[1], false);
+    await this.#cover(container, mark, span[0], span[1], true);
+  }
+
+  /**
+   * The rendered scalars of the text `container` from the `from`th on, `count` of them, each
+   * with the marks held on its path. Only the pages on the paths to them are read.
+   */
+  async marked(
+    container: string,
+    from: number,
+    count: number,
+  ): Promise<{ scalar: string; op: string; marks: readonly string[] }[]> {
+    const out: { scalar: string; op: string; marks: readonly string[] }[] = [];
+    let skip = from;
+    let left = count;
+    const visit = async (page: Page, above: readonly string[]): Promise<void> => {
+      const marks = [...above, ...page.marks];
+      if (page.level === 0) {
+        for (const item of page.items) {
+          if (left === 0) return;
+          if (item.shown <= skip) {
+            skip -= item.shown;
+            continue;
+          }
+          const take = Math.min(item.shown - skip, left);
+          const { run } = item;
+          if (run !== undefined) {
+            const held = [...marks, ...(item.marks ?? [])];
+            for (let at = 0; at < take; at += 1) {
+              out.push({
+                scalar: `${run.op}/${offsetOf(run, skip + at)}`,
+                op: run.op,
+                marks: held,
+              });
+            }
+          }
+          skip = 0;
+          left -= take;
+        }
+        return;
+      }
+      for (const child of page.children) {
+        if (left === 0) return;
+        if (child.shown <= skip) {
+          skip -= child.shown;
+          continue;
+        }
+        await visit(await this.#child(page, child), marks);
+      }
+    };
+    const top = await this.#topPage(container);
+    if (count > 0 && top !== undefined) await visit(top, []);
     if (left > 0) throw new Unindexable(`order of ${container} renders fewer than ${from + count}`);
     return out;
   }
@@ -1114,6 +1438,7 @@ export class Order {
       ),
       scalars.slice(kept).join(""),
     );
+    if (item.marks !== undefined) tail.marks = [...item.marks];
     run.end = cut;
     run.text = scalars.slice(0, kept).join("");
     run.hidden = run.hidden.flatMap(([from, to, by]): Span[] =>
@@ -1201,19 +1526,24 @@ export class Order {
           after = (await this.#before(anchor.page, anchor.at)).items + (item?.items ?? 0);
         }
         const at = await this.#firstBelow(container, after, stamp);
+        const previous = at === 0 ? null : await this.#unit(container, at - 1);
         const starts: [number, string][] = [];
         for (let start = 0; start < length; start += CHUNK) starts.push([start, ""]);
         this.#setRuns(operation.id, length, starts);
         this.#fresh.add(operation.id);
+        const placed: Item[] = [];
         for (const [start] of starts) {
           const end = Math.min(length, start + CHUNK);
           const chunk = scalars.slice(start, end).join("");
-          await this.#insert(
-            container,
-            at + start,
-            runItem(operation.id, stamp[0], start, end, [], chunk),
-          );
+          const item = runItem(operation.id, stamp[0], start, end, [], chunk);
+          placed.push(item);
+          await this.#insert(container, at + start, item);
         }
+        const next =
+          at + length < (await this.total(container))
+            ? await this.#unit(container, at + length)
+            : null;
+        await this.#carry(container, previous, next, placed);
         return;
       }
       case "textRetract": {

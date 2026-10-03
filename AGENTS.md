@@ -934,8 +934,16 @@ scalar its author held covers nothing, one naming no scalar its author held only
 and any other what it names and, between its ends, every scalar whose insertion its author had
 not seen; a fixed end holds its furthest named scalar and an expanding one stops beside the
 scalar its author held next to it, so a later insertion there falls inside. Scalars never
-reorder, so the window holds as the text changes, and a hosted rich read renders a text's marks
-from their windows without folding. That order is the
+reorder, so the window holds as the text changes. The order is also the marks' interval index:
+a mark is held on each page or item its window holds whole whose parent it does not, an item
+boundary cut at each end, so a rendered scalar's candidate marks are those held on its path and
+a rich read reads the pages holding what renders and the marks over it, never marks or retracted
+history elsewhere. An insertion carries the marks at its place: the anchors a window starts
+beside or at, or ends through, record it, so a fold finds the windows its place moves and holds
+them again from their anchors, at a cost of the marks there and a logarithmic factor
+(`tests/storage/marks.ts`, counted at 1x and 10x of marks and of history elsewhere). Freezing a
+window walks its named run and the scalars up to the held one beside each expanding end. That
+order is the
 text's projection (`Projection`): a hosted edit reads the scalars it anchors after or before and a
 hosted `locate` the scalar at an index from it, and a hosted value read reads the pages
 holding what renders, each with the tail applied on top; neither folds the field. A group whose
