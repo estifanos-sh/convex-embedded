@@ -10,8 +10,8 @@ import { build, preview } from "vite";
 
 import { convexEmbedded } from "../../../src/bundler/vite.js";
 import { browserAliases, browserConvexDir } from "../../config/paths.js";
-import { Gate } from "./gate.js";
 import { poll, within } from "../../testkit/browser/context.js";
+import { Partition } from "../../testkit/partition.js";
 import schema from "../../fixture/convex/schema.js";
 
 const appRoot = fileURLToPath(new URL("../shell/", import.meta.url));
@@ -37,11 +37,21 @@ const ISOLATION = {
   "Cross-Origin-Resource-Policy": "same-origin",
 };
 
-async function ready(page: Page, url: string): Promise<void> {
+/** Loads the app and waits for its client to open; a client that fails to open fails here. */
+async function ready(page: Page, url: string, label: string): Promise<void> {
   await page.goto(url);
-  await page.waitForFunction(() => globalThis.__shell !== undefined, undefined, {
-    timeout: 60_000,
-  });
+  await page.waitForFunction(
+    () => globalThis.__shell !== undefined || globalThis.__shellFailure !== undefined,
+    undefined,
+    { timeout: 60_000 },
+  );
+  const failure = await page.evaluate(() => globalThis.__shellFailure);
+  if (failure !== undefined)
+    throw new Error(`The ${label} load's client failed to open: ${failure}`);
+}
+
+async function connection(page: Page): Promise<string> {
+  return await page.evaluate(() => globalThis.__shell?.connection() ?? "the app is not open");
 }
 
 async function titles(page: Page, prefix: string): Promise<string[]> {
@@ -63,14 +73,14 @@ async function write(page: Page, title: string): Promise<void> {
 /**
  * Builds the shell app through the plugin, serves it, and loads it once online in a browser of
  * its own (a persistent profile, so its storage, service worker and caches outlive the process).
- * Then it stops the server, closes the gate to the deployment, quits the browser, and starts it
- * again: the app must load from the shell alone and read what the device holds. Reopened, the
- * gate carries a write made offline to the deployment.
+ * Then it stops the server, partitions the deployment off, quits the browser, and starts it
+ * again: the app must load from the shell alone and read what the device holds. Healed, the
+ * partition carries a write made offline to the deployment.
  *
  * Chromium also starts with Playwright's offline emulation. WebKit does not: under it, a
  * navigation its service worker answers fails as "WebKit encountered an internal error" even
  * with the response in hand, while the same cold start with the network refused (the server
- * down, the gate closed) loads.
+ * down, the deployment partitioned) loads.
  */
 export const shellCommands = {
   embeddedShellColdStart: async (
@@ -84,10 +94,10 @@ export const shellCommands = {
     const profile = path.join(scratch, "profile");
     const launcher = engine === "webkit" ? webkit : chromium;
     const emulated = engine !== "webkit";
-    const gate = remoteUrl === null ? undefined : await Gate.open(remoteUrl);
+    const partition = remoteUrl === null ? undefined : await Partition.open(remoteUrl);
     const config = {
       configFile: false as const,
-      define: { __SHELL_REMOTE_URL__: JSON.stringify(gate?.url ?? null) },
+      define: { __SHELL_REMOTE_URL__: JSON.stringify(partition?.url ?? null) },
       logLevel: "warn" as const,
       plugins: [convexEmbedded({ convexDir: browserConvexDir, schema })],
       resolve: { alias: browserAliases },
@@ -106,7 +116,7 @@ export const shellCommands = {
 
       context = await launcher.launchPersistentContext(profile, { headless: true });
       const first = context.pages()[0] ?? (await context.newPage());
-      await ready(first, url);
+      await ready(first, url, "first");
       await write(first, `${runId}:online`);
       const online = await titles(first, runId);
       await within(
@@ -125,11 +135,12 @@ export const shellCommands = {
         await poll(
           async () => (await held()).includes(`${runId}:online`) || undefined,
           "the online write to reach the deployment",
+          async () => await connection(first),
         );
       }
 
       await server.close();
-      await gate?.close();
+      partition?.down();
       for (const page of context.pages()) await page.close();
       await context.close();
 
@@ -138,23 +149,27 @@ export const shellCommands = {
         offline: emulated,
       });
       const cold = context.pages()[0] ?? (await context.newPage());
-      await ready(cold, url);
+      await ready(cold, url, "cold");
       await write(cold, `${runId}:offline`);
       const coldTitles = await titles(cold, runId);
 
       if (emulated) await context.setOffline(false);
-      await gate?.reopen();
+      partition?.up();
       const synced =
         hosted === undefined
           ? []
-          : await poll(async () => {
-              const titles = await held();
-              return titles.includes(`${runId}:offline`) ? titles : undefined;
-            }, "the offline write to reach the deployment once reconnected");
+          : await poll(
+              async () => {
+                const titles = await held();
+                return titles.includes(`${runId}:offline`) ? titles : undefined;
+              },
+              "the offline write to reach the deployment once reconnected",
+              async () => await connection(cold),
+            );
       return { cold: coldTitles, online, synced };
     } finally {
       await context?.close().catch(() => undefined);
-      await gate?.close();
+      await partition?.close();
       await rm(scratch, { force: true, recursive: true });
     }
   },

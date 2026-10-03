@@ -17,18 +17,33 @@ const client = new ConvexEmbeddedClient(
 
 declare global {
   var __shell:
-    | { read(prefix: string): Promise<string[]>; write(title: string): Promise<void> }
+    | {
+        connection(): string;
+        read(prefix: string): Promise<string[]>;
+        write(title: string): Promise<void>;
+      }
     | undefined;
+  /** Why the client failed to open, so the law reports it instead of waiting out a deadline. */
+  var __shellFailure: string | undefined;
 }
 
-void client.open().then(() => {
-  globalThis.__shell = {
-    async read(prefix) {
-      const rows = await client.query(read, { limit: 100, prefix });
-      return rows.map((row) => row.title);
-    },
-    async write(title) {
-      await client.mutation(write, { slug: title, title });
-    },
-  };
-});
+void client.open().then(
+  () => {
+    globalThis.__shell = {
+      connection() {
+        return JSON.stringify(client.connection.get());
+      },
+      async read(prefix) {
+        const rows = await client.query(read, { limit: 100, prefix });
+        return rows.map((row) => row.title);
+      },
+      async write(title) {
+        await client.mutation(write, { slug: title, title });
+      },
+    };
+  },
+  (error: unknown) => {
+    globalThis.__shellFailure =
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  },
+);
