@@ -34,9 +34,10 @@ export class Materialize {
    */
   async #read(field: Doc<"fields">, extra?: Frame, shape?: unknown) {
     const tail = extra === undefined ? undefined : await this.#extended(field, extra);
-    if (extra === undefined || tail !== undefined) {
-      // A projection renders a text's characters; its marks are the view's.
-      if (field.kind === "text" && !rich(shape)) {
+    // A rich text folds: read through the view, a device opening a document of rich blocks never
+    // takes up the answer.
+    if ((extra === undefined || tail !== undefined) && !rich(shape)) {
+      if (field.kind === "text") {
         const projection = await Projection.open(this.ctx, field, tail);
         const value = await projection?.value();
         if (projection !== undefined && value !== undefined) {
