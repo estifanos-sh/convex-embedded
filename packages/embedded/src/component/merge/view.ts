@@ -114,11 +114,15 @@ export class View {
     const nodes = new Nodes(ctx, field, new Paths());
     const placed = await View.#answer(() => arenas.placements(field, tail.frames, nodes, tail));
     if (placed === undefined) return undefined;
-    const build = stood?.build ?? `${field.epoch}`;
-    const stored = {
-      values: arenas.read(field._id, build, "values"),
-      order: arenas.read(field._id, build, "order"),
-    };
+    // A field with no checkpoint has no arena pages: its view is its tail alone, read from nothing.
+    const none: TreeRead = async () => new Map();
+    const stored =
+      stood === undefined
+        ? { values: none, order: none }
+        : {
+            values: arenas.read(field._id, stood.build, "values"),
+            order: arenas.read(field._id, stood.build, "order"),
+          };
     const applied = await View.#answer(() =>
       nodes.settle(() =>
         Arena.values(stood?.values ?? Tree.empty, placed, stored, stood?.count ?? 0),

@@ -686,10 +686,18 @@ export class Witness {
 export class Context {
   #leaves: readonly ContextLeaf[] | undefined;
   #trie: ClockTrie | undefined;
+  #unread = false;
 
   constructor(leaves: readonly ContextLeaf[]) {
     this.#leaves = leaves;
   }
+
+  /** The context of a group nothing asks what its author saw: never read, so never loaded. */
+  static readonly unread: Context = (() => {
+    const context = new Context([]);
+    context.#unread = true;
+    return context;
+  })();
 
   static of(trie: ClockTrie): Context {
     const context = new Context([]);
@@ -730,6 +738,7 @@ export class Context {
   }
 
   trie(paths = new Paths()): ClockTrie {
+    if (this.#unread) throw new EmbeddedInvariantError("a context nothing was to read was read");
     this.#trie ??= ClockTrie.of(this.#leaves ?? [], paths);
     return this.#trie;
   }

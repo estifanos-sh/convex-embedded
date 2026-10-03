@@ -216,6 +216,12 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         placed.push({ frame, height, context: carried });
         continue;
       }
+      // Only a contribution or a mark asks what its author saw; any other frame's placement is
+      // its height alone, so a text typed a group a keystroke reads no context per keystroke.
+      if (height !== undefined && !frame.group.operations.some(Arena.#knowing)) {
+        placed.push({ frame, height, context: Context.unread });
+        continue;
+      }
       const row = await this.ctx.db
         .query("groups")
         .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
@@ -238,6 +244,22 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       placed.push({ frame, height: row.height, context });
     }
     return placed;
+  }
+
+  /** Whether folding `operation` reads what its author saw. */
+  static #knowing(this: void, operation: Operation): boolean {
+    switch (operation.type) {
+      case "cellAssign":
+      case "mapAssign":
+      case "mapRetract":
+      case "setAdd":
+      case "setRetract":
+      case "textMarkAssign":
+      case "textMarkRetract":
+        return true;
+      default:
+        return false;
+    }
   }
 
   /** What folding a frame spends of a fold's budget: its operations, and the frame itself. */
@@ -351,13 +373,12 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     };
     for (const { frame, height, context } of placed) {
       const { group } = frame;
-      const trie = context.trie();
       // A context is read back as far as it is walked: a branch not loaded yet is named, and the
       // caller loads what this pass named and asks again.
       const seen = {
         get: (actor: string) => {
           try {
-            return trie.get(unhex(actor))?.counter;
+            return context.trie().get(unhex(actor))?.counter;
           } catch (error) {
             if (!(error instanceof MissingNode)) throw error;
             for (const key of error.keys) wanted.add(key);
@@ -441,13 +462,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     let count = BigInt(before);
     try {
       for (const { frame, height, context } of placed) {
-        const trie = context.trie();
-        const whole = BigInt(trie.size) + trie.total === count;
+        const before = count;
         count += 1n;
         for (const operation of frame.group.operations) {
           if (Order.ordering(operation)) await order.apply(operation, height);
           const mark = marks.get(operation.id);
           if (mark === undefined) continue;
+          const trie = context.trie();
+          const whole = BigInt(trie.size) + trie.total === before;
           const window = await Window.freeze(
             order,
             mark.operation.containerId,
