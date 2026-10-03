@@ -105,3 +105,39 @@ test("a replay's cut that predates the checkpoint is stale, and its group is adm
   expect(value.replace("s", "")).toBe(typed);
   expect(value).toHaveLength(49);
 });
+
+/**
+ * A restore opens its epoch on a checkpoint without an arena, which a scheduled rebuild derives:
+ * until it does, a carried group authored on the restored field reads its cut as the fold of that
+ * checkpoint and its tail does, never an invariant.
+ */
+test("a carried group's cut before a restore's arena is rebuilt reads as the restored field", async () => {
+  const host = new Host();
+  const writer = new Typist(at);
+  await grow(host, writer, 16);
+  const row = { table: at.table, rowId: at.rowId };
+  const { revId } = await host.convex.mutation(api.rev.create, { ...row, deleted: false });
+  await grow(host, writer, 16);
+  const restored = await host.convex.mutation(api.rev.restore, { ...row, revId });
+  expect(restored.status).toBe("active");
+  const carried = await host.convex.run(async (ctx) => {
+    const field = await new Fields(ctx).read(at);
+    if (field === null) throw new Error("the restore left no field");
+    const frame = (await new Fields(ctx).fold(field)).engine.authored(
+      new Uint8Array(16).fill(0x5a),
+      [{ type: "textInsert", address: null, after: null, text: new TextEncoder().encode("x") }],
+    );
+    return frame.bytes.slice().buffer;
+  });
+  const cut = await host.convex.run(
+    async (ctx) =>
+      await ctx.runQuery(api.protocol.cut, {
+        ...at,
+        kind: "text",
+        update: carried,
+        indexes: [0],
+      }),
+  );
+  expect(cut.value).toBe("a".repeat(16));
+  expect(cut.stale).toBeUndefined();
+});

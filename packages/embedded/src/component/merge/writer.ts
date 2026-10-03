@@ -4,7 +4,9 @@ import { ROOT, decodeScalarText, operationText } from "../../merge/frame";
 import { compareBytes, hostedWriter, unhex } from "../../merge/identity";
 import { inadmissible } from "../../merge/inadmissible";
 import { Token } from "../../merge/token";
-import type { QueryCtx } from "../server";
+import type { Infer } from "convex/values";
+import type { Doc, QueryCtx } from "../server";
+import type { cutValidator } from "../model";
 import { FieldEngine, groupId, rootKind, type MergeKind } from "./engine";
 import { Edit } from "./edit";
 import { Materialize } from "../materialize";
@@ -147,7 +149,12 @@ export class Writer {
    * its cut would read, so the field is answered as it stands and the group is judged by its
    * admission alone.
    */
-  async cut(at: At, update: ArrayBuffer | undefined, indexes: readonly number[], shape?: unknown) {
+  async cut(
+    at: At,
+    update: ArrayBuffer | undefined,
+    indexes: readonly number[],
+    shape?: unknown,
+  ): Promise<Infer<typeof cutValidator>> {
     const frame = update === undefined ? undefined : Frame.decode(new Uint8Array(update));
     const found = await this.#fields.read(at);
     // A group authored before a restore names the epoch the restore replaced.
@@ -181,7 +188,7 @@ export class Writer {
       try {
         frames = await new Arena(this.ctx).seen(found, frame, folded, tail.frames);
       } catch (error) {
-        if (error instanceof Finding) throw inadmissible("contextMismatch");
+        if (error instanceof Finding) return await this.#folded(at, found, frame, indexes, shape);
         throw error;
       }
     }
@@ -196,8 +203,8 @@ export class Writer {
     }
     const seen = { ...tail, frames };
     const structure = await (await View.open(this.ctx, found, seen))?.structured(rootKind(at.kind));
-    if (structure === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "The arena cannot answer a carried group's cut.");
+    // A restore's checkpoint has no arena until its rebuild publishes one.
+    if (structure === undefined) return await this.#folded(at, found, frame, indexes, shape);
     const walk = new Walk(this.ctx, found, seen);
     const scalars = await Promise.all(
       indexes.map(async (index) => {
@@ -216,6 +223,40 @@ export class Writer {
               placements: structure.placements,
               epoch: found.epoch,
               lineage: unhex(await this.#fields.canonical(found)).slice().buffer,
+            },
+          }
+        : {}),
+    };
+  }
+
+  /**
+   * The cut where the arena cannot answer it, read by folding the field: the group's context is
+   * resolved against every group the field holds, and a context that never resolves is refused.
+   */
+  async #folded(
+    at: At,
+    found: Doc<"fields">,
+    frame: Frame | undefined,
+    indexes: readonly number[],
+    shape?: unknown,
+  ): Promise<Infer<typeof cutValidator>> {
+    const engine = (await this.#fields.fold(found)).engine;
+    const cut = engine.at(at.kind, frame, shape);
+    if (cut === undefined) throw inadmissible("contextMismatch");
+    return {
+      value: cut.value,
+      scalars: indexes.map((index) => {
+        const text = cut.scalars[index];
+        const scalar = text === undefined ? undefined : decodeScalarText(text);
+        return scalar === undefined ? null : scalar.slice().buffer;
+      }),
+      ...(at.kind === "doc" || rich(shape)
+        ? {
+            structure: {
+              table: cut.table,
+              placements: cut.placements,
+              epoch: Number(engine.epoch),
+              lineage: unhex(engine.lineage).slice().buffer,
             },
           }
         : {}),
