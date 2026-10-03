@@ -64,6 +64,8 @@ export type ArenaTree = "groups" | "values" | "order" | "root";
 export interface ArenaValues {
   readonly update: TreeUpdate;
   readonly order: ReadonlyMap<string, Uint8Array>;
+  /** The scalars the order walked one by one, which a scaling gate counts. */
+  readonly walked: number;
 }
 
 export interface ArenaPage {
@@ -287,14 +289,18 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       readonly context: Context;
     }[],
     read: { readonly values: TreeRead; readonly order: TreeRead },
+    before = 0,
   ): Promise<ArenaValues | undefined> {
     const steps = new Map<string, ((held: string | undefined) => string | undefined)[]>();
-    // Marks freeze their windows once the slice's insertions and retractions are in the order.
-    const marks: {
-      readonly operation: Extract<Operation, { type: "textMarkAssign" | "textMarkRetract" }>;
-      readonly held: Held;
-      readonly knows: (operation: string) => boolean;
-    }[] = [];
+    // A mark freezes its window where it is placed in the order, after what precedes it there.
+    const marks = new Map<
+      string,
+      {
+        readonly operation: Extract<Operation, { type: "textMarkAssign" | "textMarkRetract" }>;
+        readonly held: Held;
+        readonly knows: (operation: string) => boolean;
+      }
+    >();
     const wanted = new Set<string>();
     const step = (
       slot: readonly string[],
@@ -377,7 +383,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             break;
           case "textMarkAssign":
           case "textMarkRetract":
-            marks.push({
+            marks.set(operation.id, {
               operation,
               held: new Held(height, operation.id, bytes, frame.root),
               knows,
@@ -390,39 +396,53 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     }
     const lookup = new Lookup(root, read.values);
     const order = new Order(lookup, read.order);
+    // A context names its actors' latest groups, so it holds as many groups as its leaves and their
+    // counters sum to; holding as many as were placed before it, it holds every one of them.
+    let count = BigInt(before);
     try {
-      for (const { frame, height } of placed) {
+      for (const { frame, height, context } of placed) {
+        const trie = context.trie();
+        const whole = BigInt(trie.size) + trie.total === count;
+        count += 1n;
         for (const operation of frame.group.operations) {
           if (Order.ordering(operation)) await order.apply(operation, height);
+          const mark = marks.get(operation.id);
+          if (mark === undefined) continue;
+          const window = await Window.freeze(
+            order,
+            mark.operation.containerId,
+            mark.operation.scalarIds,
+            mark.operation.affinity,
+            mark.knows,
+            whole,
+          );
+          await order.place(
+            mark.operation.containerId,
+            mark.operation.id,
+            window,
+            mark.operation.scalarIds,
+          );
+          const { held } = mark;
+          const frozen = new Held(
+            held.height,
+            held.id,
+            held.bytes,
+            held.context,
+            undefined,
+            window.encode(),
+          );
+          step(["mark", mark.operation.containerId, mark.operation.id], (payload) => {
+            if (payload !== undefined)
+              throw new Finding(`arena already holds ${mark.operation.id}`);
+            return Held.encode([frozen]);
+          });
         }
       }
     } catch (error) {
       if (error instanceof Unindexable) return undefined;
       throw error;
     }
-    for (const { operation, held, knows } of marks) {
-      const window = await Window.freeze(
-        order,
-        operation.containerId,
-        operation.scalarIds,
-        operation.affinity,
-        knows,
-      );
-      await order.place(operation.containerId, operation.id, window, operation.scalarIds);
-      const frozen = new Held(
-        held.height,
-        held.id,
-        held.bytes,
-        held.context,
-        undefined,
-        window.encode(),
-      );
-      step(["mark", operation.containerId, operation.id], (payload) => {
-        if (payload !== undefined) throw new Finding(`arena already holds ${operation.id}`);
-        return Held.encode([frozen]);
-      });
-    }
-    const { pages, entries, places } = await order.flush();
+    const { pages, entries, places, walked } = await order.flush();
     for (const [id, place] of places) {
       step(["operation", id], (payload) => {
         if (payload === undefined) throw new Finding(`arena holds no ${id} to place`);
@@ -438,7 +458,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     for (const [key, value] of entries) changes.set(key, () => value);
     const update = await Tree.update(root, changes, read.values, lookup.pages);
     if (wanted.size > 0) throw new MissingNode([...wanted]);
-    return { update, order: pages };
+    return { update, order: pages, walked };
   }
 
   /**
@@ -617,10 +637,15 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         ? undefined
         : await nodes.settle(
             async () =>
-              await Arena.values(stood.values ?? Tree.empty, placed, {
-                values: this.#reader(fieldId, build, "values", rows.values),
-                order: this.#reader(fieldId, build, "order", rows.order),
-              }),
+              await Arena.values(
+                stood.values ?? Tree.empty,
+                placed,
+                {
+                  values: this.#reader(fieldId, build, "values", rows.values),
+                  order: this.#reader(fieldId, build, "order", rows.order),
+                },
+                stood.count,
+              ),
           );
     const pages: ArenaPage[] = [];
     const removed: Id<"arenaPages">[] = [];

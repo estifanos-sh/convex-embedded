@@ -120,7 +120,9 @@ export class View {
       order: arenas.read(field._id, build, "order"),
     };
     const applied = await View.#answer(() =>
-      nodes.settle(() => Arena.values(stood?.values ?? Tree.empty, placed, stored)),
+      nodes.settle(() =>
+        Arena.values(stood?.values ?? Tree.empty, placed, stored, stood?.count ?? 0),
+      ),
     );
     if (applied === undefined) return undefined;
     const read = overlay(stored.values, applied.update.written, new Set(applied.update.removed));

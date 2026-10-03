@@ -227,6 +227,8 @@ class Index {
   readonly #order = new Pages();
   root = Tree.empty;
   readonly #contexts = new Map<string, Context>();
+  /** The groups folded so far, which the next slice's are placed after. */
+  #folded = 0;
 
   get read(): TreeRead {
     return this.#values.read;
@@ -235,11 +237,14 @@ class Index {
   /** Fold one slice; `false` when the index does not keep it. */
   async fold(slice: readonly Placed[]): Promise<boolean> {
     for (const { frame, context } of slice) this.#contexts.set(frame.root, context);
-    const next = await Arena.values(this.root, slice, {
-      values: this.#values.read,
-      order: this.#order.read,
-    });
+    const next = await Arena.values(
+      this.root,
+      slice,
+      { values: this.#values.read, order: this.#order.read },
+      this.#folded,
+    );
     if (next === undefined) return false;
+    this.#folded += slice.length;
     this.#values.write(next.update.written, next.update.removed);
     this.#order.write(next.order);
     this.root = next.update.root;

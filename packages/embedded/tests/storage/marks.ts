@@ -50,6 +50,8 @@ class Text {
 
   /** The pages the last group's fold read and wrote. */
   folded = 0;
+  /** The scalars the last group's fold walked one by one. */
+  walked = 0;
 
   /** Author and fold one group: `build` returns its operations given the group's first id. */
   async group(build: (operation: (ordinal: number) => Uint8Array) => AuthoredOperation[]) {
@@ -68,13 +70,16 @@ class Text {
     if (placed === undefined || "refused" in placed) throw new Error("the group did not place");
     this.#values.reads = 0;
     this.#order.reads = 0;
-    const next = await Arena.values(this.#root, [{ frame, ...placed }], {
-      values: this.#values.read,
-      order: this.#order.read,
-    });
+    const next = await Arena.values(
+      this.#root,
+      [{ frame, ...placed }],
+      { values: this.#values.read, order: this.#order.read },
+      Number(this.#counter) - 1,
+    );
     if (next === undefined) throw new Error("the index did not keep the group");
     this.folded =
       this.#values.reads + this.#order.reads + next.update.written.size + next.order.size;
+    this.walked = next.walked;
     this.#values.write(next.update.written, next.update.removed);
     this.#order.write(next.order);
     this.#root = next.update.root;
@@ -189,3 +194,36 @@ test("an insertion's fold costs the marks at its place, never marks or history e
     `pages folded: base ${base.folded}, 10x hidden ${history.folded}, 10x marks ${marks.folded}`,
   ).toSatisfy(([wide, many]: number[]) => wide <= base.folded + 6 && many <= base.folded + 6);
 }, 600_000);
+
+/**
+ * `elsewhere` marks over the scalar after a stretch of `hidden` retracted ones, typed one at a
+ * time, each mark expanding across the stretch to the scalar its author held before it; the
+ * scalars the last one's fold walked.
+ */
+async function beside(hidden: number, elsewhere: number): Promise<number> {
+  const field = new Text();
+  const shown = await field.insert("x".repeat(64));
+  const gone: Uint8Array[] = [];
+  let after: Uint8Array | undefined = shown[31];
+  for (let typed = 0; typed < hidden; typed += 1) {
+    const [scalar] = await field.insert("y", after);
+    if (scalar !== undefined) gone.push(scalar);
+    after = scalar;
+  }
+  for (let at = 0; at < gone.length; at += 200) await field.retract(gone.slice(at, at + 200));
+  for (let at = 0; at < elsewhere; at += 1) await field.mark(shown.slice(32, 33), `k${at % 7}`);
+  return field.walked;
+}
+
+/**
+ * Freezing a mark's window reads its ends by rank when its author held what renders: the scalars
+ * a mark's fold walks do not grow with a retracted stretch its window expands across, nor with
+ * the marks beside it. Counted at 1x and 10x of both at once.
+ */
+test("freezing a mark costs its named run, never the stretch it expands across", async () => {
+  const base = await beside(300, 20);
+  const wide = await beside(3_000, 200);
+  expect(wide, `scalars walked: base ${base}, 10x stretch and marks ${wide}`).toBeLessThanOrEqual(
+    base,
+  );
+}, 1_200_000);

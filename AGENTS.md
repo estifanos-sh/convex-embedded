@@ -941,8 +941,12 @@ a rich read reads the pages holding what renders and the marks over it, never ma
 history elsewhere. An insertion carries the marks at its place: the anchors a window starts
 beside or at, or ends through, record it, so a fold finds the windows its place moves and holds
 them again from their anchors, at a cost of the marks there and a logarithmic factor
-(`tests/storage/marks.ts`, counted at 1x and 10x of marks and of history elsewhere). Freezing a
-window walks its named run and the scalars up to the held one beside each expanding end. That
+(`tests/storage/marks.ts`, counted at 1x and 10x of marks and of history elsewhere). A mark
+freezes where it is placed in the order, after what precedes it there; when its context is every
+group placed before it (it holds as many groups as were placed), its author held exactly what
+renders, so its run and its neighbours are read by rank, never walked across a retracted
+stretch. Only a mark authored beside concurrent work walks from its run to what its author held,
+as the device engine's does. That
 order is the
 text's projection (`Projection`): a hosted edit reads the scalars it anchors after or before and a
 hosted `locate` the scalar at an index from it, and a hosted value read reads the pages

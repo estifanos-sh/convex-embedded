@@ -129,6 +129,8 @@ export interface OrderUpdate {
   readonly pages: ReadonlyMap<string, Uint8Array>;
   readonly entries: ReadonlyMap<string, string | undefined>;
   readonly places: ReadonlyMap<string, string>;
+  /** The scalars `units` walked one by one. */
+  readonly walked: number;
 }
 
 const priorityOf = ([height, op]: Stamp): Priority => {
@@ -298,6 +300,9 @@ export class Order {
   /** Each container's top level, and the digest its top page was read at. */
   readonly #tops = new Map<string, { level: number; stored?: string } | null>();
   readonly #names = new Map<string, { level: number; name: string }>();
+  #walked = 0;
+  /** The windows of the marks this order placed, whose values entries are not written yet. */
+  readonly #windows = new Map<string, Window>();
 
   constructor(
     private readonly values: Lookup,
@@ -959,6 +964,7 @@ export class Order {
     named: readonly string[],
   ): Promise<void> {
     if (window.kind === "skip") return;
+    this.#windows.set(mark, window);
     if (window.kind === "named") {
       for (const scalar of named) {
         const rank = await this.rank(container, scalar);
@@ -1131,12 +1137,19 @@ export class Order {
     for (const mark of recovered) await this.#recover(container, mark);
   }
 
-  /** Release `mark` from where it is held and hold it again from its window's anchors. */
-  async #recover(container: string, mark: string): Promise<void> {
+  /** The window of `mark`: placed by this order, or as its values entry keeps it. */
+  async #window(container: string, mark: string): Promise<Window> {
+    const placed = this.#windows.get(mark);
+    if (placed !== undefined) return placed;
     const payload = await this.values.get(JSON.stringify(["mark", container, mark]));
     const held = payload === undefined ? undefined : Held.decode(payload)[0];
     if (held?.window === undefined) throw new Finding(`order mark ${mark} is not held`);
-    const span = await Window.decode(held.window).ranks(this, container);
+    return Window.decode(held.window);
+  }
+
+  /** Release `mark` from where it is held and hold it again from its window's anchors. */
+  async #recover(container: string, mark: string): Promise<void> {
+    const span = await (await this.#window(container, mark)).ranks(this, container);
     if (span === undefined) return;
     await this.#cover(container, mark, span[0], span[1], false);
     await this.#cover(container, mark, span[0], span[1], true);
@@ -1201,6 +1214,38 @@ export class Order {
     return top === undefined ? 0 : Order.#sum(top).total;
   }
 
+  /** How many of the first `rank` units `container` walks render. */
+  async shownBefore(container: string, rank: number): Promise<number> {
+    let page = await this.#topPage(container);
+    let remaining = rank;
+    let shown = 0;
+    while (page !== undefined && page.level > 0) {
+      let next: Child | undefined;
+      for (const child of page.children) {
+        if (remaining < child.total) {
+          next = child;
+          break;
+        }
+        remaining -= child.total;
+        shown += child.shown;
+      }
+      if (next === undefined) return shown;
+      page = await this.#child(page, next);
+    }
+    for (const item of page?.items ?? []) {
+      if (remaining <= 0) break;
+      if (remaining >= item.items) {
+        remaining -= item.items;
+        shown += item.shown;
+        continue;
+      }
+      shown +=
+        item.run === undefined ? Math.min(item.shown, remaining) : shownBefore(item.run, remaining);
+      remaining = 0;
+    }
+    return shown;
+  }
+
   /** The rank of the scalar `scalar` among every unit `container` walks, rendered or not. */
   async rank(container: string, scalar: string): Promise<number | undefined> {
     const found = await this.#scalar(container, scalar, false);
@@ -1225,6 +1270,7 @@ export class Order {
             for (let unit = Math.max(at, from); unit < Math.min(at + item.items, to); unit += 1) {
               const offset = run.start + unit - at;
               const retractions = retractionsOf(run, offset);
+              this.#walked += 1;
               out.push({
                 scalar: `${run.op}/${offset}`,
                 op: run.op,
@@ -1676,6 +1722,6 @@ export class Order {
       child.digest = digest;
     }
     for (const [container, top] of tops) this.#entries.set(Order.#key("o", container), top);
-    return { pages, entries: this.#entries, places: this.#places };
+    return { pages, entries: this.#entries, places: this.#places, walked: this.#walked };
   }
 }
