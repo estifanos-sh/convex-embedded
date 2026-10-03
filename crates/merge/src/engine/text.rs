@@ -1231,98 +1231,6 @@ mod tests {
         );
     }
 
-    /// Scalars freezing one concurrent mark visits when its ends straddle `size` scalars its
-    /// author held hidden, in a history with visibility controls, so the author's view is rebuilt.
-    fn frozen_across_hidden(size: usize) -> usize {
-        let text = |id: &str, after: Option<&str>, text: String| Operation::TextInsert {
-            id: id.to_owned(),
-            container_id: "text".to_owned(),
-            after_scalar_id: after.map(str::to_owned),
-            text,
-        };
-        let group = |id: &str, dependencies: &[&str], operation: Operation| {
-            let (actor, counter) = id.split_once(':').expect("group id");
-            Group {
-                lineage: [0; 32],
-                id: id.to_owned(),
-                actor_id: actor.to_owned(),
-                counter: counter.to_owned(),
-                epoch: "1".to_owned(),
-                dependency_group_ids: dependencies.iter().map(|id| (*id).to_owned()).collect(),
-                context_root: None,
-                witness: crate::witness::Witness::default(),
-                operations: vec![operation],
-            }
-        };
-        let mut engine = Engine::new(
-            "1",
-            &[Container {
-                id: "text".to_owned(),
-                kind: ContainerKind::Text,
-            }],
-        )
-        .expect("engine opens");
-        for (id, dependencies, operation) in [
-            ("a:1", vec![], text("a:1:0", None, "AB".to_owned())),
-            (
-                "a:2",
-                vec!["a:1"],
-                text("a:2:0", Some("a:1:0/0"), "h".repeat(size)),
-            ),
-            (
-                "a:3",
-                vec!["a:2"],
-                Operation::GroupVisibilityAssign {
-                    id: "a:3:0".to_owned(),
-                    group_id: "a:2".to_owned(),
-                    visible: false,
-                },
-            ),
-            (
-                "c:1",
-                vec!["a:1"],
-                text("c:1:0", Some("a:1:0/1"), "z".to_owned()),
-            ),
-        ] {
-            engine
-                .deliver(&group(id, &dependencies, operation))
-                .expect("setup delivers");
-        }
-        let state = |engine: &Engine| match &engine.slots.get("text").expect("text slot").out {
-            KindState::Text(state) => state.work().take(),
-            _ => panic!("text state"),
-        };
-        state(&engine);
-        engine
-            .deliver(&group(
-                "m:1",
-                &["a:3"],
-                Operation::TextMarkAssign {
-                    id: "m:1:0".to_owned(),
-                    container_id: "text".to_owned(),
-                    scalar_ids: vec!["a:1:0/0".to_owned(), "a:1:0/1".to_owned()],
-                    key: "k".to_owned(),
-                    value: crate::protocol::CanonicalValue::Boolean { value: true },
-                    affinity: Some(crate::protocol::TextMarkAffinity {
-                        start: crate::protocol::MarkBoundaryAffinity::Expand,
-                        end: crate::protocol::MarkBoundaryAffinity::Expand,
-                    }),
-                },
-            ))
-            .expect("mark delivers");
-        state(&engine).visits
-    }
-
-    #[test]
-    fn a_mark_frozen_across_hidden_history_visits_its_segments_not_the_hidden_scalars() {
-        let small = frozen_across_hidden(1_000);
-        let large = frozen_across_hidden(10_000);
-        assert!(
-            large <= small + small / 4 + 16,
-            "freezing a mark across hidden history grew with it: {small} visits, then {large}"
-        );
-    }
-
     fn text_engine() -> Engine {
         Engine::new(
             "1",
@@ -1496,10 +1404,9 @@ mod tests {
     }
 
     /// An expanding window ends before the scalar after its last one: a late scalar inserted
-    /// after that neighbour is outside it, one inserted before it is inside, and hiding the mark's
-    /// group takes its window out of every read.
+    /// after that neighbour is outside it, one inserted before it is inside.
     #[test]
-    fn an_expanding_window_stops_at_its_neighbours_and_leaves_with_its_group() {
+    fn an_expanding_window_stops_at_its_neighbours() {
         let mut engine = text_engine();
         engine
             .deliver(&one("a:1", &[], insert("a:1:0", None, "ABCD")))
@@ -1533,18 +1440,6 @@ mod tests {
             })
             .collect();
         assert_eq!(marked, "aBCIdo");
-        engine
-            .deliver(&one(
-                "m:2",
-                &["l:2"],
-                Operation::GroupVisibilityAssign {
-                    id: "m:2:0".to_owned(),
-                    group_id: "m:1".to_owned(),
-                    visible: false,
-                },
-            ))
-            .expect("hide delivers");
-        assert!(rendered(&engine).iter().all(|(_, marks)| marks.is_empty()));
     }
 
     /// A mark whose named run passes a scalar its author held without naming it applies nothing,

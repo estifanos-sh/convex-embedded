@@ -21,7 +21,3 @@ mod marks;
 mod pages;
 #[path = "text/reads.rs"]
 mod reads;
-#[path = "text/scale.rs"]
-mod scale;
-#[path = "text/slots.rs"]
-mod slots;

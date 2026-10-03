@@ -642,54 +642,16 @@ export class State {
     return reachable;
   }
 
-  /**
-   * Every authored (non-control) operation a set of groups makes visible, in priority order.
-   *
-   * A visibility control is a sole-operation group targeting one of its own actor's groups; the
-   * highest-priority control wins, so a hide can be undone by a later reveal and the outcome does
-   * not depend on arrival order. A control group is never itself hidden — otherwise a reveal could
-   * be silenced by the very hide it was authored to undo.
-   */
+  /** Every operation a set of groups holds, in priority order. */
   visibleFrom(reachable: ReadonlyMap<string, Group>): Located[] {
-    return this.#located(reachable, this.#visibility(reachable));
+    return this.reachedFrom(reachable);
   }
 
-  #visibility(reachable: ReadonlyMap<string, Group>): (group: Group) => boolean {
-    const controls = new Map<string, { priority: Priority; visible: boolean }>();
-    for (const group of reachable.values()) {
-      for (const operation of group.operations) {
-        if (operation.type !== "groupVisibilityAssign") continue;
-        const candidate = this.priority(group, operation);
-        const previous = controls.get(operation.groupId);
-        if (previous === undefined || comparePriority(previous.priority, candidate) < 0) {
-          controls.set(operation.groupId, { priority: candidate, visible: operation.visible });
-        }
-      }
-    }
-    return (group) => {
-      const control = group.operations.every((o) => o.type === "groupVisibilityAssign");
-      return control || controls.get(group.id)?.visible !== false;
-    };
-  }
-
-  /**
-   * Every authored operation a delivery reaches, hidden ones included.
-   *
-   * Text needs this: a scalar anchors the one inserted after it, so hiding a group must not delete
-   * the anchors its scalars provide — otherwise everything a peer wrote after them would be
-   * orphaned and vanish too. Visibility decides what is *shown*, not what holds the sequence
-   * together.
-   */
+  /** Every operation a delivery reaches, in priority order. */
   reachedFrom(reachable: ReadonlyMap<string, Group>): Located[] {
-    return this.#located(reachable, () => true);
-  }
-
-  #located(reachable: ReadonlyMap<string, Group>, shown: (group: Group) => boolean): Located[] {
     const located: Located[] = [];
     for (const group of reachable.values()) {
-      if (!shown(group)) continue;
       for (const operation of group.operations) {
-        if (operation.type === "groupVisibilityAssign") continue;
         located.push({ group, operation, priority: this.priority(group, operation) });
       }
     }
@@ -796,8 +758,8 @@ export class State {
    * The cut is the retraction's transitive dependencies plus its own group's earlier operations —
    * not whatever has since been delivered — and the retraction covers what the cut holds whether
    * or not it renders there. That is what makes a retraction stable: it consumes the
-   * adds its author observed and no others, so revealing a hidden group later cannot retroactively
-   * widen it, and hiding one cannot retroactively narrow it.
+   * adds its author observed and no others, so nothing delivered later can retroactively widen or
+   * narrow it.
    */
   get coverage(): Coverage {
     if (this.#coverage !== undefined) return this.#coverage;
@@ -877,18 +839,14 @@ export class State {
    */
   materialize(delivery: readonly string[]): Materialized {
     const reachable = this.reachable(delivery);
-    // Hidden operations included: text reads its topology from this, because a hidden scalar still
-    // anchors the ones inserted after it.
     const reached = this.reachedFrom(reachable);
-    const visible = this.#visibility(reachable);
-    const delivered = reached.filter(({ group }) => visible(group));
     let marking: Marking | undefined;
-    const active = this.active(delivered);
-    const operations = delivered.filter((item) => referencesAreActive(item.operation, active));
+    const active = this.active(reached);
+    const operations = reached.filter((item) => referencesAreActive(item.operation, active));
     const table: Record<string, Observation> = {};
     const owned = byContainer(operations);
     const all = byContainer(reached);
-    for (const [id, kind] of this.#kinds(delivered)) {
+    for (const [id, kind] of this.#kinds(reached)) {
       if (!active.has(id)) continue;
       const own = owned.get(id) ?? [];
       table[id] =
@@ -915,13 +873,11 @@ export class State {
   discarded(delivery: readonly string[]): readonly Discarded[] {
     const reachable = this.reachable(delivery);
     const reached = this.reachedFrom(reachable);
-    const visible = this.#visibility(reachable);
-    const delivered = reached.filter(({ group }) => visible(group));
-    const active = this.active(delivered);
-    const live = delivered.filter((item) => referencesAreActive(item.operation, active));
+    const active = this.active(reached);
+    const live = reached.filter((item) => referencesAreActive(item.operation, active));
     let marking: Marking | undefined;
     const discarded: Discarded[] = [];
-    for (const [containerId, kind] of this.#kinds(delivered)) {
+    for (const [containerId, kind] of this.#kinds(reached)) {
       if (!active.has(containerId)) continue;
       if (kind === "tree") discarded.push(...treeLayout(scoped(live, containerId)).discarded);
       if (kind !== "text") continue;
@@ -1149,21 +1105,7 @@ export class State {
         else held.push(item);
       }
     }
-    const controls = new Map<string, Control[]>();
-    for (const group of reachable.values()) {
-      for (const operation of group.operations) {
-        if (operation.type !== "groupVisibilityAssign") continue;
-        const control = {
-          group,
-          priority: this.priority(group, operation),
-          visible: operation.visible,
-        };
-        const held = controls.get(operation.groupId);
-        if (held === undefined) controls.set(operation.groupId, [control]);
-        else held.push(control);
-      }
-    }
-    return { retractions, controls };
+    return { retractions };
   }
 
   static #layout(all: readonly Located[], marking: Marking): Layout {
@@ -1265,31 +1207,11 @@ export class State {
     const past = this.#past(author);
     const within = (group: string, [, actor, counter, ordinal]: Priority): boolean =>
       group === author.id ? ordinal < authored : past(group, actor, counter);
-    const decided = new Map<string, boolean>();
-    const showing = (group: Group): boolean => {
-      if (group.id === author.id) return true;
-      const known = decided.get(group.id);
-      if (known !== undefined) return known;
-      let winner: Control | undefined;
-      for (const control of layout.controls.get(group.id) ?? []) {
-        if (!past(control.group.id, control.group.actorId, control.priority[2])) continue;
-        if (winner === undefined || comparePriority(winner.priority, control.priority) < 0) {
-          winner = control;
-        }
-      }
-      const shown =
-        group.operations.every((o) => o.type === "groupVisibilityAssign") ||
-        winner?.visible !== false;
-      decided.set(group.id, shown);
-      return shown;
-    };
     const held = (scalar: Scalar | undefined): boolean => {
       if (scalar === undefined || !within(scalar.contributor, scalar.priority)) return false;
-      const group = this.#definitions.get(scalar.contributor);
-      if (group === undefined || !showing(group)) return false;
-      return !(layout.retractions.get(scalar.id) ?? []).some(
-        (retraction) =>
-          within(retraction.group.id, retraction.priority) && showing(retraction.group),
+      if (!this.#definitions.has(scalar.contributor)) return false;
+      return !(layout.retractions.get(scalar.id) ?? []).some((retraction) =>
+        within(retraction.group.id, retraction.priority),
       );
     };
     // A mark names a set of scalars; the wire spells it in ascending identity order, so its ends
@@ -1326,16 +1248,9 @@ export class State {
   }
 }
 
-/** A visibility control, by the group it names. */
-type Control = { readonly group: Group; readonly priority: Priority; readonly visible: boolean };
-
-/**
- * What a delivery's marks read, indexed once: every retraction by the scalar it names, hidden ones
- * included, and every visibility control by the group it names.
- */
+/** What a delivery's marks read, indexed once: every retraction by the scalar it names. */
 type Marking = {
   readonly retractions: ReadonlyMap<string, readonly Located[]>;
-  readonly controls: ReadonlyMap<string, readonly Control[]>;
 };
 
 /** One text container's scalars in order, and what the runs of its marks read of the delivery. */

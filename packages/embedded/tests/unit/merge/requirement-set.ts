@@ -7,7 +7,6 @@ import {
   ACTOR,
   engineOf,
   frame,
-  groupId,
   holds,
   LOW,
   operationId,
@@ -86,37 +85,11 @@ describe("set member requirement laws", () => {
     ).toBe(false);
   });
 
-  test("a hidden observed add does not hold", () => {
-    const B = operationId(OTHER, 0n, 0);
-    const added = frame(OTHER, 0n, afterBase, [add(text("q"))]);
-    const hidden = frame(OTHER, 1n, after({ actor: OTHER, counter: 0n, height: 2n }), [
-      { type: "groupVisibilityAssign", groupId: groupId(OTHER, 0n), visible: false },
-    ]);
-    expect(holds(engineOf(base, added), "set", [candidate(member(text("q"), B))])).toBe(true);
-    expect(holds(engineOf(base, added, hidden), "set", [candidate(member(text("q"), B))])).toBe(
-      false,
-    );
-    expect(holds(engineOf(base, added, hidden), "set", [candidate(member(text("q"), null))])).toBe(
-      true,
-    );
-  });
-
   test("a retraction that never saw the observed add leaves it holding", () => {
     const blind = frame(OTHER, 0n, [], [retract(text("a"))]);
     const engine = engineOf(base, blind);
     expect(engine.materialize("set")).toContain("a");
     expect(holds(engine, "set", [candidate(member(text("a"), A))])).toBe(true);
-  });
-
-  test("an observed add hidden and shown again is the same contribution and holds", () => {
-    const B = operationId(OTHER, 0n, 0);
-    const added = frame(OTHER, 0n, afterBase, [add(text("q"))]);
-    const toggle = (counter: bigint, visible: boolean, height: bigint) =>
-      frame(OTHER, counter, after({ actor: OTHER, counter: counter - 1n, height }), [
-        { type: "groupVisibilityAssign", groupId: groupId(OTHER, 0n), visible },
-      ]);
-    const engine = engineOf(base, added, toggle(1n, false, 2n), toggle(2n, true, 3n));
-    expect(holds(engine, "set", [candidate(member(text("q"), B))])).toBe(true);
   });
 
   test("S8: evidence naming an add of the member in another set refuses", () => {

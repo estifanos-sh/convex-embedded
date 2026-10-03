@@ -101,18 +101,6 @@ impl Doc {
             .collect()
     }
 
-    pub(crate) fn hide(&mut self, groups: &[String]) {
-        for hidden in groups {
-            self.push(|group| {
-                vec![Operation::GroupVisibilityAssign {
-                    id: format!("{group}:0"),
-                    group_id: hidden.clone(),
-                    visible: false,
-                }]
-            });
-        }
-    }
-
     pub(crate) fn replay(&self) -> Self {
         let mut doc = Self::new();
         for group in &self.groups {

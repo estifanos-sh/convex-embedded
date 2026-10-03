@@ -42,7 +42,6 @@ literal_tag!(TreeTag, Tree => "tree");
 literal_tag!(ContainerTag, Container => "container");
 literal_tag!(OriginSource, Authoring => "authoring", Import => "import");
 literal_tag!(OrdinaryKindTag, Ordinary => "ordinary");
-literal_tag!(VisibilityKindTag, Visibility => "visibility");
 literal_tag!(RecoveryTag, Recovery => "recovery");
 literal_tag!(RefusalRemoveTag, RefusalRemove => "refusalRemove");
 literal_tag!(RestoreTag, Restore => "restore");
@@ -52,7 +51,6 @@ literal_tag!(ContainerStateTag, Active => "active", Dormant => "dormant");
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum ChangeOrigin {
-    Visibility(VisibilityOrigin),
     Ordinary(OrdinaryOrigin),
     Recovery(RecoveryOrigin),
     Restore(RestoreOrigin),
@@ -66,17 +64,6 @@ pub struct OrdinaryOrigin {
     pub source: OriginSource,
     pub group_kind: OrdinaryKindTag,
     pub group_id: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct VisibilityOrigin {
-    #[serde(rename = "type")]
-    pub source: OriginSource,
-    pub group_kind: VisibilityKindTag,
-    pub group_id: String,
-    pub target_group_id: String,
-    pub visible: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -577,15 +564,6 @@ fn change_origin(
                 OriginSource::Import => 0x02,
             });
             output.extend_from_slice(&change_group_id(actors, &origin.group_id)?);
-        }
-        ChangeOrigin::Visibility(origin) => {
-            output.push(match origin.source {
-                OriginSource::Authoring => 0x01,
-                OriginSource::Import => 0x03,
-            });
-            output.extend_from_slice(&change_group_id(actors, &origin.group_id)?);
-            output.extend_from_slice(&change_group_id(actors, &origin.target_group_id)?);
-            output.push(u8::from(origin.visible));
         }
         ChangeOrigin::Recovery(origin) => {
             output.push(0x04);

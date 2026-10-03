@@ -20,10 +20,7 @@ mod text_pages;
 pub(crate) use text_pages::{changes, Located, PageStore, TextRoot};
 
 pub(crate) use author::{group_token, identity_token};
-pub use author::{
-    MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeToken,
-    MergeVisibilityGroup,
-};
+pub use author::{MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeToken};
 pub(crate) use author::{MergeFieldDraft, MergeScalarSelector};
 pub(crate) use snapshot::Snapshot;
 pub(crate) use state::MergeField;

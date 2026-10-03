@@ -19,7 +19,6 @@ import {
 } from "./value.js";
 
 const OPERATION_ID_BYTES = 25;
-const GROUP_ID_BYTES = 24;
 const ACTOR_BYTES = 16;
 /** A `ScalarId` is an `OperationId` plus its `u16` offset; protocol caps the offset at 32,767. */
 const SCALAR_ID_BYTES = OPERATION_ID_BYTES + 2;
@@ -54,16 +53,10 @@ export const OPERATION_TYPES = [
   "treeInsert",
   "treeMove",
   "treeRetract",
-  "groupVisibilityAssign",
 ] as const;
 
 export type AuthoredOperation =
   | { readonly type: "containerCreate"; readonly kind: number }
-  | {
-      readonly type: "groupVisibilityAssign";
-      readonly groupId: Uint8Array;
-      readonly visible: boolean;
-    }
   | ({ readonly address: Uint8Array | null } & (
       | { readonly type: "cellAssign" | "setAdd" | "setRetract"; readonly value: MergeValue }
       | { readonly type: "countAdd"; readonly delta: bigint }
@@ -231,12 +224,6 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
       if (kind >= CONTAINER_KINDS.length) refuse("unknownTag");
       return { type, kind };
     }
-    case "groupVisibilityAssign": {
-      const groupId = identity(reader, GROUP_ID_BYTES);
-      const visible = reader.byte();
-      if (visible > 0x01) refuse("nonCanonical");
-      return { type, groupId, visible: visible === 0x01 };
-    }
     default:
       break;
   }
@@ -356,8 +343,6 @@ export function encodeAuthored(this: void, operation: AuthoredOperation): Uint8A
   switch (operation.type) {
     case "containerCreate":
       return concat(tag, u8(operation.kind));
-    case "groupVisibilityAssign":
-      return concat(tag, operation.groupId, u8(operation.visible ? 0x01 : 0x00));
     case "cellAssign":
     case "setAdd":
     case "setRetract":

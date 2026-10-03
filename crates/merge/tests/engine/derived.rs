@@ -877,7 +877,7 @@ fn a_mark_toggle_derives_its_range_not_the_text() {
 }
 
 #[test]
-fn text_edit_neighbours_cross_hidden_split_runs_and_retracted_scalars() {
+fn text_edit_neighbours_cross_retracted_split_runs() {
     let mut before = engine(ContainerKind::Text);
     let seed = group(
         ACTOR,
@@ -907,13 +907,17 @@ fn text_edit_neighbours_cross_hidden_split_runs_and_retracted_scalars() {
         ACTOR,
         2,
         vec![seed.id.clone(), branch.id],
-        vec![Operation::GroupVisibilityAssign {
+        vec![Operation::TextRetract {
             id: format!("{ACTOR}:2:0"),
-            group_id: seed.id,
-            visible: false,
+            container_id: "field".to_owned(),
+            scalar_ids: (0..6)
+                .map(|offset| format!("{ACTOR}:1:0/{offset}"))
+                .collect(),
         }],
     );
-    before.deliver(&hide).expect("hide seed but retain anchors");
+    before
+        .deliver(&hide)
+        .expect("retract seed but retain anchors");
     let edit = group(
         ACTOR,
         3,
@@ -937,7 +941,7 @@ fn text_edit_neighbours_cross_hidden_split_runs_and_retracted_scalars() {
         .baseline(std::slice::from_ref(&edit))
         .expect("baseline");
     let mut after = before.clone();
-    after.deliver(&edit).expect("edit after hidden anchor");
+    after.deliver(&edit).expect("edit after retracted anchor");
     let items = after
         .changes()
         .since(&baseline, ordinary(3), 7, Some(&touched_containers(&edit)))

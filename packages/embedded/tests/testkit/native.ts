@@ -98,14 +98,6 @@ const raws = new WeakMap<object, object>();
 interface Testkit {
   testkitLand(table: string, rowId: string, field: string, kind: string, update: Uint8Array): void;
   testkitDraft(table: string, rowId: string, field: string, kind: string, plan: string): string;
-  testkitDraftVisibility(
-    table: string,
-    rowId: string,
-    field: string,
-    kind: string,
-    target: string,
-    visible: boolean,
-  ): string;
 }
 
 function testkit(store: Store<NativeStore>): Testkit {

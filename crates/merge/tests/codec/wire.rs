@@ -415,35 +415,6 @@ mod authoring {
         assert_eq!(result, Err(EncodeError::NonCanonicalScalars));
     }
 
-    #[test]
-    fn a_visibility_control_is_its_own_single_operation_group() {
-        for visible in [false, true] {
-            let frame = encode_group(
-                &header(),
-                &[AuthoredOperation::GroupVisibilityAssign {
-                    group: [0x44; 24],
-                    visible,
-                }],
-            )
-            .expect("encodes");
-            let decoded = decode_group(&frame).expect("decodes");
-            assert_eq!(decoded.operations.len(), 1);
-            let Operation::GroupVisibilityAssign {
-                group_id,
-                visible: decoded_visible,
-                ..
-            } = &decoded.operations[0]
-            else {
-                panic!("a visibility control is the only operation in its group");
-            };
-            assert_eq!(*decoded_visible, visible);
-            assert_eq!(
-                group_id,
-                "44444444444444444444444444444444:4919131752989213764"
-            );
-        }
-    }
-
     /// Every container kind the grammar has, written and read back.
     ///
     /// A create carries its kind and nothing else, so a decoder that collapsed two kinds into one

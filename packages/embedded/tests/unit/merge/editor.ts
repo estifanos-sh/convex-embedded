@@ -71,16 +71,6 @@ test("an editor with no edit opens no group, and a refused verb stages nothing",
   expect(doc.empty).toBe(true);
 });
 
-test("a visibility edit is its own group: no other edit shares it", async () => {
-  const { editor: text } = editor("text");
-  const target = Token.group(scope, new Uint8Array(24).fill(1));
-  const assigned = await text.group.visibility.assign({ targetGroupId: target, visible: false });
-  expect(assigned).toEqual(Token.identity("operation", scope, raw(0)));
-  await expect(text.insert({ at: { type: "end" }, text: "x" })).rejects.toThrow(
-    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
-  );
-});
-
 test("locate reads the field through the port, and refuses a container this editor created", async () => {
   const { read, editor: doc } = editor();
   await doc.text.locate({ target: doc.root as never, index: 2 }).catch(() => undefined);

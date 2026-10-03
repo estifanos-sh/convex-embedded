@@ -274,14 +274,6 @@ fn hello(store: &EmbeddedStore) -> storage::MergeToken {
     drafted.group_id
 }
 
-fn visibility(target: &Value, visible: bool, commands: &Value) -> String {
-    json!({
-        "commands": commands, "result": {"type": "null"},
-        "visibility": {"target": target, "visible": visible},
-    })
-    .to_string()
-}
-
 #[test]
 fn the_writer_names_the_group_its_committed_plan_authors_and_refuses_one_it_moved_past() {
     let store = store("edit-writer.db");
@@ -318,72 +310,20 @@ fn the_writer_names_the_group_its_committed_plan_authors_and_refuses_one_it_move
 }
 
 #[test]
-fn a_visibility_plan_hides_and_shows_its_target_by_either_token_spelling() {
-    let store = store("edit-visibility.db");
-    let target = hello(&store);
-    let base64 = serde_json::to_value(&target).expect("token");
-    assert!(base64["bytes"].is_string());
-    let array = json!({"bytes": target.bytes, "key": target.key});
-    assert!(array["bytes"].is_array());
-
-    let hide = |spelled: &Value, visible: bool| {
-        op(
-            "n1",
-            "body",
-            MergeOperation::Plan {
-                plan: visibility(spelled, visible, &json!([])),
-                group: None,
-            },
-        )
-    };
-    commit(&store, vec![hide(&base64, false)]).expect("hide");
-    assert_eq!(text(&store), "");
-    commit(&store, vec![hide(&array, true)]).expect("show");
-    assert_eq!(text(&store), "hello");
-
-    let beside = op(
-        "n1",
-        "body",
-        MergeOperation::Plan {
-            plan: visibility(&base64, false, &insert("!")),
-            group: None,
-        },
-    );
-    assert!(
-        commit(&store, vec![beside]).is_err(),
-        "a visibility edit is a group of its own"
-    );
-    let malformed = op(
-        "n1",
-        "body",
-        MergeOperation::Plan {
-            plan: visibility(&json!({"bytes": 7, "key": target.key}), false, &json!([])),
-            group: None,
-        },
-    );
-    assert!(commit(&store, vec![malformed]).is_err());
-    assert_eq!(text(&store), "hello");
-}
-
-#[test]
 fn a_preview_of_a_writer_bound_plan_authors_as_that_group() {
     let store = store("edit-preview.db");
-    let target = hello(&store);
+    hello(&store);
     let writer = store
         .merge()
         .author()
         .writer(request("body", MergeFieldKind::Text))
         .expect("writer");
     let at = storage::FieldAt::new("notes", "n1", "body");
-    let hide = op(
+    let bang = op(
         "n1",
         "body",
         MergeOperation::Plan {
-            plan: visibility(
-                &serde_json::to_value(&target).expect("token"),
-                false,
-                &json!([]),
-            ),
+            plan: plan(&insert("!")),
             group: Some(writer.group),
         },
     );
@@ -391,13 +331,13 @@ fn a_preview_of_a_writer_bound_plan_authors_as_that_group() {
         &store
             .merge()
             .value()
-            .read(&at, &[hide])
+            .read(&at, &[bang])
             .expect("preview")
             .expect("value")
             .into_json(),
     )
     .expect("json");
-    assert_eq!(previewed, json!(""));
+    assert_eq!(previewed, json!("hello!"));
     assert_eq!(text(&store), "hello");
 
     let preview = |group: Option<Vec<u8>>| {

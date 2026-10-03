@@ -24,6 +24,7 @@ use crate::protocol::{
 use crate::{ContainerId, GroupId, OperationId};
 
 mod admission;
+mod group;
 pub use admission::Refusal;
 mod bind;
 mod change;
@@ -34,7 +35,6 @@ pub(crate) mod context;
 mod contributions;
 pub use context::{empty_context_root, rescoped_roots};
 mod fold;
-mod group;
 mod later;
 pub use later::Later;
 mod materialized;
@@ -79,7 +79,7 @@ use sequence::SequenceState;
 use state::{CellState, CountState, MapState, SetState};
 use text::{MarkWindow, TextSegment, TextState};
 use tree::TreeState;
-use view::{Author, Controls};
+use view::Author;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContainerActivity {
@@ -307,8 +307,7 @@ fn implied_kind(operation: &Operation) -> Option<ContainerKind> {
         | Operation::SequenceRetract { .. }
         | Operation::TreeInsert { .. }
         | Operation::TreeMove { .. }
-        | Operation::TreeRetract { .. }
-        | Operation::GroupVisibilityAssign { .. } => None,
+        | Operation::TreeRetract { .. } => None,
     }
 }
 
@@ -422,13 +421,6 @@ pub struct Engine {
     reachable: PersistentMap<String, Arc<GroupRecord>>,
     order: PersistentVector<Arc<GroupRecord>>,
     symbolic_names: bool,
-    /// The winning `GroupVisibilityAssign` per target group.
-    controls: PersistentMap<String, (Priority, bool)>,
-    /// Every visibility assignment per target group, so an author's view of a group is decided by
-    /// the assignments that author had merged.
-    assignments: Controls,
-    /// Groups whose operations are currently counted.
-    registered: PersistentSet<String>,
     coverage: PersistentMap<String, Vec<String>>,
     windows: PersistentMap<String, Arc<MarkWindow>>,
     /// Marks whose named run skips a scalar their author held: admitted, applying nothing.
@@ -490,9 +482,6 @@ impl Engine {
             reachable: PersistentMap::new(),
             order: PersistentVector::new(),
             symbolic_names: false,
-            controls: PersistentMap::new(),
-            assignments: Controls::new(),
-            registered: PersistentSet::new(),
             coverage: PersistentMap::new(),
             windows: PersistentMap::new(),
             skipped: PersistentMap::new(),
@@ -588,17 +577,17 @@ impl Engine {
         }
     }
 
+    /// One applied group by its wire identity.
+    #[must_use]
+    pub fn group<'a>(&'a self, id: &'a GroupId) -> group::Group<'a> {
+        group::Group { engine: self, id }
+    }
+
     /// The witness of [`Self::context_root`] a group `actor` authors here carries: against the
     /// nearest base this engine holds, so its size is what changed since, not the clock's width.
     #[must_use]
     pub fn context_witness(&self, actor: &[u8; 16]) -> Option<crate::witness::Witness> {
         self.context.witness(actor)
-    }
-
-    /// One applied group by its wire identity.
-    #[must_use]
-    pub fn group<'a>(&'a self, id: &'a GroupId) -> group::Group<'a> {
-        group::Group { engine: self, id }
     }
 
     /// One root or created container by its name.

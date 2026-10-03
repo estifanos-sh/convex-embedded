@@ -10,7 +10,6 @@ import {
   ACTOR,
   engineOf,
   frame,
-  groupId,
   HIGH,
   holds,
   LOW,
@@ -62,10 +61,6 @@ const seeded = frame(
   ],
 );
 const after: ContextLeaf[] = [{ actor: ACTOR, counter: 0n, height: 1n }];
-const later = (actor: Uint8Array, counter: bigint): ContextLeaf[] => [
-  ...after,
-  { actor, counter, height: 2n },
-];
 
 const left = (anchor: Uint8Array | "start"): Boundary => ({ affinity: "left", anchor });
 const right = (anchor: Uint8Array | "end"): Boundary => ({ affinity: "right", anchor });
@@ -221,21 +216,6 @@ describe("sequence range requirements", () => {
     expect(listed(phantom).join("")).toBe("abxcd");
     expect(admitted(empty, phantom)).toBe(false);
     expect(admitted(sequenceRange(left(b), right(b), []))).toBe(false);
-  });
-
-  test("a hidden member leaves the range; a hidden boundary cannot be located", () => {
-    const x = operationId(OTHER, 0n, 0);
-    const added = frame(OTHER, 0n, after, [
-      { type: "sequenceInsert", address: LIST, after: b, value: text("x") },
-    ]);
-    const hide = frame(OTHER, 1n, later(OTHER, 0n), [
-      { type: "groupVisibilityAssign", groupId: groupId(OTHER, 0n), visible: false },
-    ]);
-    const withX = sequenceRange(left(a), right(d), [b, x, c]);
-    expect(admitted(withX, added)).toBe(true);
-    expect(admitted(withX, added, hide)).toBe(false);
-    expect(admitted(sequenceRange(left(x), right(d), [c]), added)).toBe(true);
-    expect(admitted(sequenceRange(left(x), right(d), [c]), added, hide)).toBe(false);
   });
 
   test("boundaries from another container, a wrong kind, or an unknown anchor refuse", () => {

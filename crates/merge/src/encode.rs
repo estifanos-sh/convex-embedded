@@ -9,7 +9,6 @@ use crate::token::{PositionAffinity, PositionAnchor};
 
 const OPERATION_ID_BYTES: usize = 25;
 const SCALAR_ID_BYTES: usize = 27;
-const GROUP_ID_BYTES: usize = 24;
 /// The largest scalar offset one insertion may hold, so an insertion holds at most one more.
 const MAX_INSERTED_SCALARS_MINUS_ONE: u16 = 32_767;
 
@@ -99,10 +98,6 @@ pub enum AuthoredOperation {
         scalars: Vec<[u8; 27]>,
         key: String,
         affinity: TextMarkAffinity,
-    },
-    GroupVisibilityAssign {
-        group: [u8; GROUP_ID_BYTES],
-        visible: bool,
     },
     /// Admission refuses the group unless the selected slot still holds exactly the contribution
     /// the author observed, or still holds none. It changes no state, so it trails every
@@ -351,10 +346,6 @@ fn identity_bytes(text: &str) -> [u8; OPERATION_ID_BYTES] {
     out
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm per operation kind; the match is the wire encoding table"
-)]
 fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<(), EncodeError> {
     match operation {
         AuthoredOperation::ContainerCreate { kind } => {
@@ -448,11 +439,6 @@ fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<
             scalar_ids(scalars, out)?;
             framed(key.as_bytes(), out);
             out.push(affinity_bits(*affinity));
-        }
-        AuthoredOperation::GroupVisibilityAssign { group, visible } => {
-            out.push(0x11);
-            out.extend_from_slice(group);
-            out.push(u8::from(*visible));
         }
         AuthoredOperation::Require { .. } => encode_requirement(operation, out),
     }

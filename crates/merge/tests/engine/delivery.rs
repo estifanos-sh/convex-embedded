@@ -20,69 +20,6 @@ fn counter(id: &str, delta: &str) -> Group {
     }
 }
 
-fn owner_publication(
-    id: &str,
-    counter: &str,
-    dependencies: Vec<String>,
-    container_id: &str,
-    child_id: &str,
-) -> Group {
-    let owner = format!("{id}:1");
-    Group {
-        lineage: [0; 32],
-        id: id.to_owned(),
-        actor_id: "alice".to_owned(),
-        counter: counter.to_owned(),
-        epoch: "1".to_owned(),
-        dependency_group_ids: dependencies,
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations: vec![
-            Operation::ContainerCreate {
-                id: child_id.to_owned(),
-                kind: ContainerKind::Map,
-                owner: ContainerOwner {
-                    operation_id: owner.clone(),
-                    path: Vec::new(),
-                },
-            },
-            Operation::MapAssign {
-                id: owner,
-                container_id: container_id.to_owned(),
-                key: "child".to_owned(),
-                value: CanonicalValue::Container {
-                    container_id: child_id.to_owned(),
-                    kind: ContainerKind::Map,
-                },
-            },
-        ],
-    }
-}
-
-fn visibility(
-    id: &str,
-    counter: &str,
-    dependencies: Vec<String>,
-    group_id: &str,
-    visible: bool,
-) -> Group {
-    Group {
-        lineage: [0; 32],
-        id: id.to_owned(),
-        actor_id: "alice".to_owned(),
-        counter: counter.to_owned(),
-        epoch: "1".to_owned(),
-        dependency_group_ids: dependencies,
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations: vec![Operation::GroupVisibilityAssign {
-            id: format!("{id}:0"),
-            group_id: group_id.to_owned(),
-            visible,
-        }],
-    }
-}
-
 /// The engine has to be able to live wherever the store puts it, and a reference count that
 /// pins it to one thread is the kind of thing only a compile-time check catches.
 #[test]
@@ -152,47 +89,6 @@ fn an_untouched_root_still_reads_as_its_empty_value() {
             "st": { "kind": "set", "values": [] },
         })
     );
-}
-
-#[test]
-fn owner_publication_reactivates_nested_containers_after_visibility_changes() {
-    let roots = vec![Container {
-        id: "root".to_owned(),
-        kind: ContainerKind::Map,
-    }];
-    let first = owner_publication("alice:1", "1", Vec::new(), "root", "first");
-    let second = owner_publication("alice:2", "2", vec![first.id.clone()], "first", "second");
-    let third = owner_publication("alice:3", "3", vec![second.id.clone()], "second", "third");
-    let hide = visibility("alice:4", "4", vec![third.id.clone()], &first.id, false);
-    let reveal = visibility("alice:5", "5", vec![hide.id.clone()], &first.id, true);
-    let mut engine = Engine::new("1", &roots).expect("engine opens");
-    for group in [&first, &second, &third] {
-        engine
-            .deliver(group)
-            .expect("nested owner publication delivers");
-    }
-    for id in ["first", "second", "third"] {
-        assert_eq!(
-            engine.container(id).activity(),
-            Some(ContainerActivity::Active)
-        );
-    }
-    engine.deliver(&hide).expect("hide delivers");
-    assert_eq!(engine.container("first").activity(), None);
-    for id in ["second", "third"] {
-        assert_eq!(
-            engine.container(id).activity(),
-            Some(ContainerActivity::Dormant)
-        );
-    }
-    engine.deliver(&reveal).expect("reveal delivers");
-    for id in ["first", "second", "third"] {
-        assert_eq!(
-            engine.container(id).activity(),
-            Some(ContainerActivity::Active),
-            "{id} after reveal"
-        );
-    }
 }
 
 /// Delivery order is the transport's, not the history's: a group whose cause has not arrived
@@ -419,7 +315,7 @@ impl Rng {
     }
 }
 
-/// Activation follows a tree's nodes as they are inserted, moved, retracted, hidden and revealed:
+/// Activation follows a tree's nodes as they are inserted, moved and retracted:
 /// what it says about each node's container must be what the rendered tree says about the node,
 /// under every one of those operations and in every order the deliveries land.
 #[test]
@@ -494,19 +390,12 @@ fn activation_agrees_with_the_rendered_tree_under_random_editing() {
                     parent_node_id: parent,
                     after_position_id: anchor,
                 }]
-            } else if choice < 9 {
+            } else {
                 let (node, _) = nodes[rng.below(nodes.len())].clone();
                 vec![Operation::TreeRetract {
                     id: format!("{group_id}:0"),
                     container_id: "tree".to_owned(),
                     node_id: node,
-                }]
-            } else {
-                let target = groups[rng.below(groups.len())].id.clone();
-                vec![Operation::GroupVisibilityAssign {
-                    id: format!("{group_id}:0"),
-                    group_id: target,
-                    visible: rng.below(2) == 0,
                 }]
             };
             let mut group = group(

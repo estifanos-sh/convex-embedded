@@ -93,17 +93,6 @@ fn a_scalar_selection_travels_as_runs_and_is_bounded() {
     assert_eq!(retracts, [&named(&[3]), &named(&[0, 1, 2, 4, 5])]);
 }
 
-fn header(actor: [u8; 16], counter: u64) -> GroupHeader {
-    GroupHeader {
-        lineage: [0; 32],
-        actor,
-        counter,
-        epoch: 4,
-        context_root: [0x41; 32],
-        witness: merge::witness::Witness::default(),
-    }
-}
-
 fn tree_author() -> (Author, merge::ContainerId) {
     let mut author = author();
     let tree = author.container_create(ContainerKind::Tree).expect("tree");
@@ -192,38 +181,6 @@ fn a_scalar_selection_at_the_bound_is_looked_up() {
         author.text_retract(Some(&text), &at_bound),
         Err(merge::EncodeError::InvalidReference)
     );
-}
-
-fn earlier_group(actor: [u8; 16], counter: u64) -> merge::GroupId {
-    let mut author = Author::new(
-        header(actor, counter),
-        ContainerKind::Map,
-        std::sync::Arc::new(author::Observed::default()),
-    )
-    .expect("group author");
-    author
-        .map_assign(None, "key", string("value"))
-        .expect("assign");
-    author.finish().expect("earlier group").group_id
-}
-
-/// A visibility group shows or hides only an earlier group of its own actor.
-#[test]
-fn a_visibility_group_may_target_an_earlier_group_of_its_actor() {
-    let target = earlier_group([0x31; 16], 8);
-    assert!(merge::AuthoredGroup::visibility(&header([0x31; 16], 9), &target, false).is_ok());
-}
-
-#[test]
-fn a_visibility_group_may_not_target_its_own_counter() {
-    let target = earlier_group([0x31; 16], 9);
-    assert!(merge::AuthoredGroup::visibility(&header([0x31; 16], 9), &target, false).is_err());
-}
-
-#[test]
-fn a_visibility_group_may_not_target_another_actors_group() {
-    let target = earlier_group([0x32; 16], 8);
-    assert!(merge::AuthoredGroup::visibility(&header([0x31; 16], 9), &target, false).is_err());
 }
 
 /// `cell_require` makes the group conditional on the cell's current contribution: the frame

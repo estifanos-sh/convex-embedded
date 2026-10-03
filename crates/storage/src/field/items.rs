@@ -15,7 +15,6 @@ use merge::change::{
     RecoveryTag, RefusalRemoveTag, ResetChange, ResetTag, RestoreOrigin, RestoreTag, ScalarRun,
     SequenceChange, SequenceEntry, SequenceTag, SetChange, SetTag, TextChange, TextMarkChange,
     TextMarkEntry, TextMarkTag, TextRun, TextTag, TreeChange, TreeEntry, TreeTag,
-    VisibilityKindTag, VisibilityOrigin,
 };
 use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry};
 
@@ -155,12 +154,6 @@ impl ChangeItems {
                 .int(0)
                 .flag(origin.source == OriginSource::Import)
                 .text(&origin.group_id),
-            ChangeOrigin::Visibility(origin) => record
-                .int(1)
-                .flag(origin.source == OriginSource::Import)
-                .text(&origin.group_id)
-                .text(&origin.target_group_id)
-                .flag(origin.visible),
             ChangeOrigin::Recovery(origin) => record.int(2).text(&origin.group_id),
             ChangeOrigin::Restore(origin) => record
                 .int(3)
@@ -283,13 +276,6 @@ impl ChangeItems {
                 source: source(values.flag()?),
                 group_kind: OrdinaryKindTag::Ordinary,
                 group_id: values.text()?,
-            }),
-            1 => ChangeOrigin::Visibility(VisibilityOrigin {
-                source: source(values.flag()?),
-                group_kind: VisibilityKindTag::Visibility,
-                group_id: values.text()?,
-                target_group_id: values.text()?,
-                visible: values.flag()?,
             }),
             2 => ChangeOrigin::Recovery(RecoveryOrigin {
                 tag: RecoveryTag::Recovery,

@@ -183,7 +183,7 @@ fn insert_at(id: &str, after: Option<&str>, text: &str) -> Operation {
 }
 
 /// Every delivery order of concurrent insertions landing in a gap whose order labels have run
-/// out, beside hidden and retracted siblings, renders one text: a first group writes enough
+/// out, beside retracted siblings, renders one text: a first group writes enough
 /// insertions at the document's start to exhaust the labels there and relabel them.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release relabel sweep")]
@@ -217,10 +217,10 @@ fn concurrent_insertions_converge_across_relabel_windows() {
         group(
             "b:2",
             &["b:1"],
-            vec![Operation::GroupVisibilityAssign {
+            vec![Operation::TextRetract {
                 id: "b:2:0".to_owned(),
-                group_id: "b:1".to_owned(),
-                visible: false,
+                container_id: "text".to_owned(),
+                scalar_ids: (0..6).map(|offset| format!("b:1:0/{offset}")).collect(),
             }],
         ),
     ];

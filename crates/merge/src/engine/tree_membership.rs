@@ -11,9 +11,10 @@
 //! - otherwise the greedy is rerun over those trees, grown by any tree it joins.
 //!
 //! A placement whose anchor is not a placement under the same parent anchors nothing and renders
-//! nowhere, as the walk that never reaches it. What stays out of reach — a hidden anchor with
-//! placements after it, a hidden insert, a second insert of one node, a move before its node's
-//! insert — falls back to the derived topology until the next visibility change rebuilds this.
+//! nowhere, as the walk that never reaches it. What stays out of reach — an anchor its container's
+//! activity took out with placements after it, an insert taken out, a second insert of one node, a
+//! move before its node's insert — falls back to the derived topology until the next activity
+//! change rebuilds this.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

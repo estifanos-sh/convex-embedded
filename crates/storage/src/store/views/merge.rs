@@ -10,7 +10,6 @@ scoped! {
     Effect,
     Change,
     Author,
-    Visibility,
     Materialization,
     ProjectedValue,
     Observation,
@@ -23,7 +22,6 @@ subviews!(Merge {
     effect: Effect,
     change: Change,
     author: Author,
-    visibility: Visibility,
     materialization: Materialization,
     value: ProjectedValue,
     observation: Observation,
@@ -242,80 +240,6 @@ impl Author<'_> {
                     lineage: scope.lineage_key,
                     epoch: reservation.epoch,
                 })
-            })
-        })
-    }
-}
-
-impl Visibility<'_> {
-    pub fn encode(
-        &self,
-        request: crate::field::MergeFieldAuthorRequest,
-        target_group: &crate::field::MergeToken,
-        visible: bool,
-    ) -> Result<crate::field::MergeVisibilityGroup, StorageError> {
-        self.store.read(|txn| {
-            let field = txn.store().merge_author_field(request)?;
-            let scope = txn.atomic(|| txn.merge_lineage_ensure(&field.at()))?;
-            let reservation = txn.merge_writer_reserve_field(&field.at(), field.kind)?;
-            let manifest = txn.merge_manifest_read(&field.at())?.ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "merge visibility reservation has no manifest".to_owned(),
-                )
-            })?;
-            if manifest.epoch != reservation.epoch
-                || i64::try_from(scope.epoch).ok() != Some(manifest.epoch)
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "merge visibility reservation no longer matches its field epoch".to_owned(),
-                ));
-            }
-            let decoded = target_group.group(scope).map_err(|refusal| {
-                StorageError::Unsatisfiable(format!("merge visibility target token: {refusal}"))
-            })?;
-            let target = decoded.group_id().map_err(StorageError::Unsatisfiable)?;
-            let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
-                StorageError::Unsatisfiable("merge writer reservation actor is invalid".to_owned())
-            })?;
-            let authored = txn.merge_field_current_read(&manifest, |doc| {
-                doc.with_materialized_engine(field.kind, |engine| {
-                    if engine.group(&target).ordinary() {
-                        Ok(())
-                    } else {
-                        Err(StorageError::Unsatisfiable(
-                            "merge visibility target is not a prior ordinary group".to_owned(),
-                        ))
-                    }
-                })?;
-                let epoch = doc.authoring_epoch(scope.epoch)?;
-                let (context_root, witness) = doc.author_context(field.kind, epoch, &actor)?;
-                let authored = merge::AuthoredGroup::visibility(
-                    &merge::GroupHeader {
-                        lineage: doc.lineage(),
-                        actor,
-                        counter: reservation.counter,
-                        epoch,
-                        context_root,
-                        witness,
-                    },
-                    &target,
-                    visible,
-                )
-                .map_err(StorageError::from)?;
-                doc.validate_group(field.kind, authored.frame())?;
-                Ok(authored)
-            })?;
-            let operation_id = authored.operation_ids.first().ok_or_else(|| {
-                StorageError::Unsatisfiable("merge visibility group is empty".to_owned())
-            })?;
-            Ok(crate::field::MergeVisibilityGroup {
-                group_id: crate::field::group_token(scope, &authored.group_id)?,
-                operation_id: crate::field::identity_token(
-                    scope,
-                    merge::token::IdentityKind::Operation,
-                    operation_id,
-                )?,
-                update: authored.frame().to_vec(),
             })
         })
     }

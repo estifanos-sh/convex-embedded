@@ -18,7 +18,6 @@ use merge::change::{
     RecoveryTag, RefusalRemoveTag, ResetChange, ResetTag, RestoreOrigin, RestoreTag, ScalarRun,
     SequenceChange, SequenceEntry, SequenceTag, SetChange, SetTag, TextChange, TextMarkChange,
     TextMarkEntry, TextMarkTag, TextRun, TextTag, TreeChange, TreeEntry, TreeTag,
-    VisibilityKindTag, VisibilityOrigin,
 };
 use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry};
 use storage::testkit::{Canonical, ChangeItems};
@@ -63,25 +62,18 @@ fn address(tc: &TestCase) -> ChangeAddress {
 }
 
 fn origin(tc: &TestCase) -> ChangeOrigin {
-    match tc.draw(gs::integers::<u8>().max_value(4)) {
+    match tc.draw(gs::integers::<u8>().max_value(3)) {
         0 => ChangeOrigin::Ordinary(OrdinaryOrigin {
             source: source(tc),
             group_kind: OrdinaryKindTag::Ordinary,
             group_id: text(tc),
         }),
-        1 => ChangeOrigin::Visibility(VisibilityOrigin {
-            source: source(tc),
-            group_kind: VisibilityKindTag::Visibility,
-            group_id: text(tc),
-            target_group_id: text(tc),
-            visible: tc.draw(gs::booleans()),
-        }),
-        2 => ChangeOrigin::Recovery(RecoveryOrigin {
+        1 => ChangeOrigin::Recovery(RecoveryOrigin {
             tag: RecoveryTag::Recovery,
             group_id: text(tc),
             action: RefusalRemoveTag::RefusalRemove,
         }),
-        3 => ChangeOrigin::Restore(RestoreOrigin {
+        2 => ChangeOrigin::Restore(RestoreOrigin {
             tag: RestoreTag::Restore,
             previous_epoch: text(tc),
             epoch: text(tc),

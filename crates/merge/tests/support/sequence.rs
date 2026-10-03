@@ -218,30 +218,3 @@ pub(crate) fn fork(size: usize) -> Sequence {
     }
     sequence
 }
-
-/// `size` appended elements, a group retracting a batch of them, and that group hidden again:
-/// the retracted elements come back.
-pub(crate) fn resurrection(size: usize) -> Sequence {
-    let mut sequence = Sequence::appended(size);
-    let retracted = (0..BATCH)
-        .map(|at| AuthoredOperation::SequenceRetract {
-            container: None,
-            element: merge::raw_position(&sequence.placements[at * (size / BATCH)]).unwrap(),
-        })
-        .collect::<Vec<_>>();
-    let group = sequence.push(&retracted);
-    let target = merge::raw_position(&format!("{group}:0")).unwrap();
-    let mut hidden = [0; 24];
-    hidden.copy_from_slice(&target[..24]);
-    sequence.push(&[AuthoredOperation::GroupVisibilityAssign {
-        group: hidden,
-        visible: false,
-    }]);
-    let (length, _) = sequence
-        .engine
-        .materialized()
-        .sequence_page("", 0, 0)
-        .unwrap();
-    assert_eq!(length, size, "every retracted element came back");
-    sequence
-}

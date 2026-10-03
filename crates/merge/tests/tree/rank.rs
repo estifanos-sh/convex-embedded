@@ -1,5 +1,5 @@
-//! A tree parent's pages and its children's stable positions are read by rank: retracted and
-//! hidden children weigh nothing, so neither their count nor the subtrees under them reach a
+//! A tree parent's pages and its children's stable positions are read by rank: retracted
+//! children weigh nothing, so neither their count nor the subtrees under them reach a
 //! read's work.
 
 use merge::protocol::{CanonicalValue, Container, ContainerKind, Group, Operation};
@@ -99,22 +99,6 @@ impl Forest {
             });
         }
     }
-
-    fn hide(&mut self, groups: &[String]) {
-        for batch in groups.chunks(BATCH) {
-            self.deliver(|id| {
-                batch
-                    .iter()
-                    .enumerate()
-                    .map(|(ordinal, group)| Operation::GroupVisibilityAssign {
-                        id: format!("{id}:{ordinal}"),
-                        group_id: group.clone(),
-                        visible: false,
-                    })
-                    .collect()
-            });
-        }
-    }
 }
 
 /// `size` root children, every one but the newest and oldest `EDGE` taken out of the rendering
@@ -171,33 +155,6 @@ fn retracted(forest: &mut Forest, size: usize) {
     forest.retract(&middle);
 }
 
-/// Every group whose inserts all fall in the middle hidden, and the middle's other nodes (those
-/// sharing a group with a rendered one, as the one created `EDGE`th does) retracted.
-fn hidden(forest: &mut Forest, size: usize) {
-    let (mut groups, mut nodes) = (Vec::new(), Vec::new());
-    for (at, group) in forest.groups.iter().enumerate() {
-        if at < EDGE || at >= size - EDGE {
-            continue;
-        }
-        let first = forest.groups.iter().position(|each| each == group).unwrap();
-        let last = forest
-            .groups
-            .iter()
-            .rposition(|each| each == group)
-            .unwrap();
-        if first >= EDGE && last < size - EDGE {
-            if groups.last() != Some(group) {
-                groups.push(group.clone());
-            }
-        } else {
-            nodes.push(forest.nodes[at].clone());
-        }
-    }
-    assert_ne!(groups.len(), 0);
-    forest.hide(&groups);
-    forest.retract(&nodes);
-}
-
 /// Work stays within the smallest scale's but for a seek's depth for each doubling and two
 /// chunks' worth of entries; bytes within twice the smallest scale's.
 fn flat(label: &str, measured: &[(usize, usize)]) {
@@ -224,11 +181,6 @@ fn retracted_children_weigh_nothing_in_pages_and_positions() {
         "retracted",
         &SCALES.map(|size| across(size, retracted, size / 2)),
     );
-}
-
-#[test]
-fn hidden_children_weigh_nothing_in_pages_and_positions() {
-    flat("hidden", &SCALES.map(|size| across(size, hidden, EDGE)));
 }
 
 /// A retracted root child holding a subtree of `size` nodes beside `EDGE` rendered children on

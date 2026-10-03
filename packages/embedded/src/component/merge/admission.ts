@@ -156,10 +156,6 @@ export class Admission {
       if (operation !== null && operation !== ROOT) ids.add(groupOf(operation));
     };
     for (const operation of group.operations) {
-      if (operation.type === "groupVisibilityAssign") {
-        ids.add(operation.groupId);
-        continue;
-      }
       if ("containerId" in operation) name(operation.containerId);
       const value = owned(operation);
       if (value !== undefined) for (const id of references(value)) name(id);
@@ -297,15 +293,6 @@ export class Admission {
   /** The first law the author's group breaks, or `undefined` when it may be admitted. */
   #laws(author: Author, later: ReadonlySet<string>): AdmissionCode | undefined {
     const { group } = author;
-    const controls = group.operations.filter(
-      (operation) => operation.type === "groupVisibilityAssign",
-    );
-    if (controls.length > 0) {
-      const [control] = controls;
-      return controls.length === 1 && group.operations.length === 1 && control !== undefined
-        ? this.#control(author, control, later)
-        : "mixedVisibilityGroup";
-    }
     for (const [ordinal, operation] of group.operations.entries()) {
       const code = this.#operation(author, { group, ordinal, operation });
       if (code !== undefined) return code;
@@ -315,21 +302,6 @@ export class Admission {
     const nesting = nestingOf(group, this.#history);
     if (nesting.unknown) throw new Unanswerable();
     return nesting.exceeds ? "limitExceeded" : undefined;
-  }
-
-  #control(
-    author: Author,
-    control: OperationOf<"groupVisibilityAssign">,
-    later: ReadonlySet<string>,
-  ): AdmissionCode | undefined {
-    if (later.has(control.groupId)) return "noncausalReference";
-    const target = this.#placed(control.groupId);
-    if (target === undefined) return "unknownReference";
-    if (target.operations.some((fact) => fact.type === "groupVisibilityAssign")) {
-      return "referenceKindMismatch";
-    }
-    if (target.actorId !== author.group.actorId) return "crossActorVisibility";
-    return seen(author, target) ? undefined : "noncausalReference";
   }
 
   #placed(groupId: string): Known | undefined {

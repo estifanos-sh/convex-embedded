@@ -385,39 +385,6 @@ impl Store {
         .to_string())
     }
 
-    /// Drafts one visibility group, as `testkitDraft` drafts a plan's.
-    #[napi(js_name = "testkitDraftVisibility")]
-    pub fn testkit_draft_visibility(
-        &self,
-        table: String,
-        row_id: String,
-        field: String,
-        kind: String,
-        target: String,
-        visible: bool,
-    ) -> napi::Result<String> {
-        let request = storage::MergeFieldAuthorRequest {
-            table,
-            row_id,
-            field,
-            kind: field_kind(&kind)?,
-        };
-        let target: storage::MergeToken = serde_json::from_str(&target)
-            .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-        let store = self.lane.store()?;
-        let group = store
-            .merge()
-            .visibility()
-            .encode(request, &target, visible)
-            .map_err(storage_error)?;
-        Ok(serde_json::json!({
-            "groupId": { "bytes": group.group_id.bytes, "key": group.group_id.key },
-            "result": { "bytes": group.operation_id.bytes, "key": group.operation_id.key },
-            "update": merge::bytes::hex(&group.update),
-        })
-        .to_string())
-    }
-
     /// Lands an update another replica authored in one field of this store, as the group a pull
     /// delivers: the storage tests' stand-in for the deployment carrying it here.
     #[napi(js_name = "testkitLand")]

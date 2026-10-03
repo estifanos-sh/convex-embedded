@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// Every container ever created and, for the ordered kinds, every placement ever authored in
-/// them — retracted and hidden ones included, since a later group may still anchor on them. An
+/// them — retracted ones included, since a later group may still anchor on them. An
 /// element or node is named by the placement that last placed it, which is what a reader hands
 /// out as its position.
 #[derive(Clone)]

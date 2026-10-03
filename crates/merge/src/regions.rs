@@ -272,16 +272,21 @@ impl Regions {
                     .map(drop)
             }),
             _ if lag => None,
-            _ => {
-                // The base run is never hidden: it places the region, and in a document it
-                // publishes the text.
-                let target = region.groups[1 + usize::from(at) * (region.groups.len() - 1) / 256];
-                self.visibility(&target, extent % 3 == 0)
-            }
+            _ => self.write(who, lag, |author, text| {
+                author
+                    .text_mark_retract(
+                        text.as_ref(),
+                        &run,
+                        KEYS[usize::from(detail) % KEYS.len()],
+                        TextMarkAffinity {
+                            start: affinity(8),
+                            end: affinity(16),
+                        },
+                    )
+                    .map(drop)
+            }),
         };
-        // A visibility group is never a target: a control over a control is refused, and the
-        // lead writer's chain would stall behind it.
-        if let Some((group, ())) = written.filter(|_| who == 0 && action % 5 != 4) {
+        if let Some((group, ())) = written.filter(|_| who == 0) {
             region.groups.push(group);
         }
     }
@@ -324,13 +329,6 @@ impl Regions {
         let result = edit(&mut author, self.text).ok()?;
         let authored = author.finish().ok()?;
         self.publish(who, &authored).map(|group| (group, result))
-    }
-
-    fn visibility(&mut self, target: &GroupId, visible: bool) -> Option<(GroupId, ())> {
-        Self::learn(&mut self.writers[0], &self.frames, self.frames.len());
-        let header = self.header(&self.writers[0], 0)?;
-        let authored = AuthoredGroup::visibility(&header, target, visible).ok()?;
-        self.publish(0, &authored).map(|group| (group, ()))
     }
 
     fn publish(&mut self, who: usize, authored: &AuthoredGroup) -> Option<GroupId> {

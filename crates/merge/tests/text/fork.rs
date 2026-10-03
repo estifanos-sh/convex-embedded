@@ -127,30 +127,6 @@ fn a_text_fork_isolatedly_rewires_chunk_boundaries_and_old_anchors() {
     fork.deliver(&anchored)
         .expect("an insertion after a retracted old scalar delivers");
 
-    let hide = group(
-        "alice",
-        5,
-        vec![anchored.id.clone()],
-        vec![Operation::GroupVisibilityAssign {
-            id: "alice:5:0".to_owned(),
-            group_id: seed.id.clone(),
-            visible: false,
-        }],
-    );
-    let show = group(
-        "alice",
-        6,
-        vec![hide.id.clone()],
-        vec![Operation::GroupVisibilityAssign {
-            id: "alice:6:0".to_owned(),
-            group_id: seed.id,
-            visible: true,
-        }],
-    );
-    fork.deliver(&hide).expect("cross-chunk visibility hides");
-    fork.deliver(&show)
-        .expect("cross-chunk visibility restores");
-
     assert_eq!(
         serde_json::to_vec(&base.observe()).expect("base observation encodes"),
         before
@@ -240,23 +216,11 @@ fn text_transaction_rolls_back_and_retries_cascaded_mark_and_retraction_changes(
         "edit",
         2,
         vec![edit.id.clone()],
-        vec![
-            Operation::GroupVisibilityAssign {
-                id: "edit:2:0".to_owned(),
-                group_id: edit.id.clone(),
-                visible: false,
-            },
-            Operation::GroupVisibilityAssign {
-                id: "edit:2:1".to_owned(),
-                group_id: retracted.id.clone(),
-                visible: false,
-            },
-            Operation::GroupVisibilityAssign {
-                id: "edit:2:2".to_owned(),
-                group_id: marked.id.clone(),
-                visible: false,
-            },
-        ],
+        vec![Operation::TextRetract {
+            id: "edit:2:0".to_owned(),
+            container_id: "text".to_owned(),
+            scalar_ids: vec!["edit:1:0/0".to_owned(), "edit:1:0/1".to_owned()],
+        }],
     );
     let mut base = engine();
     for group in [&seed, &marked, &retracted, &restore] {
@@ -267,8 +231,7 @@ fn text_transaction_rolls_back_and_retries_cascaded_mark_and_retraction_changes(
     let mut direct = base.clone();
     direct.deliver(&edit).expect("direct edit delivers");
     let expected = direct.observe();
-    assert_eq!(expected["text"]["text"], "abc");
-    assert_eq!(expected["text"]["marks"], serde_json::json!([]));
+    assert_eq!(expected["text"]["text"], "a");
 
     let mut refused = base.transaction();
     refused.deliver(&edit).expect("speculative edit delivers");
@@ -285,33 +248,4 @@ fn text_transaction_rolls_back_and_retries_cascaded_mark_and_retraction_changes(
     assert_eq!(committed.observe(), expected);
     assert_eq!(base.observe(), held);
     assert!(!base.applied(&restore.id));
-}
-
-#[test]
-fn a_hidden_late_parent_refreshes_cached_visible_descendants() {
-    let mut engine = engine();
-    let child = insert("child", 1, Vec::new(), Some("parent:1:0/0"), "child");
-    let hide = group(
-        "hide",
-        1,
-        Vec::new(),
-        vec![Operation::GroupVisibilityAssign {
-            id: "hide:1:0".to_owned(),
-            group_id: "parent:1".to_owned(),
-            visible: false,
-        }],
-    );
-    let parent = insert("parent", 1, Vec::new(), None, "parent");
-    engine.deliver(&child).expect("park child");
-    engine.deliver(&hide).expect("hide missing parent");
-    assert_eq!(engine.observe()["text"]["text"], "");
-    engine.deliver(&parent).expect("adopt child");
-    let listed = engine
-        .materialized()
-        .text_cursor("text", 0)
-        .expect("cursor")
-        .map(|span| span.text)
-        .collect::<String>();
-    assert_eq!(listed, "child");
-    assert_eq!(engine.observe()["text"]["text"], "child");
 }

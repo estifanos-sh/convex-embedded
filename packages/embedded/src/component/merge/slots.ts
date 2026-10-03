@@ -403,8 +403,6 @@ export class Slots {
 
   static async #touch(slots: Slots, frame: Frame, height: bigint): Promise<boolean> {
     const { group } = frame;
-    if (group.operations.some((operation) => operation.type === "groupVisibilityAssign"))
-      return false;
     for (const operation of group.operations)
       if (operation.type === "containerCreate") slots.#created.add(operation.id);
     for (const operation of group.operations) {

@@ -374,38 +374,13 @@ pub(crate) fn update_change_origin(
                 StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
             })
         })?;
-    match group.operations.as_slice() {
-        [merge::protocol::Operation::GroupVisibilityAssign {
-            group_id, visible, ..
-        }] => Ok(merge::change::ChangeOrigin::Visibility(
-            merge::change::VisibilityOrigin {
-                source,
-                group_kind: merge::change::VisibilityKindTag::Visibility,
-                group_id: group.id,
-                target_group_id: group_id.clone(),
-                visible: *visible,
-            },
-        )),
-        operations
-            if operations.iter().all(|operation| {
-                !matches!(
-                    operation,
-                    merge::protocol::Operation::GroupVisibilityAssign { .. }
-                )
-            }) =>
-        {
-            Ok(merge::change::ChangeOrigin::Ordinary(
-                merge::change::OrdinaryOrigin {
-                    source,
-                    group_kind: merge::change::OrdinaryKindTag::Ordinary,
-                    group_id: group.id,
-                },
-            ))
-        }
-        _ => Err(StorageError::Unsatisfiable(
-            "a merge visibility update must contain one visibility assignment".to_owned(),
-        )),
-    }
+    Ok(merge::change::ChangeOrigin::Ordinary(
+        merge::change::OrdinaryOrigin {
+            source,
+            group_kind: merge::change::OrdinaryKindTag::Ordinary,
+            group_id: group.id,
+        },
+    ))
 }
 
 /// The frames one update carries: itself, or each frame a length-prefixed container holds.

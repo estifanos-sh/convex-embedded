@@ -38,13 +38,6 @@ export class Projection {
     const arena = tail.checkpoint?.arena;
     const stood = arena !== undefined && "build" in arena ? arena : undefined;
     if (tail.checkpoint !== undefined && stood?.values === undefined) return undefined;
-    if (
-      tail.frames.some(({ group }) =>
-        group.operations.some((operation) => operation.type === "groupVisibilityAssign"),
-      )
-    ) {
-      return undefined;
-    }
     const arenas = new Arena(ctx);
     const build = stood?.build ?? `${field.epoch}`;
     const order = arenas.order(

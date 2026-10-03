@@ -402,7 +402,6 @@ impl<'a> Materialized<'a> {
             self.engine
                 .skipped
                 .values()
-                .filter(|op| self.engine.registered.contains(op.group.id.as_ref()))
                 .filter(|op| {
                     op.operation().container_id().is_some_and(|container| {
                         self.slot(container, ContainerKind::Text).is_some()

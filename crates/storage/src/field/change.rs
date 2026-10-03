@@ -1,6 +1,6 @@
 use merge::change::{
     ChangeActors, ChangeItem, ChangeOrigin, OrdinaryKindTag, RecoveryTag, RefusalRemoveTag,
-    RestoreTag, VisibilityKindTag,
+    RestoreTag,
 };
 use merge::protocol::ContainerKind;
 use serde::Serialize;
@@ -76,20 +76,6 @@ pub(crate) enum MergeChangeOrigin {
     Import {
         group_kind: OrdinaryKindTag,
         group_id: MergeToken,
-    },
-    #[serde(rename = "authoring")]
-    AuthoringVisibility {
-        group_kind: VisibilityKindTag,
-        group_id: MergeToken,
-        target_group_id: MergeToken,
-        visible: bool,
-    },
-    #[serde(rename = "import")]
-    ImportVisibility {
-        group_kind: VisibilityKindTag,
-        group_id: MergeToken,
-        target_group_id: MergeToken,
-        visible: bool,
     },
     #[serde(rename = "recovery")]
     Recovery {
@@ -340,20 +326,12 @@ impl MergeChangeVersion {
             StorageError::Unsatisfiable("CRDT change version exceeds u64".to_owned())
         })?;
         let groups = update_groups(update)?;
-        let touched = (!groups.iter().any(|group| {
-            group.operations.iter().any(|operation| {
-                matches!(
-                    operation,
-                    merge::protocol::Operation::GroupVisibilityAssign { .. }
-                )
-            })
-        }))
-        .then(|| {
+        let touched = Some(
             groups
                 .iter()
                 .flat_map(merge::engine::touched_containers)
-                .collect::<std::collections::BTreeSet<String>>()
-        });
+                .collect::<std::collections::BTreeSet<String>>(),
+        );
         let items = after.with_materialized_engine(kind, |after_engine| {
             after_engine
                 .changes()

@@ -111,11 +111,6 @@ export class Edit {
     const parsed = record(JSON.parse(plan));
     const commands = parsed?.commands;
     if (!Array.isArray(commands)) throw invalid("An edit's plan holds its commands.");
-    const visibility = parsed?.visibility;
-    if (visibility !== undefined) {
-      if (commands.length > 0) throw invalid("A visibility edit is a group of its own.");
-      this.#visibility(record(visibility) ?? {});
-    }
     for (const command of commands) await this.#command(record(command) ?? {});
   }
 
@@ -138,22 +133,6 @@ export class Edit {
     if (this.carried === undefined) throw unsupported(what);
     if (next?.type !== type) throw invalid("The carried group places another operation here.");
     return this.#push(next);
-  }
-
-  #visibility(command: Wire): void {
-    const target = record(command.target);
-    const decoded = Token.decodeGroup({
-      bytes: this.#bytes(target?.bytes),
-      key: this.#text(target?.key),
-    });
-    if (decoded === undefined) throw invalid("A visibility target is a group token.");
-    this.#scoped(decoded.scope);
-    if (typeof command.visible !== "boolean") throw invalid("Visibility is a boolean.");
-    this.#operate({
-      type: "groupVisibilityAssign",
-      groupId: decoded.raw,
-      visible: command.visible,
-    });
   }
 
   async #command(command: Wire): Promise<void> {

@@ -198,32 +198,6 @@ impl AuthoredGroup {
     pub fn frame(&self) -> &[u8] {
         &self.frame
     }
-
-    /// A group whose one operation shows or hides an earlier group of the same actor.
-    pub fn visibility(
-        header: &GroupHeader,
-        target: &GroupId,
-        visible: bool,
-    ) -> Result<Self, EncodeError> {
-        let actor = ActorId::decode(&header.actor).map_err(|_| EncodeError::InvalidReference)?;
-        if target.actor() != actor || target.counter() >= header.counter {
-            return Err(EncodeError::InvalidReference);
-        }
-        let group_id = GroupId::from_parts(actor, header.counter);
-        let operation_id = OperationId::from_parts(group_id, 0);
-        let frame = encode_group(
-            header,
-            &[AuthoredOperation::GroupVisibilityAssign {
-                group: *target.as_bytes(),
-                visible,
-            }],
-        )?;
-        Ok(Self {
-            group_id,
-            operation_ids: vec![operation_id],
-            frame,
-        })
-    }
 }
 
 pub struct Author {

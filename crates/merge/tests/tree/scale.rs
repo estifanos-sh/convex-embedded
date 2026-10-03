@@ -1,6 +1,6 @@
 use crate::forest::{insert, live_op, movement, op_at};
 use merge::protocol::{CanonicalValue, Operation};
-use merge::testkit::{OpRef, TreeState};
+use merge::testkit::TreeState;
 use merge::token::PositionAffinity;
 use std::borrow::Cow;
 
@@ -165,47 +165,6 @@ fn cycles_strays_and_concurrent_priorities_stay_incremental() {
         demotions > 0 && strays > 0,
         "the mix exercised no cycle or stray"
     );
-}
-
-/// Hiding operations and revealing them again — resurrection by taking a retraction back, an
-/// anchor hidden under placements after it, an insert hidden under its moves and children —
-/// agrees with the derivation throughout, and never falls to it.
-#[test]
-fn hidden_and_revealed_operations_agree_with_the_derived_topology() {
-    for seed in 1..=96_u64 {
-        let mut mix = Mix::new(seed ^ 0x41dd);
-        let mut state = TreeState::default();
-        let mut delivered: Vec<OpRef> = Vec::new();
-        let mut hidden: Vec<OpRef> = Vec::new();
-        for index in 0..120 {
-            let at = format!("seed {seed} op {index}");
-            match mix.next(6) {
-                0 if !delivered.is_empty() => {
-                    let op = delivered.remove(mix.next(delivered.len()));
-                    state.remove(&op);
-                    hidden.push(op);
-                }
-                1 if !hidden.is_empty() => {
-                    let op = hidden.remove(mix.next(hidden.len()));
-                    state.add(&op);
-                    delivered.push(op);
-                }
-                _ => {
-                    let operation = mix.operation(index, true);
-                    let height = index + 1 - mix.next(index.min(6) + 1);
-                    let actor = u8::try_from(1 + mix.next(3)).unwrap();
-                    let op = op_at(index, height, actor, operation);
-                    state.add(&op);
-                    delivered.push(op);
-                }
-            }
-            assert!(
-                !state.membership.fallen,
-                "{at} fell to the derived topology"
-            );
-            agree(&state, &mix.nodes, &mix.placements, &at);
-        }
-    }
 }
 
 /// Concurrent moves that close cycles, delivered in every order that keeps each insert before

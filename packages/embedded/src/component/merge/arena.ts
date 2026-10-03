@@ -336,8 +336,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           return Held.encode([entry]);
         };
         switch (operation.type) {
-          case "groupVisibilityAssign":
-            return undefined;
           case "cellAssign":
             step(["cell", operation.containerId], live(true));
             break;

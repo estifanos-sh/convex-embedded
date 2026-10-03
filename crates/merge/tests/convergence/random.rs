@@ -4,7 +4,7 @@
 //! someone thought to write down. It does not, for instance, contain two groups by one actor at
 //! equal causal height, so deleting the counter comparison from the engine's priority order passes
 //! every one of them. This file generates histories instead: three actors, deliberate concurrency,
-//! hidden groups, dynamic containers that come and go, and text with marks — every anchor and
+//! dynamic containers that come and go, and text with marks — every anchor and
 //! target authored against the view the engine itself reports, so that each one is a name a
 //! real author could have written.
 //!
@@ -178,7 +178,7 @@ struct Builder {
     rng: Rng,
     text_only: bool,
     /// Text histories without marks, whose insertions crowd a few anchors so concurrent
-    /// siblings, split runs and hidden or retracted neighbours meet at the same gaps.
+    /// siblings, split runs and retracted neighbours meet at the same gaps.
     seek: bool,
     /// Every group stands on its actor's previous one, as admission requires of production
     /// frames, so the history is one the hosted component and the device receive whole.
@@ -207,7 +207,7 @@ impl Builder {
         }
     }
 
-    /// Histories over one text root only: inserts, retractions, marks and hidden groups.
+    /// Histories over one text root only: inserts, retractions and marks.
     fn text(seed: u64) -> Self {
         let mut builder = Self::new(seed);
         builder.scenario.containers = vec![Container {
@@ -219,7 +219,7 @@ impl Builder {
     }
 
     /// Predecessor-seek histories: a first run every later insertion can split, then groups whose
-    /// insertions compete for the same few gaps across priorities, hidden and retracted siblings.
+    /// insertions compete for the same few gaps across priorities, retracted siblings.
     fn seek(seed: u64) -> Self {
         let mut builder = Self::text(seed);
         builder.seek = true;
@@ -288,14 +288,7 @@ impl Builder {
             dependencies.push(previous);
         }
         let view = author_view(&self.scenario, &dependencies);
-        let controls = if !self.scenario.groups.is_empty() && self.rng.chance(15) {
-            self.visibility(&id, &dependencies)
-        } else {
-            Vec::new()
-        };
-        let operations = if !controls.is_empty() {
-            controls
-        } else if !self.text_only && self.rng.chance(15) {
+        let operations = if !self.text_only && self.rng.chance(15) {
             self.creation(&id, &view)
         } else {
             self.ordinary(&id, &view)
@@ -311,33 +304,6 @@ impl Builder {
             witness: merge::witness::Witness::default(),
             operations,
         });
-    }
-
-    /// A sole-operation control group, which is how visibility is authored.
-    fn visibility(&mut self, id: &str, dependencies: &[String]) -> Vec<Operation> {
-        let target = if self.text_only {
-            // Admission refuses a control over another actor's group or one its author has not
-            // seen, so the frozen cases hold only what a replica could actually receive.
-            let actor = id.split(':').next().unwrap_or_default();
-            let mut own = closure(&self.scenario, dependencies)
-                .into_iter()
-                .filter(|group| group.split(':').next() == Some(actor))
-                .collect::<Vec<_>>();
-            own.sort();
-            match self.pick(&own) {
-                Some(target) => target,
-                None => return Vec::new(),
-            }
-        } else {
-            self.scenario.groups[self.rng.below(self.scenario.groups.len())]
-                .id
-                .clone()
-        };
-        vec![Operation::GroupVisibilityAssign {
-            id: format!("{id}:0"),
-            group_id: target,
-            visible: self.rng.chance(35),
-        }]
     }
 
     /// A dynamic container, published exactly once by the operation that owns it — into whichever
@@ -746,7 +712,6 @@ fn the_engine_converges_on_generated_histories() {
 fn compare_generated_histories() {
     let mut marks = 0_usize;
     let mut dynamics = 0_usize;
-    let mut hidden = 0_usize;
     let mut compared = 0_usize;
     for seed in 1..400_u64 {
         let scenario = generate(seed, 4 + usize::try_from(seed % 4).unwrap());
@@ -757,7 +722,6 @@ fn compare_generated_histories() {
                         marks += 1;
                     }
                     Operation::ContainerCreate { .. } => dynamics += 1,
-                    Operation::GroupVisibilityAssign { visible: false, .. } => hidden += 1,
                     _ => {}
                 }
             }
@@ -790,7 +754,6 @@ fn compare_generated_histories() {
         dynamics > 50,
         "generated only {dynamics} dynamic containers"
     );
-    assert!(hidden > 50, "generated only {hidden} hidden groups");
     assert!(
         compared > 10_000,
         "only {compared} deliveries were actually compared"
@@ -822,38 +785,6 @@ fn collect_tree_nodes(
 
 /// Seeds of the generated text-mark histories.
 const GENERATED_TEXT_SEEDS: [u64; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-
-/// The history that split the frozen mark paths (sweep seed 136): an expanding start whose author
-/// saw the scalar before it hidden, with the delivery that once diverged.
-#[test]
-fn a_mark_bounded_by_a_hidden_scalar_converges() {
-    let mut builder = Builder::text(136);
-    for _ in 0..9 {
-        builder.group();
-    }
-    let mut scenario = builder.scenario;
-    let ids: Vec<String> = scenario
-        .groups
-        .iter()
-        .map(|group| group.id.clone())
-        .collect();
-    let split = [
-        "carol:1", "alice:2", "carol:4", "bob:1", "carol:2", "bob:2", "alice:1", "carol:3",
-        "alice:3",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    let mut sorted = ids.clone();
-    sorted.sort();
-    scenario.deliveries = vec![ids.clone(), split, sorted];
-    scenario.expected = protocol::evaluate(&scenario, &ids).expect("generated history");
-    for delivery in &scenario.deliveries {
-        assert_eq!(
-            protocol::evaluate(&scenario, delivery).expect("generated history"),
-            scenario.expected
-        );
-    }
-}
 
 /// Generated text-mark histories reach one rendering over three delivery orders each.
 #[test]

@@ -200,7 +200,6 @@ fn a_sequence_element_read_agrees_with_the_derived_order_under_moves_retractions
         let mut sequence = engine(ContainerKind::Sequence);
         let mut elements: Vec<String> = Vec::new();
         let mut placements: Vec<String> = Vec::new();
-        let mut groups: Vec<String> = Vec::new();
         for counter in 0..40_u64 {
             let mut operations = Vec::new();
             for ordinal in 0..3 {
@@ -225,15 +224,6 @@ fn a_sequence_element_read_agrees_with_the_derived_order_under_moves_retractions
                     }),
                 }
             }
-            if !groups.is_empty() && draw.below(8) == 0 {
-                let target = raw(&format!("{}:0", groups[draw.below(groups.len())]));
-                let mut group = [0; 24];
-                group.copy_from_slice(&target[..24]);
-                operations.push(AuthoredOperation::GroupVisibilityAssign {
-                    group,
-                    visible: draw.below(2) == 0,
-                });
-            }
             let group = push(&mut sequence, counter, &operations);
             for (ordinal, operation) in operations.iter().enumerate() {
                 let id = format!("{group}:{ordinal}");
@@ -246,7 +236,6 @@ fn a_sequence_element_read_agrees_with_the_derived_order_under_moves_retractions
                     _ => {}
                 }
             }
-            groups.push(group);
             let rendered = sequence.materialized().sequence("").unwrap();
             for element in &elements {
                 let derived = rendered

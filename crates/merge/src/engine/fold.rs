@@ -8,7 +8,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use super::context::{ContextClock, Unresolved};
-use super::{view, Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
+use super::{Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
 use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
 
 impl Engine {
@@ -113,7 +113,6 @@ impl Engine {
             self.symbolic_names |=
                 record.id.as_ref() != format!("{}:{counter}", crate::bytes::hex(&bytes[..16]));
         }
-        let changed_visibility = self.apply_controls(&record);
         self.reachable.insert(group.id.clone(), Arc::clone(&record));
         self.actors.insert(Arc::clone(&record.actor));
         self.order.push_back(Arc::clone(&record));
@@ -123,28 +122,15 @@ impl Engine {
             record.height as u64,
             group.context_root,
         );
-        for target in &changed_visibility {
-            if *target != group.id && self.reachable.contains_key(target) {
-                self.set_visible(target);
-            }
-        }
         // When the delivered history is a chain, this group's author saw exactly what is folded
         // already, so a retraction's coverage and a mark's boundaries are read off the current
-        // state. A concurrent author saw a subset of it — the groups its closure names — and while
-        // no group is hidden that subset is read off the state too, one membership test per
-        // candidate. Only a history with visibility controls rebuilds the author's view, because
-        // what the author saw hidden is then not what is hidden now.
+        // state. A concurrent author saw a subset of it — the groups its closure names — read off
+        // the state too, one membership test per candidate.
         let frozen = if matches!(record.closure, Closure::Prefix) {
             Frozen::Current
-        } else if self.controls.is_empty() {
-            Frozen::Known
         } else {
-            Frozen::Rebuilt
+            Frozen::Known
         };
-        let visible = self.is_visible(&group.id);
-        if visible {
-            self.registered.insert(group.id.clone());
-        }
         let mut structural = false;
         let mut created = false;
         for ordinal in 0..record.operations.len() {
@@ -171,10 +157,10 @@ impl Engine {
                 self.sync_activity();
             }
             created |= matches!(op.operation(), Operation::ContainerCreate { .. });
-            self.fold(&op, frozen, visible);
+            self.fold(&op, frozen);
         }
         // Text operations own no container, so a group of them alone moves no activation.
-        if structural || !changed_visibility.is_empty() {
+        if structural {
             self.sync_activity();
         }
         self.release(&group.id);
@@ -277,83 +263,10 @@ impl Engine {
         }
     }
 
-    /// Settle the winning visibility control for every group this one names, and report the groups
-    /// whose disposition actually moved.
-    fn apply_controls(&mut self, record: &Arc<GroupRecord>) -> Vec<String> {
-        let mut changed = Vec::new();
-        for (ordinal, operation) in record.operations.iter().enumerate() {
-            let Operation::GroupVisibilityAssign {
-                group_id, visible, ..
-            } = operation
-            else {
-                continue;
-            };
-            self.assignments
-                .entry(group_id.clone())
-                .or_default()
-                .push_back(OpRef {
-                    group: Arc::clone(record),
-                    ordinal,
-                });
-            let priority = record.priority(ordinal);
-            let beaten = self
-                .controls
-                .get(group_id)
-                .is_none_or(|(existing, _)| *existing < priority);
-            if !beaten {
-                continue;
-            }
-            let previous = self
-                .controls
-                .insert(group_id.clone(), (priority, *visible))
-                .is_none_or(|(_, shown)| shown);
-            if previous != *visible {
-                changed.push(group_id.clone());
-            }
-        }
-        changed
-    }
-
-    fn is_visible(&self, group_id: &str) -> bool {
-        self.controls.get(group_id).is_none_or(|(_, shown)| *shown)
-    }
-
-    fn set_visible(&mut self, group_id: &str) {
-        let Some(record) = self.reachable.get(group_id).cloned() else {
-            return;
-        };
-        let wanted = self.is_visible(group_id);
-        if wanted == self.registered.contains(group_id) {
-            return;
-        }
-        if wanted {
-            self.registered.insert(group_id.to_owned());
-            for ordinal in 0..record.operations.len() {
-                let op = OpRef {
-                    group: Arc::clone(&record),
-                    ordinal,
-                };
-                self.bind(&op);
-            }
-        } else {
-            self.registered.remove(group_id);
-            for ordinal in (0..record.operations.len()).rev() {
-                let op = OpRef {
-                    group: Arc::clone(&record),
-                    ordinal,
-                };
-                self.unbind(&op);
-            }
-        }
-    }
-
     /// One operation, in the order its author wrote it.
     #[inline(never)]
-    fn fold(&mut self, op: &OpRef, frozen: Frozen, visible: bool) {
+    fn fold(&mut self, op: &OpRef, frozen: Frozen) {
         let operation = op.operation();
-        if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
-            return;
-        }
         if let Operation::TextInsert { container_id, .. } = operation {
             let container = container_id.clone();
             self.ensure_slot(&container, ContainerKind::Text);
@@ -370,9 +283,7 @@ impl Engine {
             }
         }
         self.freeze(op, frozen);
-        if visible {
-            self.bind(op);
-        }
+        self.bind(op);
     }
 
     /// Compute the parts of an operation that are fixed at authoring time and never move again.
@@ -387,10 +298,7 @@ impl Engine {
                 if self.coverage.contains_key(id) {
                     return;
                 }
-                let covered = match frozen {
-                    Frozen::Rebuilt => view::set_coverage(self, op),
-                    known => self.set_members(container_id, value, known.of(op)),
-                };
+                let covered = self.set_members(container_id, value, frozen.of(op));
                 self.coverage.insert(id.clone(), covered);
             }
             Operation::MapRetract {
@@ -401,10 +309,7 @@ impl Engine {
                 if self.coverage.contains_key(id) {
                     return;
                 }
-                let covered = match frozen {
-                    Frozen::Rebuilt => view::map_coverage(self, op),
-                    known => self.map_members(container_id, key, known.of(op)),
-                };
+                let covered = self.map_members(container_id, key, frozen.of(op));
                 self.coverage.insert(id.clone(), covered);
             }
             Operation::TextMarkAssign {
@@ -429,8 +334,7 @@ impl Engine {
                 };
                 let author = match frozen {
                     Frozen::Current => None,
-                    Frozen::Known => Some(Author::new(op, None)),
-                    Frozen::Rebuilt => Some(Author::new(op, Some(&self.assignments))),
+                    Frozen::Known => Some(Author::new(op)),
                 };
                 let window = self.frozen_window(container_id, scalar_ids, affinity, author);
                 match window {
@@ -505,18 +409,15 @@ impl Engine {
 enum Frozen {
     /// The author saw the state as it is folded now.
     Current,
-    /// The author saw the groups its closure names, all of them visible.
+    /// The author saw the groups its closure names.
     Known,
-    /// The author saw the groups its closure names, shown or hidden as the visibility assignments
-    /// it had merged decide.
-    Rebuilt,
 }
 
 impl Frozen {
     /// The author whose view filters the state, when the state is filtered at all.
     fn of(self, op: &OpRef) -> Option<&OpRef> {
         match self {
-            Self::Current | Self::Rebuilt => None,
+            Self::Current => None,
             Self::Known => Some(op),
         }
     }

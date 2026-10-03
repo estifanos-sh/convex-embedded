@@ -58,8 +58,6 @@ export function factOf(operation: Operation): Fact {
   switch (operation.type) {
     case "containerCreate":
       return { type: operation.type, kind: operation.kind };
-    case "groupVisibilityAssign":
-      return { type: operation.type };
     case "treeInsert":
     case "treeMove":
       return {

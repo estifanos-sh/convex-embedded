@@ -14,8 +14,6 @@ export interface Identity<Scope, Kind> {
   readonly __scope?: Scope;
   readonly __kind?: Kind;
 }
-/** Identity of one atomically authored group. */
-export type GroupId<S> = Identity<S, "group">;
 /** Identity of an operation inside a group. */
 export type OperationId<S> = Identity<S, "operation">;
 /** Identity of a tree node. */

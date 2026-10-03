@@ -128,7 +128,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:be19b6a28a00630531208573631e159908a9d8828dbf66dde38583f39a49a67d";
+                  contractId: "sha256:cb12f33cd30428728f2cb89f1f4f757529fda5c59b16829111ae82976080090f";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -205,7 +205,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:be19b6a28a00630531208573631e159908a9d8828dbf66dde38583f39a49a67d";
+                  contractId: "sha256:cb12f33cd30428728f2cb89f1f4f757529fda5c59b16829111ae82976080090f";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -240,7 +240,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                               | "actorMismatch"
                               | "containerKindMismatch"
                               | "contextMismatch"
-                              | "crossActorVisibility"
                               | "crossContainerReference"
                               | "declaredLengthMismatch"
                               | "dependencyCycle"
@@ -253,7 +252,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                               | "invalidUtf8"
                               | "limitExceeded"
                               | "memberSchemaMismatch"
-                              | "mixedVisibilityGroup"
                               | "nonCanonical"
                               | "noncausalReference"
                               | "ownerNotUnique"
@@ -388,7 +386,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "actorMismatch"
                     | "containerKindMismatch"
                     | "contextMismatch"
-                    | "crossActorVisibility"
                     | "crossContainerReference"
                     | "declaredLengthMismatch"
                     | "dependencyCycle"
@@ -401,7 +398,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "invalidUtf8"
                     | "limitExceeded"
                     | "memberSchemaMismatch"
-                    | "mixedVisibilityGroup"
                     | "nonCanonical"
                     | "noncausalReference"
                     | "ownerNotUnique"
@@ -588,7 +584,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:be19b6a28a00630531208573631e159908a9d8828dbf66dde38583f39a49a67d";
+            contractId: "sha256:cb12f33cd30428728f2cb89f1f4f757529fda5c59b16829111ae82976080090f";
             moduleGraphHash: string;
             schemaHash: string;
           };

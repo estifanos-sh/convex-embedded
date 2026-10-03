@@ -1,7 +1,6 @@
 import { ConvexError } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { api } from "../../src/component/_generated/api";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { bytesHash } from "../../src/lib/hash";
 import type { ContextLeaf } from "../../src/merge/clock";
@@ -293,60 +292,6 @@ describe("a push whose field would project past a Convex document's bounds is re
     ).toBe(groups);
     const fits = frame(ACTOR, counter, leaves, keys(1_020, 1_024));
     expect(await push(host, fits, "limit:fits")).toBe("applied");
-  }, 120_000);
-
-  /** Push `groups` in order as one actor's chain, each answered by its outcome. */
-  async function chain(
-    host: Host,
-    groups: ReadonlyArray<(counter: bigint) => AuthoredOperation[]>,
-  ): Promise<string[]> {
-    const leaves: ContextLeaf[] = [];
-    const outcomes: string[] = [];
-    for (const [index, operations] of groups.entries()) {
-      const counter = BigInt(index);
-      const authored = frame(ACTOR, counter, leaves, operations(counter));
-      const outcome = await push(host, authored, `chain:${index}`);
-      outcomes.push(outcome);
-      if (outcome !== "applied") break;
-      leaves.splice(0, leaves.length, { actor: ACTOR, counter, height: counter + 1n });
-    }
-    return outcomes;
-  }
-
-  const batches = (to: number) =>
-    Array.from(
-      { length: Math.ceil(to / 204) },
-      (_, index) => () => keys(index * 204, Math.min(to, (index + 1) * 204)),
-    );
-
-  // A visibility group ends a field's slot rows, so nothing bounds its pushes from above and the
-  // push past the key bound lands; the row projection still answers the typed refusal.
-  test("a field past a bound its slot rows no longer record reads as limitExceeded", async () => {
-    const host = new Host();
-    const shown = (): AuthoredOperation[] => [
-      {
-        type: "groupVisibilityAssign",
-        groupId: operationId(ACTOR, 0n, 0).slice(0, 24),
-        visible: true,
-      },
-    ];
-    const outcomes = await chain(host, [
-      batches(204)[0] ?? (() => []),
-      shown,
-      ...batches(1_025).slice(1),
-    ]);
-    expect(outcomes.every((outcome) => outcome === "applied")).toBe(true);
-    expect(await slotted(host)).toBe(false);
-    await expect(
-      host.convex.query(api.protocol.materialize, {
-        rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
-      }),
-    ).rejects.toSatisfy(
-      (error: unknown) =>
-        error instanceof ConvexError &&
-        error.data.code === "EMBEDDED_INADMISSIBLE" &&
-        error.data.refusal === "limitExceeded",
-    );
   }, 120_000);
 });
 

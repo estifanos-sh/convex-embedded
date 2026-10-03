@@ -7,7 +7,6 @@ import {
   ACTOR,
   engineOf,
   frame,
-  groupId,
   HIGH,
   holds,
   LOW,
@@ -142,17 +141,6 @@ describe("tree placement requirements", () => {
       frame(OTHER, 0n, afterBase, [insert(P, N, "beside"), insert(P, null, "before")]),
       frame(LOW, 0n, afterBase, [move(S, P, N), move(Q, null, null)]),
     );
-    expect(held(engine, N, N)).toBe(true);
-  });
-
-  test("a hidden move does not hold; the visible placement it covered does", () => {
-    const moved = frame(OTHER, 0n, afterBase, [move(N, Q, null)]);
-    const hidden = frame(OTHER, 1n, after(OTHER, 0n, 2n), [
-      { type: "groupVisibilityAssign", groupId: groupId(OTHER, 0n), visible: false },
-    ]);
-    expect(held(engineOf(base, moved), N, op(OTHER, 0n, 0))).toBe(true);
-    const engine = engineOf(base, moved, hidden);
-    expect(held(engine, N, op(OTHER, 0n, 0))).toBe(false);
     expect(held(engine, N, N)).toBe(true);
   });
 

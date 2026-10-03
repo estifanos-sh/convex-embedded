@@ -476,32 +476,6 @@ impl MergeField {
             lineage_key: self.lineage,
             epoch,
         };
-        if let Some((target, visible)) = plan.visibility(scope)? {
-            if !self
-                .with_materialized_engine(kind, |engine| Ok(engine.group(&target).ordinary()))?
-            {
-                return Err(StorageError::InvalidArgument(
-                    "merge visibility target is not a prior ordinary group".to_owned(),
-                ));
-            }
-            let authored = merge::AuthoredGroup::visibility(
-                &GroupHeader {
-                    lineage: self.lineage,
-                    actor,
-                    counter,
-                    epoch,
-                    context_root,
-                    witness,
-                },
-                &target,
-                visible,
-            )
-            .map_err(StorageError::from)?;
-            let frame = authored.frame().to_vec();
-            self.validate_group(kind, &frame)?;
-            self.admit(kind, &frame)?;
-            return Ok(frame);
-        }
         let author = merge::Author::new(
             GroupHeader {
                 lineage: self.lineage,

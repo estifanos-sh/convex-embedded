@@ -189,11 +189,6 @@ pub enum Operation {
         container_id: String,
         node_id: String,
     },
-    GroupVisibilityAssign {
-        id: String,
-        group_id: String,
-        visible: bool,
-    },
 }
 
 impl Operation {
@@ -216,8 +211,7 @@ impl Operation {
             | Self::TextMarkRetract { id, .. }
             | Self::TreeInsert { id, .. }
             | Self::TreeMove { id, .. }
-            | Self::TreeRetract { id, .. }
-            | Self::GroupVisibilityAssign { id, .. } => id,
+            | Self::TreeRetract { id, .. } => id,
         }
     }
 
@@ -240,7 +234,7 @@ impl Operation {
             | Self::TreeInsert { container_id, .. }
             | Self::TreeMove { container_id, .. }
             | Self::TreeRetract { container_id, .. } => Some(container_id),
-            Self::ContainerCreate { .. } | Self::GroupVisibilityAssign { .. } => None,
+            Self::ContainerCreate { .. } => None,
         }
     }
 
@@ -261,7 +255,7 @@ impl Operation {
             Self::TreeInsert { .. } | Self::TreeMove { .. } | Self::TreeRetract { .. } => {
                 Some(ContainerKind::Tree)
             }
-            Self::ContainerCreate { .. } | Self::GroupVisibilityAssign { .. } => None,
+            Self::ContainerCreate { .. } => None,
         }
     }
 }

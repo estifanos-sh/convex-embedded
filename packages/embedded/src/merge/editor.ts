@@ -3,7 +3,6 @@ import type {
   ContainerRef,
   ElementId,
   FieldValue,
-  GroupId,
   Identity,
   NodeId,
   OperationId,
@@ -63,12 +62,6 @@ interface Common {
   require(observation: PointObservation<unknown>, holds: "operation"): Promise<void>;
   /** Admits the edit only while exactly the observed members sit between the range's gaps. */
   require(observation: RangeObservation<unknown>, holds: "members"): Promise<void>;
-  readonly group: {
-    readonly visibility: {
-      /** Whether an earlier group of this field's writer renders: an edit of its own. */
-      assign(args: { targetGroupId: GroupId<unknown>; visible: boolean }): Op;
-    };
-  };
 }
 
 interface TextVerbs {
@@ -232,7 +225,6 @@ export class Editor {
   readonly sequence: DocEditor["sequence"];
   readonly tree: DocEditor["tree"];
   readonly mark: TextEditor["mark"];
-  readonly group: Common["group"];
 
   constructor(
     readonly kind: FieldKind,
@@ -315,17 +307,6 @@ export class Editor {
         retract: call<"tree", OperationId<unknown>>(group.tree.retract, "tree"),
       },
     );
-    this.group = Object.freeze({
-      visibility: Object.freeze({
-        assign: ({
-          targetGroupId,
-          visible,
-        }: {
-          targetGroupId: GroupId<unknown>;
-          visible: boolean;
-        }): Op => this.#edit(() => this.#plan.visibility(targetGroupId, visible)),
-      }),
-    });
   }
 
   /** The document's root map, as a target of the container nouns. */

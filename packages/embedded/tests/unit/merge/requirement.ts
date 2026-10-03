@@ -9,7 +9,6 @@ import {
   ACTOR,
   engineOf,
   frame,
-  groupId,
   HIGH,
   holds,
   LOW,
@@ -196,22 +195,6 @@ describe("requirement laws under attack", () => {
     expect(new Set(outcomes)).toEqual(new Set([true, false]));
   });
 
-  test("a hidden winner does not hold; the visible fallback does", () => {
-    const B = operationId(OTHER, 0n, 0);
-    const won = frame(OTHER, 0n, afterBase, [assign("fill", "green")]);
-    const hidden = frame(
-      OTHER,
-      1n,
-      [...afterBase, { actor: OTHER, counter: 0n, height: 2n }],
-      [{ type: "groupVisibilityAssign", groupId: groupId(OTHER, 0n), visible: false }],
-    );
-    expect(holds(engineOf(base, won), "doc", [candidate(B)])).toBe(true);
-    const engine = engineOf(base, won, hidden);
-    expect(at(engine.materialize("doc"), "fill")).toBe("red");
-    expect(holds(engine, "doc", [candidate(B)])).toBe(false);
-    expect(holds(engine, "doc", [candidate(A)])).toBe(true);
-  });
-
   test("an accepted group survives any delivery order after its requirement stops holding", () => {
     const accepted = candidate(A);
     const changed = frame(OTHER, 0n, afterBase, [assign("fill", "green")]);
@@ -331,21 +314,6 @@ describe("sequence element requirements", () => {
       { type: "sequenceRetract", address: list, elementId: a },
     ]);
     expect(holds(engineOf(seeded, others), "doc", [guarded(onElement(b, b))])).toBe(true);
-  });
-
-  test("a hidden placement does not hold; the visible fallback does", () => {
-    const moved = move(OTHER, 0n, afterSeed, null);
-    const hidden = frame(
-      OTHER,
-      1n,
-      [...afterSeed, { actor: OTHER, counter: 0n, height: 2n }],
-      [{ type: "groupVisibilityAssign", groupId: groupId(OTHER, 0n), visible: false }],
-    );
-    const M = operationId(OTHER, 0n, 0);
-    expect(holds(engineOf(seeded, moved), "doc", [guarded(onElement(b, M))])).toBe(true);
-    const engine = engineOf(seeded, moved, hidden);
-    expect(holds(engine, "doc", [guarded(onElement(b, M))])).toBe(false);
-    expect(holds(engine, "doc", [guarded(onElement(b, b))])).toBe(true);
   });
 
   test("an element of another sequence never holds here, not even as absent", () => {

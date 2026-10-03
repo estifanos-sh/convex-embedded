@@ -18,9 +18,6 @@ impl Engine {
     /// Count one operation of a group that is visible.
     pub(super) fn bind(&mut self, op: &OpRef) {
         let operation = op.operation();
-        if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
-            return;
-        }
         if self.admitted.insert(op.key()).is_some() {
             return;
         }
@@ -74,54 +71,6 @@ impl Engine {
                 .insert(op.key());
         }
         self.resync(&op.key());
-    }
-
-    /// Stop counting one operation, because the group carrying it became hidden.
-    pub(super) fn unbind(&mut self, op: &OpRef) {
-        let operation = op.operation();
-        if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
-            return;
-        }
-        let key = op.key();
-        if self.admitted.remove(&key).is_none() {
-            return;
-        }
-        self.resync(&key);
-        if let Operation::ContainerCreate { id, owner, .. } = operation {
-            if let Some(identity) = self.creates.remove(id).and_then(|record| record.identity) {
-                if self.container_names.get(&identity) == Some(id) {
-                    self.container_names.remove(&identity);
-                }
-            }
-            if let Some(created) = self.created_by.get_mut(&owner.operation_id) {
-                created.remove(id);
-            }
-            if let Some(container) = self.owner_container(op, &owner.operation_id) {
-                if self
-                    .owned
-                    .get(&container)
-                    .is_some_and(|owned| owned.contains(id))
-                {
-                    self.uncreated
-                        .entry(container.clone())
-                        .or_default()
-                        .insert(id.clone());
-                }
-                self.activity_dirty.insert(container);
-            }
-        } else if let Some(container) = operation.container_id() {
-            let container = container.to_owned();
-            self.op_container.remove(operation.id());
-            if let Some(slot) = self.slots.get_mut(&container) {
-                remove_raw(slot, op);
-            }
-            self.activity_dirty.insert(container);
-        }
-        for reference in referenced_containers(operation) {
-            if let Some(keys) = self.references.get_mut(&reference) {
-                keys.remove(&key);
-            }
-        }
     }
 
     /// Bring one operation's rendered membership back in line with what activation now says.
@@ -342,17 +291,6 @@ fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &[String]) {
         KindState::Map(state) => state.add(op, coverage),
         KindState::Sequence(state) => state.add(op),
         KindState::Tree(state) => state.add(op),
-        KindState::Count(_) | KindState::Text(_) => {}
-    }
-}
-
-fn remove_raw(slot: &mut Slot, op: &OpRef) {
-    match &mut slot.raw {
-        KindState::Cell(state) => state.remove(op),
-        KindState::Set(state) => state.remove(op),
-        KindState::Map(state) => state.remove(op),
-        KindState::Sequence(state) => state.remove(op),
-        KindState::Tree(state) => state.remove(op),
         KindState::Count(_) | KindState::Text(_) => {}
     }
 }

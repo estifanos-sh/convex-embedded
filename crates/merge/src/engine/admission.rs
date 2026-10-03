@@ -25,7 +25,6 @@ pub enum Refusal {
     ActorMismatch,
     ContainerKindMismatch,
     ContextMismatch,
-    CrossActorVisibility,
     CrossContainerReference,
     DeclaredLengthMismatch,
     DependencyCycle,
@@ -39,7 +38,6 @@ pub enum Refusal {
     InvalidUtf8,
     LimitExceeded,
     MemberSchemaMismatch,
-    MixedVisibilityGroup,
     NonCanonical,
     NoncausalReference,
     OwnerNotUnique,
@@ -61,12 +59,11 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    const ALL: [Self; 36] = [
+    const ALL: [Self; 34] = [
         Self::ActorChain,
         Self::ActorMismatch,
         Self::ContainerKindMismatch,
         Self::ContextMismatch,
-        Self::CrossActorVisibility,
         Self::CrossContainerReference,
         Self::DeclaredLengthMismatch,
         Self::DependencyCycle,
@@ -79,7 +76,6 @@ impl Refusal {
         Self::InvalidUtf8,
         Self::LimitExceeded,
         Self::MemberSchemaMismatch,
-        Self::MixedVisibilityGroup,
         Self::NonCanonical,
         Self::NoncausalReference,
         Self::OwnerNotUnique,
@@ -114,7 +110,6 @@ impl Refusal {
             Self::ActorMismatch => "actorMismatch",
             Self::ContainerKindMismatch => "containerKindMismatch",
             Self::ContextMismatch => "contextMismatch",
-            Self::CrossActorVisibility => "crossActorVisibility",
             Self::CrossContainerReference => "crossContainerReference",
             Self::DeclaredLengthMismatch => "declaredLengthMismatch",
             Self::DependencyCycle => "dependencyCycle",
@@ -127,7 +122,6 @@ impl Refusal {
             Self::InvalidUtf8 => "invalidUtf8",
             Self::LimitExceeded => "limitExceeded",
             Self::MemberSchemaMismatch => "memberSchemaMismatch",
-            Self::MixedVisibilityGroup => "mixedVisibilityGroup",
             Self::NonCanonical => "nonCanonical",
             Self::NoncausalReference => "noncausalReference",
             Self::OwnerNotUnique => "ownerNotUnique",
@@ -215,11 +209,6 @@ impl Engine {
         // missing predecessor is waited on like any other named group.
         if counter > 0 && own.is_some_and(|own| own != counter - 1) {
             return Err(Refusal::ActorChain);
-        }
-        if let [Operation::GroupVisibilityAssign { group_id, .. }] = group.operations.as_slice() {
-            if later.contains(group_id) {
-                return Err(Refusal::NoncausalReference);
-            }
         }
         Ok(())
     }
@@ -338,20 +327,6 @@ impl Engine {
         &self,
         record: &std::sync::Arc<super::GroupRecord>,
     ) -> Result<(), Refusal> {
-        let controls = record
-            .operations
-            .iter()
-            .filter(|operation| matches!(operation, Operation::GroupVisibilityAssign { .. }))
-            .count();
-        if controls > 0 {
-            if controls != 1 || record.operations.len() != 1 {
-                return Err(Refusal::MixedVisibilityGroup);
-            }
-            return self.judge_control(&OpRef {
-                group: std::sync::Arc::clone(record),
-                ordinal: 0,
-            });
-        }
         for ordinal in 0..record.operations.len() {
             self.judge_operation(&OpRef {
                 group: std::sync::Arc::clone(record),
@@ -454,35 +429,6 @@ impl Engine {
         let depth = item_depth(publisher, base?)? + offset;
         creates.insert(container.to_owned(), depth);
         Some(depth)
-    }
-
-    /// A visibility control names an ordinary group its own actor authored and its author knew.
-    fn judge_control(&self, source: &OpRef) -> Result<(), Refusal> {
-        let Operation::GroupVisibilityAssign { group_id, .. } = source.operation() else {
-            return Ok(());
-        };
-        let operations = match (self.reachable.get(group_id), self.withheld.get(group_id)) {
-            (Some(target), _) => &target.operations,
-            (None, Some(target)) => &target.operations,
-            (None, None) => return Err(Refusal::UnknownReference),
-        };
-        if operations
-            .iter()
-            .any(|operation| matches!(operation, Operation::GroupVisibilityAssign { .. }))
-        {
-            return Err(Refusal::ReferenceKindMismatch);
-        }
-        let Some(target) = self.reachable.get(group_id) else {
-            return Err(Refusal::NoncausalReference);
-        };
-        if target.actor != source.group.actor {
-            return Err(Refusal::CrossActorVisibility);
-        }
-        if source.group.knows(target) {
-            Ok(())
-        } else {
-            Err(Refusal::NoncausalReference)
-        }
     }
 
     /// One operation against its author's view: the folded state and its own group's earlier

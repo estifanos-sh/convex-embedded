@@ -1,4 +1,4 @@
-use crate::sequence::{fork, resurrection, same_gap, Sequence};
+use crate::sequence::{fork, same_gap, Sequence};
 use crate::HEAP;
 
 fn allocated(run: impl FnOnce()) -> usize {
@@ -15,7 +15,6 @@ fn million_element_sequences_read_their_output_after_an_edit() {
     for (label, build) in [
         ("same gap", &same_gap as &dyn Fn(usize) -> Sequence),
         ("fork", &fork as &dyn Fn(usize) -> Sequence),
-        ("resurrection", &resurrection as &dyn Fn(usize) -> Sequence),
         (
             "appended",
             &Sequence::appended as &dyn Fn(usize) -> Sequence,

@@ -504,7 +504,7 @@ rejects.
   array, and 1 MiB of JSON (`fits`, measured alike in both languages); an update that would cross
   one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
   A projection that crosses one anyway (a device's pending groups merged with pulled ones, or a
-  hosted field whose slot rows a restore or visibility group ended) reads and stages as
+  hosted field whose slot rows a restore ended) reads and stages as
   `limitExceeded`, never as an untyped error. A row is one Convex document and
   holds the same bounds whole (its fields, every inline projection among them, by the same
   `fits`): a device write or a hosted replicated mutation whose row would cross one is
@@ -907,7 +907,7 @@ a map key, or a set member holds its live contributions (none a retraction or a 
 to the slot saw); a count its sum; a container create and every sequence, text and tree operation
 its own entry, a mark with its author's clock. An entry keeps the operation's wire bytes and
 height, and a read replays the entries through the one `State`, never a second fold. A group the
-index cannot keep (a visibility control, an entry past `ENTRY_BYTES`, or an ordering operation
+index cannot keep (an entry past `ENTRY_BYTES`, or an ordering operation
 naming an item its container's order does not hold) leaves the index absent for that build rather
 than wrong.
 

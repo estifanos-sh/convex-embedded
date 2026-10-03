@@ -450,24 +450,6 @@ fn native_change_origin(
                 group_id: native_group_token(scope, &value.group_id)?,
             },
         },
-        merge::change::ChangeOrigin::Visibility(value) => match value.source {
-            merge::change::OriginSource::Authoring => {
-                crate::field::MergeChangeOrigin::AuthoringVisibility {
-                    group_kind: value.group_kind,
-                    group_id: native_group_token(scope, &value.group_id)?,
-                    target_group_id: native_group_token(scope, &value.target_group_id)?,
-                    visible: value.visible,
-                }
-            }
-            merge::change::OriginSource::Import => {
-                crate::field::MergeChangeOrigin::ImportVisibility {
-                    group_kind: value.group_kind,
-                    group_id: native_group_token(scope, &value.group_id)?,
-                    target_group_id: native_group_token(scope, &value.target_group_id)?,
-                    visible: value.visible,
-                }
-            }
-        },
         merge::change::ChangeOrigin::Recovery(value) => crate::field::MergeChangeOrigin::Recovery {
             tag: value.tag,
             group_id: native_group_token(scope, &value.group_id)?,

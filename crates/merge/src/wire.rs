@@ -784,19 +784,6 @@ fn read_operation(reader: &mut Reader<'_>, id: &str, root: &str) -> Result<Opera
                 },
             })
         }
-        0x11 => {
-            let group = read_identity(reader, GROUP_ID_BYTES)?;
-            let visible = match reader.byte()? {
-                0x00 => false,
-                0x01 => true,
-                _ => return Err(WireError::NonCanonical),
-            };
-            Ok(Operation::GroupVisibilityAssign {
-                id: id.to_owned(),
-                group_id: group_text(&group),
-                visible,
-            })
-        }
         0x01..=0x10 => read_addressed(reader, id, root, tag),
         _ => Err(WireError::UnknownTag),
     }

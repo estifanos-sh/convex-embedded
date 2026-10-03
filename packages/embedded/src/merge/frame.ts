@@ -356,13 +356,6 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
         throw new EmbeddedInvariantError(`unknown container kind ${authored.kind}`);
       return { type: "containerCreate", id, kind, owner: { operationId: id, path: [] } };
     }
-    case "groupVisibilityAssign":
-      return {
-        type: "groupVisibilityAssign",
-        id,
-        groupId: groupText(authored.groupId),
-        visible: authored.visible,
-      };
     case "cellAssign":
     case "setAdd":
     case "setRetract":

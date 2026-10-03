@@ -3,7 +3,7 @@
 //! opening after it without visiting any other.
 //!
 //! A window's boundaries are scalars, and no edit reorders two placed scalars — an insertion lands
-//! between them, a retraction or hidden group only stops rendering one — so the tree stays sorted
+//! between them, a retraction only stops rendering one — so the tree stays sorted
 //! as the text changes around it and is never rebuilt. Balance is a treap's, each node weighted by
 //! a hash of its mark's priority, so the shape is the marks' alone.
 
