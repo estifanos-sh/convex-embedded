@@ -1,11 +1,11 @@
-use std::{collections::BTreeMap, ffi::CString, path::Path, ptr, time::Duration};
+use std::{collections::BTreeMap, ffi::CString, path::Path, ptr};
 
 use binding::{
     Column, ColumnDef, CommitOptions, DocWrite, Failure, IndexDef, Placement, Reader, Refusal,
     Reply, RowRef, Scalar, Schema, Source, StoreCall, TableDef, Value, WriteBatch, Writer,
 };
 use convex_embedded_mobile::{
-    cem_buffer_free, cem_close, cem_delete_path, cem_open_path, cem_request, Idle,
+    cem_buffer_free, cem_close, cem_delete_path, cem_open_path, cem_request,
 };
 
 /// One store behind the mobile C ABI, reached only by encoded calls.
@@ -37,10 +37,6 @@ impl Store {
         // SAFETY: `buffer` was returned by `cem_delete_path` and is freed exactly once.
         unsafe { cem_buffer_free(buffer) };
         failure.map_or(Ok(()), Err)
-    }
-
-    pub(crate) fn idle(path: &Path, idle: Duration) -> Self {
-        Self(Idle::open(path.to_string_lossy().into_owned(), idle).expect("the store should open"))
     }
 
     /// The reply bytes the bridge gives `request`.

@@ -27,7 +27,7 @@ pub use merge::Refusal;
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
 pub use store::testkit;
-pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, MergeWriter};
+pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, MergeWriter, StoreJob};
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,
     CommitResult, CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug, Disposition, DocAnswer,

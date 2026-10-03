@@ -804,12 +804,10 @@ export class WorkerRemote {
         fresh: () => eventGeneration === this.eventGeneration,
         lifecycle: {
           active: () => {
-            host.recovery?.busy(true);
             this.backoff = false;
             this.arm();
           },
           settled: (failed) => {
-            host.recovery?.busy(false);
             this.backoff = failed;
             this.arm();
           },

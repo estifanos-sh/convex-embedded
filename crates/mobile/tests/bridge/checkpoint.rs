@@ -4,6 +4,9 @@ use binding::{StoreCall, Value};
 
 use crate::support::{issue, issues, schema, Store};
 
+/// The log bytes past which an idle store folds: an eighth of the engine's 8 MiB backlog.
+const FLOOR: u64 = 1024 * 1024;
+
 /// The bytes of the engine's log files beside the store at `path`.
 fn log(path: &Path) -> u64 {
     let name = format!(
@@ -22,32 +25,35 @@ fn log(path: &Path) -> u64 {
     })
 }
 
+/// The storage thread runs the store's maintenance between jobs: once its queue drains, a log
+/// past the idle fold's floor (an eighth of the backlog) folds in bounded steps, with no timer,
+/// and every committed row survives.
 #[test]
-fn the_storage_worker_folds_the_log_after_idle_and_keeps_committed_rows() {
+fn the_storage_thread_folds_the_log_once_idle_and_keeps_committed_rows() {
     let path = storage::testkit::Scratch::path("mobile-idle-checkpoint.db");
-    let store = Store::idle(&path, Duration::from_millis(100));
+    let store = Store::open(&path);
     store
         .done(&StoreCall::Setup {
             schema: schema('0', vec![issues()]),
         })
         .expect("setup");
-    for index in 0..40 {
+    // Eight kibibytes a row, so the 160 commits append past the floor.
+    let status = |index: u32| format!("open-{index}-{}", "x".repeat(8 * 1024));
+    for index in 0..160 {
         store
             .call(
                 &issue(
                     &format!("issues|{index:03}"),
-                    &format!("open-{index}"),
+                    &status(index),
                     f64::from(index),
                 ),
                 &mut |input| binding::CommitResult::decode(input),
             )
             .expect("commit");
     }
-    let before = log(&path);
-    assert!(before > 0, "the commits should have grown the log");
-
-    // The worker folds on its own once idle; nextest's slow-timeout ends a hung worker.
-    while log(&path) >= before {
+    // The commits appended past the floor; the thread folds between them and once its queue
+    // drains, so the log ends below the floor. nextest's slow-timeout ends a hung thread.
+    while log(&path) >= FLOOR {
         std::thread::yield_now();
         std::thread::park_timeout(Duration::from_millis(10));
     }
@@ -73,9 +79,6 @@ fn the_storage_worker_folds_the_log_after_idle_and_keeps_committed_rows() {
     let Some(Value::Object(fields)) = read else {
         panic!("a committed row must survive the idle checkpoint, read {read:?}");
     };
-    assert_eq!(
-        fields.get("status"),
-        Some(&Value::String("open-0".to_owned()))
-    );
+    assert_eq!(fields.get("status"), Some(&Value::String(status(0))));
     store.close();
 }

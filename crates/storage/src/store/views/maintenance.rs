@@ -1,5 +1,10 @@
+use std::sync::mpsc::{Receiver, TryRecvError};
+
 use super::scoped;
-use crate::store::{Ordering, StorageError};
+use crate::store::{EmbeddedStore, Ordering, StorageError};
+
+/// One job a native host's store thread runs against the store.
+pub type StoreJob = Box<dyn FnOnce(&EmbeddedStore) + Send>;
 
 scoped! { Maintenance }
 
@@ -46,6 +51,29 @@ impl Maintenance<'_> {
                 next,
             })
         })
+    }
+
+    /// A native host's store thread: runs `jobs` in order until every sender is gone, and while
+    /// none is queued runs the steps an idle wake asks for, checking the queue after each, so a
+    /// job waits behind at most one step. A failed step ends nothing here; the next job answers
+    /// the store's error.
+    pub fn serve(&self, jobs: &Receiver<StoreJob>) {
+        loop {
+            let job = match jobs.try_recv() {
+                Ok(job) => job,
+                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {
+                    if self.idle().unwrap_or(false) {
+                        continue;
+                    }
+                    match jobs.recv() {
+                        Ok(job) => job,
+                        Err(_) => return,
+                    }
+                }
+            };
+            job(self.store);
+        }
     }
 
     /// What a host whose queue of store jobs just drained runs: one step when the machine asks

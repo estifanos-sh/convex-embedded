@@ -8,8 +8,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   RECOVERY_CALL_MS,
   RECOVERY_POLL_MS,
-  WAL_WRITE_IDLE_MS,
-  WAL_WRITE_STEP_FRAMES,
   Recovery,
   RECOVERY_IDLE_MS,
   type RecoveryOptions,
@@ -27,7 +25,7 @@ import { settings } from "../testkit/merge/history";
 
 /**
  * The recovery's clock and intervals under vitest's fake timers: `advance` moves both, and
- * `activeIntervals` counts the poll and the WAL ticker it holds.
+ * `activeIntervals` counts the poll it holds while a lane is armed.
  */
 const timer = {
   advance: (ms: number) => vi.advanceTimersByTime(ms),
@@ -204,6 +202,48 @@ function recordingRecovery(options: RecoveryOptions & { checkpoint?: () => Promi
 }
 
 /**
+ * A recovery over a store whose maintenance answers from a script: each step the next of
+ * `steps` (the first waiting on `hold`, the first `fail` of them failing), each idle wake the
+ * next of `wakes`. It records every call to the store's maintenance and every finished
+ * `store.checkpoint` span's attributes.
+ */
+function pacingRecovery(script: {
+  steps: { frames: number; remaining: number; next: number }[];
+  wakes: number[];
+  hold?: Promise<void>;
+  fail?: number;
+}): { calls: string[]; recovery: Recovery; spans: unknown[] } {
+  const calls: string[] = [];
+  const spans: unknown[] = [];
+  let stepped = 0;
+  const worker = withRemote({
+    page: {
+      frame: () => undefined,
+      observed: () => true,
+      span: (span) => {
+        if (span.name === "store.checkpoint" && span.end !== undefined) spans.push(span.attributes);
+      },
+    },
+    store: {
+      maintenance: {
+        step: async (frames: number) => {
+          calls.push(`step ${frames}`);
+          stepped += 1;
+          if (stepped === 1) await script.hold;
+          if (stepped <= (script.fail ?? 0)) throw new Error("the step failed");
+          return script.steps.shift() ?? { frames: 0, remaining: 0, next: 0 };
+        },
+        wake: async (reason) => {
+          calls.push(`wake ${reason}`);
+          return script.wakes.shift() ?? 0;
+        },
+      },
+    },
+  });
+  return { calls, recovery: new Recovery(worker, () => undefined), spans };
+}
+
+/**
  * One step of the actor's pull turn as the watchdog sees it: a hosted call answered after a drawn
  * wait over a socket that keeps speaking (a mutation, or a one-shot query the actor removes once
  * answered), local work that reports progress within the idle deadline, a local job that never
@@ -315,201 +355,95 @@ describe("the pull lane's watchdog", () => {
 describe("Recovery", () => {
   fakeTimers();
 
-  test("coalesces activity into one WAL interval", () => {
-    const { recovery, timer } = recordingRecovery();
+  test("a commit's step runs as the next store job, then each step it names, with no timer", async () => {
+    const { calls, recovery, spans } = pacingRecovery({
+      steps: [
+        { frames: 64, remaining: 90, next: 32 },
+        { frames: 32, remaining: 0, next: 0 },
+      ],
+      wakes: [0],
+    });
 
-    recovery.changed();
-    recovery.changed();
-    recovery.busy(true);
-    recovery.busy(false);
+    recovery.changed(64);
+    await until(() => calls.length === 3);
 
-    expect(timer.activeIntervals).toBe(1);
-    recovery.close();
-  });
-
-  test("a commit that reports the WAL past its bound checkpoints as the next job, without a timer", async () => {
-    const { calls, recovery } = recordingRecovery();
-
-    recovery.changed(false);
-    await drainMicrotasks();
-    expect(calls).toEqual([]);
-
-    recovery.changed(true);
-    await drainMicrotasks();
-    expect(calls).toEqual(["wal-write"]);
-
-    recovery.changed(true);
-    recovery.changed(true);
-    await drainMicrotasks();
-    expect(calls, "demands raised while a checkpoint is in flight coalesce into it").toEqual([
-      "wal-write",
-      "wal-write",
+    expect(calls).toEqual(["step 64", "step 32", "wake idle"]);
+    expect(spans).toEqual([
+      { frames: 64, remaining: 90 },
+      { frames: 32, remaining: 0 },
     ]);
+    await drainMicrotasks();
+    expect(timer.activeIntervals, "pacing holds no timer once its run ends").toBe(0);
     recovery.close();
   });
 
-  test("a checkpoint drains the log in bounded steps, one store job and one span each", async () => {
-    const remaining = [700, 450, 200, 0];
-    const bounds: number[] = [];
-    const spans: unknown[] = [];
-    const worker = withRemote({
-      page: {
-        frame: () => undefined,
-        observed: () => true,
-        span: (span) => {
-          if (span.name === "store.checkpoint" && span.end !== undefined)
-            spans.push(span.attributes);
-        },
-      },
-      store: {
-        maintenance: {
-          step: async (frames: number) => {
-            bounds.push(frames);
-            return { frames: 250, remaining: remaining.shift() ?? 0, next: 0 };
-          },
-        },
-      },
-    });
-    const recovery = new Recovery(worker, () => undefined);
-
-    recovery.changed(true);
-    await until(() => spans.length === 4);
-
-    expect(bounds).toEqual([
-      WAL_WRITE_STEP_FRAMES,
-      WAL_WRITE_STEP_FRAMES,
-      WAL_WRITE_STEP_FRAMES,
-      WAL_WRITE_STEP_FRAMES,
-    ]);
-    expect(spans.at(-1)).toEqual({ frames: 250, remaining: 0 });
-    recovery.close();
-  });
-
-  test("a successful WAL write disarms until later activity", async () => {
-    const { calls, recovery, timer } = recordingRecovery({
-      walWriteIdleMs: 10,
-      walWritePollMs: 10,
+  test("a change asking for no step wakes the machine idle, which steps while it asks", async () => {
+    const { calls, recovery } = pacingRecovery({
+      steps: [{ frames: 128, remaining: 0, next: 0 }],
+      wakes: [128, 0],
     });
 
     recovery.changed();
-    timer.advance(10);
-    await drainMicrotasks();
+    await until(() => calls.length === 3);
 
-    expect(calls).toEqual(["wal-write"]);
-    expect(timer.activeIntervals).toBe(0);
-    timer.advance(100);
-    await drainMicrotasks();
-    expect(calls).toEqual(["wal-write"]);
-
-    recovery.changed();
-    expect(timer.activeIntervals).toBe(1);
-    timer.advance(10);
-    await drainMicrotasks();
-    expect(calls).toEqual(["wal-write", "wal-write"]);
-    expect(timer.activeIntervals).toBe(0);
+    expect(calls).toEqual(["wake idle", "step 128", "wake idle"]);
     recovery.close();
   });
 
-  test("remote activity postpones a WAL write without adding a ticker", async () => {
-    const { calls, recovery, timer } = recordingRecovery({
-      walWriteIdleMs: 10,
-      walWritePollMs: 10,
+  test("changes during a run are taken in by its idle wake, never a second run", async () => {
+    const held = Promise.withResolvers<void>();
+    const { calls, recovery } = pacingRecovery({
+      hold: held.promise,
+      steps: [{ frames: 16, remaining: 0, next: 0 }],
+      wakes: [0],
     });
 
-    recovery.busy(true);
-    expect(timer.activeIntervals).toBe(0);
-    timer.advance(100);
+    recovery.changed(16);
     await drainMicrotasks();
-    expect(calls).not.toContain("wal-write");
-
-    recovery.busy(false);
-    expect(timer.activeIntervals).toBe(0);
+    recovery.changed(16);
     recovery.changed();
-    timer.advance(10);
+    held.resolve();
+    await until(() => calls.length === 2);
     await drainMicrotasks();
-    expect(calls).toEqual(["wal-write"]);
-    expect(timer.activeIntervals).toBe(0);
+
+    expect(calls).toEqual(["step 16", "wake idle"]);
     recovery.close();
   });
 
-  test("an unresolved WAL write is not duplicated across timer periods", async () => {
-    const write = Promise.withResolvers<void>();
-    const { calls, recovery, timer } = recordingRecovery({
-      checkpoint: async () => {
-        calls.push("wal-write");
-        return write.promise;
-      },
-      walWriteIdleMs: 10,
-      walWritePollMs: 10,
+  test("a failed step ends the run, and the next change starts another", async () => {
+    const { calls, recovery } = pacingRecovery({
+      fail: 1,
+      steps: [{ frames: 8, remaining: 0, next: 0 }],
+      wakes: [0],
     });
 
-    recovery.changed();
-    timer.advance(10);
-    timer.advance(10);
-    timer.advance(10);
+    recovery.changed(8);
+    await until(() => calls.length === 1);
     await drainMicrotasks();
+    expect(calls).toEqual(["step 8"]);
 
-    expect(calls).toEqual(["wal-write"]);
-    expect(timer.activeIntervals, "one ticker and the poll for the held wal-write lane").toBe(2);
-    write.resolve();
-    await drainMicrotasks();
-    expect(timer.activeIntervals).toBe(0);
+    recovery.changed(8);
+    await until(() => calls.length === 3);
+    expect(calls).toEqual(["step 8", "step 8", "wake idle"]);
     recovery.close();
   });
 
-  test("activity during a WAL write keeps one ticker armed", async () => {
-    const write = Promise.withResolvers<void>();
-    const { recovery, timer } = recordingRecovery({
-      checkpoint: async () => write.promise,
-      walWriteIdleMs: 10,
-      walWritePollMs: 10,
+  test("a closed recovery runs no further step", async () => {
+    const held = Promise.withResolvers<void>();
+    const { calls, recovery } = pacingRecovery({
+      hold: held.promise,
+      steps: [{ frames: 8, remaining: 4, next: 8 }],
+      wakes: [8],
     });
 
-    recovery.changed();
-    timer.advance(10);
-    recovery.changed();
-    expect(timer.activeIntervals, "one ticker and the poll for the held wal-write lane").toBe(2);
-
-    recovery.close();
-    expect(timer.activeIntervals).toBe(0);
-    write.resolve();
+    recovery.changed(8);
     await drainMicrotasks();
-    expect(timer.activeIntervals).toBe(0);
-  });
-
-  test("a failed WAL write remains paced for retry", async () => {
-    let writes = 0;
-    const calls: string[] = [];
-    const { recovery, timer } = recordingRecovery({
-      checkpoint: async () => {
-        writes += 1;
-        calls.push("wal-write");
-        if (writes === 1) throw new Error("write failed");
-      },
-      walWriteIdleMs: 10,
-      walWritePollMs: 10,
-    });
-
-    recovery.changed();
-    timer.advance(10);
+    recovery.close();
+    recovery.close();
+    held.resolve();
     await drainMicrotasks();
-    expect(calls).toEqual(["wal-write"]);
-    expect(timer.activeIntervals).toBe(1);
 
-    timer.advance(10);
-    await drainMicrotasks();
-    expect(calls).toEqual(["wal-write", "wal-write"]);
-    expect(timer.activeIntervals).toBe(0);
-    recovery.close();
-  });
-
-  test("dispose clears the WAL interval", () => {
-    const { recovery, timer } = recordingRecovery();
-
-    recovery.changed();
-    expect(timer.activeIntervals).toBe(1);
-    recovery.close();
-    recovery.close();
+    expect(calls).toEqual(["step 8"]);
     expect(timer.activeIntervals).toBe(0);
   });
 
@@ -528,7 +462,7 @@ describe("Recovery", () => {
   });
 
   test("an offline transport-silent lane is still supervised after reconnect interruption", async () => {
-    const { calls, recovery, timer } = recordingRecovery({ walWriteIdleMs: 10_000_000 });
+    const { calls, recovery, timer } = recordingRecovery();
 
     recovery.arm("pull");
     timer.advance(RECOVERY_IDLE_MS);
@@ -560,7 +494,7 @@ describe("Recovery", () => {
   });
 
   test("re-arming the lane per turn resets its deadline so it could never expire", async () => {
-    const { calls, recovery, timer } = recordingRecovery({ walWriteIdleMs: 10_000_000 });
+    const { calls, recovery, timer } = recordingRecovery();
 
     for (let turn = 0; turn < 6; turn += 1) {
       const disarmTurn = recovery.arm("pull");
@@ -570,22 +504,6 @@ describe("Recovery", () => {
     await drainMicrotasks();
 
     expect(calls).toEqual([]);
-    recovery.close();
-  });
-
-  test("a push-only session clears remoteBusy so a WAL write paces", async () => {
-    const { calls, recovery, timer } = recordingRecovery({ walWritePollMs: WAL_WRITE_IDLE_MS });
-
-    recovery.changed();
-    recovery.busy(true);
-    timer.advance(WAL_WRITE_IDLE_MS * 2);
-    await drainMicrotasks();
-    expect(calls).not.toContain("wal-write");
-
-    recovery.busy(false);
-    timer.advance(WAL_WRITE_IDLE_MS);
-    await drainMicrotasks();
-    expect(calls).toContain("wal-write");
     recovery.close();
   });
 });

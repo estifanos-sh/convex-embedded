@@ -63,14 +63,14 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
     wasm,
   });
 
-  // Short deadlines keep the harness fast; checkpoint pacing is pushed out of the way.
+  // Short deadlines keep the harness fast.
   const recovery = new Recovery(
     state,
     () => {
       dead = true;
       readyGate.resolve();
     },
-    { walWritePollMs: 60_000, idleMs: 400, pollMs: 50 },
+    { idleMs: 400, pollMs: 50 },
   );
   state.recovery = recovery;
 

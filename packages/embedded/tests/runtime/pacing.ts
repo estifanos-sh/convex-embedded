@@ -3,7 +3,6 @@ import * as gs from "@hegeldev/hegel/generators";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { Leader } from "../../src/browser/coordinator/leader";
-import { WAL_WRITE_STEP_FRAMES } from "../../src/browser/recovery";
 import { BundleIdentity } from "../../src/browser/identity";
 import type { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
@@ -42,6 +41,12 @@ class Calls {
     return Object.fromEntries([...this.counts].filter(([path]) => !path.startsWith("schedule.")));
   }
 }
+
+/**
+ * The largest step the store's maintenance asks for: a sixteenth of its 8 MiB backlog, in frames
+ * of 2 KiB.
+ */
+const STEP_FRAMES = 256;
 
 /** One bounded checkpoint step, as its `store.checkpoint` span reports it. */
 interface Step {
@@ -89,9 +94,9 @@ class Writer {
 }
 
 /**
- * A store led by a real `Leader`, whose recovery paces the WAL behind each local commit: the
- * binding's calls are counted, and the timers that would checkpoint an idle log never fire, so a
- * checkpoint step runs only when a commit hands it its turn.
+ * A store led by a real `Leader`, whose recovery runs the steps the store's maintenance asks for
+ * behind each local commit: the binding's calls are counted, and timers are faked so any timer
+ * pacing held would show.
  */
 async function led(width: number): Promise<{ calls: Calls; writer: Writer; steps: Step[] }> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -139,70 +144,45 @@ async function until(done: () => boolean): Promise<void> {
 }
 
 /**
- * The WAL's pacing costs each local commit the same, whatever the log holds: one demand read,
- * and while a checkpoint drains, at most one bounded step of it. A drain of ten times the log
- * takes about ten times the steps, each its bounded share.
+ * The maintenance behind each local commit costs it one demand read, holds no timer, and runs as
+ * store jobs of at most the machine's largest step; at 1x and 10x the commits held, an idle wake
+ * drains what the commits left, and then the machine asks for nothing.
  */
-describe("the WAL pacing behind each local commit", () => {
-  test("a commit's pacing reads one demand beside 1x and 10x commits held", async () => {
+describe("the maintenance behind each local commit", () => {
+  test("a commit reads one demand and its steps hold no timer, at 1x and 10x commits held", async () => {
     await hegel.testAsync(async (tc) => {
       const width = tc.draw(gs.integers({ minValue: 16, maxValue: 1_024 }));
-      const measured = async (held: number) => {
+      for (const held of [40, 400]) {
         const { calls, writer, steps } = await led(width);
         for (let at = 0; at < held; at += 1) await writer.commit();
         await settle();
         calls.counts.clear();
         await writer.commit();
         await settle();
+        expect(calls.tally()["maintenance.due"]).toBe(1);
         // A step stops once past its budget, so it may finish the note it was folding.
-        const most = WAL_WRITE_STEP_FRAMES + Math.ceil(width / 2_048) + 1;
+        const most = STEP_FRAMES + Math.ceil(width / 2_048) + 1;
         expect(steps.every((step) => step.frames <= most)).toBe(true);
-        return calls.tally();
-      };
-      const one = await measured(40);
-      const ten = await measured(400);
-      expect(one["maintenance.due"]).toBe(1);
-      expect(ten).toEqual(one);
+        expect(vi.getTimerCount(), "pacing holds no timer between commits").toBe(0);
+      }
     }, settings(3));
   });
 
-  test("a drain of 1x and 10x the log takes a bounded step per commit", async () => {
+  test("an idle wake drains what 1x and 10x commits left, in bounded steps", async () => {
     await hegel.testAsync(async (tc) => {
       const width = tc.draw(gs.integers({ minValue: 2_048, maxValue: 8_192 }));
-      const measured = async (held: number) => {
+      for (const held of [40, 400]) {
         const { calls, writer, steps } = await led(width);
         for (let at = 0; at < held; at += 1) await writer.commit();
         await settle();
-        writer.worker.recovery?.changed(true);
-        await until(() => steps.length === 1);
-        const perCommit: Record<string, number>[] = [];
-        while ((steps.at(-1)?.remaining ?? 0) > 0) {
-          expect(perCommit.length).toBeLessThan(10 * held);
-          calls.counts.clear();
-          await writer.commit();
-          await until(() => steps.length === perCommit.length + 2);
-          await settle();
-          perCommit.push(calls.tally());
-        }
-        return { steps: [...steps], perCommit };
-      };
-      const one = await measured(40);
-      const ten = await measured(400);
-      for (const { steps, perCommit } of [one, ten]) {
-        expect(steps.length).toBe(perCommit.length + 1);
-        // A step stops once past its budget, so it may finish the note it was folding.
-        const most = WAL_WRITE_STEP_FRAMES + Math.ceil(width / 2_048) + 1;
+        writer.worker.recovery?.changed();
+        await until(() => (calls.counts.get("maintenance.wake") ?? 0) > 0);
+        await settle();
+        const most = STEP_FRAMES + Math.ceil(width / 2_048) + 1;
         expect(steps.every((step) => step.frames <= most)).toBe(true);
-        for (const tally of perCommit) expect(tally["maintenance.step"]).toBe(1);
+        expect(await writer.store.maintenance.wake("idle"), "work left after the drain").toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
       }
-      const frames = (steps: readonly Step[]) => steps.reduce((sum, step) => sum + step.frames, 0);
-      // Commits pay their share of the work as they land, so a drain does what they left, never
-      // more steps than its frames call for.
-      expect(frames(one.steps)).toBeGreaterThan(0);
-      expect(ten.steps.length).toBeLessThanOrEqual(
-        Math.ceil(frames(ten.steps) / WAL_WRITE_STEP_FRAMES) + 1,
-      );
-      expect(ten.steps.length).toBeLessThanOrEqual(one.steps.length * 10 + 1);
     }, settings(2));
   });
 });

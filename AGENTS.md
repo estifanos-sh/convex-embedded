@@ -564,15 +564,18 @@ a bounded step of work units (bytes read and written, and each sync at its weigh
 with the store's depth, and an author waits behind at most one step. A host learns of work through
 `store.maintenance`: a commit's result carries the budget of one step to queue at the tail of its
 store jobs (`maintenance.due` for a host whose commit returns only a sequence), a host whose queue
-drained asks `maintenance.wake("idle")`, and the Node addon's store thread runs those idle steps
-itself between jobs. A fold at the file bound waits on the merges under way. The engine sizes that
-bound to the store's depth, four segments and merge outputs per level, within what its files hold:
-the browser's OPFS pool keeps 48 sync access handles, enough for a store of ten levels, and WebKit
-refuses one past about 250 (`tests/browser/handles.ts` reports each browser's count). So at any
-depth the files stay within the bound and the logs an open replays within three backlogs. Each
-appended byte is written about once per level of the store; a merge orders its sources by a heap, a
-logarithm of them in comparisons per entry; and it caches each block it writes over blocks reads
-were hitting, so a merge keeps the hot set cached.
+drained asks `maintenance.wake("idle")`, and a native host's store thread (the Node addon's and the
+mobile library's) runs those idle steps itself between jobs, checking its queue after each. No host
+paces maintenance by a timer: the browser's `Recovery` issues each step the machine asks for as one
+store job behind those already queued, and one idle wake when a run of steps ends. A fold at the
+file bound waits on the merges under way. The engine sizes that bound to the store's depth, four
+segments and merge outputs per level, within what its files hold: the browser's OPFS pool keeps 48
+sync access handles, enough for a store of ten levels, and WebKit refuses one past about 250
+(`tests/browser/handles.ts` reports each browser's count). So at any depth the files stay within the
+bound and the logs an open replays within three backlogs. Each appended byte is written about once
+per level of the store; a merge orders its sources by a heap, a logarithm of them in comparisons per
+entry; and it caches each block it writes over blocks reads were hitting, so a merge keeps the hot
+set cached.
 
 A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
 every such cut after every file operation, reopened (`crates/storage/tests/durability/power.rs`,

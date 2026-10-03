@@ -95,7 +95,7 @@ export class Leader {
     this.storagePath = address.storagePath;
     this.eventStop = runtime.trace.subscribe((span) => {
       if (Trace.commit(span)?.source === "local") {
-        runtime.recovery?.changed(runtime.store.maintenance.due() > 0);
+        runtime.recovery?.changed(runtime.store.maintenance.due());
       }
     });
     runtime.page = {

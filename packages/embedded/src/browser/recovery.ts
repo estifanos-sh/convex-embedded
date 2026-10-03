@@ -9,19 +9,6 @@ export const RECOVERY_IDLE_MS = 20_000;
 /** The actor's own deadline for one hosted call, unless its remote client names another. */
 export const RECOVERY_CALL_MS = 30_000;
 export const RECOVERY_POLL_MS = 1_000;
-export const WAL_WRITE_IDLE_MS = 30_000;
-/**
- * The most WAL frames one checkpoint store job backfills. A checkpoint of a log past its bound
- * runs as a sequence of these jobs, so author work queued behind it waits for one step, not the
- * whole log: on OPFS each backfilled frame is a synchronous page write.
- */
-export const WAL_WRITE_STEP_FRAMES = 256;
-/**
- * How long a draining checkpoint waits for the next local commit before its next step. A step
- * runs after each commit or after this quiet period, so an author's store jobs queue behind at
- * most the one step already running, while a quiet store still drains at once.
- */
-export const WAL_WRITE_STEP_QUIET_MS = 16;
 
 export type RecoveryLane = "pull" | "remote-start" | "wal-write";
 
@@ -29,8 +16,6 @@ export interface RecoveryOptions {
   idleMs?: number;
   callMs?: number;
   pollMs?: number;
-  walWriteIdleMs?: number;
-  walWritePollMs?: number;
 }
 
 interface Lane {
@@ -75,8 +60,12 @@ function trap(candidate: unknown): Error | undefined {
  * One store instance's supervisor. `idle` holds no lane; `armed` polls while any lane is held;
  * `suspect` has told one wedge and stays quiet until that lane retries. A wedge behind a silent
  * transport reconnects once; any other wedge fails the page's local connection, abandons the
- * instance through `abandon`, and closes the recovery. WAL checkpoints pace behind local
- * activity while the remote is quiet.
+ * instance through `abandon`, and closes the recovery.
+ *
+ * It runs the store's maintenance as the store's own machine asks, with no timer: each step it
+ * asks for is one store job, issued after the jobs already queued, so an author's job waits
+ * behind at most one step. A commit's result names the first step; each step names the next;
+ * and once a run of steps ends, one idle wake asks whether more work is worth a step.
  *
  * A Rust panic traps the wasm instance: the job that panicked never reports back, and the lanes
  * would read the silence as a wedge twenty seconds later. The trap surfaces on the worker global
@@ -91,16 +80,9 @@ export class Recovery {
   private readonly idleMs: number;
   private callMs: number;
   private readonly pollMs: number;
-  private readonly walWriteIdleMs: number;
-  private readonly walWritePollMs: number;
-  private walTicker: Interval | undefined;
-  private walWriteInFlight = false;
-  /** Releases a draining checkpoint's wait for its next step; a local commit calls it. */
-  private stepTurn: (() => void) | undefined;
-  private remoteBusy = false;
-  private activityGeneration = 0;
-  private lastActivityAt: number;
-  private lastWalWriteAt: number;
+  /** Whether a run of maintenance steps is under way, and whether the store changed since. */
+  private pacing = false;
+  private changedSince = false;
   private lastTransportActivityAt: number;
   private readonly unwatch: () => void;
 
@@ -112,11 +94,7 @@ export class Recovery {
     this.idleMs = options.idleMs ?? RECOVERY_IDLE_MS;
     this.callMs = options.callMs ?? RECOVERY_CALL_MS;
     this.pollMs = options.pollMs ?? RECOVERY_POLL_MS;
-    this.walWriteIdleMs = options.walWriteIdleMs ?? WAL_WRITE_IDLE_MS;
-    this.walWritePollMs = options.walWritePollMs ?? this.walWriteIdleMs;
-    this.lastActivityAt = getTimerTime();
-    this.lastWalWriteAt = this.lastActivityAt;
-    this.lastTransportActivityAt = this.lastActivityAt;
+    this.lastTransportActivityAt = getTimerTime();
     this.unwatch = this.watch();
   }
 
@@ -203,29 +181,26 @@ export class Recovery {
     this.suspect("wal-write");
   }
 
-  busy(remote: boolean): void {
-    this.remoteBusy = remote;
-  }
-
   /**
-   * A local commit landed. When the store's maintenance asks for a step, the checkpoint runs as
-   * the next store job — no timer, and never inside the commit.
+   * The store changed: `step`, a commit's maintenance, is the budget in frames of the step it
+   * asks for, or 0. A run of steps already under way takes the change in; otherwise one starts,
+   * with that step or an idle wake.
    */
-  changed(walCheckpointDue = false): void {
-    this.lastActivityAt = getTimerTime();
-    this.activityGeneration += 1;
-    this.stepTurn?.();
-    this.armWalTicker();
-    if (walCheckpointDue) void this.checkpoint(true);
+  changed(step = 0): void {
+    if (this.state.kind === "closed") return;
+    if (this.pacing) {
+      this.changedSince = true;
+      return;
+    }
+    this.pacing = true;
+    void this.pace(step);
   }
 
   close(): void {
     if (this.state.kind === "closed") return;
     if (this.state.kind !== "idle") clearInterval(this.state.poll);
     this.state = { kind: "closed" };
-    this.stepTurn?.();
     for (const lane of LANES) this.lanes[lane] = undefined;
-    this.stopWalTicker();
     this.unwatch();
   }
 
@@ -305,71 +280,39 @@ export class Recovery {
     }
   }
 
-  private walWriteDue(): boolean {
-    if (this.remoteBusy) return false;
-    const now = getTimerTime();
-    return (
-      now - this.lastActivityAt >= this.walWriteIdleMs &&
-      now - this.lastWalWriteAt >= this.walWriteIdleMs
-    );
-  }
-
-  private async checkpoint(forced = false): Promise<void> {
-    if (this.state.kind === "closed" || this.walWriteInFlight) return;
-    if (!forced && !this.walWriteDue()) return;
-    this.walWriteInFlight = true;
-    this.lastWalWriteAt = getTimerTime();
-    const activityGeneration = this.activityGeneration;
+  /**
+   * Runs the steps the store's maintenance asks for, each its own store job and
+   * `store.checkpoint` span, starting with `step` when a commit named one. Once a step names no
+   * next, one idle wake asks whether the work left is worth another; a change during the run
+   * asks once more before it ends. A failed step ends the run, and the next change starts one.
+   */
+  private async pace(step: number): Promise<void> {
+    const { store, trace } = this.worker;
     const disarm = this.arm("wal-write");
-    let succeeded = false;
     try {
-      await this.drain();
-      succeeded = true;
+      let budget = step;
+      for (;;) {
+        if (this.state.kind === "closed") return;
+        if (budget === 0) {
+          this.changedSince = false;
+          budget = await store.maintenance.wake("idle");
+          this.progress("wal-write");
+          if (budget === 0 && !this.changedSince) return;
+          continue;
+        }
+        const frames = budget;
+        const done = await trace.span("store.checkpoint", {}, async (live) => {
+          const stepped = await store.maintenance.step(frames);
+          live.set({ frames: stepped.frames, remaining: stepped.remaining });
+          return stepped;
+        });
+        this.progress("wal-write");
+        budget = done.next;
+      }
     } catch {
     } finally {
       disarm();
-      this.walWriteInFlight = false;
-      if (succeeded && activityGeneration === this.activityGeneration) this.stopWalTicker();
-      else this.armWalTicker();
+      this.pacing = false;
     }
-  }
-
-  /** Checkpoints the whole log in bounded steps, each its own store job and `store.checkpoint` span. */
-  private async drain(): Promise<void> {
-    const { store, trace } = this.worker;
-    let remaining = 1;
-    while (remaining > 0 && this.state.kind !== "closed") {
-      const step = await trace.span("store.checkpoint", {}, async (live) => {
-        const written = await store.maintenance.step(WAL_WRITE_STEP_FRAMES);
-        live.set({ frames: written.frames, remaining: written.remaining });
-        return written;
-      });
-      this.progress("wal-write");
-      remaining = step.remaining;
-      if (remaining > 0) await this.turn();
-    }
-  }
-
-  /** The next step's turn: the next local commit, or a quiet period without one. */
-  private turn(): Promise<void> {
-    return new Promise((resolve) => {
-      const release = () => {
-        clearTimeout(quiet);
-        this.stepTurn = undefined;
-        resolve();
-      };
-      const quiet = setTimeout(release, WAL_WRITE_STEP_QUIET_MS);
-      this.stepTurn = release;
-    });
-  }
-
-  private armWalTicker(): void {
-    if (this.state.kind === "closed" || this.walTicker !== undefined) return;
-    this.walTicker = setInterval(() => void this.checkpoint(), this.walWritePollMs);
-  }
-
-  private stopWalTicker(): void {
-    clearInterval(this.walTicker);
-    this.walTicker = undefined;
   }
 }

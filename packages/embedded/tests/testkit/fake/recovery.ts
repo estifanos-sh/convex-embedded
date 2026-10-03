@@ -1,10 +1,7 @@
 import { Recovery, type RecoveryLane } from "../../../src/browser/recovery";
 import type { Worker } from "../../../src/browser/runtime";
 
-type Lanes = Pick<
-  Recovery,
-  "arm" | "progress" | "active" | "crashed" | "busy" | "changed" | "close"
->;
+type Lanes = Pick<Recovery, "arm" | "progress" | "active" | "crashed" | "changed" | "close">;
 
 /** A recovery that holds no lane and runs no timer; a test draws only the signals it asserts on. */
 export class FakeRecovery extends Recovery {
@@ -31,12 +28,8 @@ export class FakeRecovery extends Recovery {
     this.drawn.crashed?.();
   }
 
-  override busy(remote: boolean): void {
-    this.drawn.busy?.(remote);
-  }
-
-  override changed(walCheckpointDue?: boolean): void {
-    this.drawn.changed?.(walCheckpointDue);
+  override changed(step?: number): void {
+    this.drawn.changed?.(step);
   }
 
   override close(): void {

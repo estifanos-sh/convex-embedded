@@ -1036,27 +1036,6 @@ describe("the remote replication loop", () => {
 });
 
 describe("the browser loop over the shared remote schedule", () => {
-  test("a failed actor turn always clears the recovery in-flight fence", async () => {
-    const lifecycle: string[] = [];
-    const state = workerState({
-      pull: async () => Promise.reject(new Error("network turn failed")),
-    });
-    state.recovery = new FakeRecovery(state, {
-      busy: (remote: boolean) => lifecycle.push(remote ? "active" : "settled"),
-    });
-
-    vi.useFakeTimers();
-    try {
-      state.remote.loop();
-      await vi.advanceTimersByTimeAsync(10);
-      state.remote.stop();
-    } finally {
-      vi.useRealTimers();
-    }
-
-    expect(lifecycle).toEqual(["active", "settled"]);
-  });
-
   // A deployment that answers every turn with an error (a page mutation that keeps failing on
   // OCC under a burst of writes) leaves the loop backing off with the error on the connection;
   // only a turn that never answers is a wedged store instance.

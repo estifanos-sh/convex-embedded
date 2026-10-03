@@ -621,8 +621,23 @@ describe("browser runtime", () => {
     const client = await openClient(new ConvexEmbeddedClient());
     const steps: Array<{ frames: number; remaining: number }> = [];
     const order: string[] = [];
+    // The steps that started while each local commit was under way: the steps it waited behind
+    // that were issued after it, since one already running when it opened started before.
+    const behind: number[] = [];
+    const open = new Map<string, number>();
     const stop = client.trace.subscribe((span) => {
-      if (span.end === undefined) return;
+      const local = span.name === "store.commit" && span.attributes.source === "local";
+      if (span.end === undefined) {
+        if (local) open.set(span.id, 0);
+        if (span.name === "store.checkpoint") {
+          for (const [id, count] of open) open.set(id, count + 1);
+        }
+        return;
+      }
+      if (local) {
+        behind.push(open.get(span.id) ?? 0);
+        open.delete(span.id);
+      }
       if (span.name === "store.checkpoint") {
         const { frames, remaining } = span.attributes;
         if (typeof frames !== "number" || typeof remaining !== "number") return;
@@ -668,11 +683,10 @@ describe("browser runtime", () => {
         Math.max(...steps.map((step) => step.frames)),
         "the most frames one checkpoint job folded",
       ).toBeLessThanOrEqual(256);
-      const first = order.indexOf("step");
       expect(
-        order.slice(first, order.indexOf("done")),
-        "author commits land between the steps of one checkpoint",
-      ).toContain("commit");
+        Math.max(0, ...behind),
+        "the most steps issued after a commit that it waited behind",
+      ).toBeLessThanOrEqual(1);
     } finally {
       stop();
     }

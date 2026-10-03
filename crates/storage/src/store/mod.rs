@@ -63,7 +63,7 @@ pub(crate) mod writer_state;
 
 pub(crate) use txn::Txn;
 pub use views::{
-    maintenance::{MaintenanceStep, MaintenanceWake},
+    maintenance::{MaintenanceStep, MaintenanceWake, StoreJob},
     merge::MergeWriter,
     FieldAt,
 };

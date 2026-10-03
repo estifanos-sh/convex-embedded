@@ -5,7 +5,6 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
-    time::Duration,
 };
 
 use binding::{Failure, Mode, RemoteOptions, Reply};
@@ -14,12 +13,7 @@ use storage::EmbeddedStore;
 
 use crate::{BridgeError, BridgeResult};
 
-pub(crate) type Job = Box<dyn FnOnce(&EmbeddedStore) + Send>;
-
-/// Idle gap after the storage worker drains its last job before it folds the WAL back into the main
-/// database, so every session leaves a bounded WAL for the next cold open. Re-armed only by new
-/// work, so a quiescent store performs no periodic wakeups.
-const WAL_CHECKPOINT_IDLE: Duration = Duration::from_secs(5);
+pub(crate) type Job = storage::StoreJob;
 
 /// The mobile store answers the remote calls itself: the bridge polls for its host's calls.
 impl binding::Remote for StoreHost {
@@ -94,7 +88,6 @@ impl StoreHost {
         path: String,
         selector_key: String,
         default_identity_key: String,
-        idle: Duration,
     ) -> BridgeResult<Self> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
@@ -112,27 +105,7 @@ impl StoreHost {
                 if ready_tx.send(Ok(store.clone())).is_err() {
                     return;
                 }
-                let mut checkpoint_armed = false;
-                loop {
-                    let received = if checkpoint_armed {
-                        jobs_rx.recv_timeout(idle)
-                    } else {
-                        jobs_rx
-                            .recv()
-                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-                    };
-                    match received {
-                        Ok(job) => {
-                            job(&store);
-                            checkpoint_armed = true;
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            store.wal().write().ok();
-                            checkpoint_armed = false;
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
-                }
+                store.maintenance().serve(&jobs_rx);
             })
             .map_err(|error| {
                 BridgeError::Host(format!("failed to spawn storage thread: {error}"))
@@ -254,28 +227,9 @@ pub(crate) fn open(
     selector_key: Option<String>,
     default_identity_key: Option<String>,
 ) -> BridgeResult<u64> {
-    open_with_idle(
-        path,
-        selector_key,
-        default_identity_key,
-        WAL_CHECKPOINT_IDLE,
-    )
-}
-
-pub(crate) fn open_with_idle(
-    path: String,
-    selector_key: Option<String>,
-    default_identity_key: Option<String>,
-    idle: Duration,
-) -> BridgeResult<u64> {
     let selector_key = selector_key.unwrap_or_default();
     let default_identity_key = default_identity_key.unwrap_or_else(|| selector_key.clone());
-    let host = Arc::new(StoreHost::open(
-        path,
-        selector_key,
-        default_identity_key,
-        idle,
-    )?);
+    let host = Arc::new(StoreHost::open(path, selector_key, default_identity_key)?);
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     if handle == 0 {
         return Err(BridgeError::Host(

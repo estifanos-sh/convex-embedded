@@ -10,7 +10,7 @@ use std::time::Instant;
 use remote::{RemoteStore, StoreJob, StoreJobs};
 use storage::StorageError;
 
-pub(crate) type Job = Box<dyn FnOnce(&storage::EmbeddedStore) + Send>;
+pub(crate) type Job = storage::StoreJob;
 
 pub(crate) struct LaneStore {
     #[cfg(not(target_arch = "wasm32"))]
