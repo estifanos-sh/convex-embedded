@@ -8,12 +8,17 @@ use crate::Value;
 use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, CountSpec, DispositionWrite,
     DocCommit, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata,
-    FileStore, Handler, IdMapping, IdentityState, LedgerDelete, Manifest, Materialization, MergeOp,
-    MergeRestore, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
-    OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScheduledJob,
-    Schema, SearchPage, SearchSpec, WalWrite, WriteBatch,
+    FileStore, Handler, IdMapping, IdentityState, LedgerDelete, MaintenanceStep, MaintenanceWake,
+    Manifest, Materialization, MergeOp, MergeRestore, MigrationCandidate, MigrationStep,
+    MutationCall, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, ReadAnswer,
+    ReadSpec, ResultEntry, Row, Scalar, ScheduledJob, Schema, SearchPage, SearchSpec, WriteBatch,
 };
 use storage::json;
+
+/// A count of frames as the call table carries it, saturating past what it holds.
+fn frames(count: u64) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
 
 impl From<StorageError> for Failure {
     #[cold]
@@ -484,7 +489,7 @@ impl CommitResult {
                 Vec::new()
             },
             commit_seq: result.commit_seq,
-            wal_checkpoint_due: result.wal_checkpoint_due,
+            maintenance: frames(result.maintenance),
             commit_ts: result.commit_ts,
             merge_ops: result
                 .merge_ops
@@ -1220,16 +1225,25 @@ impl Handler for EmbeddedStore {
         Ok(self.wal().write()?)
     }
 
-    fn wal_write_bounded(&self, frames: u32) -> Result<WalWrite, Failure> {
-        let written = self.wal().write_bounded(u64::from(frames))?;
-        Ok(WalWrite {
-            frames: u32::try_from(written.frames).unwrap_or(u32::MAX),
-            remaining: u32::try_from(written.remaining).unwrap_or(u32::MAX),
+    fn maintenance_wake(&self, reason: MaintenanceWake) -> Result<u32, Failure> {
+        let reason = match reason {
+            MaintenanceWake::Commit => storage::MaintenanceWake::Commit,
+            MaintenanceWake::Idle => storage::MaintenanceWake::Idle,
+        };
+        Ok(frames(self.maintenance().wake(reason)?))
+    }
+
+    fn maintenance_step(&self, budget: u32) -> Result<MaintenanceStep, Failure> {
+        let step = self.maintenance().step(u64::from(budget))?;
+        Ok(MaintenanceStep {
+            frames: frames(step.frames),
+            remaining: frames(step.remaining),
+            next: frames(step.next),
         })
     }
 
-    fn wal_checkpoint_due(&self) -> Result<bool, Failure> {
-        Ok(self.wal().checkpoint_due())
+    fn maintenance_due(&self) -> Result<u32, Failure> {
+        Ok(frames(self.maintenance().due()))
     }
 
     fn blob_read(&self, key: String) -> Result<Option<Vec<u8>>, Failure> {

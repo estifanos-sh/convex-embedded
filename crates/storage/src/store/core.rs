@@ -111,7 +111,7 @@ impl EmbeddedStore {
             change_baseline_cache: Guarded::new(None),
             change_baseline_active: Guarded::new(FxHashMap::default()),
             candidate_seed_source: Guarded::new(None),
-            wal_checkpoint_due: super::AtomicBool::new(false),
+            maintenance_due: std::sync::atomic::AtomicU64::new(0),
             closed: super::AtomicBool::new(false),
         };
         store.lock().validate_layout()?;
@@ -769,12 +769,14 @@ impl Txn<'_> {
         Ok(max)
     }
 
-    pub(super) fn wal_checkpoint_due(&self) -> Result<bool, StorageError> {
-        let due = self.driver.wal_frames()? >= crate::WAL_CHECKPOINT_FRAMES;
+    /// Wakes the engine's maintenance after a commit: the step's budget in frames the host
+    /// queues behind its other jobs, or 0. Kept for a host whose commit returns only a sequence.
+    pub(super) fn maintenance_wake(&self) -> Result<u64, StorageError> {
+        let frames = self.driver.wake(lsm::Wake::Commit)?.unwrap_or(0);
         self.store()
-            .wal_checkpoint_due
-            .store(due, Ordering::Release);
-        Ok(due)
+            .maintenance_due
+            .store(frames, Ordering::Release);
+        Ok(frames)
     }
 
     pub(super) fn reserve_commit_seq(&self) -> Result<i64, StorageError> {

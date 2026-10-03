@@ -38,7 +38,7 @@ test("every drawn column value reaches the binding in its tagged spelling", asyn
           changedTables: [],
           changes: [],
           commitSeq: 1,
-          walCheckpointDue: false,
+          maintenance: 0,
           mergeOps: [],
         };
       },

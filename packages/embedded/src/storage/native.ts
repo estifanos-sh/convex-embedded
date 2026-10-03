@@ -110,6 +110,7 @@ export class NativeStore implements StoreBinding {
   readonly merge: StoreBinding["merge"];
   readonly ledger: StoreBinding["ledger"];
   readonly wal: StoreBinding["wal"];
+  readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
   readonly id: StoreBinding["id"];
@@ -132,6 +133,7 @@ export class NativeStore implements StoreBinding {
     const doc = native.doc();
     const merge = native.merge();
     const wal = native.wal();
+    const maintenance = native.maintenance();
     const result = native.result();
     const id = native.id();
     const file = native.file();
@@ -200,8 +202,11 @@ export class NativeStore implements StoreBinding {
     this.wal = {
       fence: { write: async () => wal.fenceWrite() },
       write: async () => wal.write(),
-      bounded: { write: async (frames) => wal.writeBounded(frames) },
-      checkpointDue: () => wal.checkpointDue(),
+    };
+    this.maintenance = {
+      wake: async (reason) => maintenance.wake(reason),
+      step: async (frames) => maintenance.step(frames),
+      due: () => maintenance.due(),
     };
     this.merge = {
       manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },

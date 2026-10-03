@@ -119,7 +119,7 @@ impl Run {
                 }
                 8 => {
                     let frames = tc.draw(gs::integers::<u64>().min_value(1).max_value(64));
-                    store.wal().write_bounded(frames).expect("step");
+                    store.maintenance().step(frames).expect("step");
                 }
                 _ => {
                     store.close().expect("close");

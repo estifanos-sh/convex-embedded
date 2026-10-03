@@ -8,6 +8,7 @@ pub(crate) mod file;
 pub(crate) mod id;
 pub(crate) mod identity;
 pub(crate) mod ledger;
+pub(crate) mod maintenance;
 pub(crate) mod merge;
 pub(crate) mod migration;
 pub(crate) mod mutation;
@@ -81,6 +82,7 @@ receivers! {
     clock: clock::Clock,
     fence: fence::Fence,
     wal: wal::Wal,
+    maintenance: maintenance::Maintenance,
     replica: replica::Replica,
     probe: probe::Probe,
 }

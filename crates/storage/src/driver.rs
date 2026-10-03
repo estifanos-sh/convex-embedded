@@ -12,16 +12,7 @@ fn not_run() -> StorageError {
     StorageError::Unsatisfiable("keyspace work did not run".to_owned())
 }
 
-/// A checkpoint the store asks for: one bounded step of folding and merging, or all of it.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Checkpoint {
-    Step { frames: u64 },
-    Truncate,
-}
-
-/// Log bytes one WAL frame stands for, so the host's frame budget reads the engine's backlog: the
-/// host's checkpoint falls due at half the backlog past which a commit folds the log itself, so
-/// a fold normally runs as bounded steps between commits rather than inside one.
+/// Bytes of engine work one frame of a host's step budget stands for.
 const FRAME: u64 = 2048;
 
 /// The file system a store opens over.
@@ -145,30 +136,41 @@ impl Driver {
         self.generation.store(generation, Ordering::Release);
     }
 
-    /// Folds the engine's log into a segment and runs the merges that calls for, whole or in one
-    /// step of at most `frames` frames of work; answers the frames still pending and those done.
-    pub(crate) fn checkpoint(&self, checkpoint: Checkpoint) -> Result<(u64, u64), StorageError> {
+    /// Folds the engine's log into a segment and runs every merge that calls for, whole.
+    pub(crate) fn checkpoint(&self) -> Result<(), StorageError> {
         self.live()?;
-        match checkpoint {
-            Checkpoint::Step { frames } => {
-                let budget = usize::try_from(frames.saturating_mul(FRAME)).unwrap_or(usize::MAX);
-                let step = self
-                    .engine
-                    .step(budget)
-                    .map_err(|error| self.failed(error))?;
-                Ok((
-                    step.remaining.div_ceil(FRAME),
-                    (step.work as u64).div_ceil(FRAME),
-                ))
-            }
-            Checkpoint::Truncate => {
-                let frames = self.wal_frames()?;
-                self.engine
-                    .checkpoint()
-                    .map_err(|error| self.failed(error))?;
-                Ok((0, frames))
-            }
-        }
+        self.engine.checkpoint().map_err(|error| self.failed(error))
+    }
+
+    /// Asks the engine's maintenance machine whether the host should run a step: the step's
+    /// budget in frames, or nothing.
+    pub(crate) fn wake(&self, wake: lsm::Wake) -> Result<Option<u64>, StorageError> {
+        self.live()?;
+        let next = self
+            .engine
+            .maintenance()
+            .wake(wake)
+            .map_err(|error| self.failed(error))?;
+        Ok(match next {
+            lsm::Next::None => None,
+            lsm::Next::Step { budget } => Some((budget as u64).div_ceil(FRAME).max(1)),
+        })
+    }
+
+    /// One bounded step of at most about `frames` frames of fold and merge work; answers the
+    /// frames done and the frames of work still under way or called for.
+    pub(crate) fn step(&self, frames: u64) -> Result<(u64, u64), StorageError> {
+        self.live()?;
+        let budget = usize::try_from(frames.saturating_mul(FRAME)).unwrap_or(usize::MAX);
+        let step = self
+            .engine
+            .maintenance()
+            .step(budget)
+            .map_err(|error| self.failed(error))?;
+        Ok((
+            (step.work as u64).div_ceil(FRAME),
+            step.remaining.div_ceil(FRAME),
+        ))
     }
 
     /// Makes every later commit durable before it returns (FULL), or not (NORMAL).
@@ -225,10 +227,6 @@ impl Driver {
 
     pub(crate) fn ended(&self) -> bool {
         self.ended.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn wal_frames(&self) -> Result<u64, StorageError> {
-        Ok(self.engine.backlog().map_err(engine)?.div_ceil(FRAME))
     }
 
     pub(crate) fn transaction_active(&self) -> bool {

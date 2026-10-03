@@ -45,7 +45,7 @@ const STORE_SUFFIXES = [
   "",
   "-wal",
   "-shm",
-  ...Array.from({ length: 15 }, (_, at) => `-${at + 1}`),
+  ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`),
 ] as const;
 
 /** A worker open phase as the artifact and store instance report them; `degraded` carries its kind. */

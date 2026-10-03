@@ -64,8 +64,10 @@ class Build(Command):
     # `cargo rustc` builds the library as this one crate type: beside the `rlib` the crates' own
     # tests link, cargo would drop the profile's LTO.
     LIBRARY: ClassVar[tuple[str, ...]] = ("--lib", "--verbose", "--crate-type")
-    # OPFS files the engine's store keeps: its manifest, logs and about log2(bytes) segments.
-    POOL: ClassVar[int] = 16
+    # OPFS files the engine's store keeps: its manifest, both logs, a fold's segment, and four
+    # segments and merge outputs per level of the store, so the engine's file bound covers a
+    # store of ten levels (3^9 folds of 8 MiB) before the pool caps it.
+    POOL: ClassVar[int] = 48
 
     @Command.line
     def run(  # noqa: PLR0913 -- Typer reads the command line from this signature

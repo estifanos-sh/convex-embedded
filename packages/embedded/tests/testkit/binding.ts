@@ -62,7 +62,8 @@ import type {
   AuthorRequest,
   FieldWriter,
   LedgerDelete,
-  WalWrite,
+  MaintenanceWake,
+  MaintenanceStep,
   ResultEntry,
   FileMetadata,
   FileStore,
@@ -468,14 +469,14 @@ export function drawCommitResult(tc: TestCase): CommitResult {
   const $changedTables = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
   const $changes = Array.from({ length: tc.draw(COUNT) }, () => drawRowChange(tc));
   const $commitSeq = tc.draw(SAFE);
-  const $walCheckpointDue = tc.draw(gs.booleans());
+  const $maintenance = tc.draw(U32);
   const $commitTs = tc.draw(gs.booleans()) ? tc.draw(I64) : undefined;
   const $mergeOps = Array.from({ length: tc.draw(COUNT) }, () => drawMergeWireOp(tc));
   const result: CommitResult = {
     changedTables: $changedTables,
     changes: $changes,
     commitSeq: $commitSeq,
-    walCheckpointDue: $walCheckpointDue,
+    maintenance: $maintenance,
     mergeOps: $mergeOps,
   };
   if ($commitTs !== undefined) result.commitTs = $commitTs;
@@ -907,10 +908,14 @@ export function drawLedgerDelete(tc: TestCase): LedgerDelete {
   };
   return result;
 }
-export function drawWalWrite(tc: TestCase): WalWrite {
+export function drawMaintenanceWake(tc: TestCase): MaintenanceWake {
+  return tc.draw(gs.sampledFrom(["commit", "idle"] as const));
+}
+export function drawMaintenanceStep(tc: TestCase): MaintenanceStep {
   const $frames = tc.draw(U32);
   const $remaining = tc.draw(U32);
-  const result: WalWrite = { frames: $frames, remaining: $remaining };
+  const $next = tc.draw(U32);
+  const result: MaintenanceStep = { frames: $frames, remaining: $remaining, next: $next };
   return result;
 }
 export function drawResultEntry(tc: TestCase): ResultEntry {
@@ -1227,7 +1232,8 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   AuthorRequest: drawAuthorRequest,
   FieldWriter: drawFieldWriter,
   LedgerDelete: drawLedgerDelete,
-  WalWrite: drawWalWrite,
+  MaintenanceWake: drawMaintenanceWake,
+  MaintenanceStep: drawMaintenanceStep,
   ResultEntry: drawResultEntry,
   FileMetadata: drawFileMetadata,
   FileStore: drawFileStore,
@@ -1309,8 +1315,9 @@ export const OPERATIONS: {
   "ledger.delete": (tc) => [tc.draw(SAFE)],
   "wal.fenceWrite": () => [],
   "wal.write": () => [],
-  "wal.writeBounded": (tc) => [tc.draw(U32)],
-  "wal.checkpointDue": () => [],
+  "maintenance.wake": (tc) => [drawMaintenanceWake(tc)],
+  "maintenance.step": (tc) => [tc.draw(U32)],
+  "maintenance.due": () => [],
   "blob.read": (tc) => [tc.draw(TEXT)],
   "result.read": (tc) => [tc.draw(TEXT)],
   "result.write": (tc) => [drawResultEntry(tc)],

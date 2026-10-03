@@ -105,7 +105,7 @@ impl Txn<'_> {
             changed_tables,
             changes,
             merge_ops: Vec::new(),
-            wal_checkpoint_due: false,
+            maintenance: 0,
         })
     }
 }

@@ -596,11 +596,10 @@ pub struct CommitResult {
     /// carries verbatim on the one push (`PushCall.merge_ops`). Empty for remote-sourced
     /// commits and for commits with no collaborative-field edits.
     pub merge_ops: Vec<MergeWireOp>,
-    /// The WAL has grown past [`crate::WAL_CHECKPOINT_FRAMES`] and the host should run
-    /// [`crate::EmbeddedStore::wal_write`] as its next store job. The store never checkpoints on
-    /// the commit path itself, so bounding the WAL under sustained writes is the host's turn to
-    /// take, and this is the only signal it needs.
-    pub wal_checkpoint_due: bool,
+    /// The engine's maintenance machine's answer to this commit: the budget in frames of one
+    /// step the host queues behind the jobs already queued, or 0 for none. The commit already paid
+    /// its own share of fold and merge work.
+    pub maintenance: u64,
 }
 
 /// Durable mutation call metadata.

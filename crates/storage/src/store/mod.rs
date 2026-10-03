@@ -62,7 +62,11 @@ pub(super) mod writer;
 pub(crate) mod writer_state;
 
 pub(crate) use txn::Txn;
-pub use views::{merge::MergeWriter, wal::WalWrite, FieldAt};
+pub use views::{
+    maintenance::{MaintenanceStep, MaintenanceWake},
+    merge::MergeWriter,
+    FieldAt,
+};
 
 use change::MergeChangeField;
 #[cfg(not(target_arch = "wasm32"))]
@@ -255,7 +259,8 @@ pub struct EmbeddedStore {
     /// window's length. An entry is dropped when the window is cut or a baseline is written.
     change_baseline_active: Guarded<FxHashMap<(String, String, String), bool>>,
     candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
-    wal_checkpoint_due: AtomicBool,
+    /// The last commit's wake: the step's budget in frames, or 0.
+    maintenance_due: std::sync::atomic::AtomicU64,
     closed: AtomicBool,
 }
 

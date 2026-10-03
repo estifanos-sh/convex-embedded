@@ -54,9 +54,16 @@ fn content(engine: &Engine) -> BTreeMap<Vec<u8>, Vec<u8>> {
         .collect()
 }
 
-/// A fold writes the backlog and its table; the slice a commit pays for is eight times its own
-/// bytes. Neither grows with the store.
+/// A fold writes the backlog and its table; the slice a commit pays for is its pace times its
+/// own bytes, eight at least and twice the store's levels, since tiering rewrites each byte once
+/// per level. The fold never grows with the store, and the slice grows only with its depth.
 const BOUND: usize = 2 * 64 * KIB;
+
+/// The pace of a store of `commits` commits: twice its levels, eight at least.
+fn pace(commits: u32) -> usize {
+    let folds = (commits as usize * 4 * KIB / (64 * KIB)).max(1);
+    8.max(2 * (folds.ilog(3) as usize + 1))
+}
 
 #[test]
 fn no_commit_writes_more_than_a_fold_and_a_slice_at_any_size() {
@@ -72,7 +79,7 @@ fn no_commit_writes_more_than_a_fold_and_a_slice_at_any_size() {
         }
         eprintln!("SLICE {commits} commits: at most {most} bytes written by one commit");
         assert!(
-            most <= BOUND,
+            most <= BOUND * pace(commits) / 8,
             "{commits} commits: one commit wrote {most} bytes"
         );
         worst.push(most);
@@ -94,8 +101,10 @@ fn no_commit_writes_more_than_a_fold_and_a_slice_at_any_size() {
         );
     }
     assert!(
-        worst[1] * 4 <= worst[0] * 5,
-        "the most one commit wrote grew from {} to {} bytes with a store ten times larger",
+        // Twice: a commit pays twice its pace while the log is past its backlog.
+        worst[1] * pace(1_000) <= 2 * worst[0] * pace(10_000),
+        "the most one commit wrote grew from {} to {} bytes with a store ten times larger, past \
+         its pace",
         worst[0],
         worst[1]
     );
@@ -222,23 +231,32 @@ fn close_leaves_only_the_files_the_engine_names() {
     assert_eq!(held, named, "close left a merge's output behind");
 }
 
+/// A pool holds a fixed number of files: the engine keeps its segments and merge outputs within
+/// what the pool holds beside the manifest, both logs and a fold's segment, however deep the
+/// store grows past what its option's bound covers, and loses nothing waiting on merges.
 #[test]
-fn a_fold_past_the_file_bound_finishes_the_merges_first() {
-    let io = Arc::new(MemoryIo::new());
+fn a_fold_at_a_full_pool_waits_on_the_merges_and_never_overflows_it() {
+    let memory = MemoryIo::new();
+    let slots = (0..8)
+        .map(|slot| lsm::Io::open(&memory, &format!("pool-{slot}")).expect("slot"))
+        .collect();
+    let pool = Arc::new(lsm::PoolIo::open(slots).expect("pool"));
     let options = Options {
         files: 4,
         ..options()
     };
-    let engine = Engine::open_with(Arc::clone(&io) as _, "store", options).expect("open");
+    let engine = Engine::open_with(Arc::clone(&pool) as _, "store", options).expect("open");
     let mut most = 0;
     for commit in 0..400 {
         engine.commit(batch(commit), false).expect("commit");
-        most = most.max(io.names().len());
+        most = most.max(lsm::Io::names(pool.as_ref()).expect("names").len());
+        assert!(
+            engine.maintenance().read().expect("read").files <= 4,
+            "the bound outgrew the pool"
+        );
     }
-    assert!(
-        most <= 4 + 4,
-        "{most} files with a bound of four segments and merges"
-    );
+    assert!(most <= 8, "{most} files in a pool of eight");
+    engine.checkpoint().expect("checkpoint");
     assert_eq!(content(&engine).len(), 1_600);
 }
 

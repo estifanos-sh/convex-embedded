@@ -511,7 +511,7 @@ describe("native storage details", () => {
         changedTables: ["issues"],
         changes: [],
         commitSeq: 1,
-        walCheckpointDue: false,
+        maintenance: 0,
         mergeOps: [],
       }),
       doc: () => ({
@@ -792,7 +792,7 @@ describe("native storage details", () => {
         changedTables: ["ranked"],
         changes: [],
         commitSeq: 1,
-        walCheckpointDue: false,
+        maintenance: 0,
         mergeOps: [],
       }),
       doc: () => ({

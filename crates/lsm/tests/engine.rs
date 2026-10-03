@@ -233,9 +233,10 @@ fn a_close_drains_to_its_captured_target_and_takes_no_commit_past_it() {
     .run();
 }
 
-/// The maintenance machine hands out one step at a time: a wake while a step it asked for has
-/// not run answers `None`, so a host that queues each step at its queue's tail runs every job
-/// queued before it first. A commit wakes it under pressure only; an idle host is asked to step
+/// The maintenance machine hands out one step at a time to commits: a commit's wake while a
+/// step it handed out has not run answers `None`, so a host that queues each step at its queue's
+/// tail runs every job queued before it first; an idle host has no step queued, so it may take
+/// one. A commit wakes it under pressure only; an idle host is asked to step
 /// while work is under way or called for, until none is; a closed engine asks for nothing.
 #[test]
 fn maintenance_hands_out_one_step_at_a_time_and_only_for_work() {
@@ -274,11 +275,10 @@ fn maintenance_hands_out_one_step_at_a_time_and_only_for_work() {
             );
             if let Next::Step { budget } = next {
                 assert!((1..=1024).contains(&budget), "a step of {budget}");
-                assert_eq!(maintenance.wake(Wake::Commit), Ok(Next::None));
                 assert_eq!(
-                    maintenance.wake(Wake::Idle),
+                    maintenance.wake(Wake::Commit),
                     Ok(Next::None),
-                    "a second step"
+                    "a commit's wake handed out a second step"
                 );
                 maintenance.step(budget).expect("step");
             }
@@ -286,9 +286,9 @@ fn maintenance_hands_out_one_step_at_a_time_and_only_for_work() {
         let mut steps = 0;
         while let Next::Step { budget } = maintenance.wake(Wake::Idle).expect("wake") {
             assert_eq!(
-                maintenance.wake(Wake::Idle),
+                maintenance.wake(Wake::Commit),
                 Ok(Next::None),
-                "a second step"
+                "a commit's wake handed out a second step"
             );
             maintenance.step(budget).expect("step");
             steps += 1;

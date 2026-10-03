@@ -100,7 +100,10 @@ async function led(width: number): Promise<{ calls: Calls; writer: Writer; steps
   const calls = new Calls();
   const store = new Store(calls.wrap(native.binding));
   await store.setup(schema);
-  const worker = withRemote({ page: workerPage(), store: { wal: store.wal } });
+  const worker = withRemote({
+    page: workerPage(),
+    store: { wal: store.wal, maintenance: store.maintenance },
+  });
   const steps: Step[] = [];
   worker.trace.subscribe((span) => {
     if (span.name !== "store.checkpoint" || span.end === undefined) return;
@@ -158,7 +161,7 @@ describe("the WAL pacing behind each local commit", () => {
       };
       const one = await measured(40);
       const ten = await measured(400);
-      expect(one["wal.checkpointDue"]).toBe(1);
+      expect(one["maintenance.due"]).toBe(1);
       expect(ten).toEqual(one);
     }, settings(3));
   });
@@ -190,11 +193,12 @@ describe("the WAL pacing behind each local commit", () => {
         // A step stops once past its budget, so it may finish the note it was folding.
         const most = WAL_WRITE_STEP_FRAMES + Math.ceil(width / 2_048) + 1;
         expect(steps.every((step) => step.frames <= most)).toBe(true);
-        for (const tally of perCommit) expect(tally["wal.bounded.write"]).toBe(1);
+        for (const tally of perCommit) expect(tally["maintenance.step"]).toBe(1);
       }
       const frames = (steps: readonly Step[]) => steps.reduce((sum, step) => sum + step.frames, 0);
+      // Commits pay their share of the work as they land, so a drain does what they left, never
+      // more steps than its frames call for.
       expect(frames(one.steps)).toBeGreaterThan(0);
-      expect(ten.steps.length).toBeGreaterThan(1);
       expect(ten.steps.length).toBeLessThanOrEqual(
         Math.ceil(frames(ten.steps) / WAL_WRITE_STEP_FRAMES) + 1,
       );

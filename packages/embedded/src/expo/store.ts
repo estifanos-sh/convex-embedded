@@ -4,7 +4,7 @@ import {
   HostCalls,
   type NativeClock,
   type NativeRemote,
-  type NativeWal,
+  type NativeMaintenance,
   type RemoteOptions,
   type Transport,
 } from "../storage/call";
@@ -75,13 +75,12 @@ export class ExpoBinding extends CallBinding {
     };
   }
 
-  override wal(): NativeWal {
-    const wal = super.wal();
+  override maintenance(): NativeMaintenance {
+    const maintenance = super.maintenance();
     return {
-      fenceWrite: () => wal.fenceWrite(),
-      write: () => wal.write(),
-      writeBounded: (frames) => wal.writeBounded(frames),
-      checkpointDue: () => false,
+      wake: (reason) => maintenance.wake(reason),
+      step: (frames) => maintenance.step(frames),
+      due: () => 0,
     };
   }
 

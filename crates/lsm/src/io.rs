@@ -12,6 +12,10 @@ pub trait Io: Send + Sync {
     fn has(&self, name: &str) -> Result<bool, Error>;
     /// The name of every file there is.
     fn names(&self) -> Result<Vec<String>, Error>;
+    /// How many files it can hold at once, when it holds a fixed number.
+    fn capacity(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// One open file. A write is durable only once a later `sync` returns.

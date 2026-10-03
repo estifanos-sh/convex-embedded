@@ -145,6 +145,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
     this.merge = binding.merge;
     this.ledger = binding.ledger;
     this.wal = binding.wal;
+    this.maintenance = binding.maintenance;
     this.blob = binding.blob;
     this.result = binding.result;
     this.id = binding.id;
@@ -161,6 +162,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
   readonly merge: StoreBinding["merge"];
   readonly ledger: StoreBinding["ledger"];
   readonly wal: StoreBinding["wal"];
+  readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
   readonly id: StoreBinding["id"];

@@ -2,10 +2,12 @@
 
 use crate::support;
 
-use storage::{ColValue, CommitOptions, DocWrite, EmbeddedStore, WalWrite, WriteBatch};
+use storage::{
+    ColValue, CommitOptions, CommitResult, DocWrite, EmbeddedStore, MaintenanceWake, WriteBatch,
+};
 use support::vals_schema;
 
-fn commit(store: &EmbeddedStore, round: i64) {
+fn commit(store: &EmbeddedStore, round: i64) -> CommitResult {
     let payload = "a".repeat(64 * 1024);
     store
         .doc()
@@ -24,39 +26,54 @@ fn commit(store: &EmbeddedStore, round: i64) {
             },
             &CommitOptions::default(),
         )
-        .unwrap();
+        .unwrap()
 }
 
-/// Law: once the log is due, a checkpoint runs as steps of at most their frame budget, commits
-/// land between the steps, the steps finish and leave the store no longer due, and every commit
-/// survives a reopen.
+/// Law: a commit's wake hands the host at most one step at a time, each doing at most about its
+/// budget of frames, with commits landing between the steps; once the host's queue drains, idle
+/// wakes finish the work and then ask for nothing; and every commit survives a reopen.
 #[test]
-fn a_due_log_folds_in_steps_of_at_most_their_budget() {
+fn maintenance_runs_in_steps_of_at_most_their_budget_between_commits() {
     let path = storage::testkit::Scratch::path("wal-fold.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&vals_schema()).unwrap();
-    let mut round = 0;
-    while !store.wal().checkpoint_due() {
-        round += 1;
-        commit(&store, round);
-    }
     let mut steps = Vec::new();
+    let mut queued = 0;
+    let mut round = 0;
+    while round < 400 {
+        round += 1;
+        let woken = commit(&store, round).maintenance;
+        if queued > 0 {
+            assert_eq!(woken, 0, "a commit's wake handed out a second step");
+        } else {
+            queued = woken;
+        }
+        if queued > 0 {
+            let step = store.maintenance().step(queued).unwrap();
+            assert!(
+                step.frames <= 2 * queued,
+                "a step of {queued} did {}",
+                step.frames
+            );
+            steps.push(step.frames);
+            queued = step.next;
+        }
+    }
+    assert!(!steps.is_empty(), "no commit woke the maintenance");
     loop {
-        let WalWrite { frames, remaining } = store.wal().write_bounded(64).unwrap();
-        steps.push(frames);
-        if remaining == 0 {
+        let budget = store.maintenance().wake(MaintenanceWake::Idle).unwrap();
+        if budget == 0 {
             break;
         }
-        assert!(steps.len() < 10_000, "the steps never finished");
-        round += 1;
-        commit(&store, round);
+        let step = store.maintenance().step(budget).unwrap();
+        assert!(
+            step.frames <= 2 * budget,
+            "a step of {budget} did {}",
+            step.frames
+        );
+        assert!(steps.len() < 100_000, "the idle steps never finished");
+        steps.push(step.frames);
     }
-    assert!(steps.len() > 1, "one step folded the log: {steps:?}");
-    assert!(
-        steps.iter().all(|frames| *frames <= 64),
-        "a step passed its budget: {steps:?}"
-    );
-    assert!(!store.wal().checkpoint_due());
     drop(store);
     let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&vals_schema()).unwrap();

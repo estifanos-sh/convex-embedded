@@ -13,8 +13,8 @@ use crate::range::{Layer, Ranges};
 use crate::segment::{Block, Builder, Reach, Segment};
 use crate::{Error, Io};
 
-/// Bytes of fold and merge work a commit pays for each byte it appends: tiering rewrites each
-/// byte about log3(bytes / fold) times, so work paced at a multiple of the write rate keeps up.
+/// Bytes of fold and merge work a commit pays for each byte it appends, at least: tiering
+/// rewrites each byte about log3(bytes / fold) times, so a deeper store pays more.
 const PACE: u64 = 8;
 
 /// How an engine runs; `Options::default()` is what the store runs with.
@@ -25,9 +25,10 @@ pub struct Options {
     pub backlog: u64,
     /// Bytes of decoded segment blocks the engine keeps.
     pub cache: usize,
-    /// Segments and merge outputs past which a fold finishes the merges under way before it adds
-    /// another, bounding the files a pool must hold however far merges fall behind. With the
-    /// manifest, the log, and a fold's new log and segment, the default holds a 16-file pool.
+    /// Segments and merge outputs past which a fold waits on the merges under way, at least: the
+    /// engine raises the bound to three per level of the store, so a fold never waits on a merge
+    /// that grows with the store, and keeps it within the files its `Io` can hold beside the
+    /// manifest, both logs and a fold's segment.
     pub files: usize,
 }
 
@@ -173,7 +174,7 @@ pub(crate) struct State {
     pub(crate) ended: bool,
     /// Log bytes below which a commit pays no maintenance, after its maintenance failed.
     retry: u64,
-    /// Work commits paid for and maintenance has not yet done: `PACE` units per appended byte,
+    /// Work commits paid for and maintenance has not yet done: the pace per appended byte,
     /// less the fold and merge bytes since written.
     pub(crate) debt: u64,
     pub(crate) phase: Phase,
@@ -565,7 +566,8 @@ impl Engine {
             return Err(error);
         }
         let appended = state.log.size().saturating_sub(before);
-        state.debt = state.debt.saturating_add(appended.saturating_mul(PACE));
+        let pace = self.pace(&state);
+        state.debt = state.debt.saturating_add(appended.saturating_mul(pace));
         // The commit is done once its frame landed: maintenance that fails after it never
         // becomes the commit's error. One that leaves durability unknown ends the engine; any
         // other is retried once the log grows, and surfaces from `checkpoint`.
@@ -582,7 +584,7 @@ impl Engine {
         Ok(())
     }
 
-    /// A commit's payment toward the work it adds: `PACE` bytes of fold and merge for each byte
+    /// A commit's payment toward the work it adds: the pace's bytes of fold and merge for each byte
     /// it appended, twice that while a fold is under way and the log is past its backlog or the
     /// file bound holds the fold back.
     /// A log past its backlog freezes, so its fold runs in these payments rather than whole.
@@ -592,9 +594,9 @@ impl Engine {
             self.freeze(state)?;
         }
         let pace = if state.frozen.is_some() && (over || self.held(state)) {
-            2 * PACE
+            2 * self.pace(state)
         } else {
-            PACE
+            self.pace(state)
         };
         let budget = usize::try_from(appended.saturating_mul(pace)).unwrap_or(usize::MAX);
         let work = self.work(state, budget)?;
@@ -695,10 +697,34 @@ impl Engine {
 
     /// Whether the file bound holds a fold back: the segments and merge outputs reach it and a
     /// merge under way or called for would bring them back under it. Commits pay twice their
-    /// pace while it does, and the newest merges run first, so the hold ends soon whenever the
-    /// bound holds the store's levels twice over.
+    /// pace while it does, and the newest merges run first, so the hold ends soon: the bound
+    /// grows with the store's depth.
     fn held(&self, state: &State) -> bool {
-        state.segments.len() + state.jobs.len() >= self.options.files && Self::merging(state)
+        state.segments.len() + state.jobs.len() >= self.bound(state) && Self::merging(state)
+    }
+
+    /// The segments and merge outputs a fold may add to: the option's bound, raised to three per
+    /// level of the store (its levels, those the folds landing during its largest merge make,
+    /// and the merges' outputs), so a fold never waits on a merge that grows with the store; and
+    /// within what the files hold beside the manifest, both logs and a fold's segment.
+    pub(crate) fn bound(&self, state: &State) -> usize {
+        let wanted = self.options.files.max(4 * self.levels(state) + 2);
+        self.io
+            .capacity()
+            .map_or(wanted, |capacity| wanted.min(capacity.saturating_sub(4)))
+    }
+
+    /// The levels tiering keeps for what the segments hold, folded a backlog at a time.
+    fn levels(&self, state: &State) -> usize {
+        let stored: u64 = state.segments.iter().map(|segment| segment.work).sum();
+        let folds = (stored / self.options.backlog.max(1)).max(1);
+        folds.ilog(3) as usize + 1
+    }
+
+    /// Bytes of fold and merge work a commit pays per byte it appends: tiering rewrites each byte
+    /// once per level, so the pace keeps twice the levels ahead of it, and `PACE` at least.
+    fn pace(&self, state: &State) -> u64 {
+        PACE.max(2 * self.levels(state) as u64)
     }
 
     pub(crate) fn merging(state: &State) -> bool {

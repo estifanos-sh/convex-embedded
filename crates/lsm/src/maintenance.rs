@@ -36,6 +36,8 @@ pub struct Load {
     pub log: u64,
     pub pressure: Pressure,
     pub phase: Phase,
+    /// The segments and merge outputs a fold may add to, at the store's depth.
+    pub files: usize,
 }
 
 /// Why a host wakes the machine.
@@ -86,12 +88,14 @@ impl<'e> Maintenance<'e> {
             log,
             pressure,
             phase: state.phase,
+            files: self.engine.bound(&state),
         })
     }
 
-    /// Decides whether the host runs a step. A step already handed out and not yet run answers
-    /// `None`, so a host that queues each step at its queue's tail runs every job queued before
-    /// it first. A commit calls for a step under pressure; an idle host takes one while work is
+    /// Decides whether the host runs a step. A commit's wake while a step it handed out has not
+    /// run answers `None`, so a host that queues each step at its queue's tail runs every job
+    /// queued before it first. An idle host has no step queued, so its wake may take one even if
+    /// a step handed out earlier was never run. A commit calls for a step under pressure; an idle host takes one while work is
     /// under way or called for, or while the log is worth folding.
     pub fn wake(&self, wake: Wake) -> Result<Next, Error> {
         let load = self.read()?;
@@ -106,7 +110,7 @@ impl<'e> Maintenance<'e> {
             Wake::Idle => load.extent > 0 || load.log >= backlog / 8,
         };
         let mut state = self.engine.state()?;
-        if !due || state.stepping {
+        if !due || (state.stepping && wake == Wake::Commit) {
             return Ok(Next::None);
         }
         state.stepping = true;

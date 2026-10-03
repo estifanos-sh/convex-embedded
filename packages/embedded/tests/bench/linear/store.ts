@@ -9,7 +9,7 @@ import storeWorkerUrl from "./worker/store.ts?worker&url";
 const SHIPPED_ENTRY: string = "/linear-shipped/shipped.js";
 
 /** The files the store keeps beside its storage path: its engine's pool. */
-const STORE_SUFFIXES = ["", ...Array.from({ length: 15 }, (_, at) => `-${at + 1}`)];
+const STORE_SUFFIXES = ["", ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`)];
 
 /** The client and the bench's functions, from one build of the application. */
 type Kit = typeof import("./shipped");

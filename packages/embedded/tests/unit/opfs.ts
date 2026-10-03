@@ -132,7 +132,7 @@ describe("OPFS ownership", () => {
       "documents.db",
       "documents.db-wal",
       "documents.db-shm",
-      ...Array.from({ length: 15 }, (_, at) => `documents.db-${at + 1}`),
+      ...Array.from({ length: 47 }, (_, at) => `documents.db-${at + 1}`),
     ]);
   });
 

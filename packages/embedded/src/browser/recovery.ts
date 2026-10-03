@@ -208,8 +208,8 @@ export class Recovery {
   }
 
   /**
-   * A local commit landed. When the store reports its WAL past the checkpoint bound, the
-   * checkpoint runs as the next store job — no timer, and never inside the commit.
+   * A local commit landed. When the store's maintenance asks for a step, the checkpoint runs as
+   * the next store job — no timer, and never inside the commit.
    */
   changed(walCheckpointDue = false): void {
     this.lastActivityAt = getTimerTime();
@@ -340,7 +340,7 @@ export class Recovery {
     let remaining = 1;
     while (remaining > 0 && this.state.kind !== "closed") {
       const step = await trace.span("store.checkpoint", {}, async (live) => {
-        const written = await store.wal.bounded.write(WAL_WRITE_STEP_FRAMES);
+        const written = await store.maintenance.step(WAL_WRITE_STEP_FRAMES);
         live.set({ frames: written.frames, remaining: written.remaining });
         return written;
       });

@@ -168,9 +168,11 @@ struct Run {
     behind: Vec<u64>,
     stepped: Vec<u64>,
     waits: Vec<u64>,
-    /// The most log bytes, and the most segment and log files, held between jobs.
+    /// The most log bytes, and the most segment and log files, held between jobs, and the file
+    /// bound the engine kept to.
     logged: u64,
     files: usize,
+    bound: usize,
     /// Bytes the commits appended, and bytes the engine wrote.
     appended: u64,
     written: u64,
@@ -196,6 +198,7 @@ impl Run {
             waits: Vec::new(),
             logged: 0,
             files: 0,
+            bound: 0,
             appended: 0,
             written: 0,
             over: None,
@@ -239,6 +242,9 @@ impl Run {
                 }
             }
             run.logged = run.logged.max(meter.logged());
+            run.bound = run
+                .bound
+                .max(engine.maintenance().read().expect("read").files);
             run.files = run
                 .files
                 .max(meter.files(".segment.").len() + meter.files(".log.").len());
@@ -351,25 +357,19 @@ fn an_author_waits_behind_one_bounded_step_at_1x_and_10x() {
     .run();
 }
 
-/// L5 and L9: the segments and logs stay within the file bound and three more (the logs and a
-/// fold's segment), and the logs an open replays within three backlogs and two commits, whether
-/// or not the host steps, at 1x and 10x: neither grows with the store. A fold at the file bound
-/// waits on the merges under way while commits pay twice their pace, so the bound must hold the
-/// segments a store keeps while its largest merge runs: its levels, the levels the folds landing
-/// meanwhile make, and the merges' outputs, about three per level. A store deeper than that
-/// trades the log's bound for the files': the log then grows with the largest merge a fold
-/// waits on. Each scale runs only under a bound that holds it; the default of 12 holds a store
-/// of three levels, about 27 folds.
-/// An open after a crash reads the logs and the segments' tables alone, and decodes no block.
+/// L5 and L9: the segments and logs stay within the engine's file bound and three more (the
+/// logs and a fold's segment), and the logs an open replays within three backlogs and two
+/// commits, whether or not the host steps, at 1x and 10x: neither grows with the store. A fold
+/// at the bound waits on the merges under way while commits pay twice their pace, and the bound
+/// grows to three segments per level of the store, so it never waits on a merge that grows with
+/// the store. An open after a crash reads the logs and the segments' tables alone, and decodes
+/// no block.
 #[test]
 fn the_files_and_the_replayed_log_stay_bounded_at_1x_and_10x() {
     Hegel::new(|tc: TestCase| {
         let workload = Workload::draw(&tc);
         let host = draw_host(&tc);
         for scale in [1, 10] {
-            if 3 * levels(scale * 8 * BACKLOG) + 1 > workload.files as u64 {
-                continue;
-            }
             let run = Run::history(&workload, scale, host);
             let levels = levels(run.appended);
             eprintln!(
@@ -378,10 +378,10 @@ fn the_files_and_the_replayed_log_stay_bounded_at_1x_and_10x() {
                 workload.files, run.files, run.logged, run.recovery, run.replayed
             );
             assert!(
-                run.files <= workload.files + 3,
+                run.files <= run.bound + 3,
                 "the engine held {} files past its bound of {} ({levels} levels)",
                 run.files,
-                workload.files
+                run.bound
             );
             assert!(
                 run.logged <= 3 * BACKLOG + 2 * COMMIT,
@@ -561,5 +561,77 @@ fn a_slice_compares_a_logarithm_of_its_sources_per_entry_at_1x_and_10x() {
         eprintln!("COMPARED per entry 1x={} 10x={}", worst[0], worst[1]);
     })
     .settings(settings(4))
+    .run();
+}
+
+/// L9 at any depth: a store folded into as many levels as drawn keeps the logs an open replays
+/// within three backlogs and two commits, and its files within the engine's bound, whether its
+/// files are unbounded or a pool of forty, as the browser keeps. Commits alone pay for the
+/// maintenance: no host steps.
+#[test]
+fn the_log_stays_bounded_at_any_depth() {
+    Hegel::new(|tc: TestCase| {
+        let (depth, backlog, pooled) = tc.draw(tuples!(
+            gs::integers::<u32>().min_value(1).max_value(7),
+            gs::sampled_from(vec![2 * KIB, 4 * KIB]),
+            gs::booleans()
+        ));
+        let memory = Arc::new(MemoryIo::new());
+        let io: Arc<dyn lsm::Io> = if pooled {
+            let slots = (0..40)
+                .map(|slot| lsm::Io::open(memory.as_ref(), &format!("pool-{slot}")).expect("slot"))
+                .collect();
+            Arc::new(lsm::PoolIo::open(slots).expect("pool"))
+        } else {
+            Arc::clone(&memory) as _
+        };
+        let options = Options {
+            backlog,
+            cache: 64 * 1024,
+            files: 12,
+        };
+        let engine = Engine::open_with(Arc::clone(&io), "store", options).expect("open");
+        let appended = backlog * 3u64.pow(depth);
+        let size = 64;
+        let commit = 2 * (11 + size) as u64;
+        let (mut logged, mut held, mut bound) = (0, 0, 0);
+        let mut index = 0u32;
+        while u64::from(index) * commit < appended {
+            let mut batch = Batch::new();
+            for row in 0..2 {
+                let key = (index * 2 + row).wrapping_mul(2_654_435_761);
+                batch.write(format!("k{key:010}").into_bytes(), vec![b'v'; size]);
+            }
+            engine.commit(batch, false).expect("commit");
+            index += 1;
+            let names = io.names().expect("names");
+            let log: u64 = names
+                .iter()
+                .filter(|name| name.contains(".log."))
+                .map(|name| io.open(name).and_then(|file| file.size()).expect("size"))
+                .sum();
+            logged = logged.max(log);
+            held = held.max(
+                names
+                    .iter()
+                    .filter(|name| name.contains(".segment."))
+                    .count(),
+            );
+            bound = bound.max(engine.maintenance().read().expect("read").files);
+        }
+        eprintln!(
+            "DEPTH depth={depth} backlog={backlog} pooled={pooled} logged={logged} held={held} \
+             bound={bound}"
+        );
+        assert!(
+            logged <= 3 * backlog + 2 * commit,
+            "a store {depth} levels deep kept {logged} log bytes over a backlog of {backlog}"
+        );
+        assert!(
+            held <= bound + 2,
+            "{held} segment files past a bound of {bound}"
+        );
+    })
+    .settings(settings(12))
     .run();
 }

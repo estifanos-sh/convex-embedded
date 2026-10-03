@@ -557,15 +557,22 @@ Maintenance (folding the log, merging segments) is the engine's one state machin
 (`lsm::Maintenance`), which keeps its debt (work commits paid for and not yet done) and extent (work
 under way or called for) as counters, hands out at most one step at a time, and is counted, never
 timed (`crates/lsm/tests/cost/maintenance.rs`, over the `Meter` and a `StepClock` queue). A commit
-pays a bounded share of fold and merge work in proportion to the bytes it appends (twice that while
-the log is past its backlog or a fold waits on the file bound), and no commit or step folds a whole
-log or runs a merge to its end: every job occupies at most one bounded step of work units (bytes
-read and written, and each sync at its weight), whatever the store's size, and an author waits
-behind at most one step. A fold at the file bound waits on the merges under way; with a bound that
-holds about three segments per level of the store, the files stay within it and the logs an open
-replays within three backlogs. Each appended byte is written about once per level of the store; a
-merge orders its sources by a heap, a logarithm of them in comparisons per entry; and it caches each
-block it writes over blocks reads were hitting, so a merge keeps the hot set cached.
+pays a share of fold and merge work in proportion to the bytes it appends, at a pace of twice the
+store's levels (eight at least; twice that while the log is past its backlog or a fold waits on the
+file bound), and no commit or step folds a whole log or runs a merge to its end: every job occupies
+a bounded step of work units (bytes read and written, and each sync at its weight) that grows only
+with the store's depth, and an author waits behind at most one step. A host learns of work through
+`store.maintenance`: a commit's result carries the budget of one step to queue at the tail of its
+store jobs (`maintenance.due` for a host whose commit returns only a sequence), a host whose queue
+drained asks `maintenance.wake("idle")`, and the Node addon's store thread runs those idle steps
+itself between jobs. A fold at the file bound waits on the merges under way. The engine sizes that
+bound to the store's depth, four segments and merge outputs per level, within what its files hold:
+the browser's OPFS pool keeps 48 sync access handles, enough for a store of ten levels, and WebKit
+refuses one past about 250 (`tests/browser/handles.ts` reports each browser's count). So at any
+depth the files stay within the bound and the logs an open replays within three backlogs. Each
+appended byte is written about once per level of the store; a merge orders its sources by a heap, a
+logarithm of them in comparisons per entry; and it caches each block it writes over blocks reads
+were hitting, so a merge keeps the hot set cached.
 
 A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
 every such cut after every file operation, reopened (`crates/storage/tests/durability/power.rs`,

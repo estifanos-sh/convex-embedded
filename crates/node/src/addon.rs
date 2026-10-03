@@ -227,7 +227,23 @@ fn open_inner(
                 }
             };
             ready_tx.send(Ok(store.clone())).ok();
-            while let Ok(job) = jobs_rx.recv() {
+            // Between jobs the store runs its maintenance one bounded step at a time while the
+            // queue is empty, checking the queue again after each, so a job waits behind at most
+            // one step; a failed step ends nothing here, and the next job answers its error.
+            loop {
+                let job = match jobs_rx.try_recv() {
+                    Ok(job) => job,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        if store.maintenance().idle().unwrap_or(false) {
+                            continue;
+                        }
+                        match jobs_rx.recv() {
+                            Ok(job) => job,
+                            Err(_) => break,
+                        }
+                    }
+                };
                 job(&store);
             }
         })

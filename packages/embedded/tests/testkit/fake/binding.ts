@@ -17,6 +17,7 @@ import type {
   NativeSchedule,
   NativeUpload,
   NativeWal,
+  NativeMaintenance,
 } from "../../../src/storage/native";
 
 type Receiver = Exclude<keyof NativeBinding, "setup" | "commit" | "clear" | "close">;
@@ -122,9 +123,16 @@ export class FakeBinding implements NativeBinding {
     return {
       fenceWrite: undrawn("wal.fenceWrite"),
       write: undrawn("wal.write"),
-      writeBounded: undrawn("wal.writeBounded"),
-      checkpointDue: undrawn("wal.checkpointDue"),
       ...this.drawn.wal?.(),
+    };
+  }
+
+  maintenance(): NativeMaintenance {
+    return {
+      wake: undrawn("maintenance.wake"),
+      step: undrawn("maintenance.step"),
+      due: undrawn("maintenance.due"),
+      ...this.drawn.maintenance?.(),
     };
   }
 

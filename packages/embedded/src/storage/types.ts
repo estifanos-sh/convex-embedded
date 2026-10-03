@@ -453,19 +453,30 @@ export interface MutationSurface {
   fail(mutationId: string, error: string): Promise<void>;
 }
 
-/** What one bounded WAL write did: frames it backfilled, and frames still in the log. */
-export interface WalWrite {
-  frames: number;
-  remaining: number;
-}
-
 export interface WalSurface {
   fence: { write(): Promise<void> };
   write(): Promise<void>;
-  /** At most `frames` frames of `write`, as one store job; the log truncates once drained. */
-  bounded: { write(frames: number): Promise<WalWrite> };
-  /** The store's own demand for a checkpoint, set by the last commit and cleared by `write`. */
-  checkpointDue(): boolean;
+}
+
+/** What one maintenance step did: frames of work done, frames still called for, and the next. */
+export interface MaintenanceStep {
+  frames: number;
+  remaining: number;
+  /** The budget in frames of the next step the machine asks for, or 0. */
+  next: number;
+}
+
+/**
+ * The engine's maintenance machine. It decides from its debt and extent whether a step runs, and
+ * a host queues each step it asks for at the tail of its store jobs.
+ */
+export interface MaintenanceSurface {
+  /** The budget in frames of one step to queue, or 0; a commit's wake hands out one at a time. */
+  wake(reason: "commit" | "idle"): Promise<number>;
+  /** One bounded step of at most about `frames` frames, as one store job. */
+  step(frames: number): Promise<MaintenanceStep>;
+  /** The last commit's wake, taken once, for a host whose commit returns only its sequence. */
+  due(): number;
 }
 
 export interface LedgerSurface {

@@ -1,0 +1,69 @@
+use super::scoped;
+use crate::store::{Ordering, StorageError};
+
+scoped! { Maintenance }
+
+/// Why a host wakes the store's maintenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaintenanceWake {
+    /// A commit landed.
+    Commit,
+    /// The host's queue of store jobs drained.
+    Idle,
+}
+
+/// What one maintenance step did: the frames of work it did, the frames of work still under way
+/// or called for, and the budget in frames of the next step the machine asks for, or 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaintenanceStep {
+    pub frames: u64,
+    pub remaining: u64,
+    pub next: u64,
+}
+
+impl Maintenance<'_> {
+    /// Asks the engine's maintenance machine for a step: the budget in frames of one step the
+    /// host queues at the tail of its store jobs, or 0. A commit's wake hands out at most one
+    /// step at a time; an idle host has no step queued, so its wake may always take one.
+    pub fn wake(&self, wake: MaintenanceWake) -> Result<u64, StorageError> {
+        let wake = match wake {
+            MaintenanceWake::Commit => lsm::Wake::Commit,
+            MaintenanceWake::Idle => lsm::Wake::Idle,
+        };
+        self.store
+            .read(|txn| Ok(txn.driver.wake(wake)?.unwrap_or(0)))
+    }
+
+    /// One bounded step of at most about `frames` frames of fold and merge work, each its own
+    /// store job so queued author work runs between steps.
+    pub fn step(&self, frames: u64) -> Result<MaintenanceStep, StorageError> {
+        self.store.read(|txn| {
+            let (done, remaining) = txn.driver.step(frames)?;
+            let next = txn.driver.wake(lsm::Wake::Commit)?.unwrap_or(0);
+            Ok(MaintenanceStep {
+                frames: done,
+                remaining,
+                next,
+            })
+        })
+    }
+
+    /// What a host whose queue of store jobs just drained runs: one step when the machine asks
+    /// for one. Answers whether it ran, so the host checks its queue again before the next.
+    pub fn idle(&self) -> Result<bool, StorageError> {
+        let frames = self.wake(MaintenanceWake::Idle)?;
+        if frames == 0 {
+            return Ok(false);
+        }
+        self.step(frames)?;
+        Ok(true)
+    }
+
+    /// The last commit's wake, taken once and lock-free, for a host whose commit returns only its
+    /// sequence.
+    #[must_use]
+    pub fn due(&self) -> u64 {
+        self.store
+            .read(|txn| txn.store().maintenance_due.swap(0, Ordering::AcqRel))
+    }
+}

@@ -20,6 +20,7 @@ import type {
   StoreSchema,
   UploadSurface,
   WalSurface,
+  MaintenanceSurface,
   WriteBatch,
 } from "./types";
 
@@ -41,6 +42,7 @@ export interface StoreBinding {
   readonly merge: MergeSurface;
   readonly ledger: LedgerSurface;
   readonly wal: WalSurface;
+  readonly maintenance: MaintenanceSurface;
   readonly blob: BlobSurface;
   readonly result: ResultSurface;
   readonly id: IdSurface;

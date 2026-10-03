@@ -184,12 +184,10 @@ function recordingRecovery(options: RecoveryOptions & { checkpoint?: () => Promi
       span: () => undefined,
     },
     store: {
-      wal: {
-        bounded: {
-          write: async () => {
-            await (options.checkpoint ?? (async () => void calls.push("wal-write")))();
-            return { frames: 0, remaining: 0 };
-          },
+      maintenance: {
+        step: async () => {
+          await (options.checkpoint ?? (async () => void calls.push("wal-write")))();
+          return { frames: 0, remaining: 0, next: 0 };
         },
       },
     },
@@ -364,12 +362,10 @@ describe("Recovery", () => {
         },
       },
       store: {
-        wal: {
-          bounded: {
-            write: async (frames: number) => {
-              bounds.push(frames);
-              return { frames: 250, remaining: remaining.shift() ?? 0 };
-            },
+        maintenance: {
+          step: async (frames: number) => {
+            bounds.push(frames);
+            return { frames: 250, remaining: remaining.shift() ?? 0, next: 0 };
           },
         },
       },
