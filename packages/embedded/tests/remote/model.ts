@@ -29,12 +29,12 @@ import { Scratch } from "../testkit/scratch";
  * deployment, and after every drawn step each one is checked against a model of what the
  * deployment and every device must hold.
  *
- * The model is the settlement law in AGENTS.md: a replay re-runs on the deployment and applies
- * only while the plain fields it witnessed (`slug` and `updatedAt` for `model:set`) still hold
- * what its device read; a handler refusal there is `rejected`, a moved witness `conflict`; the
- * collaborative title merges and never refuses. Online writes settle before the next step, so a
- * refusal comes only from an offline window, and the model replays a device's queue in order
- * when its socket comes back.
+ * The model is the settlement law in AGENTS.md: a replay re-runs on the deployment over what it
+ * holds, and that run is the truth, so the later sync of `model:set` wins; a handler refusal there
+ * (a missing or locked row) is `rejected` and stays on its device alone; the collaborative title
+ * merges and never refuses. Online writes settle before the next step, so a refusal comes only
+ * from an offline window, and the model replays a device's queue in order when its socket comes
+ * back.
  *
  * TODO(patch lane): collaborative `count` and `set` steps, and the text step as a plain
  * `ctx.db.patch` of the title, once plain patch reaches collaborative fields on main; the title
@@ -50,7 +50,7 @@ const PAGES = 4;
 // Hang guards only: every wait polls for the condition itself.
 const GUARD = 90_000;
 
-type Origin = "conflict" | "rejected";
+type Origin = "rejected";
 
 type Step =
   | { kind: "insert"; device: number; value: number }
@@ -81,7 +81,7 @@ interface Row {
 
 type Write =
   | { kind: "insert"; key: number; row: Row }
-  | { kind: "set"; key: number; value: number; read: Row }
+  | { kind: "set"; key: number; value: number }
   | { kind: "text"; key: number; text: string };
 
 interface Refusal {
@@ -89,8 +89,6 @@ interface Refusal {
   key: number;
   origin: Origin;
   value: number;
-  /** Whether the deployment keeps it: a conflict whose after-image its row does not hold. */
-  kept: boolean;
   restored: boolean;
 }
 
@@ -183,25 +181,20 @@ class Model {
       row.title = sorted(row.title + write.text);
       return;
     }
-    const refuse = (origin: Origin) => {
+    if (row === undefined || row.locked) {
       const refusal: Refusal = {
         device,
         key: write.key,
-        origin,
+        origin: "rejected",
         value: write.value,
-        kept:
-          origin === "conflict" &&
-          (row?.locked !== write.read.locked || row?.value !== write.value),
         restored: false,
       };
       refusal.restored = this.refusals.some(
         (sibling) => sibling.restored && Model.same(sibling, refusal),
       );
       this.refusals.push(refusal);
-    };
-    if (row === undefined || row.locked) return refuse("rejected");
-    if (row.locked !== write.read.locked || row.value !== write.read.value)
-      return refuse("conflict");
+      return;
+    }
     row.value = write.value;
   }
 }
@@ -455,8 +448,8 @@ class Machine {
           break;
         }
         case "set": {
-          const read = model.views[step.device]?.get(step.key);
-          if (read === undefined) throw new Error("set of a row the device does not hold");
+          if (!model.views[step.device]?.has(step.key))
+            throw new Error("set of a row the device does not hold");
           await device.client.mutation(api.model.set, {
             id: await device.id(step.key),
             value: step.value,
@@ -465,7 +458,6 @@ class Machine {
             kind: "set",
             key: step.key,
             value: step.value,
-            read: { ...read },
           });
           break;
         }
@@ -669,30 +661,14 @@ class Machine {
     }
   }
 
-  /** The deployment never holds a write it denied, and keeps every conflict it should. */
+  /** The deployment never holds a write it denied. */
   private async denied(hosted: Summary[]): Promise<void> {
     for (const row of hosted) {
-      const key = Machine.key(row.slug);
       const { page } = await this.hosted.query(api.rev.list, {
         where: { id: row._id },
         paginationOpts: { cursor: null, numItems: 64 },
       });
       expect(page.filter((revision) => revision.origin === "rejected")).toEqual([]);
-      const kept = new Set(
-        this.model.refusals
-          .filter((refusal) => refusal.key === key && refusal.kept)
-          .map((refusal) => refusal.value),
-      );
-      const conflicts = new Set(
-        page
-          .filter((revision) => revision.origin === "conflict")
-          .map((revision) => revision.value?.updatedAt),
-      );
-      for (const value of kept)
-        expect(
-          conflicts.has(value),
-          `the deployment keeps the conflict of ${value} on row ${key}`,
-        ).toBe(true);
     }
   }
 

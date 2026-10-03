@@ -3,12 +3,10 @@ import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { hashValue } from "../../src/lib/hash";
 import { record } from "../../src/lib/record";
 import { Writer, tables } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { afterImages, ReadSet } from "../../src/runtime/push-envelope";
-import { Hosting } from "../../src/runtime/hosting";
 import { Staged } from "../../src/runtime/transaction";
 import type { StoredDoc } from "../../src/storage/types";
 import { FakeStore } from "../testkit/fake/store";
@@ -19,16 +17,19 @@ import { Notes, schema, write, type Field, type NoteRow } from "../testkit/notes
 vi.setConfig({ testTimeout: 600_000 });
 
 /**
- * No write is lost, and a replay commits only over what its device saw: two devices write rows
- * offline through the device runtime while the deployment's jobs lock rows and set fields, and the
- * devices replay in a drawn interleaving. A replay the application refuses on the deployment is
- * rejected and keeps nothing on the deployment; one whose read or written fields moved since its
- * device ran is a conflict that keeps the device's version as a `conflict` revision; any other
- * applies. The rows end as the applied writes and
- * jobs left them in commit order, and every replica lists the same revisions.
+ * Plain fields are plain Convex: a device runs a write on what it holds, and the deployment runs
+ * the same mutation again on what it holds when the write syncs, and that run is the truth. Two
+ * devices write rows offline, each holding a drawn subset of them, while the deployment's jobs
+ * lock rows and set fields, and the devices replay in a drawn interleaving. Every replay the
+ * handler accepts on the deployment applies over whatever the deployment holds, so the later sync
+ * wins; a read-and-decide write (an increment, a refusal of a locked row) decides on the
+ * deployment's rows; a write over rows the device never held reaches every row the deployment's
+ * run reads. A replay the handler throws on is rejected and keeps nothing on the deployment. Each
+ * applied settlement answers every row its device wrote as the deployment left it, so no
+ * optimistic write outlives its settlement.
  */
 
-const ROWS = 2;
+const ROWS = 3;
 const FIELDS: readonly Field[] = ["a", "b"];
 const runtime = {
   schemaHash: "schema",
@@ -37,23 +38,22 @@ const runtime = {
 };
 const layout = tables(schema.runtime);
 
+type Step =
+  | { kind: "set"; row: number; field: Field; value: number }
+  | { kind: "touch"; row: number }
+  | { kind: "sweep"; value: number };
+
 type Queued = {
   mutationId: string;
   commitSeq: bigint;
-  row: number;
-  field: Field;
-  value: number;
-  /** The device's row when it wrote, which the replay must still find. */
-  base: NoteRow;
-  after: Record<string, unknown>;
-  reads: unknown[];
+  step: Step;
+  /** Each row the device's run wrote, by index, as it left it. */
+  written: Map<number, Record<string, unknown>>;
 };
-
-type Revision = { origin: string; value?: unknown };
 
 class Device {
   readonly replicaId: string;
-  readonly view: Array<StoredDoc>;
+  readonly view: Array<StoredDoc | undefined>;
   readonly queue: Queued[] = [];
   private seq = 0;
 
@@ -61,53 +61,76 @@ class Device {
     readonly user: string,
     index: number,
     readonly hosted: readonly string[],
+    held: readonly boolean[],
   ) {
     this.replicaId = (index + 1).toString(16).padStart(32, "0");
-    this.view = hosted.map((_, row) => ({
-      _id: localIdForIndex("notes", row + 1),
-      _creationTime: 1,
-      a: 0,
-      b: 0,
-      locked: false,
-    }));
+    this.view = hosted.map((_, row) =>
+      held[row] === true
+        ? { _id: localIdForIndex("notes", row + 1), _creationTime: 1, a: 0, b: 0, locked: false }
+        : undefined,
+    );
   }
 
-  /** Runs the write through the device runtime; a write its own run refuses is never queued. */
-  async write(row: number, field: Field, value: number): Promise<void> {
-    const current = this.view[row];
-    if (current === undefined) return;
+  /** Runs the step on what the device holds; a step its own run refuses is never queued. */
+  async run(step: Step): Promise<void> {
     const store = new FakeStore({
       doc: {
-        read: async (_table: string, id: string) => this.view.find((doc) => doc._id === id),
+        read: async (_table: string, id: string) => this.view.find((doc) => doc?._id === id),
         version: { read: async () => 1 },
       },
       id: { read: async () => undefined },
     });
-    const reads = new ReadSet(new Hosting(store, layout));
     const staged = new Staged();
+    const reads = new ReadSet();
     const db = new Writer(store, layout, new Ids(), staged, reads);
     try {
-      await write(db, { id: branded("notes", current._id), field, value });
+      if (step.kind === "set") {
+        const current = this.view[step.row];
+        if (current === undefined) return;
+        await write(db, {
+          id: branded("notes", current._id),
+          field: step.field,
+          value: step.value,
+        });
+      } else if (step.kind === "touch") {
+        const current = this.view[step.row];
+        if (current === undefined) return;
+        const row = await db.get("notes", branded("notes", current._id));
+        if (row === null) return;
+        await db.patch("notes", branded("notes", current._id), { b: Number(row.b) + 1 });
+      } else {
+        // The device's run reads only the rows it holds.
+        for (const doc of this.view) {
+          if (doc !== undefined && doc.locked !== true)
+            await db.patch("notes", branded("notes", doc._id), { a: step.value });
+        }
+      }
     } catch {
       return;
     }
-    const [image] = afterImages(staged.batch(), layout);
-    const after = image?.content === "value" ? record(image.value) : undefined;
-    if (after === undefined) throw new Error("a write leaves its row");
+    expect(reads.witnesses()).toEqual([]);
+    const written = new Map<number, Record<string, unknown>>();
+    for (const image of afterImages(staged.batch(), layout)) {
+      const after = image.content === "value" ? record(image.value) : undefined;
+      const row = this.view.findIndex((doc) => doc?._id === image.rowId);
+      if (after === undefined || row === -1) throw new Error("a write leaves a held row");
+      written.set(row, after);
+    }
+    if (written.size === 0) return;
     this.seq += 1;
     this.queue.push({
       mutationId: `${this.user}:${this.seq}`,
       commitSeq: BigInt(this.seq),
-      row,
-      field,
-      value,
-      base: note(current),
-      after,
-      reads: await reads.witnesses(),
+      step,
+      written,
     });
-    this.view[row] = { ...current, ...after };
+    for (const [row, after] of written) {
+      const current = this.view[row];
+      if (current !== undefined) this.view[row] = { ...current, ...after };
+    }
   }
 
+  /** Row sync replaces what the device holds, but never under a write still queued. */
   pull(rows: readonly NoteRow[]): void {
     if (this.queue.length > 0) return;
     rows.forEach((row, index) => {
@@ -117,12 +140,18 @@ class Device {
   }
 
   /** The replay of the queue front as the push endpoint takes it, local ids mapped to hosted. */
-  async request(queued: Queued) {
-    const hosted = this.hosted[queued.row] ?? "";
+  request(queued: Queued) {
+    const { step } = queued;
+    const [functionName, args] =
+      step.kind === "set"
+        ? ["notes:set", { id: this.hosted[step.row], field: step.field, value: step.value }]
+        : step.kind === "touch"
+          ? ["notes:touch", { id: this.hosted[step.row] }]
+          : ["notes:sweep", { value: step.value }];
     return {
       kind: "mutation" as const,
-      functionName: "notes:set",
-      args: { id: hosted, field: queued.field, value: queued.value },
+      functionName,
+      args,
       replicaId: this.replicaId,
       commitSeq: queued.commitSeq,
       consumedSeq: 0n,
@@ -130,86 +159,90 @@ class Device {
       replayId: queued.mutationId,
       logicalFingerprint: queued.mutationId,
       runtime,
-      resultHash: await hashValue(null),
       mutationTime: 1,
       randomSeed: "seed",
       inserts: [],
-      reads: queued.reads.map((read) => {
-        const { rowHash: _local, ...witness } = record(read) ?? {};
-        return { ...witness, rowId: hosted };
-      }),
+      reads: [],
       schedules: [],
       uploads: [],
       merge: [],
       revisionCheckpoints: [],
-      afterImages: [{ content: "value", table: "notes", rowId: hosted, value: queued.after }],
+      afterImages: [...queued.written].map(([row, value]) => ({
+        content: "value" as const,
+        table: "notes",
+        rowId: this.hosted[row] ?? "",
+        value,
+      })),
     };
   }
 }
 
-function note(doc: StoredDoc | Record<string, unknown>): NoteRow {
-  return { a: Number(doc.a), b: Number(doc.b), locked: doc.locked === true };
+/** The deployment's run of a step over the rows it holds, or `"rejected"` when the handler throws. */
+function apply(model: NoteRow[], step: Step): "applied" | "rejected" {
+  if (step.kind === "sweep") {
+    for (const row of model) if (!row.locked) row.a = step.value;
+    return "applied";
+  }
+  const row = model[step.row];
+  if (row === undefined) throw new Error("no such row");
+  if (step.kind === "touch") {
+    row.b += 1;
+    return "applied";
+  }
+  if (row.locked) return "rejected";
+  row[step.field] = step.value;
+  return "applied";
 }
 
-test("every replay commits only over what its device saw, and no write is lost", async () => {
+test("the deployment's run of every replay is the truth, and no optimistic write outlives it", async () => {
   await hegel.testAsync(async (tc) => {
     const notes = new Notes();
     const hosted: string[] = [];
     for (let row = 0; row < ROWS; row += 1) hosted.push(await notes.run<string>("notes:seed", {}));
     const model: NoteRow[] = hosted.map(() => ({ a: 0, b: 0, locked: false }));
-    const devices = [new Device("ada", 0, hosted), new Device("bo", 1, hosted)];
+    const holds = () => hosted.map(() => tc.draw(gs.booleans()));
+    const devices = [new Device("ada", 0, hosted, holds()), new Device("bo", 1, hosted, holds())];
     let written = 0;
 
     const push = async (device: Device) => {
       const queued = device.queue.shift();
       if (queued === undefined) return;
-      const server = model[queued.row];
-      if (server === undefined) throw new Error("no such row");
-      const moved =
-        server.locked !== queued.base.locked || server[queued.field] !== queued.base[queued.field];
-      const expected = server.locked ? "rejected" : moved ? "conflict" : "applied";
-      const settled = await notes.run<{ outcome: string; revisions: Array<{ revId: string }> }>(
-        "notes:push",
-        { request: await device.request(queued) },
-        device.user,
-      );
-      expect(settled.outcome, `${queued.mutationId} set ${queued.field}`).toBe(expected);
-      if (expected === "applied") server[queued.field] = queued.value;
-      // A write the application refused keeps nothing on the deployment, which may be denying
-      // access; its device keeps it. A conflict keeps the device's version where it differs.
-      if (expected !== "conflict") {
-        expect(settled.revisions).toEqual([]);
-        return;
+      const expected = apply(model, queued.step);
+      const settled = await notes.run<{
+        outcome: string;
+        authoritative: Array<{ rowId: string; fields?: Record<string, unknown> }>;
+      }>("notes:push", { request: device.request(queued) }, device.user);
+      expect(settled.outcome, `${queued.mutationId} ${queued.step.kind}`).toBe(expected);
+      expect(settled).not.toHaveProperty("revisions");
+      if (expected === "rejected") return;
+      for (const row of queued.written.keys()) {
+        const answered = settled.authoritative.find(({ rowId }) => rowId === hosted[row]);
+        expect(answered?.fields, `${queued.mutationId} answers row ${row}`).toMatchObject(
+          model[row] ?? {},
+        );
       }
-      if (
-        server.a === queued.after.a &&
-        server.b === queued.after.b &&
-        server.locked === queued.after.locked
-      ) {
-        return;
-      }
-      const [revision] = settled.revisions;
-      expect(settled.revisions).toHaveLength(1);
-      // The device's version is kept on the deployment, readable by every replica.
-      const listed = await notes.query<{ page: Array<Revision & { revId: string }> }>(
-        "notes:list",
-        { where: { id: hosted[queued.row] }, paginationOpts: { numItems: 64, cursor: null } },
-        device.user,
-      );
-      expect(listed.page).toContainEqual(
-        expect.objectContaining({ revId: revision?.revId, origin: expected, value: queued.after }),
-      );
     };
 
     const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 24 }));
     for (let step = 0; step < steps; step += 1) {
       const device = tc.draw(gs.sampledFrom(devices));
       const row = tc.draw(gs.integers({ minValue: 0, maxValue: ROWS - 1 }));
-      const field = tc.draw(gs.sampledFrom(FIELDS));
-      switch (tc.draw(gs.sampledFrom(["write", "write", "push", "job", "pull"] as const))) {
-        case "write":
+      const kind = tc.draw(
+        gs.sampledFrom(["set", "set", "touch", "sweep", "push", "job", "pull"] as const),
+      );
+      switch (kind) {
+        case "set": {
           written += 1;
-          await device.write(row, field, written);
+          const field = tc.draw(gs.sampledFrom(FIELDS));
+          await device.run({ kind: "set", row, field, value: written });
+          break;
+        }
+        case "touch":
+          await device.run({ kind: "touch", row });
+          break;
+        case "sweep":
+          written += 1;
+          await device.run({ kind: "sweep", value: written });
           break;
         case "push":
           await push(device);
@@ -222,6 +255,7 @@ test("every replay commits only over what its device saw, and no write is lost",
             await notes.run("notes:job", { id: hosted[row], locked: target.locked });
           } else {
             written += 1;
+            const field = tc.draw(gs.sampledFrom(FIELDS));
             target[field] = -written;
             await notes.run("notes:job", { id: hosted[row], field, value: -written });
           }
@@ -238,16 +272,14 @@ test("every replay commits only over what its device saw, and no write is lost",
 
     for (const [row, id] of hosted.entries()) {
       expect(await notes.run<NoteRow>("notes:read", { id })).toEqual(model[row]);
-      const [ada, bo] = await Promise.all(
-        devices.map((device) =>
-          notes.query<{ page: Revision[] }>(
-            "notes:list",
-            { where: { id }, paginationOpts: { numItems: 64, cursor: null } },
-            device.user,
-          ),
-        ),
-      );
-      expect(ada?.page).toEqual(bo?.page);
+      for (const device of devices) {
+        const listed = await notes.query<{ page: unknown[] }>(
+          "notes:list",
+          { where: { id }, paginationOpts: { numItems: 64, cursor: null } },
+          device.user,
+        );
+        expect(listed.page).toEqual([]);
+      }
     }
   }, settings(60));
 });

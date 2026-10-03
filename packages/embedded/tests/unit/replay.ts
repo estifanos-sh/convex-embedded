@@ -146,12 +146,10 @@ async function envelope(mutationId: string, requestId: string) {
       inserts: [],
       schedules: [],
       uploads: [],
-      revisions: [],
       outcome: "rejected" as const,
       error: { code: "EMBEDDED_REJECTED" },
     },
     changes: [],
-    revisions: [],
   };
 }
 

@@ -66,7 +66,6 @@ impl From<remote::RemoteMutationSettlement> for Settlement {
             function_name: settlement.function,
             outcome: match settlement.outcome.as_str() {
                 "applied" => crate::Outcome::Applied,
-                "conflict" => crate::Outcome::Conflict,
                 _ => crate::Outcome::Rejected,
             },
             code: settlement.outcome.code().map(str::to_owned),
@@ -100,7 +99,6 @@ impl From<RemoteTick> for Tick {
             pull_diagnostics: count(tick.pull_diagnostics),
             push_accepted: count(tick.push_accepted),
             push_attempted: count(tick.push_attempted),
-            push_conflicts: count(tick.push_conflicts),
             push_rebases: count(tick.push_rebases),
             push_failed: count(tick.push_failed),
             pushed: count(tick.pushed),

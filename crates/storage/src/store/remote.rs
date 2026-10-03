@@ -4,7 +4,7 @@ use super::{
     result_disclosed_rows, result_paths_encode, revision_checkpoint_blob_keys, ArchivedRev,
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
     DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap, FxHashSet, IdMapping,
-    IdMappingContent, Ident, LocalEditBase, MergeChangeField, MutationStatus, OriginKind,
+    IdMappingContent, Ident, MergeChangeField, MutationStatus, OriginKind,
     ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
     RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionState, TableDef, Txn,
@@ -373,37 +373,6 @@ impl Txn<'_> {
         };
         self.remote_doc_write(&head)?;
         self.origin_remote_projection_write(&head)
-    }
-
-    // A dirty local edit under an adopted authoritative row is archived as a retained revision so
-    // the server can settle it; its pending mark clears with it.
-    fn archive_dirty_projection(
-        &self,
-        record: &AuthoritativeRow,
-        local_id: &str,
-        dirty: LocalEditBase,
-        reroots: &mut Vec<crate::types::RetainedRevision>,
-    ) -> Result<(), StorageError> {
-        self.materialize_dirty_head_for_row(&record.table, local_id)?;
-        let base_root_id = dirty.root_id.or_else(|| record.current_root_id.clone());
-        if let Some(archived_rev_id) = self.archive_current_rev(
-            &record.table,
-            local_id,
-            ArchivedRev {
-                base_root_id,
-                base_node_id: dirty.node_id,
-                ..ArchivedRev::default()
-            },
-            record.received_time,
-        )? {
-            reroots.push(crate::types::RetainedRevision {
-                table: record.table.clone(),
-                local_document_id: local_id.to_owned(),
-                archived_rev_id,
-                server_rev_id: None,
-            });
-        }
-        self.clear_pending_row(&record.table, local_id)
     }
 
     // The local row a pulled merge change lands on, and whether that row is being deleted
@@ -923,14 +892,7 @@ impl Txn<'_> {
                         },
                     )
                 })?;
-                self.remote_push_reject(
-                    settlement,
-                    *rejection,
-                    commit_seq,
-                    schedules,
-                    targets,
-                    projections,
-                )?
+                self.remote_push_reject(settlement, commit_seq, schedules, targets, projections)?
             }
         };
         projection.committed.extend(self.rev_settle(
@@ -1003,7 +965,6 @@ impl Txn<'_> {
     pub(super) fn remote_push_reject(
         &self,
         settlement: &RemoteSettlementWrite,
-        rejection: crate::types::Rejection,
         commit_seq: i64,
         schedules: &[String],
         targets: &[crate::types::RemoteRowTarget],
@@ -1026,7 +987,6 @@ impl Txn<'_> {
         }
         committed.extend(self.rev_list_retained(
             &settlement.mutation_id,
-            rejection,
             &reroots,
             settlement.now_ms,
         )?);
@@ -1198,7 +1158,20 @@ impl Txn<'_> {
         } else {
             None
         };
-        let batch = match accepted_row.as_ref() {
+        let restored = self.adopt_accepted_row(table, local_id, accepted_row.as_deref(), now_ms)?;
+        Ok((reroot, Some(restored)))
+    }
+
+    /// Writes the row as the deployment last answered it over whatever the device wrote: its
+    /// accepted value, or its deletion when the deployment holds none.
+    fn adopt_accepted_row(
+        &self,
+        table: &str,
+        local_id: &str,
+        accepted_row: Option<&str>,
+        now_ms: i64,
+    ) -> Result<CommitResult, StorageError> {
+        let batch = match accepted_row {
             Some(row) => WriteBatch {
                 doc_writes: vec![DocWrite::decode(
                     self.store().def(table)?.as_ref(),
@@ -1233,7 +1206,7 @@ impl Txn<'_> {
             )?;
         }
         self.clear_pending_row(table, local_id)?;
-        Ok((reroot, Some(restored)))
+        Ok(restored)
     }
 
     /// Archive the row as the rejected push `mutation_id` left it, read from its queued
@@ -1412,7 +1385,6 @@ impl Txn<'_> {
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
-        let mut archived_current_local_ids = FxHashSet::default();
         for record in records {
             let revision;
             let record = if record.table == super::revision::REVISIONS {
@@ -1440,15 +1412,23 @@ impl Txn<'_> {
             {
                 continue;
             }
-            let dirty_current = self.read_pending_local_edit(&record.table, &local_id)?;
-            let remote_matches_dirty_base = dirty_current.as_ref().is_some_and(|dirty| {
-                dirty.projection_hash.as_deref() == Some(record.plain_hash.as_str())
-            });
-            let order = if remote_matches_dirty_base {
-                RecordOrder::Stale
-            } else {
-                record.order(existing.as_ref())
-            };
+            let order = record.order(existing.as_ref());
+            // A pending local write stands over the row until its own settlement replaces it,
+            // as a Convex optimistic update does: the deployment's row becomes its base.
+            if self
+                .read_pending_local_edit(&record.table, &local_id)?
+                .is_some()
+            {
+                if !matches!(order, RecordOrder::Stale) {
+                    self.remote_doc_base_write(record, &local_id)?;
+                }
+                if let Some(commit) =
+                    self.delete_stale_projection_rows(&record.table, &stale_document_ids)?
+                {
+                    committed.push(commit);
+                }
+                continue;
+            }
             let order = if matches!(order, RecordOrder::Known)
                 && record.row.is_some()
                 && self.doc_read(&record.table, &local_id)?.is_none()
@@ -1472,11 +1452,6 @@ impl Txn<'_> {
                     self.clear_current_rev(&record.table, &local_id)?;
                 }
                 RecordOrder::Adopt => {
-                    if let Some(dirty) = dirty_current
-                        .filter(|_| archived_current_local_ids.insert(local_id.clone()))
-                    {
-                        self.archive_dirty_projection(record, &local_id, dirty, &mut reroots)?;
-                    }
                     let table = self.store().def(&record.table)?;
                     committed.push(self.commit(
                         &adopt_batch(&table, record, &local_id, &stale_document_ids)?,
@@ -1923,6 +1898,10 @@ impl Txn<'_> {
         expected_commit_seq: i64,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut applicable = Vec::with_capacity(projections.len());
+        // The rows this mutation's optimistic write still stands on that the settlement's own
+        // row does not replace: one a newer pull already answered, or one the deployment's run
+        // left as the device last pulled it. Each is written as the deployment holds it.
+        let mut settled = Vec::new();
         for projection in projections {
             self.store().def(&projection.table)?;
             let local_id = self
@@ -1945,10 +1924,28 @@ impl Txn<'_> {
                 .is_some()
             {
                 self.clear_pending_row(&projection.table, &local_id)?;
+                let existing = self.remote_doc_read(&projection.table, &local_id)?;
+                if existing.is_some()
+                    && !matches!(projection.order(existing.as_ref()), RecordOrder::Adopt)
+                {
+                    settled.push((projection.table.clone(), local_id, projection.received_time));
+                }
             }
             applicable.push(projection.clone());
         }
-        self.remote_doc_page_write(&applicable)
+        let mut result = self.remote_doc_page_write(&applicable)?;
+        for (table, local_id, now_ms) in settled {
+            let accepted = self
+                .remote_doc_read(&table, &local_id)?
+                .and_then(|head| head.server_row);
+            result.committed.push(self.adopt_accepted_row(
+                &table,
+                &local_id,
+                accepted.as_deref(),
+                now_ms,
+            )?);
+        }
+        Ok(result)
     }
 
     pub(super) fn remote_doc_base_write(

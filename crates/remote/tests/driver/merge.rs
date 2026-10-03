@@ -187,9 +187,7 @@ fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_wire() 
         driver.session.connected = true;
         driver.dispatch().await.unwrap();
         let prepared = &driver.pushes.inflight[0].envelope;
-        let remote::push::BaseVersion::Point { id, merge, .. } = &prepared.read_set[0] else {
-            panic!("the queued witness is a point read");
-        };
+        let remote::push::MergeRead { id, merge, .. } = &prepared.read_set[0];
         assert_eq!(id, "srv1", "the point witness is remapped to its hosted id");
         assert_eq!(
             merge,
@@ -299,9 +297,7 @@ fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
         driver.session.connected = true;
         driver.dispatch().await.unwrap();
         let prepared = &driver.pushes.inflight[0].envelope;
-        let remote::push::BaseVersion::Point { merge, .. } = &prepared.read_set[0] else {
-            panic!("the queued witness is a point read");
-        };
+        let remote::push::MergeRead { merge, .. } = &prepared.read_set[0];
         assert_eq!(
         merge,
         &[

@@ -128,7 +128,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:dd68b626de01119b2653e96b7dec54faa90c43a1f5afb54eeb10b9c0670cb979";
+                  contractId: "sha256:64d144ab85f916353cca991f49166bf0f8657c4edd9a89a62c3df46cb77087eb";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -141,33 +141,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   mutationId: string;
                   outcome: "applied";
                   result: any;
-                  revisions: Array<{
-                    revId: string;
-                    rowId: string;
-                    table: string;
-                  }>;
                   schedules: Array<{ id: string; ordinal: number }>;
                   uploads: Array<{ ordinal: number; url: string }>;
                 };
                 tokenHash: string;
-                verification:
-                  | {
-                      kind: "ready";
-                      witnesses: Array<{
-                        cursor?: string;
-                        epoch: number;
-                        field: string;
-                        genesis: boolean;
-                        rowId: string;
-                        table: string;
-                      }>;
-                    }
-                  | {
-                      kind: "conflict";
-                      reason?: string;
-                      targets: Array<{ rowId: string; table: string }>;
-                    }
-                  | { kind: "unsupported" };
+                witnesses: Array<{
+                  cursor?: string;
+                  epoch: number;
+                  field: string;
+                  genesis: boolean;
+                  rowId: string;
+                  table: string;
+                }>;
               }
             | {
                 changes: Array<
@@ -192,41 +177,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 identity?: string;
                 kind: "failure";
                 logicalFingerprint: string;
-                mutationTime?: number;
                 replayId: string;
                 replicaId: string;
-                revisions: Array<
-                  | {
-                      content: "value";
-                      rowId: string;
-                      table: string;
-                      value: any;
-                    }
-                  | { content: "deleted"; rowId: string; table: string }
-                >;
                 runtime: {
-                  contractId: "sha256:dd68b626de01119b2653e96b7dec54faa90c43a1f5afb54eeb10b9c0670cb979";
+                  contractId: "sha256:64d144ab85f916353cca991f49166bf0f8657c4edd9a89a62c3df46cb77087eb";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
                 settlement:
-                  | {
-                      error: { code: "EMBEDDED_CONFLICT"; reason?: string };
-                      inserts: Array<{
-                        id: string;
-                        ordinal: number;
-                        table: string;
-                      }>;
-                      mutationId: string;
-                      outcome: "conflict";
-                      revisions: Array<{
-                        revId: string;
-                        rowId: string;
-                        table: string;
-                      }>;
-                      schedules: Array<{ id: string; ordinal: number }>;
-                      uploads: Array<{ ordinal: number; url: string }>;
-                    }
                   | {
                       error:
                         | {
@@ -277,11 +235,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       }>;
                       mutationId: string;
                       outcome: "rejected";
-                      revisions: Array<{
-                        revId: string;
-                        rowId: string;
-                        table: string;
-                      }>;
                       schedules: Array<{ id: string; ordinal: number }>;
                       uploads: Array<{ ordinal: number; url: string }>;
                     }
@@ -294,11 +247,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       }>;
                       mutationId: string;
                       outcome: "rebase";
-                      revisions: Array<{
-                        revId: string;
-                        rowId: string;
-                        table: string;
-                      }>;
                       schedules: Array<{ id: string; ordinal: number }>;
                       uploads: Array<{ ordinal: number; url: string }>;
                     };
@@ -329,35 +277,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             mutationId: string;
             outcome: "applied";
             result: any;
-            revisions: Array<{ revId: string; rowId: string; table: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          }
-        | {
-            authoritative: Array<
-              | {
-                  fields: any;
-                  lineage?: string;
-                  op: "put";
-                  plainHash: string;
-                  rowId: string;
-                  table: string;
-                }
-              | { op: "del"; plainHash: string; rowId: string; table: string }
-            >;
-            error: { code: "EMBEDDED_CONFLICT"; reason?: string };
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            merge: Array<{
-              effectId: string;
-              field: string;
-              hash: string;
-              kind: "text" | "count" | "doc" | "set";
-              rowId: string;
-              table: string;
-            }>;
-            mutationId: string;
-            outcome: "conflict";
-            revisions: Array<{ revId: string; rowId: string; table: string }>;
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           }
@@ -426,7 +345,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             mutationId: string;
             outcome: "rejected";
-            revisions: Array<{ revId: string; rowId: string; table: string }>;
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           }
@@ -454,7 +372,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             mutationId: string;
             outcome: "rebase";
-            revisions: Array<{ revId: string; rowId: string; table: string }>;
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           },
@@ -583,7 +500,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:dd68b626de01119b2653e96b7dec54faa90c43a1f5afb54eeb10b9c0670cb979";
+            contractId: "sha256:64d144ab85f916353cca991f49166bf0f8657c4edd9a89a62c3df46cb77087eb";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -669,8 +586,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             hash: string;
             kind: "text" | "count" | "doc" | "set";
           }>;
-          origin:
-            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          origin: "savepoint" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           rowId: string;
@@ -693,8 +609,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             hash: string;
             kind: "text" | "count" | "doc" | "set";
           }>;
-          origin:
-            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          origin: "savepoint" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           row?: { fields: any; id: string };
@@ -732,8 +647,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               hash: string;
               kind: "text" | "count" | "doc" | "set";
             }>;
-            origin:
-              "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+            origin: "savepoint" | "rejected" | "displaced" | "delete";
             parentRevId?: string;
             revId: string;
             row?: { fields: any; id: string };
@@ -765,8 +679,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             hash: string;
             kind: "text" | "count" | "doc" | "set";
           }>;
-          origin:
-            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          origin: "savepoint" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           rowId: string;
@@ -793,8 +706,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           deleted: boolean;
-          origin:
-            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          origin: "savepoint" | "rejected" | "displaced" | "delete";
           replay?: { createdAt: number; mutationId: string; ordinal: number };
           rowId: string;
           snapshots?: Array<{
@@ -815,8 +727,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             hash: string;
             kind: "text" | "count" | "doc" | "set";
           }>;
-          origin:
-            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          origin: "savepoint" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           rowId: string;

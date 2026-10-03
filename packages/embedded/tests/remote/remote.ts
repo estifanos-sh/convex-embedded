@@ -11,7 +11,7 @@ import * as rev from "../fixture/convex/rev";
 import * as schedule from "../fixture/convex/schedule";
 import * as files from "../fixture/convex/files";
 import schema from "../../../../demos/app/convex/schema";
-import { hashDocument, hashValue } from "../../src/lib/hash";
+import { hashValue } from "../../src/lib/hash";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
@@ -66,7 +66,6 @@ type PushArgs = {
   runtime: typeof testRuntime;
   functionName: string;
   args: unknown;
-  resultHash: string;
   inserts: Array<{ mutationId: string; ordinal: number; table: string }>;
   reads: Array<Record<string, unknown>>;
   mutationTime: number;
@@ -79,17 +78,14 @@ type PushArgs = {
 };
 type PushResult = {
   mutationId: string;
-  outcome: "applied" | "conflict" | "rejected" | "rebase";
+  outcome: "applied" | "rejected" | "rebase";
   inserts: Array<{ ordinal: number; table: string; id: string }>;
   schedules: Array<{ ordinal: number; id: string }>;
   uploads: Array<{ ordinal: number; url: string }>;
-  revisions: Array<{ table: string; rowId: string; revId: string }>;
   merge: unknown[];
   authoritative: unknown[];
 };
 type RemoteDocument = FunctionReturnType<typeof api.documents.read>[number];
-/** Every merge field on `documents`. The server omits all of them from a row's plain hash. */
-const documentMergeFields = ["body", "title"];
 
 /** A delivery identity as the lexicon spells one: nonzero, 16 bytes, lowercase hex. */
 function replica(): string {
@@ -160,7 +156,6 @@ async function pushArgs(input: {
     runtime: testRuntime,
     functionName: input.functionName,
     args: input.args,
-    resultHash: await hashValue(input.result ?? null),
     inserts: input.inserts ?? [],
     reads: input.reads ?? [],
     mutationTime: input.mutationTime ?? readTime(),
@@ -282,11 +277,7 @@ describe("current real Convex vertical slice", () => {
     let documentId: string | undefined;
 
     const commit = async (
-      outcome: "applied" | "conflict" | "rejected",
-      revisions: Array<
-        | { content: "value"; table: string; rowId: string; value: unknown }
-        | { content: "deleted"; table: string; rowId: string }
-      > = [],
+      outcome: "applied" | "rejected",
       replicaId = replicaOfTest,
       commitSeq = 1n,
       consumedSeq = 0n,
@@ -299,7 +290,6 @@ describe("current real Convex vertical slice", () => {
         consumedSeq,
         mutationId,
         outcome,
-        revisions,
       });
       return { mutationId, result };
     };
@@ -310,23 +300,17 @@ describe("current real Convex vertical slice", () => {
         title: prefix,
       });
       documentId = document._id;
-      const retained = await commit(
-        "conflict",
-        Array.from({ length: 3 }, (_, index) => ({
-          content: "value" as const,
-          table: "documents",
-          rowId: document._id,
-          value: { index },
-        })),
-      );
+      // A savepoint of a row that has not changed since the last is that savepoint, so each of
+      // the three is taken of a different value.
+      for (let count = 0; count < 3; count += 1) {
+        await client.mutation(api.documents.write, { id: document._id, updatedAt: count });
+        const revision = await client.mutation(api.rev.create, { id: document._id });
+        expect(revision).toMatchObject({ rowId: document._id, table: "documents" });
+        revisionIds.push({ revId: revision.revId, rowId: document._id, table: "documents" });
+      }
       // The canonical value encoding orders fields by name; Convex returns every object that way
       // too, whatever order the function built it in, so the device and the deployment agree.
-      expect(unordered(retained.result)).toEqual([]);
-      for (const revision of retained.result.revisions) {
-        expect(revision).toMatchObject({ rowId: document._id, table: "documents" });
-        revisionIds.push(revision);
-      }
-      await commit("applied");
+      expect(unordered((await commit("applied")).result)).toEqual([]);
 
       const firstRevisionPage = await client.query(api.rev.list, {
         where: { id: document._id },
@@ -605,67 +589,6 @@ describe("current real Convex vertical slice", () => {
       );
     }
   }, 25_000);
-
-  // Needs a deployment: written against the hosted fixture, not run in this session.
-  test("verifies an unlimited range read and conflicts only when its contents move", async () => {
-    const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `collect-${crypto.randomUUID()}`;
-    const document = await seedDocument({
-      title: prefix,
-      slug: prefix,
-      updatedAt: readTime(),
-    });
-    const witness = async () => ({
-      kind: "range",
-      table: "documents",
-      index: "by_slug",
-      equality: [],
-      lower: { field: "slug", value: prefix, inclusive: true },
-      upper: { field: "slug", value: `${prefix}\uffff`, inclusive: false },
-      order: "asc",
-      membersHash: await hashValue(
-        await Promise.all(
-          (await client.query(api.documents.read, { prefix })).map(
-            async (row: Record<string, unknown> & { _id: string }) => ({
-              id: row._id,
-              hash: await hashDocument(row, documentMergeFields),
-            }),
-          ),
-        ),
-      ),
-    });
-    // `write` returns the row's summary; the replay compares its canonical form, in which the id
-    // and creation time are the argument's and the collaborative title is the field itself.
-    const summary = (updatedAt: number) => ({
-      _creationTime: { kind: "argumentCreationTime", table: "documents", path: "/id" },
-      _id: { kind: "argument", table: "documents", path: "/id" },
-      slug: prefix,
-      title: { kind: "merge", table: "documents", field: "title" },
-      updatedAt,
-    });
-    const push = async (reads: Array<Record<string, unknown>>, updatedAt: number) =>
-      await runPush(
-        client,
-        await pushArgs({
-          mutationId: crypto.randomUUID(),
-          functionName: "documents:write",
-          args: { id: document._id, updatedAt },
-          result: summary(updatedAt),
-          reads,
-        }),
-      );
-    const unchanged = await witness();
-    await seedDocument({
-      title: `${prefix} sibling`,
-      slug: `${prefix}-sibling`,
-      updatedAt: readTime(),
-    });
-    expect((await push([await witness()], document.updatedAt + 1_000)).outcome).toBe("applied");
-    expect((await push([unchanged], document.updatedAt + 2_000)).outcome).toBe("conflict");
-    for (const row of await client.query(api.documents.read, { prefix })) {
-      await client.mutation(api.documents.del, { id: row._id });
-    }
-  });
 
   test("carries opaque merge checkpoints through app-authorized savepoint replay", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
@@ -965,14 +888,12 @@ describe("current real Convex vertical slice", () => {
     const stop = watch.onUpdate(() => undefined);
     let acceptedPushes = 0;
     let failedPushes = 0;
-    let conflictPushes = 0;
     const remoteErrors: string[] = [];
     const stopEvents = client.trace.subscribe((span) => {
       if (span.name !== "remote.tick" || span.end === undefined) return;
       const counter = (key: string) => Number(span.attributes[key] ?? 0);
       acceptedPushes += counter("push.accepted");
       failedPushes += counter("push.failed");
-      conflictPushes += counter("push.conflicts");
       if (span.error) remoteErrors.push(span.error);
     });
     try {
@@ -984,16 +905,13 @@ describe("current real Convex vertical slice", () => {
       });
       await client.mutation(api.schedule.cancel, { scheduleId });
       const settlementDeadline = getTimerTime() + 15_000;
-      while (
-        acceptedPushes + failedPushes + conflictPushes < 2 &&
-        getTimerTime() < settlementDeadline
-      ) {
+      while (acceptedPushes + failedPushes < 2 && getTimerTime() < settlementDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       expect(
-        { acceptedPushes, conflictPushes, failedPushes, remoteErrors },
+        { acceptedPushes, failedPushes, remoteErrors },
         "the schedule and cancellation pushes must both apply",
-      ).toMatchObject({ acceptedPushes: 2, conflictPushes: 0, failedPushes: 0 });
+      ).toMatchObject({ acceptedPushes: 2, failedPushes: 0 });
       await new Promise((resolve) => setTimeout(resolve, 16_000));
 
       expect((await hosted.query(api.documents.read, { id: created._id }))[0]?.slug).toBe(slug);
@@ -1256,15 +1174,6 @@ describe("current real Convex vertical slice", () => {
         mutationId,
         functionName: "auth:deniedUpdate",
         args: { id: document._id, title: rejectedTitle, updatedAt: rejectedAt },
-        reads: [
-          {
-            kind: "point",
-            table: "documents",
-            rowId: document._id,
-            plainHash: await hashDocument(document, documentMergeFields),
-            merge: [],
-          },
-        ],
         afterImages: [
           {
             content: "value",
@@ -1279,7 +1188,7 @@ describe("current real Convex vertical slice", () => {
       }),
     );
     expect(rejected.outcome).toBe("rejected");
-    expect(rejected.revisions).toEqual([]);
+    expect(rejected).not.toHaveProperty("revisions");
 
     await expect(client.mutation(api.auth.deniedMutation, { slug })).rejects.toThrow();
     await expect(
@@ -1386,289 +1295,6 @@ describe("current real Convex vertical slice", () => {
     );
   });
 
-  test("rolls back a replay when a plain point witness moved", async () => {
-    const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `conflict-${crypto.randomUUID()}`;
-    const document = await seedDocument({ title: prefix, slug: prefix });
-    const pulled = await openPage(client, {
-      functionName: "documents:read",
-      args: { prefix },
-      runtime: testRuntime,
-    });
-    const base = pulled.changes.find(
-      (change: any) => change.op === "put" && change.rowId === document._id,
-    );
-    if (!base) throw new Error("Expected the created document in pull.");
-    const hostedUpdatedAt = readTime() + 1_000;
-    await client.mutation(api.documents.write, {
-      id: document._id,
-      updatedAt: hostedUpdatedAt,
-    });
-
-    const mutationId = crypto.randomUUID();
-    const localUpdatedAt = hostedUpdatedAt + 1_000;
-    const request = await pushArgs({
-      mutationId,
-      functionName: "documents:write",
-      args: { id: document._id, updatedAt: localUpdatedAt },
-      reads: [
-        {
-          kind: "point",
-          table: "documents",
-          rowId: document._id,
-          plainHash: await hashDocument(document, documentMergeFields),
-          merge: [],
-        },
-      ],
-      afterImages: [
-        {
-          content: "value",
-          table: "documents",
-          rowId: document._id,
-          value: {
-            slug: document.slug,
-            updatedAt: localUpdatedAt,
-          },
-        },
-      ],
-    });
-    const settlement = await runPush(client, request);
-    expect(settlement.outcome).toBe("conflict");
-    expect(settlement.revisions).toHaveLength(1);
-    expect(settlement.revisions[0]).toMatchObject({
-      table: "documents",
-      rowId: document._id,
-    });
-    const retry = await runPush(client, request);
-    expect(retry.revisions).toEqual(settlement.revisions);
-    expect(
-      (
-        await client.query(api.rev.list, {
-          where: { id: document._id },
-          paginationOpts: { cursor: null, numItems: 64 },
-        })
-      ).page,
-    ).toHaveLength(1);
-    expect((await client.query(api.documents.read, { id: document._id }))[0]?.updatedAt).toBe(
-      hostedUpdatedAt,
-    );
-    await client.mutation(api.documents.del, { id: document._id });
-  });
-
-  test("does not retain an equal after-image merely because its witness moved", async () => {
-    const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `equal-conflict-${crypto.randomUUID()}`;
-    const document = await seedDocument({ title: prefix, slug: prefix });
-    const updatedAt = readTime() + 1_000;
-    try {
-      await client.mutation(api.documents.write, { id: document._id, updatedAt });
-      const settlement = await runPush(
-        client,
-        await pushArgs({
-          mutationId: crypto.randomUUID(),
-          functionName: "documents:write",
-          args: { id: document._id, updatedAt },
-          reads: [
-            {
-              kind: "point",
-              table: "documents",
-              rowId: document._id,
-              plainHash: await hashDocument(document, documentMergeFields),
-              merge: [],
-            },
-          ],
-          afterImages: [
-            {
-              content: "value",
-              table: "documents",
-              rowId: document._id,
-              value: { slug: document.slug, updatedAt },
-            },
-          ],
-        }),
-      );
-
-      expect(settlement.outcome).toBe("conflict");
-      expect(settlement.revisions).toEqual([]);
-      expect(
-        (
-          await client.query(api.rev.list, {
-            where: { id: document._id },
-            paginationOpts: { cursor: null, numItems: 64 },
-          })
-        ).page,
-      ).toEqual([]);
-    } finally {
-      await client.mutation(api.documents.del, { id: document._id });
-    }
-  });
-
-  test("shares only verified conflicting after-images from a failed grouped write", async () => {
-    const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `group-${crypto.randomUUID()}`;
-    const first = await seedDocument({
-      slug: `${prefix}-one`,
-      title: `${prefix}-one`,
-      updatedAt: 1,
-    });
-    const second = await seedDocument({
-      slug: `${prefix}-two`,
-      title: `${prefix}-two`,
-      updatedAt: 1,
-    });
-    try {
-      const hostedSlug = `${prefix}-hosted`;
-      await client.mutation(api.documents.write, { id: first._id, slug: hostedSlug });
-      const firstSlug = `${prefix}-local-one`;
-      const secondSlug = `${prefix}-local-two`;
-      const updatedAt = 3;
-      const mutationId = crypto.randomUUID();
-      const settlement = await runPush(
-        client,
-        await pushArgs({
-          mutationId,
-          functionName: "replay:updatePair",
-          args: {
-            first: first._id,
-            second: second._id,
-            firstSlug,
-            secondSlug,
-            updatedAt,
-          },
-          reads: [
-            {
-              kind: "point",
-              table: "documents",
-              rowId: first._id,
-              plainHash: await hashDocument(first, documentMergeFields),
-              merge: [],
-            },
-            {
-              kind: "point",
-              table: "documents",
-              rowId: second._id,
-              plainHash: await hashDocument(second, documentMergeFields),
-              merge: [],
-            },
-          ],
-          afterImages: [
-            {
-              content: "value",
-              table: "documents",
-              rowId: first._id,
-              value: {
-                slug: firstSlug,
-                updatedAt,
-              },
-            },
-            {
-              content: "value",
-              table: "documents",
-              rowId: second._id,
-              value: {
-                slug: secondSlug,
-                updatedAt,
-              },
-            },
-          ],
-        }),
-      );
-      expect(settlement.outcome).toBe("conflict");
-      expect(settlement.revisions).toHaveLength(2);
-      expect(settlement.revisions).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ table: "documents", rowId: first._id }),
-          expect.objectContaining({ table: "documents", rowId: second._id }),
-        ]),
-      );
-      expect((await client.query(api.documents.read, { id: first._id }))[0]?.slug).toBe(hostedSlug);
-      expect((await client.query(api.documents.read, { id: second._id }))[0]?.slug).toBe(
-        second.slug,
-      );
-    } finally {
-      await Promise.all([
-        client.mutation(api.documents.del, { id: first._id }),
-        client.mutation(api.documents.del, { id: second._id }),
-      ]);
-    }
-  });
-
-  test("never lets an unrelated wire witness choose correction or revision rows", async () => {
-    const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `witness-boundary-${crypto.randomUUID()}`;
-    const changed = await seedDocument({
-      slug: `${prefix}-changed`,
-      title: `${prefix}-changed`,
-      updatedAt: 1,
-    });
-    const unrelated = await seedDocument({
-      slug: `${prefix}-unrelated`,
-      title: `${prefix}-unrelated`,
-      updatedAt: 1,
-    });
-    try {
-      await client.mutation(api.documents.write, { id: unrelated._id, updatedAt: 2 });
-      const settlement = await runPush(
-        client,
-        await pushArgs({
-          mutationId: crypto.randomUUID(),
-          functionName: "documents:write",
-          args: { id: changed._id, updatedAt: 3 },
-          reads: [
-            {
-              kind: "point",
-              table: "documents",
-              rowId: unrelated._id,
-              plainHash: await hashDocument(unrelated, documentMergeFields),
-              merge: [],
-            },
-          ],
-          afterImages: [
-            {
-              content: "value",
-              table: "documents",
-              rowId: changed._id,
-              value: {
-                slug: changed.slug,
-                updatedAt: 3,
-              },
-            },
-            {
-              content: "value",
-              table: "documents",
-              rowId: unrelated._id,
-              value: {
-                slug: unrelated.slug,
-                updatedAt: unrelated.updatedAt,
-              },
-            },
-          ],
-        }),
-      );
-
-      expect(settlement.outcome).toBe("conflict");
-      expect(settlement.authoritative).toEqual([
-        expect.objectContaining({ rowId: changed._id, table: "documents" }),
-      ]);
-      expect(settlement.revisions).toEqual([
-        expect.objectContaining({ rowId: changed._id, table: "documents" }),
-      ]);
-      expect(
-        (
-          await client.query(api.rev.list, {
-            where: { id: unrelated._id },
-            paginationOpts: { cursor: null, numItems: 64 },
-          })
-        ).page,
-      ).toEqual([]);
-    } finally {
-      await Promise.all([
-        client.mutation(api.documents.del, { id: changed._id }),
-        client.mutation(api.documents.del, { id: unrelated._id }),
-      ]);
-    }
-  });
-
   test("exposes canonical rev facade paging, restore, active protection, and removal", async () => {
     const client = new ConvexHttpClient(remoteUrl);
     const title = `rev-${crypto.randomUUID()}`;
@@ -1759,58 +1385,5 @@ describe("current real Convex vertical slice", () => {
       await rm(directory, { recursive: true, force: true });
       await client.mutation(api.documents.del, { id: document._id });
     }
-  });
-
-  test("reproduces a bounded index range and conflicts when its contents move", async () => {
-    const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `range-${crypto.randomUUID()}`;
-    const document = await seedDocument({
-      title: prefix,
-      slug: prefix,
-      updatedAt: readTime(),
-    });
-    // The newest row is the one just seeded: the shared deployment keeps rows earlier runs left,
-    // under whatever frame format was current then, and the range must read only what this test
-    // wrote. The hosted write below moves the row, so the range's contents move whatever else lands.
-    const rows = await client.query(api.documents.read, { limit: 1 });
-    const membersHash = await hashValue(
-      await Promise.all(
-        rows.map(async (row: Record<string, unknown> & { _id: string }) => ({
-          id: row._id,
-          hash: await hashDocument(row, documentMergeFields),
-        })),
-      ),
-    );
-    const hostedUpdatedAt = document.updatedAt + 1_000;
-    await client.mutation(api.documents.write, {
-      id: document._id,
-      updatedAt: hostedUpdatedAt,
-    });
-
-    const mutationId = crypto.randomUUID();
-    const settlement = await runPush(
-      client,
-      await pushArgs({
-        mutationId,
-        functionName: "documents:write",
-        args: { id: document._id, updatedAt: hostedUpdatedAt + 1_000 },
-        reads: [
-          {
-            kind: "range",
-            table: "documents",
-            index: "by_updatedAt",
-            equality: [],
-            limit: 1,
-            order: "desc",
-            membersHash,
-          },
-        ],
-      }),
-    );
-    expect(settlement.outcome).toBe("conflict");
-    expect((await client.query(api.documents.read, { id: document._id }))[0]?.updatedAt).toBe(
-      hostedUpdatedAt,
-    );
-    await client.mutation(api.documents.del, { id: document._id });
   });
 });

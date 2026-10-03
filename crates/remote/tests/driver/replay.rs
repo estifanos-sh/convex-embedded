@@ -62,13 +62,13 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
 }
 
 #[test]
-fn conflict_drains_the_invalidated_inflight_window_before_dispatching_again() {
+fn a_rejection_drains_the_invalidated_inflight_window_before_dispatching_again() {
     crate::task::block_on(async move {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let transport = TraceTransport {
             trace: Arc::clone(&trace),
         };
-        let store = test_store("remote-conflict-invalidates-window.db");
+        let store = test_store("remote-rejection-invalidates-window.db");
         storage::testkit::envelope_write(&store, "first", 1, &replay_envelope_json("first", 1), 1)
             .unwrap();
         storage::testkit::envelope_write(
@@ -110,16 +110,18 @@ fn conflict_drains_the_invalidated_inflight_window_before_dispatching_again() {
             },
         ]);
 
-        first_send.send(conflict_push_result("first")).unwrap();
-        let conflict = driver.settle().unwrap();
+        first_send
+            .send(rejected_push_result("first", "EMBEDDED_REJECTED"))
+            .unwrap();
+        let rejected = driver.settle().unwrap();
 
-        assert_eq!(conflict.push_conflicts, 1);
-        assert_eq!(conflict.settlements.len(), 1);
-        let settlement = &conflict.settlements[0];
+        assert_eq!(rejected.push_failed, 1);
+        assert_eq!(rejected.settlements.len(), 1);
+        let settlement = &rejected.settlements[0];
         assert_eq!(settlement.mutation_id, "first");
         assert_eq!(settlement.function, "documents:write");
-        assert_eq!(settlement.outcome.as_str(), "conflict");
-        assert_eq!(settlement.outcome.code(), Some("EMBEDDED_CONFLICT"));
+        assert_eq!(settlement.outcome.as_str(), "rejected");
+        assert_eq!(settlement.outcome.code(), Some("EMBEDDED_REJECTED"));
         assert_eq!(settlement.retained_revisions, []);
         assert!(driver.pushes.replay.is_invalidated());
         assert_eq!(driver.pushes.inflight.len(), 1);

@@ -7,7 +7,7 @@ import { FieldEngine, groupId } from "../../src/component/merge/engine";
 import { unhex } from "../../src/merge/identity";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { base64, unbase64 } from "../../src/lib/base64";
-import { canonicalJson, hashValue } from "../../src/lib/hash";
+import { canonicalJson } from "../../src/lib/hash";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
 import type { MergeKind } from "../../src/component/merge/engine";
 import { LocalRunner } from "../../src/runtime/runner";
@@ -330,7 +330,6 @@ async function replay(
         inserts: [],
         schedules: [],
         uploads: [],
-        revisions: [],
         merge: [],
         authoritative: [],
       };
@@ -350,7 +349,6 @@ async function replay(
         contractId: CURRENT_WIRE_CONTRACT_ID,
         schemaHash: "s",
       },
-      resultHash: await hashValue(result),
       mutationTime: 1,
       randomSeed: "seed",
       reads: [],

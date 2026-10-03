@@ -1035,7 +1035,7 @@ export function drawCause(tc: TestCase): Cause {
   return result;
 }
 export function drawOutcome(tc: TestCase): Outcome {
-  return tc.draw(gs.sampledFrom(["applied", "conflict", "rejected"] as const));
+  return tc.draw(gs.sampledFrom(["applied", "rejected"] as const));
 }
 export function drawSettlement(tc: TestCase): Settlement {
   const $mutationId = tc.draw(TEXT);
@@ -1085,7 +1085,6 @@ export function drawTick(tc: TestCase): Tick {
   const $pullDiagnostics = tc.draw(U32);
   const $pushAccepted = tc.draw(U32);
   const $pushAttempted = tc.draw(U32);
-  const $pushConflicts = tc.draw(U32);
   const $pushRebases = tc.draw(U32);
   const $pushFailed = tc.draw(U32);
   const $pushed = tc.draw(U32);
@@ -1119,7 +1118,6 @@ export function drawTick(tc: TestCase): Tick {
     pullDiagnostics: $pullDiagnostics,
     pushAccepted: $pushAccepted,
     pushAttempted: $pushAttempted,
-    pushConflicts: $pushConflicts,
     pushRebases: $pushRebases,
     pushFailed: $pushFailed,
     pushed: $pushed,

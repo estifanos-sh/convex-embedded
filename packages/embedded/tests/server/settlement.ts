@@ -3,7 +3,6 @@ import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { hashValue } from "../../src/lib/hash";
 import { record } from "../../src/lib/record";
 import { REPLAY_FIELD } from "../../src/server/replay";
 import { settings } from "../testkit/merge/history";
@@ -39,7 +38,6 @@ async function request(id: string, index: number, diverges: boolean) {
     replayId: mutationId,
     logicalFingerprint: mutationId,
     runtime,
-    resultHash: await hashValue(null),
     mutationTime: 1,
     randomSeed: "seed",
     inserts: diverges ? [{ mutationId, ordinal: 0, table: "notes" }] : [],
@@ -114,55 +112,4 @@ test("a replay whose carried inserts the deployment never makes settles as a div
       expect(await notes.run("notes:read", { id })).toMatchObject({ a });
     }
   }, settings(40));
-});
-
-/**
- * A replay whose own reads moved settles as the conflict they are, even when the deployment's run
- * of the handler, reading what moved, authors a collaborative insert the device's run never
- * carried: the witnesses are judged before the carried effects. With no witness of the read, the
- * same mismatch is the forged effect it looks like, and nothing applies.
- */
-test("a replay whose reads moved settles as a conflict, not a refused merge effect", async () => {
-  await hegel.testAsync(async (tc) => {
-    const notes = new Notes();
-    const id = await notes.run<string>("notes:seed", {});
-    const witnessed = tc.draw(gs.booleans());
-    await notes.run("notes:remove", { id });
-    const mutationId = "ada:0";
-    const settled = await notes.run(
-      "notes:push",
-      {
-        request: {
-          ...(await request(id, 0, false)),
-          functionName: "notes:touch",
-          args: { id },
-          mutationId,
-          replayId: mutationId,
-          logicalFingerprint: mutationId,
-          reads: witnessed
-            ? [
-                {
-                  kind: "point",
-                  table: "notes",
-                  rowId: id,
-                  plainHash: "held",
-                  fields: ["b"],
-                  merge: [],
-                },
-              ]
-            : [],
-        },
-      },
-      "ada",
-    );
-    if (witnessed) {
-      expect(settled).toMatchObject({ outcome: "conflict", error: { code: "EMBEDDED_CONFLICT" } });
-      // The card only the deployment's run inserted is rolled back with it, so no row names it.
-      expect(JSON.stringify(settled)).not.toContain('"cards"');
-    } else {
-      expect(settled).not.toMatchObject({ outcome: "applied" });
-      expect(settled).not.toMatchObject({ outcome: "conflict" });
-    }
-    expect(await notes.run("notes:read", { id })).toBeNull();
-  }, settings(10));
 });

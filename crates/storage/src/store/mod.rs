@@ -216,7 +216,6 @@ struct SubscriptionState {
 struct LocalEditBase {
     root_id: Option<String>,
     node_id: Option<String>,
-    projection_hash: Option<String>,
 }
 
 pub struct EmbeddedStore {

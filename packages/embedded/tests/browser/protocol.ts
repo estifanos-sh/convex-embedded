@@ -15,13 +15,14 @@ const INIT_TIMEOUT_MS = 15_000;
 const hosted = test.skipIf(!__CONVEX_EMBEDDED_HOSTED_URL__?.trim());
 
 hosted(
-  "reconnects an offline mutation, pulls authority, and retains the conflict revision",
+  "reconnects an offline mutation, and its replay and a concurrent edit converge on every replica",
   async () => {
     const remoteUrl = hostedRemoteUrl();
     const runId = `offline-protocol-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const result = await browserCommands().embeddedOfflineConflictReconnect(remoteUrl, runId);
-    expect(result.title).toBe(`${runId}:authoritative`);
-    expect(result.revisions).toBeGreaterThan(0);
+    expect(result.title).toContain(`${runId}:authoritative`);
+    expect(result.title).toContain(`${runId}:offline`);
+    expect(result.revisions).toBe(0);
     expect(result.offlineRemoteState).toBe("offline");
     expect(result.offlineStatuses).toContain("offline");
     expect(result.conflictStatuses).toContain("offline");
@@ -37,10 +38,7 @@ hosted(
     expect(conflictStarting).toBeGreaterThan(conflictOffline);
     expect(conflictConnected).toBeGreaterThan(conflictStarting);
     expect(conflictIdle).toBeGreaterThan(conflictConnected);
-    expect(result.observed).toEqual({
-      revisions: expect.any(Number),
-      title: `${runId}:authoritative`,
-    });
+    expect(result.observed).toEqual({ revisions: 0, title: result.title });
   },
   70_000,
 );

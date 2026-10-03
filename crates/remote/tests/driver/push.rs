@@ -514,7 +514,6 @@ fn an_inadmissible_settlement_reaches_the_host_once_with_its_typed_refusal() {
         ("inserts".to_owned(), Value::Array(Vec::new())),
         ("schedules".to_owned(), Value::Array(Vec::new())),
         ("uploads".to_owned(), Value::Array(Vec::new())),
-        ("revisions".to_owned(), Value::Array(Vec::new())),
         ("merge".to_owned(), Value::Array(Vec::new())),
         ("authoritative".to_owned(), Value::Array(Vec::new())),
     ])));

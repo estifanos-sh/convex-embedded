@@ -53,7 +53,7 @@ describe("revisions", () => {
   test("a page of a row's refused writes, disclosed, reads the same at 1x and 10x of other rows' revisions", async () => {
     await hegel.testAsync(async (tc) => {
       const drawn = Array.from({ length: 3 }, () => ({
-        origin: tc.draw(gs.sampledFrom(["conflict", "rejected"] as const)),
+        origin: "rejected" as const,
         owner: tc.draw(gs.text({ maxSize: 16 })),
         views: tc.draw(gs.integers({ minValue: 0, maxValue: 9 })),
       }));

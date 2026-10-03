@@ -22,7 +22,6 @@ impl Txn<'_> {
     pub(super) fn rev_list_retained(
         &self,
         mutation_id: &str,
-        rejection: crate::types::Rejection,
         retained: &[crate::types::RetainedRevision],
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
@@ -40,18 +39,14 @@ impl Txn<'_> {
             })?;
         let envelope = serde_json::from_str::<Value>(&envelope)
             .map_err(|error| super::json_decode(&error.to_string()))?;
-        let origin = if rejection == crate::types::Rejection::Conflict {
-            "conflict"
-        } else {
-            "rejected"
-        };
         let mut doc_writes = Vec::with_capacity(retained.len());
         for revision in retained {
             let rev_id = revision
                 .server_rev_id
                 .as_deref()
                 .unwrap_or(&revision.archived_rev_id);
-            let row = Self::rev_listing(&envelope, revision, rev_id, mutation_id, origin, now_ms);
+            let row =
+                Self::rev_listing(&envelope, revision, rev_id, mutation_id, "rejected", now_ms);
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::decode(&def, &id, &row.to_string(), now_ms)?);
         }
@@ -431,7 +426,6 @@ impl Txn<'_> {
         Ok(head.map(|head| LocalEditBase {
             root_id: head.base_root_id,
             node_id: head.base_node_id,
-            projection_hash: head.base_projection_hash,
         }))
     }
 

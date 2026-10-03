@@ -410,7 +410,7 @@ export interface Cause {
   code?: string;
   message: string;
 }
-export type Outcome = "applied" | "conflict" | "rejected";
+export type Outcome = "applied" | "rejected";
 export interface Settlement {
   mutationId: string;
   functionName: string;
@@ -439,7 +439,6 @@ export interface Tick {
   pullDiagnostics: number;
   pushAccepted: number;
   pushAttempted: number;
-  pushConflicts: number;
   pushRebases: number;
   pushFailed: number;
   pushed: number;
@@ -2397,20 +2396,15 @@ function writeOutcome(out: Writer, value: Outcome): void {
     case "applied":
       out.u32(0);
       return;
-    case "conflict":
-      out.u32(1);
-      return;
     case "rejected":
-      out.u32(2);
+      out.u32(1);
       return;
   }
 }
 function readOutcome(input: Reader): Outcome {
-  switch (input.tag(3)) {
+  switch (input.tag(2)) {
     case 0:
       return "applied";
-    case 1:
-      return "conflict";
     default:
       return "rejected";
   }
@@ -2503,7 +2497,6 @@ function writeTick(out: Writer, value: Tick): void {
   out.u32(value.pullDiagnostics);
   out.u32(value.pushAccepted);
   out.u32(value.pushAttempted);
-  out.u32(value.pushConflicts);
   out.u32(value.pushRebases);
   out.u32(value.pushFailed);
   out.u32(value.pushed);
@@ -2563,7 +2556,6 @@ function readTick(input: Reader): Tick {
   const $pullDiagnostics = input.u32();
   const $pushAccepted = input.u32();
   const $pushAttempted = input.u32();
-  const $pushConflicts = input.u32();
   const $pushRebases = input.u32();
   const $pushFailed = input.u32();
   const $pushed = input.u32();
@@ -2597,7 +2589,6 @@ function readTick(input: Reader): Tick {
     pullDiagnostics: $pullDiagnostics,
     pushAccepted: $pushAccepted,
     pushAttempted: $pushAttempted,
-    pushConflicts: $pushConflicts,
     pushRebases: $pushRebases,
     pushFailed: $pushFailed,
     pushed: $pushed,

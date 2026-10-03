@@ -25,7 +25,6 @@ import type {
   mergeEffectValidator,
   settlementValidator,
 } from "./model";
-import { Revisions } from "./revision";
 import type { Doc, Id, MutationCtx } from "./server";
 import { MAX_MATERIALIZE_FIELDS, MAX_ROWS, MAX_SOURCE_EFFECTS } from "./bounds";
 
@@ -37,10 +36,7 @@ type EditRequest = Infer<typeof editRequestValidator>;
 type Edited = Infer<typeof editedValidator>;
 
 type Target = { table: string; rowId: string };
-type Witnesses = Extract<
-  Extract<Request, { kind: "apply" }>["verification"],
-  { kind: "ready" }
->["witnesses"];
+type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
 
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
 const MAX_WITNESS_TAIL = 256;
@@ -132,26 +128,10 @@ export class Commit {
           lineages.get(insert.ordinal),
         );
       }
-      if (request.verification.kind === "unsupported") {
-        throw new ConvexError({
-          code: "EMBEDDED_UNSUPPORTED_WITNESS",
-          message: "The carried range witness cannot be reproduced by the current server.",
-        });
-      }
-      if (request.verification.kind === "conflict") {
-        throw new ConvexError({
-          code: "EMBEDDED_CONFLICT",
-          message: "An authoritative plain read changed after the local mutation ran.",
-          targets: request.verification.targets,
-          ...(request.verification.reason === undefined
-            ? {}
-            : { reason: request.verification.reason }),
-        });
-      }
       const targets = request.changes.map(({ table, rowId }) => ({ table, rowId }));
       await this.#witness(
         new Set(request.merge.map((effect) => effect.actorId)),
-        request.verification.witnesses,
+        request.witnesses,
         targets,
       );
       await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
@@ -188,13 +168,8 @@ export class Commit {
         await this.ctx.scheduler.runAfter(0, internal.protocol.fold, fold);
       }
     }
-    const revisions =
-      request.kind === "failure"
-        ? await this.#revisions(request.settlement, request.revisions, request.mutationTime)
-        : [];
     const settlement: Settlement = {
       ...request.settlement,
-      revisions: [...request.settlement.revisions, ...revisions],
       merge:
         request.kind === "apply"
           ? request.merge.map(({ effectId, table, rowId, field, kind, hash }) => ({
@@ -584,36 +559,5 @@ export class Commit {
       message: "A merge group stands on causal history the deployment has not applied yet.",
       targets: targets.map(({ table, rowId }) => ({ table, rowId })),
     });
-  }
-
-  /** Retain the versions a failed mutation would have written, one revision group per commit. */
-  async #revisions(
-    settlement: { outcome: Settlement["outcome"]; mutationId: string },
-    revisions: Extract<Request, { kind: "failure" }>["revisions"],
-    mutationTime: number | undefined,
-  ): Promise<Array<{ table: string; rowId: string; revId: string }>> {
-    if (revisions.length === 0) return [];
-    if (settlement.outcome !== "conflict") {
-      throw hostedError("EMBEDDED_INVARIANT", "Only a conflict settlement retains revisions.");
-    }
-    const retained: Array<{ table: string; rowId: string; revId: string }> = [];
-    const store = new Revisions(this.ctx);
-    // The device lists its copy under the id and time this names, so both copies read alike.
-    for (const [ordinal, revision] of revisions.entries()) {
-      const { revId } = await store.create({
-        table: revision.table,
-        rowId: revision.rowId,
-        ...(revision.content === "value" ? { value: revision.value } : {}),
-        deleted: revision.content === "deleted",
-        origin: "conflict",
-        idempotent: true,
-        groupId: settlement.mutationId,
-        ...(mutationTime === undefined
-          ? {}
-          : { replay: { createdAt: mutationTime, mutationId: settlement.mutationId, ordinal } }),
-      });
-      retained.push({ table: revision.table, rowId: revision.rowId, revId });
-    }
-    return retained;
   }
 }

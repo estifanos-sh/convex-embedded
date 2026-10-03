@@ -6,7 +6,6 @@ import { expect, test } from "vitest";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { unbase64 } from "../../src/lib/base64";
-import { hashValue } from "../../src/lib/hash";
 import { Frame } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import { LocalRunner } from "../../src/runtime/runner";
@@ -222,7 +221,6 @@ class Deployment {
           inserts: inserted.map((id, ordinal) => ({ ordinal, table: "items", id })),
           schedules: [],
           uploads: [],
-          revisions: [],
           merge: [],
           authoritative: [],
         };
@@ -243,7 +241,6 @@ class Deployment {
           contractId: CURRENT_WIRE_CONTRACT_ID,
           schemaHash: "s",
         },
-        resultHash: await hashValue(null),
         mutationTime: 1,
         randomSeed: "seed",
         reads: [],

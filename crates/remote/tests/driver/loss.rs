@@ -3,7 +3,9 @@
 //! while other writers move the rows on the deployment, and the deployment settles each replay
 //! with a drawn verdict. Every field a write set is then applied on the deployment, or kept in a
 //! revision of its row on the device, and every group a write authored stays held on the device:
-//! accepted once applied, and rejected with its bytes otherwise.
+//! accepted once applied, and rejected with its bytes otherwise. An applied write leaves its row
+//! as the deployment's run left it, other writers' fields included, unless a later write of the
+//! device still stands on it: no optimistic write outlives its settlement.
 //!
 //! The lane pass is derandomized; `HEGEL_SOAK` draws from `HEGEL_SEED` with `HEGEL_CASES` cases.
 
@@ -44,7 +46,8 @@ const FIELDS: [&str; 2] = ["a", "b"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, hegel::PrettyPrintable)]
 enum Verdict {
     Applied,
-    Conflict,
+    /// Applied by a deployment run that decided, on what it holds, to leave the row as it is.
+    Unchanged,
     Rejected,
 }
 
@@ -153,6 +156,9 @@ impl World {
                     && !self.settled.contains_key(&earlier.mutation_id)
             }) {
             Verdict::Rejected
+        } else if text && verdict == Verdict::Unchanged {
+            // A carried group is the handler's own edit, so a run that edits leaves no row as is.
+            Verdict::Applied
         } else {
             verdict
         };
@@ -279,6 +285,7 @@ impl World {
         };
         let (row, field, value, verdict) =
             (written.row, written.field, written.value, written.verdict);
+        let envelope_id = envelope.mutation_id.clone();
         let response = match verdict {
             Verdict::Applied => {
                 self.server[row].insert(field.to_owned(), value.into());
@@ -296,27 +303,19 @@ impl World {
                     .collect::<Vec<_>>();
                 serde_json::json!({
                     "mutationId": envelope.mutation_id, "outcome": "applied", "result": null,
-                    "inserts": [], "schedules": [], "uploads": [], "revisions": [], "merge": merge,
+                    "inserts": [], "schedules": [], "uploads": [], "merge": merge,
                     "authoritative": self.authoritative(row),
                 })
             }
-            Verdict::Conflict => {
-                self.revisions += 1;
-                serde_json::json!({
-                    "mutationId": envelope.mutation_id, "outcome": "conflict",
-                    "error": { "code": "EMBEDDED_CONFLICT" },
-                    "inserts": [], "schedules": [], "uploads": [], "merge": [],
-                    "revisions": [{
-                        "table": "documents", "rowId": ROWS[row],
-                        "revId": format!("rev:{}", self.revisions),
-                    }],
-                    "authoritative": self.authoritative(row),
-                })
-            }
+            Verdict::Unchanged => serde_json::json!({
+                "mutationId": envelope.mutation_id, "outcome": "applied", "result": null,
+                "inserts": [], "schedules": [], "uploads": [], "merge": [],
+                "authoritative": self.authoritative(row),
+            }),
             Verdict::Rejected => serde_json::json!({
                 "mutationId": envelope.mutation_id, "outcome": "rejected",
                 "error": { "code": "EMBEDDED_REJECTED" },
-                "inserts": [], "schedules": [], "uploads": [], "revisions": [], "merge": [],
+                "inserts": [], "schedules": [], "uploads": [], "merge": [],
                 "authoritative": [],
             }),
         };
@@ -337,6 +336,17 @@ impl World {
             self.retained.extend(settlement.retained_revisions);
             self.settled
                 .insert(settlement.mutation_id, settlement.outcome);
+        }
+        let standing = self
+            .written
+            .iter()
+            .any(|later| later.row == row && !self.settled.contains_key(&later.mutation_id));
+        if verdict != Verdict::Rejected && !standing {
+            assert_eq!(
+                self.local(row),
+                self.server[row],
+                "{envelope_id} left an optimistic row behind its settlement",
+            );
         }
         true
     }
@@ -398,7 +408,6 @@ fn envelope(
         },
         "functionName": "documents:write",
         "args": {},
-        "resultHash": "result",
         "idPaths": [],
         "mutationTime": 1,
         "randomSeed": "seed",
@@ -464,7 +473,7 @@ fn every_device_write_is_applied_or_kept_in_a_revision_on_its_device() {
                     let value = i64::try_from(world.written.len() + 1).unwrap();
                     let verdict = tc.draw(gs::sampled_from(vec![
                         Verdict::Applied,
-                        Verdict::Conflict,
+                        Verdict::Unchanged,
                         Verdict::Rejected,
                     ]));
                     let text = tc.draw(gs::booleans());

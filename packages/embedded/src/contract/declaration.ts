@@ -88,7 +88,6 @@ export const WIRE_DECLARATION = {
           "reads",
           "replicaId",
           "replayId",
-          "resultHash",
           "revisionCheckpoints",
           "runtime",
           "schedules",
@@ -113,11 +112,11 @@ export const WIRE_DECLARATION = {
     validators: {
       pageArgs: "sha256:d540539c7d060ba282fdb05282899b75ab98bafbc5b8a4858606daf81611c6f4",
       pullArgs: "sha256:c9f3df4f0acc0aae75b1208de5e2956f54e2e4dcb759d3097137d5557674b953",
-      pushArgs: "sha256:2e0456b0344a02a85031f55afb446b712f27b1e6520ffc9b02fd3f34c454ac44",
+      pushArgs: "sha256:b646335029f02f8b02fdc34dfc5a47664eb69f24390eceb828a6e6c8c561d11f",
       uploadArgs: "sha256:b7a315ee6dac6ccb6aafb8572a4ae209d1c42fe4a4d335377c15c3e8f1a24cec",
       pageReturns: "sha256:c312e6b784cb5641fcb68e6bd95daf6bfd660bca6b6bfc21d3cc4edcc52d4f44",
       pullReturns: "sha256:fc9bf14a023f6851e3a52f6e8a6bd850cfc90e9089cea64659c15fbf30c0e2b4",
-      pushReturns: "sha256:1c85e75e78f2745b2b12da84b81862760d264743667bb7bee43c800d53de5b06",
+      pushReturns: "sha256:94803b7e0b51a77bd822ace1eaa569a962feca670d314157b33c0ddfb437fe0f",
       uploadReturns: "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986",
     },
     discriminators: {

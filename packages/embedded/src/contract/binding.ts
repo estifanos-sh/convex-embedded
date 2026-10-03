@@ -387,7 +387,7 @@ export const BINDING_DECLARATION = {
     Reroot: { fields: { table: "str", id: "str", revId: "str" } },
     QueryRefusal: { fields: { resultCacheKey: "str", message: "str?" } },
     Cause: { fields: { code: "str?", message: "str" } },
-    Outcome: { values: ["applied", "conflict", "rejected"] },
+    Outcome: { values: ["applied", "rejected"] },
     Settlement: {
       fields: {
         mutationId: "str",
@@ -421,7 +421,6 @@ export const BINDING_DECLARATION = {
         pullDiagnostics: "u32",
         pushAccepted: "u32",
         pushAttempted: "u32",
-        pushConflicts: "u32",
         pushRebases: "u32",
         pushFailed: "u32",
         pushed: "u32",

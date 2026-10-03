@@ -463,8 +463,6 @@ function settlement(value: Call.Settlement): RemoteMutationSettlement {
   const base = { mutationId, functionName, retainedRevisions, hostedMs };
   const caused = cause === undefined ? base : { ...base, cause };
   if (value.outcome === "applied") return { ...base, outcome: "applied" };
-  if (value.outcome === "conflict")
-    return { ...caused, outcome: "conflict", code: "EMBEDDED_CONFLICT" };
   const refusal = ADMISSION_CODES.find((code) => code === value.refusal);
   if (value.code === "EMBEDDED_INADMISSIBLE" && refusal !== undefined)
     return { ...caused, outcome: "rejected", code: value.code, refusal };

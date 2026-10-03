@@ -63,3 +63,29 @@ export const guarded = replicated.mutation({
     return null;
   },
 });
+
+/** Counts a document's `updatedAt` up by one from whatever the run reads. */
+export const bump = replicated.mutation({
+  args: { id: v.id("documents") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const document = await ctx.db.get(args.id);
+    if (!document) throw new Error("Document not found.");
+    await ctx.db.patch(args.id, { updatedAt: document.updatedAt + 1 });
+    return null;
+  },
+});
+
+/** Stamps `updatedAt` on every document whose slug starts with `prefix` that the run reads. */
+export const stamp = replicated.mutation({
+  args: { prefix: v.string(), updatedAt: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const rows = await ctx.db
+      .query("documents")
+      .withIndex("by_slug", (q) => q.gte("slug", args.prefix).lt("slug", `${args.prefix}￿`))
+      .take(64);
+    for (const row of rows) await ctx.db.patch(row._id, { updatedAt: args.updatedAt });
+    return null;
+  },
+});

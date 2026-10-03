@@ -73,7 +73,6 @@ export function troubled(span: Span): boolean {
   if (!tick(span)) return false;
   return (
     count(span.attributes, "push.failed") > 0 ||
-    count(span.attributes, "push.conflicts") > 0 ||
     count(span.attributes, "push.rebases") > 0 ||
     count(span.attributes, "pull.diagnostics") > 0 ||
     conflicts(span).length > 0

@@ -49,7 +49,7 @@ export interface DemoSettlement {
   /** Milliseconds between dispatching the push and observing its verdict. */
   hostedMs?: number;
   mutationId?: string;
-  outcome: "applied" | "conflict" | "rejected";
+  outcome: "applied" | "rejected";
   /** The admission law a field refused an `EMBEDDED_INADMISSIBLE` group under. */
   refusal?: string;
 }

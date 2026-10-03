@@ -18,7 +18,6 @@ export function emptyRemoteTick(): RemoteTick {
     pullSnapshots: 0,
     pushAccepted: 0,
     pushAttempted: 0,
-    pushConflicts: 0,
     pushFailed: 0,
     pushRebases: 0,
     pushed: 0,

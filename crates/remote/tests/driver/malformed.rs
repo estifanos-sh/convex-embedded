@@ -33,7 +33,7 @@ fn settlement(fields: &serde_json::Value) -> FunctionResult {
         "inserts": [],
         "schedules": [],
         "uploads": [],
-        "revisions": [],
+
         "merge": [],
         "authoritative": [],
     });
@@ -153,86 +153,6 @@ fn an_applied_settlement_binds_inserts_only_when_both_sides_are_well_formed() {
     .run();
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, hegel::PrettyPrintable)]
-enum ReceiptFlaw {
-    None,
-    EmptyTable,
-    EmptyRow,
-    EmptyRev,
-    RepeatedRev,
-}
-
-/// A rejected settlement retains a revision for each after-image it names only when every receipt
-/// names a table, a row and a rev id of its own.
-#[test]
-fn a_rejected_settlement_retains_revisions_only_for_whole_receipts() {
-    hegel::Hegel::new(|tc: hegel::TestCase| {
-        let count = tc.draw(gs::integers::<usize>().min_value(2).max_value(3));
-        let flaw = tc.draw(gs::sampled_from(vec![
-            ReceiptFlaw::None,
-            ReceiptFlaw::EmptyTable,
-            ReceiptFlaw::EmptyRow,
-            ReceiptFlaw::EmptyRev,
-            ReceiptFlaw::RepeatedRev,
-        ]));
-        let at = tc.draw(gs::integers::<usize>().min_value(1).max_value(count - 1));
-        let store = test_store("malformed-receipts.db");
-        let trace = Arc::new(Mutex::new(TransportTrace::default()));
-        let mut driver = test_driver(Arc::clone(&store), TraceTransport { trace });
-        let seed = envelope("seed", 1, |envelope| {
-            envelope["localInserts"] = (0..count).map(local).collect();
-            envelope["inserts"] = (0..count)
-                .map(|ordinal| serde_json::json!({ "mutationId": "seed", "ordinal": ordinal, "table": "t" }))
-                .collect();
-        });
-        storage::testkit::envelope_write(&store, "seed", 1, &seed, 1).unwrap();
-        let seeded = settlement(&serde_json::json!({
-            "mutationId": "seed",
-            "outcome": "applied",
-            "result": null,
-            "inserts": (0..count)
-                .map(|ordinal| serde_json::json!({ "ordinal": ordinal, "table": "t", "id": hosted(ordinal) }))
-                .collect::<Vec<_>>(),
-        }));
-        assert!(complete(&store, &mut driver, &seed, &seeded));
-
-        let edit = envelope("edit", 2, |envelope| {
-            envelope["afterImages"] = (0..count)
-                .map(|ordinal| serde_json::json!({
-                    "content": "value",
-                    "table": "t",
-                    "rowId": local(ordinal),
-                    "value": { "n": ordinal },
-                    "creationTime": 1,
-                }))
-                .collect();
-        });
-        storage::testkit::envelope_write(&store, "edit", 2, &edit, 2).unwrap();
-        let receipts = (0..count)
-            .map(|ordinal| {
-                let flawed = ordinal == at;
-                let table = if flawed && flaw == ReceiptFlaw::EmptyTable { String::new() } else { "t".to_owned() };
-                let row = if flawed && flaw == ReceiptFlaw::EmptyRow { String::new() } else { hosted(ordinal) };
-                let rev = match flaw {
-                    ReceiptFlaw::EmptyRev if flawed => String::new(),
-                    ReceiptFlaw::RepeatedRev if flawed => format!("rev-{}", ordinal - 1),
-                    _ => format!("rev-{ordinal}"),
-                };
-                serde_json::json!({ "table": table, "rowId": row, "revId": rev })
-            })
-            .collect::<Vec<_>>();
-        let rejected = settlement(&serde_json::json!({
-            "mutationId": "edit",
-            "outcome": "rejected",
-            "error": { "code": "EMBEDDED_REJECTED" },
-            "revisions": receipts,
-        }));
-        assert_eq!(complete(&store, &mut driver, &edit, &rejected), flaw == ReceiptFlaw::None);
-    })
-    .settings(hegel::Settings::new().test_cases(40).derandomize(true).database(None))
-    .run();
-}
-
 /// An applied settlement acknowledges exactly the merge effects the envelope was prepared with,
 /// and those are exactly the effects the queued envelope carries: an acknowledgement short or
 /// over, or a prepared form that grew an effect, is refused before anything is written.
@@ -275,60 +195,6 @@ fn an_applied_settlement_acknowledges_every_merge_effect_and_no_other() {
     .settings(
         hegel::Settings::new()
             .test_cases(12)
-            .derandomize(true)
-            .database(None),
-    )
-    .run();
-}
-
-/// A range witness is sent only when each of its members carries its hash: the prepared replay
-/// then carries the digest of the pairs in place of whatever the queued one held, and a witness
-/// whose member hashes run short or long is refused before anything is sent.
-#[test]
-fn a_range_witness_is_sent_only_when_every_member_has_its_hash() {
-    hegel::Hegel::new(|tc: hegel::TestCase| {
-        let members = tc.draw(gs::integers::<usize>().max_value(3));
-        let hashes = tc.draw(gs::integers::<usize>().max_value(3));
-        let text = envelope("read", 1, |envelope| {
-            envelope["reads"] = serde_json::json!([{
-                "kind": "range",
-                "table": "issues",
-                "index": "by_status",
-                "equality": [],
-                "order": "asc",
-                "membersHash": "queued",
-                "members": (0..members).map(hosted).collect::<Vec<_>>(),
-                "memberHashes": (0..hashes).map(|at| format!("hash-{at}")).collect::<Vec<_>>(),
-            }]);
-        });
-        let store = test_store("malformed-range.db");
-        storage::testkit::envelope_write(&store, "read", 1, &text, 1).unwrap();
-        let trace = Arc::new(Mutex::new(TransportTrace::default()));
-        let mut driver = test_driver(
-            Arc::clone(&store),
-            TraceTransport {
-                trace: Arc::clone(&trace),
-            },
-        );
-        driver.session.connected = true;
-        let dispatched = crate::task::block_on(driver.dispatch());
-        if members == hashes {
-            dispatched.unwrap();
-            assert_eq!(sent_mutation_frames(&trace), 1);
-            let remote::push::BaseVersion::Range(range) =
-                &driver.pushes.inflight[0].envelope.read_set[0]
-            else {
-                panic!("the witness stays a range");
-            };
-            assert_ne!(range.members_hash, "queued", "the digest is the members'");
-        } else {
-            assert!(matches!(dispatched, Err(RemoteError::Protocol(_))));
-            assert_eq!(sent_mutation_frames(&trace), 0);
-        }
-    })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(16)
             .derandomize(true)
             .database(None),
     )

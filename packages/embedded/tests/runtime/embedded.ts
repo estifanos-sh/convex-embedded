@@ -999,45 +999,6 @@ describe("runtime", () => {
     expect(result).toEqual({ found: "pending", stamp: 1n });
   });
 
-  test("replicated commit timestamp witnesses exclude the physical MAX_INT64 sentinel row", async () => {
-    const store = new FakeStorage();
-    const r = new LocalRunner({ messages }, store, runtimeSchema);
-    const literalMaxId = "stamps|ffffffffffffffffffffffffffffffff";
-    await store.commit(
-      {
-        docWrites: [
-          {
-            table: "stamps",
-            id: literalMaxId,
-            data: { label: "literal-max", stamp: (1n << 63n) - 1n },
-            cols: [["stamp", (1n << 63n) - 1n]],
-            creationTime: 1,
-          },
-        ],
-        deletes: [],
-      },
-      { changes: "omit", source: "remote" },
-    );
-    const mutationId = "mutation:commit-timestamp-witness";
-    await store.mutation.write({ args: {}, mutationId, name: "messages:stageAndFindCommitTs" });
-
-    await r.mutation(
-      "messages:stageAndFindCommitTs",
-      { label: "pending" },
-      {
-        mutationId,
-        mutationIsFresh: true,
-        pushCall: { fn: "messages:stageAndFindCommitTs", rngSeed: mutationId },
-      },
-    );
-
-    const range = rows(at(store.pushEnvelopes[0], "reads")).find(
-      (read) => at(read, "kind") === "range",
-    );
-    expect(at(range, "equality")).toMatchObject([{ field: "stamp", commitTs: true }]);
-    expect(at(range, "members")).not.toContain(literalMaxId);
-  });
-
   test("top-level queries and scheduled arguments reject the pending timestamp", async () => {
     const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
     await expect(r.query("messages:echo", { value: commitTsPlaceholder })).rejects.toThrow(
@@ -1192,10 +1153,8 @@ describe("runtime", () => {
           pushCall: { fn: `documents:${name}`, rngSeed: mutationId },
         },
       );
-      const point = rows(at(store.pushEnvelopes.at(-1), "reads")).find(
-        (read) => at(read, "kind") === "point",
-      );
-      return point === undefined ? [] : at(point, "merge");
+      const [read] = rows(at(store.pushEnvelopes.at(-1), "reads"));
+      return read === undefined ? [] : at(read, "merge");
     };
 
     expect(await push("blind", 1)).toEqual([]);
@@ -1261,10 +1220,8 @@ describe("runtime", () => {
         pushCall: { fn: "documents:read", rngSeed: mutationId },
       },
     );
-    const point = rows(at(store.pushEnvelopes.at(-1), "reads")).find(
-      (read) => at(read, "kind") === "point",
-    );
-    expect(at(point, "merge")).toEqual(
+    const [read] = rows(at(store.pushEnvelopes.at(-1), "reads"));
+    expect(read === undefined ? [] : at(read, "merge")).toEqual(
       observed.map((field) => ({ field, epoch: 0, cursor: `${field}:1` })),
     );
     expect(structuredClone(result)).toEqual(result);

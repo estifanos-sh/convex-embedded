@@ -124,19 +124,6 @@ impl Serialize for Seq {
     }
 }
 
-/// The `commitTs` rebinding flag: present only as `true`.
-pub(crate) struct CommitTs;
-
-impl CommitTs {
-    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-        if bool::deserialize(deserializer)? {
-            Ok(true)
-        } else {
-            Err(D::Error::custom("commitTs is only ever true"))
-        }
-    }
-}
-
 /// A value the wire may omit but never spell as `null`.
 pub(crate) struct Present;
 

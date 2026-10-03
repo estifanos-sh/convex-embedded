@@ -4,7 +4,6 @@ import { makeFunctionReference } from "convex/server";
 import { expect, test, vi } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { hashValue } from "../../src/lib/hash";
 import type { Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 import { Notes } from "../testkit/notes";
@@ -47,7 +46,6 @@ async function request(
     replayId: mutationId,
     logicalFingerprint: mutationId,
     runtime,
-    resultHash: await hashValue(null),
     mutationTime: 1,
     randomSeed: "seed",
     inserts: [],

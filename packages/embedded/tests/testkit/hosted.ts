@@ -29,10 +29,7 @@ export type Cost = {
   bytesWritten: number;
 };
 export type Address = { table: string; rowId: string; field: string };
-export type Witnesses = Extract<
-  Extract<Request, { kind: "apply" }>["verification"],
-  { kind: "ready" }
->["witnesses"];
+export type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
 
 const modules = {
   "./_generated/api.ts": () => import("../../src/component/_generated/api"),
@@ -108,7 +105,7 @@ export class Host {
       runtime,
       tokenHash: await hashValue({ token: Number(this.#sequence) }),
       changes: [],
-      verification: { kind: "ready", witnesses },
+      witnesses,
       settlement: {
         mutationId,
         outcome: "applied",
@@ -116,7 +113,6 @@ export class Host {
         inserts: [],
         schedules: [],
         uploads: [],
-        revisions: [],
       },
       merge,
     };

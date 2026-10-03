@@ -136,7 +136,7 @@ impl Hosted {
                 "inserts": inserts,
                 "schedules": [],
                 "uploads": [],
-                "revisions": [],
+
                 "merge": [],
                 "authoritative": [],
             }))

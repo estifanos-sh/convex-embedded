@@ -21,7 +21,6 @@ import type {
   SearchIndexNames,
   TableNamesInDataModel,
 } from "convex/server";
-import { convexToJson } from "convex/values";
 import type { JSONValue } from "convex/values";
 import {
   DEFAULT_READ_PAGE,
@@ -43,48 +42,12 @@ import { Value } from "./value";
 import { column } from "./doc";
 import type { Ordered } from "./ordered";
 
-interface ReadBound {
-  field: string;
-  value: JSONValue;
-  inclusive: boolean;
-  commitTs?: true;
-}
-
-interface ReadEquality {
-  field: string;
-  value: JSONValue;
-  commitTs?: true;
-}
-
-export interface ReadRange {
+/** A row a mutation read, and each collaborative field of it as the read saw it. */
+export interface BaseVersion {
   table: string;
-  index: string;
-  equality: ReadEquality[];
-  limit?: number;
-  lower?: ReadBound;
-  upper?: ReadBound;
-  order: "asc" | "desc";
+  id: string;
+  merge: Array<{ field: string; epoch: number; cursor?: string }>;
 }
-
-export type BaseVersion =
-  | {
-      table: string;
-      id: string;
-      version: number;
-      /** The row as the read saw it, or `null` when it was absent. */
-      row: StoredDoc | null;
-      /** The merge field paths the plain hashes leave out. */
-      omitted: readonly string[];
-      /** The top-level fields the mutation read or wrote, or `"row"` once it read every one. */
-      fields: Set<string> | "row";
-      merge: Array<{ field: string; epoch: number; cursor?: string }>;
-    }
-  | (ReadRange & {
-      members: readonly StoredDoc[];
-      /** The merge field paths the member hashes leave out. */
-      omitted: readonly string[];
-      version: number;
-    });
 
 /** A scan's leading equality: only a row whose `field` holds `value` can match it. */
 export interface ScanPoint {
@@ -96,10 +59,7 @@ export interface ReadTracker {
   doc?(table: string, id: string): void;
   table(table: string): void;
   scan?(table: string, match: (doc: StoredDoc) => boolean, point?: ScanPoint): void;
-  range?(range: Extract<BaseVersion, { members: readonly StoredDoc[] }>): void;
-  point?(base: Extract<BaseVersion, { id: string }>): void;
-  /** Marks `field` of a point-read row as read or written; `undefined` marks the whole row. */
-  field?(table: string, id: string, field: string | undefined): void;
+  point?(base: BaseVersion): void;
   /**
    * Marks a collaborative field the function writes: its group merges from the cut its context
    * names, so no read of it is a witness of the outcome.
@@ -321,7 +281,6 @@ const SEARCH_ORDER = ["$score", "_creationTime", "_id"] as const;
 type KeyTuple = readonly unknown[];
 
 const FIRST_PAGE = 64;
-const MAX_COMMIT_TS = (1n << 63n) - 1n;
 const MIN_PAGE = 16;
 
 /**
@@ -633,7 +592,6 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
     const { bounds, def } = this;
     const resumeAfterKey = after?.map((value) => column(value, "index key"));
-    const pendingBound = boundsPending(bounds);
     // A store with exact bounds answers only rows its index holds within them, so its own rows
     // skip the check; a pending or undefined endpoint, and a row a draft or device field
     // rewrote, are checked.
@@ -653,10 +611,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
         merge,
       });
-      const witnessed = pendingBound
-        ? read.docs.filter((doc) => this.matchesBounds(doc))
-        : read.docs;
-      if (this.recordPage(read)) this.recordRange(read, witnessed);
+      this.recordPage(read);
       const page = hidden ? read.docs.map((doc) => shown(def, doc, this.disclosure)) : read.docs;
       const stored = exact && page === read.docs ? beyond : passes;
       const out: StoredDoc[] = [];
@@ -902,55 +857,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     return 0;
   }
 
-  private readRange(): ReadRange | undefined {
-    const { bounds, indexFields: fields } = this;
-    if (this.indexName === undefined) return undefined;
-    const range: ReadRange = {
-      table: this.def.name,
-      index: this.indexName,
-      equality: [],
-      order: this.orderDir,
-      ...(this.limitCount === undefined ? {} : { limit: this.limitCount }),
-    };
-    const wire = (field: string, value: ColValue, inclusive: boolean): ReadBound =>
-      typeof value === "object" && value !== null
-        ? { field, value: convexToJson(MAX_COMMIT_TS), inclusive, commitTs: true }
-        : { field, value: convexToJson(value ?? null), inclusive };
-    for (const [index, bound] of (bounds ?? []).entries()) {
-      if (bound.kind !== "eq") break;
-      const { inclusive: _inclusive, ...equality } = wire(fields[index] ?? "", bound.value, true);
-      range.equality.push(equality);
-    }
-    const last = bounds?.[bounds.length - 1];
-    if (last?.kind === "range") {
-      const field = fields[(bounds?.length ?? 1) - 1] ?? "";
-      if (last.lower !== undefined) {
-        range.lower = wire(field, column(last.lower, "index key"), last.lowerInclusive ?? true);
-      }
-      if (last.upper !== undefined) {
-        range.upper = wire(field, column(last.upper, "index key"), last.upperInclusive ?? true);
-      }
-    }
-    return range;
-  }
-
-  /** Records a page's reads with the tracker; whether a range read also needs recording. */
-  private recordPage(page: DocPage): boolean {
+  /** Records a page's reads with the tracker. */
+  private recordPage(page: DocPage): void {
     for (const doc of page.docs) this.tracker?.doc?.(this.def.name, doc._id);
     this.tracker?.authority?.readRange(this.indexName !== undefined);
-    return this.tracker?.range !== undefined;
-  }
-
-  private recordRange(page: DocPage, witnessed: readonly StoredDoc[]): void {
-    if (this.tracker?.range === undefined) return;
-    const range = this.readRange();
-    if (range === undefined) return;
-    let version = 0;
-    for (const doc of witnessed) {
-      const seq = page.versions?.[doc._id];
-      if (typeof seq === "number" && seq > version) version = seq;
-    }
-    this.tracker.range({ ...range, members: witnessed, omitted: this.mergeFields(), version });
   }
 
   // An index-bounded read is tracked by its bounds so a later write invalidates the watcher only

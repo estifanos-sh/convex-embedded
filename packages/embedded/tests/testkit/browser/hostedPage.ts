@@ -40,7 +40,6 @@ export interface HostedEventSummary {
     pullAttempted?: number;
     pushAccepted?: number;
     pushAttempted?: number;
-    pushConflicts?: number;
     pushRebases?: number;
     pushFailed?: number;
     pushed?: number;
@@ -65,7 +64,6 @@ export interface HostedRemoteTickTotals {
   pullAttempted: number;
   pushAccepted: number;
   pushAttempted: number;
-  pushConflicts: number;
   pushRebases: number;
   pushFailed: number;
   received: number;
@@ -174,7 +172,6 @@ export async function installHostedDevicePage(
         pullAttempted: 0,
         pushAccepted: 0,
         pushAttempted: 0,
-        pushConflicts: 0,
         pushRebases: 0,
         pushFailed: 0,
         received: 0,
@@ -188,7 +185,6 @@ export async function installHostedDevicePage(
           remoteTickTotals.pullAttempted += event.tick.pullAttempted ?? 0;
           remoteTickTotals.pushAccepted += event.tick.pushAccepted ?? 0;
           remoteTickTotals.pushAttempted += event.tick.pushAttempted ?? 0;
-          remoteTickTotals.pushConflicts += event.tick.pushConflicts ?? 0;
           remoteTickTotals.pushRebases += event.tick.pushRebases ?? 0;
           remoteTickTotals.pushFailed += event.tick.pushFailed ?? 0;
           remoteTickTotals.received += event.tick.received ?? 0;
@@ -267,7 +263,6 @@ export async function installHostedDevicePage(
                   pullAttempted: number("pull.attempted"),
                   pushAccepted: number("push.accepted"),
                   pushAttempted: number("push.attempted"),
-                  pushConflicts: number("push.conflicts"),
                   pushRebases: number("push.rebases"),
                   pushFailed: number("push.failed"),
                   pushed: number("pushed"),

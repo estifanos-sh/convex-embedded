@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use storage::{MergeFieldKind, MergeMaterialization, Order};
+use storage::{MergeFieldKind, MergeMaterialization};
 
 use crate::{
-    codec::{self, ActorId, Bytes, CommitTs, Index, Present, Seq, Sha256Hex},
+    codec::{self, ActorId, Bytes, Index, Present, Seq, Sha256Hex},
     sync::{UdfPath, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
@@ -87,7 +87,6 @@ pub struct PushEnvelope {
     pub function: String,
     #[serde(default)]
     pub args: JsonValue,
-    pub result_hash: String,
     pub id_paths: Vec<String>,
     #[serde(rename = "mutationTime")]
     pub mutation_time_hlc: f64,
@@ -99,7 +98,7 @@ pub struct PushEnvelope {
     pub local_schedule_ids: Vec<String>,
     pub inserts: Vec<InsertRef>,
     #[serde(rename = "reads")]
-    pub read_set: Vec<BaseVersion>,
+    pub read_set: Vec<MergeRead>,
     pub schedules: Vec<ScheduleRef>,
     pub uploads: Vec<UploadRef>,
     pub after_images: Vec<RevisionCandidate>,
@@ -124,11 +123,10 @@ struct Wire<'a> {
     replay_id: &'a str,
     logical_fingerprint: &'a str,
     runtime: &'a RuntimeWireIdentity,
-    result_hash: &'a str,
     mutation_time: f64,
     random_seed: &'a str,
     inserts: &'a [InsertRef],
-    reads: &'a [BaseVersion],
+    reads: &'a [MergeRead],
     schedules: &'a [ScheduleRef],
     uploads: &'a [UploadRef],
     merge: &'a [MergeEffect],
@@ -181,7 +179,6 @@ impl PushEnvelope {
             replay_id: &self.replay_id,
             logical_fingerprint: &self.logical_fingerprint,
             runtime: &self.runtime,
-            result_hash: &self.result_hash,
             mutation_time: self.mutation_time_hlc,
             random_seed: &self.rng_seed,
             inserts: &self.inserts,
@@ -251,35 +248,17 @@ pub struct UploadRef {
     pub ordinal: usize,
 }
 
-/// One member of a mutation's read-set: the row or index range the optimistic run read. The
-/// hosted replay raises a conflict when a field of it the run read or wrote changed before it
-/// committed.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
-pub enum BaseVersion {
-    #[serde(rename_all = "camelCase")]
-    Point {
-        table: String,
-        #[serde(rename = "rowId")]
-        id: String,
-        /// The row's `logicalClock` at dispatch; a durable version identity the driver compares
-        /// bit for bit, never sent.
-        #[serde(skip)]
-        version: f64,
-        /// The hash of the fields the optimistic run read or wrote, as the replay compares it.
-        #[serde(rename = "plainHash")]
-        content_hash: String,
-        /// The top-level fields `content_hash` covers, or `None` when the run read the whole row.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        fields: Option<Vec<String>>,
-        /// One entry per declared merge field of the row, empty when the row declares none. The
-        /// hosted replay raises `EMBEDDED_REBASE` when a foreign effect sits past this witness.
-        /// The durable value is what the optimistic run read; the remote driver re-reads it from
-        /// the local manifest at dispatch so a retry after the releasing pull carries what that
-        /// pull integrated.
-        merge: Vec<MergeReadWitness>,
-    },
-    Range(Box<RangeVersion>),
+/// A row whose collaborative fields the optimistic run read without writing them. The hosted
+/// replay raises `EMBEDDED_REBASE` when a foreign effect sits past one of these witnesses.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeRead {
+    pub table: String,
+    #[serde(rename = "rowId")]
+    pub id: String,
+    /// What the optimistic run read; the remote driver re-reads it from the local manifest at
+    /// dispatch so a retry after the releasing pull carries what that pull integrated.
+    pub merge: Vec<MergeReadWitness>,
 }
 
 /// What one declared merge field of a point-read row looked like to the optimistic run: the field
@@ -297,58 +276,6 @@ pub struct MergeReadWitness {
         skip_serializing_if = "Option::is_none"
     )]
     pub cursor: Option<String>,
-}
-
-/// An index-range read. `members` and `member_hashes` are what the range held; the hosted replay
-/// sees only their digest.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RangeVersion {
-    pub table: String,
-    pub index: String,
-    pub equality: Vec<ReadEquality>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lower: Option<ReadBound>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upper: Option<ReadBound>,
-    pub order: Order,
-    pub members_hash: String,
-    #[serde(skip_serializing)]
-    pub members: Vec<String>,
-    #[serde(skip_serializing)]
-    pub member_hashes: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReadEquality {
-    pub field: String,
-    pub value: JsonValue,
-    /// Distinguishes the logical timestamp marker from a literal maximum `i64`.
-    #[serde(
-        default,
-        deserialize_with = "CommitTs::decode",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
-    pub commit_ts: bool,
-}
-
-/// A read-set bound: a Convex value plus its inclusivity.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReadBound {
-    pub field: String,
-    pub value: JsonValue,
-    pub inclusive: bool,
-    /// Rebind the physical value to hosted `db.vars.commitTs` before executing the range.
-    #[serde(
-        default,
-        deserialize_with = "CommitTs::decode",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
-    pub commit_ts: bool,
 }
 
 /// One immutable merge effect. Its payload is opaque causal bytes; no materialized value,
@@ -512,7 +439,6 @@ impl From<MergeMaterialization> for RevisionSnapshot {
 #[serde(rename_all = "lowercase")]
 pub enum PushOutcome {
     Applied,
-    Conflict,
     Rejected,
     Rebase,
 }
@@ -522,7 +448,6 @@ impl PushOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Applied => "applied",
-            Self::Conflict => "conflict",
             Self::Rejected => "rejected",
             Self::Rebase => "rebase",
         }
@@ -570,12 +495,10 @@ impl RejectionCode {
 /// Validated server verdict for one replay.
 ///
 /// This is deliberately more specific than [`PushOutcome`]: a caller cannot pair `applied` with
-/// an error code, cannot use an arbitrary conflict code, and cannot attach a rebase code to a
-/// terminal settlement. It is created only by strict push-response decoding.
+/// an error code, and cannot attach a rebase code to a terminal settlement. It is created only by strict push-response decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushVerdict {
     Applied,
-    Conflict,
     Rejected(RejectionCode),
     Rebase,
 }
@@ -585,7 +508,6 @@ impl PushVerdict {
     pub fn outcome(self) -> PushOutcome {
         match self {
             Self::Applied => PushOutcome::Applied,
-            Self::Conflict => PushOutcome::Conflict,
             Self::Rejected(_) => PushOutcome::Rejected,
             Self::Rebase => PushOutcome::Rebase,
         }
@@ -615,14 +537,6 @@ pub struct SettledUpload {
     #[serde(deserialize_with = "Index::decode")]
     pub ordinal: usize,
     pub url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SettledRevision {
-    pub table: String,
-    pub row_id: String,
-    pub rev_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -656,7 +570,7 @@ pub enum AuthoritativeChange {
 /// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
 pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 
-/// The closed replay failure shape: `code` and, for a rejection or conflict, a bounded `reason`,
+/// The closed replay failure shape: `code` and, for a rejection, a bounded `reason`,
 /// so arbitrary application text enters the native transport only as that one truncated
 /// diagnostic and never as part of the durable disposition.
 #[derive(Deserialize)]
@@ -682,7 +596,6 @@ struct PushResponseWire {
     inserts: Vec<SettledInsert>,
     schedules: Vec<SettledSchedule>,
     uploads: Vec<SettledUpload>,
-    revisions: Vec<SettledRevision>,
     merge: Vec<SettledMerge>,
     authoritative: Vec<AuthoritativeChange>,
 }
@@ -697,7 +610,6 @@ pub struct PushResponse {
     pub inserts: Vec<SettledInsert>,
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
-    pub revisions: Vec<SettledRevision>,
     pub merge: Vec<SettledMerge>,
     pub authoritative: Vec<AuthoritativeChange>,
 }
@@ -721,7 +633,6 @@ impl PushResponse {
             inserts: wire.inserts,
             schedules: wire.schedules,
             uploads: wire.uploads,
-            revisions: wire.revisions,
             merge: wire.merge,
             authoritative: wire.authoritative,
         })
@@ -744,7 +655,6 @@ impl PushResponse {
             })
             .transpose()?;
         let verdict = match (outcome, failure.code.as_str(), &reason, refusal) {
-            (PushOutcome::Conflict, "EMBEDDED_CONFLICT", _, None) => PushVerdict::Conflict,
             (PushOutcome::Rejected, "EMBEDDED_REJECTED", _, None) => {
                 PushVerdict::Rejected(RejectionCode::Rejected)
             }

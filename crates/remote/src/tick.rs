@@ -27,12 +27,10 @@ impl RemotePending {
 /// A terminal replay meaning that is safe to surface outside the remote driver.
 ///
 /// `Rebase` is intentionally absent: it leaves the durable envelope pending and is not a
-/// settlement. A rejected verdict carries only the server's closed rejection code, while
-/// conflict derives its one permitted code from the variant itself.
+/// settlement. A rejected verdict carries only the server's closed rejection code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteMutationOutcome {
     Applied,
-    Conflict,
     Rejected(crate::push::RejectionCode),
 }
 
@@ -41,7 +39,6 @@ impl RemoteMutationOutcome {
     pub(crate) fn settled(verdict: crate::push::PushVerdict) -> Option<Self> {
         match verdict {
             crate::push::PushVerdict::Applied => Some(Self::Applied),
-            crate::push::PushVerdict::Conflict => Some(Self::Conflict),
             crate::push::PushVerdict::Rejected(code) => Some(Self::Rejected(code)),
             crate::push::PushVerdict::Rebase => None,
         }
@@ -51,7 +48,6 @@ impl RemoteMutationOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Applied => "applied",
-            Self::Conflict => "conflict",
             Self::Rejected(_) => "rejected",
         }
     }
@@ -61,7 +57,7 @@ impl RemoteMutationOutcome {
     pub const fn refusal(self) -> Option<storage::Refusal> {
         match self {
             Self::Rejected(crate::push::RejectionCode::Inadmissible(refusal)) => Some(refusal),
-            Self::Applied | Self::Conflict | Self::Rejected(_) => None,
+            Self::Applied | Self::Rejected(_) => None,
         }
     }
 
@@ -69,7 +65,6 @@ impl RemoteMutationOutcome {
     pub fn code(self) -> Option<&'static str> {
         match self {
             Self::Applied => None,
-            Self::Conflict => Some("EMBEDDED_CONFLICT"),
             Self::Rejected(code) => Some(code.as_str()),
         }
     }
@@ -224,8 +219,6 @@ pub struct RemoteTick {
     pub pushed: usize,
     /// Replays the server rejected this tick; skipped so one poison record cannot wedge the pump.
     pub push_failed: usize,
-    /// Push calls the server re-run reported as a conflict this tick (§2 `outcome=conflict`).
-    pub push_conflicts: usize,
     /// Push calls whose merge witness must be refreshed before replay can continue.
     pub push_rebases: usize,
     /// Local after-images retained because an authoritative row displaced them.
@@ -289,7 +282,6 @@ impl RemoteTick {
             || self.rows_applied > 0
             || self.push_accepted > 0
             || self.push_failed > 0
-            || self.push_conflicts > 0
             || self.push_rebases > 0
             || self.pushed > 0
             || !self.retained_revisions.is_empty()
@@ -326,7 +318,6 @@ impl RemoteTick {
         self.reconnected |= other.reconnected;
         self.pushed += other.pushed;
         self.push_failed += other.push_failed;
-        self.push_conflicts += other.push_conflicts;
         self.push_rebases += other.push_rebases;
         self.retained_revisions.extend(other.retained_revisions);
         self.settlements.extend(other.settlements);
@@ -470,7 +461,7 @@ mod tests {
         let second = RemoteMutationSettlement {
             mutation_id: "second".to_owned(),
             function: "documents:write".to_owned(),
-            outcome: RemoteMutationOutcome::Conflict,
+            outcome: RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Rejected),
             cause: None,
             retained_revisions: Vec::new(),
             hosted_ms: 0,
@@ -567,7 +558,7 @@ mod tests {
         let settlement = RemoteMutationSettlement {
             mutation_id: "mutation".to_owned(),
             function: "documents:write".to_owned(),
-            outcome: RemoteMutationOutcome::Conflict,
+            outcome: RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Rejected),
             cause: None,
             retained_revisions: vec![revision.clone()],
             hosted_ms: 0,

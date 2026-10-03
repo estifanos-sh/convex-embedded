@@ -25,7 +25,6 @@ enum Verdict {
     Applied,
     Rejected,
     Divergence,
-    Conflict,
 }
 
 #[derive(Clone, Copy, Debug, hegel::PrettyPrintable)]
@@ -184,7 +183,6 @@ impl Hosted {
                 }
                 Verdict::Rejected => rejected_push_result(&mutation_id, "EMBEDDED_REJECTED"),
                 Verdict::Divergence => rejected_push_result(&mutation_id, "EMBEDDED_DIVERGENCE"),
-                Verdict::Conflict => conflict_push_result(&mutation_id),
             }
         };
         if direct && (!matches!(verdict, Verdict::Applied) || chained) {
@@ -208,7 +206,6 @@ impl Hosted {
     fn failure(verdict: Verdict) -> &'static str {
         match verdict {
             Verdict::Divergence => "EMBEDDED_DIVERGENCE",
-            Verdict::Conflict => "EMBEDDED_CONFLICT",
             Verdict::Applied | Verdict::Rejected => "EMBEDDED_REJECTED",
         }
     }
@@ -230,7 +227,7 @@ fn applied(mutation_id: &str, merge: &[serde_json::Value]) -> FunctionResult {
             "inserts": [],
             "schedules": [],
             "uploads": [],
-            "revisions": [],
+
             "merge": merge,
             "authoritative": [],
         }))
@@ -247,7 +244,7 @@ fn inadmissible(mutation_id: &str, refusal: &str) -> FunctionResult {
             "inserts": [],
             "schedules": [],
             "uploads": [],
-            "revisions": [],
+
             "merge": [],
             "authoritative": [],
         }))
@@ -706,7 +703,6 @@ fn draw_history(tc: &hegel::TestCase) -> History {
         Verdict::Applied,
         Verdict::Rejected,
         Verdict::Divergence,
-        Verdict::Conflict,
     ];
     let restored = tc.draw(gs::integers::<usize>().max_value(4));
     for _ in 0..restored {

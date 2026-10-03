@@ -223,7 +223,6 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       clientRuntime: runtime,
       functionName: "documents:write",
       args: { title: tc.draw(word()) },
-      resultHash: tc.draw(word()),
       idPaths: [],
       mutationTime: tc.draw(gs.integers({ minValue: 0, maxValue: 2 ** 40 })),
       randomSeed: tc.draw(word()),
@@ -253,7 +252,7 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
         : [],
       revisionCheckpoints: [],
     };
-    const outcome = tc.draw(gs.sampledFrom(["conflict", "rejected", "rebase"] as const));
+    const outcome = tc.draw(gs.sampledFrom(["rejected", "rebase"] as const));
     const settled = {
       mutationId,
       outcome,
@@ -261,7 +260,6 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       inserts: [],
       schedules: [],
       uploads: [],
-      revisions: [],
       merge: [],
       authoritative: [],
     };

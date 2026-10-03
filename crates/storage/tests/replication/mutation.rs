@@ -519,8 +519,8 @@ fn answered(table: &str, server_id: &str, row: &serde_json::Value, at: i64) -> R
     }
 }
 
-/// Settles `row`'s write of `title` as a conflict the deployment kept as `rev_id`.
-fn conflicted(store: &EmbeddedStore, title: &str, rev_id: &str) {
+/// Settles `row`'s write of `title` as refused, kept as `rev_id`.
+fn refused(store: &EmbeddedStore, title: &str, rev_id: &str) {
     let seq = queued_title(store, "first", "row", title);
     store
         .remote()
@@ -530,7 +530,7 @@ fn conflicted(store: &EmbeddedStore, title: &str, rev_id: &str) {
             expected_commit_seq: seq,
             now_ms: 1,
             outcome: RemoteSettlementOutcome::Rejected {
-                rejection: Rejection::Conflict,
+                rejection: Rejection::Rejected,
                 schedules: Vec::new(),
                 targets: vec![RemoteRowTarget {
                     table: "issues".into(),
@@ -570,7 +570,7 @@ fn disclose_others(store: &EmbeddedStore, hosted_row: &str, count: usize) {
         let server_id = format!("k57otherrevision{other:016}");
         let revision = serde_json::json!({
             "_id": server_id, "_creationTime": 1, "revId": format!("rev:other:{other}"),
-            "groupId": "other", "table": "issues", "rowId": hosted_row, "origin": "conflict",
+            "groupId": "other", "table": "issues", "rowId": hosted_row, "origin": "rejected",
             "status": "retained", "deleted": false, "value": { "title": "other" },
             "fingerprint": "f", "createdAt": 6,
         });
@@ -610,10 +610,10 @@ fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
         let rev_id = "rev:disclosed";
         let hosted_row = "k17hostedrow0000000000000000000";
         let own_id = own.then(|| {
-            conflicted(&store, &title, rev_id);
+            refused(&store, &title, rev_id);
             let [listed] = listed(&store)
                 .try_into()
-                .expect("the device lists its conflict");
+                .expect("the device lists its refused write");
             listed["_id"].clone()
         });
         let issue = serde_json::json!({ "_id": hosted_row, "_creationTime": 1, "title": "hosted" });
@@ -632,7 +632,7 @@ fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
                 "groupId": "first",
                 "table": "issues",
                 "rowId": hosted_row,
-                "origin": "conflict",
+                "origin": "rejected",
                 "status": status,
                 "deleted": false,
                 "value": { "title": title },
@@ -679,12 +679,12 @@ fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
     .run();
 }
 
-/// The hosted copy of the revision `conflicted` lists, as a page read at `at` discloses it.
+/// The hosted copy of the revision `refused` lists, as a page read at `at` discloses it.
 fn disclosed(store: &EmbeddedStore, rev_id: &str, title: &str, status: &str, at: i64) {
     let mut revision = serde_json::json!({
         "_id": "k57restoredrevision0000000000000", "_creationTime": 1, "revId": rev_id,
         "groupId": "first", "table": "issues", "rowId": "k17hostedrow0000000000000000000",
-        "origin": "conflict", "status": status, "deleted": false, "value": { "title": title },
+        "origin": "rejected", "status": status, "deleted": false, "value": { "title": title },
         "fingerprint": "f", "createdAt": 5,
     });
     if status == "active" {
@@ -707,7 +707,7 @@ fn disclosed(store: &EmbeddedStore, rev_id: &str, title: &str, status: &str, at:
 fn restore_queued(store: &EmbeddedStore, rev_id: &str) -> (String, i64) {
     let [mut restored] = listed(store)
         .try_into()
-        .expect("the device lists its conflict");
+        .expect("the device lists its refused write");
     let fields = restored.as_object_mut().expect("a listed row");
     let id = fields
         .remove("_id")
@@ -804,7 +804,7 @@ fn a_restored_revision_stands_on_its_device_until_its_push_settles() {
         .unwrap();
         store.setup(&listed_schema()).unwrap();
         let rev_id = "rev:restored";
-        conflicted(&store, &title, rev_id);
+        refused(&store, &title, rev_id);
         if held_first {
             disclosed(&store, rev_id, &title, "retained", 10);
         }
@@ -883,20 +883,19 @@ fn listed(store: &EmbeddedStore) -> Vec<serde_json::Value> {
 }
 
 /// Every refusal a device settles lists the version it kept where `revisions(table)` reads it, in
-/// the settlement's own transaction, journaled as the deployment's: a conflict as `conflict`, any
-/// other refusal as `rejected`, under the deployment's revision id or else the device's archive
-/// id, and whether or not a later local write still stands on the row. A store no runtime set up
+/// the settlement's own transaction, journaled as the deployment's, as `rejected`, under the
+/// revision id it was settled with or else the device's archive id, and whether or not a later
+/// local write still stands on the row. A store no runtime set up
 /// with the component's tables keeps its archive alone.
 #[test]
 fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let rejection = [
-            Rejection::Conflict,
             Rejection::Rejected,
             Rejection::Divergence,
             Rejection::Inadmissible(storage::Refusal::TargetNotLive),
             Rejection::Reclaimed,
-        ][tc.draw(hegel::generators::integers::<usize>().max_value(4))];
+        ][tc.draw(hegel::generators::integers::<usize>().max_value(3))];
         let title = tc.draw(hegel::generators::text().alphabet("abcxyz 01").max_size(8));
         let server_rev_id = tc
             .draw(hegel::generators::booleans())
@@ -968,35 +967,151 @@ fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
             .any(|table| table == "__e_revisions")));
         let rev_id = server_rev_id.unwrap_or_else(|| reroot.archived_rev_id.clone());
         let created = f64::from(ran.unwrap_or(now));
-        assert_listed(&store, rejection, &rev_id, &title, created);
+        assert_listed(&store, &rev_id, &title, created);
     })
     .settings(settings(50))
     .run();
 }
 
 /// The one revision `store` lists: the refused write of `title`, as it settled.
-fn assert_listed(
-    store: &EmbeddedStore,
-    rejection: Rejection,
-    rev_id: &str,
-    title: &str,
-    created: f64,
-) {
+fn assert_listed(store: &EmbeddedStore, rev_id: &str, title: &str, created: f64) {
     let [revision] = listed(store)
         .try_into()
         .unwrap_or_else(|rows: Vec<_>| panic!("one listed revision for one refused row: {rows:?}"));
-    let origin = if rejection == Rejection::Conflict {
-        "conflict"
-    } else {
-        "rejected"
-    };
     assert_eq!(revision["revId"], rev_id);
     assert_eq!(revision["groupId"], "first");
     assert_eq!(revision["table"], "issues");
     assert_eq!(revision["rowId"], "row");
-    assert_eq!(revision["origin"], origin);
+    assert_eq!(revision["origin"], "rejected");
     assert_eq!(revision["status"], "retained");
     assert_eq!(revision["deleted"], false);
     assert_eq!(revision["value"], serde_json::json!({ "title": title }));
     assert_eq!(revision["createdAt"], created);
+}
+
+/// Commits `title` over `LOCAL` as the queued push `mutation_id`; its commit sequence.
+fn queued_issue(store: &EmbeddedStore, local: &str, mutation_id: &str, title: &str) -> i64 {
+    let call = MutationCall {
+        args: "{}".into(),
+        mutation_id: mutation_id.into(),
+        name: "issues:write".into(),
+    };
+    store.mutation().cache().read(&call).unwrap();
+    store
+        .doc()
+        .commit(
+            doc_writes(vec![issue(store, local, title, "open")]),
+            &terminal_options(
+                call,
+                "null",
+                false,
+                Some((
+                    format!(r#"{{"mutationId":"{mutation_id}","commitSeq":0,"merge":[]}}"#),
+                    5,
+                )),
+            ),
+        )
+        .unwrap()
+        .commit_seq
+}
+
+/// The deployment's row for `server` titled `title` as of `clock`, bound to `local`.
+fn deployed(local: &str, server: &str, title: &str, clock: f64) -> AuthoritativeRow {
+    AuthoritativeRow {
+        table: "issues".into(),
+        local_document_id: Some(local.into()),
+        server_document_id: server.into(),
+        plain_hash: format!("plain:{title}"),
+        projection_hash: format!("projection:{title}"),
+        current_root_id: None,
+        current_node_id: None,
+        row: Some(format!(
+            r#"{{"_id":"{server}","_creationTime":1,"status":"open","title":"{title}"}}"#
+        )),
+        logical_clock: Some(clock),
+        received_time: 7,
+    }
+}
+
+fn settle_applied(store: &EmbeddedStore, mutation_id: &str, seq: i64, row: AuthoritativeRow) {
+    store
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: mutation_id.into(),
+            expected_commit_seq: seq,
+            now_ms: 7,
+            outcome: RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                schedules: Vec::new(),
+                committed_at: row.logical_clock,
+                projections: vec![row],
+                merge: Vec::new(),
+            },
+        })
+        .unwrap();
+}
+
+/// A queued write is an optimistic update: a page that reaches the device while it is queued moves
+/// only the row's base, and the write stands until its own settlement, which leaves the row as the
+/// deployment last answered it — the settlement's row, or a newer page's — and never as the
+/// device's optimistic write.
+#[test]
+fn a_queued_write_stands_over_a_page_until_its_settlement_replaces_it() {
+    const SERVER: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
+    const LOCAL: &str = "issues|11111111111111111111111111111111";
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let paged = tc.draw(hegel::generators::booleans());
+        let newer = tc.draw(hegel::generators::booleans());
+        let unchanged = tc.draw(hegel::generators::booleans());
+        let store = EmbeddedStore::open(
+            storage::testkit::Scratch::path("rs_queued_write_over_page.db")
+                .to_str()
+                .unwrap(),
+            "",
+            "",
+        )
+        .unwrap();
+        store.setup(&schema()).unwrap();
+        let first = queued_issue(&store, LOCAL, "first", "sent");
+        settle_applied(&store, "first", first, deployed(LOCAL, SERVER, "sent", 1.0));
+        let second = queued_issue(&store, LOCAL, "second", "mine");
+        let title =
+            |store: &EmbeddedStore| read_doc(store, "issues", LOCAL).unwrap()["title"].clone();
+        if paged {
+            let theirs = serde_json::json!({
+                "_id": SERVER, "_creationTime": 1, "status": "open", "title": "theirs",
+            });
+            let mut page = answered("issues", SERVER, &theirs, 5);
+            page.projections[0].plain_hash = "plain:theirs".into();
+            page.projections[0].projection_hash = "projection:theirs".into();
+            store.remote().page().write(&page).unwrap();
+            assert_eq!(
+                title(&store),
+                "mine",
+                "the queued write stands over the page"
+            );
+        }
+        // The deployment's run either wrote the row or left it as it held it.
+        let answered_title = if unchanged { "sent" } else { "settled" };
+        let clock = if newer { 9.0 } else { 3.0 };
+        settle_applied(
+            &store,
+            "second",
+            second,
+            deployed(LOCAL, SERVER, answered_title, clock),
+        );
+        let expected = if paged && !newer {
+            "theirs"
+        } else {
+            answered_title
+        };
+        assert_eq!(
+            title(&store),
+            expected,
+            "the row as the deployment last answered it"
+        );
+    })
+    .settings(settings(30))
+    .run();
 }

@@ -47,6 +47,10 @@ export const browserCommands = {
     const initialTitle = `${runId}:local`;
     const offlineTitle = `${runId}:offline`;
     const authoritativeTitle = `${runId}:authoritative`;
+    // Both edits splice the whole collaborative title, so the title merges them; `updatedAt` is
+    // plain and the later sync, the offline device's, wins it.
+    const merged = (title: string | undefined) =>
+      title !== undefined && title.includes(authoritativeTitle) && title.includes(offlineTitle);
     let remoteId: string | undefined;
     try {
       await installHostedDevicePage(page, pageUrl, browserUrl, {
@@ -188,15 +192,18 @@ export const browserCommands = {
       try {
         converged = await poll(
           async () =>
-            await page.evaluate(async (title) => {
-              const state = globalThis.__embeddedHostedState;
-              const row = await state.one();
-              const revisions = await state.revs(row._id);
-              return row.title === title && revisions.length > 0
-                ? { revisions: revisions.length, title: row.title }
-                : undefined;
-            }, authoritativeTitle),
-          "authoritative pull and retained offline revision",
+            await page.evaluate(
+              async ({ authoritative, offline }) => {
+                const state = globalThis.__embeddedHostedState;
+                const row = await state.one();
+                const revisions = await state.revs(row._id);
+                return row.title.includes(authoritative) && row.title.includes(offline)
+                  ? { revisions: revisions.length, title: row.title }
+                  : undefined;
+              },
+              { authoritative: authoritativeTitle, offline: offlineTitle },
+            ),
+          "the offline write's replay and the authoritative edit merged",
         );
       } catch (error) {
         const hostedHistory = remoteId
@@ -232,7 +239,7 @@ export const browserCommands = {
       }
       await waitForRemoteStatus(page, reconnectEventStart, "idle", REMOTE_STATE_DEADLINE_MS);
       const remoteRows = await hosted.query(listRootDocuments, { id: remoteId });
-      if (!remoteRows.some((row) => row.title === authoritativeTitle)) {
+      if (!remoteRows.some((row) => row.title === converged.title && merged(row.title))) {
         const diagnostic = await page.evaluate(async () => {
           const state = globalThis.__embeddedHostedState;
           const rows = await state.rows();
@@ -249,7 +256,7 @@ export const browserCommands = {
         const what =
           remoteRows.length === 0
             ? "The hosted row left the deployment during the test"
-            : "Offline replay overwrote the authoritative hosted revision";
+            : "The deployment's title is not the one the device converged on";
         throw new Error(`${what}: ${JSON.stringify({ ...diagnostic, converged, remoteRows })}`);
       }
       const observed = await poll(
@@ -260,11 +267,11 @@ export const browserCommands = {
             const row = rows.length === 1 ? rows[0] : undefined;
             if (!row) return undefined;
             const revisions = await state.revs(row._id);
-            return row.title === title && revisions.length > 0
+            return row.title === title
               ? { revisions: revisions.length, title: row.title }
               : undefined;
-          }, authoritativeTitle),
-        "independent browser to pull authority and conflict history",
+          }, converged.title),
+        "independent browser to pull the converged row",
       );
       const conflictStatuses = await readRemoteStatuses(page, conflictEventStart);
       await assertNoPageFailures([page, observerPage], failures);

@@ -184,7 +184,7 @@ fn an_applied_settlement_settles_its_envelope_through_host_ingress() {
                 "inserts": [{ "ordinal": 0, "table": "issues", "id": "documents:1" }],
                 "schedules": [],
                 "uploads": [],
-                "revisions": [],
+
                 "merge": [],
                 "authoritative": [],
             },

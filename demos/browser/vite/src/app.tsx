@@ -1429,10 +1429,7 @@ function sortRevs(list: readonly EmbeddedRev[]): EmbeddedRev[] {
 }
 
 function revisionFromWire(revision: EmbeddedRevision): EmbeddedRev {
-  const conflict =
-    revision.origin === "conflict" ||
-    revision.origin === "rejected" ||
-    revision.origin === "displaced";
+  const conflict = revision.origin === "rejected" || revision.origin === "displaced";
   return {
     revId: revision.revId,
     rootId: revision.groupId,

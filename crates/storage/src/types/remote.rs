@@ -271,7 +271,6 @@ pub enum RemoteSettlementOutcome {
 /// keeps durably. Application reasons never cross into storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
-    Conflict,
     Rejected,
     Divergence,
     /// The field refused the append, by the admission law it names.
@@ -285,7 +284,6 @@ impl Rejection {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
-            Self::Conflict => "EMBEDDED_CONFLICT",
             Self::Rejected => "EMBEDDED_REJECTED",
             Self::Divergence => "EMBEDDED_DIVERGENCE",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",

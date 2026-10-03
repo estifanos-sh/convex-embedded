@@ -9,12 +9,9 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import { commitRequestValidator, settlementValidator } from "../component/model";
+import { settlementValidator } from "../component/model";
 import { currentRuntime } from "../contract/wire";
-import { hashDocument } from "../lib/hash";
-import { record } from "../lib/record";
 import type { AdmissionCode } from "../merge/refusal";
-import type { EmbeddedSchemaPlacements } from "../schema/define";
 import type { Installation } from "./installation";
 import { wireChange } from "./capture";
 import { assertReplicated } from "./query";
@@ -32,11 +29,10 @@ import {
   withCarriedEffectRows,
   type FailureSettlementInput,
   type ReplayFailureCode,
-  type ReplayRequest,
-  type RevisionCandidate,
   type Settlement,
 } from "./replay";
-import { MAX_TRACKED_ROWS } from "./witness";
+
+const MAX_TRACKED_ROWS = 1_024;
 
 const pushRequestValidator = v.union(
   v.object({
@@ -54,10 +50,6 @@ const pushRequestValidator = v.union(
 );
 
 type Change = Awaited<ReturnType<typeof wireChange>>;
-type RetainedCandidate = Extract<
-  Infer<typeof commitRequestValidator>,
-  { kind: "failure" }
->["revisions"][number];
 
 /** The hosted endpoint a client pushes through: replayed mutations and reclamation progress. */
 export class Push {
@@ -136,35 +128,12 @@ export class Push {
         targets: [],
         reason: error instanceof Error ? error.message : String(error),
       };
-      const outcome =
-        failure.code === "EMBEDDED_CONFLICT"
-          ? "conflict"
-          : failure.code === "EMBEDDED_REBASE"
-            ? "rebase"
-            : "rejected";
-      const targets = outcome === "rejected" ? [] : uniqueTargets(failure.targets);
-      if (outcome === "conflict") {
-        console.warn(
-          `embedded push ${replay.mutationId} (${functionName}) conflicted: ${failure.reason ?? "no witness detail"}`,
-        );
-      }
-      const changes = await this.changes(ctx, targets);
-      // The deployment keeps a conflict alone: an authorized write that lost the race, which
-      // replicates like any row. A write the application or admission refused stays on its
-      // device, since keeping it here would store what the deployment denied.
-      const written = uniqueTargets(failure.targets);
-      const revisions =
-        failure.code !== "EMBEDDED_CONFLICT" ||
-        written.length === 0 ||
-        !offered(replay.afterImages, placements)
-          ? []
-          : await retainedCandidates(
-              written,
-              args.afterImages,
-              replay.merge,
-              await this.changes(ctx, written),
-              this.installation.mergeFields,
-            );
+      // A refused write is kept on its device alone: keeping it here would store what the
+      // deployment denied. A rebase retries once the device holds what the deployment does.
+      const changes = await this.changes(
+        ctx,
+        failure.code === "EMBEDDED_REBASE" ? uniqueTargets(failure.targets) : [],
+      );
       const settlement = failureSettlement(
         replay.mutationId,
         failure.code,
@@ -186,8 +155,6 @@ export class Push {
             ...(identity === null ? {} : { identity }),
             settlement,
             changes,
-            revisions,
-            mutationTime: replay.mutationTime,
           },
         });
       } catch (error) {
@@ -266,12 +233,10 @@ function failureSettlement(
   reason?: string,
   refusal?: AdmissionCode,
 ): FailureSettlementInput {
-  const base = { mutationId, inserts: [], schedules: [], uploads: [], revisions: [] };
+  const base = { mutationId, inserts: [], schedules: [], uploads: [] };
   if (code === "EMBEDDED_REBASE") return { ...base, outcome: "rebase", error: { code } };
   const bounded = boundedRejectionReason(reason);
   const detail = bounded === undefined ? {} : { reason: bounded };
-  if (code === "EMBEDDED_CONFLICT")
-    return { ...base, outcome: "conflict", error: { code, ...detail } };
   if (code === "EMBEDDED_INADMISSIBLE") {
     // A refusal the component did not name is no admission verdict it can stand behind.
     return refusal === undefined
@@ -295,63 +260,4 @@ function duplicateSettlement(error: unknown): Settlement | null {
     convexErrorData(error) ?? (error instanceof Error ? convexErrorData(error.cause) : null);
   if (data === null || data.code !== "EMBEDDED_DUPLICATE") return null;
   return replayedSettlement(data.settlement) ?? null;
-}
-
-/** Whether a replay's after-images address only what it may write: nothing else is kept. */
-function offered(afterImages: RevisionCandidate[], placements: EmbeddedSchemaPlacements): boolean {
-  try {
-    assertWireAfterImages(afterImages, placements);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The versions a conflict keeps, one per row the deployment's run of it wrote: the row's
- * after-image, collaborative values included. An after-image the deployment's row already holds,
- * with no collaborative edit beside it, was not lost and is not kept.
- */
-async function retainedCandidates(
-  written: Array<{ table: string; rowId: string }>,
-  offeredImages: RevisionCandidate[],
-  offeredEffects: ReplayRequest["merge"],
-  current: Change[],
-  mergeFields: Installation["mergeFields"],
-): Promise<RetainedCandidate[]> {
-  const key = (table: string, rowId: string) => `${table}\u0000${rowId}`;
-  const wrote = new Set(written.map(({ table, rowId }) => key(table, rowId)));
-  const edited = new Set([
-    ...offeredEffects.map((effect) => key(effect.table, effect.rowId)),
-    ...offeredImages
-      .filter((image) => image.content === "value" && image.collaborative !== undefined)
-      .map((image) => key(image.table, image.rowId)),
-  ]);
-  const held = new Map(current.map((change) => [key(change.table, change.rowId), change]));
-  const retained: RetainedCandidate[] = [];
-  for (const candidate of offeredImages) {
-    const row = key(candidate.table, candidate.rowId);
-    if (!wrote.has(row)) continue;
-    if (!edited.has(row)) {
-      const change = held.get(row);
-      const same =
-        candidate.content === "deleted"
-          ? change?.op === "del"
-          : change?.op === "put" &&
-            (await hashDocument(candidate.value, mergeFields.get(candidate.table)?.keys())) ===
-              change.plainHash;
-      if (same) continue;
-    }
-    retained.push(
-      candidate.content === "deleted"
-        ? { content: "deleted", table: candidate.table, rowId: candidate.rowId }
-        : {
-            content: "value",
-            table: candidate.table,
-            rowId: candidate.rowId,
-            value: { ...record(candidate.value), ...candidate.collaborative },
-          },
-    );
-  }
-  return retained;
 }

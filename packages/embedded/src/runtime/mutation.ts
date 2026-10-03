@@ -26,8 +26,7 @@ import type { Core } from "./core";
 import type { Queries } from "./execute";
 import { FileWriter } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
-import { afterImages, ReadSet, resultHash } from "./push-envelope";
-import { Hosting } from "./hosting";
+import { afterImages, ReadSet } from "./push-envelope";
 import { embeddedComponentReference, Registry, type RuntimeScope } from "./registry";
 import { Scheduler } from "./scheduler";
 import { functionName } from "./service";
@@ -129,8 +128,7 @@ export class Mutations {
     // builds neither a push envelope nor a mutation record, whatever its caller sent.
     const device = fn.placement === "local";
     const pushCall = device ? undefined : options.pushCall;
-    const reads =
-      !tx && pushCall ? new ReadSet(new Hosting(core.store, core.scope.schema)) : undefined;
+    const reads = !tx && pushCall ? new ReadSet() : undefined;
     const root =
       tx ??
       new Transaction(core, {
@@ -456,24 +454,13 @@ export class Mutations {
           idPaths: fn.idPaths(checked),
           functionName: pushCall.fn,
           args: Value.json(checked),
-          resultHash: await resultHash(
-            store,
-            fn,
-            checked,
-            validated ?? null,
-            mutationId,
-            batchInfo?.rootBatch.freshIds ?? [],
-            scheduledJobs,
-            generatedUploadUrls,
-            core.mergeFields,
-          ),
           inserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh, ordinal) => ({
             mutationId,
             ordinal,
             table: fresh.table,
             localId: fresh.id,
           })),
-          reads: await reads.witnesses(),
+          reads: reads.witnesses(),
           mutationTime: pushEnvelopeNowMs,
           randomSeed: pushCall.rngSeed,
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
@@ -614,7 +601,7 @@ function revisionRestore(fields: Record<string, unknown>): RevisionRestore {
 }
 
 function refused(revision: Record<string, unknown> | undefined): boolean {
-  return revision?.origin === "conflict" || revision?.origin === "rejected";
+  return revision?.origin === "rejected";
 }
 
 /** The revision with each id its table's validator types mapped to this replica's local one. */

@@ -595,15 +595,21 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
                 trace: Arc::new(Mutex::new(TransportTrace::default())),
             },
         );
-        let queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
+        let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
+        queued
+            .id_allocations
+            .push("issues|11111111111111111111111111111111".to_owned());
         let response = remote::push::PushResponse {
             mutation_id: "edit".to_owned(),
             verdict: remote::push::PushVerdict::Applied,
             reason: None,
-            inserts: vec![],
+            inserts: vec![remote::push::SettledInsert {
+                ordinal: 0,
+                table: "issues".to_owned(),
+                id: "j575pnjjhzf95ze91djp5v26b188xreb".to_owned(),
+            }],
             schedules: vec![],
             uploads: vec![],
-            revisions: vec![],
             merge: vec![],
             authoritative: vec![remote::push::AuthoritativeChange::Put {
                 table: "issues".to_owned(),
@@ -614,7 +620,6 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
         };
         let settled = remote::driver::verdict::authoritative_projections(
             &driver.db(),
-            &queued,
             &queued,
             &response,
             1,

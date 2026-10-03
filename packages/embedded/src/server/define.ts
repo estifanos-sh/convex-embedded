@@ -177,7 +177,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
           // The restore is taken first: a device's replay carries a revision the deployment may
           // never have held, and the restore is what answers it.
           const revision = await ctx.runMutation(rev.restore, at);
-          if (revision.origin === "conflict" || revision.origin === "rejected") {
+          if (revision.origin === "rejected") {
             // A refused write is written again as a new one: a patch of the values it left, every
             // plain field it leaves out cleared, and each collaborative value diffed against the
             // field as it stands now, so what landed since stays where the value does not touch it.

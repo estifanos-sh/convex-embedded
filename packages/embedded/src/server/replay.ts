@@ -19,14 +19,12 @@ import { WIRE_REASON_CHARS } from "../contract/generated";
 export const REPLAY_FIELD = "embeddedReplay";
 const REJECTION_REASON_MAX = WIRE_REASON_CHARS;
 const REPLAY_FAILURE_CODES = [
-  "EMBEDDED_CONFLICT",
   "EMBEDDED_REBASE",
   "EMBEDDED_DIVERGENCE",
   "EMBEDDED_REJECTED",
   "EMBEDDED_INADMISSIBLE",
 ] as const;
 const REPLAY_FAILURE_MESSAGES: Record<ReplayFailureCode, string> = {
-  EMBEDDED_CONFLICT: "An authoritative plain read changed after the local mutation ran.",
   EMBEDDED_REBASE: "An authoritative merge dependency advanced after the local mutation ran.",
   EMBEDDED_DIVERGENCE: "The authoritative mutation result diverged from the local mutation result.",
   EMBEDDED_REJECTED: "The authoritative mutation rejected the optimistic local write.",
@@ -66,7 +64,6 @@ const replayValidator = v.object({
   replayId: v.string(),
   logicalFingerprint: v.string(),
   runtime: runtimeRequestValidator,
-  resultHash: v.string(),
   mutationTime: v.number(),
   randomSeed: v.string(),
   inserts: v.array(
@@ -294,7 +291,6 @@ export async function replayHashes(
     hashValue({
       functionName,
       args,
-      resultHash: replay.resultHash,
       inserts: replay.inserts,
       reads: replay.reads,
       mutationTime: replay.mutationTime,

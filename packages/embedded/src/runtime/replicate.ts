@@ -302,7 +302,6 @@ function tickAttributes(tick: RemoteTick): Attributes {
     "pull.diagnostics": tick.pullDiagnostics,
     "push.attempted": tick.pushAttempted,
     "push.accepted": tick.pushAccepted,
-    "push.conflicts": tick.pushConflicts,
     "push.rebases": tick.pushRebases,
     "push.failed": tick.pushFailed,
     "push.error": tick.pushError,

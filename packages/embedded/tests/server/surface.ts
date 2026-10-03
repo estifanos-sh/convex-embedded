@@ -11,8 +11,7 @@ import { describe, expect, test } from "vitest";
 
 import { child, component as componentApi, path, protocol } from "../testkit/component";
 import * as fn from "../testkit/registered";
-import { branded, localIdForIndex } from "../testkit/id";
-import { canonicalResult } from "../../src/contract/result";
+import { branded } from "../testkit/id";
 import { at, bytes, fields, forged, rows as listed, text } from "../testkit/value";
 import { shape } from "../testkit/wire";
 import { queryCtx, routedQueryCtx } from "../testkit/context";
@@ -21,7 +20,7 @@ import { defineEmbedded } from "../../src/server/define";
 import { ACTOR, frame } from "../testkit/merge/group";
 import type { MergeValue } from "../../src/merge/value";
 import { restore as revisionRestore } from "../../src/component/rev";
-import { bytesHash, hashDocument, hashFields, hashValue } from "../../src/lib/hash";
+import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
 import { pull as componentPull } from "../../src/component/protocol";
 import { completeQueryRows, invokeQueryCapture } from "../../src/server/query";
 import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -1122,7 +1121,6 @@ describe("server surface", () => {
       readonly mutation: Parameters<typeof fn.invoke>[0];
       readonly args: Record<string, unknown>;
     },
-    resultHash?: string,
     stale = false,
   ) => {
     const commit = protocol("commit");
@@ -1164,7 +1162,6 @@ describe("server surface", () => {
         contractId: CURRENT_WIRE_CONTRACT_ID,
         schemaHash: "schema",
       },
-      resultHash: resultHash ?? (await hashValue(null)),
       mutationTime: 1,
       randomSeed: "seed",
       reads,
@@ -1182,7 +1179,6 @@ describe("server surface", () => {
       inserts: [],
       schedules: [],
       uploads: [],
-      revisions: [],
       merge: [],
       authoritative: [],
     };
@@ -1311,55 +1307,6 @@ describe("server surface", () => {
       intent: { op: "merge" as const, updateHash: await bytesHash(payload) },
     };
   };
-
-  const rangeWitness = () => ({
-    kind: "range" as const,
-    table: "counters",
-    index: "by_owner",
-    equality: [],
-    order: "asc" as const,
-    membersHash: "members-hash",
-  });
-
-  test("verifies an unlimited range witness instead of refusing it as unsupported", async () => {
-    const row = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T" };
-    const members = async (title: string) =>
-      await hashValue([{ id: row._id, hash: await hashDocument({ ...row, title }, ["body"]) }]);
-    // A moved read conflicts only with a mutation that wrote plain state; one that wrote nothing
-    // plain (a merge-only edit) has nothing to rebase and settles ready.
-    const verification = async (membersHash: string, writes = true) => {
-      const { commits } = await replayHarness(
-        [],
-        async (ctx) => {
-          if (writes) await ctx.db.patch("documents", row._id, { title: "written" });
-          return null;
-        },
-        null,
-        [row],
-        [
-          {
-            kind: "range",
-            table: "documents",
-            index: "by_owner",
-            equality: [{ field: "owner", value: "o" }],
-            order: "asc",
-            membersHash,
-          },
-        ],
-      );
-      return at(commits, 0, "request", "verification");
-    };
-    expect(await verification(await members("T"))).toEqual({ kind: "ready", witnesses: [] });
-    expect(await verification(await members("changed"))).toMatchObject({ kind: "conflict" });
-    expect(await verification(await members("changed"), false)).toMatchObject({ kind: "ready" });
-  });
-
-  test("rejects range witnesses past the per-mutation cap", async () => {
-    const reads = Array.from({ length: 1_025 }, rangeWitness);
-    await expect(replayHarness([], async () => null, null, undefined, reads)).rejects.toThrow(
-      /at most 1024 range witnesses/,
-    );
-  });
 
   test("replays each declared root's carried group at its editor's first edit, as the bytes the device authored", async () => {
     const rowId = "roots:1";
@@ -1521,7 +1468,6 @@ describe("server surface", () => {
         [],
         schema,
         undefined,
-        undefined,
         cutStale,
       ).then(
         ({ commits }) => commits.length,
@@ -1530,45 +1476,6 @@ describe("server surface", () => {
     // At or after the checkpoint's cut the group must be the one the handler's write compiles to.
     expect(await stale(false)).toBe("EMBEDDED_MERGE_EFFECT");
     expect(await stale(true)).toBe(1);
-  });
-
-  test("a carried group the handler's moved reads no longer author settles as the conflict, not a forgery", async () => {
-    const rowId = "documents:1";
-    const encoder = new TextEncoder();
-    const row = documentRow("");
-    const members = async (title: string) =>
-      await hashValue([{ id: rowId, hash: await hashDocument({ ...row, title }, ["body"]) }]);
-    const replayed = async (membersHash: string) =>
-      await replayHarness(
-        [
-          await groupEffect("documents", rowId, "body", "text", [
-            { type: "textInsert", address: null, after: null, text: encoder.encode("offline") },
-          ]),
-        ],
-        async (ctx) => {
-          await ctx.db.patch("documents", rowId, { body: "authoritative", title: "written" });
-          return null;
-        },
-        null,
-        [row],
-        [
-          {
-            kind: "range",
-            table: "documents",
-            index: "by_owner",
-            equality: [{ field: "owner", value: row.owner }],
-            order: "asc",
-            membersHash,
-          },
-        ],
-      );
-    const code = async (membersHash: string) =>
-      await replayed(membersHash).then(
-        () => undefined,
-        (error: unknown) => (error instanceof ConvexError ? error.data.code : String(error)),
-      );
-    expect(await code(await members("moved"))).toBe("EMBEDDED_CONFLICT");
-    expect(await code(await members(String(row.title)))).toBe("EMBEDDED_MERGE_EFFECT");
   });
 
   test("a write into an empty text inserts at its start", async () => {
@@ -1829,10 +1736,8 @@ describe("server surface", () => {
   test("verifies every merge read witness the device's run carries", async () => {
     const reads = [
       {
-        kind: "point" as const,
         table: "counters",
         rowId: "counters:1",
-        plainHash: await hashDocument({ owner: "o", value: 0 }, ["value", "members"]),
         merge: [
           { field: "value", epoch: 0 },
           { field: "members", epoch: 0 },
@@ -1840,100 +1745,16 @@ describe("server surface", () => {
       },
     ];
     const { commits } = await replayHarness([], async () => null, null, undefined, reads);
-    const witnesses = at(commits, 0, "request", "verification", "witnesses");
+    const witnesses = at(commits, 0, "request", "witnesses");
     expect(
       Array.isArray(witnesses) ? witnesses.map((witness) => at(witness, "field")) : [],
     ).toEqual(["value", "members"]);
   });
 
-  test("an untyped result naming a row the mutation inserted replays as the device ran it", async () => {
-    const plainSchema = defineEmbeddedSchema({ notes: replicatedTable({ title: v.string() }) });
-    const local = localIdForIndex("notes", 7);
-    const inserts = [{ mutationId: "mutation-1", ordinal: 0, table: "notes" }];
-    const device = async (value: unknown) =>
-      await hashValue(
-        canonicalResult(
-          value,
-          "mutation-1",
-          [{ ordinal: 0, table: "notes", id: local }],
-          [],
-          [],
-          [],
-        ),
-      );
-    const insert = async (ctx: ReplayCtx) => await ctx.db.insert("notes", { title: "T" });
-    const cases: Array<[unknown, (ctx: ReplayCtx) => Promise<unknown>]> = [
-      [local, insert],
-      [
-        { id: local, ids: [local] },
-        async (ctx) => {
-          const id = await insert(ctx);
-          return { id, ids: [id] };
-        },
-      ],
-      [
-        { _id: local, _creationTime: 99, title: "T" },
-        async (ctx) => {
-          const created = await ctx.db.get("notes", String(await insert(ctx)));
-          return {
-            _id: created?._id,
-            _creationTime: created?._creationTime,
-            title: "T",
-          };
-        },
-      ],
-    ];
-    for (const [ran, handler] of cases) {
-      const { commits } = await replayHarness(
-        [],
-        handler,
-        null,
-        [],
-        [],
-        inserts,
-        plainSchema,
-        undefined,
-        await device(ran),
-      );
-      expect(commits).toHaveLength(1);
-    }
-  });
-
-  test("a point witness conflicts only when a plain field it read or wrote moved", async () => {
-    const read = { owner: "o", title: "T" };
-    const verification = async (current: { owner: string; title: string }) => {
-      const { commits } = await replayHarness(
-        [],
-        async (ctx) => {
-          await ctx.db.patch("documents", "documents:1", { title: "written" });
-          return null;
-        },
-        null,
-        [{ _id: "documents:1", _creationTime: 1, body: "b", ...current }],
-        [
-          {
-            kind: "point",
-            table: "documents",
-            rowId: "documents:1",
-            plainHash: await hashFields(read, ["title"], ["body"]),
-            fields: ["title"],
-            merge: [],
-          },
-        ],
-      );
-      return at(commits, 0, "request", "verification");
-    };
-    expect(await verification(read)).toMatchObject({ kind: "ready" });
-    expect(await verification({ ...read, owner: "moved" })).toMatchObject({ kind: "ready" });
-    expect(await verification({ ...read, title: "moved" })).toMatchObject({ kind: "conflict" });
-  });
-
   test("rejects a mutation whose merge read witnesses exceed the component argument cap", async () => {
     const reads = Array.from({ length: 129 }, (_unused, row) => ({
-      kind: "point" as const,
       table: "documents",
       rowId: `documents:${row + 1}`,
-      plainHash: "unmatched",
       merge: Array.from({ length: 64 }, (_ignored, field) => ({
         field: "body",
         epoch: field,
@@ -2473,7 +2294,6 @@ describe("server surface", () => {
     mutationId: "mutation-1",
     replayId: "replay-1",
     logicalFingerprint: "client-supplied-forged",
-    resultHash: "result-hash",
     mutationTime: 1,
     randomSeed: "seed",
     inserts: [],
@@ -2613,12 +2433,10 @@ describe("server surface", () => {
       inserts: [],
       schedules: [],
       uploads: [],
-      revisions: [],
       merge: [],
       authoritative: [],
     };
     const errors = [
-      { outcome: "conflict", error: { code: "EMBEDDED_CONFLICT", reason: "witness" } },
       { outcome: "rebase", error: { code: "EMBEDDED_REBASE" } },
       { outcome: "rejected", error: { code: "EMBEDDED_DIVERGENCE", reason: "raw" } },
       { outcome: "rejected", error: { code: "EMBEDDED_REJECTED" } },
@@ -2647,12 +2465,11 @@ describe("server surface", () => {
     const embedded = defineEmbedded({ component: pushComponent, schema });
     const stored = {
       mutationId: "mutation-1",
-      outcome: "conflict",
-      error: { code: "EMBEDDED_CONFLICT", reason: "witness" },
+      outcome: "rejected",
+      error: { code: "EMBEDDED_REJECTED", reason: "refused" },
       inserts: [],
       schedules: [],
       uploads: [],
-      revisions: [],
       merge: [],
       authoritative: [],
     };

@@ -23,7 +23,7 @@ use remote::driver::{
     },
     session::{function_result_error, parse_identity_response},
     subscription::{ActiveRemoteWrite, HeldWrite, PendingRemoteWrite, RemoteWrite, WriteQueue},
-    verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
+    verdict::rejected_write_targets,
     RemoteCommand, RemoteCursor, RemoteDriver, RemoteExit, RemoteScope, RemoteSubscription,
     WriteAdmission,
 };
@@ -389,7 +389,6 @@ fn replay_envelope_json(mutation_id: &str, commit_seq: i64) -> String {
         },
         "functionName": "documents:write",
         "args": {},
-        "resultHash": "result",
         "idPaths": [],
         "mutationTime": 1,
         "randomSeed": "seed",
@@ -485,7 +484,6 @@ fn applied_push_result(mutation_id: &str) -> FunctionResult {
         ("inserts".to_owned(), Value::Array(Vec::new())),
         ("schedules".to_owned(), Value::Array(Vec::new())),
         ("uploads".to_owned(), Value::Array(Vec::new())),
-        ("revisions".to_owned(), Value::Array(Vec::new())),
         ("merge".to_owned(), Value::Array(Vec::new())),
         ("authoritative".to_owned(), Value::Array(Vec::new())),
     ])))
@@ -505,7 +503,6 @@ fn merge_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> St
         },
         "functionName": "documents:write",
         "args": {},
-        "resultHash": "result",
         "idPaths": [],
         "mutationTime": 1,
         "randomSeed": "seed",
@@ -543,24 +540,6 @@ fn rebase_push_result(mutation_id: &str) -> FunctionResult {
         ("inserts".to_owned(), Value::Array(Vec::new())),
         ("schedules".to_owned(), Value::Array(Vec::new())),
         ("uploads".to_owned(), Value::Array(Vec::new())),
-        ("revisions".to_owned(), Value::Array(Vec::new())),
-        ("merge".to_owned(), Value::Array(Vec::new())),
-        ("authoritative".to_owned(), Value::Array(Vec::new())),
-    ])))
-}
-
-fn conflict_push_result(mutation_id: &str) -> FunctionResult {
-    FunctionResult::Value(Value::Object(BTreeMap::from([
-        (
-            "mutationId".to_owned(),
-            Value::String(mutation_id.to_owned()),
-        ),
-        ("outcome".to_owned(), Value::String("conflict".to_owned())),
-        ("error".to_owned(), settlement_error("EMBEDDED_CONFLICT")),
-        ("inserts".to_owned(), Value::Array(Vec::new())),
-        ("schedules".to_owned(), Value::Array(Vec::new())),
-        ("uploads".to_owned(), Value::Array(Vec::new())),
-        ("revisions".to_owned(), Value::Array(Vec::new())),
         ("merge".to_owned(), Value::Array(Vec::new())),
         ("authoritative".to_owned(), Value::Array(Vec::new())),
     ])))
@@ -577,7 +556,6 @@ fn rejected_push_result(mutation_id: &str, code: &str) -> FunctionResult {
         ("inserts".to_owned(), Value::Array(Vec::new())),
         ("schedules".to_owned(), Value::Array(Vec::new())),
         ("uploads".to_owned(), Value::Array(Vec::new())),
-        ("revisions".to_owned(), Value::Array(Vec::new())),
         ("merge".to_owned(), Value::Array(Vec::new())),
         ("authoritative".to_owned(), Value::Array(Vec::new())),
     ])))
@@ -856,7 +834,6 @@ fn merge_witness_envelope_json(row_id: &str, witnesses: &serde_json::Value) -> S
         },
         "functionName": "documents:write",
         "args": {},
-        "resultHash": "result",
         "idPaths": [],
         "mutationTime": 1,
         "randomSeed": "seed",
@@ -864,10 +841,8 @@ fn merge_witness_envelope_json(row_id: &str, witnesses: &serde_json::Value) -> S
         "localSchedules": [],
         "inserts": [],
         "reads": [{
-            "kind": "point",
             "table": "documents",
             "rowId": row_id,
-            "plainHash": "plain:srv1",
             "merge": witnesses,
         }],
         "schedules": [],
@@ -892,7 +867,6 @@ fn merge_row_envelope_json(mutation_id: &str, commit_seq: i64, row_id: &str, has
         },
         "functionName": "documents:write",
         "args": {},
-        "resultHash": "result",
         "idPaths": [],
         "mutationTime": 1,
         "randomSeed": "seed",
@@ -935,7 +909,6 @@ fn applied_push_result_with_merge(
         ("inserts".to_owned(), Value::Array(Vec::new())),
         ("schedules".to_owned(), Value::Array(Vec::new())),
         ("uploads".to_owned(), Value::Array(Vec::new())),
-        ("revisions".to_owned(), Value::Array(Vec::new())),
         (
             "merge".to_owned(),
             Value::Array(vec![Value::Object(BTreeMap::from([

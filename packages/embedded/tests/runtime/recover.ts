@@ -156,7 +156,7 @@ function copy(file: string, name: string): string {
 
 type Refusal = {
   revId: string;
-  origin: "conflict" | "rejected";
+  origin: "rejected";
   createdAt: number;
   value: { owner: string; link?: string; body?: unknown; votes?: unknown } | undefined;
 };
@@ -254,7 +254,7 @@ describe("a refused write is kept on its device and restored as a new write", ()
         for (let index = 0; index < count; index += 1) {
           const refusal: Refusal = {
             revId: `rev:${index}`,
-            origin: tc.draw(gs.sampledFrom(["conflict", "rejected"] as const)),
+            origin: "rejected" as const,
             createdAt: index + 1,
             value: tc.draw(gs.booleans())
               ? {
@@ -318,7 +318,7 @@ describe("a refused write is kept on its device and restored as a new write", ()
         const keepsValue = tc.draw(gs.booleans());
         const refusal: Refusal = {
           revId: "rev:refused",
-          origin: tc.draw(gs.sampledFrom(["conflict", "rejected"] as const)),
+          origin: "rejected" as const,
           createdAt: 1,
           value: {
             owner,

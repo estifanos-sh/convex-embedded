@@ -1945,10 +1945,8 @@ fn witnessing(mutation_id: &str, row: &str) -> String {
     let mut envelope: JsonValue =
         serde_json::from_str(&replay_envelope_json(mutation_id, 1)).unwrap();
     envelope["reads"] = serde_json::json!([{
-        "kind": "point",
         "table": "t",
         "rowId": row,
-        "plainHash": "hash",
         "merge": [{ "field": "title", "epoch": 0 }],
     }]);
     envelope.to_string()

@@ -332,12 +332,12 @@ covers the kinds and the limits each write must respect.
 | `local.internalMutation`, `local.internalAction` | on the device only, as internal functions                            |
 | Convex's `query`, `mutation`, `action`           | on the deployment only                                               |
 
-A replicated mutation commits locally and resolves without waiting for the deployment. When it
-syncs, the deployment re-runs the handler on what it holds. Plain fields commit server-first: if
-a plain field the device read or wrote has moved since, the replay settles `EMBEDDED_CONFLICT`,
-the first committed value stands, and the device's version is kept as a revision. A replay the
-handler refuses settles `EMBEDDED_REJECTED` and is kept the same way. Collaborative fields merge
-and never conflict. Nothing a device wrote is dropped silently.
+A replicated mutation commits locally and resolves without waiting for the deployment, as a
+Convex optimistic update. When it syncs, the deployment re-runs the handler on what it holds, and
+that run is the truth: the device's rows take what it wrote, so for plain fields the later sync
+wins unless the handler reads and decides. A replay the handler throws on settles
+`EMBEDDED_REJECTED`, and the device keeps its version as a revision. Collaborative fields merge and
+never conflict.
 
 ## Client
 
@@ -402,7 +402,7 @@ export const { create, get, list, restore, remove } = revisions("notes");
 
 `create({ id })` keeps the row as it stands (a savepoint). `list({ where: { id }, paginationOpts })`
 and `get({ id, revId })` read what is kept, including every write the deployment refused (its
-`origin` is `conflict` or `rejected`). `restore({ id, revId })` writes a revision back over the
+`origin` is `rejected`). `restore({ id, revId })` writes a revision back over the
 row as an ordinary replicated mutation. All of them work offline.
 
 ## Files
@@ -479,7 +479,7 @@ export async function write(note: Id<"notes">, body: string): Promise<void> {
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `EMBEDDED_INVALID_ARGUMENT`                             | the call passed input the API does not accept                                             |
 | `EMBEDDED_INADMISSIBLE`                                 | a collaborative write broke a limit or merge law; `refusal` (an `AdmissionCode`) names it |
-| `EMBEDDED_CONFLICT`, `EMBEDDED_REJECTED`                | a synced write the deployment did not apply; a same-id retry answers the same code        |
+| `EMBEDDED_REJECTED`                                     | a synced write the deployment did not apply; a same-id retry answers the same code        |
 | `EMBEDDED_OFFLINE`, `EMBEDDED_HOSTED_INDETERMINATE`     | a hosted call could not run, or its outcome is unknown                                    |
 | `EMBEDDED_STORE_INCOMPATIBLE`                           | an incompatible version wrote the store; `reset()` it                                     |
 | `EMBEDDED_COMMIT_INDETERMINATE`, `EMBEDDED_STORE_ENDED` | durable storage failed; the store reopens and the call can be retried                     |

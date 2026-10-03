@@ -6,8 +6,8 @@ import { replicated } from "./embedded";
 const LOCK = "~";
 
 /**
- * The client state machine's plain write: `updatedAt` set to `value`. It reads the row's slug, so
- * a replay witnesses `slug` and `updatedAt`, and the handler refuses a missing or locked row.
+ * The client state machine's plain write: `updatedAt` set to `value`, refused on a missing or
+ * locked row, which a replay decides on the deployment's row.
  */
 export const set = replicated.mutation({
   args: { id: v.id("documents"), value: v.number() },

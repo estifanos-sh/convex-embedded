@@ -695,17 +695,15 @@ describe("browser demo pressure", () => {
     // Input typed against the epoch the restore replaced cannot stand on the restored history.
     // Which refusal it meets depends on when the device learns of the restore, so each is held
     // to its law rather than to an order: a group of the replaced epoch is refused
-    // `foreignEpoch`; a write whose reads the restore moved (a block it deleted) settles as the
-    // conflict it is and keeps the device's version; a later write naming a block only a refused
-    // write inserted names a row the deployment never held, which settles `EMBEDDED_REJECTED` as
-    // any unresolved row does. None of them rewrites the restored document.
+    // `foreignEpoch`; a write the deployment's handler refuses on what the restore left (a block
+    // it deleted), or one naming a block only a refused write inserted, settles
+    // `EMBEDDED_REJECTED`. None of them rewrites the restored document, and none is kept on the
+    // deployment.
     const probe = await readDemoProbe(typist);
     const displaced = probe.settlements.filter((settlement) => settlement.outcome !== "applied");
     for (const settlement of displaced) {
       expect(settlement.functionName, JSON.stringify(displaced)).toBe("documents:saveBody");
-      expect(["EMBEDDED_INADMISSIBLE", "EMBEDDED_CONFLICT", "EMBEDDED_REJECTED"]).toContain(
-        settlement.code,
-      );
+      expect(["EMBEDDED_INADMISSIBLE", "EMBEDDED_REJECTED"]).toContain(settlement.code);
       if (settlement.code === "EMBEDDED_INADMISSIBLE")
         expect(settlement.refusal).toBe("foreignEpoch");
       if (settlement.code === "EMBEDDED_REJECTED")
@@ -714,11 +712,9 @@ describe("browser demo pressure", () => {
     expect(last(probe.settlements, "settlement").outcome).toBe("applied");
     expect(pageFailures(typist)).toEqual([]);
     expectNoFault(typist, probe);
-    const conflicts = displaced.some((settlement) => settlement.code === "EMBEDDED_CONFLICT");
-    for (const revision of await deployment.listRetainedRevs(id)) {
-      expect(conflicts, "only a conflict keeps a version on the deployment").toBe(true);
-      expect(revision.origin).toBe("conflict");
-    }
+    expect(await deployment.listRetainedRevs(id), "a refused write stays on its device").toEqual(
+      [],
+    );
     await expectNoLoss(author, id);
   }, 300_000);
 

@@ -62,6 +62,17 @@ export const touch = embedded.replicated.mutation({
   },
 });
 
+/** Sets `a` on every unlocked row the run reads: a device that holds fewer rows writes fewer. */
+export const sweep = embedded.replicated.mutation({
+  args: { value: v.number() },
+  handler: async (ctx, { value }) => {
+    for (const row of await ctx.db.query("notes").collect()) {
+      if (!row.locked) await ctx.db.patch(row._id, { a: value });
+    }
+    return null;
+  },
+});
+
 export const remove = mutationGeneric({
   args: { id: v.id("notes") },
   handler: async (ctx, { id }) => await ctx.db.delete(id),

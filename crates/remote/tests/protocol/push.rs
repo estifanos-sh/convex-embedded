@@ -2,8 +2,8 @@ use remote::sync::Value;
 use serde_json::json;
 
 use remote::push::{
-    BaseVersion, MergeReadWitness, PushEnvelope, PushResponse, PushVerdict, RejectionCode,
-    ReplicaId, RuntimeWireIdentity,
+    MergeRead, MergeReadWitness, PushEnvelope, PushResponse, PushVerdict, RejectionCode, ReplicaId,
+    RuntimeWireIdentity,
 };
 use remote::RemoteError;
 
@@ -24,7 +24,6 @@ fn stored(patch: impl FnOnce(&mut serde_json::Value)) -> String {
         },
         "functionName": "documents:write",
         "args": {},
-        "resultHash": "result",
         "idPaths": [],
         "mutationTime": 1,
         "randomSeed": "seed",
@@ -98,8 +97,8 @@ fn unknown_missing_and_duplicated_fields_are_rejected() {
         stored(|value| value["commitSeq"] = json!(1.5)),
         stored(|value| {
             value["reads"] = json!([{
-                "kind": "point", "table": "documents", "rowId": "documents|1",
-                "plainHash": "plain", "merge": [{ "field": "body", "epoch": 1, "cursor": null }],
+                "table": "documents", "rowId": "documents|1",
+                "merge": [{ "field": "body", "epoch": 1, "cursor": null }],
             }]);
         }),
         stored(|value| value["merge"] = json!([])).replacen(
@@ -228,76 +227,11 @@ fn progress_request_carries_the_current_runtime_contract() {
 }
 
 #[test]
-fn commit_timestamp_witness_flags_round_trip_and_members_stay_local() {
+fn a_read_carries_its_collaborative_fields_and_omits_an_unknown_cursor() {
     let json = stored(|value| {
         value["reads"] = json!([{
-            "kind": "range",
-            "table": "issues",
-            "index": "by_stamp",
-            "equality": [{ "field": "stamp", "value": { "$integer": "/////////38=" }, "commitTs": true }],
-            "lower": { "field": "stamp", "value": 1, "inclusive": true, "commitTs": true },
-            "order": "asc",
-            "membersHash": "members",
-            "members": ["issues|1"],
-            "memberHashes": ["h"],
-        }]);
-    });
-    let envelope = PushEnvelope::decode(&json).unwrap();
-    let BaseVersion::Range(range) = &envelope.read_set[0] else {
-        panic!("expected range witness");
-    };
-    assert!(range.equality[0].commit_ts);
-    assert!(range.lower.as_ref().unwrap().commit_ts);
-
-    let range = &request(&json)["reads"][0];
-    assert_eq!(range["equality"][0]["commitTs"], json!(true));
-    assert_eq!(
-        range["equality"][0]["value"],
-        serde_json::Value::from(Value::Int64(i64::MAX))
-    );
-    assert!(range.get("members").is_none());
-    assert!(range.get("memberHashes").is_none());
-    assert!(range.get("upper").is_none());
-
-    let false_flag = stored(|value| {
-        value["reads"] = json!([{
-            "kind": "range", "table": "issues", "index": "by_stamp",
-            "equality": [{ "field": "stamp", "value": 1, "commitTs": false }],
-            "order": "asc", "membersHash": "m", "members": [], "memberHashes": [],
-        }]);
-    });
-    assert!(PushEnvelope::decode(&false_flag).is_err());
-}
-
-#[test]
-fn a_point_witness_sends_the_fields_it_covers() {
-    let narrowed = stored(|value| {
-        value["reads"] = json!([{
-            "kind": "point", "table": "documents", "rowId": "documents|1",
-            "plainHash": "plain:title", "fields": ["title"], "merge": [],
-        }]);
-    });
-    let point = &request(&narrowed)["reads"][0];
-    assert_eq!(point["plainHash"], "plain:title");
-    assert_eq!(point["fields"], json!(["title"]));
-
-    let whole = stored(|value| {
-        value["reads"] = json!([{
-            "kind": "point", "table": "documents", "rowId": "documents|1",
-            "plainHash": "plain:documents", "merge": [],
-        }]);
-    });
-    assert!(request(&whole)["reads"][0].get("fields").is_none());
-}
-
-#[test]
-fn point_witness_carries_declared_merge_fields_and_omits_an_unknown_cursor() {
-    let json = stored(|value| {
-        value["reads"] = json!([{
-            "kind": "point",
             "table": "documents",
             "rowId": "documents|1",
-            "plainHash": "plain:documents",
             "merge": [
                 { "field": "body", "epoch": 3, "cursor": "cursor:9" },
                 { "field": "votes", "epoch": 0 },
@@ -305,10 +239,9 @@ fn point_witness_carries_declared_merge_fields_and_omits_an_unknown_cursor() {
         }]);
     });
     let envelope = PushEnvelope::decode(&json).unwrap();
-    let BaseVersion::Point { merge, version, .. } = &envelope.read_set[0] else {
-        panic!("expected point witness");
+    let [MergeRead { merge, .. }] = envelope.read_set.as_slice() else {
+        panic!("expected one read");
     };
-    assert_eq!(version.to_bits(), 0);
     assert_eq!(
         merge,
         &[
@@ -341,7 +274,6 @@ fn failure_response(outcome: &str, error: &serde_json::Value) -> Value {
         "inserts": [],
         "schedules": [],
         "uploads": [],
-        "revisions": [],
         "merge": [],
         "authoritative": [],
     }))
@@ -380,7 +312,6 @@ fn an_inadmissible_rejection_decodes_with_its_typed_refusal() {
 #[test]
 fn structured_push_failure_codes_decode_to_closed_verdicts() {
     let cases = [
-        ("conflict", "EMBEDDED_CONFLICT", PushVerdict::Conflict),
         (
             "rejected",
             "EMBEDDED_REJECTED",
@@ -423,20 +354,14 @@ fn a_rejection_reason_is_carried_bounded_and_only_for_rejections() {
 #[test]
 fn malformed_or_unknown_push_failure_codes_are_rejected() {
     let cases = [
-        ("conflict", json!("not an object")),
-        ("conflict", json!({})),
-        ("conflict", json!({ "code": 7 })),
-        ("conflict", json!({ "code": "EMBEDDED_REJECTED" })),
-        ("rejected", json!({ "code": "EMBEDDED_CONFLICT" })),
-        ("rebase", json!({ "code": "EMBEDDED_CONFLICT" })),
+        ("rejected", json!("not an object")),
+        ("rejected", json!({})),
+        ("rejected", json!({ "code": 7 })),
+        ("rebase", json!({ "code": "EMBEDDED_REJECTED" })),
         ("rejected", json!({ "code": "CUT4_SEED" })),
         (
             "rejected",
             json!({ "code": "EMBEDDED_REJECTED", "reason": 7 }),
-        ),
-        (
-            "conflict",
-            json!({ "code": "EMBEDDED_CONFLICT", "reason": 7 }),
         ),
         (
             "rebase",
@@ -458,9 +383,15 @@ fn malformed_or_unknown_push_failure_codes_are_rejected() {
     }
     let applied_with_error = Value::try_from(json!({
         "mutationId": "m1", "outcome": "applied", "result": null,
-        "error": { "code": "EMBEDDED_CONFLICT" },
-        "inserts": [], "schedules": [], "uploads": [], "revisions": [], "merge": [], "authoritative": [],
+        "error": { "code": "EMBEDDED_REJECTED" },
+        "inserts": [], "schedules": [], "uploads": [], "merge": [], "authoritative": [],
     }))
     .unwrap();
     assert!(PushResponse::decode(&applied_with_error).is_err());
+    // Plain fields commit as the deployment's run leaves them; no outcome is a conflict.
+    assert!(PushResponse::decode(&failure_response(
+        "conflict",
+        &json!({ "code": "EMBEDDED_CONFLICT" })
+    ))
+    .is_err());
 }

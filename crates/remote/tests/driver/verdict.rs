@@ -68,9 +68,11 @@ fn identity_response_accepts_only_the_current_contract() {
     }
 }
 
+/// A row the deployment's run wrote that this device holds no row of is left to row sync: the
+/// settlement binds it to no local row and adopts nothing for it.
 #[test]
-fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared_envelope() {
-    let store = test_store("remote-authoritative-structural-address.db");
+fn an_authoritative_row_the_device_holds_none_of_is_left_to_row_sync() {
+    let store = test_store("remote-authoritative-unheld.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let driver = test_driver(store, TraceTransport { trace });
     let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
@@ -80,8 +82,6 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
         content: remote::push::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
         collaborative: None,
     });
-    let mut prepared = queued.clone();
-    prepared.after_images[0].row_id = "j575pnjjhzf95ze91djp5v26b188xreb".to_owned();
     let response = remote::push::PushResponse {
         mutation_id: "edit".to_owned(),
         verdict: remote::push::PushVerdict::Applied,
@@ -89,104 +89,36 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
         inserts: vec![],
         schedules: vec![],
         uploads: vec![],
-        revisions: vec![],
         merge: vec![],
-        authoritative: vec![],
-    };
-
-    assert_eq!(
-        remote::driver::verdict::local_id_for_authoritative(
-            &driver.db(),
-            &queued,
-            &prepared,
-            &response,
-            "issues",
-            "j575pnjjhzf95ze91djp5v26b188xreb",
-        )
-        .unwrap(),
-        AuthoritativeLocalAddress::Matched("issues|11111111111111111111111111111111".to_owned())
-    );
-
-    prepared.after_images.clear();
-    assert_eq!(
-        remote::driver::verdict::local_id_for_authoritative(
-            &driver.db(),
-            &queued,
-            &prepared,
-            &response,
-            "issues",
-            "j575pnjjhzf95ze91djp5v26b188xreb",
-        )
-        .unwrap(),
-        AuthoritativeLocalAddress::SoleDurable(
-            "issues|11111111111111111111111111111111".to_owned()
-        )
-    );
-
-    queued.after_images.clear();
-    assert_eq!(
-        remote::driver::verdict::local_id_for_authoritative(
-            &driver.db(),
-            &queued,
-            &prepared,
-            &response,
-            "issues",
-            "j575pnjjhzf95ze91djp5v26b188xreb",
-        )
-        .unwrap(),
-        AuthoritativeLocalAddress::AdoptHosted
-    );
-}
-
-#[test]
-fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
-    let store = test_store("remote-authoritative-ambiguous-address.db");
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let driver = test_driver(store, TraceTransport { trace });
-    let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
-    queued.after_images.push(remote::push::RevisionCandidate {
-        table: "issues".to_owned(),
-        row_id: "issues|11111111111111111111111111111111".to_owned(),
-        content: remote::push::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
-        collaborative: None,
-    });
-    let mut prepared = queued.clone();
-    prepared.after_images.clear();
-    let response = remote::push::PushResponse {
-        mutation_id: "edit".to_owned(),
-        verdict: remote::push::PushVerdict::Applied,
-        reason: None,
-        inserts: vec![],
-        schedules: vec![],
-        uploads: vec![],
-        revisions: vec![],
-        merge: vec![],
-        authoritative: [
-            ("j575pnjjhzf95ze91djp5v26b188xreb", "one"),
-            ("k175pnjjhzf95ze91djp5v26b188xreb", "two"),
-        ]
-        .into_iter()
-        .map(|(row_id, title)| remote::push::AuthoritativeChange::Put {
+        authoritative: vec![remote::push::AuthoritativeChange::Put {
             table: "issues".to_owned(),
-            row_id: row_id.to_owned(),
-            fields: serde_json::json!({ "title": title }),
-            plain_hash: format!("plain:{title}"),
-        })
-        .collect(),
+            row_id: "j575pnjjhzf95ze91djp5v26b188xreb".to_owned(),
+            fields: serde_json::json!({ "title": "swept" }),
+            plain_hash: "plain:swept".to_owned(),
+        }],
     };
-
-    let error = remote::driver::verdict::authoritative_projections(
-        &driver.db(),
-        &queued,
-        &prepared,
-        &response,
-        1,
-        None,
-    )
-    .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("ambiguous durable local address"));
+    assert_eq!(
+        remote::driver::verdict::local_id_for_authoritative(
+            &driver.db(),
+            &queued,
+            &response,
+            "issues",
+            "j575pnjjhzf95ze91djp5v26b188xreb",
+        )
+        .unwrap(),
+        None
+    );
+    assert_eq!(
+        remote::driver::verdict::authoritative_projections(
+            &driver.db(),
+            &queued,
+            &response,
+            1,
+            None
+        )
+        .unwrap(),
+        []
+    );
 }
 
 #[test]
@@ -240,7 +172,6 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
         },
         function: "documents:write".to_owned(),
         args: serde_json::Value::Null,
-        result_hash: "result".to_owned(),
         id_paths: Vec::new(),
         mutation_time_hlc: 1.0,
         rng_seed: "seed".to_owned(),
@@ -299,21 +230,4 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
             ("documents", "documents|plain"),
         ]),
     );
-    let plain = ("documents", "documents|plain");
-    let merge = ("documents", "documents|merge");
-    let none = BTreeMap::new();
-    let revised = BTreeMap::from([(
-        (plain.0.to_owned(), plain.1.to_owned()),
-        "rev:plain".to_owned(),
-    )]);
-    assert!(!rejected_target_should_retain(
-        &envelope, &none, plain, false
-    ));
-    assert!(rejected_target_should_retain(
-        &envelope, &none, merge, false
-    ));
-    assert!(rejected_target_should_retain(
-        &envelope, &revised, plain, false
-    ));
-    assert!(rejected_target_should_retain(&envelope, &none, plain, true));
 }

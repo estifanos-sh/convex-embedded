@@ -214,15 +214,10 @@ export const runtimeValidator = v.object({
   contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
 });
 
-/** The four ways a mutation settles, each over the same fields; a rebase never reaches the ledger. */
+/** The three ways a mutation settles, each over the same fields; a rebase never reaches the ledger. */
 function settlement<Fields extends PropertyValidators>(fields: Fields) {
   return v.union(
     v.object({ ...fields, outcome: v.literal("applied"), result: v.any() }),
-    v.object({
-      ...fields,
-      outcome: v.literal("conflict"),
-      error: v.object({ code: v.literal("EMBEDDED_CONFLICT"), reason: v.string().optional() }),
-    }),
     v.object({
       ...fields,
       outcome: v.literal("rejected"),
@@ -252,7 +247,6 @@ const settlementInputFields = {
   inserts: v.array(v.object({ ordinal: v.number(), table: v.string(), id: v.string() })),
   schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
   uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
-  revisions: v.array(v.object({ table: v.string(), rowId: v.string(), revId: v.string() })),
 };
 
 const [appliedSettlementInputValidator, ...failureSettlementInputMembers] =
@@ -292,26 +286,16 @@ export const commitRequestValidator = v.union(
   v.object({
     ...commitFields,
     kind: v.literal("apply"),
-    verification: v.union(
+    /** The collaborative fields the run read without writing, which must not have moved. */
+    witnesses: v.array(
       v.object({
-        kind: v.literal("ready"),
-        witnesses: v.array(
-          v.object({
-            table: v.string(),
-            rowId: v.string(),
-            field: v.string(),
-            epoch: v.number(),
-            cursor: v.string().optional(),
-            genesis: v.boolean(),
-          }),
-        ),
+        table: v.string(),
+        rowId: v.string(),
+        field: v.string(),
+        epoch: v.number(),
+        cursor: v.string().optional(),
+        genesis: v.boolean(),
       }),
-      v.object({
-        kind: v.literal("conflict"),
-        targets: v.array(v.object({ table: v.string(), rowId: v.string() })),
-        reason: v.string().optional(),
-      }),
-      v.object({ kind: v.literal("unsupported") }),
     ),
     settlement: appliedSettlementInputValidator,
     merge: v.array(mergeEffectValidator),
@@ -322,20 +306,6 @@ export const commitRequestValidator = v.union(
     ...commitFields,
     kind: v.literal("failure"),
     settlement: failureSettlementInputValidator,
-    /** When the device ran the refused write: the time its kept revisions carry on both sides. */
-    mutationTime: v.number().optional(),
-    /** The device's after-image of each row the refused replay wrote, collaborative values included. */
-    revisions: v.array(
-      v.union(
-        v.object({
-          content: v.literal("value"),
-          table: v.string(),
-          rowId: v.string(),
-          value: v.any(),
-        }),
-        v.object({ content: v.literal("deleted"), table: v.string(), rowId: v.string() }),
-      ),
-    ),
   }),
 );
 

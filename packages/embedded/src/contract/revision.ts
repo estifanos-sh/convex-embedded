@@ -5,7 +5,6 @@ import { mergeKindValidator } from "../component/model";
 /** Why a revision was taken. */
 export const revisionOriginValidator = v.union(
   v.literal("savepoint"),
-  v.literal("conflict"),
   v.literal("rejected"),
   v.literal("displaced"),
   v.literal("delete"),

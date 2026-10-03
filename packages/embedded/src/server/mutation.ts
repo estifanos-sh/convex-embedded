@@ -10,13 +10,9 @@ import type {
 } from "convex/server";
 
 import { settlementValidator } from "../component/model";
-import { canonicalResult } from "../contract/result";
 import { currentRuntime } from "../contract/wire";
 import { withEntropy } from "../lib/entropy";
-import { hashValue } from "../lib/hash";
-import { validatorIdReferences, validatorIdValues } from "../schema/id";
-import { validatorJson } from "../schema/meta";
-import { Capture } from "./capture";
+import { Capture, wireChange } from "./capture";
 import { EffectCursor } from "./effect";
 import { Edits } from "./edits";
 import type { Installation } from "./installation";
@@ -36,7 +32,7 @@ import {
 import type { MutationCtx } from "./replicated";
 import { RevisionCapture } from "./revision";
 import { Allocations } from "./allocation";
-import { inspectWitnesses } from "./witness";
+import { mergeWitnesses } from "./witness";
 import { Mirror } from "./mirror";
 
 /**
@@ -57,7 +53,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
   installation: Installation,
   definition: MutationDefinition<Ctx>,
 ): RegisteredMutation<Visibility, never, unknown> {
-  const { component, mergeFields, placements, manifest } = installation;
+  const { component, placements, manifest } = installation;
   // The overload typed the handler's context by the application's data model; the projected
   // context built here is dynamic, so the handler takes it as the generic one.
   const handler = definition.handler as MutationHandler;
@@ -65,10 +61,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
   if (args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded mutation arguments must be an object validator.");
   }
-  const returnsJson =
-    definition.returns === undefined
-      ? undefined
-      : validatorJson(asObjectValidator(definition.returns));
   if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
     throw new EmbeddedDefinitionError(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
   }
@@ -124,7 +116,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         authoredArgs,
         replay,
       );
-      const witnessState = await inspectWitnesses(ctx, capture, installation, replay.reads);
+      const witnesses = mergeWitnesses(ctx, installation, replay.reads);
       const mutationId = replay.mutationId;
       const effects = new EffectCursor(ctx, installation, capture, replay.merge);
       await effects.prepare();
@@ -180,21 +172,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         const lineage = replay.inserts[insert.ordinal]?.localId;
         if (lineage !== undefined) capture.lineages.inserted(insert.table, insert.id, lineage);
       }
-      // The carried effects are judged after the replay's own reads: a run whose reads moved can
-      // author inserts and edits the device's never did, and settles as the conflict it is.
       const verified = await effects
         .initializers(capture.initializers())
-        .then(async () => await effects.finish())
-        .catch(async (error: unknown) => {
-          if (!witnessState.conflict || replayFailureOf(error, true) !== null) throw error;
-          // A row only this run inserted is rolled back with it: the deployment never holds it,
-          // and no device row answers its id.
-          const inserted = new Set(capture.inserts().map(({ id }) => id));
-          const targets = (await capture.changes())
-            .filter(({ rowId }) => !inserted.has(rowId))
-            .map(({ table, rowId }) => ({ table, rowId }));
-          throw replayFailure("EMBEDDED_CONFLICT", targets, witnessState.reason);
-        });
+        .then(async () => await effects.finish());
       schedules.finish();
       uploads.finish();
       await revisions.finish();
@@ -204,33 +184,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const authoritative = changes.filter(
         (change) => !mergeOnlyRows.has(`${change.table}\u0000${change.rowId}`),
       );
-      // A plain read that moved is a conflict when the mutation wrote plain state from it: the
-      // device's row has to be re-rooted on what the deployment holds. A mutation that wrote only
-      // collaborative effects — a keystroke whose authorization read the row while another device
-      // retitled it — re-ran here against the current row and wrote nothing plain, so there is
-      // nothing to re-root and its effects stand.
-      const plainConflict = witnessState.conflict && authoritative.length > 0;
-      if (replay) {
-        const canonical = canonicalResult(
-          result ?? null,
-          mutationId,
-          capture.inserts(),
-          schedules.list(),
-          uploads.list(),
-          validatorIdReferences(returnsJson, result),
-          {},
-          new Map(Array.from(mergeFields, ([table, fields]) => [table, new Set(fields.keys())])),
-          validatorIdValues(validatorJson(args), authoredArgs),
-        );
-        const authoritativeResultHash = await hashValue(canonical);
-        if (authoritativeResultHash !== replay.resultHash) {
-          throw replayFailure(
-            witnessState.conflict ? "EMBEDDED_CONFLICT" : "EMBEDDED_DIVERGENCE",
-            changes,
-            witnessState.reason,
-          );
-        }
-      }
       assertExpectedInserts(replay.mutationId, replay.inserts, capture.inserts());
       const settlement = {
         mutationId,
@@ -239,7 +192,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         inserts: capture.inserts(),
         schedules: schedules.list().map((id, ordinal) => ({ ordinal, id })),
         uploads: uploads.list().map((url, ordinal) => ({ ordinal, url })),
-        revisions: [],
       };
       await fan(ctx, installation, capture);
       const committed = await ctx
@@ -255,24 +207,15 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
             tokenHash,
             runtime,
             ...(identity === null ? {} : { identity }),
-            verification: witnessState.unsupported
-              ? { kind: "unsupported" }
-              : plainConflict
-                ? {
-                    kind: "conflict",
-                    targets: changedTargets,
-                    ...(witnessState.reason === undefined ? {} : { reason: witnessState.reason }),
-                  }
-                : {
-                    kind: "ready",
-                    witnesses: witnessState.merge.filter(
-                      ({ table, rowId, field }) =>
-                        !revisions.hasRestore(table, rowId) &&
-                        !effects.carries(table, rowId, field),
-                    ),
-                  },
+            witnesses: witnesses.filter(
+              ({ table, rowId, field }) =>
+                !revisions.hasRestore(table, rowId) && !effects.carries(table, rowId, field),
+            ),
             settlement,
-            changes: authoritative,
+            changes: [
+              ...authoritative,
+              ...(await untouched(ctx, installation, replay.afterImages, changes)),
+            ],
             merge: effects.all(),
             lineages: replay.inserts.flatMap(({ ordinal, localId }) =>
               localId === undefined ? [] : [{ ordinal, lineage: localId }],
@@ -290,13 +233,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           );
         });
       // A group the handler's verbs no longer author is judged after the commit's own witnesses,
-      // and throwing here rolls that commit back: a replay whose reads moved settles as the
-      // conflict or rebase they are, and only one whose reads held is a group the device forged.
-      if (!verified) {
-        if (witnessState.conflict)
-          throw replayFailure("EMBEDDED_CONFLICT", changedTargets, witnessState.reason);
-        throw effects.mismatch();
-      }
+      // and throwing here rolls that commit back: a replay whose collaborative reads moved settles
+      // as the rebase it is, and only one whose reads held is a group the device forged.
+      if (!verified) throw effects.mismatch();
       await new Mirror(ctx, installation).write([...capture.initializers(), ...effects.all()]);
       return withCarriedEffectRows(replay.merge, committed);
     },
@@ -305,6 +244,29 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
     __embeddedHandler: definition.handler,
     __embeddedPlacement: "replicated" as const,
   });
+}
+
+/**
+ * Each row the device's run wrote that the deployment's run left as it was, as the deployment
+ * holds it: the device's optimistic write of it is replaced by what the deployment's run decided.
+ * A row the device inserted has no hosted id and is answered by the replay's own inserts.
+ */
+async function untouched(
+  ctx: GenericMutationCtx<GenericDataModel>,
+  installation: Installation,
+  afterImages: ReplayRequest["afterImages"],
+  changes: ReadonlyArray<{ table: string; rowId: string }>,
+): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {
+  const changed = new Set(changes.map(({ table, rowId }) => `${table}\u0000${rowId}`));
+  const rows: Array<Awaited<ReturnType<typeof wireChange>>> = [];
+  for (const { table, rowId } of afterImages) {
+    const key = `${table}\u0000${rowId}`;
+    const id = ctx.db.normalizeId(table, rowId);
+    if (id === null || changed.has(key)) continue;
+    changed.add(key);
+    rows.push(await wireChange(installation, table, rowId, await ctx.db.get(table, id)));
+  }
+  return rows;
 }
 
 /** Hands the rows the mutation wrote to the fan, which finds the pages they reach. */

@@ -533,7 +533,6 @@ const APPLIED = {
     inserts: [{ ordinal: 0, table: "documents", id: "documents:1" }],
     schedules: [],
     uploads: [],
-    revisions: [],
     merge: [],
     authoritative: [],
   },

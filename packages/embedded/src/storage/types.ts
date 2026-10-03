@@ -571,7 +571,6 @@ export interface RemoteTick {
   pullSnapshots: number;
   pushAccepted: number;
   pushAttempted: number;
-  pushConflicts: number;
   pushRebases: number;
   received: number;
   reconnected: boolean;
@@ -636,16 +635,6 @@ export type RemoteMutationSettlement =
       mutationId: string;
       functionName: string;
       outcome: "applied";
-      retainedRevisions: RemoteReroot[];
-      /** Milliseconds between dispatching the push and observing its verdict. */
-      hostedMs?: number;
-    }
-  | {
-      mutationId: string;
-      functionName: string;
-      outcome: "conflict";
-      code: "EMBEDDED_CONFLICT";
-      cause?: RemoteMutationCause;
       retainedRevisions: RemoteReroot[];
       /** Milliseconds between dispatching the push and observing its verdict. */
       hostedMs?: number;

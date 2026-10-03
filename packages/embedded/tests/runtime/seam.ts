@@ -19,7 +19,6 @@ import { Retained } from "../../src/runtime/cache";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
-import { canonicalResult } from "../../src/contract/result";
 import { pointerPart, validatorIdKinds, validatorIdReferences } from "../../src/schema/id";
 import { validatorJson } from "../../src/schema/meta";
 import { hostedId, isHostedIdShape, localIdForIndex, localIdForKey } from "../testkit/id";
@@ -532,28 +531,6 @@ describe("the argument seam", () => {
       .mutation("seam:touchNested", { groups: [{ refs: { "a/b": hosted } }] })
       .catch(() => undefined);
     expect(probe.ids).toEqual([id]);
-  });
-});
-
-describe("the result seam", () => {
-  test("a result id nested under a v.record is compared as its v.object twin is", () => {
-    const hosted = hostedId();
-    const value = [{ refs: { "a/b": hosted } }];
-    const normalize = (validator: GenericValidator): unknown =>
-      canonicalResult(
-        value,
-        "mutation-1",
-        [],
-        [],
-        [],
-        validatorIdReferences(validatorJson(validator), value),
-        {
-          "/0/refs/a~1b": hosted,
-        },
-      );
-    expect(normalize(v.array(v.object({ refs: v.record(v.string(), v.id("messages")) })))).toEqual(
-      normalize(v.array(v.object({ refs: v.object({ "a/b": v.id("messages") }) }))),
-    );
   });
 });
 

@@ -126,7 +126,6 @@ function remote(client: RuntimeClient, into: RemoteRecord[]): () => void {
       tick: {
         pushAttempted: number(span, "push.attempted"),
         pushAccepted: number(span, "push.accepted"),
-        pushConflicts: number(span, "push.conflicts"),
         pushFailed: number(span, "push.failed"),
         pushRebases: number(span, "push.rebases"),
       },
@@ -1321,7 +1320,6 @@ function documentFields(title: string): {
 interface RemoteTick {
   pushAccepted?: number;
   pushAttempted?: number;
-  pushConflicts?: number;
   pushFailed?: number;
   pushRebases?: number;
   received?: number;

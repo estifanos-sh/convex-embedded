@@ -117,8 +117,7 @@ export class RevisionCapture {
     );
     if (selected === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
-    if (selected.origin === "conflict" || selected.origin === "rejected")
-      return this.project(await this.invoked(ref, args));
+    if (selected.origin === "rejected") return this.project(await this.invoked(ref, args));
     const displaced = await this.current(args);
     const target = this.expectation(selected);
     if (!same(displaced, target)) {

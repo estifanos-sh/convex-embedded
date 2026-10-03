@@ -126,10 +126,10 @@ test("every failure a binding call answers crosses as a typed error", () => {
 });
 
 test("a settled rejection and an indeterminate hosted write carry their typed codes", () => {
-  const rejected = new MutationRejectedError("m1", "EMBEDDED_CONFLICT");
+  const rejected = new MutationRejectedError("m1", "EMBEDDED_DIVERGENCE");
   expect(rejected).toBeInstanceOf(EmbeddedError);
   expect(rejected).toMatchObject({
-    code: "EMBEDDED_CONFLICT",
+    code: "EMBEDDED_DIVERGENCE",
     name: "ConvexEmbeddedMutationRejectedError",
   });
   expect(new MutationRejectedError("m2", "application text")).toMatchObject({
@@ -138,7 +138,7 @@ test("a settled rejection and an indeterminate hosted write carry their typed co
   const inadmissible = new MutationRejectedError("m3", "EMBEDDED_INADMISSIBLE:limitExceeded");
   expect(inadmissible).toMatchObject({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" });
   expect(
-    new MutationRejectedError("m4", "EMBEDDED_CONFLICT:limitExceeded").refusal,
+    new MutationRejectedError("m4", "EMBEDDED_DIVERGENCE:limitExceeded").refusal,
   ).toBeUndefined();
   const hosted = new EmbeddedHostedWriteIndeterminateError("no answer");
   expect(hosted).toBeInstanceOf(EmbeddedError);

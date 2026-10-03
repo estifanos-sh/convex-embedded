@@ -262,7 +262,7 @@ impl PushLane {
             // already-sent suffix before pulling and preparing it again; dropping those
             // receivers would let a late hosted result poison the next attempt.
             self.replay = self.replay.discard_window();
-        } else if matches!(outcome, PushOutcome::Conflict | PushOutcome::Rejected) {
+        } else if outcome == PushOutcome::Rejected {
             self.replay = self.replay.invalidate_window();
         }
         Ok(())
@@ -570,56 +570,12 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
     if !map_id_paths_to_hosted(store, &mut envelope.args, &envelope.id_paths)? {
         return Ok(Prepared::Unresolved(envelope));
     }
-    let mut unresolved = false;
-    for base in &mut envelope.read_set {
-        match base {
-            crate::push::BaseVersion::Point {
-                table,
-                id,
-                version,
-                content_hash,
-                merge,
-                ..
-            } => {
-                let local_id = local_id_of(store, table, id)?;
-                if let Some(projection) = store.remote().doc().read(table, &local_id)? {
-                    if projection.server_base.as_deref() == Some(content_hash.as_str())
-                        && projection.logical_clock.is_finite()
-                        && projection.logical_clock > *version
-                    {
-                        *version = projection.logical_clock;
-                    }
-                }
-                refresh_merge_witnesses(store, table, &local_id, merge)?;
-                if let Some(hosted) = hosted_id_of(store, &local_id)? {
-                    *id = hosted;
-                }
-            }
-            crate::push::BaseVersion::Range(range) => {
-                for member in &mut range.members {
-                    if let Some(hosted) = hosted_id_of(store, member)? {
-                        *member = hosted;
-                    } else if is_unresolved_local_id(member) {
-                        unresolved = true;
-                    }
-                }
-                if range.members.len() != range.member_hashes.len() {
-                    return Err(RemoteError::protocol(
-                        "range witness member hashes are incomplete",
-                    ));
-                }
-                let digest = range
-                    .members
-                    .iter()
-                    .zip(range.member_hashes.iter())
-                    .map(|(id, hash)| serde_json::json!({ "id": id, "hash": hash }))
-                    .collect::<Vec<_>>();
-                range.members_hash = codec::sha256_value(&serde_json::Value::Array(digest))?;
-            }
+    for read in &mut envelope.read_set {
+        let local_id = local_id_of(store, &read.table, &read.id)?;
+        refresh_merge_witnesses(store, &read.table, &local_id, &mut read.merge)?;
+        if let Some(hosted) = hosted_id_of(store, &local_id)? {
+            read.id = hosted;
         }
-    }
-    if unresolved {
-        return Ok(Prepared::Unresolved(envelope));
     }
     for effect in &mut envelope.merge {
         let local_id = local_id_of(store, &effect.table, &effect.row_id)?;
@@ -632,6 +588,7 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
             effect.row_id = hosted;
         }
     }
+    let mut unresolved = false;
     for checkpoint in &mut envelope.revision_checkpoints {
         if let Some(revision) = &mut checkpoint.revision {
             if !map_id_paths_to_hosted(store, revision, &checkpoint.id_paths)? {
@@ -679,7 +636,7 @@ fn bind_after_images(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remo
     Ok(())
 }
 
-/// Re-witness a point read's merge fields from the local manifest at dispatch.
+/// Re-witness a read's merge fields from the local manifest at dispatch.
 ///
 /// A witness states what this replica had integrated for the field when the group was
 /// authored; the hosted replay rebases when a foreign effect sits past it. The group itself

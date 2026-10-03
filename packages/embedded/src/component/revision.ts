@@ -119,7 +119,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   ) {
     // A refused write keeps its values, collaborative ones included, and is restored by writing
     // them again; a savepoint keeps its fields' checkpoints.
-    const inline = args.origin === "conflict" || args.origin === "rejected";
+    const inline = args.origin === "rejected";
     const snapshots = inline ? [] : (args.snapshots ?? (await this.#live(args.table, args.rowId)));
     if (snapshots.length > MAX_MERGE_FIELDS_PER_ROW)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision has too many merge fields.");

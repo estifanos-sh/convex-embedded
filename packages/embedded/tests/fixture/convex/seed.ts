@@ -13,16 +13,6 @@ function commitRequest(request: CommitRequest): CommitRequest {
   return request;
 }
 
-const revisionValidator = v.union(
-  v.object({
-    content: v.literal("value"),
-    table: v.string(),
-    rowId: v.string(),
-    value: v.any(),
-  }),
-  v.object({ content: v.literal("deleted"), table: v.string(), rowId: v.string() }),
-);
-
 export const commit = mutation({
   args: {
     identityKey: v.string(),
@@ -30,13 +20,7 @@ export const commit = mutation({
     commitSeq: v.int64(),
     consumedSeq: v.int64(),
     mutationId: v.string(),
-    outcome: v.union(
-      v.literal("applied"),
-      v.literal("conflict"),
-      v.literal("rejected"),
-      v.literal("rebase"),
-    ),
-    revisions: v.array(revisionValidator),
+    outcome: v.union(v.literal("applied"), v.literal("rejected"), v.literal("rebase")),
   },
   returns: v.any(),
   handler: async (ctx, args) => {
@@ -45,7 +29,6 @@ export const commit = mutation({
       inserts: [],
       schedules: [],
       uploads: [],
-      revisions: [],
     };
     const identity = {
       identity: args.identityKey,
@@ -67,7 +50,7 @@ export const commit = mutation({
         request: commitRequest({
           ...identity,
           kind: "apply",
-          verification: { kind: "ready", witnesses: [] },
+          witnesses: [],
           settlement: { ...common, outcome: args.outcome, result: null },
           changes: [],
           merge: [],
@@ -75,18 +58,15 @@ export const commit = mutation({
       });
     }
     const settlement =
-      args.outcome === "conflict"
-        ? { ...common, outcome: args.outcome, error: { code: "EMBEDDED_CONFLICT" as const } }
-        : args.outcome === "rebase"
-          ? { ...common, outcome: args.outcome, error: { code: "EMBEDDED_REBASE" as const } }
-          : { ...common, outcome: args.outcome, error: { code: "EMBEDDED_REJECTED" as const } };
+      args.outcome === "rebase"
+        ? { ...common, outcome: args.outcome, error: { code: "EMBEDDED_REBASE" as const } }
+        : { ...common, outcome: args.outcome, error: { code: "EMBEDDED_REJECTED" as const } };
     return await ctx.runMutation(components.embedded.protocol.commit as any, {
       request: commitRequest({
         ...identity,
         kind: "failure",
         settlement,
         changes: [],
-        revisions: args.revisions,
       }),
     });
   },

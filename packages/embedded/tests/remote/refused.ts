@@ -45,17 +45,16 @@ async function openClient(directory: string, online = true): Promise<ConvexEmbed
 
 /**
  * A refused write is recovered on every device: one device's offline rename and title insert is
- * refused on replay, as a conflict (another device renamed the row) or as a rejection (another
- * device locked it, and the handler refuses a locked row). The device lists the refusal, restores
- * it online or offline, and the deployment replays the restore, from its own copy of a conflict
- * and from the revision the push carries for a rejection it never held. Every device and the
- * deployment converge on the restored row, the device lists the revision `active`, and a conflict
- * is `active` on the other device too while a rejection never reaches it.
+ * refused on replay, because another device locked the row and the handler refuses a locked row
+ * on the deployment's run. The device lists the refusal, the deployment and the other device never
+ * hold it, and the device restores it online or offline; the deployment replays the restore from
+ * the revision the push carries. Every device and the deployment converge on the restored row, and
+ * the device lists the revision `active`.
  */
 test("a refused write listed, restored and replayed converges on every device", async () => {
   const hosted = new ConvexHttpClient(remoteUrl);
   await hegel.testAsync(async (tc) => {
-    const origin = tc.draw(gs.sampledFrom(["conflict", "rejected"] as const));
+    const origin = "rejected";
     const text = tc.draw(gs.text({ alphabet: "abc", maxSize: 3 }));
     const suffix = tc.draw(gs.text({ alphabet: "xyz", minSize: 1, maxSize: 3 }));
     const offline = tc.draw(gs.booleans());
@@ -124,7 +123,7 @@ test("a refused write listed, restored and replayed converges on every device", 
       await close(left);
       await right.mutation(api.documents.write, {
         id: theirs,
-        slug: origin === "rejected" ? `locked-${suffix}` : `b-${suffix}`,
+        slug: `locked-${suffix}`,
       });
       await waitUntil(
         () => read(hosted),
@@ -145,6 +144,11 @@ test("a refused write listed, restored and replayed converges on every device", 
         `the ${origin} revision on its device`,
       );
       if (refused === undefined) throw new Error("no refused revision");
+      const denied = await hosted.query(list, {
+        where: { id: shared },
+        paginationOpts: page,
+      });
+      expect(denied.page.map((revision) => revision.revId)).not.toContain(refused.revId);
       // The settlement re-roots the row on what the deployment holds; the restore follows it.
       const authoritative = (await read(hosted))?.slug;
       await waitUntil(
@@ -187,15 +191,7 @@ test("a refused write listed, restored and replayed converges on every device", 
       watches.push(
         right.watch(list, { where: { id: theirs }, paginationOpts: page }).onUpdate(() => {}),
       );
-      if (origin === "conflict") {
-        await waitUntil(
-          () => listed(right),
-          (revision) => revision?.status === "active",
-          "the restored conflict active on the other device",
-        );
-      } else {
-        expect(await listed(right)).toBeUndefined();
-      }
+      expect(await listed(right)).toBeUndefined();
     } finally {
       for (const stop of watches) stop();
       await Promise.all(opened.map((client) => client.close()));

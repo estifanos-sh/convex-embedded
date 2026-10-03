@@ -3323,7 +3323,6 @@ impl Cause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Applied,
-    Conflict,
     Rejected,
 }
 
@@ -3331,15 +3330,13 @@ impl Outcome {
     pub fn encode(&self, out: &mut Writer) {
         out.u64(match self {
             Self::Applied => 0,
-            Self::Conflict => 1,
-            Self::Rejected => 2,
+            Self::Rejected => 1,
         });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(3)? {
+        Ok(match input.tag(2)? {
             0 => Self::Applied,
-            1 => Self::Conflict,
             _ => Self::Rejected,
         })
     }
@@ -3349,16 +3346,14 @@ impl Outcome {
     pub fn text(self) -> &'static str {
         match self {
             Self::Applied => "applied",
-            Self::Conflict => "conflict",
             Self::Rejected => "rejected",
         }
     }
 
     #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
     pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(2)) {
+        match tc.draw(gs::integers::<u64>().max_value(1)) {
             0 => Self::Applied,
-            1 => Self::Conflict,
             _ => Self::Rejected,
         }
     }
@@ -3483,7 +3478,6 @@ pub struct Tick {
     pub pull_diagnostics: u32,
     pub push_accepted: u32,
     pub push_attempted: u32,
-    pub push_conflicts: u32,
     pub push_rebases: u32,
     pub push_failed: u32,
     pub pushed: u32,
@@ -3525,7 +3519,6 @@ impl Tick {
         out.u32(self.pull_diagnostics);
         out.u32(self.push_accepted);
         out.u32(self.push_attempted);
-        out.u32(self.push_conflicts);
         out.u32(self.push_rebases);
         out.u32(self.push_failed);
         out.u32(self.pushed);
@@ -3577,7 +3570,6 @@ impl Tick {
             pull_diagnostics: input.u32()?,
             push_accepted: input.u32()?,
             push_attempted: input.u32()?,
-            push_conflicts: input.u32()?,
             push_rebases: input.u32()?,
             push_failed: input.u32()?,
             pushed: input.u32()?,
@@ -3619,7 +3611,6 @@ impl Tick {
             pull_diagnostics: tc.draw(gs::integers::<u32>()),
             push_accepted: tc.draw(gs::integers::<u32>()),
             push_attempted: tc.draw(gs::integers::<u32>()),
-            push_conflicts: tc.draw(gs::integers::<u32>()),
             push_rebases: tc.draw(gs::integers::<u32>()),
             push_failed: tc.draw(gs::integers::<u32>()),
             pushed: tc.draw(gs::integers::<u32>()),
