@@ -2,6 +2,7 @@ import { u64be } from "../../merge/bytes.js";
 import {
   type Clock,
   ClockTrie,
+  type ContextLeaf,
   MAX_CHANGES,
   MissingNode,
   type Paths,
@@ -104,16 +105,35 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The witness a group `actor` authors on `clock`, the field's whole clock, carries: against the
-   * actor's own previous group, read back from the context its row names, so it names only what
-   * the field placed since. `undefined` when the actor has no previous group here, and the clock
-   * describes the context its own way.
+   * The witness a group `actor` authors on `clock`, the field's whole clock, carries: against
+   * whichever base leaves the fewest changes — the actor's own previous group or the group placed
+   * highest, each read back from the context its row names — as `Clock.witness` chooses on a
+   * device. `undefined` when neither leaves at most `MAX_CHANGES`.
    */
   async witness(clock: Clock, actor: Uint8Array): Promise<Witness | undefined> {
     const current = clock.context.trie();
-    const own = current.get(actor);
-    if (own === undefined) return undefined;
-    const id = `${hex(actor)}:${own.counter}`;
+    let best: Witness | undefined;
+    let limit = MAX_CHANGES;
+    const leaves = [current.get(actor), await this.run(() => current.highest())];
+    for (const leaf of leaves) {
+      if (leaf === undefined) continue;
+      const base = await this.#base(leaf);
+      if (base === undefined) continue;
+      await this.comparison(current, base);
+      const changes = await this.run(() => current.changes(base, limit));
+      if (changes === undefined || (best !== undefined && changes.length >= limit)) continue;
+      limit = changes.length;
+      best = new Witness(
+        concat(leaf.actor, u64be(leaf.counter)),
+        changes.map(({ actor: changed, counter }) => ({ actor: changed, counter })),
+      );
+    }
+    return best;
+  }
+
+  /** The downset of the group `leaf` names: the context its row stands on, and the group itself. */
+  async #base(leaf: ContextLeaf): Promise<ClockTrie | undefined> {
+    const id = `${hex(leaf.actor)}:${leaf.counter}`;
     const group = await this.#ctx.db
       .query("groups")
       .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
@@ -130,15 +150,8 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
       .unique();
     if (row === null) return undefined;
     const cut = ClockTrie.stored(new Uint8Array(row.trie), this.paths);
-    await this.walks(cut, [actor]);
-    const base = await this.run(() => cut.with(own));
-    await this.comparison(current, base);
-    const changes = await this.run(() => current.changes(base, MAX_CHANGES));
-    if (changes === undefined) return undefined;
-    return new Witness(
-      concat(actor, u64be(own.counter)),
-      changes.map(({ actor: changed, counter }) => ({ actor: changed, counter })),
-    );
+    await this.walks(cut, [leaf.actor]);
+    return await this.run(() => cut.with(leaf));
   }
 
   /**

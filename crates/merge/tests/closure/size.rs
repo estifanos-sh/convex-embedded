@@ -220,3 +220,49 @@ fn a_witness_past_its_change_bound_is_not_a_frame() {
     )
     .is_err());
 }
+
+/// A device that has seen `heads` writers each authoring on nothing.
+fn antichain(heads: u64) -> Engine {
+    let mut device = engine();
+    for index in 0..heads {
+        deliver(&mut device, &author(&engine(), actor(index), 0));
+    }
+    device
+}
+
+/// The group `actor` authors at `counter` on everything `engine` holds, or why it cannot.
+fn authored(engine: &Engine, actor: [u8; 16]) -> Result<Vec<u8>, merge::EncodeError> {
+    encode_group(
+        &GroupHeader {
+            lineage: LINEAGE,
+            actor,
+            counter: 0,
+            epoch: 1,
+            context_root: engine.context_root().expect("a root"),
+            witness: engine.context_witness(&actor).expect("a witness"),
+        },
+        &[AuthoredOperation::MapAssign {
+            container: None,
+            key: "k".to_owned(),
+            value: CanonicalValue::Null,
+        }],
+    )
+}
+
+/// A writer authors while some base it can name — its own previous group, or the group placed
+/// highest — leaves at most `MAX_CHANGES` heads past it; past that its group is refused
+/// `limitExceeded` (`EncodeError::TooManyChanges`), as a hosted edit is.
+#[test]
+fn a_writer_past_a_witness_change_bound_cannot_author() {
+    let heads = u64::try_from(MAX_CHANGES).expect("fits");
+    let at_bound = antichain(heads + 1);
+    let frame = authored(&at_bound, actor(heads + 1)).expect("authors at the bound");
+    let group = decode_group(&frame).expect("decodes");
+    assert_eq!(group.witness.changes.len(), MAX_CHANGES);
+
+    let past = antichain(heads + 2);
+    assert_eq!(
+        authored(&past, actor(heads + 2)),
+        Err(merge::EncodeError::TooManyChanges)
+    );
+}

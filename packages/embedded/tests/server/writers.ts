@@ -142,3 +142,44 @@ test("a witness at its change bound is admitted within one transaction", async (
   expect(cost.documentsRead).toBeLessThanOrEqual(3 * MAX_CHANGES);
   expect(cost.documentsWritten).toBeLessThanOrEqual(2 * MAX_CHANGES);
 });
+
+/**
+ * `heads` writers each push once on nothing, so the field holds an antichain that wide, and a
+ * device has seen every one of them.
+ */
+async function antichain(heads: number) {
+  const host = new Host();
+  const lineage = await finalLineage(at.table, at.rowId, at.field);
+  const devices = new Devices(lineage);
+  const effects: MergeEffect[] = [];
+  for (let index = 0; index < heads; index += 1)
+    effects.push(await new Devices(lineage).author(actor(index), 0n));
+  for (let start = 0; start < effects.length; start += 128) {
+    const batch = effects.slice(start, start + 128);
+    expect((await host.push(batch)).result.outcome).toBe("applied");
+  }
+  for (const effect of effects) devices.adopt(effect);
+  return { host, devices };
+}
+
+/**
+ * A witness names a base and at most `MAX_CHANGES` actors past it. A writer that has seen more
+ * concurrent heads than that past every base it can name — its own previous group, or the group
+ * placed highest — is refused `limitExceeded`, on a device and in a hosted edit alike; one at the
+ * bound authors on the highest group.
+ */
+test("a writer past a witness's change bound is refused limitExceeded, on a device and hosted", async () => {
+  const at_bound = await antichain(MAX_CHANGES + 1);
+  await expect(at_bound.devices.author(actor(MAX_CHANGES + 1), 0n)).resolves.toBeDefined();
+  await expect(
+    at_bound.host.edit(at, "doc", async (editor) => editor.assign({ key: "k", value: 1 })),
+  ).resolves.toBeDefined();
+
+  const past = await antichain(MAX_CHANGES + 2);
+  await expect(past.devices.author(actor(MAX_CHANGES + 2), 0n)).rejects.toMatchObject({
+    code: "limitExceeded",
+  });
+  await expect(
+    past.host.edit(at, "doc", async (editor) => editor.assign({ key: "k", value: 1 })),
+  ).rejects.toMatchObject({ data: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" } });
+});

@@ -10,7 +10,8 @@ import { hostedError } from "../../lib/error";
  * different order still reads the same field.
  */
 
-import { Clock, type Context, type Paths, type Witness } from "../../merge/clock.js";
+import { Clock, type Context, MAX_CHANGES, type Paths, type Witness } from "../../merge/clock.js";
+import { inadmissible } from "../../merge/inadmissible.js";
 import {
   Checkpoint,
   Frame,
@@ -757,6 +758,9 @@ export class FieldEngine implements History {
     operations: readonly AuthoredOperation[],
     witness: Witness = clock.witness(hex(actor)),
   ): Frame {
+    // One witness names at most `MAX_CHANGES` actors past its base; a context with more heads
+    // past every base the writer can name cannot be authored on (AGENTS.md, "Admission laws").
+    if (witness.changes.length > MAX_CHANGES) throw inadmissible("limitExceeded");
     return new Frame(
       {
         groupId: groupId(actor, counter),

@@ -363,14 +363,23 @@ path it arrives by; every ingest path in both languages gives it the same code.
 
 - Identity: a refusal claims no identity. A refused frame leaves nothing held under its group id,
   so a later frame with that id is judged on its own bytes.
-- Precedence: a context leaf naming a frame later in the same update is `dependencyCycle`; else a
-  leaf naming the group itself or a later group of its actor is `selfDependency`, whatever else the
-  context names; else a gap in the actor's counters is `actorChain`.
-- Context: a root must digest the leaves its frame carries, at the frame's epoch. A group whose
-  leaves name a group not yet placed is withheld; once every one is placed, its context resolves or
-  the group is `contextMismatch`. A path that trusts a checkpoint's placement still checks each
-  root against its leaves; hydration replays only frames the store verified when it first held
-  them and hashes nothing.
+- Witness: a frame carries its context as a witness, never as the whole clock: a base (nothing, or
+  one group, which stands for everything that group saw and the group itself) and the actors past
+  it, each through a counter, strictly ascending and never below the base. It is not part of the
+  group's identity, and heights are derived, never carried. A witness names at most `MAX_CHANGES`
+  (1024) actors past its base, so a frame naming more is `limitExceeded` on every path. That is a
+  limit, not a fault to retry: a writer whose context holds more concurrent heads past every base
+  it can name (its own previous group, or the group placed highest) cannot author until a group
+  that saw them lands, and its edit is refused `limitExceeded` on a device and in a hosted edit
+  alike (`crates/merge/tests/closure/size.rs`, `tests/server/writers.ts`).
+- Precedence: a witness naming a frame later in the same update is `dependencyCycle`; else one
+  naming the group itself or a later group of its actor is `selfDependency`, whatever else it
+  names; else a gap in the actor's counters is `actorChain`.
+- Context: a root must digest the context its witness resolves to, at the frame's epoch and
+  under its field's lineage. A group whose witness names a group not yet placed is withheld; once
+  every one is placed, its context resolves or the group is `contextMismatch`. A path that trusts
+  a checkpoint's placement still checks each root against its witness; hydration replays only
+  frames the store verified when it first held them and hashes nothing.
 - Empty: an update carries at least one frame; empty bytes are `truncated` on every path.
 - Requirements: a requirement is judged against the field before its own group lands, so evidence
   the group itself contributes never holds; authoring refuses it as `requirementNotHeld`.
