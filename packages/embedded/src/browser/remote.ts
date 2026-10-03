@@ -97,6 +97,7 @@ export class WorkerRemote {
   private key?: string;
   private connectTimeoutMs = 30_000;
   private localStop?: () => void;
+  private partitionStop?: () => void;
   private pullDisarm?: () => void;
   /** Whether the loop's last turn failed and it now waits out the backoff before the next. */
   private backoff = false;
@@ -824,6 +825,9 @@ export class WorkerRemote {
       },
     );
     this.control = control;
+    // A store that moved to another identity partition replicates it from a fresh start, as a
+    // runtime opened on that partition would.
+    this.partitionStop = host.runner.remote?.partition?.subscribe(() => void this.reset());
     this.localStop = host.trace.subscribe((span) => {
       if (Trace.commit(span)?.source !== "local") return;
       this.pending = undefined;
@@ -849,6 +853,8 @@ export class WorkerRemote {
 
   /** Lets go of what the loop holds outside its control: the commit subscription and the lane. */
   private release(): void {
+    this.partitionStop?.();
+    this.partitionStop = undefined;
     this.localStop?.();
     this.localStop = undefined;
     this.pullDisarm?.();

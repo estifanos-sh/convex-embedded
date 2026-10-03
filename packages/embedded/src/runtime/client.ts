@@ -162,6 +162,11 @@ interface ClientState {
   close: () => Promise<void>;
   /** Stops listening to a runner another owner built, leaving it to reset its own store. */
   release?: () => void;
+  /**
+   * Starts the replication session again under the current token provider, where the client
+   * replicates in this realm; the new session negotiates the identity and moves the partition.
+   */
+  restart?: () => void;
   runner: Runner;
 }
 
@@ -246,7 +251,7 @@ export class EmbeddedClient {
       this.authState.onChange = onChange;
       this.hostedClient?.setAuth(fetchToken);
       const generation = ++this.authGeneration;
-      if (this.opened) this.refreshIdentity(generation).catch(() => undefined);
+      if (this.opened) this.renegotiate(generation);
     },
     clear: () => {
       this.ensureNotClosed();
@@ -763,23 +768,45 @@ export class EmbeddedClient {
       throw error;
     }
     let loop: Replication | undefined;
+    let stopPartition: (() => void) | undefined;
+    let restart: (() => void) | undefined;
     try {
       await this.readCachedIdentity(runner, this.authGeneration);
       if (hosted !== undefined) {
         const remote = store.remote;
         opening.event("remote-attach");
-        let attached = false;
+        // The token provider the attached session authenticates with. A session authenticates as
+        // one identity: one that took a new provider's token would push the pending writes of the
+        // partition it was started for under another identity.
+        let attached: { token: AuthTokenFetcher | undefined } | undefined;
+        let moved = false;
+        // A store that moved to another identity partition replicates it from a fresh attach, as
+        // an open on that partition would.
+        stopPartition = runner.remote?.partition?.subscribe(() => {
+          moved = true;
+          loop?.wake(true);
+        });
+        restart = () => loop?.wake(true);
         // The loop attaches the surface on its first turn: an attach that fails backs off and
         // retries as a failed pull does, and a tick delivered while attaching is consumed.
         loop = new Replication(
           remote,
           runner,
           async () => {
-            if (!attached) {
+            if (attached && (moved || attached.token !== this.authState.fetchToken)) {
+              await remote.close();
+              attached = undefined;
+            }
+            moved = false;
+            // A client closing while this turn detached closes the surface itself; starting it
+            // again here would leave a session the close never stops.
+            if (loop?.state === "stopped") return;
+            if (attached === undefined) {
+              const token = this.authState.fetchToken;
               try {
                 await remote.start({
                   auth: async (request) =>
-                    (await this.authState.fetchToken?.({
+                    (await token?.({
                       forceRefreshToken: request?.forceRefreshToken ?? false,
                     })) ?? null,
                   contractId: CURRENT_WIRE_CONTRACT_ID,
@@ -795,7 +822,7 @@ export class EmbeddedClient {
                 await remote.close().catch(() => undefined);
                 throw error;
               }
-              attached = true;
+              attached = { token };
             }
             if (!(await this.refreshIdentity(this.authGeneration))) {
               throw new EmbeddedError(
@@ -815,6 +842,7 @@ export class EmbeddedClient {
       }
     } catch (error) {
       this.tracer.close(opening, error);
+      stopPartition?.();
       await Promise.all([loop?.stop(), store.remote.close().catch(() => undefined)]);
       await store.close();
       throw error;
@@ -823,10 +851,12 @@ export class EmbeddedClient {
     this.tracer.close(opening);
     return {
       close: async () => {
+        stopPartition?.();
         runner.close?.();
         await Promise.all([loop?.stop(), store.remote.close().catch(() => undefined)]);
         await store.close();
       },
+      restart,
       runner,
     };
   }
@@ -987,6 +1017,16 @@ export class EmbeddedClient {
     if (this.authState.fetchToken) client.setAuth(this.authState.fetchToken);
     this.hostedClient = client;
     return client;
+  }
+
+  /** Negotiates the identity a new token provider names, in a session that authenticates with it. */
+  private renegotiate(generation: number): void {
+    this.current()
+      .then(async ({ restart }) => {
+        if (restart === undefined) await this.refreshIdentity(generation);
+        else restart();
+      })
+      .catch(() => undefined);
   }
 
   private refreshIdentity(generation: number): Promise<boolean> {

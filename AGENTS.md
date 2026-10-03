@@ -317,6 +317,15 @@ rejects.
   field, and every partition converges with the deployment. Resetting a partition drops its
   bindings with its rows (`crates/storage/tests/field/reference.rs`
   `every_identity_partition_keeps_replicating_every_field`).
+- Partition switch: a mid-session `client.auth.set` or `clear` that moves the store to another
+  partition leaves the client as an open on that partition would. Every watch and page re-reads
+  that partition's rows, and nothing of the partition it left (rows, results, merge previews) is
+  served. Replication restarts there: a replication session authenticates with the one token
+  provider it started under, so an auth change starts a new session, and a session that moved the
+  partition is replaced by one started on it (its replica, pulls and pushes). A write the left
+  partition holds unpushed stays with it and lands once, under the identity it was made under.
+  An application holding state across the move (an open document) drops it when the move is
+  accepted, as it would on open (`packages/embedded/tests/remote/identity.ts`).
 - Row deletion: deleting a row detaches its fields; their history is kept for the revisions that
   can restore the row, nothing renders or pulls it, and a group that reaches it is `targetNotLive`.
   Values in other rows that name it are application data and never cascade.

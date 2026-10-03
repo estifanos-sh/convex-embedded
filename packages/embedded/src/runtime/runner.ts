@@ -94,6 +94,11 @@ export interface Runner {
       write(): Promise<void>;
     };
     readonly wake?: Source<void>;
+    /**
+     * The identity partition the store moved to. Replication restarts there as it would on open:
+     * every pull, push and subscription of the partition it left belongs to that partition.
+     */
+    readonly partition?: Source<string>;
   };
   watch(
     ref: FunctionReference,
@@ -193,6 +198,7 @@ export class LocalRunner implements Runner {
   private readonly mutations: Mutations;
   private readonly pump: Pump | undefined;
   private readonly wakes = new Signal<void>(undefined);
+  private readonly partitions = new Signal<string>("");
 
   constructor(
     modules: ModuleMap,
@@ -232,18 +238,36 @@ export class LocalRunner implements Runner {
     read: () => this.partition().read(),
     write: (identityKey) =>
       this.core.queue(async () => {
+        const left = (await this.partition().read())?.identityKey;
         await this.partition().write(identityKey);
         this.invalidate(
           this.storeSchema.tables.map((table) => table.name),
           "local",
         );
+        if (left !== identityKey) this.partitions.write(identityKey);
       }),
   };
 
   readonly remote: NonNullable<Runner["remote"]> = {
-    identity: { read: () => this.core.queue(async () => this.store.remote?.identity()) },
+    identity: {
+      read: () =>
+        this.core.queue(async () => {
+          const left = (await this.store.identity?.read())?.identityKey;
+          const accepted = await this.store.remote?.identity();
+          const entered = (await this.store.identity?.read())?.identityKey;
+          if (entered !== undefined && entered !== left) {
+            this.invalidate(
+              this.storeSchema.tables.map((table) => table.name),
+              "local",
+            );
+            this.partitions.write(entered);
+          }
+          return accepted;
+        }),
+    },
     scope: { write: () => this.watches.publish(true) },
     wake: this.wakes,
+    partition: this.partitions,
   };
 
   close(): void {
