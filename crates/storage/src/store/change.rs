@@ -998,7 +998,7 @@ impl Txn<'_> {
             let (after, _) = self.merge_repository_hydrate(manifest)?;
             self.merge_change_baseline_forget(at);
             let identity = self.identity_key.read();
-            let mut image = after.checkpoint_bytes();
+            let mut image = after.checkpoint_bytes()?;
             self.driver.keys(&mut |keys| {
                 keys.change_after_image_write(
                     Place::new(&identity, at),

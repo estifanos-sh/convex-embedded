@@ -19,6 +19,7 @@ mod encode;
 pub mod engine;
 pub mod hashing;
 mod identity;
+pub mod image;
 pub mod protocol;
 #[cfg(feature = "testkit")]
 mod regions;

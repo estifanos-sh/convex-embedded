@@ -812,3 +812,63 @@ fn boundary(expands: bool) -> crate::protocol::MarkBoundaryAffinity {
         crate::protocol::MarkBoundaryAffinity::Fixed
     }
 }
+
+/// One group as a state image carries it: the operations its field still holds, each at its own
+/// ordinal and spelled as its frame spelled it, and every other ordinal elided, so each operation
+/// keeps the identity and the place in its group that its frame gave it.
+pub(crate) fn decode_kept(
+    group: &[u8; GROUP_ID_BYTES],
+    epoch: u64,
+    lineage: [u8; 32],
+    kept: &[(usize, &[u8])],
+) -> Result<Group, WireError> {
+    nonzero_actor(group)?;
+    let group_id = group_text(group);
+    let root = String::new();
+    let mut operations = Vec::with_capacity(kept.last().map_or(0, |(ordinal, _)| ordinal + 1));
+    for (ordinal, bytes) in kept {
+        if *ordinal < operations.len() || *ordinal > 255 {
+            return Err(WireError::NonCanonical);
+        }
+        while operations.len() < *ordinal {
+            operations.push(Operation::Elided {
+                id: format!("{group_id}:{}", operations.len()),
+            });
+        }
+        let id = format!("{group_id}:{ordinal}");
+        let mut reader = Reader::new(bytes);
+        operations.push(read_operation(&mut reader, &id, &root)?);
+        if !reader.rest().is_empty() {
+            return Err(WireError::TrailingBytes);
+        }
+    }
+    if operations.is_empty() {
+        return Err(WireError::EmptyGroup);
+    }
+    resolve_container_kinds(&mut operations);
+    derive_container_owners(&mut operations);
+    Ok(Group {
+        id: group_id,
+        actor_id: hex(&group[..ACTOR_BYTES]),
+        counter: u64_be(&group[ACTOR_BYTES..]).to_string(),
+        epoch: epoch.to_string(),
+        dependency_group_ids: Vec::new(),
+        context_root: None,
+        lineage,
+        witness: crate::witness::Witness::default(),
+        operations,
+    })
+}
+
+/// `actor:counter:ordinal/offset` for a scalar's 27 bytes, as the wire spells it everywhere.
+pub(crate) fn scalar_name(bytes: &[u8; SCALAR_ID_BYTES]) -> Result<String, WireError> {
+    nonzero_actor(bytes)?;
+    check_scalar_offset(bytes)?;
+    Ok(scalar_text(bytes))
+}
+
+/// `actor:counter:ordinal` for an operation's 25 bytes.
+pub(crate) fn operation_name(bytes: &[u8; OPERATION_ID_BYTES]) -> Result<String, WireError> {
+    nonzero_actor(bytes)?;
+    Ok(operation_text(bytes))
+}

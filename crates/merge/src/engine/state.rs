@@ -130,6 +130,11 @@ impl CountState {
         }
     }
 
+    /// Start from a sum an image carries in place of the additions behind it.
+    pub(super) fn start(&mut self, sum: &str) {
+        self.sum += parse_delta(sum);
+    }
+
     pub(super) fn observe(&self) -> Value {
         json!({ "kind": "count", "value": self.sum.to_string() })
     }

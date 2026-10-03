@@ -57,6 +57,24 @@ impl MergeField {
         self.0.validate_group(kind, frame)
     }
 
+    pub fn install_image(
+        &mut self,
+        kind: MergeFieldKind,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        self.0.install_image(kind, bytes)
+    }
+
+    pub fn learn(
+        &mut self,
+        kind: MergeFieldKind,
+        facts: &[merge::image::Fact],
+        contexts: &[([u8; 32], &[u8])],
+        nodes: &[&[u8]],
+    ) -> Result<(), StorageError> {
+        self.0.learn(kind, facts, contexts, nodes)
+    }
+
     pub fn admit_hydrated(
         &mut self,
         kind: MergeFieldKind,
@@ -96,8 +114,7 @@ impl MergeField {
         self.0.frontier()
     }
 
-    #[must_use]
-    pub fn checkpoint_bytes(&self) -> Vec<u8> {
+    pub fn checkpoint_bytes(&self) -> Result<Vec<u8>, StorageError> {
         self.0.checkpoint_bytes()
     }
 

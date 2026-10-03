@@ -235,7 +235,7 @@ impl Materialization<'_> {
                 else {
                     continue;
                 };
-                let bytes = doc.checkpoint_bytes();
+                let bytes = doc.checkpoint_bytes()?;
                 values.push(crate::types::MergeMaterialization {
                     field: field.field.clone(),
                     kind: field.kind,

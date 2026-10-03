@@ -11,6 +11,9 @@ use super::context::{ContextClock, Unresolved};
 use super::{Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
 use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
 
+/// What a group waits on while a group an installed image placed is named without its facts.
+pub(super) const UNLEARNED: &str = "\u{0}unlearned";
+
 impl Engine {
     pub(super) fn enqueue(&mut self, group: &Group, trusted: bool) {
         self.withheld.insert(group.id.clone(), group.clone());
@@ -40,7 +43,9 @@ impl Engine {
         if let Some(root) = group.context_root {
             for (actor, counter) in ContextClock::named(&group.witness) {
                 let dependency = format!("{}:{counter}", crate::bytes::hex(&actor));
-                if !self.reachable.contains_key(&dependency) {
+                if !self.reachable.contains_key(&dependency)
+                    && !self.context.installed(&actor, counter)
+                {
                     unmet.insert(dependency);
                 }
             }
@@ -50,15 +55,25 @@ impl Engine {
                     .context
                     .resolve(&group.lineage, &root, &group.witness, verify)
                     .map_err(|unresolved| match unresolved {
-                        Unresolved::NonCanonical => super::Refusal::NonCanonical,
-                        Unresolved::Mismatch => super::Refusal::ContextMismatch,
+                        Unresolved::NonCanonical => Some(super::Refusal::NonCanonical),
+                        Unresolved::Mismatch => Some(super::Refusal::ContextMismatch),
+                        Unresolved::Unknown => None,
                     })
-                    .and_then(|context| own_chain(group, &context.tree).map(|()| context));
+                    .and_then(|context| {
+                        own_chain(group, &context.tree)
+                            .map(|()| context)
+                            .map_err(Some)
+                    });
                 match resolved {
                     Ok(context) => {
                         self.resolved.insert(id.to_owned(), context);
                     }
-                    Err(refusal) => {
+                    Err(None) => {
+                        // A group the installed image placed is named without the facts that
+                        // resolve it: the group waits for them, as for any group not yet placed.
+                        unmet.insert(UNLEARNED.to_owned());
+                    }
+                    Err(Some(refusal)) => {
                         // Every group the witness names is placed at a height that never moves,
                         // so a context that does not resolve now never will.
                         self.withheld.remove(id);
@@ -166,6 +181,76 @@ impl Engine {
         self.release(&group.id);
     }
 
+    /// Place one group an image carries at the height the image gives it, its operations folded
+    /// as they stand and its marks at the windows their authors froze. Its author's context is
+    /// not carried: what it saw of the image's other groups is already settled in what the image
+    /// keeps, and every later group is judged by its own context, so it knows none of them.
+    #[inline(never)]
+    pub(super) fn install_group(&mut self, kept: crate::image::Kept) {
+        let crate::image::Kept {
+            height,
+            group,
+            windows,
+        } = kept;
+        let record = Arc::new(GroupRecord {
+            id: Arc::from(group.id.as_str()),
+            actor: Arc::from(group.actor_id.as_str()),
+            counter: Arc::from(group.counter.as_str()),
+            actor_key: actor_bytes(&group.actor_id),
+            counter_number: group.counter.parse().ok(),
+            identity: actor_bytes(&group.actor_id)
+                .and_then(|actor| crate::identity::ActorId::decode(&actor).ok())
+                .zip(group.counter.parse().ok())
+                .map(|(actor, counter)| crate::GroupId::from_parts(actor, counter)),
+            height: usize::try_from(height).unwrap_or(usize::MAX),
+            sequence: self.order.len(),
+            dependencies: Vec::new(),
+            operations: group.operations,
+            closure: Closure::Explicit(HashSet::new()),
+        });
+        self.reachable.insert(group.id, Arc::clone(&record));
+        self.actors.insert(Arc::clone(&record.actor));
+        self.order.push_back(Arc::clone(&record));
+        for (id, window) in windows {
+            let Some(ordinal) = record
+                .operations
+                .iter()
+                .position(|operation| operation.id() == id)
+            else {
+                continue;
+            };
+            let op = OpRef {
+                group: Arc::clone(&record),
+                ordinal,
+            };
+            match super::MarkWindow::installed(op.operation(), window) {
+                Some(window) => {
+                    self.windows.insert(id, Arc::new(window));
+                }
+                None => {
+                    self.skipped.insert(id, op);
+                }
+            }
+        }
+        let mut created = false;
+        for ordinal in 0..record.operations.len() {
+            let op = OpRef {
+                group: Arc::clone(&record),
+                ordinal,
+            };
+            match op.operation() {
+                Operation::Elided { .. } => continue,
+                Operation::TextMarkAssign { .. } | Operation::TextMarkRetract { .. } if created => {
+                    self.sync_activity();
+                }
+                _ => {}
+            }
+            created |= matches!(op.operation(), Operation::ContainerCreate { .. });
+            self.fold(&op, Frozen::Known);
+        }
+        self.sync_activity();
+    }
+
     #[inline(never)]
     fn record(
         &mut self,
@@ -247,7 +332,7 @@ impl Engine {
         ids
     }
 
-    fn release(&mut self, id: &str) {
+    pub(super) fn release(&mut self, id: &str) {
         let Some(waiting) = self.waiters.remove(id) else {
             return;
         };

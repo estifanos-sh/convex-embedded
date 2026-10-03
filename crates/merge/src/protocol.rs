@@ -189,6 +189,10 @@ pub enum Operation {
         container_id: String,
         node_id: String,
     },
+    /// An operation a state image does not carry: a contribution its field had covered, or a
+    /// retraction whose coverage is already settled. It holds its ordinal and renders nothing.
+    #[serde(skip)]
+    Elided { id: String },
 }
 
 impl Operation {
@@ -211,7 +215,8 @@ impl Operation {
             | Self::TextMarkRetract { id, .. }
             | Self::TreeInsert { id, .. }
             | Self::TreeMove { id, .. }
-            | Self::TreeRetract { id, .. } => id,
+            | Self::TreeRetract { id, .. }
+            | Self::Elided { id } => id,
         }
     }
 
@@ -234,7 +239,7 @@ impl Operation {
             | Self::TreeInsert { container_id, .. }
             | Self::TreeMove { container_id, .. }
             | Self::TreeRetract { container_id, .. } => Some(container_id),
-            Self::ContainerCreate { .. } => None,
+            Self::ContainerCreate { .. } | Self::Elided { .. } => None,
         }
     }
 
@@ -255,7 +260,7 @@ impl Operation {
             Self::TreeInsert { .. } | Self::TreeMove { .. } | Self::TreeRetract { .. } => {
                 Some(ContainerKind::Tree)
             }
-            Self::ContainerCreate { .. } => None,
+            Self::ContainerCreate { .. } | Self::Elided { .. } => None,
         }
     }
 }

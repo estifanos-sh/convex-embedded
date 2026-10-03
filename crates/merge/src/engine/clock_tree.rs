@@ -414,3 +414,154 @@ impl ClockTree {
         })
     }
 }
+
+/// The branch bodies a store files under their hashes, and the subtrees already opened from them
+/// at each depth, so tries that share a stored subtree share its nodes here too.
+#[derive(Default)]
+pub(super) struct Stored<'a> {
+    bodies: std::collections::HashMap<[u8; 32], &'a [u8]>,
+    opened: std::collections::HashMap<([u8; 32], usize), Arc<Node>>,
+    /// Stored nodes opened: the work an install spends on the clock.
+    pub(super) visits: usize,
+}
+
+impl<'a> Stored<'a> {
+    /// A store of `bodies`, each a branch's bit and its two children's summaries, filed under
+    /// the branch hash they digest to; `None` when one does not spell a branch.
+    pub(super) fn new(bodies: impl IntoIterator<Item = &'a [u8]>) -> Option<Self> {
+        let mut stored = Self::default();
+        for body in bodies {
+            let mut reader = crate::bytes::Reader::new(body);
+            let at = usize::from(reader.byte()?);
+            let left = summary(&mut reader)?;
+            let right = summary(&mut reader)?;
+            if !reader.rest().is_empty() {
+                return None;
+            }
+            let hash = branch_hash(
+                at,
+                &left.hash(),
+                &right.hash(),
+                left.maximum().max(right.maximum()),
+            );
+            stored.bodies.insert(hash, body);
+        }
+        Some(stored)
+    }
+}
+
+/// A stored summary: a leaf whole, or a branch by its bit, hash and the actor beneath it.
+enum Summary {
+    Leaf(ActorClockLeaf),
+    Branch {
+        at: usize,
+        hash: [u8; 32],
+        actor: [u8; 16],
+        maximum: u64,
+    },
+}
+
+impl Summary {
+    fn hash(&self) -> [u8; 32] {
+        match self {
+            Self::Leaf(leaf) => leaf_hash(leaf),
+            Self::Branch { hash, .. } => *hash,
+        }
+    }
+
+    const fn maximum(&self) -> u64 {
+        match self {
+            Self::Leaf(leaf) => leaf.terminal_height,
+            Self::Branch { maximum, .. } => *maximum,
+        }
+    }
+}
+
+fn summary(reader: &mut crate::bytes::Reader<'_>) -> Option<Summary> {
+    let actor = |reader: &mut crate::bytes::Reader<'_>| -> Option<[u8; 16]> {
+        reader.take(16)?.try_into().ok()
+    };
+    match reader.byte()? {
+        0x00 => {
+            let actor = actor(reader)?;
+            Some(Summary::Leaf(ActorClockLeaf {
+                actor,
+                through_counter: reader.vu64().ok()?,
+                terminal_height: reader.vu64().ok()?,
+            }))
+        }
+        0x01 => {
+            let at = usize::from(reader.byte()?);
+            let hash = reader.take(32)?.try_into().ok()?;
+            let actor = actor(reader)?;
+            let maximum = reader.vu64().ok()?;
+            reader.vu64().ok()?;
+            reader.vu64().ok()?;
+            Some(Summary::Branch {
+                at,
+                hash,
+                actor,
+                maximum,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The subtree a stored summary names, opened at `depth`: the branches a path-compressed store
+/// skips are the single-sided branches this trie keeps on the way to the bit where it splits.
+fn open(node: &Summary, depth: usize, stored: &mut Stored<'_>) -> Option<Arc<Node>> {
+    let (at, hash, actor) = match node {
+        Summary::Leaf(leaf) => return Some(single(leaf)),
+        Summary::Branch {
+            at, hash, actor, ..
+        } => (*at, *hash, *actor),
+    };
+    if depth > at {
+        return None;
+    }
+    if let Some(opened) = stored.opened.get(&(hash, depth)) {
+        return Some(Arc::clone(opened));
+    }
+    let node = if depth < at {
+        let child = open(node, depth + 1, stored);
+        if actor_bit(&actor, depth) == 0 {
+            branch(child, None)
+        } else {
+            branch(None, child)
+        }
+    } else {
+        stored.visits += 1;
+        let body = *stored.bodies.get(&hash)?;
+        let mut reader = crate::bytes::Reader::new(body);
+        if usize::from(reader.byte()?) != at {
+            return None;
+        }
+        let left = summary(&mut reader)?;
+        let right = summary(&mut reader)?;
+        if !reader.rest().is_empty() {
+            return None;
+        }
+        let left = open(&left, at + 1, stored)?;
+        let right = open(&right, at + 1, stored)?;
+        branch(Some(left), Some(right))
+    };
+    stored.opened.insert((hash, depth), Arc::clone(&node));
+    Some(node)
+}
+
+impl ClockTree {
+    /// The trie a stored summary names, its branches opened from `stored`; `None` when a body it
+    /// reaches is not stored or does not spell a branch. The caller checks the root it digests to.
+    pub(super) fn stored(bytes: &[u8], stored: &mut Stored<'_>) -> Option<Self> {
+        if bytes.is_empty() {
+            return Some(Self(None));
+        }
+        let mut reader = crate::bytes::Reader::new(bytes);
+        let node = summary(&mut reader)?;
+        if !reader.rest().is_empty() {
+            return None;
+        }
+        Some(Self(Some(open(&node, 0, stored)?)))
+    }
+}

@@ -50,6 +50,9 @@ pub(super) enum Unresolved {
     NonCanonical,
     /// The rebuilt context does not digest to the root, or is not downward closed.
     Mismatch,
+    /// The witness names a group an installed image placed whose height or cut this clock has
+    /// not been told: the group waits until it is.
+    Unknown,
 }
 
 #[derive(Clone)]
@@ -77,6 +80,9 @@ pub(super) struct ContextClock {
     usable: bool,
     /// How many roots this clock has digested: the work a cost gate counts.
     digests: Cell<usize>,
+    /// Each actor's counter at the cut an installed image placed: every group of that actor
+    /// through it is placed, whether or not this clock knows its height and cut.
+    installed: OrdMap<[u8; 16], u64>,
 }
 
 impl ContextClock {
@@ -94,6 +100,60 @@ impl ContextClock {
             root: OnceCell::new(),
             usable: true,
             digests: Cell::new(0),
+            installed: OrdMap::new(),
+        }
+    }
+
+    /// Place the cut an image names: each actor's latest group, with its height and the root of
+    /// the context it stood on, as the clock's leaves.
+    pub(super) fn install(&mut self, facts: &[crate::image::Fact]) {
+        for fact in facts {
+            self.installed.insert(fact.actor, fact.counter);
+            self.apply_fact(fact);
+        }
+    }
+
+    /// Learn the height and cut of a placed group, so a witness naming it resolves.
+    pub(super) fn learn(&mut self, fact: &crate::image::Fact) {
+        if !self.heights.contains_key(&(fact.actor, fact.counter)) {
+            self.apply_fact(fact);
+        }
+    }
+
+    fn apply_fact(&mut self, fact: &crate::image::Fact) {
+        self.cuts.insert((fact.actor, fact.counter), fact.cut);
+        self.heights.insert((fact.actor, fact.counter), fact.height);
+        let leaf = self.leaves.entry(fact.actor).or_insert(ActorClockLeaf {
+            actor: fact.actor,
+            through_counter: fact.counter,
+            terminal_height: fact.height,
+        });
+        if fact.counter >= leaf.through_counter {
+            leaf.through_counter = fact.counter;
+            leaf.terminal_height = fact.height;
+            self.tree.get_mut().1.push(*leaf);
+        }
+        self.root = OnceCell::new();
+    }
+
+    /// Intern the context `root` names, its trie as the deployment filed it.
+    pub(super) fn intern(&mut self, root: [u8; 32], tree: ClockTree) {
+        self.contexts.entry(root).or_insert(tree);
+    }
+
+    /// Whether the group `actor:counter` lies below the cut an installed image placed.
+    pub(super) fn installed(&self, actor: &[u8; 16], counter: u64) -> bool {
+        self.installed
+            .get(actor)
+            .is_some_and(|through| counter <= *through)
+    }
+
+    /// `Unknown` for a group below the installed cut whose facts are not held, else `Mismatch`.
+    fn missing(&self, actor: [u8; 16], counter: u64) -> Unresolved {
+        if self.installed(&actor, counter) {
+            Unresolved::Unknown
+        } else {
+            Unresolved::Mismatch
         }
     }
 
@@ -182,7 +242,8 @@ impl ContextClock {
             Base::Empty => ClockTree::default(),
             Base::Group(_) => {
                 let (actor, counter) = witness.base_group().ok_or(Unresolved::Mismatch)?;
-                self.downset(actor, counter).ok_or(Unresolved::Mismatch)?
+                self.downset(actor, counter)
+                    .ok_or_else(|| self.missing(actor, counter))?
             }
         };
         let mut tree = base.clone();
@@ -193,7 +254,9 @@ impl ContextClock {
             {
                 return Err(Unresolved::NonCanonical);
             }
-            let leaf = self.leaf(*actor, *counter).ok_or(Unresolved::Mismatch)?;
+            let leaf = self
+                .leaf(*actor, *counter)
+                .ok_or_else(|| self.missing(*actor, *counter))?;
             tree = tree.with(&leaf);
         }
         let mut heads: Vec<ActorClockLeaf> = witness
@@ -205,7 +268,7 @@ impl ContextClock {
         let mut joined = std::collections::HashSet::new();
         for head in &heads {
             let Some(cut) = self.cuts.get(&(head.actor, head.through_counter)) else {
-                return Err(Unresolved::Mismatch);
+                return Err(self.missing(head.actor, head.through_counter));
             };
             let Some(cut) = cut else {
                 continue;
@@ -213,7 +276,10 @@ impl ContextClock {
             if !joined.insert(*cut) {
                 continue;
             }
-            let held = self.contexts.get(cut).ok_or(Unresolved::Mismatch)?;
+            let held = self
+                .contexts
+                .get(cut)
+                .ok_or_else(|| self.missing(head.actor, head.through_counter))?;
             work.heads += 1;
             if !held.within(&tree, &mut work.leaves) {
                 self.work.set(work);
@@ -388,7 +454,7 @@ pub fn rescoped_roots(
                 .resolve(&group.lineage, &root, &group.witness, true)
                 .map_err(|unresolved| match unresolved {
                     Unresolved::NonCanonical => super::Refusal::NonCanonical,
-                    Unresolved::Mismatch => super::Refusal::ContextMismatch,
+                    Unresolved::Mismatch | Unresolved::Unknown => super::Refusal::ContextMismatch,
                 })?;
             clock.apply(
                 &group.actor_id,

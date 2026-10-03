@@ -52,6 +52,37 @@ impl MarkWindow {
         }
     }
 
+    /// The window an image froze for `operation`, a mark; `None` for one that covers nothing.
+    pub(super) fn installed(
+        operation: &crate::protocol::Operation,
+        window: crate::image::Window,
+    ) -> Option<Self> {
+        use crate::image::{Bound, Window};
+        let (crate::protocol::Operation::TextMarkAssign { scalar_ids, .. }
+        | crate::protocol::Operation::TextMarkRetract { scalar_ids, .. }) = operation
+        else {
+            return None;
+        };
+        let first = scalar_ids.first().map_or("", String::as_str);
+        match window {
+            Window::Skip => None,
+            Window::Named => Some(Self::named(scalar_ids, first)),
+            Window::Span { start, end } => Some(Self {
+                targets: scalar_ids.iter().cloned().collect(),
+                start: match start {
+                    Bound::Holding(scalar) => StartBound::At(scalar),
+                    Bound::Beside(scalar) => StartBound::After(Some(scalar)),
+                    Bound::Edge => StartBound::After(None),
+                },
+                end: match end {
+                    Bound::Holding(scalar) => EndBound::Through(scalar),
+                    Bound::Beside(scalar) => EndBound::Before(Some(scalar)),
+                    Bound::Edge => EndBound::Before(None),
+                },
+            }),
+        }
+    }
+
     pub(super) fn frozen(
         targets: &[String],
         (first, last): (&str, &str),

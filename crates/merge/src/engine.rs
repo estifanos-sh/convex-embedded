@@ -307,7 +307,8 @@ fn implied_kind(operation: &Operation) -> Option<ContainerKind> {
         | Operation::SequenceRetract { .. }
         | Operation::TreeInsert { .. }
         | Operation::TreeMove { .. }
-        | Operation::TreeRetract { .. } => None,
+        | Operation::TreeRetract { .. }
+        | Operation::Elided { .. } => None,
     }
 }
 
@@ -513,6 +514,74 @@ impl Engine {
         Ok(engine)
     }
 
+    /// The field a state image describes, with the declared root containers: its groups placed
+    /// at the heights it gives them, its clock at the cut it names, and every context that clock
+    /// names interned, each checked against the root it is filed under. Install costs what the
+    /// image carries, never the history behind it.
+    pub fn install(containers: &[Container], bytes: &[u8]) -> Result<Self, Refusal> {
+        let image = crate::image::Image::decode(bytes).map_err(|error| error.refusal())?;
+        let mut engine = Self::new(&image.epoch.to_string(), containers)
+            .map_err(|_| Refusal::ContextMismatch)?
+            .scoped(image.lineage);
+        engine.learn_clock(&image.contexts, &image.nodes)?;
+        engine.context.install(&image.clock);
+        for fact in &image.learned {
+            engine.context.learn(fact);
+        }
+        engine.chain_intact = false;
+        for kept in image.groups {
+            engine.install_group(kept);
+        }
+        for (container, sum) in &image.counts {
+            engine.ensure_slot(container, ContainerKind::Count);
+            if let Some(slot) = engine.slots.get_mut(container) {
+                for state in [&mut slot.raw, &mut slot.out] {
+                    if let KindState::Count(state) = state {
+                        state.start(sum);
+                    }
+                }
+            }
+        }
+        Ok(engine)
+    }
+
+    /// Learn the heights and cuts of placed groups an installed image did not carry, and the
+    /// contexts they stood on, so a group whose witness names them resolves; every group waiting
+    /// on such facts is judged again.
+    pub fn learn(
+        &mut self,
+        facts: &[crate::image::Fact],
+        contexts: &[([u8; 32], &[u8])],
+        nodes: &[&[u8]],
+    ) -> Result<(), Refusal> {
+        self.learn_clock(contexts, nodes)?;
+        for fact in facts {
+            self.context.learn(fact);
+        }
+        self.release(fold::UNLEARNED);
+        self.drain();
+        Ok(())
+    }
+
+    fn learn_clock(
+        &mut self,
+        contexts: &[([u8; 32], &[u8])],
+        nodes: &[&[u8]],
+    ) -> Result<(), Refusal> {
+        let mut stored =
+            clock_tree::Stored::new(nodes.iter().copied()).ok_or(Refusal::NonCanonical)?;
+        let scope = self.context.scope(&self.lineage);
+        for (root, summary) in contexts {
+            let tree = clock_tree::ClockTree::stored(summary, &mut stored)
+                .ok_or(Refusal::ContextMismatch)?;
+            if crate::checkpoint::context_digest(&scope, &tree.root()) != *root {
+                return Err(Refusal::ContextMismatch);
+            }
+            self.context.intern(*root, tree);
+        }
+        Ok(())
+    }
+
     /// The same field scoped to the canonical lineage key `lineage`: a group whose frame names
     /// another field's key is refused as `foreignField`. A new engine is scoped to the all-zero
     /// key, which no field derives.
@@ -651,7 +720,10 @@ impl Engine {
     }
 
     fn deliver_as(&mut self, group: &Group, trusted: bool, later: Later<'_>) {
-        if self.reachable.contains_key(&group.id) || self.withheld.contains_key(&group.id) {
+        if self.reachable.contains_key(&group.id)
+            || self.withheld.contains_key(&group.id)
+            || self.installed(&group.actor_id, &group.counter)
+        {
             return;
         }
         // A refusal claims no identity: the refused bytes may have forged this id, so every
@@ -682,6 +754,16 @@ impl Engine {
     #[must_use]
     pub fn applied(&self, group_id: &str) -> bool {
         self.reachable.contains_key(group_id)
+            || group_id
+                .split_once(':')
+                .is_some_and(|(actor, counter)| self.installed(actor, counter))
+    }
+
+    /// Whether the group `actor:counter` lies below the cut an installed image placed.
+    fn installed(&self, actor: &str, counter: &str) -> bool {
+        fold::actor_bytes(actor)
+            .zip(counter.parse::<u64>().ok())
+            .is_some_and(|(actor, counter)| self.context.installed(&actor, counter))
     }
 
     /// The materialized value of every active container.

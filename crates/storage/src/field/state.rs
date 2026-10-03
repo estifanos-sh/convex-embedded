@@ -84,7 +84,100 @@ pub(crate) struct MergeField {
     /// The field's canonical lineage key: every group it holds or authors names it, and a frame
     /// naming another is `foreignField`. The all-zero key of an unscoped field matches no field's.
     lineage: [u8; 32],
+    /// The state image this field was installed from, when it was: every group in `groups`
+    /// follows its cut.
+    base: Option<Arc<Base>>,
 }
+
+/// The state image a field stands on, and what it reads off it.
+#[derive(Clone, Debug)]
+struct Base {
+    /// The image as it was installed, as `merge::image` spells it.
+    image: Vec<u8>,
+    /// What was learned beside it since: facts, the contexts they stand on, and their nodes.
+    facts: Vec<merge::image::Fact>,
+    contexts: Vec<([u8; 32], Vec<u8>)>,
+    nodes: Vec<Vec<u8>>,
+    epoch: String,
+    /// Its groups, each operation it does not carry elided: what an author reads of the cut.
+    groups: Vec<Arc<Group>>,
+    /// Each actor's counter at the cut: every group of that actor through it is placed.
+    through: std::collections::BTreeMap<String, u64>,
+}
+
+impl Base {
+    fn decode(bytes: Vec<u8>) -> Result<Self, StorageError> {
+        let image = merge::image::Image::decode(&bytes).map_err(|error| codec(&error))?;
+        let epoch = image.epoch.to_string();
+        let groups = image
+            .groups
+            .into_iter()
+            .map(|kept| Arc::new(kept.group))
+            .collect();
+        let through = image
+            .clock
+            .iter()
+            .map(|fact| (hex(&fact.actor), fact.counter))
+            .collect();
+        Ok(Self {
+            image: bytes,
+            facts: Vec::new(),
+            contexts: Vec::new(),
+            nodes: Vec::new(),
+            epoch,
+            groups,
+            through,
+        })
+    }
+
+    fn contexts(&self) -> Vec<([u8; 32], &[u8])> {
+        self.contexts
+            .iter()
+            .map(|(root, summary)| (*root, summary.as_slice()))
+            .collect()
+    }
+
+    fn nodes(&self) -> Vec<&[u8]> {
+        self.nodes.iter().map(Vec::as_slice).collect()
+    }
+
+    /// The image with what was learned beside it.
+    fn bytes(&self) -> Result<Vec<u8>, StorageError> {
+        if self.facts.is_empty() && self.contexts.is_empty() {
+            return Ok(self.image.clone());
+        }
+        Ok(merge::image::Image::decode(&self.image)
+            .map_err(|error| codec(&error))?
+            .with_learned(&self.facts, &self.contexts(), &self.nodes()))
+    }
+
+    /// An engine of `kind` standing on this image and what was learned beside it.
+    fn engine(&self, kind: MergeFieldKind) -> Result<Engine, StorageError> {
+        let mut engine = Engine::install(&[root_container(kind)], &self.image)
+            .map_err(StorageError::Inadmissible)?;
+        engine
+            .learn(&self.facts, &self.contexts(), &self.nodes())
+            .map_err(StorageError::Inadmissible)?;
+        Ok(engine)
+    }
+
+    /// Whether the group `actor:counter` lies below the cut.
+    fn covers(&self, id: &str) -> bool {
+        id.split_once(':').is_some_and(|(actor, counter)| {
+            counter
+                .parse::<u64>()
+                .is_ok_and(|counter| self.through.get(actor).is_some_and(|at| counter <= *at))
+        })
+    }
+}
+
+/// The leading byte of a field held as a state image and the frames placed since: `0x04 ‖ vu32 ‖
+/// image ‖ checkpoint`. A device's own spelling, never sent: a frame checkpoint opens with a
+/// frame's four-byte length, which no frame this field admits starts with.
+const BASED: u8 = 0x04;
+
+/// A field's stored bytes split into the image it stands on and the frames since.
+type Based<'a> = (&'a [u8], &'a [u8]);
 
 impl Default for MergeField {
     fn default() -> Self {
@@ -98,6 +191,7 @@ impl Default for MergeField {
             unverified: RefCell::new(PersistentSet::new()),
             projected: Cell::new(None),
             lineage: [0; 32],
+            base: None,
         }
     }
 }
@@ -133,7 +227,7 @@ impl MergeField {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.groups.is_empty()
+        self.groups.is_empty() && self.base.is_none()
     }
 
     #[cfg(feature = "testkit")]
@@ -179,11 +273,35 @@ impl MergeField {
         kind: MergeFieldKind,
         bytes: &[u8],
     ) -> Result<(), StorageError> {
+        if let Some((image, frames)) = Self::based(bytes)? {
+            self.install_image(kind, image)?;
+            return self.admit_since(kind, frames, true);
+        }
         self.admit_update(kind, bytes, true)
     }
 
+    /// The frames a field standing on an image held since, each its own delivery: they are held
+    /// in the order they arrived, which places a frame before a group its witness names whenever
+    /// it was withheld for it.
+    fn admit_since(
+        &mut self,
+        kind: MergeFieldKind,
+        frames: &[u8],
+        trusted: bool,
+    ) -> Result<(), StorageError> {
+        let checkpoint = merge::checkpoint::Checkpoint::decode(frames)
+            .map_err(|error| StorageError::Unsatisfiable(format!("CRDT {error}")))?;
+        for frame in checkpoint.frames() {
+            self.admit_update(kind, frame, trusted)?;
+        }
+        Ok(())
+    }
+
     fn established_epoch(&self) -> Option<&str> {
-        self.groups.front().map(|group| group.epoch.as_str())
+        self.base
+            .as_deref()
+            .map(|base| base.epoch.as_str())
+            .or_else(|| self.groups.front().map(|group| group.epoch.as_str()))
     }
 
     fn validate_epoch(&self, group: &Group) -> Result<(), StorageError> {
@@ -196,6 +314,10 @@ impl MergeField {
     }
 
     fn held_frame_matches(&self, id: &str, frame: &[u8]) -> Result<bool, StorageError> {
+        // A group below the image's cut is placed; its bytes are not held to compare.
+        if self.base.as_deref().is_some_and(|base| base.covers(id)) {
+            return Ok(true);
+        }
         let Some(&index) = self.delivered.get(id) else {
             return Ok(false);
         };
@@ -248,7 +370,7 @@ impl MergeField {
             );
         }
         let held = self.groups.len();
-        if held > 0 {
+        if held > 0 || self.base.is_some() {
             self.materialized(kind)?;
         }
         let engine = self
@@ -306,7 +428,7 @@ impl MergeField {
         if self.held_frame_matches(&group.id, frame)? {
             return Ok(());
         }
-        if self.groups.is_empty() {
+        if self.is_empty() {
             let engine = Engine::new(&group.epoch, &[root_container(kind)])
                 .map_err(|error| engine_error(&error))?
                 .scoped(self.lineage);
@@ -357,7 +479,11 @@ impl MergeField {
         let mut slot = self.history.borrow_mut();
         Arc::clone(slot.get_or_insert_with(|| {
             Arc::new(merge::AuthorHistory::from_groups(
-                self.groups.iter().map(AsRef::as_ref),
+                self.base
+                    .iter()
+                    .flat_map(|base| base.groups.iter())
+                    .chain(self.groups.iter())
+                    .map(AsRef::as_ref),
             ))
         }))
     }
@@ -377,7 +503,13 @@ impl MergeField {
                 .filter_map(|group| group.counter.parse::<u64>().ok())
                 .max(),
         };
-        greatest.map_or(0, |greatest| greatest.saturating_add(1))
+        let base = self
+            .base
+            .as_deref()
+            .and_then(|base| base.through.get(actor).copied());
+        greatest
+            .max(base)
+            .map_or(0, |greatest| greatest.saturating_add(1))
     }
 
     /// The causal context this field would author against: the clock over what it has applied,
@@ -394,7 +526,7 @@ impl MergeField {
         epoch: u64,
         actor: &[u8; 16],
     ) -> Result<([u8; 32], merge::witness::Witness), StorageError> {
-        if self.groups.is_empty() {
+        if self.is_empty() {
             return Ok((
                 merge::engine::empty_context_root(epoch, &self.lineage),
                 merge::witness::Witness::empty(),
@@ -524,8 +656,21 @@ impl MergeField {
             return self.frontier_by_id(excluded);
         };
         let mut out = Vec::new();
-        for (actor, counters) in held {
+        let empty = PersistentVector::new();
+        let through = self
+            .base
+            .as_deref()
+            .map_or_else(Default::default, |base| base.through.clone());
+        let actors: std::collections::BTreeSet<&String> =
+            held.keys().chain(through.keys()).collect();
+        for actor in actors {
+            let counters = held.get(actor).unwrap_or(&empty);
             let mut pairs: Vec<(u64, u64)> = Vec::new();
+            // A group below the image's cut is held, and none of its actor's is excluded: they
+            // were placed before anything this replica still waits on.
+            if let Some(&last) = through.get(actor) {
+                pairs.push((0, last));
+            }
             for &counter in counters {
                 if !excluded.is_empty() && excluded.contains(&format!("{actor}:{counter}")) {
                     continue;
@@ -570,12 +715,109 @@ impl MergeField {
 
     /// The bytes of every frame this field holds: what a hydration of it would have read.
     pub(crate) fn frame_bytes(&self) -> usize {
-        self.frames.iter().map(|frame| frame.len()).sum()
+        self.frames.iter().map(|frame| frame.len()).sum::<usize>()
+            + self.base.as_deref().map_or(0, |base| {
+                base.image.len() + base.nodes.iter().map(Vec::len).sum::<usize>()
+            })
     }
 
-    /// Every group this field holds, as one self-describing byte string.
-    pub(crate) fn checkpoint_bytes(&self) -> Vec<u8> {
-        merge::checkpoint::Checkpoint::new(self.frames.iter().map(AsRef::as_ref).collect()).encode()
+    /// Every group this field holds, as one self-describing byte string: its frames, or the image
+    /// it stands on and the frames since.
+    pub(crate) fn checkpoint_bytes(&self) -> Result<Vec<u8>, StorageError> {
+        let frames =
+            merge::checkpoint::Checkpoint::new(self.frames.iter().map(AsRef::as_ref).collect())
+                .encode();
+        let Some(base) = self.base.as_deref() else {
+            return Ok(frames);
+        };
+        let image = base.bytes()?;
+        let mut out = vec![BASED];
+        merge::bytes::write_varint(u64::try_from(image.len()).unwrap_or(u64::MAX), &mut out);
+        out.extend_from_slice(&image);
+        out.extend_from_slice(&frames);
+        Ok(out)
+    }
+
+    /// Stand an empty field on a state image: its groups placed at the cut it names, its clock
+    /// that cut. The deployment's fold placed every group it carries, so none is judged again.
+    pub(crate) fn install_image(
+        &mut self,
+        kind: MergeFieldKind,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        if !self.is_empty() {
+            return Err(StorageError::Unsatisfiable(
+                "a state image installs only into an empty field".to_owned(),
+            ));
+        }
+        let base = Base::decode(bytes.to_vec())?;
+        let engine = base.engine(kind)?;
+        if engine.lineage() != self.lineage {
+            return Err(StorageError::Inadmissible(Refusal::ForeignField));
+        }
+        self.base = Some(Arc::new(base));
+        *self.engine.get_mut() = Some((kind, Materialized::new(engine)));
+        *self.history.get_mut() = None;
+        Ok(())
+    }
+
+    /// Learn the heights and cuts of groups below the image's cut that a frame's witness names,
+    /// and the contexts they stood on, keeping them beside the image so a hydration learns them
+    /// again; a group waiting on them is judged.
+    #[cfg_attr(
+        not(feature = "testkit"),
+        expect(
+            dead_code,
+            reason = "the pull that ships what a frame's witness names lands with its transport"
+        )
+    )]
+    pub(crate) fn learn(
+        &mut self,
+        kind: MergeFieldKind,
+        facts: &[merge::image::Fact],
+        contexts: &[([u8; 32], &[u8])],
+        nodes: &[&[u8]],
+    ) -> Result<(), StorageError> {
+        if self.base.is_none() {
+            return Ok(());
+        }
+        self.materialized(kind)?;
+        if let Some((_, engine)) = self.engine.get_mut().as_mut() {
+            engine
+                .learn(facts, contexts, nodes)
+                .map_err(StorageError::Inadmissible)?;
+        }
+        if let Some(base) = self.base.as_mut() {
+            let base = Arc::make_mut(base);
+            base.facts.extend_from_slice(facts);
+            base.contexts.extend(
+                contexts
+                    .iter()
+                    .map(|(root, summary)| (*root, summary.to_vec())),
+            );
+            base.nodes.extend(nodes.iter().map(|node| node.to_vec()));
+        }
+        Ok(())
+    }
+
+    /// The image and the frames `bytes` hold when they spell a field standing on one.
+    fn based(bytes: &[u8]) -> Result<Option<Based<'_>>, StorageError> {
+        match bytes.first() {
+            Some(&merge::image::IMAGE_TAG) => Ok(Some((bytes, &[]))),
+            Some(&BASED) => {
+                let mut reader = merge::bytes::Reader::new(&bytes[1..]);
+                let length = reader
+                    .vu32()
+                    .ok()
+                    .and_then(|length| usize::try_from(length).ok())
+                    .ok_or_else(|| codec(&merge::WireError::Truncated))?;
+                let image = reader
+                    .take(length)
+                    .ok_or_else(|| codec(&merge::WireError::Truncated))?;
+                Ok(Some((image, reader.rest())))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Admit a checkpoint: frames the deployment folded and placed. They arrived from elsewhere, so
@@ -585,6 +827,10 @@ impl MergeField {
         kind: MergeFieldKind,
         bytes: &[u8],
     ) -> Result<(), StorageError> {
+        if let Some((image, frames)) = Self::based(bytes)? {
+            self.install_image(kind, image)?;
+            return self.admit_since(kind, frames, false);
+        }
         let checkpoint = merge::checkpoint::Checkpoint::decode(bytes)
             .map_err(|error| StorageError::Unsatisfiable(format!("CRDT {error}")))?;
         if checkpoint.frames().is_empty() {
@@ -638,13 +884,17 @@ impl MergeField {
     }
 
     fn install(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
-        let epoch = self
-            .groups
-            .front()
-            .map_or("0", |group| group.epoch.as_str());
-        let mut engine = Engine::new(epoch, &[root_container(kind)])
-            .map_err(|error| engine_error(&error))?
-            .scoped(self.lineage);
+        let mut engine = if let Some(base) = self.base.as_deref() {
+            base.engine(kind)?
+        } else {
+            let epoch = self
+                .groups
+                .front()
+                .map_or("0", |group| group.epoch.as_str());
+            Engine::new(epoch, &[root_container(kind)])
+                .map_err(|error| engine_error(&error))?
+                .scoped(self.lineage)
+        };
         for (at, group) in self.groups.iter().enumerate() {
             if self.unverified.borrow().contains(&at) {
                 engine.deliver(group)
@@ -767,7 +1017,7 @@ impl MergeField {
                 .refusal(&group.id)
                 .map_or(Ok(()), |refusal| Err(StorageError::Inadmissible(refusal)))
         };
-        if self.groups.is_empty() {
+        if self.is_empty() {
             return judge(
                 Engine::new(&group.epoch, &[root_container(kind)])
                     .map_err(|error| engine_error(&error))?
@@ -791,7 +1041,7 @@ impl MergeField {
         &self,
         kind: MergeFieldKind,
     ) -> Result<Vec<([u8; 25], InertReason)>, StorageError> {
-        if self.groups.is_empty() {
+        if self.is_empty() {
             return Ok(Vec::new());
         }
         let engine = self.materialized(kind)?;
@@ -841,7 +1091,7 @@ impl MergeField {
 
     /// A count root's exact sum.
     pub(crate) fn count(&self) -> Result<i128, StorageError> {
-        if self.groups.is_empty() {
+        if self.is_empty() {
             return Ok(0);
         }
         self.with_materialized_engine(MergeFieldKind::Count, |engine| {
@@ -868,7 +1118,7 @@ impl MergeField {
         kind: MergeFieldKind,
         shape: Option<&JsonValue>,
     ) -> Result<JsonValue, StorageError> {
-        if self.groups.is_empty() {
+        if self.is_empty() {
             return Ok(empty_shaped(kind, shape));
         }
         // A text's value is its rendered string alone; the observation would name every scalar.
@@ -1270,8 +1520,8 @@ mod tests {
         foreign
             .author(MergeFieldKind::Text, [2; 16], 8, &[operation])
             .expect("author foreign frame");
-        let mut checkpoint = first.checkpoint_bytes();
-        checkpoint.extend(foreign.checkpoint_bytes());
+        let mut checkpoint = first.checkpoint_bytes().unwrap();
+        checkpoint.extend(foreign.checkpoint_bytes().unwrap());
 
         let mut target = MergeField::default();
         let error = target
@@ -1302,7 +1552,7 @@ mod tests {
                 }],
             )
             .expect("author a frame");
-        let mut checkpoint = source.checkpoint_bytes();
+        let mut checkpoint = source.checkpoint_bytes().unwrap();
         // The root is the 32 bytes before the prelude's end, behind the checkpoint's length.
         checkpoint[4 + 36..4 + 68].fill(0);
         let mut target = MergeField::default();
@@ -1368,7 +1618,7 @@ mod tests {
 
         let mut target = MergeField::default();
         target
-            .admit_checkpoint(MergeFieldKind::Text, &source.checkpoint_bytes())
+            .admit_checkpoint(MergeFieldKind::Text, &source.checkpoint_bytes().unwrap())
             .expect("hydrate checkpoint");
         target
             .validate_group(MergeFieldKind::Text, &conflicting)
