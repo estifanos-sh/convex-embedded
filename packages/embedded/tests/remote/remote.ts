@@ -185,7 +185,7 @@ describe("current real Convex vertical slice", () => {
           contractId: "sha256:unknown-contract" as never,
         },
       }),
-    ).rejects.toThrow(/ArgumentValidationError[\s\S]*contractId: "sha256:unknown-contract"/);
+    ).rejects.toThrow(/EMBEDDED_PROTOCOL_MISMATCH[\s\S]*sha256:unknown-contract/);
   });
 
   test("routes actions and hosted-only functions through Convex", async () => {
