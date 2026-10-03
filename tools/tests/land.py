@@ -118,7 +118,7 @@ def test_a_graph_demo_step_never_wipes_the_deployment_its_hosted_neighbours_test
 
 
 def test_a_python_only_landing_runs_the_python_gate_alone(tmp_path: Path) -> None:
-    assert _landing(tmp_path, "tools/src/tool/commands/land.py") == {"py", "shape"}
+    assert _landing(tmp_path, "tools/src/tool/commands/land.py") == {"py", "shape", "dead"}
 
 
 def test_a_demo_only_landing_runs_the_demo_lanes_on_what_they_load(tmp_path: Path) -> None:

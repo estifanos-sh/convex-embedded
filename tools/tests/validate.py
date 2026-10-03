@@ -1,8 +1,10 @@
 import os
+from pathlib import Path
 import re
-from typing import TYPE_CHECKING
 
 from contender import Contender
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 import pytest
 from recorder import NAME, Recorder
 from repo import Repo
@@ -15,14 +17,41 @@ from tool.core.shell import Shell
 from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 
 def test_a_lane_is_done_only_once_rustfmt_and_clippy_pass(tmp_path: Path) -> None:
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
 
     assert {"fmt", "clippy"} <= validate.changed().keys()
+
+
+@given(
+    root=st.sampled_from(("packages/embedded/src", "packages/embedded/tests/unit", "demos/app")),
+    words=st.lists(st.from_regex(r"[a-z]{1,8}", fullmatch=True), min_size=1, max_size=3),
+    others=st.lists(st.sampled_from(("crates/merge/src/a.rs", "docs/content/a.md", "README.md"))),
+)
+@settings(
+    max_examples=30,
+    derandomize=True,
+    database=None,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+def test_a_change_adding_a_typescript_file_runs_the_dead_code_gate(
+    tmp_path: Path,
+    root: str,
+    words: list[str],
+    others: list[str],
+) -> None:
+    validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
+    added = "/".join((root, *words)) + ".ts"
+
+    assert "dead" in validate.changed((), [*others, added])
+
+
+def test_a_rust_only_change_runs_no_dead_code_gate(tmp_path: Path) -> None:
+    validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
+
+    assert "dead" not in validate.changed((), ["crates/merge/src/a.rs"])
 
 
 def test_a_rust_test_change_rekeys_rustfmt(tmp_path: Path) -> None:

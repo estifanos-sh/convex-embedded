@@ -175,10 +175,13 @@ class Validate(Command):
     EXPORTED: ClassVar[re.Pattern[str]] = re.compile(
         r"demos/(expo|app)/|packages/embedded/(src/|package\.json$)|pnpm-",
     )
+    # What fallow reads: a change here can leave a file unregistered in `.fallowrc.json` or an
+    # export without a consumer, which only the dead-code gate sees.
+    FALLOW: ClassVar[re.Pattern[str]] = re.compile(r"packages/|demos/|tools/")
     # The gates a landing's touched paths select beside the vitest lanes, first match wins; any
     # other path (docs, configuration) is formatting `vp check` owns.
     GATES: ClassVar[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = (
-        (re.compile(r"tools/"), ("py", "shape")),
+        (re.compile(r"tools/"), ("py", "shape", "dead")),
         (re.compile(r"crates/fuzz/"), ("fmt",)),
         (re.compile(r"crates/[^/]+/(tests|benches)/"), ("fmt", "clippy", "shape", "affected")),
         (
@@ -458,7 +461,8 @@ class Validate(Command):
     ) -> dict[str, Body]:
         """Return the definition of done's steps, with `lanes` and the builds they need.
 
-        A change to any of `paths` that Metro bundles adds the Expo export.
+        A change to any of `paths` that Metro bundles adds the Expo export, and one fallow reads
+        the dead-code gate.
         """
         workspace = self.workspace
         bodies: dict[str, Body] = {
@@ -470,7 +474,8 @@ class Validate(Command):
             step for step in self.ARTIFACTS if any(step in self.NEEDS[lane] for lane in lanes)
         ]
         exported = ("expo-export",) if any(map(self.EXPORTED.match, paths or ())) else ()
-        steps = (*self.CHANGED[:-1], *sorted(builds), *lanes, *exported, self.CHANGED[-1])
+        dead = ("dead",) if any(map(self.FALLOW.match, paths or ())) else ()
+        steps = (*self.CHANGED[:-1], *dead, *sorted(builds), *lanes, *exported, self.CHANGED[-1])
         return {step: bodies[step] for step in steps}
 
     def landing(self, paths: list[str]) -> dict[str, Body]:
