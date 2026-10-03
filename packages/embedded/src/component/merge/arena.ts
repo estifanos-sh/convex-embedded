@@ -362,6 +362,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
               return sum === 0n ? undefined : `${sum}`;
             });
             break;
+          case "treeInsert":
+          case "treeMove":
+          case "treeRetract":
+            step(["tree", operation.containerId, operation.id], own(held));
+            break;
           case "textMarkAssign":
           case "textMarkRetract":
             step(

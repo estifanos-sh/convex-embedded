@@ -3,7 +3,7 @@ import { Materialized } from "../../merge/materialize";
 import type { ContainerKind, MergeScalar, Operation, Priority } from "../../merge/model";
 import { comparePriority, compareText } from "../../merge/priority";
 import { Refusal } from "../../merge/refusal";
-import { type Observation, scalarKey } from "../../merge/state";
+import { type Observation, State, scalarKey } from "../../merge/state";
 import type { Doc, QueryCtx } from "../server";
 import { Arena } from "./arena";
 import { Fields, type Tail } from "./field";
@@ -74,22 +74,29 @@ const valueOf = (held: Held): MergeScalar => {
  * A field's value without its history: every container its root reaches, read from the values
  * index and order its newest checkpoint's arena keeps, with the unfolded tail applied in memory as
  * the next fold would apply it. A map or set reads its own scope of the index, a cell or count its
- * entry, and a sequence or text the rendered items of its order, so the read costs what renders
- * and a logarithmic factor, never the history behind it.
+ * entry, a sequence or text the rendered items of its order, and a tree the operations its own
+ * scope holds, so the read costs what renders and a logarithmic factor, or a tree's operations,
+ * never the history behind it.
  *
  * Every answer is `undefined` where the arena cannot give it — a checkpoint without a values
- * index, a tail the index cannot keep, a page that is not what its parent names, a reference whose
- * create the index does not hold in the referring group, or a tree — and the caller folds the field
+ * index, a tail the index cannot keep, a page that is not what its parent names, or a reference
+ * whose create the index does not hold in the referring group — and the caller folds the field
  * instead.
  */
 export class View {
-  private constructor(
+  private readonly values: Lookup;
+  private readonly order: Order;
+
+  /** The view of a values index rooted at `root`, its pages and its order's read as given. */
+  constructor(
     private readonly root: string,
-    private readonly values: Lookup,
     private readonly read: TreeRead,
-    private readonly order: Order,
+    order: TreeRead,
     readonly tail: Tail,
-  ) {}
+  ) {
+    this.values = new Lookup(root, read);
+    this.order = new Order(this.values, order);
+  }
 
   static async open(ctx: QueryCtx, field: Doc<"fields">, given?: Tail): Promise<View | undefined> {
     let tail: Tail;
@@ -116,9 +123,12 @@ export class View {
     );
     if (applied === undefined) return undefined;
     const read = overlay(stored.values, applied.update.written, new Set(applied.update.removed));
-    const values = new Lookup(applied.update.root, read);
-    const order = new Order(values, overlay(stored.order, applied.order, new Set()));
-    return new View(applied.update.root, values, read, order, tail);
+    return new View(
+      applied.update.root,
+      read,
+      overlay(stored.order, applied.order, new Set()),
+      tail,
+    );
   }
 
   static async #answer<T>(read: () => Promise<T>): Promise<T | undefined> {
@@ -259,8 +269,36 @@ export class View {
           owners: [],
         };
       }
-      case "tree":
-        throw new Unindexable(`tree ${container} has no projection`);
+      case "tree": {
+        const operations = (
+          await Tree.scan(this.root, JSON.stringify(["tree", container]), this.read)
+        )
+          .flatMap(([, payload]) => Held.decode(payload))
+          .map((held) => {
+            const { group } = placeOf(held.id);
+            const [actorId = "", counter = "0"] = group.split(":");
+            return {
+              group: {
+                id: group,
+                actorId,
+                counter,
+                epoch: "0",
+                dependencyGroupIds: [],
+                operations: [],
+              },
+              operation: operationOf(held),
+              priority: priorityOf(held),
+            };
+          });
+        const { roots } = State.tree(operations);
+        const owners: [string, MergeScalar][] = [];
+        const pending = [...roots];
+        for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+          owners.push([node.id, node.value]);
+          pending.push(...node.children);
+        }
+        return { observation: { kind, roots }, owners };
+      }
     }
   }
 }

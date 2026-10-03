@@ -1091,6 +1091,14 @@ export class State {
     };
   }
 
+  /**
+   * A tree container's rendering from its own operations alone: its roots, and each rendered
+   * node's winning placement.
+   */
+  static tree(this: void, operations: readonly Located[]): ReturnType<typeof treeLayout> {
+    return treeLayout(operations);
+  }
+
   #tree(operations: readonly Located[]): Observed {
     const { roots, placements } = treeLayout(operations);
     return { observation: { kind: "tree", roots }, owners: new Set(placements.keys()) };

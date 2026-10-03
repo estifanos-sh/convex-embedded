@@ -942,8 +942,10 @@ that `Tree.scan` reads alone. A sequence item carries its element's value when i
 read of every other root kind is the arena's `View`: the next fold's values index and order,
 computed in memory over the unfolded tail, walked from the root through what renders — a map or
 set its scope, a cell or count its entry, a sequence or text the rendered items of its order —
-so it costs what renders and a logarithmic factor. A tree has no projection yet, and a field
-whose root reaches one, or a reference whose create is not in its owner's group, folds.
+so it costs what renders and a logarithmic factor. A tree keeps each operation in its
+container's scope (`["tree", container, operation]`), and the view lays the tree out from that
+scope alone by the cycle law `State` applies, so it costs the container's operations, never the
+field's history. A reference whose create is not in its owner's group still folds.
 
 A revision restore reinstates only a consistent cut of history its field admitted: every group of
 the snapshot is byte-identical to one the field holds at the snapshot's one epoch, and every group

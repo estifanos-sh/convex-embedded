@@ -6,6 +6,7 @@ import { Arena } from "../../src/component/merge/arena";
 import { Tree, type TreeRead } from "../../src/component/merge/tree";
 import { Lookup } from "../../src/component/merge/lookup";
 import { Order } from "../../src/component/merge/order";
+import { View } from "../../src/component/merge/view";
 import { State } from "../../src/merge/state";
 import { FieldEngine, rootKind } from "../../src/component/merge/engine";
 import { record } from "../../src/lib/record";
@@ -317,6 +318,15 @@ class Index {
   }
 
   /** The order the index publishes at its root. */
+  /** The field's value as a hosted read takes it from this index alone. */
+  async viewed(kind: Kind): Promise<unknown> {
+    const tail = { checkpoint: undefined, frames: [], heights: new Map(), effects: 0, bytes: 0 };
+    const value = await new View(this.root, this.read, this.#order.read, tail).value(
+      rootKind(kind),
+    );
+    return value === undefined ? "unanswered" : plain(value);
+  }
+
   get order(): Order {
     return new Order(new Lookup(this.root, this.#values.read), this.#order.read);
   }
@@ -331,6 +341,13 @@ class Index {
     );
   }
 }
+
+/** The field's value the engine materializes from `frames`, its root projected. */
+const projected = (kind: Kind, frames: readonly Frame[]): unknown => {
+  const engine = new FieldEngine(0n);
+  for (const frame of frames) engine.import(frame.bytes.slice().buffer, kind);
+  return plain(engine.materialized(kind).project(ROOT));
+};
 
 /** What the engine materializes from `frames`. */
 const materialized = (kind: Kind, frames: readonly Frame[]): unknown => {
@@ -355,10 +372,11 @@ const certify = async (
   let ordered = 0;
   for (const cut of [...cuts.filter((each) => each > 0 && each < order.length), order.length]) {
     if (cut <= at) continue;
-    if (!(await index.fold(order.slice(at, cut)))) return undefined;
+    expect(await index.fold(order.slice(at, cut)), `the index keeps cut ${cut}`).toBe(true);
     at = cut;
     const folded = order.slice(0, at).map(({ frame }) => frame);
     expect(await index.observed(kind), `cut ${at}`).toEqual(materialized(kind, folded));
+    expect(await index.viewed(kind), `cut ${at} viewed`).toEqual(projected(kind, folded));
     for (const { container, index: read, state } of await index.ordered(kind, folded)) {
       expect(read, `cut ${at} order of ${container}`).toEqual(state);
       ordered += 1;
