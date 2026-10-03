@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
 import { Clock } from "../../../src/merge/clock";
-import { Checkpoint, Frame } from "../../../src/merge/frame";
+import { Checkpoint, Frame, UNSCOPED_LINEAGE } from "../../../src/merge/frame";
 import { unhex } from "../../../src/merge/identity";
 
 const encoder = new TextEncoder();
@@ -10,7 +10,7 @@ const encoder = new TextEncoder();
 /** One actor's groups, each standing on everything this author has seen. */
 class Author {
   readonly #actor: Uint8Array;
-  readonly clock = new Clock(0n);
+  readonly clock = new Clock(0n, UNSCOPED_LINEAGE);
   #counter = 0n;
 
   constructor(actorId: string) {
@@ -97,7 +97,7 @@ describe("withheld dependency bytes across publication cuts", () => {
     for (const frame of frames.slice(0, 2)) source.import(buffer(frame));
     expect(clockOf(source).withheld).toEqual([pending.group.id]);
     expect(
-      Clock.extend(source.exportClock(), [
+      Clock.extend(source.exportClock(), UNSCOPED_LINEAGE, [
         { group: late.group, epoch: late.epoch, root: late.root, context: late.context },
       ]),
     ).toBeUndefined();
@@ -108,6 +108,7 @@ describe("withheld dependency bytes across publication cuts", () => {
     source.import(buffer(frames[0] ?? pending));
     const carried = Clock.extend(
       source.exportClock(),
+      UNSCOPED_LINEAGE,
       [late, pending, frames[2] ?? late, frames[4] ?? late].map((frame) => ({
         group: frame.group,
         epoch: frame.epoch,

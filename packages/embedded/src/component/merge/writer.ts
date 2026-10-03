@@ -213,7 +213,8 @@ export class Writer {
     const actor = unhex(await hostedWriter(at, epoch));
     const lineage = unhex(await this.#fields.canonical(found ?? at));
     const tail = found === null ? undefined : await this.#fields.tail(found);
-    const clock = found === null ? new Clock(BigInt(epoch)) : await this.#fields.clock(found, tail);
+    const clock =
+      found === null ? new Clock(BigInt(epoch), lineage) : await this.#fields.clock(found, tail);
     if (clock !== undefined) {
       const held = clock.context.leaves.find((leaf) => compareBytes(leaf.actor, actor) === 0);
       const counter = held === undefined ? 0n : held.counter + 1n;

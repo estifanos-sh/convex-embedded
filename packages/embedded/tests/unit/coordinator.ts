@@ -235,7 +235,7 @@ describe("browser deployment coordination", () => {
     runtime.handle({ id: 2, op: "program", program: image, runnerId: "owner" });
     await started;
 
-    expect(await await opened.promise).toBe(image);
+    expect(await opened.promise).toBe(image);
     expect(result(responses, 2)).toBeUndefined();
     await runtime.close();
   });

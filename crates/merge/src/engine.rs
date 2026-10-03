@@ -555,9 +555,10 @@ impl Engine {
     ///
     /// `None` while the engine holds a group whose actor is not a wire identity: the clock cannot
     /// represent that group, so no root derived here would name the set this engine actually has.
+    /// The root is bound to the lineage this field is scoped to.
     #[must_use]
     pub fn context_root(&self) -> Option<[u8; 32]> {
-        self.context.root()
+        self.context.root(&self.lineage)
     }
 
     /// How many groups admission has examined: each delivery judged and each withheld group

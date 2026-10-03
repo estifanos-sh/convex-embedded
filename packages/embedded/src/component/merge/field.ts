@@ -194,13 +194,16 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
    */
   async clock(field: Field, tail?: Tail): Promise<Clock | undefined> {
     const { checkpoint, frames } = tail ?? (await this.tail(field));
-    if (checkpoint === undefined && frames.length === 0) return new Clock(BigInt(field.epoch));
+    const lineage = unhex(await this.canonical(field));
+    if (checkpoint === undefined && frames.length === 0)
+      return new Clock(BigInt(field.epoch), lineage);
     const stored = Clock.extend(
       checkpoint?.clock,
+      lineage,
       frames.map(({ group, epoch, root, context }) => ({ group, epoch, root, context })),
     );
     if (stored === undefined) return undefined;
-    const clock = Clock.decode(stored, []);
+    const clock = Clock.decode(stored, lineage, []);
     return clock.usable ? clock : undefined;
   }
 
@@ -262,6 +265,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     // deferred, and a restore refuses a snapshot any of whose groups would not place.
     const clock = Clock.extend(
       checkpoint?.clock,
+      unhex(await this.canonical(field)),
       frames.map(({ group, epoch, root, context }) => ({ group, epoch, root, context })),
     );
     if (clock === undefined)

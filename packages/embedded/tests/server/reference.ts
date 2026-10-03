@@ -26,13 +26,14 @@ async function insertedLineage(mutationId: string, at: Address): Promise<Uint8Ar
 async function first(at: Address, effectId: string, lineage?: Uint8Array): Promise<MergeEffect> {
   const group = new Uint8Array(24);
   group.set(unhex(ACTOR));
-  const clock = new Clock(0n);
+  const scoped = lineage ?? unhex(await lineageKey({ kind: "final", ...at }));
+  const clock = new Clock(0n, scoped);
   const frame = new Frame(
     {
       groupId: group,
       epoch: 0n,
       authorContextRoot: unhex(clock.root),
-      lineage: lineage ?? unhex(await lineageKey({ kind: "final", ...at })),
+      lineage: scoped,
       authorContext: [],
     },
     [{ type: "textInsert", address: null, after: null, text: new TextEncoder().encode("a") }],

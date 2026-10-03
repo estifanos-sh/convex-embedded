@@ -45,7 +45,10 @@ impl Engine {
             }
             if unmet.is_empty() {
                 let verify = !self.trusted.contains(id);
-                let Some(context) = self.context.resolve(&root, &group.context, verify) else {
+                let Some(context) =
+                    self.context
+                        .resolve(&group.lineage, &root, &group.context, verify)
+                else {
                     // Every leaf is applied at a height that never moves, so a root they do not
                     // digest to never will.
                     self.withheld.remove(id);
@@ -182,9 +185,10 @@ impl Engine {
         // a rooted group here always resolves.
         let trusted = self.trusted.remove(&group.id).is_some();
         let context = group.context_root.and_then(|root| {
-            self.resolved
-                .remove(&group.id)
-                .or_else(|| self.context.resolve(&root, &group.context, !trusted))
+            self.resolved.remove(&group.id).or_else(|| {
+                self.context
+                    .resolve(&group.lineage, &root, &group.context, !trusted)
+            })
         });
         let (height, prefix_closed) = match context {
             Some(context) => (

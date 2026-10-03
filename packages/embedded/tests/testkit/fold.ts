@@ -6,7 +6,7 @@ import { Arena } from "../../src/component/merge/arena";
 import { RANGES } from "../../src/component/merge/tree";
 import { FOLD_OPERATIONS } from "../../src/component/merge/field";
 import { Clock } from "../../src/merge/clock";
-import { Frame, Update } from "../../src/merge/frame";
+import { Frame, UNSCOPED_LINEAGE, Update } from "../../src/merge/frame";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import type { MergeKind } from "../../src/component/merge/engine";
 import { unhex } from "../../src/merge/identity";
@@ -33,7 +33,7 @@ export type Kind = (typeof KINDS)[number];
 /** One device writing a field: groups of operations, each standing on everything it wrote. */
 export class Writer {
   readonly #actor: Uint8Array;
-  readonly #clock = new Clock(0n);
+  readonly #clock = new Clock(0n, UNSCOPED_LINEAGE);
   #counter = 0n;
 
   constructor(

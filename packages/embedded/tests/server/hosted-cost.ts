@@ -4,7 +4,7 @@ import { afterAll, expect, test, vi } from "vitest";
 import { api, internal } from "../../src/component/_generated/api";
 import { bytesHash } from "../../src/lib/hash";
 import { Clock } from "../../src/merge/clock";
-import { Frame } from "../../src/merge/frame";
+import { Frame, UNSCOPED_LINEAGE } from "../../src/merge/frame";
 import { unhex } from "../../src/merge/identity";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
@@ -25,7 +25,7 @@ class Adder {
   readonly actorId = "11223344556677889900aabbccddeeff";
   readonly #actor = unhex(this.actorId);
   #counter = 0n;
-  readonly #clock = new Clock(0n);
+  readonly #clock = new Clock(0n, UNSCOPED_LINEAGE);
   #effects = 0;
 
   constructor(

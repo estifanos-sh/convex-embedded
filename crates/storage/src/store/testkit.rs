@@ -345,10 +345,27 @@ pub fn final_lineage(table: &str, hosted_row_id: &str, field: &str) -> [u8; 32] 
 #[must_use]
 pub fn relineage(update: &[u8], lineage: [u8; 32]) -> Vec<u8> {
     let at = merge::Prelude::offset("fieldLineage").unwrap_or(merge::Prelude::BYTES);
+    let root_at = merge::Prelude::offset("contextRoot").unwrap_or(merge::Prelude::BYTES);
+    // The context root binds the field, so carrying a frame to another lineage re-derives it; a
+    // root its leaves never digested to stays as forged.
     let scoped = |frame: &[u8]| {
+        let root = merge::decode_group(frame).ok().and_then(|group| {
+            let epoch = group.epoch.parse().ok()?;
+            let clock = merge::checkpoint::actor_clock_root(&group.context).ok()?;
+            let digest = |lineage_key| {
+                merge::checkpoint::context_digest(
+                    &merge::checkpoint::CausalScope { lineage_key, epoch },
+                    &clock,
+                )
+            };
+            (group.context_root == Some(digest(group.lineage))).then(|| digest(lineage))
+        });
         let mut frame = frame.to_vec();
         if let Some(part) = frame.get_mut(at..at + 32) {
             part.copy_from_slice(&lineage);
+        }
+        if let (Some(root), Some(part)) = (root, frame.get_mut(root_at..root_at + 32)) {
+            part.copy_from_slice(&root);
         }
         frame
     };

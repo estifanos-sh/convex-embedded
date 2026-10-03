@@ -10,6 +10,8 @@ mod clock;
 #[cfg(feature = "testkit")]
 #[path = "closure/laws.rs"]
 mod laws;
+#[path = "closure/lineage.rs"]
+mod lineage;
 #[path = "closure/memory.rs"]
 mod memory;
 #[path = "closure/scale.rs"]

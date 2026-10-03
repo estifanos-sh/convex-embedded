@@ -2,16 +2,17 @@
 //! actor-clock root over them.
 //!
 //! It computes exactly what `checkpoint::actor_clock_root` computes over the same leaves: a
-//! subtree holding one leaf is that leaf's chain at its depth, a subtree holding more is a branch
-//! over both halves. Nodes are never mutated and each sits at one depth for life, so a version one
+//! subtree holding one leaf is that leaf's hash, a subtree holding more is a branch at the first bit
+//! that splits them. Nodes are never mutated and each sits at one depth for life, so a version one
 //! leaf away from another shares every node off that leaf's path, and a node's hash, taken once
 //! when a root is first asked for, is shared too. A context held as a delta of another therefore
 //! costs its changed paths in memory and, when verified, in hashing.
 
 use std::sync::{Arc, OnceLock};
 
-use crate::checkpoint::{actor_bit, empty_subtree, single_leaf_subtree, ActorClockLeaf, ClockRoot};
-use crate::hashing::sha256;
+use crate::checkpoint::{
+    actor_bit, branch_hash, empty_clock, leaf_hash, ActorClockLeaf, ClockRoot,
+};
 
 enum Node {
     Single {
@@ -43,24 +44,27 @@ impl Node {
     }
 }
 
+/// A branch with one empty side hashes as the side it holds: the hash is path-compressed, so only
+/// a bit where both sides hold leaves branches.
 fn digest(node: Option<&Arc<Node>>, depth: usize) -> [u8; 32] {
     match node.map(AsRef::as_ref) {
-        None => empty_subtree(depth),
-        Some(Node::Single { leaf, hash }) => *hash.get_or_init(|| single_leaf_subtree(leaf, depth)),
+        None => empty_clock(),
+        Some(Node::Single { leaf, hash }) => *hash.get_or_init(|| leaf_hash(leaf)),
         Some(Node::Branch {
             maximum,
             hash,
             left,
             right,
             ..
-        }) => *hash.get_or_init(|| {
-            let level = u8::try_from(depth).unwrap_or(u8::MAX);
-            sha256(&[
-                &[1, level],
-                &digest(left.as_ref(), depth + 1),
-                &digest(right.as_ref(), depth + 1),
-                &maximum.to_be_bytes(),
-            ])
+        }) => *hash.get_or_init(|| match (left, right) {
+            (Some(left), Some(right)) => branch_hash(
+                depth,
+                &digest(Some(left), depth + 1),
+                &digest(Some(right), depth + 1),
+                *maximum,
+            ),
+            (Some(only), None) | (None, Some(only)) => digest(Some(only), depth + 1),
+            (None, None) => empty_clock(),
         }),
     }
 }

@@ -33,7 +33,7 @@ const scratch = async (records: Parameters<typeof Arena.insert>[1]) =>
 /** One device assigning a map key per group, as the product fold cost bench authors it. */
 class Author {
   readonly #actor: Uint8Array;
-  readonly #clock: Clock;
+  #clock: Clock | undefined;
   readonly frames: Frame[] = [];
   #counter = 0n;
 
@@ -44,20 +44,21 @@ class Author {
     readonly epoch = 0n,
   ) {
     this.#actor = unhex(actorId);
-    this.#clock = new Clock(epoch);
   }
 
   async next(value = this.value): Promise<MergeEffect> {
     const groupId = new Uint8Array(24);
     groupId.set(this.#actor);
     new DataView(groupId.buffer).setBigUint64(16, this.#counter, false);
+    const lineage = await finalLineage(this.at.table, this.at.rowId, this.at.field);
+    const clock = (this.#clock ??= new Clock(this.epoch, lineage));
     const frame = new Frame(
       {
         groupId,
         epoch: this.epoch,
-        authorContextRoot: unhex(this.#clock.root),
-        lineage: await finalLineage(this.at.table, this.at.rowId, this.at.field),
-        authorContext: this.#clock.context.leaves,
+        authorContextRoot: unhex(clock.root),
+        lineage,
+        authorContext: clock.context.leaves,
       },
       [
         {
@@ -69,7 +70,7 @@ class Author {
         },
       ],
     );
-    this.#clock.advance(frame.group, frame.root, frame.context);
+    clock.advance(frame.group, frame.root, frame.context);
     this.#counter += 1n;
     this.frames.push(frame);
     return await this.effect(frame.bytes.slice().buffer, `${this.#counter}`);

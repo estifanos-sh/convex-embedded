@@ -8,9 +8,8 @@
 //! the leaf claims, and the leaves must digest to the root. An author can only name work that
 //! exists, at the height every replica agrees on.
 //!
-//! The scope binds the epoch and not the field lineage. Lineage binding is the host's admission
-//! guard over published contexts, which is component-side; here both the author and the resolver
-//! are the same local engine, so what the root has to identify is which applied set the author saw.
+//! The scope binds the epoch and the lineage the group's frame names, so a context proven for one
+//! field never resolves for another.
 //!
 //! A context is also downward closed: every leaf's own context is below it, so one counter per
 //! actor names the author's whole causal past, never a cut that skips an ancestor of a group it
@@ -25,7 +24,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use imbl::{HashMap, OrdMap};
 
 use super::clock_tree::ClockTree;
-use crate::checkpoint::{context_digest, ActorClockLeaf, CausalScope};
+use crate::checkpoint::{context_digest, ActorClockLeaf, CausalScope, ClockRoot};
 
 /// What a recognized root resolves to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +42,7 @@ pub(super) struct Context {
 #[derive(Clone)]
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct ContextClock {
-    pub scope: CausalScope,
+    epoch: u64,
     leaves: OrdMap<[u8; 16], ActorClockLeaf>,
     /// The height every applied group was placed at, by actor and counter.
     heights: HashMap<([u8; 16], u64), u64>,
@@ -59,9 +58,9 @@ pub(super) struct ContextClock {
     /// The trie over `leaves` as of the last root, and the leaves applied since, folded in when a
     /// root is next asked for.
     tree: RefCell<(ClockTree, Vec<ActorClockLeaf>)>,
-    /// Derived from `leaves` when first asked for: a root is 129 hashes, and a clock that only
-    /// ever applies never needs one.
-    root: OnceCell<[u8; 32]>,
+    /// The trie root over `leaves`, derived when first asked for: a clock that only ever applies
+    /// never needs one.
+    root: OnceCell<ClockRoot>,
     /// Cleared by a group whose actor is not a wire identity, because the clock cannot hold it and
     /// a root derived without it would name a set this engine does not actually have.
     usable: bool,
@@ -73,12 +72,8 @@ impl ContextClock {
     #[must_use]
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn new(epoch: u64) -> Self {
-        let scope = CausalScope {
-            lineage_key: [0u8; 32],
-            epoch,
-        };
         Self {
-            scope,
+            epoch,
             leaves: OrdMap::new(),
             heights: HashMap::new(),
             cuts: HashMap::new(),
@@ -100,11 +95,21 @@ impl ContextClock {
         current.clone()
     }
 
-    fn current_root(&self) -> [u8; 32] {
-        *self.root.get_or_init(|| {
+    /// The context root binds the field: the same leaves digest differently for another lineage.
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
+    pub(super) const fn scope(&self, lineage: &[u8; 32]) -> CausalScope {
+        CausalScope {
+            lineage_key: *lineage,
+            epoch: self.epoch,
+        }
+    }
+
+    fn current_root(&self, lineage: &[u8; 32]) -> [u8; 32] {
+        let clock = *self.root.get_or_init(|| {
             self.digests.set(self.digests.get() + 1);
-            context_digest(&self.scope, &self.current_tree().root())
-        })
+            self.current_tree().root()
+        });
+        context_digest(&self.scope(lineage), &clock)
     }
 
     pub(super) fn digests(&self) -> usize {
@@ -126,6 +131,7 @@ impl ContextClock {
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn resolve(
         &mut self,
+        lineage: &[u8; 32],
         root: &[u8; 32],
         claimed: &[ActorClockLeaf],
         verify: bool,
@@ -157,10 +163,10 @@ impl ContextClock {
             };
             if verify {
                 let derived = if prefix_closed {
-                    self.current_root()
+                    self.current_root(lineage)
                 } else {
                     self.digests.set(self.digests.get() + 1);
-                    context_digest(&self.scope, &cut.root())
+                    context_digest(&self.scope(lineage), &cut.root())
                 };
                 if derived != *root {
                     return None;
@@ -180,8 +186,8 @@ impl ContextClock {
     }
 
     /// The root a group authored against this engine's current state commits to.
-    pub(super) fn root(&self) -> Option<[u8; 32]> {
-        self.usable.then(|| self.current_root())
+    pub(super) fn root(&self, lineage: &[u8; 32]) -> Option<[u8; 32]> {
+        self.usable.then(|| self.current_root(lineage))
     }
 
     /// The leaves that root digests, sorted by actor.
@@ -332,8 +338,8 @@ pub(super) struct Work {
 /// The root a group authored against an empty clock commits to: what a field's first group, and
 /// any group written before the author has applied anything, carries.
 #[must_use]
-pub fn empty_context_root(epoch: u64) -> [u8; 32] {
-    ContextClock::new(epoch).current_root()
+pub fn empty_context_root(epoch: u64, lineage: &[u8; 32]) -> [u8; 32] {
+    ContextClock::new(epoch).current_root(lineage)
 }
 
 /// Sixteen actor bytes from the hex spelling the wire decoder produces.

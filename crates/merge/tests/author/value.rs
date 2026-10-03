@@ -10,7 +10,7 @@ fn author() -> Author {
             actor: [0x31; 16],
             counter: 1,
             epoch: 7,
-            context_root: merge::engine::empty_context_root(7),
+            context_root: merge::engine::empty_context_root(7, &[0; 32]),
             context: Vec::new(),
         },
         merge::protocol::ContainerKind::Map,

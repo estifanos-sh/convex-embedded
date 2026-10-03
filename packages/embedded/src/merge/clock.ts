@@ -19,8 +19,8 @@ import { record } from "../lib/record";
 import { EmbeddedInvariantError } from "../lib/error";
 
 const DEPTH = ACTOR_BYTES * 8;
-/** The one lineage every context root is digested over; hosted admission scopes fields. */
-export const LINEAGE = new Uint8Array(32);
+/** The lineage a stored clock's check root is digested for: none. */
+const UNSCOPED = new Uint8Array(32);
 /** `actor 16 || throughCounter 8 || terminalHeight 8`. */
 const CONTEXT_LEAF_BYTES = 32;
 /** One leaf per actor the author had applied, bounded as the checkpoint clock is. */
@@ -49,9 +49,13 @@ export type ClockGroup = {
 type Node = {
   readonly hash: Uint8Array;
   readonly max: bigint;
+  /** The actor bit this node branches at; a leaf's is past the last bit. */
+  readonly at: number;
   readonly left: Node | null;
   readonly right: Node | null;
-  /** The one leaf beneath, when there is exactly one. */
+  /** An actor beneath, which every actor beneath shares up to `at`. */
+  readonly actor: Uint8Array;
+  /** The one leaf beneath, when this node is a leaf. */
   readonly sole: ContextLeaf | undefined;
 };
 
@@ -66,69 +70,54 @@ const same = (left: ContextLeaf, right: ContextLeaf): boolean =>
   left.height === right.height &&
   compareBytes(left.actor, right.actor) === 0;
 
+/** The first actor bit two distinct actors differ at. */
+const split = (left: Uint8Array, right: Uint8Array): number => {
+  for (let depth = 0; depth < DEPTH; depth += 1) {
+    if (bit(left, depth) !== bit(right, depth)) return depth;
+  }
+  throw new IdentityError("nonCanonicalText");
+};
+
+/** The root of a clock with no leaves. */
+const EMPTY = sha256Sync(Uint8Array.of(0x12));
+
 /**
- * One hash per depth, and only 129 of them, because an empty subtree's contents are known: it has
- * none. Depth is hashed in so an empty subtree at one level cannot be substituted for another.
+ * A branch exists only at a bit where both sides hold leaves: the trie is path-compressed, and a
+ * leaf's full actor bytes bind the prefix a compressed path skips. `actor` is any actor beneath,
+ * which is what a later leaf is compared with to find where it splits from this subtree.
  */
-const EMPTY: readonly Uint8Array[] = Array.from({ length: DEPTH + 1 }, (_, depth) =>
-  sha256Sync(Uint8Array.of(2, depth)),
-);
-
-const empty = (depth: number): Uint8Array => {
-  const hash = EMPTY[depth];
-  if (hash === undefined) throw new IdentityError("invalidLength");
-  return hash;
-};
-
-const branch = (depth: number, left: Node | null, right: Node | null): Node => {
-  const leftMax = left?.max ?? 0n;
-  const rightMax = right?.max ?? 0n;
-  const max = leftMax > rightMax ? leftMax : rightMax;
-  const hash = sha256Sync(
-    concat(
-      Uint8Array.of(1, depth),
-      left?.hash ?? empty(depth + 1),
-      right?.hash ?? empty(depth + 1),
-      u64be(max),
-    ),
-  );
-  const sole = left === null ? right?.sole : right === null ? left.sole : undefined;
-  return { hash, max, left, right, sole };
+const branch = (at: number, left: Node, right: Node): Node => {
+  const max = left.max > right.max ? left.max : right.max;
+  const hash = sha256Sync(concat(Uint8Array.of(0x11, at), left.hash, right.hash, u64be(max)));
+  return { hash, max, at, left, right, actor: left.actor, sole: undefined };
 };
 
 /**
- * The single-leaf paths the tries of one clock attach, one per leaf.
- *
- * A subtree holding one leaf hashes the same wherever it hangs, since only the leaf and the depth
- * go into it. So a leaf's path is hashed once, up to the shallowest depth any trie has hung it at,
- * and every trie that gains the leaf — each context resolved against the clock, and the clock's
- * own — attaches the node at its depth. A context's leaves are checked against the heights the
- * clock placed before any is hashed, so only placed groups' leaves are kept: one path per group,
- * as the tries of the cuts the clock interns already hold.
+ * The leaf nodes the tries of one clock attach, one per leaf. A leaf's hash is the hash of every
+ * subtree holding it alone, so it is taken once and every trie that gains the leaf — each context
+ * resolved against the clock, and the clock's own — attaches the same node. A context's leaves
+ * are checked against the heights the clock placed before any is hashed, so only placed groups'
+ * leaves are kept: one node per group, as the tries of the cuts the clock interns already hold.
  */
 export class Paths {
-  #paths = new Map<string, { readonly node: Node; readonly depth: number }>();
+  #paths = new Map<string, Node>();
 
-  /** The subtree at `depth` that holds `leaf` alone. */
-  at(leaf: ContextLeaf, depth: number): Node {
+  /** The subtree that holds `leaf` alone. */
+  at(leaf: ContextLeaf): Node {
     const key = `${hex(leaf.actor)}:${leaf.counter}`;
     const held = this.#paths.get(key);
-    const reused = held?.node.sole !== undefined && same(held.node.sole, leaf) ? held : undefined;
-    let node = reused?.node ?? Paths.#leaf(leaf);
-    let at = reused?.depth ?? DEPTH;
-    if (at <= depth) {
-      for (; at < depth; at += 1) {
-        const next: Node | null = bit(leaf.actor, at) === 0 ? node.left : node.right;
-        if (next === null) throw new IdentityError("invalidLength");
-        node = next;
-      }
-      return node;
-    }
-    while (at > depth) {
-      at -= 1;
-      node = bit(leaf.actor, at) === 0 ? branch(at, node, null) : branch(at, null, node);
-    }
-    this.#paths.set(key, { node, depth });
+    if (held?.sole !== undefined && same(held.sole, leaf)) return held;
+    const body = concat(Uint8Array.of(0x10), leaf.actor, u64be(leaf.counter), u64be(leaf.height));
+    const node: Node = {
+      hash: sha256Sync(body),
+      max: leaf.height,
+      at: DEPTH,
+      left: null,
+      right: null,
+      actor: leaf.actor,
+      sole: leaf,
+    };
+    this.#paths.set(key, node);
     return node;
   }
 
@@ -138,20 +127,15 @@ export class Paths {
     copy.#paths = new Map(this.#paths);
     return copy;
   }
-
-  static #leaf(leaf: ContextLeaf): Node {
-    const body = concat(Uint8Array.of(0), leaf.actor, u64be(leaf.counter), u64be(leaf.height));
-    return { hash: sha256Sync(body), max: leaf.height, left: null, right: null, sole: leaf };
-  }
 }
 
 /**
  * The persistent trie.
  *
- * A clock advances one actor at a time. The actor's new path comes from {@link Paths}, so only the
- * branches above the depth it hangs at — where other actors share its prefix — are hashed again,
- * and every other subtree is shared with the previous trie. Nodes are never mutated, which is what
- * lets a fork of the clock share the whole structure.
+ * A clock advances one actor at a time. The actor's leaf node comes from {@link Paths}, so only the
+ * branches on its path are hashed again, and every other subtree is shared with the previous trie.
+ * Nodes are never mutated, which is what lets a fork of the clock share the whole structure.
+ * `crates/merge/src/checkpoint.rs` `actor_clock_root` is the same hash.
  */
 export class ClockTrie {
   readonly #root: Node | null;
@@ -162,34 +146,63 @@ export class ClockTrie {
 
   static readonly EMPTY = new ClockTrie(null);
 
-  static #with(node: Node | null, entry: ContextLeaf, depth: number, paths: Paths): Node {
-    if (node === null) return paths.at(entry, depth);
-    if (node.sole !== undefined) {
-      if (same(node.sole, entry)) return node;
-      if (compareBytes(node.sole.actor, entry.actor) === 0) return paths.at(entry, depth);
+  static #with(node: Node | null, entry: ContextLeaf, paths: Paths): Node {
+    if (node === null) return paths.at(entry);
+    const equal = compareBytes(node.actor, entry.actor) === 0;
+    if (node.sole !== undefined && equal) return same(node.sole, entry) ? node : paths.at(entry);
+    const at = equal ? DEPTH : split(node.actor, entry.actor);
+    if (at < node.at) {
+      const leaf = paths.at(entry);
+      return bit(entry.actor, at) === 0 ? branch(at, leaf, node) : branch(at, node, leaf);
     }
-    return bit(entry.actor, depth) === 0
-      ? branch(depth, ClockTrie.#with(node.left, entry, depth + 1, paths), node.right)
-      : branch(depth, node.left, ClockTrie.#with(node.right, entry, depth + 1, paths));
+    const { left, right } = node;
+    if (left === null || right === null) throw new IdentityError("invalidLength");
+    return bit(entry.actor, node.at) === 0
+      ? branch(node.at, ClockTrie.#with(left, entry, paths), right)
+      : branch(node.at, left, ClockTrie.#with(right, entry, paths));
   }
 
-  /** The trie over a whole context at once; one actor, one leaf, or membership is ambiguous. */
+  /**
+   * The trie over a whole context at once, each node hashed once; one actor, one leaf, or
+   * membership is ambiguous.
+   */
   static of(entries: readonly ContextLeaf[], paths = new Paths()): ClockTrie {
     const sorted = [...entries].sort((left, right) => compareBytes(left.actor, right.actor));
-    let trie = ClockTrie.EMPTY;
-    let previous: ContextLeaf | undefined;
-    for (const entry of sorted) {
-      if (previous !== undefined && compareBytes(previous.actor, entry.actor) === 0) {
+    for (let at = 1; at < sorted.length; at += 1) {
+      const [previous, entry] = [sorted[at - 1], sorted[at]];
+      if (previous && entry && compareBytes(previous.actor, entry.actor) === 0) {
         throw new IdentityError("nonCanonicalText");
       }
-      previous = entry;
-      trie = trie.with(entry, paths);
     }
-    return trie;
+    return new ClockTrie(ClockTrie.#build(sorted, 0, sorted.length, 0, paths));
+  }
+
+  /** `sorted[from..to]`, every actor sharing its first `depth` bits. */
+  static #build(
+    sorted: readonly ContextLeaf[],
+    from: number,
+    to: number,
+    depth: number,
+    paths: Paths,
+  ): Node | null {
+    const first = sorted[from];
+    if (first === undefined || from >= to) return null;
+    if (to - from === 1) return paths.at(first);
+    let at = depth;
+    let split = from;
+    for (; at < DEPTH; at += 1) {
+      split = from;
+      while (split < to && bit(sorted[split]?.actor ?? first.actor, at) === 0) split += 1;
+      if (split > from && split < to) break;
+    }
+    const left = ClockTrie.#build(sorted, from, split, at + 1, paths);
+    const right = ClockTrie.#build(sorted, split, to, at + 1, paths);
+    if (left === null || right === null) throw new IdentityError("nonCanonicalText");
+    return branch(at, left, right);
   }
 
   with(entry: ContextLeaf, paths = new Paths()): ClockTrie {
-    return new ClockTrie(ClockTrie.#with(this.#root, entry, 0, paths));
+    return new ClockTrie(ClockTrie.#with(this.#root, entry, paths));
   }
 
   /** The greatest height any leaf beneath the root proves. */
@@ -203,7 +216,7 @@ export class ClockTrie {
    * Scoping it here is what stops a context proven for one field being replayed against another.
    */
   root(lineageKey: Uint8Array, epoch: bigint): string {
-    const hash = this.#root?.hash ?? empty(0);
+    const hash = this.#root?.hash ?? EMPTY;
     const root = sha256Sync(
       concat(Uint8Array.of(3), domain.CONTEXT, lineageKey, u64be(epoch), hash, u64be(this.max)),
     );
@@ -271,8 +284,8 @@ export class Context {
    * leaf's path alone. `crates/merge/src/engine/clock_tree.rs` derives the same way. With `paths`,
    * a leaf whose path the clock already hashed is attached rather than hashed again.
    */
-  root(epoch: bigint, base?: Context, paths = new Paths()): string {
-    return this.#tree(base, paths).root(LINEAGE, epoch).slice(3);
+  root(epoch: bigint, lineage: Uint8Array, base?: Context, paths = new Paths()): string {
+    return this.#tree(base, paths).root(lineage, epoch).slice(3);
   }
 
   #tree(base: Context | undefined, paths: Paths): ClockTrie {
@@ -306,6 +319,7 @@ export class Context {
    */
   resolve(
     epoch: bigint,
+    lineage: Uint8Array,
     rootHex: string,
     heightOf: (groupId: string) => bigint | undefined,
     cutOf?: (groupId: string) => Context | undefined,
@@ -331,7 +345,7 @@ export class Context {
       cutOf === undefined || heaviest === undefined
         ? undefined
         : cutOf(`${hex(heaviest.actor)}:${heaviest.counter}`);
-    if (this.root(epoch, base, paths) !== rootHex) return undefined;
+    if (this.root(epoch, lineage, base, paths) !== rootHex) return undefined;
     return { height: maximum + 1n, dependencies };
   }
 }
@@ -422,6 +436,7 @@ const actorBytes = (actor: string): Uint8Array | null =>
  */
 export class Clock {
   readonly #epoch: bigint;
+  readonly #lineage: Uint8Array;
   #leaves = new Map<string, ContextLeaf>();
   #heights = new Map<string, bigint>();
   /** The context each placed group was authored against: what closure joins. */
@@ -436,9 +451,11 @@ export class Clock {
   #root: string | undefined;
   #usable = true;
 
-  constructor(epoch: bigint) {
+  /** Every root this clock digests is bound to `lineage`, the field it is the clock of. */
+  constructor(epoch: bigint, lineage: Uint8Array) {
     this.#epoch = epoch;
-    const root = this.#trie.root(LINEAGE, epoch).slice(3);
+    this.#lineage = lineage;
+    const root = this.#trie.root(lineage, epoch).slice(3);
     this.#root = root;
     this.#resolved.set(root, { height: 1n, dependencies: [] });
   }
@@ -453,9 +470,10 @@ export class Clock {
    */
   static decode(
     bytes: ArrayBuffer,
+    lineage: Uint8Array,
     frames: readonly { readonly id: string; readonly root: string; readonly context: Context }[],
   ): Clock {
-    const { clock, withheld } = Clock.#stored(bytes);
+    const { clock, withheld } = Clock.#stored(bytes, lineage);
     const unresolved = new Set(withheld);
     const ids = new Set(frames.map(({ id }) => id));
     if (withheld.some((id) => !ids.has(id))) {
@@ -480,6 +498,7 @@ export class Clock {
    */
   static extend(
     stored: ArrayBuffer | undefined,
+    lineage: Uint8Array,
     groups: readonly {
       readonly group: ClockGroup;
       readonly epoch: bigint;
@@ -487,9 +506,9 @@ export class Clock {
       readonly context: Context;
     }[],
   ): ArrayBuffer | undefined {
-    const restored = stored === undefined ? undefined : Clock.#stored(stored);
+    const restored = stored === undefined ? undefined : Clock.#stored(stored, lineage);
     if (restored !== undefined && restored.withheld.length > 0) return undefined;
-    const clock = restored?.clock ?? new Clock(groups[0]?.epoch ?? 0n);
+    const clock = restored?.clock ?? new Clock(groups[0]?.epoch ?? 0n, lineage);
     for (const { group, root, context } of groups) {
       if (clock.#usable)
         clock.apply(group, { height: Clock.#height(context), dependencies: [] }, root, context);
@@ -501,7 +520,7 @@ export class Clock {
     return context.leaves.reduce((top, leaf) => (leaf.height > top ? leaf.height : top), 0n) + 1n;
   }
 
-  static #stored(bytes: ArrayBuffer): { clock: Clock; withheld: string[] } {
+  static #stored(bytes: ArrayBuffer, lineage: Uint8Array): { clock: Clock; withheld: string[] } {
     const { epoch, usable, root, leaves, withheld } =
       record(JSON.parse(new TextDecoder().decode(bytes))) ?? {};
     if (
@@ -513,7 +532,7 @@ export class Clock {
       withheld.some((id) => typeof id !== "string")
     )
       return malformed();
-    const clock = new Clock(BigInt(epoch));
+    const clock = new Clock(BigInt(epoch), lineage);
     for (const entry of leaves) {
       const [actorId, counter, height] = Array.isArray(entry) ? entry : [];
       if (typeof actorId !== "string" || typeof counter !== "string" || typeof height !== "string")
@@ -524,10 +543,10 @@ export class Clock {
       clock.#leaves.set(actorId, leaf);
       clock.#trie = clock.#trie.with(leaf, clock.#paths);
     }
-    // The root is derived from the leaves, so a stored clock whose leaves or epoch were altered
-    // no longer digests to the root it names.
-    if (usable && clock.#trie.root(LINEAGE, clock.#epoch).slice(3) !== root) return malformed();
-    clock.#root = root;
+    // The stored root is digested for no field, so one stored clock checks wherever its field is
+    // read; a stored clock whose leaves or epoch were altered no longer digests to it.
+    if (usable && clock.#trie.root(UNSCOPED, clock.#epoch).slice(3) !== root) return malformed();
+    clock.#root = clock.#trie.root(clock.#lineage, clock.#epoch).slice(3);
     clock.#usable = usable;
     return { clock, withheld };
   }
@@ -539,9 +558,8 @@ export class Clock {
   /** The root of this whole clock, hashed over the leaves applied since it was last read. */
   get root(): string {
     if (this.#root !== undefined) return this.#root;
-    for (const leaf of this.#pending) this.#trie = this.#trie.with(leaf, this.#paths);
-    this.#pending = [];
-    const root = this.#trie.root(LINEAGE, this.#epoch).slice(3);
+    this.#settle();
+    const root = this.#trie.root(this.#lineage, this.#epoch).slice(3);
     this.#root = root;
     if (!this.#resolved.has(root)) {
       this.#resolved.set(root, {
@@ -612,6 +630,7 @@ export class Clock {
     if (cached !== undefined) return cached;
     const context = claimed.resolve(
       this.#epoch,
+      this.#lineage,
       rootHex,
       (id) => this.#heights.get(id),
       (id) => this.#cuts.get(id),
@@ -660,7 +679,7 @@ export class Clock {
   }
 
   copy(): Clock {
-    const copy = new Clock(this.#epoch);
+    const copy = new Clock(this.#epoch, this.#lineage);
     copy.#leaves = new Map(this.#leaves);
     copy.#heights = new Map(this.#heights);
     copy.#cuts = new Map(this.#cuts);
@@ -674,13 +693,25 @@ export class Clock {
     return copy;
   }
 
+  /** Fold the leaves applied since the trie was last read into it. */
+  #settle(): void {
+    for (const leaf of this.#pending) this.#trie = this.#trie.with(leaf, this.#paths);
+    this.#pending = [];
+  }
+
+  /** This clock's root digested for no field, after folding in the leaves applied since. */
+  #unscoped(): string {
+    this.#settle();
+    return this.#trie.root(UNSCOPED, this.#epoch).slice(3);
+  }
+
   /** The clock at rest, as JSON bytes stored beside a checkpoint; `groupIds` are its frames. */
   encode(groupIds: readonly string[]): ArrayBuffer {
     return new TextEncoder().encode(
       JSON.stringify({
         epoch: this.#epoch.toString(),
         usable: this.#usable,
-        root: this.root,
+        root: this.#unscoped(),
         leaves: [...this.#leaves.entries()].map(([actorId, leaf]) => [
           actorId,
           leaf.counter.toString(),

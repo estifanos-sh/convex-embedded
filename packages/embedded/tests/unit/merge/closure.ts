@@ -43,7 +43,9 @@ const frame = (
     {
       groupId,
       epoch: scope.epoch,
-      authorContextRoot: unhex(new Context(leaves(root ?? context)).root(scope.rootEpoch)),
+      authorContextRoot: unhex(
+        new Context(leaves(root ?? context)).root(scope.rootEpoch, UNSCOPED_LINEAGE),
+      ),
       authorContext: leaves(context),
     },
     "map",
@@ -181,7 +183,7 @@ describe("a clock extended over a folded tail", () => {
         { actorId: BOB, counter: 0n, height: 2n },
       ]),
     );
-    const clock = Clock.extend(stored, [
+    const clock = Clock.extend(stored, UNSCOPED_LINEAGE, [
       { group: tail.group, epoch: tail.epoch, root: tail.root, context: tail.context },
     ]);
     if (clock === undefined) throw new Error("the stored clock withholds nothing");

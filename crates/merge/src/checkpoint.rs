@@ -85,10 +85,6 @@ impl<'a> Checkpoint<'a> {
     pub fn rekey(&self, epoch: u64) -> Result<Vec<u8>, CheckpointError> {
         const EPOCH_AT: usize = 28;
         const ROOT_END: usize = 68;
-        let scope = CausalScope {
-            lineage_key: [0u8; 32],
-            epoch,
-        };
         let mut out = Vec::with_capacity(self.frames.iter().map(|frame| frame.len() + 4).sum());
         for frame in &self.frames {
             let group = crate::wire::decode_group(frame)
@@ -101,7 +97,13 @@ impl<'a> Checkpoint<'a> {
                 ));
             }
             let clock = actor_clock_root(&group.context)?;
-            let root = context_digest(&scope, &clock);
+            let root = context_digest(
+                &CausalScope {
+                    lineage_key: group.lineage,
+                    epoch,
+                },
+                &clock,
+            );
             let mut carried = frame.to_vec();
             carried[EPOCH_AT..ROOT_END]
                 .copy_from_slice(&[&epoch.to_be_bytes()[..], &root].concat());
@@ -121,7 +123,7 @@ pub fn verify_context_root(group: &crate::protocol::Group) -> Result<(), crate::
         return Ok(());
     };
     let scope = CausalScope {
-        lineage_key: [0u8; 32],
+        lineage_key: group.lineage,
         epoch: group
             .epoch
             .parse()
@@ -273,7 +275,7 @@ pub struct ActorClockLeaf {
 /// A derived actor-clock trie root and its maximum height.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ClockRoot {
-    /// The normative 128-level sparse trie hash.
+    /// The path-compressed actor trie's hash.
     pub hash: [u8; 32],
     /// The derived maximum terminal height across all leaves.
     pub maximum_height: u64,
@@ -283,100 +285,54 @@ pub(crate) fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
     (actor[depth / 8] >> (7 - depth % 8)) & 1
 }
 
-/// The empty-subtree hash at one depth. There are 129 of them and each is a constant, which is
-/// what makes memoizing them a derivation detail rather than a second definition: a sparse clock
-/// over one or two actors is mostly empty siblings, and the engine rederives its root once per
-/// applied group.
-pub(crate) fn empty_subtree(depth: usize) -> [u8; 32] {
-    static EMPTY: std::sync::OnceLock<[[u8; 32]; 129]> = std::sync::OnceLock::new();
-    EMPTY.get_or_init(|| {
-        let mut table = [[0u8; 32]; 129];
-        for (at, slot) in table.iter_mut().enumerate() {
-            *slot = sha256(&[&[2, u8::try_from(at).expect("depth fits")]]);
-        }
-        table
-    })[depth]
+/// The root of a clock with no leaves.
+pub(crate) fn empty_clock() -> [u8; 32] {
+    sha256(&[&[0x12]])
 }
 
-/// The subtree holding one leaf alone: its leaf hash and, above it, one branch per level with an
-/// empty sibling. Every level depends on the leaf and the depth and nothing else, so the chain is
-/// remembered per leaf — a clock over a few actors is a few such chains joined near the top, and a
-/// root over leaves already seen, which is what resolving a concurrent author's context asks
-/// for, then costs the join alone. The chain is a derivation detail: it computes exactly what the
-/// recursion below computes for a one-leaf slice.
-pub(crate) fn single_leaf_subtree(leaf: &ActorClockLeaf, depth: usize) -> [u8; 32] {
-    const REMEMBERED_CHAINS: usize = 4096;
-    thread_local! {
-        static CHAINS: std::cell::RefCell<std::collections::HashMap<(ActorClockLeaf, usize), [u8; 32]>> =
-            std::cell::RefCell::new(std::collections::HashMap::new());
-    }
-    let key = (*leaf, depth);
-    if let Some(hash) = CHAINS.with(|chains| chains.borrow().get(&key).copied()) {
-        return hash;
-    }
-    let mut hash = sha256(&[
-        &[0],
+/// One leaf's hash. It is the hash of any subtree holding that leaf alone, at whatever depth: the
+/// trie is path-compressed, so a branch exists only at a bit where both sides hold leaves, and the
+/// leaf's full actor bytes bind the prefix a compressed path skips.
+pub(crate) fn leaf_hash(leaf: &ActorClockLeaf) -> [u8; 32] {
+    sha256(&[
+        &[0x10],
         &leaf.actor,
         &leaf.through_counter.to_be_bytes(),
         &leaf.terminal_height.to_be_bytes(),
-    ]);
-    for level in (0..128u8).rev().take(128usize.saturating_sub(depth)) {
-        let at = usize::from(level);
-        let empty = empty_subtree(at + 1);
-        let (left, right) = if actor_bit(&leaf.actor, at) == 0 {
-            (&hash, &empty)
-        } else {
-            (&empty, &hash)
-        };
-        hash = sha256(&[
-            &[1, level],
-            left,
-            right,
-            &leaf.terminal_height.to_be_bytes(),
-        ]);
-    }
-    CHAINS.with(|chains| {
-        let mut chains = chains.borrow_mut();
-        if chains.len() >= REMEMBERED_CHAINS {
-            chains.clear();
-        }
-        chains.insert(key, hash);
-    });
-    hash
+    ])
 }
 
+/// A branch at actor bit `depth` over two nonempty subtrees.
+pub(crate) fn branch_hash(
+    depth: usize,
+    left: &[u8; 32],
+    right: &[u8; 32],
+    maximum: u64,
+) -> [u8; 32] {
+    sha256(&[
+        &[0x11, u8::try_from(depth).unwrap_or(u8::MAX)],
+        left,
+        right,
+        &maximum.to_be_bytes(),
+    ])
+}
+
+/// `leaves` sorted, distinct, and all sharing their first `depth` bits.
 fn clock_trie_hash(leaves: &[ActorClockLeaf], depth: usize) -> ([u8; 32], u64) {
-    if leaves.is_empty() {
-        return (empty_subtree(depth), 0);
+    match leaves {
+        [] => (empty_clock(), 0),
+        [leaf] => (leaf_hash(leaf), leaf.terminal_height),
+        _ => {
+            let split = leaves.partition_point(|leaf| actor_bit(&leaf.actor, depth) == 0);
+            if split == 0 || split == leaves.len() {
+                return clock_trie_hash(leaves, depth + 1);
+            }
+            let (left, left_height) = clock_trie_hash(&leaves[..split], depth + 1);
+            let (right, right_height) = clock_trie_hash(&leaves[split..], depth + 1);
+            let maximum = left_height.max(right_height);
+            (branch_hash(depth, &left, &right, maximum), maximum)
+        }
     }
-    if let [leaf] = leaves {
-        return (single_leaf_subtree(leaf, depth), leaf.terminal_height);
-    }
-    if depth == 128 {
-        let leaf = &leaves[0];
-        return (
-            sha256(&[
-                &[0],
-                &leaf.actor,
-                &leaf.through_counter.to_be_bytes(),
-                &leaf.terminal_height.to_be_bytes(),
-            ]),
-            leaf.terminal_height,
-        );
-    }
-    let split = leaves.partition_point(|leaf| actor_bit(&leaf.actor, depth) == 0);
-    let (left, left_height) = clock_trie_hash(&leaves[..split], depth + 1);
-    let (right, right_height) = clock_trie_hash(&leaves[split..], depth + 1);
-    let maximum = left_height.max(right_height);
-    (
-        sha256(&[
-            &[1, u8::try_from(depth).expect("branch depth fits")],
-            &left,
-            &right,
-            &maximum.to_be_bytes(),
-        ]),
-        maximum,
-    )
 }
 
 /// Derives the canonical sparse actor-clock root over one set of leaves.

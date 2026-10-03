@@ -44,7 +44,7 @@ fn leaves(actors: u64, round: u64) -> Vec<ActorClockLeaf> {
 
 fn frame(writer: [u8; 16], counter: u64, context: &[ActorClockLeaf]) -> Vec<u8> {
     let header = GroupHeader {
-        lineage: [7; 32],
+        lineage: [0; 32],
         actor: writer,
         counter,
         epoch: 1,
@@ -85,8 +85,9 @@ fn measure(actors: u64) -> Row {
     let fresh = leaves(actors, 7);
     let before = merge::hashing::hashes();
     let root = actor_clock_root(&fresh).expect("clock");
-    let _ = context_digest(&scope(), &root);
+    let digest = context_digest(&scope(), &root);
     let cold_hashes = merge::hashing::hashes() - before;
+    assert_ne!(digest, [0; 32]);
 
     Row {
         actors,
@@ -101,7 +102,6 @@ fn measure(actors: u64) -> Row {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "release cost gate")]
 fn a_full_context_costs_every_writer_on_every_group() {
     let rows: Vec<Row> = SCALES.iter().map(|actors| measure(*actors)).collect();
     for row in &rows {
@@ -120,10 +120,9 @@ fn a_full_context_costs_every_writer_on_every_group() {
         );
         let actors = usize::try_from(row.actors).expect("fits");
         assert_eq!(row.context, actors * LEAF);
-        // A receiver without the leaves' paths hashes each one from depth 128 up to where it
-        // meets another: about 128 - log2(A) hashes a leaf.
-        assert!(row.cold_hashes >= actors * 100, "{row:?}");
-        assert!(row.cold_hashes <= actors * 130 + 1, "{row:?}");
+        // The trie is path-compressed: a leaf hash per actor and a branch wherever two meet, so a
+        // cold receiver hashes 2A - 1 nodes and the context digest, whatever A is.
+        assert_eq!(row.cold_hashes, 2 * actors, "{row:?}");
     }
 }
 
@@ -133,7 +132,7 @@ fn a_full_context_costs_every_writer_on_every_group() {
 fn a_context_past_4096_writers_cannot_be_encoded() {
     let context = leaves(4_097, 0);
     let header = GroupHeader {
-        lineage: [7; 32],
+        lineage: [0; 32],
         actor: context[0].actor,
         counter: 1,
         epoch: 1,
@@ -155,19 +154,18 @@ fn a_context_past_4096_writers_cannot_be_encoded() {
 /// context one leaf past a cut it holds in one path; the counts here are what the sparse wire form
 /// would let every receiver, hosted ones included, spend.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "release cost gate")]
 fn a_warm_device_verifies_a_one_leaf_advance_in_one_path() {
     for actors in SCALES {
         let mut clock = ContextClock::new(1);
-        let scope = clock.scope;
+        let scope = clock.scope(&[0; 32]);
         let empty = context_digest(&scope, &actor_clock_root(&[]).expect("clock"));
         let base = leaves(actors, 0);
         for leaf in &base {
-            clock.resolve(&empty, &[], true).expect("empty");
+            clock.resolve(&[0; 32], &empty, &[], true).expect("empty");
             clock.apply(&merge::bytes::hex(&leaf.actor), "0", 1, Some(empty), &[]);
         }
         let root = context_digest(&scope, &actor_clock_root(&base).expect("clock"));
-        clock.resolve(&root, &base, true).expect("base");
+        clock.resolve(&[0; 32], &root, &base, true).expect("base");
         let head = base[0].actor;
         clock.apply(&merge::bytes::hex(&head), "1", 2, Some(root), &base);
         let mut next = base.clone();
@@ -178,7 +176,9 @@ fn a_warm_device_verifies_a_one_leaf_advance_in_one_path() {
         };
         let next_root = context_digest(&scope, &actor_clock_root(&next).expect("clock"));
         let before = merge::hashing::hashes();
-        clock.resolve(&next_root, &next, true).expect("advance");
+        clock
+            .resolve(&[0; 32], &next_root, &next, true)
+            .expect("advance");
         let warm = merge::hashing::hashes() - before;
         eprintln!("warm advance: A={actors} hashes={warm}");
         assert!(warm <= 160, "A={actors} warm={warm}");

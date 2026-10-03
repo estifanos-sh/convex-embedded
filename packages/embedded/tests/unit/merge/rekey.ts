@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
 import { Context } from "../../../src/merge/clock";
-import { Frame, Update } from "../../../src/merge/frame";
+import { Frame, Update, UNSCOPED_LINEAGE } from "../../../src/merge/frame";
 import { unhex } from "../../../src/merge/identity";
 import { GroupAuthor } from "../../testkit/merge/author";
 
@@ -21,7 +21,7 @@ function frame(
     {
       groupId,
       epoch,
-      authorContextRoot: unhex(new Context(context).root(epoch)),
+      authorContextRoot: unhex(new Context(context).root(epoch, UNSCOPED_LINEAGE)),
       authorContext: context,
     },
     "map",

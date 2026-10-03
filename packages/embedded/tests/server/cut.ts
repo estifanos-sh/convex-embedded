@@ -7,6 +7,7 @@ import { Fields } from "../../src/component/merge/field";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
 import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { finalLineage, relineage } from "../testkit/merge/lineage";
 import { Typist } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -22,6 +23,9 @@ test("a carried group's cut is the text its author held, current or racing later
   await hegel.testAsync(async (tc) => {
     const host = new Host();
     const typist = new Typist(at);
+    const lineage = await finalLineage(at.table, at.rowId, at.field);
+    // The deployment holds the typist's groups under the field's lineage, which their roots bind.
+    const scoped = (payload: ArrayBuffer) => relineage(new Uint8Array(payload), lineage).buffer;
     let text: string[] = [];
     const held: { payload: ArrayBuffer; text: string }[] = [];
     for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 8 })); step > 0; step -= 1) {
@@ -30,14 +34,14 @@ test("a carried group's cut is the text its author held, current or racing later
       const insert = tc.draw(gs.sampledFrom(["", "a", "bc", "é😀"]));
       if (remove === 0 && insert === "") continue;
       const splice = await typist.splice(index, remove, insert);
-      held.push({ payload: splice.effect.payload, text: text.join("") });
+      held.push({ payload: scoped(splice.effect.payload), text: text.join("") });
       const pushed = await host.push([splice.effect]);
       expect(pushed.result.outcome).toBe("applied");
       splice.commit();
       text = text.toSpliced(index, remove, ...Array.from(insert));
     }
     const next = await typist.splice(text.length, 0, "z");
-    held.push({ payload: next.effect.payload, text: text.join("") });
+    held.push({ payload: scoped(next.effect.payload), text: text.join("") });
     const chosen = held[tc.draw(gs.integers({ minValue: 0, maxValue: held.length - 1 }))];
     if (chosen === undefined) return;
     const indexes = Array.from(chosen.text, (_, index) => index);

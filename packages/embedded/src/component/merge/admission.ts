@@ -238,6 +238,7 @@ export class Admission {
     }
     const context = frame.context.resolve(
       frame.epoch,
+      frame.lineage,
       frame.root,
       (id) => history.height(id),
       history.cut?.bind(history),

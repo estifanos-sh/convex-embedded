@@ -1,3 +1,4 @@
+import { UNSCOPED_LINEAGE } from "../../src/merge/frame";
 import { expect, test } from "vitest";
 
 import { EmbeddedError } from "../../src/lib/error";
@@ -17,7 +18,7 @@ test("a plan argument the author cannot use is an invalid argument", () => {
 
 test("a stored clock that breaks the engine's shape is an invariant", () => {
   const bytes = new TextEncoder().encode(JSON.stringify({ epoch: 1 })).buffer;
-  expect(() => Clock.decode(bytes, [])).toThrow(coded("EMBEDDED_INVARIANT"));
+  expect(() => Clock.decode(bytes, UNSCOPED_LINEAGE, [])).toThrow(coded("EMBEDDED_INVARIANT"));
 });
 
 test("a registration without placement metadata is a definition error", () => {

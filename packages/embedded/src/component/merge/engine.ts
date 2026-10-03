@@ -342,7 +342,7 @@ export class FieldEngine implements History {
   constructor(epoch: bigint, lineage: Uint8Array = UNSCOPED_LINEAGE) {
     this.#epoch = epoch;
     this.#lineage = lineage;
-    this.#clock = new Clock(epoch);
+    this.#clock = new Clock(epoch, lineage);
   }
 
   get epoch(): string {
@@ -492,6 +492,7 @@ export class FieldEngine implements History {
     const { frames } = Checkpoint.decode(FieldEngine.#source(bytes));
     const restored = Clock.decode(
       clock,
+      this.#lineage,
       frames.map(({ group, root, context }) => ({ id: group.id, root, context })),
     );
     if (restored.epoch !== this.#epoch) {

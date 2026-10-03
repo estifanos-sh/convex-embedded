@@ -390,7 +390,10 @@ impl MergeField {
         epoch: u64,
     ) -> Result<([u8; 32], Vec<merge::checkpoint::ActorClockLeaf>), StorageError> {
         if self.groups.is_empty() {
-            return Ok((merge::engine::empty_context_root(epoch), Vec::new()));
+            return Ok((
+                merge::engine::empty_context_root(epoch, &self.lineage),
+                Vec::new(),
+            ));
         }
         self.materialized(kind)?;
         let engine = self.engine.borrow();
@@ -1069,7 +1072,7 @@ mod tests {
                 actor: [2; 16],
                 counter: 0,
                 epoch: 1,
-                context_root: merge::engine::empty_context_root(1),
+                context_root: merge::engine::empty_context_root(1, &[0; 32]),
                 context: Vec::new(),
             },
             &[AuthoredOperation::MapAssign {
@@ -1168,7 +1171,7 @@ mod tests {
                 actor: [2; 16],
                 counter: 0,
                 epoch: 1,
-                context_root: merge::engine::empty_context_root(1),
+                context_root: merge::engine::empty_context_root(1, &[0; 32]),
                 context: Vec::new(),
             },
             &[AuthoredOperation::TextMarkAssign {
@@ -1449,7 +1452,7 @@ mod tests {
             actor: [1; 16],
             counter: 0,
             epoch: 7,
-            context_root: merge::engine::empty_context_root(7),
+            context_root: merge::engine::empty_context_root(7, &[0; 32]),
             context: Vec::new(),
         };
         let first = group(&header, "x");
@@ -1484,7 +1487,7 @@ mod tests {
             actor: [1; 16],
             counter: 0,
             epoch: 7,
-            context_root: merge::engine::empty_context_root(7),
+            context_root: merge::engine::empty_context_root(7, &[0; 32]),
             context: Vec::new(),
         };
         let first = group(&header, "x");
@@ -1514,7 +1517,7 @@ mod tests {
                 actor: [1; 16],
                 counter: 0,
                 epoch: 7,
-                context_root: merge::engine::empty_context_root(7),
+                context_root: merge::engine::empty_context_root(7, &[0; 32]),
                 context: Vec::new(),
             },
             "x",

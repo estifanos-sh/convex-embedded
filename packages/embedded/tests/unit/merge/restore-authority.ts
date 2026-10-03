@@ -43,6 +43,7 @@ const frame = (input: {
     counter: leaf.counter,
     height: leaf.height,
   }));
+  const lineage = LINEAGE[input.rowId ?? "documents:1"];
   const groupId = new Uint8Array(24);
   groupId.set(unhex(input.actorId));
   new DataView(groupId.buffer).setBigUint64(16, input.counter, false);
@@ -50,8 +51,8 @@ const frame = (input: {
     {
       groupId,
       epoch,
-      authorContextRoot: unhex(new Context(context).root(epoch)),
-      lineage: LINEAGE[input.rowId ?? "documents:1"],
+      authorContextRoot: unhex(new Context(context).root(epoch, lineage)),
+      lineage,
       authorContext: context,
     },
     "map",

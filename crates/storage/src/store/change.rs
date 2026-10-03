@@ -1318,13 +1318,17 @@ mod tests {
     }
 
     fn map_frame_with_key(actor: [u8; 16], key: &str, value: &str) -> Vec<u8> {
+        scoped_map_frame(actor, key, value, [0; 32])
+    }
+
+    fn scoped_map_frame(actor: [u8; 16], key: &str, value: &str, lineage: [u8; 32]) -> Vec<u8> {
         merge::encode_group(
             &GroupHeader {
-                lineage: [0; 32],
+                lineage,
                 actor,
                 counter: 0,
                 epoch: 0,
-                context_root: merge::engine::empty_context_root(0),
+                context_root: merge::engine::empty_context_root(0, &lineage),
                 context: Vec::new(),
             },
             &[AuthoredOperation::MapAssign {
@@ -1432,9 +1436,7 @@ mod tests {
         let lineage = store
             .read(|txn| txn.merge_lineage_key(&FieldAt::new("issues", "one", "body")))
             .expect("read lineage");
-        let mut later = map_frame_with_key(ACTOR, "later", "later");
-        let at = merge::Prelude::offset("fieldLineage").expect("a lineage part");
-        later[at..at + 32].copy_from_slice(&lineage);
+        let later = scoped_map_frame(ACTOR, "later", "later", lineage);
         apply(
             &store,
             &MergeRepositoryIntent {

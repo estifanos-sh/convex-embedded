@@ -650,8 +650,8 @@ export class Frame {
   rekey(epoch: bigint): Frame {
     // Carrying a frame rewrites its root from its leaves, so a root they do not digest to would be
     // laundered into one that resolves; such a frame is refused, not carried.
-    if (this.context.root(this.epoch) !== this.root) refuse("contextMismatch");
-    const root = unhex(this.context.root(epoch));
+    if (this.context.root(this.epoch, this.lineage) !== this.root) refuse("contextMismatch");
+    const root = unhex(this.context.root(epoch, this.lineage));
     const out = new Uint8Array(new ArrayBuffer(this.bytes.length));
     out.set(this.bytes);
     new DataView(out.buffer).setBigUint64(EPOCH_AT, epoch, false);

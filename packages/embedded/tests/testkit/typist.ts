@@ -2,7 +2,7 @@ import { expect } from "vitest";
 
 import { bytesHash } from "../../src/lib/hash";
 import { Clock } from "../../src/merge/clock";
-import { Frame } from "../../src/merge/frame";
+import { Frame, UNSCOPED_LINEAGE } from "../../src/merge/frame";
 import { compareBytes, unhex } from "../../src/merge/identity";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import type { Address, Host, MergeEffect } from "./hosted";
@@ -28,7 +28,7 @@ const scalarId = (group: Uint8Array, ordinal: number, offset: number): Uint8Arra
 export class Typist {
   readonly #actor: Uint8Array;
   #counter = 0n;
-  readonly #clock = new Clock(0n);
+  readonly #clock = new Clock(0n, UNSCOPED_LINEAGE);
   readonly #scalars: Uint8Array[] = [];
   #effects = 0;
 

@@ -1103,6 +1103,7 @@ async function structuralEffect(input: {
     counter: leaf.counter,
     height: leaf.height,
   }));
+  const lineage = await finalLineage("documents", "documents:1", input.field ?? "body");
   const groupId = new Uint8Array(24);
   groupId.set(unhex(input.actorId));
   new DataView(groupId.buffer).setBigUint64(16, input.counter, false);
@@ -1110,8 +1111,8 @@ async function structuralEffect(input: {
     {
       groupId,
       epoch,
-      authorContextRoot: unhex(new Context(context).root(epoch)),
-      lineage: await finalLineage("documents", "documents:1", input.field ?? "body"),
+      authorContextRoot: unhex(new Context(context).root(epoch, lineage)),
+      lineage,
       authorContext: context,
       requirements: input.requirements,
     },

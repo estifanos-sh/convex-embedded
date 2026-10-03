@@ -32,10 +32,13 @@ fn closure_work_is_the_distinct_head_cuts_at_4096_actors_and_100k_groups() {
         .collect();
     let mut context: Vec<ActorClockLeaf> = Vec::new();
     for round in 0..ROUNDS {
-        let root = context_digest(&clock.scope, &actor_clock_root(&context).expect("clock"));
+        let root = context_digest(
+            &clock.scope(&[0; 32]),
+            &actor_clock_root(&context).expect("clock"),
+        );
         for (actor, id) in &actors {
             let resolved = clock
-                .resolve(&root, &context, false)
+                .resolve(&[0; 32], &root, &context, false)
                 .expect("a closed cut resolves");
             let height = resolved.maximum_height + 1;
             clock.apply(id, &round.to_string(), height, Some(root), &context);
@@ -79,9 +82,12 @@ fn closure_work_is_the_distinct_head_cuts_at_4096_actors_and_100k_groups() {
 
     let mut omitted = context.clone();
     omitted.remove(omitted.len() / 2);
-    let root = context_digest(&clock.scope, &actor_clock_root(&omitted).expect("clock"));
+    let root = context_digest(
+        &clock.scope(&[0; 32]),
+        &actor_clock_root(&omitted).expect("clock"),
+    );
     assert!(
-        clock.resolve(&root, &omitted, false).is_none(),
+        clock.resolve(&[0; 32], &root, &omitted, false).is_none(),
         "a cut omitting one actor's head at scale certifies"
     );
 }
@@ -108,18 +114,25 @@ fn verifying_a_root_hashes_its_new_leaves_not_its_cut() {
     const RUN: u64 = 256;
     let mut clock = ContextClock::new(1);
     let actors: Vec<[u8; 16]> = (0..WIDE).map(actor).collect();
-    let empty = context_digest(&clock.scope, &actor_clock_root(&[]).expect("clock"));
+    let empty = context_digest(
+        &clock.scope(&[0; 32]),
+        &actor_clock_root(&[]).expect("clock"),
+    );
     for actor in &actors {
-        clock.resolve(&empty, &[], true).expect("empty cut");
+        clock
+            .resolve(&[0; 32], &empty, &[], true)
+            .expect("empty cut");
         clock.apply(&hex(actor), "0", 1, Some(empty), &[]);
     }
     let base: Vec<ActorClockLeaf> = actors.iter().map(|actor| leaf(*actor, 0, 1)).collect();
-    let scope = clock.scope;
+    let scope = clock.scope(&[0; 32]);
     let root_of = |leaves: &[ActorClockLeaf]| {
         context_digest(&scope, &actor_clock_root(leaves).expect("clock"))
     };
     let sibling = root_of(&base);
-    clock.resolve(&sibling, &base, true).expect("sibling");
+    clock
+        .resolve(&[0; 32], &sibling, &base, true)
+        .expect("sibling");
     clock.apply(&hex(&actors[0]), "1", 2, Some(sibling), &base);
     let offline = actors[1];
     let run: Vec<(Vec<ActorClockLeaf>, [u8; 32])> = (1..=RUN)
@@ -135,7 +148,7 @@ fn verifying_a_root_hashes_its_new_leaves_not_its_cut() {
     let before = hashes();
     for (counter, (context, root)) in (1..=RUN).zip(&run) {
         let resolved = clock
-            .resolve(root, context, true)
+            .resolve(&[0; 32], root, context, true)
             .expect("an offline run resolves");
         assert!(!resolved.prefix_closed);
         clock.apply(

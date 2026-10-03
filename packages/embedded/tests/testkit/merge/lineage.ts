@@ -2,7 +2,8 @@ import { FieldEngine } from "../../../src/component/merge/engine";
 import { Checkpoint, Frame, UNSCOPED_LINEAGE, Update } from "../../../src/merge/frame.js";
 import { compareBytes, lineageKey, unhex } from "../../../src/merge/identity.js";
 
-/** The prelude offset of a frame's field lineage: `declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32`. */
+/** The prelude offsets of a frame's context root and field lineage. */
+const ROOT_AT = 36;
 const LINEAGE_AT = 68;
 
 /** The canonical lineage key of a field on a row the deployment created: its final key. */
@@ -13,7 +14,13 @@ const scoped = (frame: Uint8Array, lineage: Uint8Array): Uint8Array => {
   const out = frame.slice();
   const named = out.subarray(LINEAGE_AT, LINEAGE_AT + 32);
   if (named.length === 32 && compareBytes(named, UNSCOPED_LINEAGE) === 0) {
+    // The context root binds the field, so carrying a frame to another lineage re-derives it; a
+    // root its leaves never digested to stays as forged.
+    const { context, epoch, root } = Frame.decode(frame);
     out.set(lineage, LINEAGE_AT);
+    if (context.root(epoch, UNSCOPED_LINEAGE) === root) {
+      out.set(unhex(context.root(epoch, lineage)), ROOT_AT);
+    }
   }
   return out;
 };

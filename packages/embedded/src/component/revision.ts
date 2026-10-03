@@ -420,15 +420,13 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       createdAt: row.createdAt,
       deleted: row.deleted,
       value: row.value,
-      merge: [
-        ...(await Promise.all(
-          (await this.#links(row.revId)).map(async (link) => {
-            const blob = await this.ctx.db.get("blobs", link.blobId);
-            if (!blob) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
-            return { field: link.field, kind: link.kind, hash: blob.hash };
-          }),
-        )),
-      ],
+      merge: await Promise.all(
+        (await this.#links(row.revId)).map(async (link) => {
+          const blob = await this.ctx.db.get("blobs", link.blobId);
+          if (!blob) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
+          return { field: link.field, kind: link.kind, hash: blob.hash };
+        }),
+      ),
     };
   }
 
