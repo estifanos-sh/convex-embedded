@@ -212,11 +212,108 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// The hex SHA-256 of a JSON value with its object keys in sorted order.
+/// The hex SHA-256 of a JSON value's canonical text: what `canonicalJson` in
+/// `packages/embedded/src/lib/hash.ts` hashes for the same value.
 pub(crate) fn sha256_value(value: &JsonValue) -> RemoteResult<String> {
-    let bytes = serde_json::to_vec(&canonical_json(value))
-        .map_err(|error| RemoteError::Protocol(format!("hash JSON encode failed: {error}")))?;
-    Ok(sha256_hex(&bytes))
+    let mut text = String::new();
+    canonical_text(value, &mut text)?;
+    Ok(sha256_hex(text.as_bytes()))
+}
+
+/// One spelling of a JSON value both languages write: object keys in code-point order (the
+/// byte order of their UTF-8), every number as ECMAScript's `Number.prototype.toString` prints
+/// it, and strings escaped as `JSON.stringify` escapes them.
+pub fn canonical_text(value: &JsonValue, out: &mut String) -> RemoteResult<()> {
+    match value {
+        JsonValue::Array(values) => {
+            out.push('[');
+            for (at, each) in values.iter().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                canonical_text(each, out)?;
+            }
+            out.push(']');
+        }
+        JsonValue::Object(fields) => {
+            let mut keys = fields.keys().collect::<Vec<_>>();
+            keys.sort();
+            out.push('{');
+            for (at, key) in keys.into_iter().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).map_err(|error| {
+                    RemoteError::Protocol(format!("hash JSON encode failed: {error}"))
+                })?);
+                out.push(':');
+                canonical_text(&fields[key], out)?;
+            }
+            out.push('}');
+        }
+        JsonValue::Number(number) => {
+            let value = number.as_f64().ok_or_else(|| {
+                RemoteError::protocol("a hashed JSON number is not a finite double")
+            })?;
+            out.push_str(&ecma_number(value)?);
+        }
+        scalar => {
+            out.push_str(&serde_json::to_string(scalar).map_err(|error| {
+                RemoteError::Protocol(format!("hash JSON encode failed: {error}"))
+            })?);
+        }
+    }
+    Ok(())
+}
+
+/// A finite double as ECMAScript's `Number.prototype.toString` prints it (ECMA-262
+/// `Number::toString`): the shortest digits that round-trip, positional between 1e-7 and 1e21
+/// and exponential outside, with `-0` as `0`.
+pub fn ecma_number(value: f64) -> RemoteResult<String> {
+    if !value.is_finite() {
+        return Err(RemoteError::protocol("a hashed JSON number is not finite"));
+    }
+    if value == 0.0 {
+        return Ok("0".to_owned());
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    // `{:e}` writes the shortest round-tripping digits as `d[.ddd]e±x`.
+    let scientific = format!("{:e}", value.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .ok_or_else(|| RemoteError::protocol("a double printed without an exponent"))?;
+    let exponent: i64 = exponent
+        .parse()
+        .map_err(|_| RemoteError::protocol("a double printed a malformed exponent"))?;
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    let count = i64::try_from(digits.len()).unwrap_or(i64::MAX);
+    let point = exponent + 1;
+    let text = if count <= point && point <= 21 {
+        format!(
+            "{digits}{}",
+            "0".repeat(usize::try_from(point - count).unwrap_or(0))
+        )
+    } else if 0 < point && point <= 21 {
+        let split = usize::try_from(point).unwrap_or(0);
+        format!("{}.{}", &digits[..split], &digits[split..])
+    } else if -6 < point && point <= 0 {
+        format!(
+            "0.{}{digits}",
+            "0".repeat(usize::try_from(-point).unwrap_or(0))
+        )
+    } else {
+        let shown = point - 1;
+        let direction = if shown < 0 { "-" } else { "+" };
+        let (first, rest) = digits.split_at(1);
+        if rest.is_empty() {
+            format!("{first}e{direction}{}", shown.abs())
+        } else {
+            format!("{first}.{rest}e{direction}{}", shown.abs())
+        }
+    };
+    Ok(format!("{sign}{text}"))
 }
 
 pub(crate) fn sha256_serializable(value: &impl Serialize, domain: &[u8]) -> RemoteResult<String> {

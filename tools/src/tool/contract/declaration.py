@@ -55,6 +55,7 @@ class Declaration:
             valid = (
                 cls.surface(data["surface"])
                 and cls.bounds(data["checkpoint"], data["replay"])
+                and cls.requests(data["requests"])
                 and Binding.decode(data["binding"]) is not None
             )
         except KeyError, TypeError, AttributeError, json.JSONDecodeError:
@@ -88,6 +89,18 @@ class Declaration:
         if checkpoint["maxBytes"] % checkpoint["chunkBytes"] != 0:
             return False
         return checkpoint["owner"] == "server" and replay["owner"] == "server"
+
+    @classmethod
+    def requests(cls, requests: Json) -> bool:
+        bounds = (
+            requests["pageRows"],
+            requests["pageBatch"],
+            requests["inboxPages"],
+            requests["reasonChars"],
+        )
+        if not all(type(bound) is int and 0 < bound <= cls.MAX_SAFE_INTEGER for bound in bounds):
+            return False
+        return requests["owner"] == "server"
 
     @property
     def binding(self) -> Binding:

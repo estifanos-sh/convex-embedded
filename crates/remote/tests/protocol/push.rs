@@ -14,6 +14,8 @@ fn replica() -> ReplicaId {
 fn stored(patch: impl FnOnce(&mut serde_json::Value)) -> String {
     let mut value = json!({
         "mutationId": "m1",
+        "replayId": "m1",
+        "logicalFingerprint": "logical:m1",
         "commitSeq": 1,
         "clientRuntime": {
             "schemaHash": "local",
@@ -114,11 +116,19 @@ fn unknown_missing_and_duplicated_fields_are_rejected() {
     }
 }
 
+/// The store names an envelope's replay id and logical fingerprint when it queues it, so an
+/// envelope without them is malformed, never read as an older one.
 #[test]
-fn a_legacy_envelope_derives_its_replay_id_and_fingerprint() {
-    let envelope = PushEnvelope::decode(&stored(|_| {})).unwrap();
-    assert_eq!(envelope.replay_id, "m1");
-    assert_eq!(envelope.logical_fingerprint.len(), 64);
+fn an_envelope_without_its_replay_id_or_fingerprint_is_refused() {
+    for missing in ["replayId", "logicalFingerprint"] {
+        let json = stored(|value| {
+            value.as_object_mut().unwrap().remove(missing);
+        });
+        assert!(
+            matches!(PushEnvelope::decode(&json), Err(RemoteError::Protocol(_))),
+            "{missing}"
+        );
+    }
     let explicit = PushEnvelope::decode(&stored(|value| {
         value["replayId"] = json!("replay:1");
         value["logicalFingerprint"] = json!("logical:1");

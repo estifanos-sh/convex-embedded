@@ -14,6 +14,7 @@ import {
 } from "../../src/contract/generated";
 import { BINDING_DECLARATION } from "../../src/contract/binding";
 import { WIRE_DECLARATION } from "../../src/contract/declaration";
+import { runtimeRequestValidator } from "../../src/server/replay";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../../src/expo/contract";
 import { defineEmbeddedSchema } from "../../src/schema";
 import { defineEmbedded } from "../../src/server";
@@ -205,5 +206,16 @@ describe("the declared wire surface", () => {
       pushReturns: exported(embedded.push, "exportReturns"),
       uploadReturns: exported(embedded.upload, "exportReturns"),
     }).toEqual(declaration().surface.validators);
+  });
+});
+
+/**
+ * A replica built against another contract reaches each endpoint's handler, which answers it
+ * `EMBEDDED_PROTOCOL_MISMATCH`: no request validator pins the contract id, which would refuse it
+ * with an untyped argument error first.
+ */
+describe("a foreign contract is answered typed", () => {
+  test("every request's runtime takes any contract id", () => {
+    expect(runtimeRequestValidator.fields.contractId.kind).toBe("string");
   });
 });

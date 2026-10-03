@@ -111,10 +111,10 @@ export const WIRE_DECLARATION = {
     },
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     validators: {
-      pageArgs: "sha256:75356c3936a0a49ceb7b487bf1fa721c8d1f546692745a89466795a3e8a6b547",
-      pullArgs: "sha256:046c01352360660bbe931b584ec268db278c6a57a94bae9a969710733d5aaf2b",
-      pushArgs: "sha256:d8212c7dc08438ebe99fc8100ac3eefc936430453b7c51ba015852386e2f4112",
-      uploadArgs: "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",
+      pageArgs: "sha256:d540539c7d060ba282fdb05282899b75ab98bafbc5b8a4858606daf81611c6f4",
+      pullArgs: "sha256:c9f3df4f0acc0aae75b1208de5e2956f54e2e4dcb759d3097137d5557674b953",
+      pushArgs: "sha256:2e0456b0344a02a85031f55afb446b712f27b1e6520ffc9b02fd3f34c454ac44",
+      uploadArgs: "sha256:b7a315ee6dac6ccb6aafb8572a4ae209d1c42fe4a4d335377c15c3e8f1a24cec",
       pageReturns: "sha256:c312e6b784cb5641fcb68e6bd95daf6bfd660bca6b6bfc21d3cc4edcc52d4f44",
       pullReturns: "sha256:fc9bf14a023f6851e3a52f6e8a6bd850cfc90e9089cea64659c15fbf30c0e2b4",
       pushReturns: "sha256:75474c106a968d6efdc2082911ccba8dabd8496bcf21a27bfc72c026f049e03e",
@@ -133,5 +133,16 @@ export const WIRE_DECLARATION = {
   replay: {
     owner: "server",
     windowMs: 60000,
+  },
+  /**
+   * What one request may carry or ask for, which the device and the deployment each enforce: rows
+   * per page, pages per re-run, pages an inbox lists, and the characters of a settlement's reason.
+   */
+  requests: {
+    owner: "server",
+    pageRows: 64,
+    pageBatch: 6,
+    inboxPages: 64,
+    reasonChars: 512,
   },
 } as const;

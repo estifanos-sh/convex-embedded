@@ -11,6 +11,7 @@ import {
 import { ReplicaId } from "../component/ledger";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
+import { WIRE_PAGE_BATCH, WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument } from "../lib/hash";
 import { record } from "../lib/record";
 import { memberKey } from "./capture";
@@ -30,9 +31,9 @@ import { StartCursor } from "./start";
 import { identityAttribute, runtimeRequestValidator } from "./replay";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
-export const PAGE_ROWS = 64;
+export const PAGE_ROWS = WIRE_PAGE_ROWS;
 /** Pages one re-run mutation takes. */
-export const PAGE_BATCH = 6;
+export const PAGE_BATCH = WIRE_PAGE_BATCH;
 /** Pieces one re-run of a page writes before it leaves the rest as one pending page. */
 export const MAX_PIECES = 8;
 /** Pieces one open writes before it leaves the rest as one pending page the inbox lists. */

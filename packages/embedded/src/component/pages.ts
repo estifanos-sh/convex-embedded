@@ -3,6 +3,7 @@ import { v, type Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 import { IndexKey } from "../server/key";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import { WIRE_INBOX_PAGES } from "../contract/generated";
 
 const orderValidator = v.union(v.literal("asc"), v.literal("desc"));
 
@@ -86,7 +87,7 @@ type Scope = { identity?: string; replicaId: string; epoch: number };
 type Holder = PageInput["holders"][number];
 
 /** Dirty page ids one inbox read answers. */
-export const INBOX_PAGES = 64;
+export const INBOX_PAGES = WIRE_INBOX_PAGES;
 
 /** A page's reads name at most its captured rows and a bounded number of ranges. */
 const MAX_HOLDERS = 1_024 + 512;

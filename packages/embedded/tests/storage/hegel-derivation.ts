@@ -12,6 +12,8 @@ import {
   provisionalKey,
   unhex,
 } from "../../src/merge/identity";
+import { hashValue } from "../../src/lib/hash";
+import { Value } from "../../src/runtime/value";
 import { settings } from "../testkit/merge/history";
 import { nativeModule } from "../testkit/native";
 
@@ -114,4 +116,34 @@ test("lineage keys and context roots derive alike in both languages", async () =
     for (const leaf of leaves) trie = trie.with(leaf);
     expect(trie.root(unhex(lineage), epoch)).toBe(root);
   }, settings(200));
+}, 600_000);
+
+/**
+ * The hash both languages take of a Convex value: a drawn document with keys that sort apart by
+ * code point and by integer-likeness, and doubles across every range ECMAScript prints
+ * differently, hashes alike in TypeScript and Rust.
+ */
+test("canonical value hashes agree in both languages", async () => {
+  const rust = derive();
+  const keys = gs.sampledFrom(["a", "b", "10", "2", "0", "é", "😀", "Z", "", "__proto__", "a b"]);
+  const numbers = gs.oneOf(
+    gs.floats({ allowNan: false, allowInfinity: false }),
+    gs.integers({ minValue: Number.MIN_SAFE_INTEGER, maxValue: Number.MAX_SAFE_INTEGER }),
+    gs.sampledFrom([1e21, 1e20, 1.5e-7, 1e-6, 123456789012345680000, 0.1, 100, -2.5e-300]),
+  );
+  const scalar = gs.oneOf<string | number | boolean | null>(
+    numbers,
+    gs.text({ maxSize: 6 }),
+    gs.booleans(),
+    gs.just(null),
+  );
+  await hegel.testAsync(async (tc) => {
+    const entries = tc.draw(gs.arrays(gs.tuples(keys, scalar), { maxSize: 8 }));
+    const nested = tc.draw(gs.arrays(scalar, { maxSize: 4 }));
+    const value = { ...Object.fromEntries(entries), list: nested };
+    const json = Value.convexJson(value);
+    expect(await hashValue(value)).toBe(
+      rust(JSON.stringify({ kind: "canonicalHash", value: json })),
+    );
+  }, settings(300));
 }, 600_000);

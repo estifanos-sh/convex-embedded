@@ -44,6 +44,8 @@ class Surfaces:
             "Selector",
             "MAX_RANGE_MEMBERS",
             "Update",
+            "witness",
+            "canonical_bytes",
             "decode_group",
             "decode_group_id",
             "decode_requirements",
@@ -60,12 +62,15 @@ class Surfaces:
             "ScalarId",
         },
     )
+    # The remote crate's request and answer shapes, and the bounds it enforces on them.
+    REMOTE_WIRE: ClassVar[frozenset[str]] = frozenset({"push", "pull", "page", "upload"})
     # The crates whose API is each boundary; whether private items count (the mobile crate is the
     # bridge itself, so its private model types and handlers cross it); and, for a crate only part
     # of whose API crosses, the root items that do.
     CRATES: ClassVar[Mapping[str, tuple[Crate, ...]]] = MappingProxyType(
         {
-            "wire": (("merge", False, MERGE_WIRE),),
+            # The device's serde shapes of the push, pull, page and upload requests and answers.
+            "wire": (("merge", False, MERGE_WIRE), ("remote", False, REMOTE_WIRE)),
             "storage": (
                 ("binding", False, None),
                 ("node", False, None),

@@ -76,11 +76,9 @@ pub struct PushEnvelope {
     pub mutation_id: String,
     /// Durable idempotency key for this prepared replay attempt. The logical mutation id remains
     /// stable across a safe retry after the server rejects a stale prepared form.
-    #[serde(default)]
     pub replay_id: String,
     /// Hash of the durable, unprepared mutation envelope. Unlike the hosted replay fingerprint,
     /// this does not change when merge bases and projections are prepared again.
-    #[serde(default)]
     pub logical_fingerprint: String,
     pub commit_seq: i64,
     #[serde(rename = "clientRuntime")]
@@ -139,23 +137,15 @@ struct Wire<'a> {
 }
 
 impl PushEnvelope {
-    /// The queued envelope as the store holds it. A stored envelope from before replay ids and
-    /// logical fingerprints carries neither; its replay id is its mutation id and its fingerprint
-    /// is the hash of the envelope itself.
+    /// The queued envelope as the store holds it: the store names its replay id and logical
+    /// fingerprint when it queues it.
     pub fn decode(json: &str) -> RemoteResult<Self> {
-        let mut envelope: Self = serde_json::from_str(json)
+        let envelope: Self = serde_json::from_str(json)
             .map_err(|error| RemoteError::Protocol(format!("push envelope: {error}")))?;
-        if envelope.replay_id.is_empty() {
-            envelope.replay_id.clone_from(&envelope.mutation_id);
-        }
-        if envelope.logical_fingerprint.is_empty() {
-            let mut logical: JsonValue = serde_json::from_str(json)
-                .map_err(|error| RemoteError::Protocol(format!("push envelope: {error}")))?;
-            if let Some(fields) = logical.as_object_mut() {
-                fields.remove("replayId");
-                fields.remove("logicalFingerprint");
-            }
-            envelope.logical_fingerprint = codec::sha256_hex(&serde_json::to_vec(&logical)?);
+        if envelope.replay_id.is_empty() || envelope.logical_fingerprint.is_empty() {
+            return Err(RemoteError::protocol(
+                "push envelope names no replay id or logical fingerprint",
+            ));
         }
         if envelope
             .merge
@@ -664,7 +654,7 @@ pub enum AuthoritativeChange {
 }
 
 /// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
-pub(crate) const PUSH_REASON_MAX: usize = 512;
+pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 
 /// The closed replay failure shape: `code` and, for a rejection or conflict, a bounded `reason`,
 /// so arbitrary application text enters the native transport only as that one truncated

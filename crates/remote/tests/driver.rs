@@ -379,6 +379,8 @@ fn empty_pull_result() -> storage::RemotePageWriteResult {
 fn replay_envelope_json(mutation_id: &str, commit_seq: i64) -> String {
     serde_json::json!({
         "mutationId": mutation_id,
+        "replayId": mutation_id,
+        "logicalFingerprint": format!("logical:{mutation_id}"),
         "commitSeq": commit_seq,
         "clientRuntime": {
             "schemaHash": "local",
@@ -493,6 +495,8 @@ fn merge_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> St
     let payload = Vec::new();
     serde_json::json!({
         "mutationId": mutation_id,
+        "replayId": mutation_id,
+        "logicalFingerprint": format!("logical:{mutation_id}"),
         "commitSeq": commit_seq,
         "clientRuntime": {
             "schemaHash": "local",
@@ -878,6 +882,8 @@ fn merge_witness_envelope_json(row_id: &str, witnesses: &serde_json::Value) -> S
 fn merge_row_envelope_json(mutation_id: &str, commit_seq: i64, row_id: &str, hash: &str) -> String {
     serde_json::json!({
         "mutationId": mutation_id,
+        "replayId": mutation_id,
+        "logicalFingerprint": format!("logical:{mutation_id}"),
         "commitSeq": commit_seq,
         "clientRuntime": {
             "schemaHash": "local",

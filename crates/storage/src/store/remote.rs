@@ -723,8 +723,29 @@ impl Txn<'_> {
         for checkpoint in json_array_values_mut(&mut envelope, "revisionCheckpoints")? {
             self.revision_checkpoint_blob_write(mutation_id, checkpoint)?;
         }
+        // The first replay of a mutation is its own, and the logical fingerprint is the hash of the
+        // envelope as queued, before any replay id: a later replay rotates the one and keeps the
+        // other.
+        let encode = |value: &serde_json::Value| {
+            serde_json::to_vec(value).map_err(|error| StorageError::Decode {
+                expected: "encoded push envelope",
+                index: 0,
+                got: error.to_string(),
+            })
+        };
+        let logical = hex(&Sha256::digest(encode(&envelope)?));
+        if let Some(object) = envelope.as_object_mut() {
+            object.insert(
+                "replayId".to_owned(),
+                serde_json::Value::String(mutation_id.to_owned()),
+            );
+            object.insert(
+                "logicalFingerprint".to_owned(),
+                serde_json::Value::String(logical),
+            );
+        }
         let envelope_json =
-            serde_json::to_string(&envelope).map_err(|error| StorageError::Decode {
+            String::from_utf8(encode(&envelope)?).map_err(|error| StorageError::Decode {
                 expected: "encoded push envelope",
                 index: 0,
                 got: error.to_string(),

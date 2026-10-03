@@ -70,7 +70,33 @@ export function canonicalJson(value: unknown): string {
   // Callers hand over arguments and rows already validated as Convex values; the conversion throws
   // on anything else, so the claim is checked at runtime. It keeps every key as data, so a
   // document's `__proto__` field is hashed rather than dropped.
-  return JSON.stringify(sortJson(Value.convexJson(value)));
+  return canonical(Value.convexJson(value));
+}
+
+/** Code-point order, which is the byte order of the keys' UTF-8: what `crates/remote` sorts by. */
+const byCodePoint = (left: string, right: string): number => {
+  const a = Array.from(left);
+  const b = Array.from(right);
+  for (let at = 0; at < Math.min(a.length, b.length); at += 1) {
+    const difference = (a[at]?.codePointAt(0) ?? 0) - (b[at]?.codePointAt(0) ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return a.length - b.length;
+};
+
+/**
+ * The one spelling `crates/remote/src/codec.rs` `canonical_text` writes: keys in code-point order
+ * (written out, since an object would put integer-like keys first), numbers as ECMAScript prints
+ * them, strings as `JSON.stringify` escapes them.
+ */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  const fields = record(value);
+  if (fields !== undefined) {
+    const keys = Object.keys(fields).sort(byCodePoint);
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(fields[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }
 
 export function sortJson(value: unknown): unknown {

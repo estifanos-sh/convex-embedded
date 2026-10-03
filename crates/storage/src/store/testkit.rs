@@ -195,6 +195,36 @@ pub fn envelope_write(
     envelope_json: &str,
     now_ms: i64,
 ) -> Result<(), StorageError> {
+    // Queued as a commit queues one: naming its first replay and its logical fingerprint unless the
+    // envelope already does.
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(envelope_json).map_err(|error| StorageError::Decode {
+            expected: "push envelope JSON",
+            index: 0,
+            got: error.to_string(),
+        })?;
+    if let Some(object) = envelope.as_object_mut() {
+        if !object.contains_key("logicalFingerprint") {
+            let logical = crate::store::Sha256::digest(envelope_json.as_bytes());
+            object.insert(
+                "logicalFingerprint".to_owned(),
+                serde_json::Value::String(merge::bytes::hex(&logical)),
+            );
+        }
+        if !object.contains_key("replayId") {
+            let mutation_id = object
+                .get("mutationId")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(op_id)
+                .to_owned();
+            object.insert(
+                "replayId".to_owned(),
+                serde_json::Value::String(mutation_id),
+            );
+        }
+    }
+    let queued = envelope.to_string();
+    let envelope_json = queued.as_str();
     store.read(|txn| {
         txn.atomic(|| {
             txn.commit_seq_note(ordinal);

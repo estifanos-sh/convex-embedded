@@ -7,17 +7,17 @@ import {
   settlementValidator,
   snapshotValidator,
 } from "../component/model";
-import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { ADMISSION_CODES, type AdmissionCode } from "../merge/refusal";
 import { canonicalJson, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import { readWitnessValidator } from "./witness";
 import { revisionValidator } from "../contract/revision";
+import { WIRE_REASON_CHARS } from "../contract/generated";
 
 /** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
 export const REPLAY_FIELD = "embeddedReplay";
-const REJECTION_REASON_MAX = 512;
+const REJECTION_REASON_MAX = WIRE_REASON_CHARS;
 const REPLAY_FAILURE_CODES = [
   "EMBEDDED_CONFLICT",
   "EMBEDDED_REBASE",
@@ -47,14 +47,12 @@ export type ReplayFailure = {
   refusal?: AdmissionCode;
 };
 
+/**
+ * A runtime identity as every request carries it. The contract id is any string here, so a
+ * replica built against another contract reaches the handler, where `currentRuntime` answers it
+ * `EMBEDDED_PROTOCOL_MISMATCH` rather than an untyped argument error.
+ */
 export const runtimeRequestValidator = v.object({
-  schemaHash: v.string(),
-  moduleGraphHash: v.string(),
-  contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
-});
-
-/** A runtime identity as a replay carries it; `currentRuntime` checks it against this deployment. */
-export const replayRuntimeValidator = v.object({
   schemaHash: v.string(),
   moduleGraphHash: v.string(),
   contractId: v.string(),
@@ -67,7 +65,7 @@ const replayValidator = v.object({
   mutationId: v.string(),
   replayId: v.string(),
   logicalFingerprint: v.string(),
-  runtime: replayRuntimeValidator,
+  runtime: runtimeRequestValidator,
   resultHash: v.string(),
   mutationTime: v.number(),
   randomSeed: v.string(),

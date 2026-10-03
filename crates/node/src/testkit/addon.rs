@@ -243,7 +243,8 @@ pub fn testkit_envelope(family: String, input: String) -> napi::Result<String> {
 /// One identity or causal-context derivation on the Rust side, for the cross-language derivation
 /// property. `request` is JSON tagged by `kind`: `identityKey { tokenIdentifier }`,
 /// `unauthenticated`, `provisionalKey { identityKey (hex), mutationId, insertOrdinal, table, field }`,
-/// `lineageKey { table, rowId, field }`, or `contextRoot { table, rowId, field, epoch,
+/// `lineageKey { table, rowId, field }`, `canonicalHash { value }` (the hash both languages take
+/// of a Convex JSON value), or `contextRoot { table, rowId, field, epoch,
 /// leaves: [[actor (hex), counter, height]] }` with counters, heights and the epoch as decimal
 /// strings. Answers the derived value as the TypeScript side spells it, or `null` when refused.
 #[napi(js_name = "testkitMergeDerive")]
@@ -303,6 +304,12 @@ pub fn testkit_merge_derive(request: String) -> napi::Result<Option<String>> {
                 })
         }
         Some("lineageKey") => Some(hex(&final_lineage()?.key())),
+        Some("canonicalHash") => {
+            let mut text = String::new();
+            remote::codec::canonical_text(&request["value"], &mut text)
+                .map_err(|error| reason(&error.to_string()))?;
+            Some(remote::codec::sha256_hex(text.as_bytes()))
+        }
         Some("contextRoot") => {
             let leaves = request["leaves"]
                 .as_array()

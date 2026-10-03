@@ -13,13 +13,13 @@ use crate::{
 };
 
 /// Pages one re-run mutation takes; the deployment refuses more.
-pub const PAGE_BATCH: usize = 6;
+pub const PAGE_BATCH: usize = storage::WIRE_PAGE_BATCH;
 
 /// Rows per page on the deployment: an open or re-run past twice this splits into pieces.
-pub const PAGE_ROWS: usize = 64;
+pub const PAGE_ROWS: usize = storage::WIRE_PAGE_ROWS;
 
 /// Page ids one inbox result lists at most.
-pub const INBOX_PAGES: usize = 64;
+pub const INBOX_PAGES: usize = storage::WIRE_INBOX_PAGES;
 
 /// The dirty pages the deployment lists for one replica, at most [`INBOX_PAGES`].
 #[derive(Debug, Clone, PartialEq, Eq)]
