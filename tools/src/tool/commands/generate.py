@@ -139,8 +139,9 @@ class Generate(Command):
 
     def rewrite(self, shell: Shell) -> list[Path]:
         workspace = self.workspace
+        staged = Contract.stage(workspace, shell)
         [generated] = Contract.open(workspace, shell)
-        rewritten = generated.write(workspace, shell)
+        rewritten = sorted({*staged, *generated.write(workspace, shell)})
         # Component codegen pushes a synthetic app to a deployment for analysis. It goes to this
         # checkout's own local anonymous backend, never the shared cloud deployment; the backends
         # of every checkout listen on one port, so they take it in turn.

@@ -51,12 +51,13 @@ class Contracts(Command):
             )
             sys.stdout.write(f"{json.dumps([contract.ids for contract in contracts])}\n")
             return
+        staged = [] if check else Contract.stage(self.workspace, self.shell)
         [contract] = Contract.open(self.workspace, self.shell)
         if check:
             contract.check(self.workspace)
             rewritten: list[Path] = []
         else:
-            rewritten = contract.write(self.workspace, self.shell)
+            rewritten = sorted({*staged, *contract.write(self.workspace, self.shell)})
         root = self.workspace.root
         # An identity's first 16 hex digits tell two apart; `--ids` prints them whole.
         rows = tuple(
