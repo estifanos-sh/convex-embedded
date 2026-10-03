@@ -907,10 +907,12 @@ a map key, or a set member holds its live contributions (none a retraction or a 
 to the slot saw); a count its sum; a container create and every sequence, text and tree operation
 its own entry, and a mark one in its text's scope (`["mark", text, mark]`) with its author's
 context root and its window frozen as its author held the text. An entry keeps the operation's wire bytes and
-height, and a read replays the entries through the one `State`, never a second fold. A group the
-index cannot keep (an entry past `ENTRY_BYTES`, or an ordering operation
-naming an item its container's order does not hold) leaves the index absent for that build rather
-than wrong.
+height, and a read replays the entries through the one `State`, never a second fold. An
+operation's bytes past `INLINE` hex characters are kept in pieces beside its entry
+(`["bytes", operation, index]`), so an entry stays small however many contributions a slot holds
+or however large one is, and a contribution its slot drops takes its pieces with it
+(`tests/storage/pieces.ts`). A group the index cannot keep (an ordering operation naming an item
+its container's order does not hold) leaves the index absent for that build rather than wrong.
 
 Beside it, every sequence and text container keeps its walk order (`Order`): its placements and
 text runs in the order `State` walks them, in `order` pages that form a B-tree over rank. An item

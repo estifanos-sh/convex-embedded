@@ -733,9 +733,9 @@ test("a restore opens an epoch whose arena is rebuilt; collection takes the old 
   expect(after.arena.pages).toBe(folded.arena.live);
 });
 
-test("the fold that stops the values index writes what it folds, and collection takes the index after", async () => {
-  const stop = async (keys: number) => {
-    const at: Address = { table: "documents", rowId: "documents:stop", field: "body" };
+test("a fold keeps an operation past one entry in pieces, writing what it folds", async () => {
+  const keep = async (keys: number) => {
+    const at: Address = { table: "documents", rowId: "documents:keep", field: "body" };
     const host = new Host();
     const author = new Author(at, "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a", "x".repeat(400));
     for (let placed = 0; placed < keys; placed += 16) {
@@ -744,8 +744,7 @@ test("the fold that stops the values index writes what it folds, and collection 
       expect((await host.push(effects)).result.outcome).toBe("applied");
       await host.folds();
     }
-    expect((await host.arena(at)).root).toHaveProperty("values");
-    // An operation past what one values entry keeps.
+    // An operation past what one values entry keeps inline.
     expect((await host.push([await author.next("y".repeat(140_000))])).result.outcome).toBe(
       "applied",
     );
@@ -754,28 +753,13 @@ test("the fold that stops the values index writes what it folds, and collection 
     }
     const executions = await host.fold(at);
     expect(executions.length).toBeGreaterThan(0);
-    const stopped = await host.arena(at);
-    expect(stopped.root).not.toHaveProperty("values");
-    const fieldId = await host.fieldId(at);
-    let collected = await host.convex.mutation(internal.protocol.collect, { fieldId, limit: 16 });
-    let passes = 1;
-    while (!collected.isDone) {
-      expect(collected.deleted).toBeLessThanOrEqual(16);
-      collected = await host.convex.mutation(internal.protocol.collect, { fieldId, limit: 16 });
-      passes += 1;
-    }
-    const left = await host.arena(at);
-    expect(left.pages).toBe(left.live);
-    return {
-      written: Math.max(...executions.map(({ write }) => write.documentsWritten)),
-      passes,
-    };
+    expect((await host.arena(at)).root).toHaveProperty("values");
+    return Math.max(...executions.map(({ write }) => write.documentsWritten));
   };
-  const small = await stop(96);
-  const large = await stop(960);
+  const small = await keep(96);
+  const large = await keep(960);
   console.log(JSON.stringify({ small, large }));
-  expect(large.written).toBeLessThanOrEqual(small.written + 8);
-  expect(large.passes).toBeGreaterThan(small.passes);
+  expect(large).toBeLessThanOrEqual(small + 8);
 });
 
 test("a fold extending a checkpoint a snapshot shares writes what it changes, and both still read whole", async () => {

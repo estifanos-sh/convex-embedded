@@ -5,6 +5,10 @@ import { Refusal } from "../../merge/refusal";
 import { Finding } from "./tree";
 
 const DIGITS = /^(0|[1-9][0-9]*)$/;
+/** Hex characters of an operation an entry keeps inline; a longer one is kept in pieces beside. */
+const INLINE = 2048;
+/** Hex characters of one piece of an operation kept beside its entry. */
+const PIECE = 200_000;
 
 /**
  * One operation a values entry holds: the height its group was placed at, its identity, its wire
@@ -72,6 +76,43 @@ export class Held {
         typeof window === "string" ? window : undefined,
       );
     });
+  }
+
+  /**
+   * The values entries an operation's `bytes` are kept in: inline, the bytes themselves, and past
+   * `INLINE` hex characters, `@` and a count of pieces, each a `["bytes", id, index]` entry, so an
+   * entry stays small however many contributions a slot holds or however large one is.
+   */
+  static pieces(
+    this: void,
+    id: string,
+    bytes: string,
+  ): { inline: string; pieces: [string, string][] } {
+    if (bytes.length <= INLINE) return { inline: bytes, pieces: [] };
+    const pieces: [string, string][] = [];
+    for (let at = 0; at < bytes.length; at += PIECE) {
+      pieces.push([JSON.stringify(["bytes", id, pieces.length]), bytes.slice(at, at + PIECE)]);
+    }
+    return { inline: `@${pieces.length}`, pieces };
+  }
+
+  /** The keys of the pieces this operation's bytes are kept in, none when they are inline. */
+  get kept(): string[] {
+    if (!this.bytes.startsWith("@")) return [];
+    const count = Number(this.bytes.slice(1));
+    if (!Number.isSafeInteger(count) || count <= 0)
+      throw new Finding(`arena operation ${this.id} is malformed`);
+    return Array.from({ length: count }, (_, index) => JSON.stringify(["bytes", this.id, index]));
+  }
+
+  /** This operation with its bytes whole, reading the pieces kept beside its entry with `read`. */
+  async whole(read: (key: string) => Promise<string | undefined>): Promise<Held> {
+    const kept = this.kept;
+    if (kept.length === 0) return this;
+    const pieces = await Promise.all(kept.map(read));
+    if (pieces.some((piece) => piece === undefined))
+      throw new Finding(`arena operation ${this.id} is missing a piece`);
+    return new Held(this.height, this.id, pieces.join(""), this.context, this.place, this.window);
   }
 
   /** The place the entry `payload` holds for the operation `id`, if it holds one. */

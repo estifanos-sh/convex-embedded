@@ -231,7 +231,7 @@ export class View {
    */
   async #created(owner: string, reference: string): Promise<ContainerKind> {
     const payload = await this.values.get(JSON.stringify(["operation", reference]));
-    const held = payload === undefined ? undefined : Held.decode(payload)[0];
+    const [held] = payload === undefined ? [] : await this.#decode(payload);
     const create = held === undefined ? undefined : operationOf(held);
     if (create?.type !== "containerCreate" || placeOf(owner).group !== placeOf(reference).group) {
       throw new Unindexable(`reference ${reference} from ${owner}`);
@@ -241,13 +241,21 @@ export class View {
 
   /** The live contributions each key of `container`'s `tag` scope holds, in key order. */
   async #scope(tag: "map" | "set", container: string): Promise<[string, Held[]][]> {
-    return (await Tree.scan(this.root, JSON.stringify([tag, container]), this.read)).map(
-      ([key, payload]) => {
+    const scope = await Tree.scan(this.root, JSON.stringify([tag, container]), this.read);
+    return await Promise.all(
+      scope.map(async ([key, payload]): Promise<[string, Held[]]> => {
         const slot: unknown = JSON.parse(key);
         const name: unknown = Array.isArray(slot) ? slot[2] : undefined;
         if (typeof name !== "string") throw new Finding(`arena slot ${key} is malformed`);
-        return [name, Held.decode(payload)];
-      },
+        return [name, await this.#decode(payload)];
+      }),
+    );
+  }
+
+  /** The operations a values entry holds, each with its bytes whole. */
+  async #decode(payload: string): Promise<Held[]> {
+    return await Promise.all(
+      Held.decode(payload).map((held) => held.whole((key) => this.values.get(key))),
     );
   }
 
@@ -267,7 +275,7 @@ export class View {
     switch (kind) {
       case "cell": {
         const payload = await this.values.get(JSON.stringify(["cell", container]));
-        const best = payload === undefined ? undefined : View.#best(Held.decode(payload));
+        const best = payload === undefined ? undefined : View.#best(await this.#decode(payload));
         if (best === undefined) return { observation: { kind, assigned: false }, owners: [] };
         const value = valueOf(best);
         return { observation: { kind, assigned: true, value }, owners: [[best.id, value]] };
@@ -313,7 +321,7 @@ export class View {
             value === undefined
               ? await this.values.get(JSON.stringify(["operation", element]))
               : undefined;
-          const held = payload === undefined ? undefined : Held.decode(payload)[0];
+          const [held] = payload === undefined ? [] : await this.#decode(payload);
           const rendered = value ?? (held === undefined ? undefined : valueOf(held));
           if (rendered === undefined) throw new Finding(`sequence element ${element} is missing`);
           owners.push([element, rendered]);
@@ -327,7 +335,7 @@ export class View {
         const marks = new Map<string, Placed>();
         for (const id of new Set(rendered.flatMap((each) => each.marks))) {
           const payload = await this.values.get(JSON.stringify(["mark", container, id]));
-          const [held] = payload === undefined ? [] : Held.decode(payload);
+          const [held] = payload === undefined ? [] : await this.#decode(payload);
           const operation = held === undefined ? undefined : operationOf(held);
           if (
             held?.window === undefined ||
@@ -355,10 +363,11 @@ export class View {
         };
       }
       case "tree": {
+        const scope = await Tree.scan(this.root, JSON.stringify(["tree", container]), this.read);
         const operations = (
-          await Tree.scan(this.root, JSON.stringify(["tree", container]), this.read)
+          await Promise.all(scope.map(async ([, payload]) => await this.#decode(payload)))
         )
-          .flatMap(([, payload]) => Held.decode(payload))
+          .flat()
           .map((held) => {
             const { group } = placeOf(held.id);
             const [actorId = "", counter = "0"] = group.split(":");

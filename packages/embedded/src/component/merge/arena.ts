@@ -88,8 +88,6 @@ export type ArenaFold =
 
 type Stood = Doc<"checkpoints">["arena"];
 
-/** An entry past this many bytes is one the values index does not keep. */
-const ENTRY_BYTES = 256 * 1024;
 const DIGITS = /^(0|[1-9][0-9]*)$/;
 
 /** `actor:counter:ordinal`, as the identity of the group it belongs to and its place there. */
@@ -329,8 +327,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         const authored = frame.operations[ordinal];
         if (authored === undefined)
           throw hostedError("EMBEDDED_INVARIANT", "A frame reads an operation it does not carry.");
-        const bytes = hex(encodeAuthored(authored));
-        if (bytes.length > ENTRY_BYTES) return undefined;
+        const { inline: bytes, pieces } = Held.pieces(operation.id, hex(encodeAuthored(authored)));
+        for (const [key, piece] of pieces) steps.set(key, [() => piece]);
         const held = new Held(height, operation.id, bytes);
         // What this operation's author saw: its group's earlier operations and its context.
         const knows = (id: string) => {
@@ -451,9 +449,19 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         );
       });
     }
+    // Each slot is read and changed here, so a contribution a slot drops takes the pieces its
+    // bytes are kept in with it.
     const changes = new Map<string, (held: string | undefined) => string | undefined>();
     for (const [slot, applied] of steps) {
-      changes.set(slot, (held) => applied.reduce((current, apply) => apply(current), held));
+      const before = slot.startsWith('["bytes"') ? undefined : await lookup.get(slot);
+      const after = applied.reduce<string | undefined>((current, apply) => apply(current), before);
+      changes.set(slot, () => after);
+      if (before === undefined || slot.startsWith('["count"')) continue;
+      const kept = new Set(after === undefined ? [] : Held.decode(after).map(({ id }) => id));
+      for (const dropped of Held.decode(before)) {
+        if (kept.has(dropped.id)) continue;
+        for (const key of dropped.kept) changes.set(key, () => undefined);
+      }
     }
     for (const [key, value] of entries) changes.set(key, () => value);
     const update = await Tree.update(root, changes, read.values, lookup.pages);
@@ -484,15 +492,18 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
     >();
     const counts = new Map<string, string>();
-    for (const [key, payload] of await Tree.entries(root, read)) {
+    const entries = await Tree.entries(root, read);
+    const pieces = new Map(entries);
+    for (const [key, payload] of entries) {
       const slot: unknown = JSON.parse(key);
       const [tag, container]: unknown[] = Array.isArray(slot) ? slot : [];
       if (tag === "count" && typeof container === "string") {
         counts.set(container, payload);
         continue;
       }
-      if (typeof tag === "string" && Order.tags.has(tag)) continue;
-      for (const held of Held.decode(payload)) {
+      if (tag === "bytes" || (typeof tag === "string" && Order.tags.has(tag))) continue;
+      for (const kept of Held.decode(payload)) {
+        const held = await kept.whole(async (piece) => pieces.get(piece));
         const { group, actor, counter, ordinal } = identity(held.id);
         const entry = groups.get(group) ?? { actor, counter, height: held.height, operations: [] };
         if (entry.height !== held.height) {
@@ -548,7 +559,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   /** The container the operation `id` the values index holds belongs to, if it holds one. */
   static async container(this: void, lookup: Lookup, id: string): Promise<string | undefined> {
     const payload = await lookup.get(JSON.stringify(["operation", id]));
-    const [held] = payload === undefined ? [] : Held.decode(payload);
+    const [kept] = payload === undefined ? [] : Held.decode(payload);
+    const held = await kept?.whole((key) => lookup.get(key));
     if (held === undefined) return undefined;
     const { operation: authored } = held;
     if (!("address" in authored)) return undefined;
