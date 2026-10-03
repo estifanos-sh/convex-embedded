@@ -11,6 +11,8 @@ import { Held } from "./held";
 import { Lookup } from "./lookup";
 import { Order, Unindexable } from "./order";
 import { Finding, Tree, type TreeRead } from "./tree";
+import { Paths } from "../../merge/clock";
+import { Nodes } from "./nodes";
 
 /** A tree's pages with `written` over them and `removed` gone: what a fold would leave. */
 const overlay =
@@ -101,7 +103,8 @@ export class View {
     const stood = arena !== undefined && "build" in arena ? arena : undefined;
     if (tail.checkpoint !== undefined && stood?.values === undefined) return undefined;
     const arenas = new Arena(ctx);
-    const placed = await View.#answer(() => arenas.placements(field, tail.frames, tail));
+    const nodes = new Nodes(ctx, field, new Paths());
+    const placed = await View.#answer(() => arenas.placements(field, tail.frames, nodes, tail));
     if (placed === undefined) return undefined;
     const build = stood?.build ?? `${field.epoch}`;
     const stored = {
@@ -109,7 +112,7 @@ export class View {
       order: arenas.read(field._id, build, "order"),
     };
     const applied = await View.#answer(() =>
-      Arena.values(stood?.values ?? Tree.empty, placed, stored),
+      nodes.settle(() => Arena.values(stood?.values ?? Tree.empty, placed, stored)),
     );
     if (applied === undefined) return undefined;
     const read = overlay(stored.values, applied.update.written, new Set(applied.update.removed));

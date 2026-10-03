@@ -7,6 +7,7 @@ import { api, internal } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
 import { Blobs } from "../../src/component/blob";
 import { Arena } from "../../src/component/merge/arena";
+import { ClockTrie, Context, Paths } from "../../src/merge/clock";
 import { Tree, type TreeRead } from "../../src/component/merge/tree";
 import type { commitRequestValidator, mergeEffectValidator } from "../../src/component/model";
 import { Effects } from "../../src/component/merge/effect";
@@ -377,7 +378,39 @@ export class Host {
       values:
         root.values === undefined
           ? undefined
-          : await Arena.observations(rootKind(kind), root.values, reader(trees.values)),
+          : await Arena.observations(
+              rootKind(kind),
+              root.values,
+              reader(trees.values),
+              await this.#contexts(fieldId),
+            ),
+    };
+  }
+
+  /** Every context the field's groups stood on, read back whole from its stored rows. */
+  async #contexts(fieldId: Id<"fields">): Promise<(root: string) => Context> {
+    const paths = new Paths();
+    const { contexts, nodes } = await this.convex.run(async (ctx) => ({
+      contexts: await ctx.db
+        .query("contexts")
+        .filter((q) => q.eq(q.field("fieldId"), fieldId))
+        .collect(),
+      nodes: await ctx.db
+        .query("clockNodes")
+        .filter((q) => q.eq(q.field("fieldId"), fieldId))
+        .collect(),
+    }));
+    for (const { key, body } of nodes) paths.load(key, new Uint8Array(body));
+    const byRoot = new Map(
+      contexts.map(({ root, trie }) => [
+        root,
+        Context.of(ClockTrie.stored(new Uint8Array(trie), paths)),
+      ]),
+    );
+    return (root) => {
+      const context = byRoot.get(root);
+      if (context === undefined) throw new Error(`no context ${root} is stored`);
+      return context;
     };
   }
 

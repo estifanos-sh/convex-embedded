@@ -48,11 +48,26 @@ type Node = {
   readonly at: number;
   readonly left: Node | null;
   readonly right: Node | null;
+  /**
+   * Whether `left` and `right` are held. A branch read back from storage is its summary until the
+   * store loads its body; a leaf has no children to hold.
+   */
+  readonly body: boolean;
   /** An actor beneath, which every actor beneath shares up to `at`. */
   readonly actor: Uint8Array;
   /** The one leaf beneath, when this node is a leaf. */
   readonly sole: ContextLeaf | undefined;
 };
+
+/** Branches whose bodies the store does not hold: what a reader loads before asking again. */
+export class MissingNode extends Error {
+  readonly keys: readonly string[];
+
+  constructor(keys: readonly string[]) {
+    super(`clock nodes ${keys.join(", ")} are not loaded`);
+    this.keys = keys;
+  }
+}
 
 const bit = (actor: Uint8Array, depth: number): number => {
   const byte = actor[depth >> 3];
@@ -86,44 +101,159 @@ const branch = (at: number, left: Node, right: Node): Node => {
   const hash = sha256Sync(concat(Uint8Array.of(0x11, at), left.hash, right.hash, u64be(max)));
   const count = left.count + right.count;
   const total = left.total + right.total;
-  return { hash, max, count, total, at, left, right, actor: left.actor, sole: undefined };
+  return {
+    hash,
+    max,
+    count,
+    total,
+    at,
+    left,
+    right,
+    body: true,
+    actor: left.actor,
+    sole: undefined,
+  };
+};
+
+const leafNode = (leaf: ContextLeaf): Node => ({
+  hash: sha256Sync(
+    concat(Uint8Array.of(0x10), leaf.actor, u64be(leaf.counter), u64be(leaf.height)),
+  ),
+  max: leaf.height,
+  count: 1,
+  total: leaf.counter,
+  at: DEPTH,
+  left: null,
+  right: null,
+  body: true,
+  actor: leaf.actor,
+  sole: leaf,
+});
+
+/** A minimal LEB128 of a non-negative integer of any width. */
+const varint = (value: bigint): Uint8Array => {
+  const bytes: number[] = [];
+  let rest = value;
+  do {
+    const byte = Number(rest & 0x7fn);
+    rest >>= 7n;
+    bytes.push(rest === 0n ? byte : byte | 0x80);
+  } while (rest !== 0n);
+  return Uint8Array.from(bytes);
+};
+
+const readVarint = (reader: ByteReader): bigint => {
+  let value = 0n;
+  for (let shift = 0n; ; shift += 7n) {
+    const byte = reader.byte();
+    value |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return value;
+  }
+};
+
+/** A node as its parent's stored body names it: a leaf whole, a branch by its summary. */
+const encodeSummary = (node: Node): Uint8Array =>
+  node.sole !== undefined
+    ? concat(
+        Uint8Array.of(0x00),
+        node.sole.actor,
+        varint(node.sole.counter),
+        varint(node.sole.height),
+      )
+    : concat(
+        Uint8Array.of(0x01, node.at),
+        node.hash,
+        node.actor,
+        varint(node.max),
+        varint(BigInt(node.count)),
+        varint(node.total),
+      );
+
+const decodeSummary = (reader: ByteReader): Node => {
+  if (reader.byte() === 0x00) {
+    const actor = reader.take(ACTOR_BYTES);
+    return leafNode({ actor, counter: readVarint(reader), height: readVarint(reader) });
+  }
+  const at = reader.byte();
+  const hash = reader.take(32);
+  const actor = reader.take(ACTOR_BYTES);
+  const max = readVarint(reader);
+  const count = Number(readVarint(reader));
+  const total = readVarint(reader);
+  return {
+    hash,
+    max,
+    count,
+    total,
+    at,
+    left: null,
+    right: null,
+    body: false,
+    actor,
+    sole: undefined,
+  };
 };
 
 /**
- * The leaf nodes the tries of one clock attach, one per leaf. A leaf's hash is the hash of every
- * subtree holding it alone, so it is taken once and every trie that gains the leaf — each context
- * resolved against the clock, and the clock's own — attaches the same node. A context's leaves
- * are checked against the heights the clock placed before any is hashed, so only placed groups'
- * leaves are kept: one node per group, as the tries of the cuts the clock interns already hold.
+ * The nodes the tries of one clock share. A leaf's hash is the hash of every subtree holding it
+ * alone, so it is taken once and every trie that gains the leaf attaches the same node. A branch
+ * read back from storage arrives as its summary and is opened here once its body is loaded; a
+ * node's key is its hash, so a stored body is checked against the key it is filed under.
  */
 export class Paths {
   #paths = new Map<string, Node>();
+  #bodies = new Map<string, Node>();
 
   /** The subtree that holds `leaf` alone. */
   at(leaf: ContextLeaf): Node {
     const key = `${hex(leaf.actor)}:${leaf.counter}`;
     const held = this.#paths.get(key);
     if (held?.sole !== undefined && same(held.sole, leaf)) return held;
-    const body = concat(Uint8Array.of(0x10), leaf.actor, u64be(leaf.counter), u64be(leaf.height));
-    const node: Node = {
-      hash: sha256Sync(body),
-      max: leaf.height,
-      count: 1,
-      total: leaf.counter,
-      at: DEPTH,
-      left: null,
-      right: null,
-      actor: leaf.actor,
-      sole: leaf,
-    };
+    const node = leafNode(leaf);
     this.#paths.set(key, node);
     return node;
+  }
+
+  /** `node` with its children held: itself, or the body this store loaded for it. */
+  open(node: Node): Node {
+    if (node.body) return node;
+    const key = hex(node.hash);
+    const body = this.#bodies.get(key);
+    if (body === undefined) throw new MissingNode([key]);
+    return body;
+  }
+
+  /** Whether the body of the branch filed under `key` is held. */
+  has(key: string): boolean {
+    return this.#bodies.has(key);
+  }
+
+  /** Hold the stored body of the branch filed under `key`, checked against the key. */
+  load(key: string, bytes: Uint8Array): void {
+    const reader = new ByteReader(bytes);
+    const at = reader.byte();
+    const left = decodeSummary(reader);
+    const right = decodeSummary(reader);
+    const body = branch(at, left, right);
+    if (hex(body.hash) !== key) {
+      throw new EmbeddedInvariantError(`stored clock node ${key} does not digest to its key`);
+    }
+    this.#bodies.set(key, body);
+  }
+
+  /** A branch's stored body: its bit and both children's summaries. */
+  static encode(node: Node): Uint8Array {
+    if (node.left === null || node.right === null) {
+      throw new EmbeddedInvariantError("only a branch with its children has a stored body");
+    }
+    return concat(Uint8Array.of(node.at), encodeSummary(node.left), encodeSummary(node.right));
   }
 
   /** A fork's own paths, so what it hashes and then drops is not kept here. */
   copy(): Paths {
     const copy = new Paths();
     copy.#paths = new Map(this.#paths);
+    copy.#bodies = new Map(this.#bodies);
     return copy;
   }
 }
@@ -133,17 +263,56 @@ export class Paths {
  *
  * A clock advances one actor at a time. The actor's leaf node comes from {@link Paths}, so only the
  * branches on its path are hashed again, and every other subtree is shared with the previous trie.
- * Nodes are never mutated, which is what lets a fork of the clock share the whole structure.
+ * Nodes are never mutated, which is what lets a fork of the clock share the whole structure. A trie
+ * read back from storage opens its branches through its {@link Paths} as it walks them.
  * `crates/merge/src/checkpoint.rs` `actor_clock_root` is the same hash.
  */
 export class ClockTrie {
   readonly #root: Node | null;
+  readonly #paths: Paths;
 
-  private constructor(root: Node | null) {
+  private constructor(root: Node | null, paths: Paths) {
     this.#root = root;
+    this.#paths = paths;
   }
 
-  static readonly EMPTY = new ClockTrie(null);
+  static readonly EMPTY = new ClockTrie(null, new Paths());
+
+  /** The trie a stored summary names, opened through `paths` as it is walked. */
+  static stored(summary: Uint8Array, paths: Paths): ClockTrie {
+    if (summary.length === 0) return new ClockTrie(null, paths);
+    return new ClockTrie(decodeSummary(new ByteReader(summary)), paths);
+  }
+
+  /** The summary a store files this trie under; empty for the empty trie. */
+  get summary(): Uint8Array {
+    return this.#root === null ? new Uint8Array(0) : encodeSummary(this.#root);
+  }
+
+  /** The key of this trie's root body, when its root is a branch. */
+  get key(): string | undefined {
+    return this.#root === null || this.#root.sole !== undefined ? undefined : hex(this.#root.hash);
+  }
+
+  /**
+   * Every branch body this trie holds that `stored` does not name, each with its key: what a
+   * writer files so the trie reads back. A subtree read back from storage is stored whole.
+   */
+  *fresh(stored: (key: string) => boolean): Generator<readonly [string, Uint8Array]> {
+    const stack = this.#root === null ? [] : [this.#root];
+    for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+      if (!node.body || node.sole !== undefined) continue;
+      const key = hex(node.hash);
+      if (stored(key)) continue;
+      yield [key, Paths.encode(node)];
+      if (node.left !== null) stack.push(node.left);
+      if (node.right !== null) stack.push(node.right);
+    }
+  }
+
+  #open(node: Node): Node {
+    return this.#paths.open(node);
+  }
 
   static #with(node: Node | null, entry: ContextLeaf, paths: Paths): Node {
     if (node === null) return paths.at(entry);
@@ -154,7 +323,7 @@ export class ClockTrie {
       const leaf = paths.at(entry);
       return bit(entry.actor, at) === 0 ? branch(at, leaf, node) : branch(at, node, leaf);
     }
-    const { left, right } = node;
+    const { left, right } = paths.open(node);
     if (left === null || right === null) throw new IdentityError("invalidLength");
     return bit(entry.actor, node.at) === 0
       ? branch(node.at, ClockTrie.#with(left, entry, paths), right)
@@ -173,7 +342,7 @@ export class ClockTrie {
         throw new IdentityError("nonCanonicalText");
       }
     }
-    return new ClockTrie(ClockTrie.#build(sorted, 0, sorted.length, 0, paths));
+    return new ClockTrie(ClockTrie.#build(sorted, 0, sorted.length, 0, paths), paths);
   }
 
   /** `sorted[from..to]`, every actor sharing its first `depth` bits. */
@@ -200,8 +369,8 @@ export class ClockTrie {
     return branch(at, left, right);
   }
 
-  with(entry: ContextLeaf, paths = new Paths()): ClockTrie {
-    return new ClockTrie(ClockTrie.#with(this.#root, entry, paths));
+  with(entry: ContextLeaf, paths = this.#paths): ClockTrie {
+    return new ClockTrie(ClockTrie.#with(this.#root, entry, paths), paths);
   }
 
   /** The greatest height any leaf beneath the root proves. */
@@ -224,12 +393,17 @@ export class ClockTrie {
 
   /** The leaf `actor` holds here. */
   get(actor: Uint8Array): ContextLeaf | undefined {
-    let node = this.#root;
+    return ClockTrie.#get(this.#root, actor, this.#paths);
+  }
+
+  static #get(from: Node | null, actor: Uint8Array, paths: Paths): ContextLeaf | undefined {
+    let node = from;
     while (node !== null) {
       if (node.sole !== undefined) {
         return compareBytes(node.sole.actor, actor) === 0 ? node.sole : undefined;
       }
-      node = bit(actor, node.at) === 0 ? node.left : node.right;
+      const open = paths.open(node);
+      node = bit(actor, open.at) === 0 ? open.left : open.right;
     }
     return undefined;
   }
@@ -239,7 +413,7 @@ export class ClockTrie {
     let node = this.#root;
     while (node !== null) {
       if (node.sole !== undefined) return node.sole;
-      const { left, right, max }: Node = node;
+      const { left, right, max }: Node = this.#open(node);
       node = left !== null && left.max === max ? left : right;
     }
     return undefined;
@@ -253,8 +427,9 @@ export class ClockTrie {
         yield node.sole;
         continue;
       }
-      if (node.right !== null) stack.push(node.right);
-      if (node.left !== null) stack.push(node.left);
+      const open = this.#open(node);
+      if (open.right !== null) stack.push(open.right);
+      if (open.left !== null) stack.push(open.left);
     }
   }
 
@@ -263,16 +438,22 @@ export class ClockTrie {
    * compared; subtrees the two hold alike hash alike and are skipped.
    */
   within(other: ClockTrie, work?: ClosureWork): boolean {
-    return ClockTrie.#within(this.#root, other.#root, work);
+    return ClockTrie.#within(this.#root, other.#root, this.#paths, other.#paths, work);
   }
 
-  static #within(small: Node | null, large: Node | null, work?: ClosureWork): boolean {
+  static #within(
+    small: Node | null,
+    large: Node | null,
+    mine: Paths,
+    theirs: Paths,
+    work?: ClosureWork,
+  ): boolean {
     if (small === null) return true;
     if (large === null) return false;
     if (compareBytes(small.hash, large.hash) === 0) return true;
     if (work !== undefined) work.compared += 1;
     if (small.sole !== undefined) {
-      const held = new ClockTrie(large).get(small.sole.actor);
+      const held = ClockTrie.#get(large, small.sole.actor, theirs);
       return held !== undefined && held.counter >= small.sole.counter;
     }
     if (large.sole !== undefined) return false;
@@ -280,16 +461,20 @@ export class ClockTrie {
       compareBytes(small.actor, large.actor) === 0 ? DEPTH : split(small.actor, large.actor);
     if (differ < Math.min(small.at, large.at)) return false;
     if (small.at < large.at) return false;
+    const open = theirs.open(large);
     if (small.at > large.at) {
       return ClockTrie.#within(
         small,
-        bit(small.actor, large.at) === 0 ? large.left : large.right,
+        bit(small.actor, large.at) === 0 ? open.left : open.right,
+        mine,
+        theirs,
         work,
       );
     }
+    const own = mine.open(small);
     return (
-      ClockTrie.#within(small.left, large.left, work) &&
-      ClockTrie.#within(small.right, large.right, work)
+      ClockTrie.#within(own.left, open.left, mine, theirs, work) &&
+      ClockTrie.#within(own.right, open.right, mine, theirs, work)
     );
   }
 
@@ -299,41 +484,92 @@ export class ClockTrie {
    */
   changes(base: ClockTrie, limit: number): ContextLeaf[] | undefined {
     const out: ContextLeaf[] = [];
-    return ClockTrie.#changes(this.#root, base.#root, limit, out) ? out : undefined;
+    const walk = (node: Node | null, against: Node | null): boolean => {
+      if (node === null) return true;
+      if (against !== null && compareBytes(node.hash, against.hash) === 0) return true;
+      if (node.sole !== undefined) {
+        const held =
+          against === null ? undefined : ClockTrie.#get(against, node.sole.actor, base.#paths);
+        if (held === undefined || !same(held, node.sole)) out.push(node.sole);
+        return out.length <= limit;
+      }
+      const open = this.#open(node);
+      if (against === null || against.sole !== undefined) {
+        return walk(open.left, against) && walk(open.right, against);
+      }
+      const differ =
+        compareBytes(node.actor, against.actor) === 0 ? DEPTH : split(node.actor, against.actor);
+      if (differ < Math.min(node.at, against.at)) {
+        return walk(open.left, null) && walk(open.right, null);
+      }
+      const theirs = base.#paths.open(against);
+      if (node.at === against.at) {
+        return walk(open.left, theirs.left) && walk(open.right, theirs.right);
+      }
+      if (node.at < against.at) {
+        return bit(against.actor, node.at) === 0
+          ? walk(open.left, against) && walk(open.right, null)
+          : walk(open.left, null) && walk(open.right, against);
+      }
+      return walk(node, bit(node.actor, against.at) === 0 ? theirs.left : theirs.right);
+    };
+    return walk(this.#root, base.#root) ? out : undefined;
   }
 
-  static #changes(
-    node: Node | null,
-    base: Node | null,
-    limit: number,
-    out: ContextLeaf[],
-  ): boolean {
-    if (node === null) return true;
-    if (base !== null && compareBytes(node.hash, base.hash) === 0) return true;
-    if (node.sole !== undefined) {
-      const held = base === null ? undefined : new ClockTrie(base).get(node.sole.actor);
-      if (held === undefined || !same(held, node.sole)) out.push(node.sole);
-      return out.length <= limit;
+  /**
+   * The keys of the branches walks to each of `actors` would open next and the store does not
+   * hold: a reader loads them and asks again, a level at a time.
+   */
+  unloaded(actors: readonly Uint8Array[]): string[] {
+    const keys = new Set<string>();
+    for (const actor of actors) {
+      let node = this.#root;
+      while (node !== null && node.sole === undefined) {
+        if (!node.body && !this.#paths.has(hex(node.hash))) {
+          keys.add(hex(node.hash));
+          break;
+        }
+        const open = this.#open(node);
+        node = bit(actor, open.at) === 0 ? open.left : open.right;
+      }
     }
-    const descend = (into: Node | null, against: Node | null): boolean =>
-      ClockTrie.#changes(into, against, limit, out);
-    if (base === null || base.sole !== undefined) {
-      return descend(node.left, base) && descend(node.right, base);
+    return [...keys];
+  }
+
+  /**
+   * The keys of the branches comparing this trie with `other` would open next — where their hashes
+   * differ — and either store does not hold.
+   */
+  unloadedAgainst(other: ClockTrie): string[] {
+    const keys = new Set<string>();
+    const pending: [Node | null, Node | null][] = [[this.#root, other.#root]];
+    const opened = (node: Node, paths: Paths): Node | undefined => {
+      if (node.body || paths.has(hex(node.hash))) return paths.open(node);
+      keys.add(hex(node.hash));
+      return undefined;
+    };
+    for (let pair = pending.pop(); pair !== undefined; pair = pending.pop()) {
+      const [mine, theirs] = pair;
+      if (mine === null || theirs === null || compareBytes(mine.hash, theirs.hash) === 0) continue;
+      if (mine.sole !== undefined) {
+        for (const key of new ClockTrie(theirs, other.#paths).unloaded([mine.sole.actor])) {
+          keys.add(key);
+        }
+        continue;
+      }
+      if (theirs.sole !== undefined) continue;
+      const own = opened(mine, this.#paths);
+      const their = opened(theirs, other.#paths);
+      if (own === undefined || their === undefined) continue;
+      if (own.at === their.at) {
+        pending.push([own.left, their.left], [own.right, their.right]);
+      } else if (own.at > their.at) {
+        pending.push([own, bit(own.actor, their.at) === 0 ? their.left : their.right]);
+      } else {
+        pending.push([bit(their.actor, own.at) === 0 ? own.left : own.right, their]);
+      }
     }
-    const differ =
-      compareBytes(node.actor, base.actor) === 0 ? DEPTH : split(node.actor, base.actor);
-    if (differ < Math.min(node.at, base.at)) {
-      return descend(node.left, null) && descend(node.right, null);
-    }
-    if (node.at === base.at) {
-      return descend(node.left, base.left) && descend(node.right, base.right);
-    }
-    if (node.at < base.at) {
-      return bit(base.actor, node.at) === 0
-        ? descend(node.left, base) && descend(node.right, null)
-        : descend(node.left, null) && descend(node.right, base);
-    }
-    return descend(node, bit(node.actor, base.at) === 0 ? base.left : base.right);
+    return [...keys];
   }
 
   /**
@@ -353,8 +589,12 @@ export class ClockTrie {
 /** One actor a witness holds past its base: the context holds that actor through `counter`. */
 export type Change = { readonly actor: Uint8Array; readonly counter: bigint };
 
-/** At most this many changes in one witness, as `crates/merge/src/witness.rs` bounds it. */
-export const MAX_CHANGES = 4096;
+/**
+ * At most this many changes in one witness, as `crates/merge/src/witness.rs` bounds it: admitting
+ * one reads a group row per change and files about a branch per change, inside one Convex
+ * transaction's 4,096 index ranges.
+ */
+export const MAX_CHANGES = 1024;
 const GROUP_BYTES = 24;
 
 const groupText = (actor: Uint8Array, counter: bigint): string => `${hex(actor)}:${counter}`;

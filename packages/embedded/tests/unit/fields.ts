@@ -72,7 +72,10 @@ const engines = vi.hoisted(() => {
       placed: () => {
         const groupId = `${author}:${created.length}${sources}`;
         const known = { id: groupId, actorId: author, counter: "0", operations: [], digest: "" };
-        const context = { leaves: [], encode: () => new Uint8Array(0) };
+        // The empty context: a trie with no branch to file and an empty summary.
+        const context = {
+          trie: () => ({ summary: new Uint8Array(0), fresh: () => [] }),
+        };
         return { groupId, height: 1n, known, root: "", context };
       },
       groupHeights: () => inner?.groupHeights() ?? [],

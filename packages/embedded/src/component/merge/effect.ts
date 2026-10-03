@@ -5,6 +5,8 @@ import type { mergeEffectValidator } from "../model";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { read as readTime } from "../time";
 import type { Placed } from "./admission";
+import { Paths } from "../../merge/clock.js";
+import { Nodes } from "./nodes.js";
 
 type Field = Doc<"fields">;
 type Effect = Doc<"effects">;
@@ -273,11 +275,14 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
               )
               .first();
       if (held === null) {
+        // The trie's branches first, so a row naming the context always reads back whole.
+        const trie = context.trie();
+        await new Nodes(this.ctx, field, new Paths()).write(trie);
         await this.ctx.db.insert("contexts", {
           fieldId: field._id,
           epoch: field.epoch,
           root,
-          leaves: context.encode().slice().buffer,
+          trie: trie.summary.slice().buffer,
         });
       }
     }

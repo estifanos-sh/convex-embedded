@@ -1,8 +1,9 @@
-import { Context, Paths } from "../../merge/clock.js";
+import { ClockTrie, Context, Paths } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
 import type { Doc, QueryCtx } from "../server";
 import { Admission } from "./admission.js";
 import { Unanswerable, type Held, type History, storedFact } from "./history.js";
+import { Nodes } from "./nodes.js";
 
 type Field = Doc<"fields">;
 
@@ -40,7 +41,8 @@ export class Rows implements History {
   readonly #heights: ReadonlyMap<string, bigint | undefined>;
   readonly #held: ReadonlyMap<string, Held | undefined | Unanswerable>;
   readonly #cuts: ReadonlyMap<string, Context | Unanswerable>;
-  readonly paths = new Paths();
+  /** The stored context branches these rows read, and what judging may still need to load. */
+  readonly nodes: Nodes;
 
   private constructor(
     epoch: string,
@@ -48,12 +50,18 @@ export class Rows implements History {
     heights: ReadonlyMap<string, bigint | undefined>,
     held: ReadonlyMap<string, Held | undefined | Unanswerable>,
     cuts: ReadonlyMap<string, Context | Unanswerable>,
+    nodes: Nodes,
   ) {
     this.epoch = epoch;
     this.lineage = lineage;
     this.#heights = heights;
     this.#held = held;
     this.#cuts = cuts;
+    this.nodes = nodes;
+  }
+
+  get paths(): Paths {
+    return this.nodes.paths;
   }
 
   static async open(
@@ -97,14 +105,16 @@ export class Rows implements History {
         held.set(id, known(found) ?? new Unanswerable());
       }),
     ]);
-    const cuts = await Rows.#heads(ctx, field, frames, heights, roots);
-    return new Rows(String(field.epoch), lineage, heights, held, cuts);
+    const nodes = new Nodes(ctx, field, new Paths());
+    const cuts = await Rows.#heads(ctx, field, frames, heights, roots, nodes);
+    return new Rows(String(field.epoch), lineage, heights, held, cuts, nodes);
   }
 
   /**
-   * The cut of every group a witness names: a group this update carries stands on the context its
-   * own placement resolves, which admission records as it places it; a placed group's is the
-   * `contexts` row of its root, read once per root.
+   * The cut of every group a witness names, read back by the summary its root's `contexts` row
+   * files, once per root; then the branches judging each frame opens, loaded a level at a time:
+   * the paths to its changes through its base's cut, and where each change's cut differs from it.
+   * A group this update carries stands on the context its own placement resolves.
    */
   static async #heads(
     ctx: QueryCtx,
@@ -112,6 +122,7 @@ export class Rows implements History {
     frames: readonly Frame[],
     heights: ReadonlyMap<string, bigint | undefined>,
     roots: ReadonlyMap<string, string | undefined>,
+    nodes: Nodes,
   ): Promise<ReadonlyMap<string, Context | Unanswerable>> {
     // A frame the field already holds is judged as the group it holds, which places nothing new,
     // so its cut is the stored one, read like any other named group's.
@@ -131,9 +142,26 @@ export class Rows implements History {
               q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
             )
             .unique();
-          byRoot.set(root, row === null ? undefined : Context.decode(new Uint8Array(row.leaves)));
+          byRoot.set(
+            root,
+            row === null
+              ? undefined
+              : Context.of(ClockTrie.stored(new Uint8Array(row.trie), nodes.paths)),
+          );
         }
         cuts.set(id, (root === undefined ? undefined : byRoot.get(root)) ?? new Unanswerable());
+      }
+    }
+    for (const { witness } of frames) {
+      const base = witness.baseId === undefined ? undefined : cuts.get(witness.baseId);
+      const trie = base instanceof Context ? base.trie() : undefined;
+      if (trie === undefined) continue;
+      const actors = witness.changes.map(({ actor }) => actor);
+      if (witness.base !== null) actors.push(witness.base.subarray(0, 16));
+      await nodes.walks(trie, actors);
+      for (const id of witness.named) {
+        const cut = cuts.get(id);
+        if (cut instanceof Context) await nodes.comparison(cut.trie(), trie);
       }
     }
     return cuts;

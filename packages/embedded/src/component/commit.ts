@@ -553,10 +553,7 @@ export class Commit {
     const quick =
       required && !slots.answerable
         ? { unknown: true as const }
-        : new Admission(
-            await Rows.open(this.ctx, field, await this.#fields.canonical(field), frames),
-            rootKind(kind),
-          ).judge(frames, following);
+        : await this.#quick(field, kind, frames, following);
     if (required && "placed" in quick) {
       const verdict = await slots.judge(rootKind(kind), frames, quick.placed);
       if (verdict === "notHeld") throw inadmissible("requirementNotHeld");
@@ -569,6 +566,20 @@ export class Commit {
     if ("deferred" in admitted) throw this.#deferred(targets);
     if ("refused" in admitted) throw inadmissible(admitted.refused);
     return admitted.placed;
+  }
+
+  /**
+   * An update judged from the rows it names, with the stored context branches judging opens
+   * loaded as it opens them.
+   */
+  async #quick(
+    field: Field,
+    kind: MergeEffect["kind"],
+    frames: readonly Frame[],
+    following: ReadonlySet<string>,
+  ) {
+    const rows = await Rows.open(this.ctx, field, await this.#fields.canonical(field), frames);
+    return await rows.nodes.run(() => new Admission(rows, rootKind(kind)).judge(frames, following));
   }
 
   #deferred(targets: readonly Target[]): ConvexError<Value> {

@@ -15,8 +15,10 @@ use crate::checkpoint::ActorClockLeaf;
 use crate::WireError;
 
 /// At most this many changes in one witness: a context larger than its base by more than this is
-/// carried against a nearer base.
-pub const MAX_CHANGES: usize = 4096;
+/// carried against a nearer base. Admitting a change reads its group's row, and filing the
+/// context writes about one branch per change, so the bound keeps a witness inside one Convex
+/// transaction's 4,096 index ranges.
+pub const MAX_CHANGES: usize = 1024;
 const ACTOR_BYTES: usize = 16;
 const GROUP_BYTES: usize = 24;
 

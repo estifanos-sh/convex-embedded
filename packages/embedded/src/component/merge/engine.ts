@@ -10,7 +10,7 @@ import { hostedError } from "../../lib/error";
  * different order still reads the same field.
  */
 
-import { Clock, type Context, type Paths } from "../../merge/clock.js";
+import { Clock, type Context, type Paths, type Witness } from "../../merge/clock.js";
 import {
   Checkpoint,
   Frame,
@@ -755,6 +755,7 @@ export class FieldEngine implements History {
     actor: Uint8Array,
     counter: bigint,
     operations: readonly AuthoredOperation[],
+    witness: Witness = clock.witness(hex(actor)),
   ): Frame {
     return new Frame(
       {
@@ -762,7 +763,7 @@ export class FieldEngine implements History {
         epoch: clock.epoch,
         authorContextRoot: unhex(clock.root),
         lineage,
-        witness: clock.witness(hex(actor)),
+        witness,
       },
       operations,
     );

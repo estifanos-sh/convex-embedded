@@ -253,16 +253,29 @@ export default defineSchema({
 
   /**
    * Each distinct causal context a placed group was authored against, by the root it digests to:
-   * the cut the closure law joins when a later context names that group as a head. Groups authored
-   * on one clock share one row.
+   * what a witness naming that group rebuilds from, and what the closure law checks a change
+   * against. Groups authored on one clock share one row. The row holds the summary of the
+   * context's trie, whose branches are `clockNodes`, so a context is read as far as it is walked.
    */
   contexts: defineTable({
     fieldId: v.id("fields"),
     epoch: v.number(),
     root: v.string(),
-    /** The context's leaves as the wire spells them. */
-    leaves: v.bytes(),
+    /** The summary of the trie's root node; empty for the empty context. */
+    trie: v.bytes(),
   }).index("by_fieldid_and_epoch_and_root", ["fieldId", "epoch", "root"]),
+
+  /**
+   * One branch of a field epoch's context tries, filed under its hash: its bit and its children's
+   * summaries. Content addressed, so contexts that share a subtree share its rows, and a context
+   * one change past another adds only the branches on that change's path.
+   */
+  clockNodes: defineTable({
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    key: v.string(),
+    body: v.bytes(),
+  }).index("by_fieldid_and_epoch_and_key", ["fieldId", "epoch", "key"]),
 
   checkpoints: defineTable({
     fieldId: v.id("fields"),

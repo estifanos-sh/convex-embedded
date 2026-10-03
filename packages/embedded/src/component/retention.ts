@@ -311,14 +311,15 @@ export class Retention {
     // The current epoch's log and clock are canonical: a pull, a replay, and admission read them.
     if (current) return "done";
     if (pinned.size > 0) return "held";
-    for (const table of ["effects", "groups"] as const) {
-      // A snapshot's removal retires its epoch again, so its groups are found once it goes.
-      if (table === "groups" && (await this.#snapshotted(field._id, epoch))) continue;
+    for (const table of ["effects", "groups", "contexts", "clockNodes"] as const) {
+      // A snapshot's removal retires its epoch again, so its groups and the contexts they stood on
+      // are found once it goes.
+      if (table !== "effects" && (await this.#snapshotted(field._id, epoch))) continue;
       if (spent.budget <= 0) return "starved";
       const removed =
         table === "effects"
           ? await this.#effects.remove(field._id, epoch, spent.budget)
-          : await this.#groups(field._id, epoch, spent.budget);
+          : await this.#rows(table, field._id, epoch, spent.budget);
       spent.budget -= removed.deleted;
       if (!removed.isDone) return "starved";
     }
@@ -347,19 +348,36 @@ export class Retention {
     return link !== null;
   }
 
-  async #groups(
+  /** A bounded slice of a retired epoch's rows of `table`, all keyed by field and epoch first. */
+  async #rows(
+    table: "groups" | "contexts" | "clockNodes",
     fieldId: Id<"fields">,
     epoch: number,
     limit: number,
   ): Promise<{ deleted: number; isDone: boolean }> {
-    const rows = await this.ctx.db
-      .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", epoch),
-      )
-      .take(limit + 1);
+    const rows =
+      table === "groups"
+        ? await this.ctx.db
+            .query("groups")
+            .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+              q.eq("fieldId", fieldId).eq("epoch", epoch),
+            )
+            .take(limit + 1)
+        : table === "contexts"
+          ? await this.ctx.db
+              .query("contexts")
+              .withIndex("by_fieldid_and_epoch_and_root", (q) =>
+                q.eq("fieldId", fieldId).eq("epoch", epoch),
+              )
+              .take(limit + 1)
+          : await this.ctx.db
+              .query("clockNodes")
+              .withIndex("by_fieldid_and_epoch_and_key", (q) =>
+                q.eq("fieldId", fieldId).eq("epoch", epoch),
+              )
+              .take(limit + 1);
     const page = rows.slice(0, limit);
-    for (const row of page) await this.ctx.db.delete("groups", row._id);
+    for (const row of page) await this.ctx.db.delete(row._id);
     return { deleted: page.length, isDone: rows.length <= limit };
   }
 }

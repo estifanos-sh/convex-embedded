@@ -8,16 +8,16 @@ const DIGITS = /^(0|[1-9][0-9]*)$/;
 
 /**
  * One operation a values entry holds: the height its group was placed at, its identity, its wire
- * bytes, for a mark its author's clock, which is what its run is resolved against, and for an
- * operation that places an item in a sequence or text its place in the order's leaves.
+ * bytes, for a mark the root of its author's context, which is what its run is resolved against,
+ * and for an operation that places an item in a sequence or text its place in the order's leaves.
  */
 export class Held {
   constructor(
     readonly height: bigint,
     readonly id: string,
     readonly bytes: string,
-    /** A mark's; a mark places no item, so an entry holds a clock or a place, never both. */
-    readonly clock?: readonly (readonly [string, string])[],
+    /** A mark's; a mark places no item, so an entry holds a context or a place, never both. */
+    readonly context?: string,
     readonly place?: string,
   ) {}
 
@@ -25,9 +25,9 @@ export class Held {
     return JSON.stringify(
       held
         .toSorted((left, right) => (left.id < right.id ? -1 : 1))
-        .map(({ height, id, bytes, clock, place }) =>
-          clock !== undefined
-            ? [`${height}`, id, bytes, clock]
+        .map(({ height, id, bytes, context, place }) =>
+          context !== undefined
+            ? [`${height}`, id, bytes, [context]]
             : place === undefined
               ? [`${height}`, id, bytes]
               : [`${height}`, id, bytes, place],
@@ -42,30 +42,29 @@ export class Held {
     }
     return parsed.map((entry: unknown): Held => {
       const [height, id, bytes, fourth, ...rest]: unknown[] = Array.isArray(entry) ? entry : [];
-      // A mark keeps its author's clock there, an operation that places an item its place.
-      const clock = typeof fourth === "string" ? undefined : fourth;
+      // A mark keeps its author's context root there, alone in an array; an operation that
+      // places an item its place.
+      const context = Array.isArray(fourth) ? fourth : undefined;
       const place = typeof fourth === "string" ? fourth : undefined;
-      const leaves = Array.isArray(clock)
-        ? clock.map((leaf: unknown) => {
-            const [actor, counter, ...more]: unknown[] = Array.isArray(leaf) ? leaf : [];
-            return typeof actor === "string" && typeof counter === "string" && more.length === 0
-              ? ([actor, counter] as const)
-              : undefined;
-          })
-        : [];
+      const [root, ...more]: unknown[] = context ?? [];
       if (
         typeof height !== "string" ||
         !DIGITS.test(height) ||
         typeof id !== "string" ||
         typeof bytes !== "string" ||
-        (clock !== undefined && !Array.isArray(clock)) ||
+        (fourth !== undefined && context === undefined && place === undefined) ||
+        (context !== undefined && (typeof root !== "string" || more.length > 0)) ||
         rest.length > 0
       ) {
         throw new Finding("arena value entry is malformed");
       }
-      const held = leaves.flatMap((leaf) => (leaf === undefined ? [] : [leaf]));
-      if (held.length !== leaves.length) throw new Finding("arena value entry is malformed");
-      return new Held(BigInt(height), id, bytes, clock === undefined ? undefined : held, place);
+      return new Held(
+        BigInt(height),
+        id,
+        bytes,
+        typeof root === "string" ? root : undefined,
+        place,
+      );
     });
   }
 
@@ -76,7 +75,7 @@ export class Held {
 
   /** This operation at `place`. */
   at(place: string): Held {
-    return new Held(this.height, this.id, this.bytes, this.clock, place);
+    return new Held(this.height, this.id, this.bytes, this.context, place);
   }
 
   /** The operation it holds, decoded by the wire codec that encoded it. */

@@ -1,10 +1,11 @@
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
 import { sha256Digest } from "../../lib/sha";
-import { Context, resolveWitness } from "../../merge/clock";
+import { ClockTrie, Context, MissingNode, Paths, resolveWitness } from "../../merge/clock";
 import type { Tail } from "./field";
 import { Unanswerable } from "./history";
 import { Rows } from "./rows";
+import { Nodes } from "./nodes";
 import { hex, unhex } from "../../merge/identity";
 import type { ObservationTable } from "../../merge/materialize";
 import type { ContainerKind } from "../../merge/model";
@@ -135,13 +136,15 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   ): Promise<{ readonly height: bigint; readonly context: Context }> {
     const rows = await Rows.open(this.ctx, field, hex(frame.lineage), [frame]);
     try {
-      const resolved = resolveWitness(
-        frame.witness,
-        { epoch: frame.epoch, lineage: frame.lineage },
-        frame.root,
-        (id) => rows.height(id),
-        (id) => rows.cut(id),
-        rows.paths,
+      const resolved = await rows.nodes.run(() =>
+        resolveWitness(
+          frame.witness,
+          { epoch: frame.epoch, lineage: frame.lineage },
+          frame.root,
+          (id) => rows.height(id),
+          (id) => rows.cut(id),
+          rows.paths,
+        ),
       );
       if ("refused" in resolved) throw new Finding(`frame ${frame.group.id} ${resolved.refused}`);
       return resolved;
@@ -158,6 +161,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   async placements(
     field: Doc<"fields">,
     frames: readonly Frame[],
+    nodes: Nodes,
     given?: Pick<Tail, "heights" | "contexts">,
   ): Promise<{ readonly frame: Frame; readonly height: bigint; readonly context: Context }[]> {
     const contexts = new Map<string, Context>();
@@ -185,7 +189,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           )
           .unique();
         if (stored === null) throw new Finding(`arena frame ${frame.group.id} has no context`);
-        context = Context.decode(new Uint8Array(stored.leaves));
+        context = Context.of(ClockTrie.stored(new Uint8Array(stored.trie), nodes.paths));
         contexts.set(frame.root, context);
       }
       placed.push({ frame, height: row.height, context });
@@ -284,6 +288,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     read: { readonly values: TreeRead; readonly order: TreeRead },
   ): Promise<ArenaValues | undefined> {
     const steps = new Map<string, ((held: string | undefined) => string | undefined)[]>();
+    const wanted = new Set<string>();
     const step = (
       slot: readonly string[],
       apply: (held: string | undefined) => string | undefined,
@@ -294,8 +299,19 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     for (const { frame, height, context } of placed) {
       const { group } = frame;
       const trie = context.trie();
-      const seen = { get: (actor: string) => trie.get(unhex(actor))?.counter };
-      const clock = context.leaves.map((leaf) => [hex(leaf.actor), `${leaf.counter}`] as const);
+      // A context is read back as far as it is walked: a branch not loaded yet is named, and the
+      // caller loads what this pass named and asks again.
+      const seen = {
+        get: (actor: string) => {
+          try {
+            return trie.get(unhex(actor))?.counter;
+          } catch (error) {
+            if (!(error instanceof MissingNode)) throw error;
+            for (const key of error.keys) wanted.add(key);
+            return undefined;
+          }
+        },
+      };
       for (const [ordinal, operation] of group.operations.entries()) {
         const authored = frame.operations[ordinal];
         if (authored === undefined)
@@ -350,7 +366,10 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             break;
           case "textMarkAssign":
           case "textMarkRetract":
-            step(["operation", operation.id], own(new Held(height, operation.id, bytes, clock)));
+            step(
+              ["operation", operation.id],
+              own(new Held(height, operation.id, bytes, frame.root)),
+            );
             break;
           default:
             step(["operation", operation.id], own(held));
@@ -383,18 +402,22 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       changes.set(slot, (held) => applied.reduce((current, apply) => apply(current), held));
     }
     for (const [key, value] of entries) changes.set(key, () => value);
-    return { update: await Tree.update(root, changes, read.values, lookup.pages), order: pages };
+    const update = await Tree.update(root, changes, read.values, lookup.pages);
+    if (wanted.size > 0) throw new MissingNode([...wanted]);
+    return { update, order: pages };
   }
 
   /**
    * Every active container of a field whose root is a `kind`, as `State` materializes the
    * operations the values index holds, at the heights they were placed at; a count reads as its
-   * sum. A mark's author saw every group its clock covers.
+   * sum. A mark's author saw every group the context its root names covers, which `contexts`
+   * reads back.
    */
   static async observations(
     kind: ContainerKind,
     root: string,
     read: TreeRead,
+    contexts: (root: string) => Context,
   ): Promise<ObservationTable> {
     const groups = new Map<
       string,
@@ -403,7 +426,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         counter: bigint;
         height: bigint;
         operations: [number, AuthoredOperation][];
-        clock?: ReadonlyMap<string, bigint>;
+        context?: Context;
       }
     >();
     const counts = new Map<string, string>();
@@ -422,16 +445,16 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           throw new Finding(`arena group ${group} holds two heights`);
         }
         entry.operations.push([ordinal, held.operation]);
-        if (held.clock !== undefined) {
-          entry.clock = new Map(held.clock.map(([leaf, at]) => [leaf, BigInt(at)]));
-        }
+        if (held.context !== undefined) entry.context = contexts(held.context);
         groups.set(group, entry);
       }
     }
-    const known = (clock: ReadonlyMap<string, bigint>) =>
-      [...groups].flatMap(([id, { actor, counter }]) =>
-        (clock.get(actor) ?? -1n) >= counter ? [id] : [],
+    const known = (context: Context) => {
+      const trie = context.trie();
+      return [...groups].flatMap(([id, { actor, counter }]) =>
+        (trie.get(unhex(actor))?.counter ?? -1n) >= counter ? [id] : [],
       );
+    };
     const state = new State(
       {
         epoch: "0",
@@ -441,7 +464,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           actorId: entry.actor,
           counter: `${entry.counter}`,
           epoch: "0",
-          dependencyGroupIds: entry.clock === undefined ? [] : known(entry.clock),
+          dependencyGroupIds: entry.context === undefined ? [] : known(entry.context),
           operations: Frame.readable(
             id,
             entry.operations.toSorted(([left], [right]) => left - right),
@@ -541,6 +564,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       readonly context: Context;
     }[],
     clock: ArrayBuffer | undefined,
+    nodes: Nodes,
   ) {
     const stood = await this.#stand(fieldId, build, root);
     const rows = {
@@ -557,10 +581,13 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const values =
       stood.values === undefined
         ? undefined
-        : await Arena.values(stood.values, placed, {
-            values: this.#reader(fieldId, build, "values", rows.values),
-            order: this.#reader(fieldId, build, "order", rows.order),
-          });
+        : await nodes.settle(
+            async () =>
+              await Arena.values(stood.values ?? Tree.empty, placed, {
+                values: this.#reader(fieldId, build, "values", rows.values),
+                order: this.#reader(fieldId, build, "order", rows.order),
+              }),
+          );
     const pages: ArenaPage[] = [];
     const removed: Id<"arenaPages">[] = [];
     const page = (tree: ArenaTree, position: string, bytes: Uint8Array | ArrayBuffer) => {
@@ -619,7 +646,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const stood = named !== undefined && "build" in named ? named : undefined;
     if (checkpoint !== undefined && stood === undefined) return { absent: true };
     try {
-      const placements = await this.placements(field, appended);
+      const nodes = new Nodes(this.ctx, field, new Paths());
+      const placements = await this.placements(field, appended, nodes);
       for (const { frame, height } of placements) {
         if (placed.get(frame.group.id) !== height) {
           throw new Finding(`arena record ${frame.group.id} disagrees with its placement`);
@@ -631,6 +659,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         stood,
         placements,
         clock,
+        nodes,
       );
       if (advanced.causal === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "A fold's arena names no causal page.");
@@ -738,7 +767,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           };
     try {
       if (marker.offset === checkpoint.bytes) {
-        const advanced = await this.#advance(field._id, build, root, [], checkpoint.clock);
+        const advanced = await this.#advance(
+          field._id,
+          build,
+          root,
+          [],
+          checkpoint.clock,
+          new Nodes(this.ctx, field, new Paths()),
+        );
         await this.#apply(field._id, build, advanced.pages, advanced.removed);
         if (advanced.causal === undefined)
           throw hostedError("EMBEDDED_INVARIANT", "A published arena names no causal page.");
@@ -773,12 +809,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
       if (frames.length === 0)
         throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint holds a truncated frame.");
+      const nodes = new Nodes(this.ctx, field, new Paths());
       const advanced = await this.#advance(
         field._id,
         build,
         root,
-        await this.placements(field, frames),
+        await this.placements(field, frames, nodes),
         undefined,
+        nodes,
       );
       await this.#apply(field._id, build, advanced.pages, advanced.removed);
       await this.ctx.db.patch("builds", marker._id, {

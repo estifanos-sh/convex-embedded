@@ -12,6 +12,8 @@ import { Frame } from "../../merge/frame";
 import { Fields } from "./field";
 import { Walk } from "./walk";
 import { rich } from "../../merge/shape";
+import { Paths } from "../../merge/clock";
+import { Nodes } from "./nodes";
 
 type At = { table: string; rowId: string; field: string; kind: MergeKind };
 
@@ -83,7 +85,16 @@ export class Writer {
     );
     const frame =
       next.clock !== undefined
-        ? FieldEngine.frame(next.clock, next.lineage, next.actor, next.counter, operations)
+        ? FieldEngine.frame(
+            next.clock,
+            next.lineage,
+            next.actor,
+            next.counter,
+            operations,
+            next.found === null
+              ? undefined
+              : await new Nodes(this.ctx, next.found, new Paths()).witness(next.clock, next.actor),
+          )
         : next.engine?.authored(next.actor, operations);
     if (frame === undefined) throw hostedError("EMBEDDED_INVARIANT", "An edit stood on no field.");
     return { next, frame };

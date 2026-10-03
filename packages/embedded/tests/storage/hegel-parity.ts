@@ -16,6 +16,7 @@ import { delivery, history, settings, type Kind } from "../testkit/merge/history
 import * as gs from "@hegeldev/hegel/generators";
 import { nativeModule } from "../testkit/native";
 import { type Placed, placement } from "../testkit/merge/placement";
+import type { Context } from "../../src/merge/clock";
 
 /**
  * Any drawn history of any field kind, authored once in Rust, with drawn bytes overwritten or cut,
@@ -224,6 +225,7 @@ class Index {
   readonly #values = new Pages();
   readonly #order = new Pages();
   root = Tree.empty;
+  readonly #contexts = new Map<string, Context>();
 
   get read(): TreeRead {
     return this.#values.read;
@@ -231,6 +233,7 @@ class Index {
 
   /** Fold one slice; `false` when the index does not keep it. */
   async fold(slice: readonly Placed[]): Promise<boolean> {
+    for (const { frame, context } of slice) this.#contexts.set(frame.root, context);
     const next = await Arena.values(this.root, slice, {
       values: this.#values.read,
       order: this.#order.read,
@@ -319,7 +322,13 @@ class Index {
   }
 
   async observed(kind: Kind): Promise<unknown> {
-    return plain(await Arena.observations(rootKind(kind), this.root, this.read));
+    return plain(
+      await Arena.observations(rootKind(kind), this.root, this.read, (root) => {
+        const context = this.#contexts.get(root);
+        if (context === undefined) throw new Error(`no context ${root} was folded`);
+        return context;
+      }),
+    );
   }
 }
 

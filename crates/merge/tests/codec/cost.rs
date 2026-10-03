@@ -147,7 +147,7 @@ fn a_frame_encodes_and_decodes_linearly_at_1x_and_10x_its_operations_and_contain
                 .min_value(2)
                 .max_value(25 - 2 * pairs),
         );
-        let leaves = tc.draw(gs::integers::<usize>().min_value(1).max_value(400));
+        let leaves = tc.draw(gs::integers::<usize>().min_value(1).max_value(102));
         let drawn = Drawn {
             kinds,
             texts,

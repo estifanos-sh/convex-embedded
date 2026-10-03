@@ -22,6 +22,8 @@ import { Effects } from "./effect.js";
 import type { Lookup } from "./lookup.js";
 import { Order, Unindexable } from "./order.js";
 import { Finding, Tree } from "./tree.js";
+import { Paths } from "../../merge/clock";
+import { Nodes } from "./nodes";
 
 type Field = Doc<"fields">;
 type SlotRow = Doc<"slots">;
@@ -282,6 +284,7 @@ export class Slots {
     const placed = await arenas.placements(
       this.field,
       effects.flatMap((effect) => Update.decode(new Uint8Array(effect.bytes)).frames),
+      new Nodes(this.ctx, this.field, new Paths()),
     );
     const tail = placed.flatMap(({ frame, height }) => Slots.#located(frame, height));
     const build = stood?.build ?? `${this.field.epoch}`;
