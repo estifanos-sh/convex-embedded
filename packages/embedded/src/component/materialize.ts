@@ -34,9 +34,9 @@ export class Materialize {
    */
   async #read(field: Doc<"fields">, extra?: Frame, shape?: unknown) {
     const tail = extra === undefined ? undefined : await this.#extended(field, extra);
-    // The arena's view never reads a text's marks, so a document with a rich text folds.
-    if ((extra === undefined || tail !== undefined) && !rich(shape)) {
-      if (field.kind === "text") {
+    if (extra === undefined || tail !== undefined) {
+      // A projection renders a text's characters; its marks are the view's.
+      if (field.kind === "text" && !rich(shape)) {
         const projection = await Projection.open(this.ctx, field, tail);
         const value = await projection?.value();
         if (projection !== undefined && value !== undefined) {
@@ -44,7 +44,7 @@ export class Materialize {
         }
       } else {
         const view = await View.open(this.ctx, field, tail);
-        const value = await view?.value(rootKind(field.kind));
+        const value = await view?.value(rootKind(field.kind), shape);
         if (view !== undefined && value !== undefined) {
           return { value, tail: view.tail.effects, bytes: view.tail.bytes };
         }

@@ -8,7 +8,7 @@ import { Rows } from "./rows";
 import { Nodes } from "./nodes";
 import { hex, unhex } from "../../merge/identity";
 import type { ObservationTable } from "../../merge/materialize";
-import type { ContainerKind } from "../../merge/model";
+import type { ContainerKind, Operation } from "../../merge/model";
 import { type AuthoredOperation, encodeAuthored } from "../../merge/operation";
 import { record } from "../../lib/record";
 import { State, scalarKey, type Observation } from "../../merge/state";
@@ -18,6 +18,7 @@ import { Blobs } from "../blob";
 import { Finding, Tree, type TreeRead, type TreeUpdate } from "./tree";
 import { Held } from "./held";
 import { Lookup } from "./lookup";
+import { Window } from "./marks";
 import { Order, Unindexable } from "./order";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { hostedError } from "../../lib/error";
@@ -288,6 +289,12 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     read: { readonly values: TreeRead; readonly order: TreeRead },
   ): Promise<ArenaValues | undefined> {
     const steps = new Map<string, ((held: string | undefined) => string | undefined)[]>();
+    // Marks freeze their windows once the slice's insertions and retractions are in the order.
+    const marks: {
+      readonly operation: Extract<Operation, { type: "textMarkAssign" | "textMarkRetract" }>;
+      readonly held: Held;
+      readonly knows: (operation: string) => boolean;
+    }[] = [];
     const wanted = new Set<string>();
     const step = (
       slot: readonly string[],
@@ -320,10 +327,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         if (bytes.length > ENTRY_BYTES) return undefined;
         const held = new Held(height, operation.id, bytes);
         // What this operation's author saw: its group's earlier operations and its context.
-        const saw = (other: Held) => {
-          const { group: owner, actor, counter, ordinal: at } = identity(other.id);
+        const knows = (id: string) => {
+          const { group: owner, actor, counter, ordinal: at } = identity(id);
           return (owner === group.id && at < ordinal) || (seen.get(actor) ?? -1n) >= counter;
         };
+        const saw = (other: Held) => knows(other.id);
         const live = (keep: boolean) => (payload: string | undefined) => {
           const next = (payload === undefined ? [] : Held.decode(payload)).filter(
             (other) => !saw(other),
@@ -369,10 +377,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             break;
           case "textMarkAssign":
           case "textMarkRetract":
-            step(
-              ["operation", operation.id],
-              own(new Held(height, operation.id, bytes, frame.root)),
-            );
+            marks.push({
+              operation,
+              held: new Held(height, operation.id, bytes, frame.root),
+              knows,
+            });
             break;
           default:
             step(["operation", operation.id], own(held));
@@ -390,6 +399,27 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     } catch (error) {
       if (error instanceof Unindexable) return undefined;
       throw error;
+    }
+    for (const { operation, held, knows } of marks) {
+      const window = await Window.freeze(
+        order,
+        operation.containerId,
+        operation.scalarIds,
+        operation.affinity,
+        knows,
+      );
+      const frozen = new Held(
+        held.height,
+        held.id,
+        held.bytes,
+        held.context,
+        undefined,
+        window.encode(),
+      );
+      step(["mark", operation.containerId, operation.id], (payload) => {
+        if (payload !== undefined) throw new Finding(`arena already holds ${operation.id}`);
+        return Held.encode([frozen]);
+      });
     }
     const { pages, entries, places } = await order.flush();
     for (const [id, place] of places) {

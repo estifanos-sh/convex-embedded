@@ -36,12 +36,18 @@ const INLINE = 512;
 /** A priority as the order keeps it: the height its group was placed at, and its operation. */
 type Stamp = readonly [string, string];
 
+/**
+ * Retracted offsets `[from, to)` of a run, and the retractions that named each of them, sorted by
+ * identity: a mark's author held a retracted scalar unless it saw one of them.
+ */
+type Span = [number, number, readonly string[]];
+
 interface Run {
   readonly op: string;
   readonly start: number;
   end: number;
-  /** Retracted offsets, as sorted disjoint `[from, to)` spans. */
-  hidden: [number, number][];
+  /** Retracted offsets, as sorted disjoint spans whose neighbours differ in their retractions. */
+  hidden: Span[];
   /** The rendered scalars, in offset order. */
   text: string;
 }
@@ -100,6 +106,13 @@ interface Spot {
   readonly element?: Element;
 }
 
+/** One scalar of a text's walk: the insertion that wrote it, and what retracted it, if anything. */
+export interface Unit {
+  readonly scalar: string;
+  readonly op: string;
+  readonly retractions?: readonly string[];
+}
+
 /** An ordering operation names something the index does not hold: it cannot keep this history. */
 export class Unindexable extends Error {}
 
@@ -154,12 +167,45 @@ const shownBefore = (run: Run, count: number) => {
   return count - hidden;
 };
 
+/** `spans` sorted, with neighbours that touch and share their retractions joined. */
+const joined = (spans: readonly Span[]): Span[] => {
+  const out: Span[] = [];
+  for (const [from, to, by] of spans.toSorted((left, right) => left[0] - right[0])) {
+    const last = out.at(-1);
+    if (last !== undefined && last[1] === from && last[2].join() === by.join()) last[1] = to;
+    else out.push([from, to, by]);
+  }
+  return out;
+};
+
+/** `run`'s spans with `offset` retracted by `retraction` too. */
+const retracted = (run: Run, offset: number, retraction: string): Span[] => {
+  const out: Span[] = [];
+  let held: readonly string[] = [];
+  for (const [from, to, by] of run.hidden) {
+    if (offset < from || offset >= to) {
+      out.push([from, to, by]);
+      continue;
+    }
+    held = by;
+    if (from < offset) out.push([from, offset, by]);
+    if (offset + 1 < to) out.push([offset + 1, to, by]);
+  }
+  const by = [...new Set([...held, retraction])].toSorted();
+  out.push([offset, offset + 1, by]);
+  return joined(out);
+};
+
+/** The retractions that named the scalar at `offset` of `run`, or `undefined` if it renders. */
+const retractionsOf = (run: Run, offset: number): readonly string[] | undefined =>
+  run.hidden.find(([from, to]) => offset >= from && offset < to)?.[2];
+
 const runItem = (
   op: string,
   height: string,
   start: number,
   end: number,
-  hidden: [number, number][],
+  hidden: Span[],
   text: string,
 ): Item => {
   const items = end - start;
@@ -282,7 +328,13 @@ export class Order {
                 : item.element === undefined
                   ? [item.id, item.height, item.shown]
                   : [item.id, item.height, item.shown, item.element]
-              : [item.id, item.height, item.run.end, item.run.hidden, item.run.text],
+              : [
+                  item.id,
+                  item.height,
+                  item.run.end,
+                  item.run.hidden.map(([from, to, by]) => [from, to, ...by]),
+                  item.run.text,
+                ],
           )
         : page.children.map(({ key, digest, total, shown, lowest: least }) =>
             least === null ? [key, digest, total, shown] : [key, digest, total, shown, ...least],
@@ -416,10 +468,10 @@ export class Order {
       }
       const { op, offset: start } = scalarOf(name);
       if (!Array.isArray(fourth)) throw malformed();
-      const hidden = fourth.map((span: unknown): [number, number] => {
-        if (!Array.isArray(span) || span.length !== 2) throw malformed();
-        const [from, to]: unknown[] = span;
-        return [count(from), count(to)];
+      const hidden = fourth.map((span: unknown): Span => {
+        if (!Array.isArray(span) || span.length < 3) throw malformed();
+        const [from, to, ...by]: unknown[] = span;
+        return [count(from), count(to), by.map(text)];
       });
       const item = runItem(op, text(height), start, count(third), hidden, text(fifth));
       if (item.items <= 0 || Array.from(item.run?.text ?? "").length !== item.shown) {
@@ -819,6 +871,57 @@ export class Order {
     return out;
   }
 
+  /** How many units `container` walks, rendered or not: scalars for a text. */
+  async total(container: string): Promise<number> {
+    const top = await this.#topPage(container);
+    return top === undefined ? 0 : Order.#sum(top).total;
+  }
+
+  /** The rank of the scalar `scalar` among every unit `container` walks, rendered or not. */
+  async rank(container: string, scalar: string): Promise<number | undefined> {
+    const found = await this.#scalar(container, scalar, false);
+    const run = found?.page.items[found.at]?.run;
+    if (found === undefined || run === undefined) return undefined;
+    return (await this.#before(found.page, found.at)).items + found.offset - run.start;
+  }
+
+  /**
+   * The scalars of the text `container` walks from rank `from` up to `to`, rendered or not, in
+   * walk order: each with the insertion that wrote it and, when retracted, the retractions that
+   * named it. Only the pages on the paths to them are read.
+   */
+  async units(container: string, from: number, to: number): Promise<Unit[]> {
+    const out: Unit[] = [];
+    const visit = async (page: Page, start: number): Promise<void> => {
+      let at = start;
+      if (page.level === 0) {
+        for (const item of page.items) {
+          const { run } = item;
+          if (run !== undefined && at + item.items > from && at < to) {
+            for (let unit = Math.max(at, from); unit < Math.min(at + item.items, to); unit += 1) {
+              const offset = run.start + unit - at;
+              const retractions = retractionsOf(run, offset);
+              out.push({
+                scalar: `${run.op}/${offset}`,
+                op: run.op,
+                ...(retractions === undefined ? {} : { retractions }),
+              });
+            }
+          }
+          at += item.items;
+        }
+        return;
+      }
+      for (const child of page.children) {
+        if (at + child.total > from && at < to) await visit(await this.#child(page, child), at);
+        at += child.total;
+      }
+    };
+    const top = await this.#topPage(container);
+    if (top !== undefined && from < to) await visit(top, 0);
+    return out;
+  }
+
   /** How many items `container` renders: scalars for a text. */
   async length(container: string): Promise<number> {
     const top = await this.#topPage(container);
@@ -1006,15 +1109,15 @@ export class Order {
       item.height,
       cut,
       run.end,
-      run.hidden.flatMap(([from, to]): [number, number][] =>
-        Math.max(from, cut) < to ? [[Math.max(from, cut), to]] : [],
+      run.hidden.flatMap(([from, to, by]): Span[] =>
+        Math.max(from, cut) < to ? [[Math.max(from, cut), to, by]] : [],
       ),
       scalars.slice(kept).join(""),
     );
     run.end = cut;
     run.text = scalars.slice(0, kept).join("");
-    run.hidden = run.hidden.flatMap(([from, to]): [number, number][] =>
-      from < Math.min(to, cut) ? [[from, Math.min(to, cut)]] : [],
+    run.hidden = run.hidden.flatMap(([from, to, by]): Span[] =>
+      from < Math.min(to, cut) ? [[from, Math.min(to, cut), by]] : [],
     );
     item.items = cut - run.start;
     item.shown = shownBefore(run, item.items);
@@ -1121,20 +1224,14 @@ export class Order {
           const run = item?.run;
           if (found === undefined || item === undefined || run === undefined) continue;
           const { offset } = found;
-          if (run.hidden.some(([from, to]) => offset >= from && offset < to)) continue;
-          const scalars = Array.from(run.text);
-          scalars.splice(shownBefore(run, offset - run.start), 1);
-          run.text = scalars.join("");
-          const merged: [number, number][] = [];
-          for (const span of [...run.hidden, [offset, offset + 1] as [number, number]].toSorted(
-            (left, right) => left[0] - right[0],
-          )) {
-            const last = merged.at(-1);
-            if (last !== undefined && last[1] === span[0]) last[1] = span[1];
-            else merged.push([span[0], span[1]]);
+          const shown = retractionsOf(run, offset) === undefined;
+          if (shown) {
+            const scalars = Array.from(run.text);
+            scalars.splice(shownBefore(run, offset - run.start), 1);
+            run.text = scalars.join("");
+            item.shown -= 1;
           }
-          run.hidden = merged;
-          item.shown -= 1;
+          run.hidden = retracted(run, offset, operation.id);
           await this.#refresh(found.page);
         }
         return;

@@ -1,5 +1,5 @@
 import { Frame, ROOT } from "../../merge/frame";
-import { Materialized } from "../../merge/materialize";
+import { Materialized, type TreeNode } from "../../merge/materialize";
 import type { ContainerKind, MergeScalar, Operation, Priority } from "../../merge/model";
 import { comparePriority, compareText } from "../../merge/priority";
 import { Refusal } from "../../merge/refusal";
@@ -9,6 +9,7 @@ import { Arena } from "./arena";
 import { Fields, type Tail } from "./field";
 import { Held } from "./held";
 import { Lookup } from "./lookup";
+import { Window } from "./marks";
 import { Order, Unindexable } from "./order";
 import { Finding, Tree, type TreeRead } from "./tree";
 import { Paths } from "../../merge/clock";
@@ -140,24 +141,86 @@ export class View {
     }
   }
 
-  /** The field's value, its root a `kind`. */
-  value(kind: ContainerKind): Promise<unknown> {
-    return View.#answer(async () => {
-      const table: Record<string, Observation> = {};
-      const pending: [string, ContainerKind][] = [[ROOT, kind]];
-      for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-        const [container, of] = next;
-        if (container in table) continue;
-        const { observation, owners } = await this.#observe(container, of);
-        table[container] = observation;
-        for (const [owner, value] of owners) {
-          for (const reference of references(value)) {
-            pending.push([reference, await this.#created(owner, reference)]);
-          }
+  /** The field's value, its root a `kind`, a text `shape` declares rich read with its marks. */
+  value(kind: ContainerKind, shape?: unknown): Promise<unknown> {
+    return View.#answer(async () => new Materialized(await this.table(kind)).project(ROOT, shape));
+  }
+
+  /** Every container the field's root reaches, observed; it throws where the arena cannot answer. */
+  async table(kind: ContainerKind): Promise<Record<string, Observation>> {
+    const table: Record<string, Observation> = {};
+    const kinds = new Map<string, ContainerKind>();
+    const pending: [string, ContainerKind][] = [[ROOT, kind]];
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      const [container, of] = next;
+      if (container in table) continue;
+      const { observation, owners } = await this.#observe(container, of);
+      table[container] = observation;
+      for (const [owner, value] of owners) {
+        for (const reference of references(value)) {
+          const created = await this.#created(owner, reference);
+          kinds.set(reference, created);
+          pending.push([reference, created]);
         }
       }
-      return new Materialized(table).project(ROOT);
+    }
+    // An entry holds one operation, so a reference in its value reads its kind from the create
+    // the traversal found, as decoding the whole group would.
+    const kinded = (value: MergeScalar): MergeScalar => {
+      switch (value.type) {
+        case "container":
+          return { ...value, kind: kinds.get(value.containerId) ?? value.kind };
+        case "array":
+          return { ...value, items: value.items.map(kinded) };
+        case "object":
+          return {
+            ...value,
+            entries: value.entries.map((entry) => ({ ...entry, value: kinded(entry.value) })),
+          };
+        default:
+          return value;
+      }
+    };
+    const node = (each: TreeNode<MergeScalar>): TreeNode<MergeScalar> => ({
+      ...each,
+      value: kinded(each.value),
+      children: each.children.map(node),
     });
+    const observed = (observation: Observation): Observation => {
+      switch (observation.kind) {
+        case "cell":
+          return observation.assigned
+            ? { ...observation, value: kinded(observation.value) }
+            : observation;
+        case "map":
+          return {
+            ...observation,
+            entries: observation.entries.map((entry) => ({ ...entry, value: kinded(entry.value) })),
+          };
+        case "set":
+          return { ...observation, values: observation.values.map(kinded) };
+        case "sequence":
+          return {
+            ...observation,
+            elements: observation.elements.map((element) => ({
+              ...element,
+              value: kinded(element.value),
+            })),
+          };
+        case "text":
+          return {
+            ...observation,
+            marks: observation.marks.map((mark) => ({ ...mark, value: kinded(mark.value) })),
+          };
+        case "tree":
+          return { ...observation, roots: observation.roots.map(node) };
+        default:
+          return observation;
+      }
+    };
+    return Object.fromEntries(
+      Object.entries(table).map(([container, observation]) => [container, observed(observation)]),
+    );
   }
 
   /**
@@ -258,13 +321,34 @@ export class View {
       }
       case "text": {
         const length = await this.order.length(container);
-        // A projection renders a text as its characters, so its marks are never read.
+        const scalars = await this.order.scalars(container, 0, length);
+        const marks = (
+          await Tree.scan(this.root, JSON.stringify(["mark", container]), this.read)
+        ).flatMap(([, payload]) =>
+          Held.decode(payload).map((held) => {
+            const operation = operationOf(held);
+            if (
+              (operation.type !== "textMarkAssign" && operation.type !== "textMarkRetract") ||
+              held.window === undefined
+            ) {
+              throw new Finding(`arena mark ${held.id} is malformed`);
+            }
+            return {
+              id: held.id,
+              priority: priorityOf(held),
+              key: operation.key,
+              value: operation.type === "textMarkAssign" ? operation.value : undefined,
+              scalars: operation.scalarIds,
+              window: Window.decode(held.window),
+            };
+          }),
+        );
         return {
           observation: {
             kind,
             text: await this.order.text(container, 0, length),
-            scalars: await this.order.scalars(container, 0, length),
-            marks: [],
+            scalars,
+            marks: await Window.render(this.order, container, marks, scalars),
           },
           owners: [],
         };

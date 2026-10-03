@@ -905,7 +905,8 @@ materializes the history that cut folded: the same table, active containers only
 delivery order, fold cadence, or rebuild. It holds one entry per slot a group can change: a cell,
 a map key, or a set member holds its live contributions (none a retraction or a later contribution
 to the slot saw); a count its sum; a container create and every sequence, text and tree operation
-its own entry, a mark with its author's clock. An entry keeps the operation's wire bytes and
+its own entry, and a mark one in its text's scope (`["mark", text, mark]`) with its author's
+context root and its window frozen as its author held the text. An entry keeps the operation's wire bytes and
 height, and a read replays the entries through the one `State`, never a second fold. A group the
 index cannot keep (an entry past `ENTRY_BYTES`, or an ordering operation
 naming an item its container's order does not hold) leaves the index absent for that build rather
@@ -925,8 +926,16 @@ bounded tail and the update's earlier frames: it reads a values leaf per identit
 one page per level, never the container's size or history. A field whose checkpoint is smaller
 than a walk reads is judged by folding it.
 
-A text run keeps the text of its rendered scalars, and an insertion is cut into runs of at most
-`CHUNK` scalars at fixed offsets, so a leaf holds a bounded share of the text. That order is the
+A text run keeps the text of its rendered scalars and, for each retracted offset, the
+retractions that named it, and an insertion is cut into runs of at most `CHUNK` scalars at fixed
+offsets, so a leaf holds a bounded share of the text. A mark's window (`Window`) is frozen when
+the mark is folded, read off that order as `State` reads its run: a mark whose named run skips a
+scalar its author held covers nothing, one naming no scalar its author held only what it names,
+and any other what it names and, between its ends, every scalar whose insertion its author had
+not seen; a fixed end holds its furthest named scalar and an expanding one stops beside the
+scalar its author held next to it, so a later insertion there falls inside. Scalars never
+reorder, so the window holds as the text changes, and a hosted rich read renders a text's marks
+from their windows without folding. That order is the
 text's projection (`Projection`): a hosted edit reads the scalars it anchors after or before and a
 hosted `locate` the scalar at an index from it, and a hosted value read reads the pages
 holding what renders, each with the tail applied on top; neither folds the field. A group whose

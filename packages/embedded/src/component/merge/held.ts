@@ -19,15 +19,17 @@ export class Held {
     /** A mark's; a mark places no item, so an entry holds a context or a place, never both. */
     readonly context?: string,
     readonly place?: string,
+    /** A mark's window, frozen as its author held the text (`Window`), beside its context. */
+    readonly window?: string,
   ) {}
 
   static encode(this: void, held: readonly Held[]): string {
     return JSON.stringify(
       held
         .toSorted((left, right) => (left.id < right.id ? -1 : 1))
-        .map(({ height, id, bytes, context, place }) =>
+        .map(({ height, id, bytes, context, place, window }) =>
           context !== undefined
-            ? [`${height}`, id, bytes, [context]]
+            ? [`${height}`, id, bytes, window === undefined ? [context] : [context, window]]
             : place === undefined
               ? [`${height}`, id, bytes]
               : [`${height}`, id, bytes, place],
@@ -46,14 +48,17 @@ export class Held {
       // places an item its place.
       const context = Array.isArray(fourth) ? fourth : undefined;
       const place = typeof fourth === "string" ? fourth : undefined;
-      const [root, ...more]: unknown[] = context ?? [];
+      const [root, window, ...more]: unknown[] = context ?? [];
       if (
         typeof height !== "string" ||
         !DIGITS.test(height) ||
         typeof id !== "string" ||
         typeof bytes !== "string" ||
         (fourth !== undefined && context === undefined && place === undefined) ||
-        (context !== undefined && (typeof root !== "string" || more.length > 0)) ||
+        (context !== undefined &&
+          (typeof root !== "string" ||
+            (window !== undefined && typeof window !== "string") ||
+            more.length > 0)) ||
         rest.length > 0
       ) {
         throw new Finding("arena value entry is malformed");
@@ -64,6 +69,7 @@ export class Held {
         bytes,
         typeof root === "string" ? root : undefined,
         place,
+        typeof window === "string" ? window : undefined,
       );
     });
   }
@@ -75,7 +81,7 @@ export class Held {
 
   /** This operation at `place`. */
   at(place: string): Held {
-    return new Held(this.height, this.id, this.bytes, this.context, place);
+    return new Held(this.height, this.id, this.bytes, this.context, place, this.window);
   }
 
   /** The operation it holds, decoded by the wire codec that encoded it. */
