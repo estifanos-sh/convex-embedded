@@ -1,5 +1,6 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -79,6 +80,7 @@ pub struct HostIngress {
     bytes: Arc<AtomicUsize>,
     limit_bytes: usize,
     signals: Sender<HostSignal>,
+    woken: Arc<AtomicBool>,
 }
 
 impl HostIngress {
@@ -87,16 +89,19 @@ impl HostIngress {
     pub fn new(frames: usize, limit_bytes: usize) -> (Self, HostIngressReceiver) {
         let (tx, rx) = channel::channel(frames + INGRESS_RESERVE);
         let bytes = Arc::new(AtomicUsize::new(0));
+        let woken = Arc::new(AtomicBool::new(false));
         (
             Self {
                 bytes: Arc::clone(&bytes),
                 limit_bytes,
                 signals: tx,
+                woken: Arc::clone(&woken),
             },
             HostIngressReceiver {
                 bytes,
                 decoder: TransitionChunkDecoder::new(),
                 signals: rx,
+                woken,
             },
         )
     }
@@ -132,7 +137,12 @@ impl HostIngress {
         self.signals.try_send(HostSignal::Closed(reason)).ok();
     }
 
+    /// A wake is never lost: the queued signal only rouses the receiver, and the flag it sets
+    /// outlives a full channel and a [`HostIngressReceiver::reset`]. A disconnected actor arms
+    /// one wake at a time and waits for it, so a wake dropped there would leave it waiting for
+    /// good.
     pub fn wake(&self) {
+        self.woken.store(true, Ordering::Release);
         self.signals.try_send(HostSignal::Wake).ok();
     }
 }
@@ -143,6 +153,7 @@ pub struct HostIngressReceiver {
     bytes: Arc<AtomicUsize>,
     decoder: TransitionChunkDecoder,
     signals: Receiver<HostSignal>,
+    woken: Arc<AtomicBool>,
 }
 
 impl HostIngressReceiver {
@@ -151,7 +162,14 @@ impl HostIngressReceiver {
     /// Cancel-safe: [`Receiver::recv`] consumes nothing before it resolves, so a dropped poll of
     /// this future still leaves every queued signal on the channel.
     pub async fn next_event(&mut self) -> RemoteResult<TransportEvent> {
-        match self.signals.recv().await {
+        let signal = std::future::poll_fn(|cx| match self.signals.poll_recv(cx) {
+            Poll::Pending if self.woken.load(Ordering::Acquire) => {
+                Poll::Ready(Some(HostSignal::Wake))
+            }
+            polled => polled,
+        })
+        .await;
+        match signal {
             None => Ok(TransportEvent::Closed("transport ingress ended".to_owned())),
             Some(signal) => self.decode(signal),
         }
@@ -159,11 +177,16 @@ impl HostIngressReceiver {
 
     /// The next signal already queued, or `None` when the host has produced nothing yet.
     pub fn try_next_event(&mut self) -> Option<RemoteResult<TransportEvent>> {
-        self.signals.try_recv().map(|signal| self.decode(signal))
+        let signal = self.signals.try_recv().or_else(|| {
+            self.woken
+                .load(Ordering::Acquire)
+                .then_some(HostSignal::Wake)
+        })?;
+        Some(self.decode(signal))
     }
 
     /// Drop everything an earlier connection left behind, so its partial chunks cannot splice onto
-    /// the sequence its successor starts.
+    /// the sequence its successor starts. A wake belongs to no connection and stays pending.
     pub fn reset(&mut self) {
         while self.signals.try_recv().is_some() {}
         self.bytes.store(0, Ordering::Release);
@@ -172,7 +195,10 @@ impl HostIngressReceiver {
 
     fn decode(&mut self, signal: HostSignal) -> RemoteResult<TransportEvent> {
         match signal {
-            HostSignal::Wake => Ok(TransportEvent::Wake),
+            HostSignal::Wake => {
+                self.woken.store(false, Ordering::Release);
+                Ok(TransportEvent::Wake)
+            }
             HostSignal::Closed(reason) => Ok(TransportEvent::Closed(reason)),
             HostSignal::Frame(message) => {
                 self.bytes.fetch_sub(message.len(), Ordering::AcqRel);

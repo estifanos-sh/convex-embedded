@@ -1,10 +1,12 @@
 //! A foreground wait (a query, a mutation, a close's progress) that loses its connection retries
 //! it at the reconnect pace instead of waiting out its operation deadline on a socket nobody
-//! reopens.
+//! reopens, and an idle actor retries it on the wakes it asks its host for, none of which a
+//! host turn connecting meanwhile can swallow.
 
 use super::deployment::*;
 use super::*;
 
+use hegel::generators as gs;
 use remote::RemoteClock as _;
 
 /// A driver whose last reconnect failed, over a transport that refuses `failures` more connects,
@@ -201,4 +203,228 @@ fn a_closing_actor_never_reconnects_or_fetches_auth() {
             assert_eq!(asked.load(Ordering::SeqCst), 0, "connected: {connected}");
         }
     });
+}
+
+/// The network a [`Partitioned`] transport reaches the deployment over, and the host timers its
+/// wakes wait on, in simulated time.
+struct Network {
+    clock: StepClock,
+    host: HostIngress,
+    reachable: bool,
+    open: bool,
+    connects: usize,
+    /// How long each connect takes, drawn; a host timer that comes due meanwhile fires into the
+    /// ingress while the connect is in flight, as a real socket's open races the wake timer.
+    latency: u64,
+    timers: Vec<u64>,
+}
+
+impl Network {
+    fn advance(&mut self, ms: u64) {
+        self.clock.advance(ms);
+        let now = self.clock.monotonic_ms();
+        let due = self.timers.iter().filter(|at| **at <= now).count();
+        self.timers.retain(|at| *at > now);
+        for _ in 0..due {
+            self.host.wake();
+        }
+    }
+
+    fn down(&mut self) {
+        self.reachable = false;
+        if std::mem::take(&mut self.open) {
+            self.host.closed("partitioned".to_owned());
+        }
+    }
+}
+
+/// The host transport over a Rust-owned ingress, as the binding's: a connect that succeeds
+/// resets the ingress so nothing of the socket it replaces splices onto the new one.
+struct Partitioned {
+    network: Arc<Mutex<Network>>,
+    signals: HostIngressReceiver,
+}
+
+impl Partitioned {
+    fn network(&self) -> std::sync::MutexGuard<'_, Network> {
+        self.network
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl RemoteTransport for Partitioned {
+    fn connect(&mut self, _request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
+        let mut network = self.network();
+        network.connects += 1;
+        let latency = network.latency;
+        network.advance(latency);
+        let reachable = network.reachable;
+        network.open = reachable;
+        drop(network);
+        if !reachable {
+            return future::ready(Err(RemoteError::Transport("connection refused".to_owned())))
+                .boxed();
+        }
+        self.signals.reset();
+        future::ready(Ok(())).boxed()
+    }
+
+    fn send(&mut self, _message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
+        let open = self.network().open;
+        future::ready(if open {
+            Ok(())
+        } else {
+            Err(RemoteError::Transport("not connected".to_owned()))
+        })
+        .boxed()
+    }
+
+    fn receive(&mut self, timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        let event = self.signals.try_next_event().unwrap_or_else(|| {
+            self.network()
+                .advance(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX));
+            Ok(TransportEvent::Timeout)
+        });
+        future::ready(event).boxed()
+    }
+
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        async move { self.signals.next_event().await }.boxed()
+    }
+
+    fn arm_wake(&mut self, delay: Duration) {
+        let mut network = self.network();
+        let at = network.clock.monotonic_ms() + u64::try_from(delay.as_millis()).unwrap();
+        network.timers.push(at);
+    }
+
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
+        future::ready(Ok(())).boxed()
+    }
+}
+
+#[derive(Clone, Copy, Debug, hegel::PrettyPrintable)]
+enum Cut {
+    /// The host asks the actor for a turn, which connects if the socket is down.
+    Pull,
+    Down,
+    Up,
+    Wait(u64),
+    Latency(u64),
+}
+
+static STORES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The pace a lost connection is retried at, and the longest connect the draw makes.
+const PACE: u64 = 250;
+const LATENCY: u64 = 400;
+
+/// Polls the actor and every turn the host asked for until none moves.
+fn settle(actor: &mut BoxFuture<'_, RemoteResult<()>>, pulls: &mut Vec<BoxFuture<'_, bool>>) {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    for _ in 0..64 {
+        assert!(actor.as_mut().poll(&mut cx).is_pending(), "the actor ended");
+        pulls.retain_mut(|pull| pull.as_mut().poll(&mut cx).is_pending());
+    }
+}
+
+/// An idle actor whose connection drops reconnects once the deployment is reachable again,
+/// within one retry pace and a connect, whatever the host did meanwhile: however the partition
+/// came and went, however long each connect took, and whichever host turns connected on the
+/// actor's behalf while one of its reconnect wakes was in flight.
+#[test]
+fn an_idle_actor_reconnects_once_the_deployment_is_reachable_again() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let count = tc.draw(gs::integers::<usize>().max_value(16));
+        let cuts: Vec<Cut> = (0..count)
+            .map(|_| match tc.draw(gs::integers::<u8>().max_value(4)) {
+                0 => Cut::Pull,
+                1 => Cut::Down,
+                2 => Cut::Up,
+                3 => Cut::Wait(tc.draw(gs::integers::<u64>().max_value(2 * PACE))),
+                _ => Cut::Latency(tc.draw(gs::integers::<u64>().max_value(LATENCY))),
+            })
+            .collect();
+        let clock = StepClock::default();
+        let (host, signals) = HostIngress::new(64, 1 << 20);
+        let network = Arc::new(Mutex::new(Network {
+            clock: clock.clone(),
+            host,
+            reachable: true,
+            open: false,
+            connects: 0,
+            latency: 0,
+            timers: Vec::new(),
+        }));
+        let driver = RemoteDriver::open(
+            test_config(),
+            super::stepped::Stepped::new(
+                test_store(&format!(
+                    "remote-reconnect-partition-{}.db",
+                    STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                )),
+                super::stepped::Pace::default(),
+            ),
+            Partitioned {
+                network: Arc::clone(&network),
+                signals,
+            },
+            clock.clone(),
+            remote::testkit::Unreachable,
+        );
+        let handle = driver.handle();
+        let mut actor = driver.run(|_| {}).boxed();
+        let mut pulls: Vec<BoxFuture<'_, bool>> = Vec::new();
+        let lock = || {
+            network
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        settle(&mut actor, &mut pulls);
+        for cut in cuts {
+            match cut {
+                Cut::Pull => {
+                    let handle = handle.clone();
+                    pulls.push(async move { handle.pull_ready(false).await.is_ok() }.boxed());
+                }
+                Cut::Down => lock().down(),
+                Cut::Up => lock().reachable = true,
+                Cut::Wait(ms) => lock().advance(ms),
+                Cut::Latency(ms) => lock().latency = ms,
+            }
+            settle(&mut actor, &mut pulls);
+        }
+
+        lock().reachable = true;
+        let (started, connects) = {
+            let network = lock();
+            (clock.monotonic_ms(), network.connects)
+        };
+        let bound = PACE + 2 * LATENCY;
+        while !lock().open && clock.monotonic_ms() - started <= bound {
+            lock().advance(10);
+            settle(&mut actor, &mut pulls);
+        }
+        let network = lock();
+        assert!(
+            network.open,
+            "no reconnect within {bound} ms of the deployment being reachable: {} connects, \
+             timers {:?}",
+            network.connects - connects,
+            network.timers,
+        );
+        assert!(
+            network.connects - connects <= 2,
+            "{} connects to reconnect",
+            network.connects - connects
+        );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(200)
+            .derandomize(true)
+            .suppress_health_check([hegel::HealthCheck::TooSlow]),
+    )
+    .run();
 }
