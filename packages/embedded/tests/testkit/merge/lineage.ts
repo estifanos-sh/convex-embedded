@@ -76,15 +76,6 @@ export class Carrier {
 }
 
 /**
- * `update` with every unscoped frame naming `lineage` as its field's: history authored unscoped,
- * carried to the field a test delivers it to. Frames carried one call at a time resolve only
- * against what the same {@link Carrier} read before them.
- */
-export function relineage(update: Uint8Array, lineage: Uint8Array): Uint8Array<ArrayBuffer> {
-  return new Carrier().update(update, lineage);
-}
-
-/**
  * The hosted field `updates` were pushed to, as a component engine: scoped to the lineage their
  * groups name, which the deployment admitted them under, or unscoped when there are none.
  */
