@@ -1,7 +1,7 @@
 import { ConvexError, type Infer, type ValidatorJSON } from "convex/values";
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
-import type { mergeEffectValidator } from "../component/model";
+import type { cutValidator, mergeEffectValidator } from "../component/model";
 import { bytesHash, canonicalJson } from "../lib/hash";
 import { SEED_ACTOR } from "../merge/identity";
 import { Editor, type LocatedScalar } from "../merge/editor";
@@ -35,7 +35,7 @@ type Carried = {
   readonly effect: MergeEffect;
   readonly frame: Frame;
   readonly kind: MergeField["kind"];
-  base?: Promise<Value>;
+  cut?: Promise<Infer<typeof cutValidator>>;
 };
 
 export class EffectCursor {
@@ -190,6 +190,12 @@ export class EffectCursor {
         throw refused("Mutation did not consume every carried merge effect.");
       const { effect, frame, kind } = carried;
       const at = { table: effect.table, rowId: effect.rowId, field: effect.field, kind };
+      // A group whose cut predates the checkpoint is judged by its admission alone.
+      if ((await this.#cutOf(carried)).stale === true) {
+        this.operated.add(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`);
+        await this.capture.writeMerge(this.hosted(effect));
+        continue;
+      }
       // The handler wrote hosted ids; the device's group holds lineage ids.
       const value = await this.capture.lineages.lineage(effect.table, effect.field, write.value);
       const scope = { lineage: frame.lineage, epoch: frame.epoch };
@@ -198,7 +204,7 @@ export class EffectCursor {
       const declared = this.mergeFields.get(effect.table)?.get(effect.field);
       const marked = declared?.kind === "text" && declared.marks === true;
       if (kind === "doc" || marked) {
-        const cut = await this.#cut(carried, []);
+        const cut = await this.#cutOf(carried);
         editor = new Editor(kind, {
           open: () => Promise.resolve(opened),
           read: () => Promise.reject(refused("A document's cut answers its diff's reads.")),
@@ -247,12 +253,18 @@ export class EffectCursor {
     return refused("A carried merge group is not the one the mutation's write authors.");
   }
 
-  /** The field at the cut the carried group's context names. */
-  #base(carried: Carried): Promise<Value> {
-    carried.base ??= this.#cut(carried, []).then(({ value }) => value);
-    return carried.base;
+  /** The field at the cut the carried group's context names, or as it stands when that is stale. */
+  async #base(carried: Carried): Promise<Value> {
+    return (await this.#cutOf(carried)).value;
   }
 
+  /** The cut the carried group's context names, read once. */
+  #cutOf(carried: Carried) {
+    carried.cut ??= this.#cut(carried, []);
+    return carried.cut;
+  }
+
+  /** The cut the carried group's context names, with the scalar its text renders at `indexes`. */
   #cut(carried: Carried, indexes: readonly number[]) {
     const { effect, kind } = carried;
     const shape = this.mergeFields.get(effect.table)?.get(effect.field);

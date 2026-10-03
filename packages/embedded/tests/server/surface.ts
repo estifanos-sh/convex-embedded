@@ -1123,6 +1123,7 @@ describe("server surface", () => {
       readonly args: Record<string, unknown>;
     },
     resultHash?: string,
+    stale = false,
   ) => {
     const commit = protocol("commit");
     const cut = protocol("cut");
@@ -1235,7 +1236,11 @@ describe("server surface", () => {
           }>(args);
           const carried = Frame.decode(new Uint8Array(update));
           const base = new FieldEngine(carried.epoch, carried.lineage).at(kind, carried);
-          return { value: base?.value, scalars: indexes.map(() => null) };
+          return {
+            value: base?.value,
+            scalars: indexes.map(() => null),
+            ...(stale ? { stale } : {}),
+          };
         }
         if (reference !== componentMaterializeReference) return null;
         materializes += 1;
@@ -1494,6 +1499,37 @@ describe("server surface", () => {
           /not the one the mutation's write authors/.test(String(error.data.message)),
       );
     }
+  });
+
+  test("a carried group whose cut predates the checkpoint is judged by its admission alone", async () => {
+    const rowId = "documents:1";
+    const encoder = new TextEncoder();
+    const carried = await groupEffect("documents", rowId, "body", "text", [
+      { type: "textInsert", address: null, after: null, text: encoder.encode("xy") },
+    ]);
+    const edit = async (ctx: ReplayCtx) => {
+      await ctx.db.patch("documents", rowId, { body: "ab" });
+      return null;
+    };
+    const stale = async (cutStale: boolean) =>
+      await replayHarness(
+        [carried],
+        edit,
+        null,
+        [documentRow("")],
+        [],
+        [],
+        schema,
+        undefined,
+        undefined,
+        cutStale,
+      ).then(
+        ({ commits }) => commits.length,
+        (error: unknown) => (error instanceof ConvexError ? error.data.code : String(error)),
+      );
+    // At or after the checkpoint's cut the group must be the one the handler's write compiles to.
+    expect(await stale(false)).toBe("EMBEDDED_MERGE_EFFECT");
+    expect(await stale(true)).toBe(1);
   });
 
   test("a carried group the handler's moved reads no longer author settles as the conflict, not a forgery", async () => {

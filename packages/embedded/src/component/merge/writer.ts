@@ -4,13 +4,17 @@ import { ROOT, decodeScalarText, operationText } from "../../merge/frame";
 import { compareBytes, hostedWriter, unhex } from "../../merge/identity";
 import { inadmissible } from "../../merge/inadmissible";
 import { Token } from "../../merge/token";
-import type { Doc, QueryCtx } from "../server";
+import type { QueryCtx } from "../server";
 import { FieldEngine, groupId, rootKind, type MergeKind } from "./engine";
 import { Edit } from "./edit";
 import { Materialize } from "../materialize";
 import { Frame } from "../../merge/frame";
 import { Fields } from "./field";
 import { Walk } from "./walk";
+import { Arena } from "./arena";
+import { Finding } from "./tree";
+import { View } from "./view";
+import { Materialized } from "../../merge/materialize";
 import { rich } from "../../merge/shape";
 import { Paths } from "../../merge/clock";
 import { Nodes } from "./nodes";
@@ -137,8 +141,11 @@ export class Writer {
 
   /**
    * The field at the cut `update`'s one group was authored from, and the scalar its text renders
-   * at each of `indexes`: the base a replay diffs the handler's write against. A group racing
-   * concurrent work folds the field, so it costs the epoch's retained history.
+   * at each of `indexes`: the base a replay diffs the handler's write against. It is the arena's
+   * state with the tail frames the group's author had seen, read as a hosted read reads it. A
+   * group whose context predates the checkpoint is `stale`: the state no longer holds the history
+   * its cut would read, so the field is answered as it stands and the group is judged by its
+   * admission alone.
    */
   async cut(at: At, update: ArrayBuffer | undefined, indexes: readonly number[], shape?: unknown) {
     const frame = update === undefined ? undefined : Frame.decode(new Uint8Array(update));
@@ -146,57 +153,52 @@ export class Writer {
     // A group authored before a restore names the epoch the restore replaced.
     if (found !== null && frame !== undefined && frame.epoch !== BigInt(found.epoch))
       throw inadmissible("foreignEpoch");
-    const current =
-      found === null || frame === undefined || at.kind === "doc" || rich(shape)
-        ? undefined
-        : await this.#current(at, found, frame, indexes);
-    if (current !== undefined) return current;
-    const engine =
-      found === null
-        ? new FieldEngine(
-            frame?.epoch ?? 0n,
-            frame?.lineage ?? unhex(await this.#fields.canonical(at)),
-          )
-        : (await this.#fields.fold(found)).engine;
-    const cut = engine.at(at.kind, frame, shape);
-    if (cut === undefined) throw inadmissible("contextMismatch");
-    const scalars = indexes.map((index) => {
-      const text = cut.scalars[index];
-      const scalar = text === undefined ? undefined : decodeScalarText(text);
-      return scalar === undefined ? null : scalar.slice().buffer;
-    });
-    return {
-      value: cut.value,
-      scalars,
-      ...(at.kind === "doc" || rich(shape)
-        ? {
-            structure: {
-              table: cut.table,
-              placements: cut.placements,
-              epoch: Number(engine.epoch),
-              lineage: unhex(engine.lineage).slice().buffer,
-            },
-          }
-        : {}),
-    };
-  }
-
-  /**
-   * The cut a group stands on when its context is everything the field holds, the common case:
-   * read from the projection and the order at what renders, never by folding the field.
-   * `undefined` when the field holds work the group's author had not seen.
-   */
-  async #current(at: At, found: Doc<"fields">, frame: Frame, indexes: readonly number[]) {
+    const structured = at.kind === "doc" || rich(shape);
+    if (found === null) {
+      const engine = new FieldEngine(
+        frame?.epoch ?? 0n,
+        frame?.lineage ?? unhex(await this.#fields.canonical(at)),
+      );
+      return {
+        value: engine.materialize(at.kind, shape),
+        scalars: indexes.map(() => null),
+        ...(structured
+          ? {
+              structure: {
+                table: {},
+                placements: {},
+                epoch: Number(engine.epoch),
+                lineage: unhex(engine.lineage).slice().buffer,
+              },
+            }
+          : {}),
+      };
+    }
     const tail = await this.#fields.tail(found);
-    const clock = await this.#fields.clock(found, tail);
-    if (clock === undefined || clock.root !== frame.root) return undefined;
-    const [read] = await new Materialize(this.ctx).read([{ ...at, fields: [at.field] }]);
-    const values: unknown = read?.values;
-    const value =
-      typeof values === "object" && values !== null && at.field in values
-        ? Reflect.get(values, at.field)
-        : new FieldEngine(frame.epoch, frame.lineage).materialize(at.kind);
-    const walk = new Walk(this.ctx, found, tail);
+    const folded = await this.#fields.clock(found, { ...tail, frames: [], heights: new Map() });
+    let frames: readonly Frame[] | undefined = tail.frames;
+    if (frame !== undefined) {
+      try {
+        frames = await new Arena(this.ctx).seen(found, frame, folded, tail.frames);
+      } catch (error) {
+        if (error instanceof Finding) throw inadmissible("contextMismatch");
+        throw error;
+      }
+    }
+    if (frames === undefined) {
+      const [read] = await new Materialize(this.ctx).read([{ ...at, fields: [at.field] }]);
+      const values: unknown = read?.values;
+      const value =
+        typeof values === "object" && values !== null && at.field in values
+          ? Reflect.get(values, at.field)
+          : null;
+      return { value, scalars: indexes.map(() => null), stale: true };
+    }
+    const seen = { ...tail, frames };
+    const structure = await (await View.open(this.ctx, found, seen))?.structured(rootKind(at.kind));
+    if (structure === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "The arena cannot answer a carried group's cut.");
+    const walk = new Walk(this.ctx, found, seen);
     const scalars = await Promise.all(
       indexes.map(async (index) => {
         const located = await walk.locate(ROOT, index);
@@ -204,7 +206,20 @@ export class Writer {
         return scalar === undefined ? null : scalar.slice().buffer;
       }),
     );
-    return { value, scalars };
+    return {
+      value: new Materialized(structure.table).project(ROOT, shape),
+      scalars,
+      ...(structured
+        ? {
+            structure: {
+              table: structure.table,
+              placements: structure.placements,
+              epoch: found.epoch,
+              lineage: unhex(await this.#fields.canonical(found)).slice().buffer,
+            },
+          }
+        : {}),
+    };
   }
 
   /**

@@ -148,16 +148,41 @@ export class View {
     return View.#answer(async () => new Materialized(await this.table(kind)).project(ROOT, shape));
   }
 
+  /**
+   * Every container the field's root reaches, observed, with the placement each list element and
+   * tree node renders at; `undefined` where the arena cannot answer.
+   */
+  structured(
+    kind: ContainerKind,
+  ): Promise<
+    { table: Record<string, Observation>; placements: Record<string, string> } | undefined
+  > {
+    return View.#answer(async () => await this.structure(kind));
+  }
+
   /** Every container the field's root reaches, observed; it throws where the arena cannot answer. */
   async table(kind: ContainerKind): Promise<Record<string, Observation>> {
+    return (await this.structure(kind)).table;
+  }
+
+  /**
+   * Every container the field's root reaches, observed, and the placement each list element and
+   * tree node renders at, which a document's diff anchors on; it throws where the arena cannot
+   * answer.
+   */
+  async structure(
+    kind: ContainerKind,
+  ): Promise<{ table: Record<string, Observation>; placements: Record<string, string> }> {
     const table: Record<string, Observation> = {};
+    const placements: Record<string, string> = {};
     const kinds = new Map<string, ContainerKind>();
     const pending: [string, ContainerKind][] = [[ROOT, kind]];
     for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
       const [container, of] = next;
       if (container in table) continue;
-      const { observation, owners } = await this.#observe(container, of);
+      const { observation, owners, placed } = await this.#observe(container, of);
       table[container] = observation;
+      for (const [item, placement] of placed ?? []) placements[item] = placement;
       for (const [owner, value] of owners) {
         for (const reference of references(value)) {
           const created = await this.#created(owner, reference);
@@ -220,9 +245,12 @@ export class View {
           return observation;
       }
     };
-    return Object.fromEntries(
-      Object.entries(table).map(([container, observation]) => [container, observed(observation)]),
-    );
+    return {
+      table: Object.fromEntries(
+        Object.entries(table).map(([container, observation]) => [container, observed(observation)]),
+      ),
+      placements,
+    };
   }
 
   /**
@@ -271,7 +299,11 @@ export class View {
   async #observe(
     container: string,
     kind: ContainerKind,
-  ): Promise<{ observation: Observation; owners: [string, MergeScalar][] }> {
+  ): Promise<{
+    observation: Observation;
+    owners: [string, MergeScalar][];
+    placed?: [string, string][];
+  }> {
     switch (kind) {
       case "cell": {
         const payload = await this.values.get(JSON.stringify(["cell", container]));
@@ -316,7 +348,13 @@ export class View {
         const length = await this.order.length(container);
         const owners: [string, MergeScalar][] = [];
         const elements: { id: string; value: MergeScalar }[] = [];
-        for (const { element, value } of await this.order.elements(container, 0, length)) {
+        const placed: [string, string][] = [];
+        for (const { element, placement, value } of await this.order.elements(
+          container,
+          0,
+          length,
+        )) {
+          placed.push([element, placement]);
           const payload =
             value === undefined
               ? await this.values.get(JSON.stringify(["operation", element]))
@@ -327,7 +365,7 @@ export class View {
           owners.push([element, rendered]);
           elements.push({ id: element, value: rendered });
         }
-        return { observation: { kind, elements }, owners };
+        return { observation: { kind, elements }, owners, placed };
       }
       case "text": {
         const length = await this.order.length(container);
@@ -384,14 +422,17 @@ export class View {
               priority: priorityOf(held),
             };
           });
-        const { roots } = State.tree(operations);
+        const { roots, placements } = State.tree(operations);
         const owners: [string, MergeScalar][] = [];
         const pending = [...roots];
         for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
           owners.push([node.id, node.value]);
           pending.push(...node.children);
         }
-        return { observation: { kind, roots }, owners };
+        const placed = [...placements].flatMap(([node, placement]): [string, string][] =>
+          placement === undefined ? [] : [[node, placement]],
+        );
+        return { observation: { kind, roots }, owners, placed };
       }
     }
   }

@@ -161,6 +161,8 @@ export const cutValidator = v.object({
   structure: v.optional(
     v.object({ table: v.any(), placements: v.any(), epoch: v.number(), lineage: v.bytes() }),
   ),
+  /** The group's context predates the checkpoint: `value` is the field as it stands. */
+  stale: v.optional(v.boolean()),
 });
 
 /** The scalar a text renders at an index, and its value. */

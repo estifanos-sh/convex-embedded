@@ -476,6 +476,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           scalars: Array<ArrayBuffer | null>;
+          stale?: boolean;
           structure?: {
             epoch: number;
             lineage: ArrayBuffer;

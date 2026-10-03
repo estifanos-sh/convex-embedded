@@ -1,7 +1,14 @@
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
 import { sha256Digest } from "../../lib/sha";
-import { ClockTrie, Context, MissingNode, Paths, resolveWitness } from "../../merge/clock";
+import {
+  type Clock,
+  ClockTrie,
+  Context,
+  MissingNode,
+  Paths,
+  resolveWitness,
+} from "../../merge/clock";
 import type { Tail } from "./field";
 import { Unanswerable } from "./history";
 import { Rows } from "./rows";
@@ -149,6 +156,41 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       );
       if ("refused" in resolved) throw new Finding(`frame ${frame.group.id} ${resolved.refused}`);
       return resolved;
+    } catch (error) {
+      if (error instanceof Unanswerable) throw new Finding(`frame ${frame.group.id} unanswerable`);
+      throw error;
+    }
+  }
+
+  /**
+   * The tail frames `frame`'s author had seen, when its context holds the cut the field's
+   * checkpoint `folded` stands at: the cut its group was authored from is then that state and
+   * those frames. `undefined` when the context predates the checkpoint, whose state no longer
+   * holds the history that cut would read. Throws a {@link Finding} when the frame does not
+   * resolve on the field.
+   */
+  async seen(
+    field: Doc<"fields">,
+    frame: Frame,
+    folded: Clock | undefined,
+    frames: readonly Frame[],
+  ): Promise<readonly Frame[] | undefined> {
+    const rows = await Rows.open(this.ctx, field, hex(frame.lineage), [frame]);
+    try {
+      return await rows.nodes.run(() => {
+        const resolved = resolveWitness(
+          frame.witness,
+          { epoch: frame.epoch, lineage: frame.lineage },
+          frame.root,
+          (id) => rows.height(id),
+          (id) => rows.cut(id),
+          rows.paths,
+        );
+        if ("refused" in resolved) throw new Finding(`frame ${frame.group.id} ${resolved.refused}`);
+        const trie = resolved.context.trie();
+        if (folded === undefined || !folded.context.trie().within(trie)) return undefined;
+        return frames.filter(({ actor, counter }) => (trie.get(actor)?.counter ?? -1n) >= counter);
+      });
     } catch (error) {
       if (error instanceof Unanswerable) throw new Finding(`frame ${frame.group.id} unanswerable`);
       throw error;

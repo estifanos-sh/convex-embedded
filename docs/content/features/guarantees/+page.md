@@ -237,6 +237,15 @@ The authoring limits and the refusal each one answers are listed under
 
 ## Explicit non-guarantees
 
+- **A stale replay's collaborative content.** A replayed mutation's carried group is proven to be
+  exactly what its handler writes only when the group's context holds the cut the field's
+  checkpoint folded. A group authored from an older cut (a device that was offline while the
+  deployment folded past it) is stale: the deployment's state no longer holds the history that cut
+  would read, so it is admitted on the admission laws alone and merges as any group does, and the
+  handler's reads of that field answer it as it stands. Its operations are not checked against
+  what the handler writes (`tests/server/cut.ts` "a replay's cut that predates the checkpoint is
+  stale, and its group is admitted and merges"; `tests/server/surface.ts` "a carried group whose
+  cut predates the checkpoint is judged by its admission alone").
 - **Outcome of a reclaimed replay.** A replica restored from an older copy of its store cannot
   learn whether its reclaimed mutations were applied. It settles them as rejected
   `EMBEDDED_REPLAY_RECLAIMED`, keeps their local after-images as revisions, and takes the

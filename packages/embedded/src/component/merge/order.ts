@@ -1371,9 +1371,12 @@ export class Order {
     container: string,
     from: number,
     count: number,
-  ): Promise<{ readonly element: string; readonly value?: MergeScalar }[]> {
+  ): Promise<
+    { readonly element: string; readonly placement: string; readonly value?: MergeScalar }[]
+  > {
     return (await this.#rendered(container, from, count)).map(({ item }) => ({
       element: item.element ?? item.id,
+      placement: item.id,
       ...(item.value === undefined ? {} : { value: item.value }),
     }));
   }

@@ -3,12 +3,13 @@ import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
+import { record } from "../../src/lib/record";
 import { Fields } from "../../src/component/merge/field";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
 import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 import { Carrier, finalLineage } from "../testkit/merge/lineage";
-import { Typist } from "../testkit/typist";
+import { grow, Typist } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -70,4 +71,37 @@ test("a carried group's cut is the text its author held, current or racing later
       (folded?.scalars ?? []).map((scalar) => decodeScalarText(scalar) ?? null),
     );
   }, settings(40));
+});
+
+/**
+ * A carried group whose context does not hold the cut the field's checkpoint folded is stale: the
+ * state no longer holds the history its cut would read, so the deployment answers the field as it
+ * stands and the group is judged by its admission alone, admitted and merged with what it had not
+ * seen.
+ */
+test("a replay's cut that predates the checkpoint is stale, and its group is admitted and merges", async () => {
+  const host = new Host();
+  const writer = new Typist(at);
+  await grow(host, writer, 48);
+  const lineage = await finalLineage(at.table, at.rowId, at.field);
+  const carrier = new Carrier();
+  const scoped = (payload: ArrayBuffer) => carrier.update(new Uint8Array(payload), lineage).buffer;
+  const cut = async (payload: ArrayBuffer) =>
+    await host.convex.run(
+      async (ctx) =>
+        await ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update: payload, indexes: [] }),
+    );
+  const typed = "a".repeat(48);
+  const late = new Typist(at, "11223344556677889900aabbccddeeff");
+  const stale = await late.splice(0, 0, "s");
+  const staleCut = await cut(scoped(stale.effect.payload));
+  expect(staleCut.stale).toBe(true);
+  expect(staleCut.value).toBe(typed);
+  expect((await host.push([stale.effect])).result.outcome).toBe("applied");
+  const [read] = await host.convex.query(api.protocol.materialize, {
+    rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
+  });
+  const value = String(record(read?.values)?.[at.field]);
+  expect(value.replace("s", "")).toBe(typed);
+  expect(value).toHaveLength(49);
 });
