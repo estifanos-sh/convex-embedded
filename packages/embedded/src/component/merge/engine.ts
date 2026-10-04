@@ -81,47 +81,11 @@ const mergeValue = (json: unknown): MergeValue => {
   return { kind: "object", entries };
 };
 
-/**
- * A value with every integral float spelled as the exact integer it denotes.
- *
- * Admission compares the derived operation's canonical bytes with the candidate's, and this is the
- * one latitude: an integral magnitude may arrive as the exact integer or as the float that denotes
- * it, because the intent that reached the component no longer says which the author used.
- * Everything else — a string, a float with a fraction, a nested shape, every identity — is
- * compared exactly, and the frame it came in was already checked to be the one canonical
- * encoding of itself.
- */
-const exact = (value: MergeValue): MergeValue => {
-  switch (value.kind) {
-    case "number": {
-      const view = new DataView(new ArrayBuffer(8));
-      view.setBigUint64(0, value.bits, false);
-      const number = view.getFloat64(0, false);
-      return Number.isInteger(number) ? { kind: "bigint", value: BigInt(number) } : value;
-    }
-    case "array":
-      return { kind: "array", items: value.items.map(exact) };
-    case "object":
-      return {
-        kind: "object",
-        entries: value.entries.map(({ key, value: entry }) => ({ key, value: exact(entry) })),
-      };
-    default:
-      return value;
-  }
-};
-
-/** Whether the candidate is the derived operation, up to the integral-float latitude of `exact`. */
+/** Whether the candidate is exactly the derived operation, byte for byte. */
 export const operationAdmits = (
   derived: AuthoredOperation,
   candidate: AuthoredOperation,
-): boolean => {
-  const canonical = (operation: AuthoredOperation): Uint8Array =>
-    encodeAuthored(
-      "value" in operation ? { ...operation, value: exact(operation.value) } : operation,
-    );
-  return sameBytes(canonical(derived), canonical(candidate));
-};
+): boolean => sameBytes(encodeAuthored(derived), encodeAuthored(candidate));
 
 export const rootKind = (kind: MergeKind): ContainerKind =>
   kind === "doc" ? "map" : kind === "text" ? "text" : kind === "count" ? "count" : "set";

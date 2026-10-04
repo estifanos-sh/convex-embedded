@@ -520,6 +520,30 @@ test("a carried group the handler's write does not compile to is refused as a me
   }, settings(20));
 }, 300_000);
 
+test("a carried int64 the handler writes as a float, or a float it writes as an int64, is refused, never coerced", async () => {
+  await hegel.testAsync(async (tc) => {
+    const { runner, commits, id, history } = await device("patch_forge_integer.db");
+    const magnitude = tc.draw(gs.integers({ minValue: -1000, maxValue: 1000 }));
+    const deviceInteger = tc.draw(gs.booleans());
+    const written = deviceInteger ? BigInt(magnitude) : magnitude;
+    const claimed = deviceInteger ? magnitude : BigInt(magnitude);
+    const empty = { anything: [], values: [], cell: null };
+    await runner.mutation("docs:values", { id, outline: { x: written }, ...empty });
+    const ops = commits.flatMap((result) => result.mergeOps ?? []);
+    const refusal = await replay(
+      docs.values,
+      { id: HOSTED, outline: { x: claimed }, ...empty },
+      effects(ops),
+      history,
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(refusal).toBeInstanceOf(ConvexError);
+    expect(forged<ConvexError<{ code: string }>>(refusal).data.code).toBe("EMBEDDED_MERGE_EFFECT");
+  }, settings(20));
+}, 300_000);
+
 test("a replay racing a concurrent group reads the cut its own group was authored from, and both merge", async () => {
   await hegel.testAsync(async (tc) => {
     const { runner, commits, id, history } = await device("patch_race.db");
