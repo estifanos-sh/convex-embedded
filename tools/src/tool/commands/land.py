@@ -313,10 +313,16 @@ class Land(Command):
         names = self.shell.read("jj", "workspace", "list", "-T", 'name ++ "\\n"').split()
         if lane not in names or lane == "default":
             return
+        root = Path(self.shell.read("jj", "workspace", "root", "--name", lane).strip()).resolve()
+        # jj records a workspace's files only when a command runs in it: an agent's edits since
+        # its last jj command are on disk alone until this snapshot, and a stale workspace cannot
+        # be snapshotted without losing them, so it is kept as it is.
+        if self.shell.run("jj", "util", "snapshot", "--quiet", cwd=root, check=False):
+            self.output.warning(f"land: {lane} could not be snapshotted; keeping its workspace")
+            return
         if self.one(f"{lane}@ ~ ::main ~ empty()", "change_id"):
             self.output.warning(f"land: {lane}@ holds work main lacks; keeping its workspace")
             return
-        root = Path(self.shell.read("jj", "workspace", "root", "--name", lane).strip()).resolve()
         copy = self.one(f"{lane}@", "commit_id")
         self.shell.run("jj", "workspace", "forget", lane)
         self.shell.run(
