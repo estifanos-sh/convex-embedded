@@ -85,9 +85,15 @@ function drawTitle(tc: hegel.TestCase, tag: string): string {
   return Array.from({ length: count }, () => `${tag}${tc.draw(gs.sampledFrom(WORDS))}`).join(" ");
 }
 
+/**
+ * A query: one word cut to a drawn prefix, after another whole word or alone. The cut is drawn
+ * within the vocabulary word, never against the run's tag, whose length the clock decides: a
+ * draw is a fixed shape the tag is applied to afterwards.
+ */
 function drawQuery(tc: hegel.TestCase, tag: string): string {
-  const word = `${tag}${tc.draw(gs.sampledFrom(WORDS))}`;
-  const keep = tc.draw(gs.integers({ minValue: tag.length + 1, maxValue: word.length }));
+  const stem = tc.draw(gs.sampledFrom(WORDS));
+  const word = `${tag}${stem}`;
+  const keep = tag.length + tc.draw(gs.integers({ minValue: 1, maxValue: stem.length }));
   return tc.draw(gs.booleans())
     ? word.slice(0, keep)
     : `${tag}${tc.draw(gs.sampledFrom(WORDS))} ${word.slice(0, keep)}`;
@@ -97,47 +103,56 @@ describe("browser demo search", () => {
   test("finds the collaborative titles the deployment finds, offline and online", async () => {
     let run = 0;
     await hegel.testAsync(async (tc) => {
-      run += 1;
-      const tag = `s${readWallTime().toString(36)}r${run}`;
-      const context = await browser.newContext();
-      contexts.push(context);
-      const page = await openDemoPage(context, host);
-      const titles = Array.from(
-        { length: tc.draw(gs.integers({ minValue: 2, maxValue: 4 })) },
-        () => drawTitle(tc, tag),
-      );
-      const unique = titles.map((title, at) => `${title} ${tag}n${at}`);
-      for (const title of unique)
-        createdIds.push(await createDemoDocument(page, deployment, title));
-      await waitForDemoSynced(page);
-      for (let at = tc.draw(gs.integers({ minValue: 1, maxValue: 3 })); at > 0; at -= 1) {
-        const query = drawQuery(tc, tag);
-        const expected = (await deployment.searchTitles(query)).toSorted();
-        expect(await matchesFor(page, query, expected), query).toEqual(expected);
+      try {
+        await searchCase(tc, (run += 1));
+      } catch (error) {
+        // Hegel replays a failing case to shrink it; a failure the replay cannot reach would be
+        // reported only as non-determinism, so the original is printed as it happens.
+        process.stderr.write(`\nsearch case ${run} failed: ${String(error)}\n`);
+        throw error;
       }
-
-      // Offline, a retitle is searchable by its new words at once and no longer by its old.
-      const target = tc.draw(gs.integers({ minValue: 0, maxValue: unique.length - 1 }));
-      const before = unique[target] ?? "";
-      const after = `${drawTitle(tc, tag)} ${tag}m${target}`;
-      await page.locator('input[aria-label="Search documents"]').fill("");
-      await selectDemoDocument(page, before);
-      await context.setOffline(true);
-      await writeDemoTitle(page, after);
-      await searchFor(page, `${tag}m${target}`, [after]);
-      await searchFor(page, `${tag}n${target}`, []);
-      await context.setOffline(false);
-      await page.locator('input[aria-label="Search documents"]').fill("");
-      await waitForDemoSynced(page);
-      for (const query of [`${tag}m${target}`, drawQuery(tc, tag)]) {
-        const expected = await pollFor(
-          async () => (await deployment.searchTitles(query)).toSorted(),
-          (titles) => !query.endsWith(`m${target}`) || titles.includes(after),
-          30_000,
-        );
-        expect(await matchesFor(page, query, expected), query).toEqual(expected);
-      }
-      await context.close();
     }, settings(3));
   }, 900_000);
 });
+
+/** One drawn case: titles, queries, an offline retitle, and the queries again online. */
+async function searchCase(tc: hegel.TestCase, run: number): Promise<void> {
+  const tag = `s${readWallTime().toString(36)}r${run}`;
+  const context = await browser.newContext();
+  contexts.push(context);
+  const page = await openDemoPage(context, host);
+  const titles = Array.from({ length: tc.draw(gs.integers({ minValue: 2, maxValue: 4 })) }, () =>
+    drawTitle(tc, tag),
+  );
+  const unique = titles.map((title, at) => `${title} ${tag}n${at}`);
+  for (const title of unique) createdIds.push(await createDemoDocument(page, deployment, title));
+  await waitForDemoSynced(page);
+  for (let at = tc.draw(gs.integers({ minValue: 1, maxValue: 3 })); at > 0; at -= 1) {
+    const query = drawQuery(tc, tag);
+    const expected = (await deployment.searchTitles(query)).toSorted();
+    expect(await matchesFor(page, query, expected), query).toEqual(expected);
+  }
+
+  // Offline, a retitle is searchable by its new words at once and no longer by its old.
+  const target = tc.draw(gs.integers({ minValue: 0, maxValue: unique.length - 1 }));
+  const before = unique[target] ?? "";
+  const after = `${drawTitle(tc, tag)} ${tag}m${target}`;
+  await page.locator('input[aria-label="Search documents"]').fill("");
+  await selectDemoDocument(page, before);
+  await context.setOffline(true);
+  await writeDemoTitle(page, after);
+  await searchFor(page, `${tag}m${target}`, [after]);
+  await searchFor(page, `${tag}n${target}`, []);
+  await context.setOffline(false);
+  await page.locator('input[aria-label="Search documents"]').fill("");
+  await waitForDemoSynced(page);
+  for (const query of [`${tag}m${target}`, drawQuery(tc, tag)]) {
+    const expected = await pollFor(
+      async () => (await deployment.searchTitles(query)).toSorted(),
+      (titles) => !query.endsWith(`m${target}`) || titles.includes(after),
+      30_000,
+    );
+    expect(await matchesFor(page, query, expected), query).toEqual(expected);
+  }
+  await context.close();
+}
