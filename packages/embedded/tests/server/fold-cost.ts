@@ -6,7 +6,7 @@ import { Clock } from "../../src/merge/clock";
 import { Checkpoint, Frame } from "../../src/merge/frame";
 import { unhex } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
-import { finalLineage, hostedOf } from "../testkit/merge/lineage";
+import { finalLineage } from "../testkit/merge/lineage";
 import { placement } from "../testkit/merge/placement";
 import { bytesHash } from "../../src/lib/hash";
 import { LEAF_BYTES } from "../../src/component/merge/tree";
@@ -146,22 +146,22 @@ async function stored(host: Host, at: Address) {
       .order("desc")
       .take(1);
     if (checkpoint === undefined) throw new Error("checkpoint missing");
-    const effects = await ctx.db
+    const last = await ctx.db
       .query("effects")
       .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", fieldId))
-      .collect();
-    const canonical = hostedOf(effects.map((effect) => effect.bytes));
-    for (const effect of effects) canonical.replay(effect.bytes);
-    return {
-      checkpoint,
-      last: effects.at(-1),
-      canonical: {
-        clock: new TextDecoder().decode(canonical.exportClock()),
-        table: canonical.materialized("doc").table,
-      },
-    };
+      .order("desc")
+      .first();
+    return { checkpoint, last: last ?? undefined };
   });
-  return { ...held, arena };
+  const canonical = host.logged(fieldId);
+  return {
+    ...held,
+    arena,
+    canonical: {
+      clock: new TextDecoder().decode(canonical.exportClock()),
+      table: canonical.materialized("doc").table,
+    },
+  };
 }
 
 /** A deterministic interleaving of each author's groups, each author's own order kept. */

@@ -60,11 +60,20 @@ export class Pull {
     return { members, changes, merge: await this.#merge(rows) };
   }
 
-  /** One page of a field's log past `cursor`, or `stale` when the field is gone. */
+  /** One page of a field's log past `cursor`, or `stale` when the field is gone or collected there. */
   async causal(request: FieldRequest & { cursor: string | null }) {
     const field = await this.#fields.read(request);
     if (!field || field.detached) return { kind: "stale" as const };
-    return await this.#effects.page(field, this.#cursor(request.cursor), MAX_PULL_MERGE_PAYLOADS);
+    // A read from below what collection took would miss the log it reads; the replica installs
+    // the field's state image instead.
+    const after = this.#cursor(request.cursor);
+    const floor = await this.ctx.db
+      .query("floors")
+      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
+      .unique();
+    if (floor !== null && (after === undefined || after < floor.through))
+      return { kind: "stale" as const };
+    return await this.#effects.page(field, after, MAX_PULL_MERGE_PAYLOADS);
   }
 
   /**

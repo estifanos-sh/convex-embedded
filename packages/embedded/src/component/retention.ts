@@ -211,9 +211,10 @@ export class Retention {
       held: [] as Collected["held"],
       invalidated: [] as Collected["invalidated"],
     };
-    if ((await this.#checkpoints(field, spent)) === "starved") {
-      return this.#result(limit, spent, false);
-    }
+    const checkpoints = await this.#checkpoints(field, spent);
+    if (checkpoints === "starved") return this.#result(limit, spent, false);
+    if (checkpoints === "held") return this.#result(limit, spent, spent.budget > 0);
+    if ((await this.#log(field, spent)) === "starved") return this.#result(limit, spent, false);
     return this.#result(limit, spent, spent.budget > 0);
   }
 
@@ -248,6 +249,47 @@ export class Retention {
       spent.invalidated.push(checkpoint._id);
     }
     return "done";
+  }
+
+  /**
+   * Collect the field's log below every state image a remaining checkpoint names: a replica behind
+   * that cut installs the image, and a stale author's witness facts ship as `learned` from the
+   * per-group rows, which stay, since admitting a stale author reads them. The floor is raised
+   * before any effect goes, so a causal read never meets a gap it is not told is `stale`.
+   * `starved` when the budget ran out.
+   */
+  async #log(
+    field: Doc<"fields">,
+    spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
+  ): Promise<"done" | "starved"> {
+    const remaining = await this.ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
+      .collect();
+    const cuts = remaining.map((checkpoint) => checkpoint.image?.through);
+    if (cuts.length === 0 || cuts.some((cut) => cut === undefined)) return "done";
+    const floor = cuts.reduce<bigint>(
+      (low, cut) => (cut !== undefined && cut < low ? cut : low),
+      cuts[0] ?? 0n,
+    );
+    const held = await this.ctx.db
+      .query("floors")
+      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
+      .unique();
+    if (held === null) await this.ctx.db.insert("floors", { fieldId: field._id, through: floor });
+    else if (held.through < floor) await this.ctx.db.patch("floors", held._id, { through: floor });
+    const doomed = await this.ctx.db
+      .query("effects")
+      .withIndex("by_fieldid_and_appendcursor", (q) =>
+        q.eq("fieldId", field._id).lte("appendCursor", floor),
+      )
+      .take(spent.budget + 1);
+    for (const effect of doomed.slice(0, spent.budget)) {
+      await this.ctx.db.delete("effects", effect._id);
+    }
+    const taken = Math.min(doomed.length, spent.budget);
+    spent.budget -= taken;
+    return doomed.length > taken ? "starved" : "done";
   }
 
   #result(

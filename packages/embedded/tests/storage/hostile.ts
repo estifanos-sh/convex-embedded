@@ -7,7 +7,7 @@ import { Fields } from "../../src/component/merge/field";
 import { bytesHash } from "../../src/lib/hash";
 import { Frame } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
-import { Host, logged } from "../testkit/hosted";
+import { Host } from "../testkit/hosted";
 import { delivery, FORGERIES, forge, settings, type Kind } from "../testkit/merge/history";
 import { placement } from "../testkit/merge/placement";
 
@@ -105,7 +105,7 @@ test("every admitted history, forged and inert operations included, folds and re
       const [row] = await new Materialize(ctx).read([{ table: TABLE, rowId: ROW, fields: [kind] }]);
       return {
         read: canonical(row?.values[kind]),
-        rendered: canonical((await logged(ctx, field._id)).materialize(kind)),
+        rendered: canonical(host.logged(field._id).materialize(kind)),
       };
     });
     expect(read).toBe(rendered);

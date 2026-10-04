@@ -121,7 +121,7 @@ async function blobs(host: Host) {
 }
 
 describe("scheduled collection and orphan blobs", () => {
-  test("a scheduled pass takes every superseded checkpoint across reschedules, keeps the log, and leaves no marker", async () => {
+  test("a scheduled pass takes every superseded checkpoint and the log below the image across reschedules, keeps every group, and leaves no marker", async () => {
     const host = new Host();
     await folded(host);
     const held = await hold(host, "export");
@@ -132,7 +132,7 @@ describe("scheduled collection and orphan blobs", () => {
     await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 1 });
     await host.folds();
     expect(await checkpoints(host)).toHaveLength(1);
-    expect(await rows(host, "effects")).toBe(65);
+    expect(await rows(host, "effects")).toBeLessThan(65);
     expect(await rows(host, "groups")).toBe(65);
     expect(await passes(host)).toBe(0);
   });
@@ -305,7 +305,8 @@ describe("collection passes and orphan sweeps at 1x and 10x", () => {
         }
         vi.useFakeTimers({ toFake: ["Date"] });
         expect(await checkpoints(host)).toHaveLength(1);
-        expect(await rows(host, "effects")).toBe(adds);
+        expect(await rows(host, "effects")).toBeLessThanOrEqual(adds);
+        expect(await rows(host, "groups")).toBe(adds);
         return steps;
       };
       const small = await passes(64);

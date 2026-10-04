@@ -12,7 +12,7 @@ import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
 import type { StoreSchema } from "../../src/storage/types";
-import { Host, logged } from "../testkit/hosted";
+import { Host } from "../testkit/hosted";
 import { delivery, settings } from "../testkit/merge/history";
 import { placement } from "../testkit/merge/placement";
 import { nativeModule, openNativeStore, pageWrite, type PulledField } from "../testkit/native";
@@ -149,7 +149,7 @@ class Deployment {
       const fields = new Fields(ctx);
       const field = await fields.read(this.at);
       if (field === null) throw new Error("the deployment holds no field");
-      return canonical((await logged(ctx, field._id)).materialize(this.kind));
+      return canonical(this.host.logged(field._id).materialize(this.kind));
     });
   }
 
@@ -170,7 +170,7 @@ class Deployment {
   /**
    * What a replica that never held the field pulls, read through the deployment's own pull
    * endpoints the way the driver pages them: the manifest, then the checkpoint's chunks and the
-   * effects past it, or, with `history`, the whole log from its first effect.
+   * effects past it, or, with `history`, the whole log the deployment applied from its first effect.
    */
   async pull(history = false): Promise<PulledField> {
     const result = await this.host.convex.query(api.protocol.pull, {
@@ -191,7 +191,10 @@ class Deployment {
     };
     const checkpoint = manifest.checkpoint;
     if (history || checkpoint === undefined) {
-      const effects = await this.#causal(null);
+      // Collection takes the log below the image's cut, so the whole history is the host's.
+      const effects = history
+        ? this.host.log(await this.host.fieldId(this.at)).map(wire)
+        : await this.#causal(null);
       return { ...page, checkpoint: null, effects, acceptedCursor: effects.at(-1)?.cursor };
     }
     const checkpointId = await this.host.convex.run(async (ctx) => {

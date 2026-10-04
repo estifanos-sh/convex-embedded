@@ -6,7 +6,7 @@ import { api } from "../../src/component/_generated/api";
 import { record } from "../../src/lib/record";
 import { Fields } from "../../src/component/merge/field";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
-import { Host, type Address, logged } from "../testkit/hosted";
+import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 import { Carrier, finalLineage } from "../testkit/merge/lineage";
 import { grow, Typist } from "../testkit/typist";
@@ -61,10 +61,7 @@ test("a carried group's cut is the text its author held, current or racing later
     const folded = await host.convex.run(async (ctx) => {
       const field = await new Fields(ctx).read(at);
       if (field === null) return undefined;
-      return (await logged(ctx, field._id)).at(
-        "text",
-        Frame.decode(new Uint8Array(chosen.payload)),
-      );
+      return host.logged(field._id).at("text", Frame.decode(new Uint8Array(chosen.payload)));
     });
     expect(folded?.value ?? "").toBe(chosen.text);
     expect(cut.scalars.map((scalar) => (scalar === null ? null : new Uint8Array(scalar)))).toEqual(

@@ -45,10 +45,29 @@ const runtime = {
 
 /** The embedded component under convex-test, pushed one commit request at a time. */
 export class Host {
-  readonly convex: TestConvex<typeof schema> = convexTest({
+  readonly #raw: TestConvex<typeof schema> = convexTest({
     schema,
     modules,
     transactionLimits: true,
+  });
+  /**
+   * The component, every direct call of which is followed by a look at the log: collection takes
+   * effects below a state image, and a test's whole-log oracle keeps what each call appended.
+   */
+  readonly convex: TestConvex<typeof schema> = new Proxy(this.#raw, {
+    get: (target, property, receiver) => {
+      const value: unknown = Reflect.get(target, property, receiver);
+      if (typeof value !== "function") return value;
+      if (!["run", "mutation", "query", "action"].includes(String(property)))
+        return value.bind(target);
+      return async (...args: unknown[]) => {
+        try {
+          return await value.apply(target, args);
+        } finally {
+          await this.#mirror();
+        }
+      };
+    },
   });
   #sequence = 0n;
   /** Carries each unscoped payload to the field it is pushed to, in the order it is pushed. */
@@ -70,8 +89,21 @@ export class Host {
     return { ...effect, payload, hash, intent };
   }
 
+  /** `body` run in one transaction with what it spent, then a look at the log it appended to. */
   async measure<T>(body: (ctx: GenericMutationCtx<DataModel>) => Promise<T>) {
-    return await this.convex.run(async (ctx) => {
+    try {
+      return await this.#measured(body);
+    } finally {
+      await this.#mirror();
+    }
+  }
+
+  /**
+   * `body` run in one transaction with what it spent, and nothing else: a fold measured this way
+   * runs with no other transaction between its read and its write.
+   */
+  async #measured<T>(body: (ctx: GenericMutationCtx<DataModel>) => Promise<T>) {
+    return await this.#raw.run(async (ctx) => {
       const start = performance.now();
       const result = await body(ctx);
       const ms = performance.now() - start;
@@ -122,6 +154,44 @@ export class Host {
     return await this.measure((ctx) => ctx.runMutation(api.protocol.commit, { request }));
   }
 
+  /** Every effect the deployment applied, by field, kept here as collection takes the log. */
+  readonly #logs = new Map<string, Array<ReturnType<typeof Effects.wire> & { at: bigint }>>();
+  #seen = 0;
+
+  async #mirror(): Promise<void> {
+    const rows = await this.#raw.run((ctx) =>
+      ctx.db
+        .query("effects")
+        .withIndex("by_creation_time", (q) => q.gt("_creationTime", this.#seen))
+        .collect(),
+    );
+    for (const row of rows) {
+      const log = this.#logs.get(row.fieldId) ?? [];
+      this.#logs.set(row.fieldId, log);
+      log.push({ ...Effects.wire(row), at: Effects.cursor(row) });
+      this.#seen = Math.max(this.#seen, row._creationTime);
+    }
+  }
+
+  /**
+   * The field as its whole log renders: every effect the deployment applied, replayed in log order
+   * into one engine, whatever collection has taken since. What a test compares the deployment's
+   * arena, projection and cuts against.
+   */
+  logged(fieldId: Id<"fields">, through?: bigint): FieldEngine {
+    const effects = this.log(fieldId, through).map(({ bytes }) => bytes);
+    const engine = hostedOf(effects);
+    for (const bytes of effects) engine.replay(bytes);
+    return engine;
+  }
+
+  /** The field's whole log as a causal read pages it, through `through` when given. */
+  log(fieldId: Id<"fields">, through?: bigint) {
+    return (this.#logs.get(fieldId) ?? [])
+      .filter(({ at }) => through === undefined || at <= through)
+      .map(({ at: _, ...effect }) => effect);
+  }
+
   /**
    * One edit of a field as a mutation no device ran makes it, on the component alone: its hosted
    * writer names the group, the editor builds the plan, and `edit` authors it.
@@ -147,6 +217,7 @@ export class Host {
   }
 
   async folds() {
+    await this.#mirror();
     await this.convex.finishAllScheduledFunctions(() => {});
   }
 
@@ -174,13 +245,13 @@ export class Host {
     const fieldId = await this.fieldId(at);
     const executions: { read: Cost; write: Cost }[] = [];
     while (executions.length < limit) {
-      const read = await this.measure((ctx) =>
+      const read = await this.#measured((ctx) =>
         ctx.runQuery(internal.protocol.foldRead, { fieldId }),
       );
       const folded = read.result;
       if (folded === null) return executions;
       const args = await this.#folded(fieldId, folded);
-      const write = await this.measure(async (ctx) =>
+      const write = await this.#measured(async (ctx) =>
         ctx.runMutation(internal.protocol.foldWrite, args),
       );
       if (!write.result) throw new Error("a fold was overtaken");
@@ -284,7 +355,7 @@ export class Host {
    */
   async arena(at: Address) {
     const fieldId = await this.fieldId(at);
-    const { root, kind } = await this.convex.run(async (ctx) => {
+    const { root, kind, through } = await this.convex.run(async (ctx) => {
       const [checkpoint] = await ctx.db
         .query("checkpoints")
         .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
@@ -292,6 +363,7 @@ export class Host {
         .take(1);
       return {
         root: checkpoint?.arena,
+        through: checkpoint?.throughCursor,
         kind: (await ctx.db.get("fields", fieldId))?.kind ?? "doc",
       };
     });
@@ -308,7 +380,7 @@ export class Host {
       cursor = page.continueCursor;
       done = page.isDone;
     }
-    if (root === undefined) return { root, pages, live: 0 };
+    if (root === undefined) return { root, through, pages, live: 0 };
     const tree = async (name: "values" | "order" | "root") =>
       new Map(
         await this.convex.run(async (ctx) =>
@@ -357,6 +429,7 @@ export class Host {
     }
     return {
       root,
+      through,
       pages,
       live: trees.values.size + trees.root.size + order,
       // What a hosted read takes from this arena alone: its values index and order.
@@ -393,21 +466,4 @@ export class Host {
       return field._id;
     });
   }
-}
-
-/**
- * The field as its whole log renders: every effect the deployment applied, replayed in log order
- * into one engine. What a test compares the deployment's arena, projection and cuts against.
- */
-export async function logged(
-  ctx: GenericMutationCtx<DataModel>,
-  fieldId: Id<"fields">,
-): Promise<FieldEngine> {
-  const effects = await ctx.db
-    .query("effects")
-    .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", fieldId))
-    .collect();
-  const engine = hostedOf(effects.map((effect) => effect.bytes));
-  for (const effect of effects) engine.replay(effect.bytes);
-  return engine;
 }

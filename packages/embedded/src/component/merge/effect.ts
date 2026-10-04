@@ -7,7 +7,7 @@ import { read as readTime } from "../time";
 import type { Placed } from "./admission";
 import { ClockTrie, Paths } from "../../merge/clock.js";
 import { Update } from "../../merge/frame.js";
-import { hex, unhex } from "../../merge/identity.js";
+import { SEED_ACTOR, hex, unhex } from "../../merge/identity.js";
 import { Refusal } from "../../merge/refusal.js";
 import { Image, type Fact, type Filed } from "./image.js";
 import { Nodes } from "./nodes.js";
@@ -99,11 +99,15 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
    * field, so the first effect it lands binds it; the seed actor is every field's and binds none.
    */
   async foreign(field: Field, actorId: string): Promise<boolean> {
-    const bound = await this.ctx.db
-      .query("effects")
+    const bound = await this.#bound(actorId);
+    return bound !== null && bound.fieldId !== field._id;
+  }
+
+  #bound(actorId: string) {
+    return this.ctx.db
+      .query("actors")
       .withIndex("by_actorid", (q) => q.eq("actorId", actorId))
       .first();
-    return bound !== null && bound.fieldId !== field._id;
   }
 
   /** Up to `limit` effects past `after`, oldest first. */
@@ -370,6 +374,10 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       appendCursor: this.ctx.db.vars.commitTs,
       ordinal,
     });
+    // The seed actor authors every field's first group, so it binds to none.
+    if (effect.actorId !== SEED_ACTOR && (await this.#bound(effect.actorId)) === null) {
+      await this.ctx.db.insert("actors", { actorId: effect.actorId, fieldId: field._id });
+    }
     await this.append(field, effect.effectId, groups, this.ctx.db.vars.commitTs);
     return id;
   }

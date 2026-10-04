@@ -905,8 +905,11 @@ apps and has no service worker.
 
 ### Retention and recovery
 
-A field's log — every effect and group row — and its latest checkpoint are never collected. A
-superseded checkpoint is collectable. A `hold` names a field or one checkpoint for a `reason`
+A field's latest checkpoint is never collected, and a superseded one is collectable. The log's
+payloads below the cut of every state image a kept checkpoint names are collected, and a causal
+read from below that floor is answered `stale`, while each group's fact rows (group, context and
+clock nodes, about 710 bytes a group) are kept for admitting a stale author, and an actor's binding
+to its field is kept apart from the log (`tests/server/log.ts`, counted at 1x and 10x). A `hold` names a field or one checkpoint for a `reason`
 (`export`, `read`) until its `expiresAt`. `protocol.collect(fieldId, limit)` and
 `protocol.orphans(cursor, limit)` each delete a bounded, resumable slice and never touch what an
 unexpired hold names; collection is scheduled by the component, never left to a caller. A reader
@@ -1024,7 +1027,7 @@ when a newer image arrives rebases: it installs the image and admits each held g
 having learned what that group's witness names from its own clock, at the cost of the image and
 those groups, never the history it held. A checkpoint holds no history: it is the arena, the clock,
 its cut in the log and how much log it has folded, beside the newest image. A field before its first
-image is pulled as its log, which the deployment keeps whole.
+image is pulled as its log, which is kept whole until an image stands on it.
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
 patches them over the row, and the field's history keeps every group that ever landed. Nothing a

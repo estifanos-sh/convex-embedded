@@ -12,7 +12,6 @@ import type { MergeKind } from "../../src/component/merge/engine";
 import { unhex } from "../../src/merge/identity";
 import { bytesHash } from "../../src/lib/hash";
 import { Host, type Address, type Cost, type MergeEffect } from "./hosted";
-import { hostedOf } from "./merge/lineage";
 import { settings } from "./merge/history";
 
 export const BUCKETS = 64;
@@ -382,26 +381,9 @@ export function flat(executions: readonly Cost[]): void {
 export async function equivalent(host: Host, at: Address, kind: MergeKind = "doc"): Promise<void> {
   const arena = await host.arena(at);
   const fieldId = await host.fieldId(at);
-  const effects = await host.convex.run(async (ctx) => {
-    const [checkpoint] = await ctx.db
-      .query("checkpoints")
-      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
-      .order("desc")
-      .take(1);
-    const through = checkpoint?.throughCursor;
-    if (through === undefined) return [];
-    return (
-      await ctx.db
-        .query("effects")
-        .withIndex("by_fieldid_and_appendcursor", (q) =>
-          q.eq("fieldId", fieldId).lte("appendCursor", through),
-        )
-        .collect()
-    ).map((effect) => effect.bytes);
-  });
-  if (effects.length === 0) return expect(arena.root).toBeUndefined();
-  const engine = hostedOf(effects);
-  for (const effect of effects) engine.replay(effect);
+  const { through } = arena;
+  if (through === undefined) return expect(arena.root).toBeUndefined();
+  const engine = host.logged(fieldId, through);
   expect(arena.values).toEqual(engine.materialized(kind).table);
   expect(arena.pages).toBe(arena.live);
 }

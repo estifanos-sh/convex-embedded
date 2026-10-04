@@ -180,7 +180,8 @@ class Retained {
   async check() {
     if (this.adds === 0) return;
     const now = await this.snapshot();
-    expect(now.effects).toHaveLength(this.adds);
+    // The log below an image's cut goes; every group's facts stay.
+    expect(now.effects.length).toBeLessThanOrEqual(this.adds);
     expect(now.groups).toHaveLength(this.adds);
     if (this.latest !== undefined) expect(now.checkpoints).toContain(this.latest);
     for (const held of this.holds.filter((each) => each.live)) {
@@ -216,7 +217,25 @@ class Retained {
       invalidated: [],
     });
     const now = await this.snapshot();
-    expect(now.effects).toHaveLength(this.adds);
+    // With one checkpoint left, the log keeps exactly the effects past its image's cut.
+    const past = await this.host.convex.run(async (ctx) => {
+      const fieldId = await this.host.fieldIdIn(ctx, views);
+      const [checkpoint] = await ctx.db
+        .query("checkpoints")
+        .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
+        .collect();
+      const floor = checkpoint?.image?.through;
+      const kept = await ctx.db
+        .query("effects")
+        .withIndex("by_fieldid_and_appendcursor", (q) =>
+          floor === undefined
+            ? q.eq("fieldId", fieldId)
+            : q.eq("fieldId", fieldId).gt("appendCursor", floor),
+        )
+        .collect();
+      return kept.length;
+    });
+    expect(now.effects).toHaveLength(past);
     expect(now.groups).toHaveLength(this.adds);
     expect(now.checkpoints).toEqual(this.latest === undefined ? [] : [this.latest]);
     await this.reads();

@@ -196,8 +196,23 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_fieldid_and_effectid", ["fieldId", "effectId"])
-    .index("by_fieldid_and_appendcursor", ["fieldId", "appendCursor", "ordinal"])
-    .index("by_actorid", ["actorId"]),
+    .index("by_fieldid_and_appendcursor", ["fieldId", "appendCursor", "ordinal"]),
+
+  /**
+   * The field each actor is bound to: the first its effects landed in. Kept apart from the log,
+   * which collection takes below a field's newest image, so a binding outlives its effects.
+   */
+  actors: defineTable({ actorId: v.string(), fieldId: v.id("fields") }).index("by_actorid", [
+    "actorId",
+  ]),
+
+  /**
+   * How far collection has taken a field's log: every effect at or below `through` may be gone,
+   * so a causal read from below it is answered `stale` and the replica installs the image.
+   */
+  floors: defineTable({ fieldId: v.id("fields"), through: v.int64() }).index("by_fieldid", [
+    "fieldId",
+  ]),
 
   /** The field's causal clock, one row per applied group, written once and never changed. */
   groups: defineTable({

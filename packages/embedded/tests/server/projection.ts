@@ -8,7 +8,7 @@ import { Fields } from "../../src/component/merge/field";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
-import { Host, type Address, logged } from "../testkit/hosted";
+import { Host, type Address } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { Job, jobComponent } from "../testkit/job";
 import { settings } from "../testkit/merge/history";
@@ -47,7 +47,7 @@ async function folded(host: Host) {
   return await host.convex.run(async (ctx) => {
     const field = await ctx.db.get(await host.fieldIdIn(ctx, at));
     if (field === null) return "";
-    const value = (await logged(ctx, field._id)).materialize("text");
+    const value = host.logged(field._id).materialize("text");
     if (typeof value !== "string") throw new Error("a text field read as another kind");
     return value;
   });

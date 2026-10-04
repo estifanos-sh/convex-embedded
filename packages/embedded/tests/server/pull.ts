@@ -1,5 +1,6 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
+import { getDocumentSize } from "convex/values";
 import { expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
@@ -48,12 +49,6 @@ const FACT_READS = 2;
 const learned = (effect: object): ArrayBuffer | undefined =>
   "learned" in effect && effect.learned instanceof ArrayBuffer ? effect.learned : undefined;
 
-const payloads = (effects: readonly { bytes: ArrayBuffer }[]) =>
-  effects.reduce(
-    (total, effect) => total + effect.bytes.byteLength + (learned(effect)?.byteLength ?? 0),
-    0,
-  );
-
 const facts = (effects: readonly object[]) =>
   effects.filter((effect) => learned(effect) !== undefined).length;
 
@@ -94,8 +89,9 @@ async function reads(shape: Shape, groups: number, recent: number) {
     }),
   );
   if ("kind" in past.result) throw new Error("the read past the checkpoint is stale");
-  // A replica that held all but the field's last `recent` pushes asks for the rest; the effects
-  // of one push share its commit's cursor.
+  // A replica that held all but the field's last `recent` pushes asks for the rest, or for as many
+  // as the collected log still holds past its floor; the effects of one push share its commit's
+  // cursor.
   const behind = await host.convex.run(async (ctx) => {
     const fieldId = await host.fieldIdIn(ctx, at);
     const rows = await ctx.db
@@ -104,15 +100,37 @@ async function reads(shape: Shape, groups: number, recent: number) {
       .order("desc")
       .take((recent + 1) * shape.batch);
     const cursors = [...new Set(rows.map((row) => Effects.encode(Effects.cursor(row))))];
-    const cursor = cursors[recent];
-    if (cursor === undefined) throw new Error("fewer pushes than the read is behind");
-    return cursor;
+    const cursor = cursors[Math.min(recent, cursors.length - 1)];
+    if (cursor !== undefined && cursors.length > 1) return cursor;
+    const floor = await ctx.db
+      .query("floors")
+      .withIndex("by_fieldid", (q) => q.eq("fieldId", fieldId))
+      .unique();
+    if (floor === null) throw new Error("fewer pushes than the read is behind");
+    return Effects.encode(floor.through);
   });
   const causal = await host.measure((ctx) =>
     ctx.runQuery(api.protocol.causalRead, { ...at, cursor: behind }),
   );
   if ("kind" in causal.result) throw new Error("the causal read is stale");
   expect(causal.result.effects.length).toBeGreaterThan(0);
+  // What a page of effects returns is each one's row as stored, and the facts it ships beside.
+  const rows = async (effects: readonly { effectId: string }[]) =>
+    await host.convex.run(async (ctx) => {
+      const fieldId = await host.fieldIdIn(ctx, at);
+      let total = 0;
+      for (const effect of effects) {
+        const row = await ctx.db
+          .query("effects")
+          .withIndex("by_fieldid_and_effectid", (q) =>
+            q.eq("fieldId", fieldId).eq("effectId", effect.effectId),
+          )
+          .unique();
+        if (row === null) throw new Error("a returned effect has no row");
+        total += getDocumentSize(row) + (learned(effect)?.byteLength ?? 0);
+      }
+      return total;
+    });
   const tail = manifest.recent?.effects ?? [];
   const read = (cost: Cost, returned: number, effects: number, shipped = 0): Read => ({
     cost,
@@ -121,16 +139,16 @@ async function reads(shape: Shape, groups: number, recent: number) {
     facts: shipped,
   });
   return {
-    pull: read(pull.cost, payloads(tail), tail.length),
+    pull: read(pull.cost, await rows(tail), tail.length),
     chunks: read(
       chunks.cost,
       chunks.result.chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0),
       0,
     ),
-    past: read(past.cost, payloads(past.result.effects), past.result.effects.length),
+    past: read(past.cost, await rows(past.result.effects), past.result.effects.length),
     causal: read(
       causal.cost,
-      payloads(causal.result.effects),
+      await rows(causal.result.effects),
       causal.result.effects.length,
       facts(causal.result.effects),
     ),

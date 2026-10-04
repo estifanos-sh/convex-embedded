@@ -481,6 +481,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       const released = await this.ctx.db.get("blobs", previous);
       await blobs.remove(previous, checkpoint._id, (released?.chunks ?? 0) + 2);
     }
+    // The log below the new image's cut is collectable now.
+    await new Retention(this.ctx).schedule(field._id);
   }
 
   async create(
