@@ -6,10 +6,10 @@ use hegel::generators as gs;
 
 use crate::{Shape, Value};
 
-/// How many values and rows this process has materialized so far.
+/// How many values and rows this thread has materialized so far.
 #[must_use]
 pub fn materialized() -> u64 {
-    crate::value::MATERIALIZED.load(std::sync::atomic::Ordering::Relaxed)
+    crate::value::MATERIALIZED.with(std::cell::Cell::get)
 }
 
 impl Value {

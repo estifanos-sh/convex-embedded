@@ -19,9 +19,13 @@ const NAN: u64 = 0x7ff8_0000_0000_0000;
 /// How deep a value may nest. Convex allows far less; this bounds the decoder's stack.
 pub const MAX_DEPTH: usize = 64;
 
-/// Every value and row this process has materialized, for the gates that a read path makes none.
 #[cfg(feature = "testkit")]
-pub(crate) static MATERIALIZED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    /// Every value and row this thread has materialized, for the gates that a read path makes
+    /// none. Per thread, as `testkit::Heap` counts, so a gate counts its own reads beside the
+    /// tests a harness runs on other threads.
+    pub(crate) static MATERIALIZED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// A Convex value, and the one encoding the product carries it in: a tag byte, then the payload.
 ///
@@ -97,7 +101,7 @@ impl Value {
 
     pub fn read(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         #[cfg(feature = "testkit")]
-        MATERIALIZED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        MATERIALIZED.with(|count| count.set(count.get() + 1));
         Self::nested(input, 0)
     }
 

@@ -77,7 +77,7 @@ impl Shape {
 
     pub fn read(&self, input: &mut Reader<'_>) -> Result<BTreeMap<String, Value>, Refusal> {
         #[cfg(feature = "testkit")]
-        crate::value::MATERIALIZED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::value::MATERIALIZED.with(|count| count.set(count.get() + 1));
         let width = self.names.len().div_ceil(8);
         let mut bitmap = Vec::with_capacity(width);
         for index in 0..width {

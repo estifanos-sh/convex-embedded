@@ -35,7 +35,15 @@ class Rust:
         """Run the tests; return what nextest ran, or `None` when nothing (or cargo test) ran."""
         if cost:
             gates = [arg for gate in self.COST for arg in ("--test", gate)]
-            self.hygienic(["cargo", "test", "--release", *self.SELECTION, *gates], extra)
+            # The cost gates count process-wide work and allocations, so they run one at a time,
+            # as nextest's threads-required runs them; past the harness's own `--` the caller's
+            # arguments still reach the test binaries.
+            harness = (
+                [*extra, "--test-threads=1"]
+                if "--" in extra
+                else [*extra, "--", "--test-threads=1"]
+            )
+            self.hygienic(["cargo", "test", "--release", *self.SELECTION, *gates], harness)
             return None
         affected = None
         if changed:
