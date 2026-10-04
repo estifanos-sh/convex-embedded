@@ -62,6 +62,7 @@ export const browserProject = {
       "tests/browser/reset.ts",
       "tests/browser/runtime.ts",
       "tests/browser/stress.ts",
+      "tests/browser/trap.ts",
     ],
     name: "browser",
     testTimeout: 30_000,

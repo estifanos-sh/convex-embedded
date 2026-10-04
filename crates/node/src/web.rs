@@ -126,7 +126,7 @@ pub unsafe extern "C" fn store_call(handle: u32, request: *mut u8, len: usize) -
         Err(failure) => return memory::leak(&Reply::failed(failure)),
     };
     match binding::route(&request) {
-        Some(Mode::Lane | Mode::Sync) => memory::leak(&binding::answer(&*web.store, &request)),
+        Some(Mode::Lane | Mode::Sync) => memory::leak(&binding::run(&web.store, &request)),
         Some(Mode::Remote) => match RemoteCall::decode(&request) {
             Ok(call) => pending(async move { call.answer(&*web).await }),
             Err(refusal) => memory::leak(&Reply::refused(refusal)),

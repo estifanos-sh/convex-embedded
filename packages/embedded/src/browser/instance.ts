@@ -1,4 +1,4 @@
-import { EmbeddedError, EmbeddedInvariantError } from "../lib/error";
+import { EmbeddedError, EmbeddedInvariantError, StoreEndedError, errorMessage } from "../lib/error";
 import { Reader } from "../storage/reader";
 import { Writer } from "../storage/writer";
 
@@ -36,7 +36,13 @@ const SETTLED = 3;
  * host, store jobs run here, since only this worker reaches the store's files.
  */
 export class WasmInstance {
+  readonly exports: Exports;
   private handler: ((request: Uint8Array) => Promise<Uint8Array>) | undefined;
+  /**
+   * What broke the module, once a call into it threw: a Rust panic aborts there, as a trap, and
+   * leaves its memory however the panic found it, so nothing enters the module again.
+   */
+  private fault: string | undefined;
   private readonly waiting = new Map<number, (reply: Uint8Array) => void>();
   private scheduled = false;
   /** A view of linear memory, replaced once the memory grows past it. */
@@ -45,26 +51,34 @@ export class WasmInstance {
   copied = 0;
 
   private constructor(
-    readonly exports: Exports,
+    bind: (owner: WasmInstance) => Exports,
     readonly memory: WebAssembly.Memory,
     /** Every export, the testkit's hooks among them. */
     readonly raw: WebAssembly.Instance,
-  ) {}
+    /** What the module last wrote to stderr: a panic's message, when one aborted it. */
+    private readonly stderr: () => string,
+  ) {
+    this.exports = bind(this);
+  }
 
   /** The instance's exports, or the first one the artifact lacks. */
-  static decode(instance: WebAssembly.Instance, memory: WebAssembly.Memory): WasmInstance {
-    const bind = (name: keyof Exports): Export => {
-      const found = instance.exports[name];
-      if (typeof found !== "function") {
-        throw new EmbeddedError("EMBEDDED_RUNTIME", `browser WASM artifact did not export ${name}`);
-      }
-      return (...args) => {
-        const result: unknown = Reflect.apply(found, undefined, args);
-        return typeof result === "number" ? result : 0;
+  static decode(
+    instance: WebAssembly.Instance,
+    memory: WebAssembly.Memory,
+    stderr: () => string = () => "",
+  ): WasmInstance {
+    const exports = (owner: WasmInstance): Exports => {
+      const bind = (name: keyof Exports): Export => {
+        const found = instance.exports[name];
+        if (typeof found !== "function") {
+          throw new EmbeddedError(
+            "EMBEDDED_RUNTIME",
+            `browser WASM artifact did not export ${name}`,
+          );
+        }
+        return (...args) => owner.invoke(found, args);
       };
-    };
-    return new WasmInstance(
-      {
+      return {
         binding_contract_id: bind("binding_contract_id"),
         contract_id: bind("contract_id"),
         store_open: bind("store_open"),
@@ -79,9 +93,44 @@ export class WasmInstance {
         job_run: bind("job_run"),
         binding_alloc: bind("binding_alloc"),
         binding_release: bind("binding_release"),
-      },
-      memory,
-      instance,
+      };
+    };
+    return new WasmInstance(exports, memory, instance, stderr);
+  }
+
+  /**
+   * One call into the module. The call that finds it broken is the module's invariant failing;
+   * every later one is answered here as ended, never entering it, until its owner reopens.
+   */
+  private invoke(found: Function, args: number[]): number {
+    if (this.fault !== undefined) throw this.ended();
+    try {
+      const result: unknown = Reflect.apply(found, undefined, args);
+      return typeof result === "number" ? result : 0;
+    } catch (error) {
+      this.end(errorMessage(error));
+      throw new EmbeddedInvariantError(`the browser store module trapped: ${this.fault}`, {
+        cause: error,
+      });
+    }
+  }
+
+  /**
+   * Breaks the module for good: its thread or one of its calls trapped. Every call still waiting
+   * on it settles as ended, since the module that would settle it is gone.
+   */
+  end(message: string): void {
+    if (this.fault !== undefined) return;
+    const stderr = this.stderr();
+    this.fault = stderr === "" ? message : `${message}\n${stderr}`;
+    const ended = Writer.failure(this.ended());
+    for (const settle of this.waiting.values()) settle(ended);
+    this.waiting.clear();
+  }
+
+  private ended(): StoreEndedError {
+    return new StoreEndedError(
+      `[convex-embedded:EMBEDDED_STORE_ENDED] the browser store module trapped: ${this.fault}`,
     );
   }
 
@@ -140,7 +189,7 @@ export class WasmInstance {
 
   /** The host queue has a message: drained once this turn's calls return. */
   notify(): void {
-    if (this.scheduled) return;
+    if (this.scheduled || this.fault !== undefined) return;
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
@@ -149,7 +198,7 @@ export class WasmInstance {
   }
 
   private drain(): void {
-    for (;;) {
+    while (this.fault === undefined) {
       const message = this.take(this.exports.host_next());
       if (message === undefined) return;
       const input = new Reader(message);
@@ -160,14 +209,20 @@ export class WasmInstance {
       switch (kind) {
         case CALL:
           void this.answer(bytes).then((reply) => {
-            this.exports.host_reply(token, this.put(reply), reply.length);
+            if (this.fault === undefined)
+              this.exports.host_reply(token, this.put(reply), reply.length);
           });
           break;
         case POST:
           void this.answer(bytes);
           break;
         case JOB:
-          this.exports.job_run(token);
+          try {
+            this.exports.job_run(token);
+          } catch {
+            // The job's trap ended the module; what waited on it was settled as ended.
+            return;
+          }
           break;
         case SETTLED:
           this.waiting.get(token)?.(bytes);

@@ -54,17 +54,25 @@ fn terminated() -> StorageError {
 }
 
 type Erased = Box<dyn Any + Send>;
-type Slot = Arc<Mutex<Option<Erased>>>;
+type Slot = Arc<Mutex<Option<Result<Erased, StorageError>>>>;
 type Work = Box<dyn FnOnce(&EmbeddedStore) -> (bool, Erased) + Send>;
 
 /// The one non-generic job: every call site's work reaches the port as a boxed closure whose
 /// result crosses back as `dyn Any`, so the channel and dispatch plumbing is emitted once rather
-/// than once per result type.
+/// than once per result type. The work runs as one [`EmbeddedStore::job`], so one that panics
+/// answers its error instead of leaving its caller waiting on a result that never comes.
 fn job(write: bool, work: Work) -> (StoreJob, Slot) {
     let slot: Slot = Arc::default();
     let filled = Arc::clone(&slot);
     let run = Box::new(move |store: &EmbeddedStore| {
-        let (ok, result) = work(store);
+        let mut work = Some(work);
+        let mut ran = None;
+        let outcome = store.job(&mut |store| ran = work.take().map(|work| work(store)));
+        let (ok, result) = match (outcome, ran) {
+            (Ok(()), Some((ok, result))) => (ok, Ok(result)),
+            (Err(error), _) => (false, Err(error)),
+            (Ok(()), None) => (false, Err(terminated())),
+        };
         if let Ok(mut filled) = filled.lock() {
             *filled = Some(result);
         }
@@ -73,7 +81,7 @@ fn job(write: bool, work: Work) -> (StoreJob, Slot) {
     (StoreJob { write, run }, slot)
 }
 
-fn take(slot: &Slot) -> Option<Erased> {
+fn take(slot: &Slot) -> Option<Result<Erased, StorageError>> {
     slot.lock().ok().and_then(|mut result| result.take())
 }
 
@@ -89,16 +97,26 @@ where
     })
 }
 
-fn result<T: 'static, E: From<StorageError> + 'static>(erased: Option<Erased>) -> Result<T, E> {
-    match erased.map(<Box<dyn Any + Send>>::downcast::<Result<T, E>>) {
-        Some(Ok(result)) => *result,
-        _ => Err(terminated().into()),
+fn result<T: 'static, E: From<StorageError> + 'static>(
+    erased: Option<Result<Erased, StorageError>>,
+) -> Result<T, E> {
+    match erased {
+        Some(Ok(erased)) => match erased.downcast::<Result<T, E>>() {
+            Ok(result) => *result,
+            Err(_) => Err(terminated().into()),
+        },
+        Some(Err(error)) => Err(error.into()),
+        None => Err(terminated().into()),
     }
 }
 
 impl dyn RemoteStore + Send {
     #[inline(never)]
-    fn run_erased(&self, write: bool, work: Work) -> Result<Option<Erased>, StorageError> {
+    fn run_erased(
+        &self,
+        write: bool,
+        work: Work,
+    ) -> Result<Option<Result<Erased, StorageError>>, StorageError> {
         let (job, slot) = job(write, work);
         self.run(job)?;
         Ok(take(&slot))
@@ -122,7 +140,7 @@ impl dyn RemoteStore + Send {
     }
 
     #[inline(never)]
-    fn queue_erased(&self, work: Work) -> RemoteStoreFuture<Option<Erased>> {
+    fn queue_erased(&self, work: Work) -> RemoteStoreFuture<Option<Result<Erased, StorageError>>> {
         let (job, slot) = job(true, work);
         let queued = self.queue(job);
         Box::pin(async move {

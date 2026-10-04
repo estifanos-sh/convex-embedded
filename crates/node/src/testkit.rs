@@ -27,3 +27,17 @@ pub extern "C" fn heap_read() -> *mut u8 {
     out.i64(count(usage.peak));
     crate::web::memory::leak(&out.finish())
 }
+
+/// Makes the next job of the store open at the UTF-8 path in `path` panic inside its run; see
+/// `storage::testkit::panic`.
+///
+/// # Safety
+///
+/// `path` and `len` must name a block `binding_alloc` returned, handed over once.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn testkit_panic(path: *mut u8, len: usize) {
+    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    let path = unsafe { crate::web::memory::request(path, len) };
+    storage::testkit::panic(&String::from_utf8_lossy(&path));
+}

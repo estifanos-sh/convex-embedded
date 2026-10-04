@@ -25,7 +25,7 @@ fn path_lock(path: &str) -> Arc<Guarded<()>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn lock_key(path: &str) -> String {
+pub(super) fn lock_key(path: &str) -> String {
     use std::{fs, path::Path};
     let path = Path::new(path);
     if let Ok(canonical) = fs::canonicalize(path) {
@@ -40,7 +40,7 @@ fn lock_key(path: &str) -> String {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn lock_key(path: &str) -> String {
+pub(super) fn lock_key(path: &str) -> String {
     path.to_owned()
 }
 
@@ -150,6 +150,37 @@ impl EmbeddedStore {
         #[cfg(not(target_arch = "wasm32"))]
         drop(self.owner_lease.lock().take());
         closed
+    }
+
+    /// Runs one store job. A job that panics ends the instance, since the state it left half
+    /// written cannot be trusted, and answers [`StorageError::Invariant`] naming the panic; an
+    /// ended instance runs no job and answers [`StorageError::Ended`] until its owner reopens.
+    ///
+    /// Only an unwinding artifact catches here: where a panic aborts (the browser module), it
+    /// traps, and the host that owns the instance answers in its place.
+    pub fn job(&self, work: &mut dyn FnMut(&Self)) -> Result<(), StorageError> {
+        if self.driver.ended() {
+            return Err(StorageError::Ended);
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(feature = "testkit")]
+            super::testkit::fault(&self.path_key);
+            work(self);
+        }))
+        .map_err(|panic| self.panicked(&*panic))
+    }
+
+    /// Ends the instance after a store job panicked, answering what broke.
+    #[cold]
+    #[inline(never)]
+    pub fn panicked(&self, panic: &(dyn std::any::Any + Send)) -> StorageError {
+        self.driver.end();
+        let message = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("a panic without a message");
+        StorageError::Invariant(format!("a store job panicked: {message}"))
     }
 
     pub fn setup(&self, schema: &StoreSchema) -> Result<(), StorageError> {

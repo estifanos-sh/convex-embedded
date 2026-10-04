@@ -11,8 +11,14 @@ pub enum StorageError {
     CommitIndeterminate(#[source] Box<Self>),
 
     /// A call on a store instance a failed durable sync ended. Only a reopen serves again.
-    #[error("the store instance ended after a durable sync failed; reopen it")]
+    #[error(
+        "the store instance ended after a durable sync failed or a store job panicked; reopen it"
+    )]
     Ended,
+
+    /// An engine or binding assumption broke: a store job panicked, and the instance ended.
+    #[error("invariant broke: {0}")]
+    Invariant(String),
 
     #[error("invalid identifier: {0:?}")]
     InvalidIdent(String),
@@ -83,6 +89,7 @@ impl StorageError {
             Self::Desync { .. } => "EMBEDDED_DESYNC",
             Self::CommitIndeterminate(_) => "EMBEDDED_COMMIT_INDETERMINATE",
             Self::Ended => "EMBEDDED_STORE_ENDED",
+            Self::Invariant(_) => "EMBEDDED_INVARIANT",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
             Self::InvalidArgument(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::LineagePending(_) => "EMBEDDED_LINEAGE_PENDING",
@@ -104,6 +111,7 @@ impl StorageError {
             | Self::CommitIndeterminate(_)
             | Self::Decode { .. }
             | Self::Ended
+            | Self::Invariant(_)
             | Self::Engine(_)
             | Self::Desync { .. }
             | Self::Inadmissible(_)

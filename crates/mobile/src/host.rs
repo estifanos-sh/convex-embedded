@@ -123,7 +123,9 @@ impl StoreHost {
     }
 
     pub(crate) fn clock_read(&self) -> BridgeResult<f64> {
-        self.store.clock().read().map_err(BridgeError::from)
+        let mut read = Ok(0.0);
+        self.store.job(&mut |store| read = store.clock().read())?;
+        read.map_err(BridgeError::from)
     }
 
     /// The reply to one encoded call: a store job on the storage thread, a sync call on this one,
@@ -131,7 +133,7 @@ impl StoreHost {
     pub(crate) fn call(&self, request: &[u8]) -> Vec<u8> {
         match binding::route(request) {
             Some(Mode::Lane) => self.lane(request.to_vec()),
-            Some(Mode::Sync) => binding::answer(&*self.store, request),
+            Some(Mode::Sync) => binding::run(&self.store, request),
             Some(Mode::Remote) => match binding::RemoteCall::decode(request) {
                 // Every remote operation settles before its future is first polled.
                 Ok(call) => call
@@ -150,7 +152,7 @@ impl StoreHost {
         };
         let (tx, rx) = mpsc::sync_channel(1);
         let sent = jobs.send(Box::new(move |store| {
-            tx.send(binding::answer(store, &request)).ok();
+            tx.send(binding::run(store, &request)).ok();
         }));
         match sent.ok().and_then(|()| rx.recv().ok()) {
             Some(reply) => reply,

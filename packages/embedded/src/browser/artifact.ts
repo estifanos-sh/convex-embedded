@@ -81,7 +81,11 @@ export class WasmArtifact {
     const threads = new Threads(
       { module: compiled, memory },
       () => source.worker?.() ?? defaultWorker(debug),
-      { notify: () => instance?.notify(), line: stderr },
+      {
+        notify: () => instance?.notify(),
+        line: stderr,
+        trap: (message) => instance?.end(message),
+      },
     );
     const raw = await WebAssembly.instantiate(compiled, {
       env: {
@@ -94,7 +98,7 @@ export class WasmArtifact {
     });
     const initialize = raw.exports._initialize;
     if (typeof initialize === "function") Reflect.apply(initialize, undefined, []);
-    const loaded = WasmInstance.decode(raw, memory);
+    const loaded = WasmInstance.decode(raw, memory, () => lines.join("\n"));
     instance = loaded;
     loaded.notify();
     debug?.("worker:wasm:instantiate:done");

@@ -61,7 +61,7 @@ impl Lane {
             .ok_or_else(store_closed)?;
         let (deferred, promise) = env.create_deferred::<Uint8Array, _>()?;
         jobs.send(Box::new(move |store| {
-            let reply = binding::answer(store, &request);
+            let reply = binding::run(store, &request);
             deferred.resolve(move |_| Ok(Uint8Array::from(reply)));
         }))
         .map_err(|_| napi::Error::from_reason("storage thread terminated"))?;

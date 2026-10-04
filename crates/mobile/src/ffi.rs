@@ -107,7 +107,7 @@ pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) 
     }));
     match result {
         Ok(Ok(bytes)) => CemBuffer::from_vec(bytes),
-        Ok(Err(error)) => CemBuffer::from_vec(error.to_string().into_bytes()),
+        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
         Err(_) => CemBuffer::from_vec(b"mobile request panicked".to_vec()),
     }
 }
@@ -150,7 +150,7 @@ pub unsafe extern "C" fn cem_delete_path(path: *const c_char) -> CemBuffer {
 pub extern "C" fn cem_close(handle: u64) -> CemBuffer {
     match catch_unwind(AssertUnwindSafe(|| close_handle(handle))) {
         Ok(Ok(())) => CemBuffer::empty(),
-        Ok(Err(error)) => CemBuffer::from_vec(error.to_string().into_bytes()),
+        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
         Err(_) => CemBuffer::from_vec(b"mobile close panicked".to_vec()),
     }
 }

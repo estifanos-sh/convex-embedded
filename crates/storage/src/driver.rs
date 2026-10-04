@@ -229,6 +229,10 @@ impl Driver {
         self.ended.load(Ordering::Acquire)
     }
 
+    pub(crate) fn end(&self) {
+        self.ended.store(true, Ordering::Release);
+    }
+
     pub(crate) fn transaction_active(&self) -> bool {
         self.open.lock().txn.is_some()
     }

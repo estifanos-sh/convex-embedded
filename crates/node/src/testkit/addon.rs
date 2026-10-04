@@ -50,6 +50,13 @@ pub fn testkit_actors(seed: Option<String>) -> napi::Result<()> {
     Ok(())
 }
 
+/// Makes the next job of the store open at `path` panic inside its run; see
+/// `storage::testkit::panic`.
+#[napi(js_name = "testkitPanic")]
+pub fn testkit_panic(path: String) {
+    storage::testkit::panic(&path);
+}
+
 /// An attempt after an admitted prefix through one device ingest path (`pull`, `checkpoint`, `hydrate`),
 /// frames as hex, answered as the outcome JSON `storage::testkit::semantic_attempt` reports.
 #[napi(js_name = "testkitSemanticAttempt")]

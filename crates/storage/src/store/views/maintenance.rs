@@ -1,3 +1,4 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::scoped;
@@ -56,14 +57,20 @@ impl Maintenance<'_> {
     /// A native host's store thread: runs `jobs` in order until every sender is gone, and while
     /// none is queued runs the steps an idle wake asks for, checking the queue after each, so a
     /// job waits behind at most one step. A failed step ends nothing here; the next job answers
-    /// the store's error.
+    /// the store's error. A job or step that panics ends the instance and the thread serves on,
+    /// so every later job answers [`StorageError::Ended`] instead of waiting on a dead thread.
     pub fn serve(&self, jobs: &Receiver<StoreJob>) {
         loop {
             let job = match jobs.try_recv() {
                 Ok(job) => job,
                 Err(TryRecvError::Disconnected) => return,
                 Err(TryRecvError::Empty) => {
-                    if self.idle().unwrap_or(false) {
+                    let stepped = catch_unwind(AssertUnwindSafe(|| self.idle().unwrap_or(false)))
+                        .unwrap_or_else(|panic| {
+                            self.store.panicked(&*panic);
+                            false
+                        });
+                    if stepped {
                         continue;
                     }
                     match jobs.recv() {
@@ -72,7 +79,9 @@ impl Maintenance<'_> {
                     }
                 }
             };
-            job(self.store);
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| job(self.store))) {
+                self.store.panicked(&*panic);
+            }
         }
     }
 

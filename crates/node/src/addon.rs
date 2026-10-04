@@ -46,7 +46,7 @@ impl Store {
     pub fn call<'env>(&self, env: &'env Env, request: Uint8Array) -> napi::Result<Answer<'env>> {
         match binding::route(&request) {
             Some(Mode::Lane) => Ok(Either::B(self.lane.run(env, request.to_vec())?)),
-            Some(Mode::Sync) => Ok(reply(binding::answer(&*self.lane.store()?, &request))),
+            Some(Mode::Sync) => Ok(reply(binding::run(&*self.lane.store()?, &request))),
             Some(Mode::Remote) => self.remote_call(env, &request),
             None => Ok(reply(Reply::refused(binding::Refusal::operation()))),
         }
@@ -55,7 +55,7 @@ impl Store {
     /// A sync call, answered on this thread.
     #[napi]
     pub fn call_sync(&self, request: Uint8Array) -> napi::Result<Uint8Array> {
-        Ok(Uint8Array::from(binding::answer(
+        Ok(Uint8Array::from(binding::run(
             &*self.lane.store()?,
             &request,
         )))

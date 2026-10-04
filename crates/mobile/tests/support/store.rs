@@ -69,11 +69,24 @@ impl Store {
     }
 
     pub(crate) fn close(self) {
+        if let Err(failure) = self.closed() {
+            panic!("the store should close: {failure}");
+        }
+    }
+
+    /// Closes the store through the bridge, answering its failure's text.
+    pub(crate) fn closed(self) -> Result<(), String> {
         let buffer = cem_close(self.0);
-        let failed = buffer.len != 0;
+        let failure = if buffer.len == 0 {
+            None
+        } else {
+            // SAFETY: a non-empty buffer from `cem_close` owns `len` bytes at `ptr`.
+            let bytes = unsafe { std::slice::from_raw_parts(buffer.ptr, buffer.len) };
+            Some(String::from_utf8_lossy(bytes).into_owned())
+        };
         // SAFETY: `buffer` was returned by `cem_close` and is freed exactly once.
         unsafe { cem_buffer_free(buffer) };
-        assert!(!failed, "the store should close");
+        failure.map_or(Ok(()), Err)
     }
 }
 

@@ -56,6 +56,17 @@ pub fn route(request: &[u8]) -> Option<Mode> {
     Reader::new(request).u64().ok().and_then(mode)
 }
 
+/// The reply `store` gives the call `request` encodes, answered as one store job: a call that
+/// panics answers `EMBEDDED_INVARIANT`, and every call after it `EMBEDDED_STORE_ENDED`.
+#[must_use]
+pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Vec<u8> {
+    let mut reply = Vec::new();
+    match store.job(&mut |store| reply = answer(store, request)) {
+        Ok(()) => reply,
+        Err(error) => Reply::failed(error.into()),
+    }
+}
+
 /// A reply's first byte.
 const OK: u8 = 0;
 const FAILED: u8 = 1;

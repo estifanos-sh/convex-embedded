@@ -6,6 +6,8 @@ mod ffi;
 mod merge;
 #[path = "bridge/migration.rs"]
 mod migration;
+#[path = "bridge/panic.rs"]
+mod panic;
 #[path = "bridge/store.rs"]
 mod store;
 #[path = "support/store.rs"]

@@ -740,7 +740,14 @@ captures its target, the log's end when close is called, and refuses every later
 `EMBEDDED_STORE_ENDED`. It fences every commit up to the target and runs its shutdown checkpoint
 to the target, never past it, in bounded steps, and rejects rather than drops a failure. A failed
 durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`, every
-later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path.
+later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path. A panic inside a
+store job ends it the same way, on every host: that call answers `EMBEDDED_INVARIANT` naming the
+panic, and nothing waits on the dead job. The native artifacts unwind, so the Node addon's and the
+mobile library's store thread catch it at the job boundary (`EmbeddedStore::job`) and serve on;
+the browser module aborts, so the call traps and the worker's `WasmInstance` answers in its place,
+never entering the module again, and settles every call still waiting on it
+(`tests/runtime/panic.ts`, `crates/mobile/tests/bridge/panic.rs`, `tests/unit/trap.ts`,
+`tests/browser/trap.ts`).
 
 Maintenance (folding the log, merging segments) is the engine's one state machine
 (`lsm::Maintenance`), which keeps its debt (work commits paid for and not yet done) and extent (work

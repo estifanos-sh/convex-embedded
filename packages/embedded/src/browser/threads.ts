@@ -39,6 +39,8 @@ interface ThreadHost {
   /** The host queue has a message. */
   notify(): void;
   line(line: string): void;
+  /** A thread trapped: a panic aborted the module it shares, so the module is broken for good. */
+  trap(message: string): void;
 }
 
 /**
@@ -92,6 +94,7 @@ export class Threads {
           this.host.line(message.message);
           this.workers.delete(worker);
           worker.terminate?.();
+          this.host.trap(message.message);
           return;
       }
     });

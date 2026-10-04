@@ -496,6 +496,7 @@ dependencies = [
  "binding",
  "futures-channel",
  "futures-util",
+ "hegeltest",
  "jni",
  "mobile",
  "remote",

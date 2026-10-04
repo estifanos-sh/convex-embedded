@@ -37,6 +37,30 @@ pub fn actors(seed: Option<u64>) {
     *held = seed.map(|seed| (seed, 0));
 }
 
+/// The canonical paths whose next store job panics, each armed once.
+static FAULTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Makes the next job of the store open at `path` panic inside its run, as an engine bug would.
+pub fn panic(path: &str) {
+    FAULTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(super::core::lock_key(path));
+}
+
+/// Panics when a fault is armed for the store whose canonical path is `path_key`.
+pub(crate) fn fault(path_key: &str) {
+    let mut faults = FAULTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(at) = faults.iter().position(|armed| armed == path_key) else {
+        return;
+    };
+    faults.swap_remove(at);
+    drop(faults);
+    panic!("testkit fault armed for {path_key}");
+}
+
 /// The next actor of the seeded stream, if one is set.
 pub(crate) fn actor() -> Option<[u8; 16]> {
     let mut held = ACTORS
