@@ -60,6 +60,9 @@ export interface Tail {
  * The collaborative fields of the application's rows, one row per field and epoch, with the
  * folded checkpoint each epoch stands on and the lineage that names a field across its epochs.
  */
+/** A replica-minted id: its table and random prefix, then a sixteen-digit hex counter. */
+const MINTED = /^([^|]+\|[0-9a-f]{16})[0-9a-f]{16}$/;
+
 export class Fields<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
@@ -668,17 +671,56 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     );
   }
 
-  /** The hosted id each lineage id names, or `null` for one no replay has inserted yet. */
+  /**
+   * The hosted id each lineage id names, or `null` for one no replay has inserted yet. A replica
+   * mints its ids as its table, one random prefix and a counter, so the lineage ids of one
+   * replica's rows sit together in the index: each prefix's ids are read as one range when the
+   * counters they span are not far more than the ids asked, else one by one. A collaborative value
+   * naming a thousand rows costs a read per minting replica, not per row.
+   */
   async hostedOf(rows: readonly { table: string; lineage: string }[]): Promise<(string | null)[]> {
-    return await Promise.all(
-      rows.map(async ({ table, lineage }) => {
+    const found = new Map<string, string>();
+    const ranges = new Map<string, { table: string; lineages: string[] }>();
+    const points: { table: string; lineage: string }[] = [];
+    for (const row of rows) {
+      const minted = MINTED.exec(row.lineage);
+      if (minted === null) {
+        points.push(row);
+        continue;
+      }
+      const key = `${row.table}\u0000${minted[1]}`;
+      const range = ranges.get(key) ?? { table: row.table, lineages: [] };
+      range.lineages.push(row.lineage);
+      ranges.set(key, range);
+    }
+    for (const { table, lineages } of ranges.values()) {
+      const sorted = lineages.toSorted();
+      const [first, last] = [sorted[0] ?? "", sorted.at(-1) ?? ""];
+      const span = BigInt(`0x${last.slice(-16)}`) - BigInt(`0x${first.slice(-16)}`);
+      if (span > BigInt(4 * sorted.length + 64)) {
+        points.push(...sorted.map((lineage) => ({ table, lineage })));
+        continue;
+      }
+      const inserted = await this.ctx.db
+        .query("insertions")
+        .withIndex("by_table_and_lineage", (q) =>
+          q.eq("table", table).gte("lineage", first).lte("lineage", last),
+        )
+        .collect();
+      for (const insertion of inserted)
+        if (insertion.lineage !== undefined)
+          found.set(`${table}\u0000${insertion.lineage}`, insertion.rowId);
+    }
+    await Promise.all(
+      points.map(async ({ table, lineage }) => {
         const insertion = await this.ctx.db
           .query("insertions")
           .withIndex("by_table_and_lineage", (q) => q.eq("table", table).eq("lineage", lineage))
           .unique();
-        return insertion?.rowId ?? null;
+        if (insertion !== null) found.set(`${table}\u0000${lineage}`, insertion.rowId);
       }),
     );
+    return rows.map(({ table, lineage }) => found.get(`${table}\u0000${lineage}`) ?? null);
   }
 
   /** The provisional key a replica-inserted row's field is canonical under, or `undefined`. */

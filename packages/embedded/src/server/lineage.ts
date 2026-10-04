@@ -4,7 +4,7 @@ import { Pointer } from "../lib/pointer";
 import { validatorIdReferences } from "../schema/id";
 import type { Installation } from "./installation";
 
-type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
+type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
 
 /**
  * The ids inside a collaborative value, between the deployment's hosted ids and the lineage ids
@@ -16,6 +16,11 @@ type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
 export class Lineages {
   /** Hosted id to lineage id for the rows this replay inserted, which no insertion row names yet. */
   readonly #inserted = new Map<string, string>();
+  /**
+   * Hosted id to lineage id for every row a read of a collaborative value named: a write of that
+   * value back names the same rows, so reordering them looks nothing up again.
+   */
+  readonly #read = new Map<string, string>();
 
   constructor(
     private readonly ctx: Ctx,
@@ -32,7 +37,8 @@ export class Lineages {
     const references = this.#references(table, field, value);
     if (references.length === 0) return value;
     const pending = references.filter(
-      ({ table: owner, id }) => !this.#inserted.has(`${owner}\u0000${id}`),
+      ({ table: owner, id }) =>
+        !this.#inserted.has(`${owner}\u0000${id}`) && !this.#read.has(`${owner}\u0000${id}`),
     );
     const found =
       pending.length === 0
@@ -45,7 +51,7 @@ export class Lineages {
     );
     return Lineages.#rewrite(field, value, references, ({ table: owner, id }) => {
       const key = `${owner}\u0000${id}`;
-      return this.#inserted.get(key) ?? answered.get(key) ?? id;
+      return this.#inserted.get(key) ?? this.#read.get(key) ?? answered.get(key) ?? id;
     });
   }
 
@@ -58,7 +64,11 @@ export class Lineages {
     if (references.length === 0) return value;
     const local = new Map<string, string>();
     for (const [key, lineage] of this.#inserted) local.set(lineage, key.split("\u0000")[1] ?? "");
-    const pending = references.filter(({ id }) => !local.has(id));
+    // A hosted id names its own row: only an id a replica minted is looked up.
+    const pending = references.filter(
+      ({ table: owner, id }) =>
+        !local.has(id) && (owner.startsWith("_") || this.ctx.db.normalizeId(owner, id) === null),
+    );
     const found =
       pending.length === 0
         ? []
@@ -66,12 +76,11 @@ export class Lineages {
             rows: pending.map(({ table: owner, id }) => ({ table: owner, lineage: id })),
           });
     const answered = new Map(pending.map(({ id }, index) => [id, found[index] ?? null]));
-    return Lineages.#rewrite(
-      field,
-      value,
-      references,
-      ({ id }) => local.get(id) ?? answered.get(id) ?? id,
-    );
+    return Lineages.#rewrite(field, value, references, ({ table: owner, id }) => {
+      const hosted = local.get(id) ?? answered.get(id) ?? id;
+      this.#read.set(`${owner}\u0000${hosted}`, id);
+      return hosted;
+    });
   }
 
   #references(table: string, field: string, value: unknown) {

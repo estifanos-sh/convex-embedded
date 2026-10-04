@@ -1,4 +1,9 @@
-import { componentsGeneric, defineSchema, makeFunctionReference } from "convex/server";
+import {
+  componentsGeneric,
+  defineSchema,
+  makeFunctionReference,
+  mutationGeneric,
+} from "convex/server";
 import { v, type GenericId } from "convex/values";
 import { convexTest, type TestConvex } from "convex-test";
 
@@ -7,7 +12,7 @@ import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import type { Cost } from "./hosted";
-import { component } from "./component";
+import { child, component } from "./component";
 import { forged } from "./value";
 
 /**
@@ -31,7 +36,7 @@ const embedded = defineEmbedded({ component: component(componentsGeneric()["embe
 const { mutation } = embedded.replicated;
 
 /** The most ids one write adds to the order: a group holds at most 256 commands. */
-export const FILL = 200;
+const FILL = 200;
 
 type Block = GenericId<"blocks">;
 
@@ -40,20 +45,46 @@ export const create = mutation({
   handler: async (ctx) => await ctx.db.insert("documents", {}),
 });
 
-/** Appends `count` blocks, each with its text, to the document's order. */
-export const fill = mutation({
-  args: { id: v.id("documents"), from: v.number(), count: v.number() },
-  handler: async (ctx, { id, from, count }) => {
+/** Inserts `count` blocks of the document; their text and their place in its order come later. */
+export const insert = mutation({
+  args: { id: v.id("documents"), count: v.number() },
+  handler: async (ctx, { id, count }) => {
+    const blocks: Block[] = [];
+    for (let index = 0; index < count; index += 1)
+      blocks.push(await ctx.db.insert("blocks", { documentId: id }));
+    return blocks;
+  },
+});
+
+/** Appends `blocks` to the document's order. */
+export const append = mutation({
+  args: { id: v.id("documents"), blocks: v.array(v.id("blocks")) },
+  handler: async (ctx, { id, blocks }) => {
     const document = await ctx.db.get(id);
     if (document === null) throw new Error("missing");
-    const order = [...(document.body?.blocks ?? [])];
-    for (let index = from; index < from + count; index += 1) {
-      order.push(await ctx.db.insert("blocks", { documentId: id }));
-    }
-    await ctx.db.patch(id, { body: { blocks: order } });
+    await ctx.db.patch(id, { body: { blocks: [...(document.body?.blocks ?? []), ...blocks] } });
     return null;
   },
 });
+
+/**
+ * Names each block by an id a replica minted, as a replay's insert records it: the order's groups
+ * then hold those lineage ids, which every read maps back to the hosted rows.
+ */
+export const adopt = mutationGeneric({
+  args: { blocks: v.array(v.string()), lineages: v.array(v.string()) },
+  handler: async (ctx, { blocks, lineages }) => {
+    await ctx.runMutation(child<"mutation">("inspect/adopt"), {
+      rows: blocks.map((rowId, index) => ({ rowId, lineage: lineages[index] ?? "" })),
+    });
+    return null;
+  },
+});
+
+/** The id a replica minting under `prefix` gives its `counter`th row. */
+export function minted(prefix: string, counter: number): string {
+  return `blocks|${prefix}${counter.toString(16).padStart(16, "0")}`;
+}
 
 /** Writes a block's first text: a hosted insert leaves its collaborative fields to later writes. */
 export const write = mutation({
@@ -146,6 +177,24 @@ export const order = embedded.replicated.query({
   handler: async (ctx, { id }) => (await ctx.db.get(id))?.body?.blocks ?? [],
 });
 
+/** The component's insertion rows, written as a replay records a replica's insert. */
+const inspect = {
+  adopt: mutationGeneric({
+    args: { rows: v.array(v.object({ rowId: v.string(), lineage: v.string() })) },
+    handler: async (ctx, { rows }) => {
+      for (const [ordinal, { rowId, lineage }] of rows.entries())
+        await ctx.db.insert("insertions", {
+          table: "blocks",
+          rowId,
+          identityKey: "0".repeat(64),
+          mutationId: "adopted",
+          ordinal,
+          lineage,
+        });
+    },
+  }),
+};
+
 /** The structured app as a deployment runs it: each edit a hosted mutation no device ran. */
 export class Structured {
   readonly convex: TestConvex<typeof hosted> = convexTest({
@@ -163,6 +212,7 @@ export class Structured {
       "./protocol.ts": () => import("../../src/component/protocol"),
       "./rows.ts": () => import("../../src/component/rows"),
       "./rev.ts": () => import("../../src/component/rev"),
+      "./inspect.ts": async () => inspect,
     });
   }
 
@@ -176,6 +226,37 @@ export class Structured {
     return forged<T>(
       await this.convex.query(makeFunctionReference<"query">(`structured:${name}`), args),
     );
+  }
+
+  /**
+   * A document of `blocks` blocks, each with its text; `offline` names them by ids a replica
+   * minted, as blocks two replicas wrote offline are named.
+   */
+  async document(blocks: number, offline: boolean): Promise<string> {
+    const id = await this.mutation<string>("create", {});
+    for (let from = 0; from < blocks; from += FILL) {
+      const inserted = await this.mutation<string[]>("insert", {
+        id,
+        count: Math.min(FILL, blocks - from),
+      });
+      for (const [at, block] of inserted.entries())
+        await this.mutation("write", { block, text: `block ${from + at}` });
+      if (offline)
+        await this.mutation("adopt", {
+          blocks: inserted,
+          lineages: inserted.map((_, at) =>
+            minted(((from / FILL) % 2).toString(16).repeat(16), from + at),
+          ),
+        });
+      await this.mutation("append", { id, blocks: inserted });
+    }
+    await this.settle();
+    return id;
+  }
+
+  /** Runs every fold and collection the writes so far scheduled, as a deployment does. */
+  async settle(): Promise<void> {
+    await this.convex.finishAllScheduledFunctions(() => undefined);
   }
 
   /** One mutation and the queries, documents and bytes its transaction read and wrote. */
