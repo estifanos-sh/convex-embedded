@@ -30,40 +30,48 @@ const BATCH = 40;
  * grows (traced to 8k groups); the margin over ten is the spread of the drawn edits' writes over
  * a few folds, and a quadratic path would write a hundred times.
  */
-test.each(FLAT)(
-  "every fold of a %s field's history together writes bytes linear in it",
-  async (kind) => {
-    vi.useFakeTimers();
-    await hegel.testAsync(async (tc) => {
-      const written: { groups: number; bytes: number; documents: number; folds: number }[] = [];
-      for (const groups of SCALES) {
-        const at: Address = { table: "projects", rowId: `projects:growth-${kind}`, field: "board" };
-        const host = new Host();
-        const workload = new Workload(at, kind, WRITERS);
-        await workload.seed(host, STATE);
-        // The seed folds before the history is counted.
-        await host.fold(at);
-        let bytes = 0;
-        let documents = 0;
-        let folds = 0;
-        for (let pushed = 0; pushed < groups; pushed += BATCH) {
-          await workload.tail(host, tc, BATCH * PER, BATCH);
-          for (const execution of await host.fold(at)) {
-            flat([execution.read, execution.write]);
-            bytes += execution.write.bytesWritten;
-            documents += execution.write.documentsWritten;
-            folds += 1;
-          }
+async function linear(kind: Kind): Promise<void> {
+  vi.useFakeTimers();
+  await hegel.testAsync(async (tc) => {
+    const written: { groups: number; bytes: number; documents: number; folds: number }[] = [];
+    for (const groups of SCALES) {
+      const at: Address = { table: "projects", rowId: `projects:growth-${kind}`, field: "board" };
+      const host = new Host();
+      const workload = new Workload(at, kind, WRITERS);
+      await workload.seed(host, STATE);
+      // The seed folds before the history is counted.
+      await host.fold(at);
+      let bytes = 0;
+      let documents = 0;
+      let folds = 0;
+      for (let pushed = 0; pushed < groups; pushed += BATCH) {
+        await workload.tail(host, tc, BATCH * PER, BATCH);
+        for (const execution of await host.fold(at)) {
+          flat([execution.read, execution.write]);
+          bytes += execution.write.bytesWritten;
+          documents += execution.write.documentsWritten;
+          folds += 1;
         }
-        written.push({ groups, bytes, documents, folds });
       }
-      const [small, large] = written;
-      if (small === undefined || large === undefined) throw new Error("a scale is missing");
-      console.log(JSON.stringify({ kind, small, large, ratio: large.bytes / small.bytes }));
-      expect(large.folds).toBeLessThanOrEqual(11 * small.folds);
-      expect(large.bytes).toBeLessThanOrEqual(16 * small.bytes);
-      expect(large.documents).toBeLessThanOrEqual(16 * small.documents);
-    }, settings(1));
-    vi.useRealTimers();
-  },
+      written.push({ groups, bytes, documents, folds });
+    }
+    const [small, large] = written;
+    if (small === undefined || large === undefined) throw new Error("a scale is missing");
+    console.log(JSON.stringify({ kind, small, large, ratio: large.bytes / small.bytes }));
+    expect(large.folds).toBeLessThanOrEqual(11 * small.folds);
+    expect(large.bytes).toBeLessThanOrEqual(16 * small.bytes);
+    expect(large.documents).toBeLessThanOrEqual(16 * small.documents);
+  }, settings(1));
+  vi.useRealTimers();
+}
+
+test.each(FLAT)("every fold of a %s field's history together writes bytes linear in it", linear);
+
+/**
+ * Red: a sequence or text fold reads more index ranges and writes more bytes as the history grows
+ * (one execution past `flat`'s 1,056 ranges), and a tree's folds write 18x at 10x the history.
+ */
+test.each(["sequence", "text", "tree"] as const)(
+  "every fold of a %s field's history together writes bytes linear in it",
+  linear,
 );
