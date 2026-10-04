@@ -529,6 +529,14 @@ test("a device whose document write is rejected keeps receiving the document", a
     await devices
       .client(0)
       .mutation(api.structured.retitle, { document: zero, index: 0, text: "bbb" });
+    await waitUntil(
+      async () => (await devices.read("hosted")).title,
+      (title) => title.includes("bbb"),
+      "device 0's retitle on the deployment",
+      30_000,
+    );
+    // Cut off before device 1 deletes the block, so device 0 still holds the block it moves.
+    await devices.open(0, false);
     await devices.open(1, true);
     await devices
       .client(1)
@@ -542,7 +550,6 @@ test("a device whose document write is rejected keeps receiving the document", a
       "the removal on the deployment",
       30_000,
     );
-    await devices.open(0, false);
     await devices
       .client(0)
       .mutation(api.structured.move, { document: zero, block, parent: null, after: null });
@@ -565,6 +572,12 @@ test("a device whose document write is rejected keeps receiving the document", a
         `${String(error)}\n${JSON.stringify([bare(await devices.read("hosted")), bare(await devices.read(0))])}\n${devices.events[0]?.join("\n")}`,
       );
     });
+    expect(
+      devices.events[0]?.some(
+        (event) => event.includes('"function":"structured:move"') && event.includes('"rejected"'),
+      ),
+      devices.events[0]?.join("\n"),
+    ).toBe(true);
   } finally {
     await devices.close();
   }
