@@ -1,0 +1,195 @@
+import { componentsGeneric, defineSchema, makeFunctionReference } from "convex/server";
+import { v, type GenericId } from "convex/values";
+import { convexTest, type TestConvex } from "convex-test";
+
+import componentSchema from "../../src/component/schema";
+import { defineEmbedded } from "../../src/server/define";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { e } from "../../src/schema/values";
+import type { Cost } from "./hosted";
+import { component } from "./component";
+import { forged } from "./value";
+
+/**
+ * A structured document as the demo holds one, under convex-test with the component: blocks are
+ * rows with their own rich text, ordered by a list of their ids on the document, each edit one
+ * hosted mutation that writes with a plain `patch`, `insert` or `delete`.
+ */
+export const schema = defineEmbeddedSchema({
+  documents: replicatedTable({
+    title: v.optional(e.text()),
+    body: v.optional(e.doc(v.object({ blocks: v.optional(e.list(v.id("blocks"))) }))),
+  }),
+  blocks: replicatedTable({
+    documentId: v.id("documents"),
+    content: v.optional(e.text()),
+  }).index("by_documentId", ["documentId"]),
+});
+
+const hosted = defineSchema(schema.tables);
+const embedded = defineEmbedded({ component: component(componentsGeneric()["embedded"]), schema });
+const { mutation } = embedded.replicated;
+
+/** The most ids one write adds to the order: a group holds at most 256 commands. */
+export const FILL = 200;
+
+type Block = GenericId<"blocks">;
+
+export const create = mutation({
+  args: {},
+  handler: async (ctx) => await ctx.db.insert("documents", {}),
+});
+
+/** Appends `count` blocks, each with its text, to the document's order. */
+export const fill = mutation({
+  args: { id: v.id("documents"), from: v.number(), count: v.number() },
+  handler: async (ctx, { id, from, count }) => {
+    const document = await ctx.db.get(id);
+    if (document === null) throw new Error("missing");
+    const order = [...(document.body?.blocks ?? [])];
+    for (let index = from; index < from + count; index += 1) {
+      order.push(await ctx.db.insert("blocks", { documentId: id }));
+    }
+    await ctx.db.patch(id, { body: { blocks: order } });
+    return null;
+  },
+});
+
+/** Writes a block's first text: a hosted insert leaves its collaborative fields to later writes. */
+export const write = mutation({
+  args: { block: v.id("blocks"), text: v.string() },
+  handler: async (ctx, { block, text }) => {
+    await ctx.db.patch(block, { content: text });
+    return null;
+  },
+});
+
+export const type = mutation({
+  args: { block: v.id("blocks"), index: v.number(), text: v.string() },
+  handler: async (ctx, { block, index, text }) => {
+    const row = await ctx.db.get(block);
+    if (row === null) throw new Error("missing");
+    const scalars = Array.from(row.content ?? "");
+    scalars.splice(index, 0, ...Array.from(text));
+    await ctx.db.patch(block, { content: scalars.join("") });
+    return null;
+  },
+});
+
+/** Moves `block` to just after `after` in the document's order. */
+export const move = mutation({
+  args: { id: v.id("documents"), block: v.id("blocks"), after: v.id("blocks") },
+  handler: async (ctx, { id, block, after }) => {
+    const document = await ctx.db.get(id);
+    if (document === null) throw new Error("missing");
+    const order = (document.body?.blocks ?? []).filter((held: Block) => held !== block);
+    order.splice(order.indexOf(after) + 1, 0, block);
+    await ctx.db.patch(id, { body: { blocks: order } });
+    return null;
+  },
+});
+
+/**
+ * Splits `block` at `at`: it keeps the text before, and a new block right after it takes the
+ * rest with the next write, since a hosted insert leaves its collaborative fields to later ones.
+ */
+export const split = mutation({
+  args: { id: v.id("documents"), block: v.id("blocks"), at: v.number() },
+  handler: async (ctx, { id, block, at }) => {
+    const [document, row] = [await ctx.db.get(id), await ctx.db.get(block)];
+    if (document === null || row === null) throw new Error("missing");
+    await ctx.db.patch(block, {
+      content: Array.from(row.content ?? "")
+        .slice(0, at)
+        .join(""),
+    });
+    const next = await ctx.db.insert("blocks", { documentId: id });
+    const order = [...(document.body?.blocks ?? [])];
+    order.splice(order.indexOf(block) + 1, 0, next);
+    await ctx.db.patch(id, { body: { blocks: order } });
+    return next;
+  },
+});
+
+/** Merges `next` into `block`: its text appended, its row deleted, its id out of the order. */
+export const merge = mutation({
+  args: { id: v.id("documents"), block: v.id("blocks"), next: v.id("blocks") },
+  handler: async (ctx, { id, block, next }) => {
+    const [document, row, following] = [
+      await ctx.db.get(id),
+      await ctx.db.get(block),
+      await ctx.db.get(next),
+    ];
+    if (document === null || row === null || following === null) throw new Error("missing");
+    await ctx.db.patch(block, { content: (row.content ?? "") + (following.content ?? "") });
+    await ctx.db.delete(next);
+    await ctx.db.patch(id, {
+      body: { blocks: (document.body?.blocks ?? []).filter((held: Block) => held !== next) },
+    });
+    return null;
+  },
+});
+
+export const retitle = mutation({
+  args: { id: v.id("documents"), text: v.string() },
+  handler: async (ctx, { id, text }) => {
+    const document = await ctx.db.get(id);
+    if (document === null) throw new Error("missing");
+    await ctx.db.patch(id, { title: (document.title ?? "") + text });
+    return null;
+  },
+});
+
+/** The document's order, as a deployment reads it. */
+export const order = embedded.replicated.query({
+  args: { id: v.id("documents") },
+  handler: async (ctx, { id }) => (await ctx.db.get(id))?.body?.blocks ?? [],
+});
+
+/** The structured app as a deployment runs it: each edit a hosted mutation no device ran. */
+export class Structured {
+  readonly convex: TestConvex<typeof hosted> = convexTest({
+    schema: hosted,
+    modules: {
+      "./_generated/api.ts": async () => ({}),
+      "./structured.ts": () => import("./structured"),
+    },
+    transactionLimits: true,
+  });
+
+  constructor() {
+    this.convex.registerComponent("embedded", componentSchema, {
+      "./_generated/api.ts": () => import("../../src/component/_generated/api"),
+      "./protocol.ts": () => import("../../src/component/protocol"),
+      "./rows.ts": () => import("../../src/component/rows"),
+      "./rev.ts": () => import("../../src/component/rev"),
+    });
+  }
+
+  async mutation<T>(name: string, args: Record<string, unknown>): Promise<T> {
+    return forged<T>(
+      await this.convex.mutation(makeFunctionReference<"mutation">(`structured:${name}`), args),
+    );
+  }
+
+  async query<T>(name: string, args: Record<string, unknown>): Promise<T> {
+    return forged<T>(
+      await this.convex.query(makeFunctionReference<"query">(`structured:${name}`), args),
+    );
+  }
+
+  /** One mutation and the queries, documents and bytes its transaction read and wrote. */
+  async measure(name: string, args: Record<string, unknown>): Promise<Cost> {
+    return await this.convex.run(async (ctx) => {
+      await ctx.runMutation(makeFunctionReference<"mutation">(`structured:${name}`), args);
+      const used = await ctx.meta.getTransactionMetrics();
+      return {
+        queries: used.databaseQueries.used,
+        documentsRead: used.documentsRead.used,
+        bytesRead: used.bytesRead.used,
+        documentsWritten: used.documentsWritten.used,
+        bytesWritten: used.bytesWritten.used,
+      };
+    });
+  }
+}
