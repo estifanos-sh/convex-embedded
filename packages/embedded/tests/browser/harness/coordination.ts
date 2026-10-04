@@ -565,7 +565,11 @@ async function write(page: Page, body: string, expected: Set<string>): Promise<v
   expected.add(body);
 }
 
-/** The id mappings a tab's store holds: one per insert the deployment has not mapped yet. */
+/**
+ * The document id mappings a tab's store holds: one per document insert the deployment has not
+ * mapped yet. A document's write inserts other rows beside it (its likes and tags), which map
+ * the same way; only the documents are counted.
+ */
 function idMappings(page: Page): Promise<number> {
   return page.evaluate(async () => {
     const internal: unknown = Reflect.get(
@@ -577,7 +581,9 @@ function idMappings(page: Page): Promise<number> {
       table: string,
       cursor: string | null,
     ) => Promise<{ rows: unknown[] }>;
-    return (await rows("_id_mappings", null)).rows.length;
+    return (await rows("_id_mappings", null)).rows.filter(
+      (row) => Reflect.get(row as object, "table") === "documents",
+    ).length;
   });
 }
 
