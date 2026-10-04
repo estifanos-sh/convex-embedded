@@ -1105,42 +1105,40 @@ describe("device and component parity", () => {
 });
 
 /**
- * The device's ingest paths: pull, checkpoint and hydrate admission, which the native artifact
- * reaches through its testkit hook (`CONVEX_EMBEDDED_NATIVE_FEATURES=testkit`).
+ * The device's ingest paths: pull and hydrate admission, which the native artifact reaches through
+ * its testkit hook (`CONVEX_EMBEDDED_NATIVE_FEATURES=testkit`).
  */
-const devicePaths: readonly Path[] = (["pull", "checkpoint", "hydrate"] as const).map(
-  (name): Path => ({
-    name: `device ${name}`,
-    async run(production) {
-      const hook = (
-        nativeModule() as unknown as {
-          testkitSemanticAttempt?: (
-            kind: string,
-            path: string,
-            accepted: string[],
-            attempt: string[],
-          ) => string;
-        }
-      ).testkitSemanticAttempt;
-      if (hook === undefined) {
-        return "the native artifact has no testkit hooks: build it with CONVEX_EMBEDDED_NATIVE_FEATURES=testkit";
+const devicePaths: readonly Path[] = (["pull", "hydrate"] as const).map((name): Path => ({
+  name: `device ${name}`,
+  async run(production) {
+    const hook = (
+      nativeModule() as unknown as {
+        testkitSemanticAttempt?: (
+          kind: string,
+          path: string,
+          accepted: string[],
+          attempt: string[],
+        ) => string;
       }
-      const outcome = JSON.parse(
-        hook(production.field, name, [...production.accepted], [...production.attempt]),
-      ) as { error?: string; admission: "admitted" | "refused"; code: string | null } & Outcome;
-      if (outcome.error !== undefined) return outcome.error;
-      return { ...outcome, code: outcome.code ?? undefined };
-    },
-  }),
-);
+    ).testkitSemanticAttempt;
+    if (hook === undefined) {
+      return "the native artifact has no testkit hooks: build it with CONVEX_EMBEDDED_NATIVE_FEATURES=testkit";
+    }
+    const outcome = JSON.parse(
+      hook(production.field, name, [...production.accepted], [...production.attempt]),
+    ) as { error?: string; admission: "admitted" | "refused"; code: string | null } & Outcome;
+    if (outcome.error !== undefined) return outcome.error;
+    return { ...outcome, code: outcome.code ?? undefined };
+  },
+}));
 
 /**
  * Any drawn history's authored prefix, then the next authored group or a forgery of it (another
  * field, counter or actor, a context no clock digests to, a reference no group holds, a replay, a
- * truncation) through every ingest path — the hosted component's structural commit, fold import,
- * checkpoint import and restore, and the device's merge, pull, checkpoint and hydrate. Every path
- * keeps the field readable, a refusal changes nothing and names an admission code, every path
- * refuses or none does, and every path that reads the same envelope names the same code.
+ * truncation) through every ingest path — the hosted component's structural commit and import,
+ * and the device's pull and hydrate. Every path keeps the field readable, a refusal changes
+ * nothing and names an admission code, every path refuses or none does, and every path names the
+ * same code.
  */
 describe("ingest verdicts", () => {
   test("every ingest path gives any drawn attempt one verdict", async () => {
@@ -1181,17 +1179,10 @@ describe("ingest verdicts", () => {
         }
       }
       expect(failures.join("\n"), forgery).toBe("");
-      // A checkpoint carries each frame behind its own length, so a cut frame reads there as
-      // `declaredLengthMismatch` and as `truncated` alone: codes agree within each envelope.
-      const envelope = (name: string) => (name.endsWith("checkpoint") ? "checkpoint" : "update");
-      for (const kind of ["checkpoint", "update"]) {
-        const codes = new Set(
-          [...refusals].filter(([name]) => envelope(name) === kind).map(([, code]) => code),
-        );
-        expect(codes.size <= 1, `${forgery}: ${JSON.stringify(Object.fromEntries(refusals))}`).toBe(
-          true,
-        );
-      }
+      expect(
+        new Set(refusals.values()).size <= 1,
+        `${forgery}: ${JSON.stringify(Object.fromEntries(refusals))}`,
+      ).toBe(true);
       if (refusals.size > 0) {
         expect(
           [...refusals.keys()],

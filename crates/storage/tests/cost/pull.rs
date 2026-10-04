@@ -8,6 +8,8 @@ use support::*;
 
 const SERVER_ID: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
 const EFFECTS: usize = 64;
+/// The lineage a page discloses for a row this store first pulls with no history.
+const PULLED: [u8; 32] = [0x1c; 32];
 
 use crate::HEAP;
 
@@ -38,12 +40,18 @@ fn schema() -> StoreSchema {
 }
 
 fn open(name: &str) -> EmbeddedStore {
+    opened(name, name)
+}
+
+/// A store under `identity`; an authoring source is signed out, so its insert needs no persisted
+/// identity provenance.
+fn opened(name: &str, identity: &str) -> EmbeddedStore {
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path(name)
             .to_str()
             .expect("utf-8 path"),
         "",
-        name,
+        identity,
     )
     .expect("open");
     store.setup(&schema()).expect("setup");
@@ -81,9 +89,22 @@ fn splice(store: &EmbeddedStore, index: usize) -> MergeWireOp {
                         "x",
                     ),
                 }],
+                fresh_ids: if index == 0 {
+                    vec![RowKey {
+                        table: "issues".into(),
+                        document_id: "source".into(),
+                    }]
+                } else {
+                    Vec::new()
+                },
                 ..WriteBatch::default()
             },
-            &CommitOptions::default(),
+            // The insert discloses the row's lineage, so its body can be authored into.
+            &if index == 0 {
+                support::inserting("source")
+            } else {
+                CommitOptions::default()
+            },
         )
         .expect("splice")
         .merge_ops
@@ -92,9 +113,10 @@ fn splice(store: &EmbeddedStore, index: usize) -> MergeWireOp {
         .expect("one merge op")
 }
 
-/// The field after `history` groups as a checkpoint, and the next `EFFECTS` groups as effects.
-fn history(history: usize) -> (RemoteMergeCheckpoint, Vec<RemoteMergeEffect>) {
-    let source = open(&format!("pull-merge-source-{history}.db"));
+/// The field's lineage, its first `history` groups as the deployment's log pages them, and the
+/// next `EFFECTS` groups as effects.
+fn history(history: usize) -> ([u8; 32], Vec<RemoteMergeEffect>, Vec<RemoteMergeEffect>) {
+    let source = opened(&format!("pull-merge-source-{history}.db"), "");
     for index in 0..history {
         splice(&source, index);
     }
@@ -103,11 +125,11 @@ fn history(history: usize) -> (RemoteMergeCheckpoint, Vec<RemoteMergeEffect>) {
         .into_iter()
         .find(|value| value.field == "body")
         .expect("body");
-    let checkpoint = RemoteMergeCheckpoint {
-        bytes: materialized.bytes,
-        hash: materialized.hash,
-        through_cursor: None,
-    };
+    let update = merge::Update::decode(&materialized.bytes).expect("the field's frames");
+    let lineage = merge::decode_group(update.frames()[0])
+        .expect("a frame")
+        .lineage;
+    let logged = support::logged(&materialized.bytes, lineage);
     let effects = (0..EFFECTS)
         .map(|offset| {
             let effect = splice(&source, history + offset);
@@ -120,13 +142,10 @@ fn history(history: usize) -> (RemoteMergeCheckpoint, Vec<RemoteMergeEffect>) {
             }
         })
         .collect();
-    (checkpoint, effects)
+    (lineage, logged, effects)
 }
 
-fn page(
-    checkpoint: Option<RemoteMergeCheckpoint>,
-    effects: Vec<RemoteMergeEffect>,
-) -> RemotePageWrite {
+fn page(lineage: [u8; 32], effects: Vec<RemoteMergeEffect>) -> RemotePageWrite {
     RemotePageWrite {
         subscription: "issues:merge:{}".into(),
         members: vec![RemoteMember {
@@ -152,8 +171,8 @@ fn page(
             document_id: SERVER_ID.into(),
             field: "body".into(),
             kind: MergeFieldKind::Text,
-            lineage: [0x1c; 32],
-            checkpoint,
+            lineage,
+            checkpoint: None,
             effects,
             accepted_cursor: None,
             lazy: false,
@@ -166,18 +185,18 @@ fn page(
 
 /// Microseconds per imported effect on a field already holding `size` groups.
 fn import(size: usize) -> u64 {
-    let (checkpoint, effects) = history(size);
+    let (lineage, logged, effects) = history(size);
     let store = open(&format!("pull-merge-target-{size}.db"));
     store
         .remote()
         .page()
-        .write(&page(Some(checkpoint), Vec::new()))
-        .expect("checkpoint page");
+        .write(&page(lineage, logged))
+        .expect("history page");
     let started = allocations();
     store
         .remote()
         .page()
-        .write(&page(None, effects))
+        .write(&page(lineage, effects))
         .expect("effect page");
     let per_effect = (allocations() - started) / EFFECTS as u64;
     println!("cost matrix: pull import effect history={size} allocations_per_effect={per_effect}");
@@ -198,15 +217,15 @@ fn a_pull_imports_merge_effects_at_a_cost_independent_of_history() {
     );
 }
 
-/// Allocations per local keystroke on a pulled field whose checkpoint holds `size` groups.
+/// Allocations per local keystroke on a pulled field holding `size` groups.
 fn keystroke(size: usize) -> u64 {
-    let (checkpoint, _) = history(size);
+    let (lineage, logged, _) = history(size);
     let store = open(&format!("pull-merge-keystroke-{size}.db"));
     store
         .remote()
         .page()
-        .write(&page(Some(checkpoint), Vec::new()))
-        .expect("checkpoint page");
+        .write(&page(lineage, logged))
+        .expect("history page");
     let rows = parse_docs(
         &store
             .doc()
@@ -251,20 +270,20 @@ fn keystroke(size: usize) -> u64 {
     }
     let per_keystroke = (allocations() - started) / EFFECTS as u64;
     println!(
-        "cost matrix: pulled keystroke checkpoint={size} allocations_per_keystroke={per_keystroke}"
+        "cost matrix: pulled keystroke history={size} allocations_per_keystroke={per_keystroke}"
     );
     per_keystroke
 }
 
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release-only cost gate")]
-fn a_keystroke_on_a_pulled_field_costs_the_same_whatever_its_checkpoint_holds() {
+fn a_keystroke_on_a_pulled_field_costs_the_same_whatever_history_it_holds() {
     let small = keystroke(100);
     let medium = keystroke(1_000);
     let large = keystroke(10_000);
     assert!(
         large <= small.max(1) * 3,
-        "a keystroke grows with the checkpoint: 100={small} 1k={medium} 10k={large} allocations"
+        "a keystroke grows with the history: 100={small} 1k={medium} 10k={large} allocations"
     );
 }
 
@@ -274,7 +293,7 @@ fn pulled_history(count: usize) -> Vec<RemoteMergeEffect> {
     source
         .remote()
         .page()
-        .write(&page(None, Vec::new()))
+        .write(&page(PULLED, Vec::new()))
         .expect("the row");
     let local_id = source
         .id()
@@ -336,13 +355,13 @@ fn pending(size: usize) -> (u64, u64) {
     store
         .remote()
         .page()
-        .write(&page(None, Vec::new()))
+        .write(&page(PULLED, Vec::new()))
         .expect("the row");
     for chunk in effects.chunks(100) {
         store
             .remote()
             .page()
-            .write(&page(None, chunk.to_vec()))
+            .write(&page(PULLED, chunk.to_vec()))
             .expect("effect page");
     }
     let local_id = store
@@ -362,7 +381,7 @@ fn pending(size: usize) -> (u64, u64) {
     store
         .remote()
         .page()
-        .write(&page(None, vec![last]))
+        .write(&page(PULLED, vec![last]))
         .expect("one more group");
     (asked, store.work() - before)
 }

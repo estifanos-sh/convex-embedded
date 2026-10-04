@@ -83,14 +83,10 @@ impl MergeField {
         self.0.learned()
     }
 
-    /// Admit a checkpoint as a pull does: a state image installs into an empty field, and rebases
-    /// one that holds groups.
-    pub fn admit_checkpoint(
-        &mut self,
-        kind: MergeFieldKind,
-        bytes: &[u8],
-    ) -> Result<(), StorageError> {
-        self.0.admit_checkpoint(kind, bytes)
+    /// Admit a pulled state image as a pull does: it installs into an empty field, and rebases one
+    /// that holds groups.
+    pub fn admit_image(&mut self, kind: MergeFieldKind, image: &[u8]) -> Result<(), StorageError> {
+        self.0.admit_image(kind, image)
     }
 
     pub fn admit_hydrated(

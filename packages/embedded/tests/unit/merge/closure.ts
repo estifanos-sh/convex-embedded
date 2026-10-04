@@ -7,7 +7,7 @@ import { Fields } from "../../../src/component/merge/field";
 import { Rows } from "../../../src/component/merge/rows";
 import type { MutationCtx } from "../../../src/component/server";
 import { Frame, UNSCOPED_LINEAGE } from "../../../src/merge/frame";
-import { Clock, Context } from "../../../src/merge/clock";
+import { Context } from "../../../src/merge/clock";
 import { hex, unhex } from "../../../src/merge/identity";
 import { commitContext } from "../../testkit/commit";
 import { database } from "../../testkit/database";
@@ -130,51 +130,6 @@ describe("a group row without a root", () => {
       "map",
     ).judge([c0], new Set());
     expect(judged).toEqual({ unknown: true });
-  });
-});
-
-/**
- * A fold carries the stored clock over the tail it appends, and the next read restores that
- * clock beside the folded frames instead of replaying them. A tail group's cut must then be what
- * the closure law joins: a push standing on it is placed, and one omitting its ancestor refused.
- */
-describe("a clock extended over a folded tail", () => {
-  test("certifies a push whose heaviest head is a tail group from the restored clock", () => {
-    const CAROL = "000000000000000000000000000000c3";
-    const DAVE = "000000000000000000000000000000d4";
-    const a0 = Frame.decode(frame(ALICE, 0n, []));
-    const b0 = Frame.decode(frame(BOB, 0n, [{ actorId: ALICE, counter: 0n, height: 1n }]));
-    const checkpointed = new FieldEngine();
-    for (const each of [a0, b0]) checkpointed.import(each.bytes.slice().buffer, "doc");
-    const stored = checkpointed.exportClock();
-    const tail = Frame.decode(
-      frame(CAROL, 0n, [
-        { actorId: ALICE, counter: 0n, height: 1n },
-        { actorId: BOB, counter: 0n, height: 2n },
-      ]),
-    );
-    const clock = Clock.extend(stored, UNSCOPED_LINEAGE, [{ group: tail.group, height: 3n }]);
-    if (clock === undefined) throw new Error("the stored clock withholds nothing");
-    checkpointed.import(tail.bytes.slice().buffer, "doc");
-    const folded = checkpointed.snapshot();
-    if (folded === null) throw new Error("the fold fits one checkpoint");
-
-    const leaves = [
-      { actorId: ALICE, counter: 0n, height: 1n },
-      { actorId: BOB, counter: 0n, height: 2n },
-      { actorId: CAROL, counter: 0n, height: 3n },
-    ];
-    const restored = () => {
-      const engine = new FieldEngine();
-      engine.importCheckpoint(folded.slice().buffer, clock);
-      return engine;
-    };
-    const standing = Frame.decode(frame(DAVE, 0n, leaves));
-    expect(restored().admit("doc", [standing])).toMatchObject({
-      placed: [{ groupId: standing.group.id, height: 4n }],
-    });
-    const omitting = Frame.decode(frame(DAVE, 0n, [{ actorId: CAROL, counter: 0n, height: 3n }]));
-    expect(restored().admit("doc", [omitting])).toEqual({ refused: "contextMismatch" });
   });
 });
 

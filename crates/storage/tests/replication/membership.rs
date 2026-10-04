@@ -1,7 +1,6 @@
 //! Durable remote subscription membership and atomic snapshot reconciliation.
 
 use crate::support;
-use sha2::Digest;
 use storage::FieldAt;
 use storage::*;
 use support::*;
@@ -502,7 +501,7 @@ fn an_untracked_page_clears_the_previous_receipt() {
     );
 }
 
-fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
+fn text_history(text: &str) -> Vec<RemoteMergeEffect> {
     let source = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_source.db")
             .to_str()
@@ -541,24 +540,15 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
             &inserting("m-source"),
         )
         .unwrap();
-    // A checkpoint is the whole field, not one effect: the store's own materialization is what a
-    // server would have folded, and it is the only thing `admit_checkpoint` reads.
     let materialized = storage::testkit::export(&source, "issues", "source", &[])
         .unwrap()
         .into_iter()
         .find(|value| value.field == "body")
         .expect("the source row holds the body field");
-    // A checkpoint stands only on the lineage its groups name, so it is carried into the pulled
-    // field's lineage as a deployment's fold would be.
-    let bytes = storage::testkit::relineage(&materialized.bytes, [0x1c; 32]);
-    RemoteMergeCheckpoint {
-        hash: merge::bytes::hex(&sha2::Sha256::digest(&bytes)),
-        bytes,
-        through_cursor: None,
-    }
+    support::logged(&materialized.bytes, [0x1c; 32])
 }
 
-fn merge_pull(server_id: &str, checkpoint: &RemoteMergeCheckpoint, clock: f64) -> RemotePageWrite {
+fn merge_pull(server_id: &str, history: &[RemoteMergeEffect], clock: f64) -> RemotePageWrite {
     RemotePageWrite {
         subscription: "issues:merge:{}".into(),
         members: vec![member(server_id)],
@@ -582,8 +572,8 @@ fn merge_pull(server_id: &str, checkpoint: &RemoteMergeCheckpoint, clock: f64) -
             field: "body".into(),
             kind: MergeFieldKind::Text,
             lineage: [0x1c; 32],
-            checkpoint: Some(checkpoint.clone()),
-            effects: Vec::new(),
+            checkpoint: None,
+            effects: history.to_vec(),
             accepted_cursor: None,
             lazy: false,
         }],
@@ -593,7 +583,7 @@ fn merge_pull(server_id: &str, checkpoint: &RemoteMergeCheckpoint, clock: f64) -
     }
 }
 
-fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
+fn text_increment(history: &[RemoteMergeEffect]) -> RemoteMergeEffect {
     let source = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_increment_source.db")
             .to_str()
@@ -606,7 +596,7 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
     source
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, checkpoint, 1.0))
+        .write(&merge_pull(SERVER_ID, history, 1.0))
         .unwrap();
     let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
     let committed = source
@@ -643,7 +633,7 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
     }
 }
 
-fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect; 2] {
+fn text_increment_pair(history: &[RemoteMergeEffect]) -> [RemoteMergeEffect; 2] {
     let source = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_increment_pair_source.db")
             .to_str()
@@ -656,7 +646,7 @@ fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect
     source
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, checkpoint, 1.0))
+        .write(&merge_pull(SERVER_ID, history, 1.0))
         .unwrap();
     let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
     let commit = |index: i64, insert: String| {
@@ -701,7 +691,7 @@ fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect
 
 #[test]
 fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
-    let checkpoint = text_checkpoint("remote");
+    let history = text_history("remote");
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_import_versions.db")
             .to_str()
@@ -714,15 +704,14 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .write(&merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
 
-    let [mut first, mut second] = text_increment_pair(&checkpoint);
+    let [mut first, mut second] = text_increment_pair(&history);
     assert_ne!(first.effect_id, second.effect_id);
     first.cursor = "cursor:incremental:1".to_owned();
     second.cursor = "cursor:incremental:2".to_owned();
-    let mut page = merge_pull(SERVER_ID, &checkpoint, 1.0);
-    page.merge[0].checkpoint = None;
+    let mut page = merge_pull(SERVER_ID, &history, 1.0);
     page.merge[0].effects = vec![first, second];
     page.merge[0].accepted_cursor = Some("cursor:incremental:2".to_owned());
     store.remote().page().write(&page).unwrap();
@@ -734,14 +723,15 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
         .read(&FieldAt::new("issues", &local_id, "body"))
         .unwrap()
         .unwrap();
-    assert_eq!(manifest.version, 3);
+    // The field's baseline, then a version for each pulled group: the history's and the two after.
+    assert_eq!(manifest.version, i64::try_from(history.len()).unwrap() + 3);
 }
 
 /// The effects one hosted commit applied to a field share its commit timestamp as their cursor
 /// and travel together; a page carrying that run is ordered, not a protocol violation.
 #[test]
 fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
-    let checkpoint = text_checkpoint("remote");
+    let history = text_history("remote");
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_shared_cursor.db")
             .to_str()
@@ -754,14 +744,13 @@ fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .write(&merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
 
-    let [mut first, mut second] = text_increment_pair(&checkpoint);
+    let [mut first, mut second] = text_increment_pair(&history);
     first.cursor = "cursor:commit".to_owned();
     second.cursor = "cursor:commit".to_owned();
-    let mut page = merge_pull(SERVER_ID, &checkpoint, 1.0);
-    page.merge[0].checkpoint = None;
+    let mut page = merge_pull(SERVER_ID, &history, 1.0);
     page.merge[0].effects = vec![first, second];
     page.merge[0].accepted_cursor = Some("cursor:commit".to_owned());
     store.remote().page().write(&page).unwrap();
@@ -807,7 +796,7 @@ fn dropped_merge_schema() -> StoreSchema {
 /// it, and `record_pull_failure` would then hold the subscription until the manifest moved.
 #[test]
 fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_page_standing() {
-    let checkpoint = text_checkpoint("remote");
+    let history = text_history("remote");
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_dropped_field.db")
             .to_str()
@@ -821,7 +810,7 @@ fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .write(&merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
 
     let rows = rows(&store);
@@ -838,7 +827,7 @@ fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_
 
 #[test]
 fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
-    let checkpoint = text_checkpoint("remote");
+    let history = text_history("remote");
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_pending_delete.db")
             .to_str()
@@ -851,7 +840,7 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .write(&merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
 
@@ -875,7 +864,7 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
         "the optimistic delete keeps its remote id mapping until settlement",
     );
 
-    let repeated = merge_pull(SERVER_ID, &checkpoint, 2.0);
+    let repeated = merge_pull(SERVER_ID, &history, 2.0);
     store.remote().page().write(&repeated).unwrap();
 
     assert!(
@@ -894,8 +883,8 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
 /// that discloses it then brings the field's effects into that held, empty field.
 #[test]
 fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
-    let checkpoint = text_checkpoint("remote");
-    let update = text_increment(&checkpoint);
+    let history = text_history("remote");
+    let update = text_increment(&history);
 
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_lazy.db")
@@ -906,7 +895,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
-    let mut lazy = merge_pull(SERVER_ID, &checkpoint, 1.0);
+    let mut lazy = merge_pull(SERVER_ID, &history, 1.0);
     lazy.subscription = "issues:list:{}".into();
     lazy.merge = vec![RemoteMergeChange {
         table: "issues".into(),
@@ -951,7 +940,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     };
     assert!(refused.to_string().contains("not held"), "{refused}");
 
-    let mut disclosed = merge_pull(SERVER_ID, &checkpoint, 2.0);
+    let mut disclosed = merge_pull(SERVER_ID, &history, 2.0);
     disclosed.received_time = 20;
     disclosed.merge = vec![RemoteMergeChange {
         table: "issues".into(),
@@ -959,8 +948,8 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         field: "body".into(),
         kind: MergeFieldKind::Text,
         lineage: [0x1c; 32],
-        checkpoint: Some(checkpoint),
-        effects: vec![update],
+        checkpoint: None,
+        effects: history.iter().cloned().chain([update]).collect(),
         accepted_cursor: Some("cursor:incremental".to_owned()),
         lazy: false,
     }];
@@ -983,9 +972,46 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     assert_eq!(rows(&store)[0]["body"], "remoteA");
 }
 
+/// A pulled checkpoint is the deployment's state image, never the history behind it: a page whose
+/// checkpoint carries a field's frames is refused whole, and the store holds nothing it carried.
+#[test]
+fn a_pulled_checkpoint_of_frames_is_refused_and_lands_nothing() {
+    use sha2::Digest as _;
+    let history = text_history("remote");
+    let bytes = merge::checkpoint::Checkpoint::new(
+        history
+            .iter()
+            .map(|effect| effect.payload.as_slice())
+            .collect(),
+    )
+    .encode();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("membership_merge_frames_checkpoint.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    let mut page = merge_pull(SERVER_ID, &[], 1.0);
+    page.merge[0].checkpoint = Some(RemoteMergeCheckpoint {
+        hash: merge::bytes::hex(&sha2::Sha256::digest(&bytes)),
+        bytes,
+        through_cursor: None,
+    });
+    let refused = store
+        .remote()
+        .page()
+        .write(&page)
+        .expect_err("a checkpoint of frames is no state image");
+    assert!(refused.to_string().contains("malformed"), "{refused}");
+    assert_eq!(rows(&store), Vec::<serde_json::Value>::new());
+}
+
 #[test]
 fn first_remote_merge_cursor_is_written_with_its_manifest() {
-    let checkpoint = text_checkpoint("remote");
+    let history = text_history("remote");
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_initial_cursor.db")
             .to_str()
@@ -995,8 +1021,7 @@ fn first_remote_merge_cursor_is_written_with_its_manifest() {
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
-    let mut pull = merge_pull(SERVER_ID, &checkpoint, 1.0);
-    pull.merge[0].checkpoint = None;
+    let mut pull = merge_pull(SERVER_ID, &history, 1.0);
     pull.merge[0].accepted_cursor = Some("cursor:accepted".into());
     store.remote().page().write(&pull).unwrap();
 
@@ -1007,17 +1032,18 @@ fn first_remote_merge_cursor_is_written_with_its_manifest() {
         .read(&FieldAt::new("issues", &local_id, "body"))
         .unwrap()
         .unwrap();
-    assert_eq!(manifest.version, 1);
+    // The field's baseline, then a version for each group the history carries.
+    assert_eq!(manifest.version, i64::try_from(history.len()).unwrap() + 1);
     assert_eq!(manifest.accepted_cursor.as_deref(), Some("cursor:accepted"));
 }
 
 #[test]
 fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
-    let checkpoint = text_checkpoint("remote");
+    let history = text_history("remote");
     let path = storage::testkit::Scratch::path("remote-page-attempt-merge-frontier.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&merge_schema()).unwrap();
-    let first = merge_pull(SERVER_ID, &checkpoint, 1.0);
+    let first = merge_pull(SERVER_ID, &history, 1.0);
     let first_id = "a".repeat(64);
     store
         .remote()
@@ -1045,7 +1071,7 @@ fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
         .attempt()
         .write(&first.subscription, &second_id)
         .unwrap();
-    let mut invalid = merge_pull(SERVER_ID, &checkpoint, 2.0);
+    let mut invalid = merge_pull(SERVER_ID, &history, 2.0);
     invalid.members = vec![member("other")];
     invalid.projections.clear();
     invalid.merge.clear();
@@ -1139,7 +1165,7 @@ fn authored_lineage(store: &EmbeddedStore, row_id: &str) -> Result<[u8; 32], Sto
 
 #[test]
 fn a_pulled_field_adopts_the_disclosed_canonical_lineage_across_reopen() {
-    let checkpoint = text_checkpoint("remote");
+    let history = text_history("remote");
     let path = storage::testkit::Scratch::path("membership_canonical_lineage.db");
     let local_id = {
         let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
@@ -1147,7 +1173,7 @@ fn a_pulled_field_adopts_the_disclosed_canonical_lineage_across_reopen() {
         store
             .remote()
             .page()
-            .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+            .write(&merge_pull(SERVER_ID, &history, 1.0))
             .unwrap();
         let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
         assert_eq!(authored_lineage(&store, &local_id).unwrap(), [0x1c; 32]);
@@ -1190,7 +1216,7 @@ fn a_non_creator_writes_a_history_less_field_first_under_its_disclosed_canonical
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
-    let mut page = merge_pull(SERVER_ID, &text_checkpoint("unused"), 1.0);
+    let mut page = merge_pull(SERVER_ID, &text_history("unused"), 1.0);
     page.merge = vec![RemoteMergeChange {
         table: "issues".into(),
         document_id: SERVER_ID.into(),
@@ -1212,7 +1238,7 @@ fn a_non_creator_writes_a_history_less_field_first_under_its_disclosed_canonical
 /// key moves with it, and nothing is re-derived from the hosted id.
 #[test]
 fn a_reconciled_row_keeps_the_lineage_its_field_adopted() {
-    let checkpoint = text_checkpoint("remote");
+    let history = text_history("remote");
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_reconciled_lineage.db")
             .to_str()
@@ -1225,7 +1251,7 @@ fn a_reconciled_row_keeps_the_lineage_its_field_adopted() {
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .write(&merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
     let generated = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let proposed = "issues|000000000000400080000000000000ff";

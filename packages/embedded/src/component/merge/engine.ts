@@ -1,4 +1,3 @@
-import { WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
 import { record } from "../../lib/record";
 import { SEED_ACTOR, hex, compareBytes, unhex } from "../../merge/identity.js";
 import { compareText } from "../../merge/priority.js";
@@ -12,14 +11,7 @@ import { hostedError } from "../../lib/error";
 
 import { Clock, type Context, MAX_CHANGES, type Paths, type Witness } from "../../merge/clock.js";
 import { inadmissible } from "../../merge/inadmissible.js";
-import {
-  Checkpoint,
-  Frame,
-  ROOT,
-  UNSCOPED_LINEAGE,
-  Update,
-  decodeScalarText,
-} from "../../merge/frame.js";
+import { Frame, ROOT, UNSCOPED_LINEAGE, Update, decodeScalarText } from "../../merge/frame.js";
 import type { Materialized } from "../../merge/materialize.js";
 import type { InertReason } from "../../merge/binding.js";
 import type { ContainerKind, Group } from "../../merge/model.js";
@@ -358,33 +350,7 @@ export class FieldEngine implements History {
     return source;
   }
 
-  /**
-   * Import a checkpoint together with the clock it was folded with.
-   *
-   * Replaying a checkpoint re-derives every intermediate context root — 128 hashes per frame —
-   * only to rebuild the clock the fold already had. With the snapshot the frames are decoded and
-   * placed against the restored clock, and nothing is hashed. The snapshot is trusted only as far
-   * as the checkpoint it was stored beside: it must be taken from an engine holding exactly these
-   * frames, in this order, which is what {@link exportClock} after a fold guarantees.
-   */
-  importCheckpoint(bytes: ArrayBuffer, clock: ArrayBuffer | undefined): void {
-    if (clock === undefined || this.#held.size !== 0) {
-      this.import(bytes);
-      return;
-    }
-    const { frames } = Checkpoint.decode(FieldEngine.#source(bytes));
-    const restored = Clock.decode(
-      clock,
-      this.#lineage,
-      frames.map(({ group, root, witness }) => ({ id: group.id, root, witness })),
-    );
-    const working = this.#fork();
-    for (const frame of frames) working.#admit(frame, restored);
-    working.#clock = restored;
-    this.#adopt(working);
-  }
-
-  /** The clock over every group this field holds, for storing beside {@link snapshot}. */
+  /** The clock over every group this field holds. */
   exportClock(): ArrayBuffer {
     if (this.#withheld.size > 0)
       throw hostedError("EMBEDDED_INVARIANT", "A checkpoint's clock would withhold a group.");
@@ -400,14 +366,6 @@ export class FieldEngine implements History {
         ? []
         : [{ groupId: group.id, height, known, root: frame.root, context }];
     });
-  }
-
-  /** Every group this field holds, as one self-describing byte string; `null` when empty or past the wire bound. */
-  snapshot(): Uint8Array<ArrayBuffer> | null {
-    const frames = [...this.#held.values()].map(({ frame }) => frame);
-    const bytes = frames.reduce((total, frame) => total + frame.bytes.length + 4, 0);
-    if (bytes === 0 || bytes > WIRE_CHECKPOINT_MAX_BYTES) return null;
-    return new Checkpoint(frames).encode();
   }
 
   /**
@@ -544,11 +502,10 @@ export class FieldEngine implements History {
   }
 
   /**
-   * Place one frame, or hold it withheld while its context names work not placed. Against a
-   * `restored` clock the frame is placed where that clock already placed it. Each placement may
-   * complete a withheld group's context, so those are retried until none more resolve.
+   * Place one frame, or hold it withheld while its context names work not placed. Each placement
+   * may complete a withheld group's context, so those are retried until none more resolve.
    */
-  #admit(frame: Frame, restored?: Clock): void {
+  #admit(frame: Frame): void {
     const { group } = frame;
     if (!sameBytes(frame.lineage, this.#lineage)) refuse("foreignField");
     const existing = this.#held.get(group.id);
@@ -559,16 +516,9 @@ export class FieldEngine implements History {
       return;
     }
     this.#refused.delete(group.id);
-    const resolved =
-      restored === undefined ? this.#clock.advance(group, frame.root, frame.witness) : undefined;
+    const resolved = this.#clock.advance(group, frame.root, frame.witness);
     const dependencies =
-      restored === undefined
-        ? resolved === undefined || "refused" in resolved
-          ? undefined
-          : resolved.dependencies
-        : restored.height(group.id) === undefined
-          ? undefined
-          : frame.witness.named;
+      resolved === undefined || "refused" in resolved ? undefined : resolved.dependencies;
     this.#held.set(group.id, {
       known: knownOf(frame, nestingOf(group, this).creates),
       frame,
@@ -579,7 +529,7 @@ export class FieldEngine implements History {
       this.#withheld.add(group.id);
       return;
     }
-    if (restored === undefined && this.#withheld.size > 0) this.#release();
+    if (this.#withheld.size > 0) this.#release();
   }
 
   #release(): void {
@@ -614,13 +564,6 @@ export class FieldEngine implements History {
     copy.#withheld = new Set(this.#withheld);
     copy.#refused = new Map(this.#refused);
     return copy;
-  }
-
-  #adopt(working: FieldEngine): void {
-    this.#held = working.#held;
-    this.#clock = working.#clock;
-    this.#withheld = working.#withheld;
-    this.#refused = working.#refused;
   }
 
   /** Author one group into this working copy, so what follows stands on it. */

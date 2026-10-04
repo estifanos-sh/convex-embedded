@@ -147,7 +147,7 @@ describe("native merge verification", () => {
         },
       ],
     });
-    expect(engine.snapshot()).toBeNull();
+    expect(engine.groupHeights()).toEqual([]);
   });
 
   /**
@@ -180,7 +180,7 @@ describe("native merge verification", () => {
     const engine = new FieldEngine();
     const candidate = Frame.decode(await frame(unhex(ACTOR), 0n, [textInsert(null, "wrong root")]));
     expect(engine.admit("doc", [candidate])).toEqual({ refused: "containerKindMismatch" });
-    expect(engine.snapshot()).toBeNull();
+    expect(engine.groupHeights()).toEqual([]);
   });
 
   test("refuses a forged structural identity collision and admits an identical replay", async () => {
@@ -208,7 +208,7 @@ describe("native merge verification", () => {
         },
       ],
     });
-    expect(engine.snapshot()).toBeNull();
+    expect(engine.groupHeights()).toEqual([]);
   });
 
   test("refuses an initialization whose seed the field's kind cannot carry, rather than raising", async () => {
@@ -367,23 +367,8 @@ describe("native merge materialization", () => {
   });
 });
 
-describe("native merge checkpoints", () => {
+describe("native merge updates of several frames", () => {
   const actor = unhex(ACTOR);
-
-  test("carries the field's groups verbatim and reads back as the same field", async () => {
-    const engine = new FieldEngine();
-    engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
-    engine.import(buffer(await frame(actor, 1n, [textInsert(scalarId(actor, 0n, 0, 1), "!")])));
-    const snapshot = engine.snapshot();
-    expect(snapshot).not.toBeNull();
-
-    const reopened = new FieldEngine();
-    reopened.import(buffer(snapshot!));
-    expect(await reopened.materialize("text")).toBe("hi!");
-    // A checkpoint of the reopened field is the same bytes: it is the groups it folds, not a
-    // second encoding that could disagree with them.
-    expect(reopened.snapshot()).toEqual(snapshot);
-  });
 
   test("refuses a checkpoint whose framing runs past its end", () => {
     const engine = new FieldEngine();
@@ -400,10 +385,10 @@ describe("native merge checkpoints", () => {
     const next = await frame(actor, 1n, [{ type: "countAdd", address: null, delta: 2n }]);
     const collision = await frame(actor, 1n, [{ type: "countAdd", address: null, delta: 4n }]);
     engine.import(buffer(base));
-    const before = engine.snapshot();
+    const before = engine.groupHeights();
 
     expect(() => engine.import(buffer(checkpoint(next, collision)))).toThrow(/duplicateIdentity/);
-    expect(engine.snapshot()).toEqual(before);
+    expect(engine.groupHeights()).toEqual(before);
     expect(engine.materialize("count")).toBe(1);
   });
 
@@ -413,7 +398,7 @@ describe("native merge checkpoints", () => {
 
     engine.import(buffer(checkpoint(group, group)));
     expect(engine.materialize("count")).toBe(4);
-    expect(engine.snapshot()).toEqual(checkpoint(group));
+    expect(engine.groupHeights()).toHaveLength(1);
   });
 });
 

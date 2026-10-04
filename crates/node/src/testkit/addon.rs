@@ -768,7 +768,7 @@ pub fn testkit_field_rebase(stages: String) -> napi::Result<String> {
         field.admit(kind, &frame).map_err(storage_error)?;
     }
     field.value_json(kind).map_err(storage_error)?;
-    let (cost, rebased) = HEAP.measure(|| field.admit_checkpoint(kind, &second));
+    let (cost, rebased) = HEAP.measure(|| field.admit_image(kind, &second));
     rebased.map_err(storage_error)?;
     field
         .learn_encoded(kind, &learned_hex(&rest_taught)?)

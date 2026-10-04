@@ -668,3 +668,27 @@ pub(crate) fn insert_text(at: &str, text: &str) -> storage::MergeOperation {
         group: None,
     }
 }
+
+/// A field's stored frames as a deployment's log pages them to a replica pulling it: each frame
+/// one effect, carried to `lineage`, under ascending cursors below every other test cursor.
+pub(crate) fn logged(bytes: &[u8], lineage: [u8; 32]) -> Vec<storage::RemoteMergeEffect> {
+    use sha2::Digest as _;
+    let carried = storage::testkit::relineage(bytes, lineage);
+    let update = merge::Update::decode(&carried).expect("a field's stored frames");
+    update
+        .frames()
+        .iter()
+        .enumerate()
+        .map(|(at, frame)| {
+            let hash = merge::bytes::hex(&sha2::Sha256::digest(frame));
+            // An effect id names one effect across every field the store holds.
+            storage::RemoteMergeEffect {
+                learned: None,
+                effect_id: format!("logged:{hash}"),
+                cursor: format!("0:{at:08}"),
+                payload: frame.to_vec(),
+                hash,
+            }
+        })
+        .collect()
+}

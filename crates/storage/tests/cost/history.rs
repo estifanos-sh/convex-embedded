@@ -1,9 +1,8 @@
-//! A field's checkpoint costs its history linearly, never its square: exporting it (the
-//! materialization a revision or a hosted fold carries) and importing it from a pulled page, from
-//! 1x to 10x drawn history.
+//! A field's history costs its length linearly, never its square: exporting it (the
+//! materialization a revision carries) and pulling it as the deployment's log pages it, from 1x to
+//! 10x drawn history.
 
 use hegel::{generators as gs, tuples, Hegel, TestCase};
-use sha2::Digest;
 use storage::*;
 
 use crate::support;
@@ -90,7 +89,7 @@ fn written(name: &str, runs: &[(u8, String)], groups: usize) -> EmbeddedStore {
     store
 }
 
-fn page(checkpoint: RemoteMergeCheckpoint) -> RemotePageWrite {
+fn page(effects: Vec<RemoteMergeEffect>) -> RemotePageWrite {
     RemotePageWrite {
         subscription: "issues:merge".into(),
         members: vec![RemoteMember {
@@ -117,8 +116,8 @@ fn page(checkpoint: RemoteMergeCheckpoint) -> RemotePageWrite {
             field: "body".into(),
             kind: MergeFieldKind::Text,
             lineage: [0x1c; 32],
-            checkpoint: Some(checkpoint),
-            effects: Vec::new(),
+            checkpoint: None,
+            effects,
             accepted_cursor: None,
             lazy: false,
         }],
@@ -155,13 +154,9 @@ impl Spent {
     }
 }
 
-/// What exporting the field's checkpoint, then importing it into a fresh store, spends.
+/// What exporting the field, then pulling its history into a fresh store, spends.
 fn exchanged(case: usize, runs: &[(u8, String)], groups: usize) -> (Spent, Spent) {
-    let source = written(
-        &format!("checkpoint-source-{case}-{groups}.db"),
-        runs,
-        groups,
-    );
+    let source = written(&format!("history-source-{case}-{groups}.db"), runs, groups);
     let (export, materialized) = Spent::measure(&source, || {
         storage::testkit::export(&source, "issues", "source", &[]).expect("materialization")
     });
@@ -169,22 +164,16 @@ fn exchanged(case: usize, runs: &[(u8, String)], groups: usize) -> (Spent, Spent
         .into_iter()
         .find(|value| value.field == "body")
         .expect("body");
-    let target = open(&format!("checkpoint-target-{case}-{groups}.db"));
-    // Carried to the lineage the pulled page names, as the deployment scopes it.
-    let bytes = storage::testkit::relineage(&body.bytes, [0x1c; 32]);
-    let checkpoint = RemoteMergeCheckpoint {
-        hash: merge::bytes::hex(&sha2::Sha256::digest(&bytes)),
-        bytes,
-        through_cursor: None,
-    };
+    let target = open(&format!("history-target-{case}-{groups}.db"));
+    let effects = support::logged(&body.bytes, [0x1c; 32]);
     let (import, written) =
-        Spent::measure(&target, || target.remote().page().write(&page(checkpoint)));
-    written.expect("checkpoint page");
+        Spent::measure(&target, || target.remote().page().write(&page(effects)));
+    written.expect("history page");
     (export, import)
 }
 
 #[test]
-fn a_checkpoint_exports_and_imports_linearly_at_1x_and_10x_history() {
+fn a_field_exports_and_pulls_its_history_linearly_at_1x_and_10x() {
     let mut case = 0;
     Hegel::new(|tc: TestCase| {
         let runs = tc.draw(
@@ -199,16 +188,16 @@ fn a_checkpoint_exports_and_imports_linearly_at_1x_and_10x_history() {
         let (export_one, import_one) = exchanged(case, &runs, 40);
         let (export_ten, import_ten) = exchanged(case, &runs, 400);
         eprintln!(
-            "CHECKPOINT export 40={export_one:?} 400={export_ten:?}; import 40={import_one:?} \
+            "HISTORY export 40={export_one:?} 400={export_ten:?}; import 40={import_one:?} \
              400={import_ten:?}"
         );
         assert!(
             export_ten.linear(export_one),
-            "a checkpoint export grew faster than its history: {export_one:?}, then {export_ten:?}"
+            "an export grew faster than its history: {export_one:?}, then {export_ten:?}"
         );
         assert!(
             import_ten.linear(import_one),
-            "a checkpoint import grew faster than its history: {import_one:?}, then {import_ten:?}"
+            "a history pull grew faster than its history: {import_one:?}, then {import_ten:?}"
         );
     })
     .settings(

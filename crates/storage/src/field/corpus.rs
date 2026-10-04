@@ -1,5 +1,5 @@
-//! An attempt after an admitted prefix through one device ingest path — pull admission,
-//! checkpoint import, or hydration — reported as the outcome the ingest verdict property judges
+//! An attempt after an admitted prefix through one device ingest path — pull admission or
+//! hydration — reported as the outcome the ingest verdict property judges
 //! alike on every path in both languages.
 
 use serde_json::{json, Value};
@@ -7,14 +7,9 @@ use serde_json::{json, Value};
 use super::MergeField;
 use crate::types::MergeFieldKind;
 
-fn checkpoint(frames: &[Vec<u8>]) -> Vec<u8> {
-    merge::checkpoint::Checkpoint::new(frames.iter().map(Vec::as_slice).collect()).encode()
-}
-
 #[derive(Clone, Copy)]
 enum Path {
     Pull,
-    Checkpoint,
     Hydrate,
 }
 
@@ -22,44 +17,38 @@ impl Path {
     fn decode(name: &str) -> Option<Self> {
         match name {
             "pull" => Some(Self::Pull),
-            "checkpoint" => Some(Self::Checkpoint),
             "hydrate" => Some(Self::Hydrate),
             _ => None,
         }
     }
 
-    /// Admit the accepted history, one earlier update per group, or the checkpoint that folds it.
+    /// Admit the accepted history, one earlier update per group.
     fn history(
         self,
         field: &mut MergeField,
         kind: MergeFieldKind,
         frames: &[Vec<u8>],
     ) -> Result<(), crate::StorageError> {
-        match self {
-            Self::Checkpoint => field.admit_checkpoint(kind, &checkpoint(frames)),
-            Self::Pull | Self::Hydrate => frames
-                .iter()
-                .try_for_each(|frame| self.update(field, kind, frame)),
-        }
+        frames
+            .iter()
+            .try_for_each(|frame| self.update(field, kind, frame))
     }
 
     /// Admit an attempt as the one update it travels as: a frame, or a container of its frames.
     /// A hydration replays only frames the store verified when it first held them, so bytes from
     /// elsewhere reach a hydrating field through admission, and the hydration is `reopened`.
     fn attempt(
-        self,
         field: &mut MergeField,
         kind: MergeFieldKind,
         frames: &[Vec<u8>],
     ) -> Result<(), crate::StorageError> {
-        let path = match self {
-            Self::Hydrate => Self::Pull,
-            path => path,
-        };
-        match (path, frames) {
-            (Self::Checkpoint, frames) => field.admit_checkpoint(kind, &checkpoint(frames)),
-            (_, [frame]) => path.update(field, kind, frame),
-            (_, frames) => path.update(field, kind, &checkpoint(frames)),
+        match frames {
+            [frame] => field.admit(kind, frame),
+            frames => field.admit(
+                kind,
+                &merge::checkpoint::Checkpoint::new(frames.iter().map(Vec::as_slice).collect())
+                    .encode(),
+            ),
         }
     }
 
@@ -71,7 +60,7 @@ impl Path {
     ) -> Result<(), crate::StorageError> {
         match self {
             Self::Hydrate => field.admit_hydrated(kind, update),
-            Self::Pull | Self::Checkpoint => field.admit(kind, update),
+            Self::Pull => field.admit(kind, update),
         }
     }
 }
@@ -81,8 +70,7 @@ fn read(field: &MergeField, kind: MergeFieldKind) -> Result<Value, String> {
     super::merge_doc_value(field, kind, None).map_err(|error| error.to_string())
 }
 
-/// Admit `accepted` then `attempt` into a fresh field through `path` (`pull`, `checkpoint` or
-/// `hydrate`), and report `{admission, code?, before, after, reopened, inert}`: `reopened` is the
+/// Admit `accepted` then `attempt` into a fresh field through `path` (`pull` or `hydrate`), and report `{admission, code?, before, after, reopened, inert}`: `reopened` is the
 /// field hydrated again from exactly what it holds, and `inert` lists the reasons it names. A
 /// history that cannot be staged at all is `{error}`.
 pub(crate) fn attempt(kind: &str, path: &str, accepted: &[Vec<u8>], attempt: &[Vec<u8>]) -> Value {
@@ -101,7 +89,7 @@ pub(crate) fn attempt(kind: &str, path: &str, accepted: &[Vec<u8>], attempt: &[V
         Err(error) => return json!({ "error": format!("accepted prefix unreadable: {error}") }),
     };
     let mut working = field.fork();
-    let admitted = path.attempt(&mut working, kind, attempt);
+    let admitted = Path::attempt(&mut working, kind, attempt);
     if admitted.is_ok() {
         field = working;
     }

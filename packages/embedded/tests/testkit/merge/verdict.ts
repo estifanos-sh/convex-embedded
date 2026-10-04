@@ -203,27 +203,4 @@ export const hostedPaths: readonly Path[] = [
       };
     },
   },
-  {
-    name: "checkpoint",
-    async run(production) {
-      const { field, accepted, attempt } = production;
-      const engine = new FieldEngine();
-      if (accepted.length > 0)
-        engine.importCheckpoint(container(bytes(accepted)).buffer, undefined);
-      const before = readable(() => engine.materialize(field));
-      if ("error" in before) return `accepted prefix unreadable: ${before.error}`;
-      const admitted = readable(() =>
-        engine.importCheckpoint(container(bytes(attempt)).buffer, undefined),
-      );
-      const after = readable(() => engine.materialize(field));
-      if ("error" in after) return `field unreadable after the attempt: ${after.error}`;
-      return {
-        admission: "error" in admitted ? "refused" : "admitted",
-        before: before.value,
-        after: after.value,
-        code: "error" in admitted ? admitted.code : undefined,
-        inert: engine.inert(field).map(({ reason }) => reason),
-      };
-    },
-  },
 ];

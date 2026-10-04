@@ -27,7 +27,7 @@ fail-fast = true
 slow-timeout = { period = "60s", terminate-after = 3 }
 
 [profile.mutants-cost]
-default-filter = "not (test(/^scale::|walk::warm_tree_reads|walk::cold_disjoint|a_late_concurrent_insert_does_not_walk|two_visible_scalars_skip_a_growing|stable_position_select_and_identity_reads|replaying_a_history_costs|allocations|_bench/) | (binary(cost) & test(/^(pull|sequence|checkpoint)::/)))"
+default-filter = "not (test(/^scale::|walk::warm_tree_reads|walk::cold_disjoint|a_late_concurrent_insert_does_not_walk|two_visible_scalars_skip_a_growing|stable_position_select_and_identity_reads|replaying_a_history_costs|allocations|_bench/) | (binary(cost) & test(/^(pull|sequence|history)::/)))"
 fail-fast = true
 slow-timeout = { period = "60s", terminate-after = 3 }
 

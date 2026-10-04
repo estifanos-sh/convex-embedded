@@ -21,7 +21,6 @@ use crate::support;
 
 use hegel::{generators as gs, TestCase};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use storage::*;
 use support::*;
 
@@ -142,18 +141,12 @@ fn author(store: &EmbeddedStore, row: &str, commands: &Value) -> Vec<MergeWireOp
     .merge_ops
 }
 
-fn carried(bytes: &[u8]) -> RemoteMergeCheckpoint {
-    let bytes = storage::testkit::relineage(bytes, [0x1c; 32]);
-    RemoteMergeCheckpoint {
-        hash: merge::bytes::hex(&Sha256::digest(&bytes)),
-        bytes,
-        through_cursor: None,
-    }
-}
+/// The base a device already pulled: a later page carries only what follows it.
+const HELD: (Vec<RemoteMergeEffect>, Vec<RemoteMergeEffect>) = (Vec::new(), Vec::new());
 
-/// The shared starting point, a deployment's fold: a body of "base", and a document
+/// The shared starting point, the deployment's log of it: a body of "base", and a document
 /// whose `list` is an empty sequence and whose `tree` holds `SHARED` nodes at its top.
-fn base() -> (RemoteMergeCheckpoint, RemoteMergeCheckpoint) {
+fn base() -> (Vec<RemoteMergeEffect>, Vec<RemoteMergeEffect>) {
     let origin = store("divergence_origin.db");
     origin
         .id()
@@ -222,7 +215,10 @@ fn base() -> (RemoteMergeCheckpoint, RemoteMergeCheckpoint) {
             .bytes
             .clone()
     };
-    (carried(&bytes("body")), carried(&bytes("doc")))
+    (
+        support::logged(&bytes("body"), [0x1c; 32]),
+        support::logged(&bytes("doc"), [0x1c; 32]),
+    )
 }
 
 struct Order {
@@ -232,7 +228,7 @@ struct Order {
 
 fn change(
     field: &str,
-    checkpoint: &RemoteMergeCheckpoint,
+    base: &[RemoteMergeEffect],
     kind: MergeFieldKind,
     effects: &[RemoteMergeEffect],
 ) -> RemoteMergeChange {
@@ -242,14 +238,18 @@ fn change(
         field: field.into(),
         kind,
         lineage: [0x1c; 32],
-        checkpoint: Some(checkpoint.clone()),
-        effects: effects.to_vec(),
-        accepted_cursor: effects.last().map(|effect| effect.cursor.clone()),
+        checkpoint: None,
+        effects: base.iter().chain(effects).cloned().collect(),
+        accepted_cursor: base
+            .iter()
+            .chain(effects)
+            .last()
+            .map(|effect| effect.cursor.clone()),
         lazy: false,
     }
 }
 
-fn page(base: &(RemoteMergeCheckpoint, RemoteMergeCheckpoint), order: &Order) -> RemotePageWrite {
+fn page(base: &(Vec<RemoteMergeEffect>, Vec<RemoteMergeEffect>), order: &Order) -> RemotePageWrite {
     RemotePageWrite {
         subscription: "issues:merge:{}".into(),
         members: vec![RemoteMember {
@@ -806,9 +806,11 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     // device, and admits every one; its handler rejects the owner's group at `denied_at`, and
     // with it every later group of its author's branch, each of which names it in its causal past.
     let mut deployment = storage::testkit::field::MergeField::default().scoped([0x1c; 32]);
-    deployment
-        .admit(MergeFieldKind::Doc, &base.1.bytes)
-        .unwrap();
+    for effect in &base.1 {
+        deployment
+            .admit(MergeFieldKind::Doc, &effect.payload)
+            .unwrap();
+    }
     let mut acknowledged_doc: Vec<&MergeWireOp> = Vec::new();
     let mut refusals = Vec::new();
     for (device, ops) in doc.iter().enumerate() {
@@ -858,13 +860,16 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     let groups = order.body.len() + order.doc.len();
     let before = HEAP.process().blocks;
     for store in &stores {
-        store.remote().page().write(&page(&base, &order)).unwrap();
+        store.remote().page().write(&page(&HELD, &order)).unwrap();
     }
     let allocations = HEAP.process().blocks - before;
 
-    let acknowledged: std::collections::BTreeSet<&str> = acknowledged_doc
+    // The deployment's log holds the base it shipped every device before what it acknowledged.
+    let acknowledged: std::collections::BTreeSet<&str> = base
+        .1
         .iter()
-        .map(|op| op.effect_id.as_str())
+        .map(|effect| effect.effect_id.as_str())
+        .chain(acknowledged_doc.iter().map(|op| op.effect_id.as_str()))
         .collect();
     let reference_doc = Held::read(&stores[0], &row, "doc");
     let reference_inert = inert(&stores[0], &row);
@@ -1090,7 +1095,7 @@ fn import_cost(size: usize) -> (u64, u64, u64) {
         let target = store(&format!("divergence_import_{name}_{size}.db"));
         target.remote().page().write(&page(&base, &empty)).unwrap();
         let before = HEAP.process().blocks;
-        target.remote().page().write(&page(&base, &order)).unwrap();
+        target.remote().page().write(&page(&HELD, &order)).unwrap();
         (HEAP.process().blocks - before) / u64::try_from(size).unwrap()
     };
     let body_cost = measure(

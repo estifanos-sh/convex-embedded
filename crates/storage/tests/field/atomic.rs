@@ -1,16 +1,17 @@
-//! A checkpoint is admitted whole or not at all, whatever container kinds its groups write.
+//! A pulled update of several groups is admitted whole or not at all, whatever container kinds
+//! its groups write.
 
 use crate::support;
 use hegel::{generators as gs, TestCase};
 use serde_json::Value;
 
-/// After any drawn document history's admitted prefix, a checkpoint carrying the rest with one
+/// After any drawn document history's admitted prefix, one pulled update carrying the rest with one
 /// drawn group's context root forged is refused, and the field reads, and reopens, exactly as the
-/// prefix left it: none of the forged group's predecessors in the checkpoint lands. The same
-/// checkpoint unforged is admitted. Each drawn history publishes and edits containers of one drawn
-/// kind, so every kind's operations ride in a refused checkpoint.
+/// prefix left it: none of the forged group's predecessors in the update lands. The same update
+/// unforged is admitted. Each drawn history publishes and edits containers of one drawn kind, so
+/// every kind's operations ride in a refused update.
 #[test]
-fn a_checkpoint_with_one_inadmissible_group_lands_none_of_its_groups() {
+fn an_update_with_one_inadmissible_group_lands_none_of_its_groups() {
     hegel::Hegel::new(|tc: TestCase| {
         let kind = support::history::kind(&tc);
         let frames = support::history::frames(&tc, kind, [0; 32]);
@@ -28,7 +29,7 @@ fn a_checkpoint_with_one_inadmissible_group_lands_none_of_its_groups() {
         let mut forged = rest.to_vec();
         let root = merge::Prelude::offset("contextRoot").unwrap();
         forged[forged_at][root] ^= tc.draw(gs::integers::<u8>().min_value(1));
-        let outcome = storage::testkit::semantic_attempt("doc", "checkpoint", accepted, &forged);
+        let outcome = storage::testkit::semantic_attempt("doc", "pull", accepted, &forged);
         if outcome["error"]
             .as_str()
             .is_some_and(|error| error.starts_with("accepted prefix refused"))
@@ -42,7 +43,7 @@ fn a_checkpoint_with_one_inadmissible_group_lands_none_of_its_groups() {
             outcome["reopened"], outcome["before"],
             "{kind:?}: {outcome}"
         );
-        let clean = storage::testkit::semantic_attempt("doc", "checkpoint", accepted, rest);
+        let clean = storage::testkit::semantic_attempt("doc", "pull", accepted, rest);
         assert_eq!(clean["admission"], "admitted", "{kind:?}: {clean}");
     })
     .settings(support::settings(120))

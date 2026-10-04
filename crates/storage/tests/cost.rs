@@ -9,8 +9,6 @@ mod backlog;
 mod batch;
 #[path = "cost/blocks.rs"]
 mod blocks;
-#[path = "cost/checkpoint.rs"]
-mod checkpoint;
 #[path = "cost/detail.rs"]
 mod detail;
 #[path = "cost/dirty.rs"]
@@ -19,6 +17,8 @@ mod dirty;
 mod edges;
 #[path = "cost/files.rs"]
 mod files;
+#[path = "cost/history.rs"]
+mod history;
 #[path = "cost/identity.rs"]
 mod identity;
 #[path = "cost/inert.rs"]

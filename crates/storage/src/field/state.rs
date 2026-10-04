@@ -897,8 +897,22 @@ impl MergeField {
         }
     }
 
-    /// Admit a checkpoint: frames the deployment folded and placed. They arrived from elsewhere, so
-    /// each root must resolve from its witness as the frame places.
+    /// Stand this field on a pulled state image: install it into an empty field, or rebase one that
+    /// holds groups onto it. A pull carries the deployment's state, never the history behind it,
+    /// so nothing is replayed but the held groups past the image's cut.
+    pub(crate) fn admit_image(
+        &mut self,
+        kind: MergeFieldKind,
+        image: &[u8],
+    ) -> Result<(), StorageError> {
+        if !self.is_empty() {
+            return self.rebase(kind, image, &[]);
+        }
+        self.install_image(kind, image)
+    }
+
+    /// Admit a field's own stored bytes, as [`Self::checkpoint_bytes`] spells them: its frames, or
+    /// the image it stands on and the frames since. Each frame's root is judged as it places.
     pub(crate) fn admit_checkpoint(
         &mut self,
         kind: MergeFieldKind,

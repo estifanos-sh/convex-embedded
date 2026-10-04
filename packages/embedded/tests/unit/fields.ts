@@ -13,7 +13,6 @@ const engines = vi.hoisted(() => {
   const created: string[] = [];
   let materialized = 0;
   /** The clock each checkpoint import was handed, `undefined` for a checkpoint folded without one. */
-  const clocks: unknown[] = [];
   /**
    * The real engine each fake shadows, so a structural placement is judged by the product's
    * admission: bytes a plumbing test invents never decode, and only real frames reach it.
@@ -24,7 +23,6 @@ const engines = vi.hoisted(() => {
       replay: Function;
       import: Function;
       groupHeights: () => unknown[];
-      snapshot: () => Uint8Array | null;
     };
   } = {};
   function FieldEngine(lineage?: Uint8Array) {
@@ -51,12 +49,6 @@ const engines = vi.hoisted(() => {
         bytes += source.byteLength;
         shadow(() => inner?.replay(source));
       },
-      importCheckpoint(source: ArrayBuffer, clock: unknown) {
-        clocks.push(clock);
-        sources += 1;
-        bytes += source.byteLength;
-        shadow(() => inner?.replay(source));
-      },
       exportClock: () => EMPTY_CLOCK,
       // A placed group's id is its author's actor and a counter, as the wire spells it.
       verify: async (request: { actorId: string }) => {
@@ -74,14 +66,13 @@ const engines = vi.hoisted(() => {
         return { groupId, height: 1n, known, root: "", context };
       },
       groupHeights: () => inner?.groupHeights() ?? [],
-      snapshot: () => inner?.snapshot() ?? new Uint8Array([sources, bytes]),
       materialize: () => {
         materialized += 1;
         return { sources, bytes };
       },
     };
   }
-  return { created, clocks, real, FieldEngine, materialized: () => materialized };
+  return { created, real, FieldEngine, materialized: () => materialized };
 });
 
 vi.mock("../../src/component/merge/engine", async (importOriginal) => {

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 
-import { FieldEngine } from "../../../src/component/merge/engine";
 import { concat } from "../../../src/merge/identity";
 import type { AuthoredOperation } from "../../../src/merge/operation";
 import { ACTOR, OTHER, engineOf, frame, operationId } from "../../testkit/merge/group";
@@ -43,16 +42,11 @@ describe("a hosted field keeps working after a poison group lands", () => {
     ],
   );
 
-  test("a self-republishing insert reads as null, survives a checkpoint, and blocks nothing", () => {
+  test("a self-republishing insert reads as null and blocks nothing", () => {
     const engine = engineOf(published, cycle);
     expect(engine.materialize("doc")).toEqual({ list: [null] });
-    const snapshot = engine.snapshot();
-    if (snapshot === null) throw new Error("a field holding groups has a snapshot");
-    const restored = new FieldEngine();
-    restored.importCheckpoint(snapshot.slice().buffer, engine.exportClock());
-    expect(restored.materialize("doc")).toEqual({ list: [null] });
-    restored.import(later.bytes.slice().buffer);
-    expect(restored.materialize("doc")).toEqual({ list: [null], title: "kept" });
+    engine.import(later.bytes.slice().buffer);
+    expect(engine.materialize("doc")).toEqual({ list: [null], title: "kept" });
   });
 
   const text = operationId(ACTOR, 0n, 0);

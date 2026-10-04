@@ -286,36 +286,25 @@ fn validate_pull_merge_change(
     pull_groups_in_scope(change)
 }
 
-/// Every group a pulled checkpoint or tail carries names the change's lineage; one naming another
-/// lineage was authored for another field.
+/// A pulled checkpoint is a state image, and it and every group its tail carries name the change's
+/// lineage; one naming another lineage was authored for another field.
 fn pull_groups_in_scope(change: &crate::types::RemoteMergeChange) -> Result<(), StorageError> {
     let malformed =
         || StorageError::Unsatisfiable("remote pull carries a malformed group".to_owned());
-    let checkpoint = match change.checkpoint.as_ref() {
-        // A state image names its lineage once, for every group it carries.
-        Some(image) if image.bytes.first() == Some(&merge::image::IMAGE_TAG) => {
-            let image = merge::image::Image::decode(&image.bytes).map_err(|_| malformed())?;
-            if image.lineage != change.lineage {
-                return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
-            }
-            None
+    // A pulled checkpoint is a state image, which names its lineage once for every group it holds.
+    if let Some(checkpoint) = change.checkpoint.as_ref() {
+        let image = merge::image::Image::decode(&checkpoint.bytes).map_err(|_| malformed())?;
+        if image.lineage != change.lineage {
+            return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
         }
-        checkpoint => checkpoint
-            .map(|checkpoint| merge::checkpoint::Checkpoint::decode(&checkpoint.bytes))
-            .transpose()
-            .map_err(|_| malformed())?,
-    };
+    }
     let effects = change
         .effects
         .iter()
         .map(|effect| merge::Update::decode(&effect.payload))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| malformed())?;
-    let frames = checkpoint
-        .iter()
-        .flat_map(|checkpoint| checkpoint.frames().iter().copied())
-        .chain(effects.iter().flat_map(merge::Update::frames));
-    for frame in frames {
+    for frame in effects.iter().flat_map(merge::Update::frames) {
         let group = merge::decode_group(frame).map_err(|_| malformed())?;
         if group.lineage != change.lineage {
             return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
@@ -516,7 +505,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         let before = materialized.fork();
-        materialized.admit_checkpoint(manifest.kind, &checkpoint.bytes)?;
+        materialized.admit_image(manifest.kind, &checkpoint.bytes)?;
         self.merge_checkpoint_learn(&checkpoint.at(), materialized)?;
         manifest.checkpoint = Some(reference);
         if !state.new {
