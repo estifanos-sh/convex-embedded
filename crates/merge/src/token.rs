@@ -42,6 +42,37 @@ impl IdentityKind {
     }
 }
 
+/// Why a token does not name an identity, group or position of the scope it is spent in. A
+/// token is the caller's input, so its refusal is an invalid argument, never an admission
+/// verdict; `foreignEpoch` shares its spelling with the admission code for a group of another
+/// epoch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TokenRefusal {
+    /// Its key does not seal its bytes, or its bytes name no identity or position.
+    UnknownIdentity,
+    /// Its key does not seal its bytes, or its bytes name no group.
+    UnknownGroup,
+    /// It was minted for another field's lineage, or a position for another container.
+    ScopeMismatch,
+    /// It was minted at another epoch of this field.
+    ForeignEpoch,
+    /// It names an identity or position of another kind.
+    WrongIdentityKind,
+}
+
+impl TokenRefusal {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::UnknownIdentity => "unknownIdentity",
+            Self::UnknownGroup => "unknownGroup",
+            Self::ScopeMismatch => "scopeMismatch",
+            Self::ForeignEpoch => "foreignEpoch",
+            Self::WrongIdentityKind => "wrongIdentityKind",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupTokenValue {
     pub field_lineage_key: [u8; 32],
@@ -417,18 +448,15 @@ impl PositionTokenValue {
         epoch: u64,
         container: &PositionContainer,
         kind: PositionKind,
-    ) -> Result<(), String> {
-        if &self.field_lineage_key != lineage_key {
-            return Err("position lineage differs".to_owned());
+    ) -> Result<(), TokenRefusal> {
+        if &self.field_lineage_key != lineage_key || &self.container != container {
+            return Err(TokenRefusal::ScopeMismatch);
         }
         if self.epoch != epoch {
-            return Err("position epoch differs".to_owned());
-        }
-        if &self.container != container {
-            return Err("position container differs".to_owned());
+            return Err(TokenRefusal::ForeignEpoch);
         }
         if self.kind != kind {
-            return Err("position kind differs".to_owned());
+            return Err(TokenRefusal::WrongIdentityKind);
         }
         Ok(())
     }

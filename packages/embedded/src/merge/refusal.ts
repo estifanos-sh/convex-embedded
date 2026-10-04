@@ -79,3 +79,25 @@ export const ADMISSION_CODES = [
  * @public
  */
 export type AdmissionCode = (typeof ADMISSION_CODES)[number];
+
+/**
+ * Why a token names nothing in the field and epoch it was spent in, as `crates/merge/src/token.rs`
+ * spells it. A token is the caller's input, so it is refused as `EMBEDDED_INVALID_ARGUMENT`, never
+ * as an admission verdict; `foreignEpoch` shares its spelling with the admission code for a group
+ * of another epoch.
+ */
+export const TOKEN_CODES = [
+  "foreignEpoch",
+  "scopeMismatch",
+  "unknownGroup",
+  "unknownIdentity",
+  "wrongIdentityKind",
+] as const;
+
+/**
+ * The token law an `EMBEDDED_INVALID_ARGUMENT` broke: an `EmbeddedError`'s `refusal` on the
+ * device, and a `ConvexError`'s `data.refusal` on the deployment.
+ *
+ * @public
+ */
+export type TokenCode = (typeof TOKEN_CODES)[number];

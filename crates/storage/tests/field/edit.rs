@@ -222,7 +222,10 @@ fn a_plan_naming_another_fields_identity_is_an_invalid_argument() {
     }]))])
     .expect_err("another field's identity");
     assert_eq!(refused.code(), "EMBEDDED_INVALID_ARGUMENT");
-    assert!(refused.to_string().contains("scopeMismatch"));
+    assert!(matches!(
+        refused,
+        StorageError::Token(merge::token::TokenRefusal::ScopeMismatch)
+    ));
 }
 
 fn request(field: &str, kind: MergeFieldKind) -> MergeFieldAuthorRequest {

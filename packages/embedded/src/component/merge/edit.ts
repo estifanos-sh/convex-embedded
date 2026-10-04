@@ -1,7 +1,7 @@
 import { unbase64 } from "../../lib/base64";
 import { ConvexError } from "convex/values";
 
-import { hostedError } from "../../lib/error";
+import { hostedError, tokenRefused } from "../../lib/error";
 import { record } from "../../lib/record";
 import { ROOT, decodeScalarText, operationText, type Frame } from "../../merge/frame";
 import { operationAdmits } from "./engine";
@@ -316,17 +316,19 @@ export class Edit {
   #token(wire: unknown, kind: TokenKind): Uint8Array {
     const token = record(wire);
     const named = Token.decode({ bytes: this.#bytes(token?.bytes), key: this.#text(token?.key) });
-    if (named === undefined) throw invalid("An edit names a forged identity.");
+    if (named === undefined)
+      throw tokenRefused("unknownIdentity", "An edit names a forged identity.");
     this.#scoped(named.scope);
-    if (named.kind !== kind) throw invalid(`An edit's identity is not a ${kind}.`);
+    if (named.kind !== kind)
+      throw tokenRefused("wrongIdentityKind", `An edit's identity is not a ${kind}.`);
     return named.raw;
   }
 
   #scoped(scope: Scope): void {
     if (compareBytes(scope.lineage, this.scope.lineage) !== 0)
-      throw invalid("An edit names an identity of another field: scopeMismatch.");
+      throw tokenRefused("scopeMismatch", "An edit names an identity of another field.");
     if (scope.epoch !== this.scope.epoch)
-      throw invalid("An edit names an identity of another epoch: staleEpoch.");
+      throw tokenRefused("foreignEpoch", "An edit names an identity of another epoch.");
   }
 
   /** The container a command addresses: `null` for the root. */

@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use merge::checkpoint::CausalScope;
 use merge::engine::MaterializedTextScalar;
-use merge::token::{GroupTokenValue, IdentityKind, IdentityTokenValue};
+use merge::token::{
+    GroupTokenValue, IdentityKind, IdentityTokenValue, PositionContainer, PositionKind,
+    PositionTokenValue, TokenRefusal,
+};
 use merge::{AuthoredOperation, Engine};
 use serde_json::Value as JsonValue;
 
@@ -179,12 +182,22 @@ impl crate::MergeToken {
         &self,
         scope: CausalScope,
         kind: IdentityKind,
-    ) -> Result<IdentityTokenValue, String> {
+    ) -> Result<IdentityTokenValue, TokenRefusal> {
         self.identity(scope, kind)
     }
 
     /// The group this token names at `scope`, or the refusal it draws.
-    pub fn group_at(&self, scope: CausalScope) -> Result<GroupTokenValue, String> {
+    pub fn group_at(&self, scope: CausalScope) -> Result<GroupTokenValue, TokenRefusal> {
         self.group(scope)
+    }
+
+    /// The position this token names in `container` at `scope`, or the refusal it draws.
+    pub fn position_at(
+        &self,
+        scope: CausalScope,
+        container: &PositionContainer,
+        kind: PositionKind,
+    ) -> Result<PositionTokenValue, TokenRefusal> {
+        self.position(scope, container, kind)
     }
 }

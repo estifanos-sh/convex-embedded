@@ -4,6 +4,7 @@ import {
   EMBEDDED_ERROR_CODES,
   EmbeddedError,
   EmbeddedHostedWriteIndeterminateError,
+  hostedFailure,
   IndeterminateMutationError,
   MutationRejectedError,
   StoreEndedError,
@@ -11,6 +12,8 @@ import {
   storageError,
 } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
+import { TOKEN_CODES } from "../../src/merge/refusal";
+import { Failure } from "../../src/runtime/failure";
 import { connectionError } from "../../src/runtime/connection";
 import { Reader } from "../../src/storage/reader";
 import { Writer } from "../../src/storage/writer";
@@ -61,6 +64,38 @@ test("a store's admission refusal surfaces with the deployment's typed refusal",
   const unknown = new Error("[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused ???");
   // A marker naming no law is still the typed code, never an untyped error.
   expect(storageError(unknown)).toMatchObject({ code: "EMBEDDED_INADMISSIBLE", cause: unknown });
+});
+
+test("a refused token is an invalid argument carrying its typed refusal across every boundary", () => {
+  for (const refusal of TOKEN_CODES) {
+    const refused = storageError(
+      new Error(
+        `[convex-embedded:EMBEDDED_INVALID_ARGUMENT] invalid argument: token refused ${refusal}`,
+      ),
+    );
+    expect(refused).toMatchObject({ code: "EMBEDDED_INVALID_ARGUMENT", refusal });
+    expect(deserializeError(serializeError(refused))).toMatchObject({
+      code: "EMBEDDED_INVALID_ARGUMENT",
+      refusal,
+    });
+    const hosted = hostedFailure(refused as EmbeddedError);
+    expect(hosted.data).toMatchObject({ code: "EMBEDDED_INVALID_ARGUMENT", refusal });
+    expect(Failure.decode(Failure.encode(refused))).toMatchObject({
+      code: "EMBEDDED_INVALID_ARGUMENT",
+      refusal,
+    });
+  }
+  // A token code never makes an admission verdict, nor an admission code a token refusal.
+  expect(
+    storageError(new Error("[convex-embedded:EMBEDDED_INADMISSIBLE] token refused scopeMismatch")),
+  ).toMatchObject({ refusal: undefined });
+  expect(
+    storageError(
+      new Error(
+        "[convex-embedded:EMBEDDED_INVALID_ARGUMENT] merge admission refused limitExceeded",
+      ),
+    ),
+  ).toMatchObject({ refusal: undefined });
 });
 
 test("recognizes only the typed remote commit uncertainty category", () => {

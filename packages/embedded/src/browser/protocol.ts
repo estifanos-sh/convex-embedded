@@ -9,7 +9,7 @@ import {
   type EmbeddedErrorCode,
 } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
-import type { AdmissionCode } from "../merge/refusal";
+import type { AdmissionCode, TokenCode } from "../merge/refusal";
 import type { Program } from "./program";
 
 /**
@@ -131,7 +131,7 @@ export type WorkerResponse =
 
 export interface SerializedError {
   embeddedCode?: EmbeddedErrorCode;
-  refusal?: AdmissionCode;
+  refusal?: AdmissionCode | TokenCode;
   message: string;
   name?: string;
   stack?: string;

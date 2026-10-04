@@ -662,7 +662,11 @@ the one vocabulary both engines share (`ADMISSION_CODES`): the device's `Embedde
 and the deployment's `data.refusal` name the same law for the same write
 (`packages/embedded/tests/runtime/refusal.ts`); a plan no frame could spell (a forged or
 misplaced identity, a visible tree cycle, an empty insertion, more than 256 commands) is the
-caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A write the
+caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A token that names nothing in the field
+and epoch it is spent in is that too, and carries its `refusal` from `TOKEN_CODES`
+(`scopeMismatch`, `foreignEpoch`, `wrongIdentityKind`, `unknownIdentity`, `unknownGroup`), the
+same on the device and the deployment (`crates/storage/tests/field/token.rs`,
+`tests/server/token.ts`). A write the
 deployment settled without applying rejects a same-id retry with its settlement code
 (`EMBEDDED_REJECTED`, `EMBEDDED_DIVERGENCE`, `EMBEDDED_INADMISSIBLE`,
 `EMBEDDED_REPLAY_RECLAIMED`). `lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one

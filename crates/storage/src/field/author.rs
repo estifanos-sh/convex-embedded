@@ -4,7 +4,7 @@ use merge::checkpoint::CausalScope;
 use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry, TextMarkAffinity};
 use merge::token::{
     GroupTokenValue, IdentityKind, IdentityTokenValue, PositionAffinity, PositionContainer,
-    PositionKind, PositionTokenValue,
+    PositionKind, PositionTokenValue, TokenRefusal,
 };
 use serde::{Deserialize, Serialize};
 
@@ -55,35 +55,36 @@ impl MergeToken {
         &self,
         scope: CausalScope,
         kind: IdentityKind,
-    ) -> Result<IdentityTokenValue, String> {
+    ) -> Result<IdentityTokenValue, TokenRefusal> {
         if IdentityTokenValue::key(&self.bytes) != self.key {
-            return Err("unknownIdentity".to_owned());
+            return Err(TokenRefusal::UnknownIdentity);
         }
-        let value = IdentityTokenValue::decode(&self.bytes)?;
+        let value =
+            IdentityTokenValue::decode(&self.bytes).map_err(|_| TokenRefusal::UnknownIdentity)?;
         if value.field_lineage_key != scope.lineage_key {
-            return Err("scopeMismatch".to_owned());
+            return Err(TokenRefusal::ScopeMismatch);
         }
         if value.epoch != scope.epoch {
-            return Err("staleEpoch".to_owned());
+            return Err(TokenRefusal::ForeignEpoch);
         }
         if value.kind != kind {
-            return Err("wrongIdentityKind".to_owned());
+            return Err(TokenRefusal::WrongIdentityKind);
         }
         Ok(value)
     }
 
     /// The group this token names at `scope`. A key that does not seal its bytes names a group
     /// this scope never issued.
-    pub(crate) fn group(&self, scope: CausalScope) -> Result<GroupTokenValue, String> {
+    pub(crate) fn group(&self, scope: CausalScope) -> Result<GroupTokenValue, TokenRefusal> {
         if GroupTokenValue::key(&self.bytes) != self.key {
-            return Err("unknownGroup".to_owned());
+            return Err(TokenRefusal::UnknownGroup);
         }
-        let value = GroupTokenValue::decode(&self.bytes)?;
+        let value = GroupTokenValue::decode(&self.bytes).map_err(|_| TokenRefusal::UnknownGroup)?;
         if value.field_lineage_key != scope.lineage_key {
-            return Err("scopeMismatch".to_owned());
+            return Err(TokenRefusal::ScopeMismatch);
         }
         if value.epoch != scope.epoch {
-            return Err("staleEpoch".to_owned());
+            return Err(TokenRefusal::ForeignEpoch);
         }
         Ok(value)
     }
@@ -94,11 +95,12 @@ impl MergeToken {
         scope: CausalScope,
         container: &PositionContainer,
         kind: PositionKind,
-    ) -> Result<PositionTokenValue, String> {
+    ) -> Result<PositionTokenValue, TokenRefusal> {
         if PositionTokenValue::key(&self.bytes) != self.key {
-            return Err("forged position token".to_owned());
+            return Err(TokenRefusal::UnknownIdentity);
         }
-        let value = PositionTokenValue::decode(&self.bytes)?;
+        let value =
+            PositionTokenValue::decode(&self.bytes).map_err(|_| TokenRefusal::UnknownIdentity)?;
         value.verify(&scope.lineage_key, scope.epoch, container, kind)?;
         Ok(value)
     }
@@ -107,7 +109,7 @@ impl MergeToken {
     pub(crate) fn position_container(
         scope: CausalScope,
         token: Option<&Self>,
-    ) -> Result<PositionContainer, String> {
+    ) -> Result<PositionContainer, TokenRefusal> {
         token.map_or(Ok(PositionContainer::Root), |token| {
             token
                 .identity(scope, IdentityKind::Container)
@@ -1810,7 +1812,7 @@ impl MergeFieldDraft {
         token: &MergeToken,
         kind: IdentityKind,
     ) -> Result<IdentityTokenValue, StorageError> {
-        token.identity(self.scope, kind).map_err(author_error)
+        Ok(token.identity(self.scope, kind)?)
     }
 
     fn group_position(
@@ -1819,9 +1821,7 @@ impl MergeFieldDraft {
         container: &PositionContainer,
         kind: PositionKind,
     ) -> Result<merge::GroupPosition, StorageError> {
-        token
-            .position(self.scope, container, kind)
-            .map_err(author_error)?;
+        token.position(self.scope, container, kind)?;
         self.positions
             .get(&token.bytes)
             .cloned()
@@ -1832,7 +1832,7 @@ impl MergeFieldDraft {
         &self,
         token: Option<&MergeToken>,
     ) -> Result<PositionContainer, StorageError> {
-        MergeToken::position_container(self.scope, token).map_err(author_error)
+        Ok(MergeToken::position_container(self.scope, token)?)
     }
 
     fn container_id(&self, token: &MergeToken) -> Result<merge::ContainerId, StorageError> {

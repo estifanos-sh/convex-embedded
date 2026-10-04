@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 
 import { inadmissible } from "../merge/inadmissible";
-import { ADMISSION_CODES, type AdmissionCode } from "../merge/refusal";
+import { ADMISSION_CODES, TOKEN_CODES, type AdmissionCode, type TokenCode } from "../merge/refusal";
 
 /** @internal */
 export function errorMessage(error: unknown): string {
@@ -98,22 +98,24 @@ export const EMBEDDED_CONNECTION_ERROR_CODES = [
 export class EmbeddedError extends Error {
   readonly code: EmbeddedErrorCode;
   /**
-   * The admission law an `EMBEDDED_INADMISSIBLE` append broke, the same code the deployment's
-   * `ConvexError` carries as `data.refusal`; absent for every other code.
+   * The admission law an `EMBEDDED_INADMISSIBLE` append broke, or the token law an
+   * `EMBEDDED_INVALID_ARGUMENT` broke: the same code the deployment's `ConvexError` carries as
+   * `data.refusal`; absent for every other error.
    */
-  readonly refusal?: AdmissionCode;
+  readonly refusal?: AdmissionCode | TokenCode;
 
   /**
    * Creates an Embedded error.
    *
    * @param code Stable category for application recovery logic.
    * @param message Optional diagnostic text; defaults to the category's mapped message.
-   * @param options Native error options such as `cause`, and an inadmissible append's `refusal`.
+   * @param options Native error options such as `cause`, and the `refusal` an inadmissible
+   * append or a refused token names.
    */
   constructor(
     code: EmbeddedErrorCode,
     message: string = EMBEDDED_ERROR_CODES[code],
-    options?: ErrorOptions & { refusal?: AdmissionCode },
+    options?: ErrorOptions & { refusal?: AdmissionCode | TokenCode },
   ) {
     super(message, options);
     this.name = "ConvexEmbeddedError";
@@ -128,9 +130,16 @@ export function storageError(error: unknown): Error {
   const marker = /\[convex-embedded:([A-Z_]+)\]/.exec(message)?.[1];
   // The store refused an append by the one vocabulary both engines share: it surfaces with the
   // refusal the deployment's `ConvexError` carries, so a caller branches on one code wherever it ran.
-  const refusal = ADMISSION_CODES.find((known) => known === /refused (\w+)$/.exec(message)?.[1]);
+  const named = /refused (\w+)$/.exec(message)?.[1];
+  const refusal = ADMISSION_CODES.find((known) => known === named);
   if (marker === "EMBEDDED_INADMISSIBLE" && refusal !== undefined)
     return new EmbeddedInadmissibleError(refusal, { cause: error });
+  const token = TOKEN_CODES.find((known) => known === named);
+  if (marker === "EMBEDDED_INVALID_ARGUMENT" && token !== undefined)
+    return new EmbeddedError("EMBEDDED_INVALID_ARGUMENT", message, {
+      cause: error,
+      refusal: token,
+    });
   const code = embeddedErrorCode(marker);
   if (code === "EMBEDDED_COMMIT_INDETERMINATE") {
     return new IndeterminateMutationError(message, { cause: error });
@@ -277,15 +286,32 @@ export function hostedError(
 }
 
 /**
+ * The `ConvexError` deployment code throws for a token that names nothing in the field and epoch
+ * it was spent in, as the device's store refuses it.
+ *
+ * @internal
+ */
+export function tokenRefused(
+  refusal: TokenCode,
+  message: string,
+): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string; refusal: TokenCode }> {
+  return new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, refusal });
+}
+
+/**
  * The `ConvexError` deployment code throws for a device-shaped error: an inadmissible append keeps
  * its refusal, as the deployment's own admission answers it.
  *
  * @internal
  */
 export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, string>> {
-  return error.refusal === undefined
-    ? hostedError(error.code, error.message)
-    : inadmissible(error.refusal);
+  const admission = ADMISSION_CODES.find((known) => known === error.refusal);
+  if (error.code === "EMBEDDED_INADMISSIBLE" && admission !== undefined)
+    return inadmissible(admission);
+  const token = TOKEN_CODES.find((known) => known === error.refusal);
+  if (error.code === "EMBEDDED_INVALID_ARGUMENT" && token !== undefined)
+    return tokenRefused(token, error.message);
+  return hostedError(error.code, error.message);
 }
 
 /** The closed code a deployment settled a local write with instead of applying it. */

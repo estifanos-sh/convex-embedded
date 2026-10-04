@@ -1192,7 +1192,7 @@ impl<'a> MergeMaterializedReader<'a> {
             MergeReadContainer::Root { .. } => None,
             MergeReadContainer::Dynamic { id, .. } => Some(id),
         };
-        MergeToken::position_container(self.scope, token).map_err(read_error)
+        Ok(MergeToken::position_container(self.scope, token)?)
     }
 
     fn capture_anchor(
@@ -1276,9 +1276,7 @@ impl<'a> MergeMaterializedReader<'a> {
         let Some(token) = token else {
             return Ok(0);
         };
-        let value = token
-            .position(self.scope, &self.position_container(address)?, kind)
-            .map_err(read_error)?;
+        let value = token.position(self.scope, &self.position_container(address)?, kind)?;
         if value.parent != parent.1 {
             return Err(read_error("position tree parent differs"));
         }
@@ -1366,7 +1364,7 @@ impl<'a> MergeMaterializedReader<'a> {
         token: &MergeToken,
         kind: IdentityKind,
     ) -> Result<IdentityTokenValue, StorageError> {
-        token.identity(self.scope, kind).map_err(read_error)
+        Ok(token.identity(self.scope, kind)?)
     }
 
     fn checked_scalar_id(&self, scalar: &MergeReadScalarId) -> Result<ScalarId, StorageError> {

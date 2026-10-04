@@ -47,6 +47,10 @@ pub enum StorageError {
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    /// A token the caller passed that names nothing in the scope it was spent in.
+    #[error("invalid argument: token refused {}", .0.code())]
+    Token(merge::token::TokenRefusal),
+
     /// An append no admitting path takes, named by the one refusal vocabulary.
     #[error("merge admission refused {0}")]
     Inadmissible(merge::Refusal),
@@ -91,7 +95,7 @@ impl StorageError {
             Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Invariant(_) => "EMBEDDED_INVARIANT",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
-            Self::InvalidArgument(_) => "EMBEDDED_INVALID_ARGUMENT",
+            Self::InvalidArgument(_) | Self::Token(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::LineagePending(_) => "EMBEDDED_LINEAGE_PENDING",
             Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             _ => "EMBEDDED_STORAGE",
@@ -116,6 +120,7 @@ impl StorageError {
             | Self::Desync { .. }
             | Self::Inadmissible(_)
             | Self::InvalidArgument(_)
+            | Self::Token(_)
             | Self::IncompatibleStore(_)
             | Self::Layout(_)
             | Self::InvalidCursor(_)
@@ -138,6 +143,12 @@ impl StorageError {
                 "operation failed ({error}) and ROLLBACK failed ({rb}); connection may be mid-transaction"
             )),
         }
+    }
+}
+
+impl From<merge::token::TokenRefusal> for StorageError {
+    fn from(refusal: merge::token::TokenRefusal) -> Self {
+        Self::Token(refusal)
     }
 }
 

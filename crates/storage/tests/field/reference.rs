@@ -3,6 +3,7 @@
 //! owning field. Run with `--features testkit`.
 
 use crate::support;
+use merge::token::TokenRefusal;
 use serde_json::{json, Value};
 use storage::*;
 use support::history::KINDS;
@@ -877,7 +878,7 @@ fn a_position_token_from_another_field_is_refused_at_authoring() {
             .unwrap(),
         );
         assert!(
-            matches!(&refused, Err(StorageError::InvalidArgument(message)) if message.ends_with(": scopeMismatch")),
+            matches!(&refused, Err(StorageError::Token(TokenRefusal::ScopeMismatch))),
             "{kind} {output}: answered {:?}",
             refused.map(|_| ())
         );
@@ -947,11 +948,11 @@ fn child(store: &EmbeddedStore, row: &str) -> Value {
 }
 
 /// A container token a device read before the deployment restored its field into a later epoch
-/// is refused `staleEpoch` once the device installs that epoch, for every container kind and any
+/// is refused `foreignEpoch` once the device installs that epoch, for every container kind and any
 /// drawn number of restores, and the authoring lands nothing; the token read again at the restored
 /// epoch authors.
 #[test]
-fn a_token_held_across_a_restore_is_refused_as_stale() {
+fn a_token_held_across_a_restore_is_refused_as_a_foreign_epoch() {
     use hegel::{generators as gs, TestCase};
     let cases = std::sync::atomic::AtomicUsize::new(0);
     hegel::Hegel::new(|tc: TestCase| {
@@ -997,7 +998,10 @@ fn a_token_held_across_a_restore_is_refused_as_stale() {
             &json!([edit(kind, &json!({"type": "external", "token": held}))]),
         );
         assert!(
-            matches!(&refused, Err(StorageError::InvalidArgument(message)) if message.ends_with(": staleEpoch")),
+            matches!(
+                &refused,
+                Err(StorageError::Token(TokenRefusal::ForeignEpoch))
+            ),
             "{kind} after {restores} restores: answered {:?}",
             refused.map(|_| ())
         );

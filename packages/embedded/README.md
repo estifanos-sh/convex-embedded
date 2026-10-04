@@ -475,19 +475,19 @@ export async function write(note: Id<"notes">, body: string): Promise<void> {
 }
 ```
 
-| Code                                                    | Means                                                                                     |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `EMBEDDED_INVALID_ARGUMENT`                             | the call passed input the API does not accept                                             |
-| `EMBEDDED_INADMISSIBLE`                                 | a collaborative write broke a limit or merge law; `refusal` (an `AdmissionCode`) names it |
-| `EMBEDDED_REJECTED`                                     | a synced write the deployment did not apply; a same-id retry answers the same code        |
-| `EMBEDDED_OFFLINE`, `EMBEDDED_HOSTED_INDETERMINATE`     | a hosted call could not run, or its outcome is unknown                                    |
-| `EMBEDDED_STORE_INCOMPATIBLE`                           | an incompatible version wrote the store; `reset()` it                                     |
-| `EMBEDDED_COMMIT_INDETERMINATE`, `EMBEDDED_STORE_ENDED` | durable storage failed; the store reopens and the call can be retried                     |
-| `EMBEDDED_DEFINITION`                                   | a schema or function definition the runtime cannot use                                    |
-| `EMBEDDED_INVARIANT`                                    | a bug in Embedded, to report                                                              |
+| Code                                                    | Means                                                                                                |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `EMBEDDED_INVALID_ARGUMENT`                             | the call passed input the API does not accept; a refused token's `refusal` (a `TokenCode`) names why |
+| `EMBEDDED_INADMISSIBLE`                                 | a collaborative write broke a limit or merge law; `refusal` (an `AdmissionCode`) names it            |
+| `EMBEDDED_REJECTED`                                     | a synced write the deployment did not apply; a same-id retry answers the same code                   |
+| `EMBEDDED_OFFLINE`, `EMBEDDED_HOSTED_INDETERMINATE`     | a hosted call could not run, or its outcome is unknown                                               |
+| `EMBEDDED_STORE_INCOMPATIBLE`                           | an incompatible version wrote the store; `reset()` it                                                |
+| `EMBEDDED_COMMIT_INDETERMINATE`, `EMBEDDED_STORE_ENDED` | durable storage failed; the store reopens and the call can be retried                                |
+| `EMBEDDED_DEFINITION`                                   | a schema or function definition the runtime cannot use                                               |
+| `EMBEDDED_INVARIANT`                                    | a bug in Embedded, to report                                                                         |
 
 A write past a limit is refused whole and writes nothing: one text insertion or removal covers at
-most 32,768 characters, one mutation's write of one field at most 256 changes, and a field value or
+most 65,536 characters, one mutation's write of one field at most 256 changes, and a field value or
 a row holds at most 1024 fields per object, 8192 items per array and 1 MiB of JSON. The
 [limits table](../../docs/content/features/collaborative-fields/+page.md#limits) gives each limit's
 code, and [Guarantees](../../docs/content/features/guarantees/+page.md) states what an
