@@ -807,6 +807,7 @@ fn canonical_hex(server_id: &str) -> String {
 fn remote_effect(effect_id: &str, cursor: &str, payload: &[u8]) -> storage::RemoteMergeEffect {
     let payload = storage::testkit::relineage(payload, canonical("srv1"));
     storage::RemoteMergeEffect {
+        learned: None,
         effect_id: effect_id.to_owned(),
         hash: remote::codec::sha256_hex(&payload),
         cursor: cursor.to_owned(),

@@ -57,6 +57,38 @@ pub fn testkit_panic(path: String) {
     storage::testkit::panic(&path);
 }
 
+/// The Rust clock trie over `leaves` (`actor:counter:height`, actor as hex) as a store files it,
+/// answered as JSON `{ summary, bodies }` in hex, the bodies sorted: what the deployment's
+/// `ClockTrie` writes for the same leaves, byte for byte.
+#[napi(js_name = "testkitClockStored")]
+pub fn testkit_clock_stored(leaves: Vec<String>) -> napi::Result<String> {
+    let fail = || napi::Error::from_reason("a leaf is actor:counter:height");
+    let mut tree = merge::testkit::ClockTree::default();
+    for leaf in &leaves {
+        let mut parts = leaf.split(':');
+        let (Some(actor), Some(counter), Some(height), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(fail());
+        };
+        let actor: [u8; 16] = merge::bytes::decode_hex(actor)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(fail)?;
+        tree = tree.with(&merge::checkpoint::ActorClockLeaf {
+            actor,
+            through_counter: counter.parse().map_err(|_| fail())?,
+            terminal_height: height.parse().map_err(|_| fail())?,
+        });
+    }
+    let (summary, bodies) = tree
+        .stored_form()
+        .ok_or_else(|| napi::Error::from_reason("the trie has no stored form"))?;
+    let mut bodies: Vec<String> = bodies.iter().map(|body| merge::bytes::hex(body)).collect();
+    bodies.sort();
+    Ok(serde_json::json!({ "summary": merge::bytes::hex(&summary), "bodies": bodies }).to_string())
+}
+
 /// An attempt after an admitted prefix through one device ingest path (`pull`, `checkpoint`, `hydrate`),
 /// frames as hex, answered as the outcome JSON `storage::testkit::semantic_attempt` reports.
 #[napi(js_name = "testkitSemanticAttempt")]
@@ -143,63 +175,13 @@ pub fn testkit_merge_apply(
 }
 
 /// The clock facts, contexts and nodes `learned` names, as `testkitMergeInstall` documents.
-type Learned = (
-    Vec<merge::image::Fact>,
-    Vec<([u8; 32], Vec<u8>)>,
-    Vec<Vec<u8>>,
-);
-
-fn learned_clock(learned: &str) -> napi::Result<Learned> {
-    let fail = |reason: &str| napi::Error::from_reason(reason.to_owned());
-    let learned: serde_json::Value = serde_json::from_str(learned)
-        .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-    let hex = |value: &serde_json::Value| {
-        merge::bytes::decode_hex(value.as_str().unwrap_or_default()).map_err(|_| fail("not hex"))
-    };
-    let number = |value: &serde_json::Value| {
-        value
-            .as_str()
-            .and_then(|text| text.parse::<u64>().ok())
-            .ok_or_else(|| fail("not a decimal"))
-    };
-    let mut facts = Vec::new();
-    for fact in learned["facts"].as_array().into_iter().flatten() {
-        facts.push(merge::image::Fact {
-            actor: hex(&fact["actor"])?
-                .try_into()
-                .map_err(|_| fail("actor is 16 bytes"))?,
-            counter: number(&fact["counter"])?,
-            height: number(&fact["height"])?,
-            cut: if fact["cut"].is_null() {
-                None
-            } else {
-                Some(
-                    hex(&fact["cut"])?
-                        .try_into()
-                        .map_err(|_| fail("root is 32 bytes"))?,
-                )
-            },
-        });
-    }
-    let mut contexts = Vec::new();
-    for pair in learned["contexts"].as_array().into_iter().flatten() {
-        let root: [u8; 32] = hex(&pair[0])?
-            .try_into()
-            .map_err(|_| fail("root is 32 bytes"))?;
-        contexts.push((root, hex(&pair[1])?));
-    }
-    let nodes = learned["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(hex)
-        .collect::<napi::Result<Vec<_>>>()?;
-    Ok((facts, contexts, nodes))
+/// A learned section (hex, as `merge::image::Learned` spells it) decoded.
+fn learned_hex(learned: &str) -> napi::Result<Vec<u8>> {
+    merge::bytes::decode_hex(learned).map_err(|_| napi::Error::from_reason("learned must be hex"))
 }
 
-/// Install a state image (hex) into one Rust merge engine of `kind`, teach it the clock facts
-/// `learned` names (JSON `{ facts: [{ actor, counter, height, cut }], contexts: [[root, summary]],
-/// nodes: [body] }`, hex and decimal strings), then deliver frames (hex) in order, answered as
+/// Install a state image (hex) into one Rust merge engine of `kind`, teach it the learned section
+/// `learned` (hex, as `merge::image::Learned` spells it), then deliver frames (hex) in order, answered as
 /// `testkitMergeApply` answers, with what the image carried: `{ observed, verdicts, image }`.
 #[napi(js_name = "testkitMergeInstall")]
 pub fn testkit_merge_install(
@@ -241,14 +223,11 @@ pub fn testkit_merge_install(
         &image,
     )
     .map_err(|refusal| napi::Error::from_reason(refusal.to_string()))?;
-    let (facts, contexts, nodes) = learned_clock(&learned)?;
-    let contexts: Vec<([u8; 32], &[u8])> = contexts
-        .iter()
-        .map(|(root, summary)| (*root, summary.as_slice()))
-        .collect();
-    let nodes: Vec<&[u8]> = nodes.iter().map(Vec::as_slice).collect();
+    let learned = learned_hex(&learned)?;
+    let learned = merge::image::Learned::decode(&learned)
+        .map_err(|error| napi::Error::from_reason(error.refusal().to_string()))?;
     engine
-        .learn(&facts, &contexts, &nodes)
+        .learn(&learned.facts, &learned.contexts, &learned.nodes)
         .map_err(|refusal| napi::Error::from_reason(refusal.to_string()))?;
     let mut judged = Vec::with_capacity(frames.len());
     for frame in &frames {
@@ -537,6 +516,99 @@ impl Store {
         .to_string())
     }
 
+    /// Applies one pulled page carrying a single row and one of its fields, through the store's own
+    /// page write: what the driver writes once it has paged a field's history from the deployment.
+    /// `page` is JSON `{ table, serverId, row, field, kind, epoch, lineage, checkpoint?: { bytes,
+    /// hash, throughCursor? }, effects: [{ effectId, cursor, payload, hash, learned? }],
+    /// acceptedCursor? }`, bytes as hex; answered with the local ids of the rows the page wrote.
+    #[napi(js_name = "testkitPageWrite")]
+    pub fn testkit_page_write(&self, page: String) -> napi::Result<Vec<String>> {
+        use serde_json::Value;
+        let fail = |reason: &str| napi::Error::from_reason(reason.to_owned());
+        let page: Value = serde_json::from_str(&page).map_err(|_| fail("a page is JSON"))?;
+        let text = |value: &Value, name: &str| {
+            value[name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| fail(name))
+        };
+        let bytes = |value: &Value, name: &str| {
+            merge::bytes::decode_hex(value[name].as_str().unwrap_or_default())
+                .map_err(|_| fail(name))
+        };
+        let optional = |value: &Value, name: &str| value[name].as_str().map(str::to_owned);
+        let table = text(&page, "table")?;
+        let server = text(&page, "serverId")?;
+        let lineage: [u8; 32] = bytes(&page, "lineage")?
+            .try_into()
+            .map_err(|_| fail("lineage"))?;
+        let checkpoint = match &page["checkpoint"] {
+            Value::Null => None,
+            checkpoint => Some(storage::RemoteMergeCheckpoint {
+                bytes: bytes(checkpoint, "bytes")?,
+                hash: text(checkpoint, "hash")?,
+                through_cursor: optional(checkpoint, "throughCursor"),
+            }),
+        };
+        let effects = page["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|effect| {
+                Ok(storage::RemoteMergeEffect {
+                    effect_id: text(effect, "effectId")?,
+                    cursor: text(effect, "cursor")?,
+                    payload: bytes(effect, "payload")?,
+                    hash: text(effect, "hash")?,
+                    learned: match effect["learned"].as_str() {
+                        None => None,
+                        Some(hex) => {
+                            Some(merge::bytes::decode_hex(hex).map_err(|_| fail("learned"))?)
+                        }
+                    },
+                })
+            })
+            .collect::<napi::Result<Vec<_>>>()?;
+        let epoch = page["epoch"].as_i64().ok_or_else(|| fail("epoch"))?;
+        let write = storage::RemotePageWrite {
+            subscription: format!("{table}:testkit"),
+            members: vec![storage::RemoteMember {
+                table: table.clone(),
+                server_document_id: server.clone(),
+            }],
+            projections: vec![storage::AuthoritativeRow {
+                table: table.clone(),
+                local_document_id: None,
+                server_document_id: server.clone(),
+                plain_hash: "plain".to_owned(),
+                projection_hash: "projection".to_owned(),
+                current_root_id: None,
+                current_node_id: None,
+                row: Some(text(&page, "row")?),
+                logical_clock: Some(1.0),
+                received_time: 1,
+            }],
+            merge: vec![storage::RemoteMergeChange {
+                table,
+                document_id: server,
+                field: text(&page, "field")?,
+                kind: field_kind(&text(&page, "kind")?)?,
+                epoch,
+                lineage,
+                checkpoint,
+                effects,
+                accepted_cursor: optional(&page, "acceptedCursor"),
+                lazy: false,
+            }],
+            blobs: Vec::new(),
+            received_time: 1,
+            result: None,
+        };
+        let store = self.lane.store()?;
+        let written = store.remote().page().write(&write).map_err(storage_error)?;
+        Ok(written.merge.into_iter().map(|change| change.id).collect())
+    }
+
     /// Lands an update another replica authored in one field of this store, as the group a pull
     /// delivers: the storage tests' stand-in for the deployment carrying it here.
     #[napi(js_name = "testkitLand")]
@@ -593,14 +665,8 @@ pub fn testkit_field_install(
         .lineage;
     let mut field = storage::testkit::field::MergeField::default().scoped(lineage);
     field.install_image(kind, &image).map_err(storage_error)?;
-    let (facts, contexts, nodes) = learned_clock(&learned)?;
-    let contexts: Vec<([u8; 32], &[u8])> = contexts
-        .iter()
-        .map(|(root, summary)| (*root, summary.as_slice()))
-        .collect();
-    let nodes: Vec<&[u8]> = nodes.iter().map(Vec::as_slice).collect();
     field
-        .learn(kind, &facts, &contexts, &nodes)
+        .learn_encoded(kind, &learned_hex(&learned)?)
         .map_err(storage_error)?;
     let mut verdicts = Vec::with_capacity(frames.len());
     for frame in &frames {
@@ -662,6 +728,87 @@ pub fn testkit_field_install(
         "replayed": value_replayed,
         "authored": judged,
         "stored": stored.len(),
+    })
+    .to_string())
+}
+
+/// A device field of `kind` standing on the state image `first` (hex), taught `taught` and holding
+/// the frames `held` (hex), rebased onto the newer image `second` as a pull that brings it does;
+/// then taught `restTaught` and admitted `rest`. `stages` is JSON of those names. Answered as JSON `{ value, replayed, hydrated,
+/// cost }`: its value, the value of a field that admitted the whole `history`, what a hydration of
+/// what it would store reads, and the heap the rebase alone allocated (`allocated`, `blocks`).
+#[napi(js_name = "testkitFieldRebase")]
+pub fn testkit_field_rebase(stages: String) -> napi::Result<String> {
+    let fail = |reason: &str| napi::Error::from_reason(reason.to_owned());
+    let stages: serde_json::Value =
+        serde_json::from_str(&stages).map_err(|_| fail("stages are JSON"))?;
+    let text = |name: &str| {
+        stages[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| fail(name))
+    };
+    let list = |name: &str| -> Vec<String> {
+        stages[name]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|frame| frame.as_str().map(str::to_owned))
+            .collect()
+    };
+    let (kind, first, taught, second, rest_taught) = (
+        field_kind(&text("kind")?)?,
+        text("first")?,
+        text("taught")?,
+        text("second")?,
+        text("restTaught")?,
+    );
+    let (held, rest, history) = (list("held"), list("rest"), list("history"));
+    let frames = |frames: &[String]| {
+        frames
+            .iter()
+            .map(|frame| merge::bytes::decode_hex(frame).map_err(|_| fail("frames must be hex")))
+            .collect::<napi::Result<Vec<_>>>()
+    };
+    let first = merge::bytes::decode_hex(&first).map_err(|_| fail("an image must be hex"))?;
+    let second = merge::bytes::decode_hex(&second).map_err(|_| fail("an image must be hex"))?;
+    let lineage = merge::image::Image::decode(&first)
+        .map_err(|error| napi::Error::from_reason(error.refusal().to_string()))?
+        .lineage;
+    let mut field = storage::testkit::field::MergeField::default().scoped(lineage);
+    field.install_image(kind, &first).map_err(storage_error)?;
+    field
+        .learn_encoded(kind, &learned_hex(&taught)?)
+        .map_err(storage_error)?;
+    for frame in frames(&held)? {
+        field.admit(kind, &frame).map_err(storage_error)?;
+    }
+    field.value_json(kind).map_err(storage_error)?;
+    let (cost, rebased) = HEAP.measure(|| field.admit_checkpoint(kind, &second));
+    rebased.map_err(storage_error)?;
+    field
+        .learn_encoded(kind, &learned_hex(&rest_taught)?)
+        .map_err(storage_error)?;
+    for frame in frames(&rest)? {
+        field.admit(kind, &frame).map_err(storage_error)?;
+    }
+    let value = field.value_json(kind).map_err(storage_error)?;
+    let stored = field.checkpoint_bytes().map_err(storage_error)?;
+    let mut hydrated = storage::testkit::field::MergeField::default().scoped(lineage);
+    hydrated
+        .admit_hydrated(kind, &stored)
+        .map_err(storage_error)?;
+    let hydrated = hydrated.value_json(kind).map_err(storage_error)?;
+    let mut replayed = storage::testkit::field::MergeField::default().scoped(lineage);
+    for frame in frames(&history)? {
+        replayed.admit(kind, &frame).ok();
+    }
+    let replayed = replayed.value_json(kind).map_err(storage_error)?;
+    Ok(serde_json::json!({
+        "value": value,
+        "replayed": replayed,
+        "hydrated": hydrated,
+        "cost": { "allocated": cost.allocated, "blocks": cost.blocks },
     })
     .to_string())
 }

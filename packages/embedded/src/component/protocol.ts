@@ -206,7 +206,7 @@ export const causalRead = query({
 });
 
 export const checkpointRead = query({
-  args: { ...fieldRequest, checkpointId: v.id("checkpoints") },
+  args: { ...fieldRequest, checkpointId: v.union(v.id("checkpoints"), v.id("blobs")) },
   returns: v.union(
     v.object({ kind: v.literal("stale") }),
     v.object({
@@ -319,6 +319,16 @@ export const foldWrite = internalMutation({
   },
   returns: v.boolean(),
   handler: (ctx, args) => new Fields(ctx).foldWrite(args),
+});
+
+/** Write a field's state image at its current checkpoint, when one is due. */
+export const image = internalMutation({
+  args: { fieldId: v.id("fields") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Fields(ctx).image(args.fieldId);
+    return null;
+  },
 });
 
 /** One bounded step of a field's arena rebuild, rescheduled by the step until it publishes. */

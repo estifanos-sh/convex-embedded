@@ -563,6 +563,60 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether the operation `id` (`actor:counter:ordinal`) belongs to a group below the cut of an
+    /// image this engine was installed from.
+    pub(crate) fn installed_below(&self, id: &str) -> bool {
+        let mut parts = id.split(':');
+        let (Some(actor), Some(counter)) = (parts.next(), parts.next()) else {
+            return false;
+        };
+        match (fold::actor_bytes(actor), counter.parse::<u64>()) {
+            (Some(actor), Ok(counter)) => self.context.installed(&actor, counter),
+            _ => false,
+        }
+    }
+
+    /// What a replica standing on an image needs to resolve `group`'s witness, read off this
+    /// engine's clock as one learned section (`image::Learned`): the fact of every group the
+    /// witness names, the contexts they stood on and those tries' nodes, each once. A named group
+    /// this engine never placed is left out; the learner holds it or cannot judge the group.
+    #[must_use]
+    pub fn learned_for(&self, group: &Group) -> Vec<u8> {
+        let mut facts = Vec::new();
+        let mut contexts: Vec<([u8; 32], Vec<u8>)> = Vec::new();
+        let mut nodes: Vec<Vec<u8>> = Vec::new();
+        let mut filed: HashSet<Vec<u8>> = HashSet::default();
+        for (actor, counter) in context::ContextClock::named(&group.witness) {
+            let Some((fact, context)) = self.context.exported(actor, counter) else {
+                continue;
+            };
+            if !facts.contains(&fact) {
+                facts.push(fact);
+            }
+            let Some((root, summary, bodies)) = context else {
+                continue;
+            };
+            if contexts.iter().any(|(held, _)| *held == root) {
+                continue;
+            }
+            contexts.push((root, summary));
+            for body in bodies {
+                if filed.insert(body.clone()) {
+                    nodes.push(body);
+                }
+            }
+        }
+        crate::image::Learned {
+            facts,
+            contexts: contexts
+                .iter()
+                .map(|(root, summary)| (*root, summary.as_slice()))
+                .collect(),
+            nodes: nodes.iter().map(Vec::as_slice).collect(),
+        }
+        .encode()
+    }
+
     fn learn_clock(
         &mut self,
         contexts: &[([u8; 32], &[u8])],

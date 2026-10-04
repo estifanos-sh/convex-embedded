@@ -1,37 +1,46 @@
-import { u64be, vu32, vu64 } from "../../../src/merge/bytes";
-import type { ClockTrie } from "../../../src/merge/clock";
-import { decodeScalarText, ROOT } from "../../../src/merge/frame";
-import { compareBytes, concat, unhex } from "../../../src/merge/identity";
-import { Held } from "../../../src/component/merge/held";
-import { Window } from "../../../src/component/merge/marks";
-import { Order } from "../../../src/component/merge/order";
-import { Finding, Tree, type TreeRead } from "../../../src/component/merge/tree";
+import { u64be, vu32, vu64 } from "../../merge/bytes";
+import { decodeScalarText, ROOT } from "../../merge/frame";
+import { compareBytes, concat, unhex } from "../../merge/identity";
+import { Held } from "./held";
+import { Window } from "./marks";
+import { Order } from "./order";
+import { Finding, Tree, type TreeRead } from "./tree";
 
 /** The leading byte of an image: `crates/merge/src/image.rs` `IMAGE_TAG`. */
 const IMAGE_TAG = 0x03;
 const DIGITS = /^(0|[1-9][0-9]*)$/;
 const utf8 = new TextEncoder();
 
-/** One actor's latest group at the image's cut, and the root of the context it stood on. */
+/** A placed group as a witness resolves it: its writer, counter, height, and the context it stood on. */
 export interface Fact {
   readonly actor: Uint8Array;
   readonly counter: bigint;
   readonly height: bigint;
+  /** The root of the context the group stood on; absent for a group that stood on nothing. */
   readonly cut?: Uint8Array;
+}
+
+/** A context as a store files it: its root, and its trie's summary. */
+export type Filed = readonly [root: Uint8Array, summary: Uint8Array];
+
+/** What resolving a witness reads beyond an image: facts, their contexts, and those tries' nodes. */
+export interface Learned {
+  readonly facts: readonly Fact[];
+  readonly contexts: readonly Filed[];
+  readonly nodes: readonly Uint8Array[];
 }
 
 /**
  * A state image: what a field holds at a fold cut, for a device to install instead of replaying the
  * history behind it. Written from the arena's values index alone, so it costs what the field holds
  * and its writers, never its history. `crates/merge/src/image.rs` reads it and documents the bytes.
- * The component's writer moves here into `src` with the pull that ships it.
  */
 export class Image {
   static framed(this: void, bytes: Uint8Array): Uint8Array {
     return concat(vu32(bytes.length), bytes);
   }
 
-  /** `actor:counter:ordinal` as its twenty-five bytes. */
+  /** `actor:counter:ordinal` as its twenty-six bytes. */
   static operation(this: void, id: string): Uint8Array {
     const bytes = decodeScalarText(`${id}/0`);
     if (bytes === undefined) throw new Finding(`arena operation ${id} is malformed`);
@@ -53,9 +62,43 @@ export class Image {
     return concat(Uint8Array.of(0x03), Image.#bound(...window.start), Image.#bound(...window.end));
   }
 
+  static #facts(facts: readonly Fact[]): Uint8Array {
+    return concat(
+      vu32(facts.length),
+      ...facts.map((fact) =>
+        concat(
+          fact.actor,
+          vu64(fact.counter),
+          vu64(fact.height),
+          fact.cut === undefined ? Uint8Array.of(0x00) : concat(Uint8Array.of(0x01), fact.cut),
+        ),
+      ),
+    );
+  }
+
+  static #contexts(contexts: readonly Filed[]): Uint8Array {
+    return concat(
+      vu32(contexts.length),
+      ...contexts.map(([root, summary]) => concat(root, Image.framed(summary))),
+    );
+  }
+
+  static #nodes(nodes: readonly Uint8Array[]): Uint8Array {
+    return concat(vu32(nodes.length), ...nodes.map(Image.framed));
+  }
+
+  /** What a frame's witness names below a cut, as `merge::image::Learned` reads it. */
+  static learned(this: void, learned: Learned): Uint8Array {
+    return concat(
+      Image.#facts(learned.facts),
+      Image.#contexts(learned.contexts),
+      Image.#nodes(learned.nodes),
+    );
+  }
+
   /**
    * The image of the field whose values index is rooted at `root`, at the cut `facts` names, with
-   * every context those facts stand on as `contexts` holds it.
+   * every context those facts stand on and those tries' nodes.
    */
   static async encode(args: {
     readonly epoch: bigint;
@@ -63,7 +106,8 @@ export class Image {
     readonly root: string;
     readonly read: TreeRead;
     readonly facts: readonly Fact[];
-    readonly contexts: readonly (readonly [Uint8Array, ClockTrie])[];
+    readonly contexts: readonly Filed[];
+    readonly nodes: readonly Uint8Array[];
   }): Promise<Uint8Array> {
     const entries = await Tree.entries(args.root, args.read);
     const pieces = new Map(entries);
@@ -110,28 +154,14 @@ export class Image {
         (left.height < right.height ? -1 : left.height > right.height ? 1 : 0) ||
         compareBytes(left.id, right.id),
     );
-    const nodes = new Map<string, Uint8Array>();
-    for (const [, trie] of args.contexts) {
-      for (const [key, body] of trie.fresh(() => false)) nodes.set(key, body);
-    }
     const facts = args.facts.toSorted((left, right) => compareBytes(left.actor, right.actor));
     return concat(
       Uint8Array.of(IMAGE_TAG),
       u64be(args.epoch),
       args.lineage,
-      vu32(facts.length),
-      ...facts.map((fact) =>
-        concat(
-          fact.actor,
-          vu64(fact.counter),
-          vu64(fact.height),
-          fact.cut === undefined ? Uint8Array.of(0x00) : concat(Uint8Array.of(0x01), fact.cut),
-        ),
-      ),
-      vu32(args.contexts.length),
-      ...args.contexts.map(([root, trie]) => concat(root, Image.framed(trie.summary))),
-      vu32(nodes.size),
-      ...[...nodes.values()].map(Image.framed),
+      Image.#facts(facts),
+      Image.#contexts(args.contexts),
+      Image.#nodes(args.nodes),
       vu32(ordered.length),
       ...ordered.map(({ id, height, kept }) =>
         concat(

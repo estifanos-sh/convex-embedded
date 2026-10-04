@@ -242,6 +242,7 @@ fn pulled(row: &str, update: &[u8], cursor: &str) -> RemotePageWrite {
             .key(),
             checkpoint: None,
             effects: vec![RemoteMergeEffect {
+                learned: None,
                 effect_id: format!("pulled:{row}:{cursor}"),
                 cursor: cursor.into(),
                 payload: update.to_vec(),

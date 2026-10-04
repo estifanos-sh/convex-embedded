@@ -1,14 +1,19 @@
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
-import { Clock, type Context } from "../../merge/clock";
+import { Reference } from "../../lib/reference";
+import { Clock, ClockTrie, type Context, Paths } from "../../merge/clock";
 import { Checkpoint as Frames, type Frame, Update } from "../../merge/frame";
 import { hex, identityKeyOf, lineageKey, provisionalKey, unhex } from "../../merge/identity";
 import { Refusal } from "../../merge/refusal";
 import { bytesHash } from "../../lib/hash";
 import { Sha256 } from "../../lib/sha";
 import { Blobs } from "../blob";
+import type { internal } from "../_generated/api";
 import { Arena, type ArenaFold } from "./arena";
+import { Image, type Fact, type Filed } from "./image";
+import { Nodes } from "./nodes";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import {
+  IMAGE_FLOOR_BYTES,
   MAX_MERGE_FIELDS_PER_ROW,
   MAX_SOURCE_BYTES,
   MAX_SOURCE_CHECKPOINT_CHUNKS,
@@ -21,6 +26,7 @@ import { FieldEngine, type MergeKind } from "./engine";
 import { hostedError } from "../../lib/error";
 
 const MIN_FOLD_TAIL_EFFECTS = 4;
+const IMAGE = Reference.make<typeof internal.protocol.image>("protocol:image");
 /**
  * What one fold execution folds: operations plus frames, in whole commits, at least one. Every
  * cost a fold pays grows with its slice, so this bounds each execution whatever the tail holds.
@@ -112,8 +118,21 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     return checkpoint;
   }
 
-  /** A checkpoint as the wire carries it. */
+  /**
+   * A checkpoint as the wire carries it: its state image when it has one, named by the image's
+   * blob, which never changes, so a replica paging it reads one image or is told it is stale.
+   */
   static manifest(this: void, checkpoint: Checkpoint) {
+    const image = checkpoint.image;
+    if (image !== undefined && checkpoint.imageBlobId !== undefined) {
+      return {
+        id: checkpoint.imageBlobId,
+        epoch: checkpoint.epoch,
+        bytes: image.bytes,
+        hash: image.hash,
+        ...(image.through === undefined ? {} : { throughCursor: Effects.encode(image.through) }),
+      };
+    }
     return {
       id: checkpoint._id,
       epoch: checkpoint.epoch,
@@ -499,16 +518,26 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       arena !== undefined &&
       "build" in arena &&
       arena.values === undefined;
+    const bytes =
+      args.from * WIRE_BLOB_CHUNK_BYTES +
+      args.chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0);
+    // A newer checkpoint stands on the same state image until the next one is written.
+    const image =
+      current?.imageBlobId === undefined || current.image === undefined
+        ? {}
+        : { imageBlobId: current.imageBlobId, image: current.image };
     await this.checkpointWrite(field, {
       throughCursor: args.throughCursor,
       blobId,
-      bytes:
-        args.from * WIRE_BLOB_CHUNK_BYTES +
-        args.chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0),
+      bytes,
       hash: args.hash,
       clock: args.clock,
       ...(arena === undefined ? {} : { arena }),
+      ...image,
     });
+    if (Fields.#due({ bytes, ...image })) {
+      await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId: field._id });
+    }
     // It stays for collection to take once released, as do the values pages of an index that
     // stopped here.
     if (current && !kept) {
@@ -526,6 +555,104 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     // A step reads and rewrites its pages in one mutation, where a fold spends two: half the budget.
     if (await new Arena(this.ctx).build(field, checkpoint, FOLD_OPERATIONS / 2)) {
       await new Retention(this.ctx).schedule(fieldId);
+      await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId });
+    }
+  }
+
+  /**
+   * Whether a checkpoint of `bytes` of history is due a new state image: it has none, or it has
+   * folded at least that image's size and {@link IMAGE_FLOOR_BYTES} since, so writing images costs
+   * the history once over and a pull reads at most that much history past one.
+   */
+  static #due(checkpoint: { bytes: number; image?: Checkpoint["image"] }): boolean {
+    const image = checkpoint.image;
+    return (
+      image === undefined ||
+      checkpoint.bytes - image.logBytes >= Math.max(IMAGE_FLOOR_BYTES, image.bytes)
+    );
+  }
+
+  /**
+   * Write the state image of the field at its current checkpoint when one is due, read off the
+   * checkpoint's arena values and the clock it stores: each actor's latest group with its height
+   * and the context it stood on, and those contexts' tries whole. A checkpoint whose arena cannot
+   * answer (a rebuild in flight, a finding) gets none until it can; a group row naming no context
+   * root leaves the field to its history.
+   */
+  async image(this: Fields<MutationCtx>, fieldId: Id<"fields">): Promise<void> {
+    const field = await this.ctx.db.get("fields", fieldId);
+    if (!field || field.detached) return;
+    const checkpoint = await this.checkpoint(field);
+    if (checkpoint === undefined || !Fields.#due(checkpoint)) return;
+    const arena = checkpoint.arena;
+    if (arena === undefined || !("build" in arena) || arena.values === undefined) return;
+    const lineage = unhex(await this.canonical(field));
+    const nodes = new Nodes(this.ctx, field, new Paths());
+    const clock = Clock.decode(checkpoint.clock, lineage, []);
+    const leaves = await nodes.run(() => [...clock.context.trie().leaves()]);
+    const facts: Fact[] = [];
+    const contexts: Filed[] = [];
+    const bodies = new Map<string, Uint8Array>();
+    for (const leaf of leaves) {
+      const group = await this.ctx.db
+        .query("groups")
+        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+          q
+            .eq("fieldId", field._id)
+            .eq("epoch", field.epoch)
+            .eq("groupId", `${hex(leaf.actor)}:${leaf.counter}`),
+        )
+        .unique();
+      const root = group?.root;
+      if (root === undefined) return;
+      facts.push({
+        actor: leaf.actor,
+        counter: leaf.counter,
+        height: leaf.height,
+        cut: unhex(root),
+      });
+      if (contexts.some(([held]) => hex(held) === root)) continue;
+      const row = await this.ctx.db
+        .query("contexts")
+        .withIndex("by_fieldid_and_epoch_and_root", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
+        )
+        .unique();
+      if (row === null)
+        throw hostedError("EMBEDDED_INVARIANT", "A placed group's context is not stored.");
+      const summary = new Uint8Array(row.trie);
+      const trie = ClockTrie.stored(summary, nodes.paths);
+      await nodes.whole(trie);
+      contexts.push([unhex(root), summary]);
+      for (const [key, body] of trie.bodies()) bodies.set(key, body);
+    }
+    const bytes = await Image.encode({
+      epoch: BigInt(field.epoch),
+      lineage,
+      root: arena.values,
+      read: new Arena(this.ctx).read(field._id, arena.build, "values"),
+      facts,
+      contexts,
+      nodes: [...bodies.values()],
+    });
+    const buffer = bytes.slice().buffer;
+    const hash = await bytesHash(buffer);
+    const blobs = new Blobs(this.ctx);
+    const blobId = await blobs.write(await Blobs.split(buffer), hash);
+    if (blobId === null) return;
+    await this.ctx.db.patch("checkpoints", checkpoint._id, {
+      imageBlobId: blobId,
+      image: {
+        bytes: bytes.length,
+        hash,
+        ...(checkpoint.throughCursor === undefined ? {} : { through: checkpoint.throughCursor }),
+        logBytes: checkpoint.bytes,
+      },
+    });
+    const previous = checkpoint.imageBlobId;
+    if (previous !== undefined && previous !== blobId) {
+      const released = await this.ctx.db.get("blobs", previous);
+      await blobs.remove(previous, checkpoint._id, (released?.chunks ?? 0) + 2);
     }
   }
 
@@ -583,6 +710,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       hash: string;
       clock: ArrayBuffer;
       arena?: Checkpoint["arena"];
+      imageBlobId?: Id<"blobs">;
+      image?: Checkpoint["image"];
     },
   ): Promise<Id<"checkpoints">> {
     const now = readTime();
@@ -601,10 +730,17 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     checkpoint: Checkpoint,
     limit: number,
   ): Promise<{ deleted: number; isDone: boolean }> {
-    const released = await new Blobs(this.ctx).remove(checkpoint.blobId, checkpoint._id, limit);
+    const blobs = new Blobs(this.ctx);
+    const released = await blobs.remove(checkpoint.blobId, checkpoint._id, limit);
     if (!released.isDone || released.deleted >= limit) return { ...released, isDone: false };
+    let deleted = released.deleted;
+    if (checkpoint.imageBlobId !== undefined) {
+      const image = await blobs.remove(checkpoint.imageBlobId, checkpoint._id, limit - deleted);
+      deleted += image.deleted;
+      if (!image.isDone || deleted >= limit) return { deleted, isDone: false };
+    }
     await this.ctx.db.delete("checkpoints", checkpoint._id);
-    return { deleted: released.deleted + 1, isDone: true };
+    return { deleted: deleted + 1, isDone: true };
   }
 
   /** The field's lineage row, keyed by its final identity; `null` for a field never seen. */

@@ -161,6 +161,31 @@ impl Base {
         Ok(engine)
     }
 
+    /// Keep what was learned beside the image, each fact, context and node once.
+    fn keep(
+        &mut self,
+        facts: &[merge::image::Fact],
+        contexts: &[([u8; 32], &[u8])],
+        nodes: &[&[u8]],
+    ) {
+        for fact in facts {
+            if !self.facts.contains(fact) {
+                self.facts.push(*fact);
+            }
+        }
+        for (root, summary) in contexts {
+            if !self.contexts.iter().any(|(held, _)| held == root) {
+                self.contexts.push((*root, summary.to_vec()));
+            }
+        }
+        let held: std::collections::HashSet<Vec<u8>> = self.nodes.iter().cloned().collect();
+        for node in nodes {
+            if !held.contains(*node) {
+                self.nodes.push(node.to_vec());
+            }
+        }
+    }
+
     /// Whether the group `actor:counter` lies below the cut.
     fn covers(&self, id: &str) -> bool {
         id.split_once(':').is_some_and(|(actor, counter)| {
@@ -764,13 +789,6 @@ impl MergeField {
     /// Learn the heights and cuts of groups below the image's cut that a frame's witness names,
     /// and the contexts they stood on, keeping them beside the image so a hydration learns them
     /// again; a group waiting on them is judged.
-    #[cfg_attr(
-        not(feature = "testkit"),
-        expect(
-            dead_code,
-            reason = "the pull that ships what a frame's witness names lands with its transport"
-        )
-    )]
     pub(crate) fn learn(
         &mut self,
         kind: MergeFieldKind,
@@ -788,15 +806,120 @@ impl MergeField {
                 .map_err(StorageError::Inadmissible)?;
         }
         if let Some(base) = self.base.as_mut() {
-            let base = Arc::make_mut(base);
-            base.facts.extend_from_slice(facts);
-            base.contexts.extend(
-                contexts
-                    .iter()
-                    .map(|(root, summary)| (*root, summary.to_vec())),
-            );
-            base.nodes.extend(nodes.iter().map(|node| node.to_vec()));
+            Arc::make_mut(base).keep(facts, contexts, nodes);
         }
+        Ok(())
+    }
+
+    /// Learn a learned section as `merge::image::Learned` spells it.
+    pub(crate) fn learn_encoded(
+        &mut self,
+        kind: MergeFieldKind,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        let learned = merge::image::Learned::decode(bytes).map_err(|error| codec(&error))?;
+        if learned.is_empty() {
+            return Ok(());
+        }
+        self.learn(kind, &learned.facts, &learned.contexts, &learned.nodes)
+    }
+
+    /// Everything learned beside the image this field stands on, as `merge::image::Learned`
+    /// spells it: what a hydration learns again after installing the image. `None` when the field
+    /// stands on no image or has learned nothing.
+    pub(crate) fn learned(&self) -> Option<Vec<u8>> {
+        let base = self.base.as_deref()?;
+        if base.facts.is_empty() && base.contexts.is_empty() && base.nodes.is_empty() {
+            return None;
+        }
+        Some(
+            merge::image::Learned {
+                facts: base.facts.clone(),
+                contexts: base.contexts(),
+                nodes: base.nodes(),
+            }
+            .encode(),
+        )
+    }
+
+    /// Where in `groups`, in delivery order, this field holds each group `rebased`'s image does not
+    /// cover and it does not hold: read off each actor's sorted counters past the cut, so it costs
+    /// the groups past the cut, never every group held. A field whose counters are not all numeric
+    /// is read whole.
+    fn past(&self, rebased: &Self) -> Vec<usize> {
+        let outside = |id: &str| {
+            !rebased.base.as_deref().is_some_and(|base| base.covers(id))
+                && !rebased.delivered.contains_key(id)
+        };
+        let Some(counters) = &self.counters else {
+            return self
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| outside(&group.id))
+                .map(|(at, _)| at)
+                .collect();
+        };
+        let mut past = Vec::new();
+        for (actor, held) in counters {
+            let from = rebased
+                .base
+                .as_deref()
+                .and_then(|base| base.through.get(actor))
+                .map_or(0, |through| {
+                    match held.binary_search(&through.saturating_add(1)) {
+                        Ok(at) | Err(at) => at,
+                    }
+                });
+            for counter in &held.skip(from) {
+                let id = format!("{actor}:{counter}");
+                if let Some(&at) = self.delivered.get(&id) {
+                    if outside(&id) {
+                        past.push(at);
+                    }
+                }
+            }
+        }
+        past.sort_unstable();
+        past
+    }
+
+    /// Stand a field that holds groups on a newer state image: install the image into a fresh
+    /// field, then admit each held group the image's cut does not cover, having learned what its
+    /// witness names from this field's own clock. It costs the image and the held groups past the
+    /// cut, never this field's history.
+    fn rebase(
+        &mut self,
+        kind: MergeFieldKind,
+        image: &[u8],
+        frames: &[u8],
+    ) -> Result<(), StorageError> {
+        let mut rebased = Self::default().scoped(self.lineage);
+        rebased.install_image(kind, image)?;
+        rebased.admit_since(kind, frames, false)?;
+        let past: Vec<(Arc<Group>, Arc<[u8]>)> = self
+            .past(&rebased)
+            .into_iter()
+            .filter_map(|at| {
+                Some((
+                    Arc::clone(self.groups.get(at)?),
+                    Arc::clone(self.frames.get(at)?),
+                ))
+            })
+            .collect();
+        if !past.is_empty() {
+            let engine = self.materialized(kind)?;
+            let learned = past
+                .iter()
+                .map(|(group, _)| engine.learned_for(group))
+                .collect::<Vec<_>>();
+            drop(engine);
+            for ((_, frame), learned) in past.iter().zip(learned) {
+                rebased.learn_encoded(kind, &learned)?;
+                rebased.admit_update(kind, frame, false)?;
+            }
+        }
+        *self = rebased;
         Ok(())
     }
 
@@ -828,6 +951,9 @@ impl MergeField {
         bytes: &[u8],
     ) -> Result<(), StorageError> {
         if let Some((image, frames)) = Self::based(bytes)? {
+            if !self.is_empty() {
+                return self.rebase(kind, image, frames);
+            }
             self.install_image(kind, image)?;
             return self.admit_since(kind, frames, false);
         }

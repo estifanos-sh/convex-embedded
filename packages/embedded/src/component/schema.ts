@@ -284,11 +284,27 @@ export default defineSchema({
      * the finding that dropped it. Absent while a rebuild is in flight.
      */
     arena: arenaValidator.optional(),
+    /**
+     * The newest state image of the field at or before this checkpoint, carried forward by every
+     * fold until a newer one is written: what a replica pulling the field installs instead of its
+     * history. `through` is the image's cut in the log, and `logBytes` the checkpoint's size when
+     * it was written, which decides when the next is due.
+     */
+    imageBlobId: v.id("blobs").optional(),
+    image: v
+      .object({
+        bytes: v.number(),
+        hash: v.string(),
+        through: v.int64().optional(),
+        logBytes: v.number(),
+      })
+      .optional(),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_fieldid_and_epoch_and_throughcursor", ["fieldId", "epoch", "throughCursor"])
-    .index("by_blobid", ["blobId"]),
+    .index("by_blobid", ["blobId"])
+    .index("by_imageblobid", ["imageBlobId"]),
 
   /**
    * A retention hold: something in flight — a restore, an export, a reader paging a checkpoint —

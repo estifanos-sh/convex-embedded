@@ -9,3 +9,10 @@ export const MAX_MERGE_FIELDS_PER_ROW = 64;
 export const MAX_SOURCE_BYTES = WIRE_CHECKPOINT_MAX_BYTES;
 export const MAX_SOURCE_EFFECTS = Math.min(MAX_SOURCE_BYTES / 1024, 8192 - 1);
 export const MAX_SOURCE_CHECKPOINT_CHUNKS = WIRE_CHECKPOINT_MAX_BYTES / WIRE_BLOB_CHUNK_BYTES;
+/**
+ * The least history a field folds past its newest state image before another is written. A new
+ * image is due once the history folded since the last is at least that image's size and this, so
+ * writing images costs the history once over, and a pull reads an image and at most that much
+ * history past it.
+ */
+export const IMAGE_FLOOR_BYTES = 64 * 1024;

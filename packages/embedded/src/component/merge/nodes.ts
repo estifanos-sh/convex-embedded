@@ -65,6 +65,16 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
     throw new Unanswerable();
   }
 
+  /** Load every branch of `trie`, a level at a time: what shipping it whole reads. */
+  async whole(trie: ClockTrie): Promise<void> {
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const keys = trie.unloadedWhole();
+      if (keys.length === 0) return;
+      await this.load(keys);
+    }
+    throw new Unanswerable();
+  }
+
   /** Load, a level at a time, the branches comparing `trie` with `other` opens. */
   async comparison(trie: ClockTrie, other: ClockTrie): Promise<void> {
     for (let round = 0; round < ROUNDS; round += 1) {

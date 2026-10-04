@@ -87,6 +87,13 @@ pub(super) struct ContextClock {
     installed: OrdMap<[u8; 16], u64>,
 }
 
+/// A placed group's fact and, when it stood on one, its context as a store files it: the root, its
+/// trie's summary, and every branch body.
+pub(super) type Exported = (
+    crate::image::Fact,
+    Option<([u8; 32], Vec<u8>, Vec<Vec<u8>>)>,
+);
+
 impl ContextClock {
     #[must_use]
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
@@ -136,6 +143,28 @@ impl ContextClock {
             self.tree.get_mut().1.push(*leaf);
         }
         self.root = OnceCell::new();
+    }
+
+    /// The fact of the placed group `actor:counter` and, when it stood on one, the context it stood
+    /// on as a store files it (its root, its trie's summary and branch bodies); `None` when this
+    /// clock never placed it or holds its context only as a root.
+    pub(super) fn exported(&self, actor: [u8; 16], counter: u64) -> Option<Exported> {
+        let height = *self.heights.get(&(actor, counter))?;
+        let cut = *self.cuts.get(&(actor, counter))?;
+        let context = match cut {
+            None => None,
+            Some(root) => {
+                let (summary, bodies) = self.contexts.get(&root)?.stored_form()?;
+                Some((root, summary, bodies))
+            }
+        };
+        let fact = crate::image::Fact {
+            actor,
+            counter,
+            height,
+            cut,
+        };
+        Some((fact, context))
     }
 
     /// Intern the context `root` names, its trie as the deployment filed it.

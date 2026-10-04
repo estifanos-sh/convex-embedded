@@ -73,6 +73,15 @@ impl Bytes {
             .map_err(D::Error::custom)
     }
 
+    /// An optional bytes field, absent or `null` when the wire omits it.
+    pub(crate) fn optional<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<u8>>, D::Error> {
+        #[derive(Deserialize)]
+        struct Present(#[serde(deserialize_with = "Bytes::decode")] Vec<u8>);
+        Ok(Option::<Present>::deserialize(deserializer)?.map(|Present(bytes)| bytes))
+    }
+
     pub(crate) fn encode<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         JsonValue::from(Value::Bytes(bytes.to_vec())).serialize(serializer)
     }

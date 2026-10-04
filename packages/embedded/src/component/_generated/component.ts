@@ -42,6 +42,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               cursor: string;
               effectId: string;
               hash: string;
+              learned?: ArrayBuffer;
             }>;
             isDone: boolean;
           },
@@ -51,7 +52,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          checkpointId: string;
+          checkpointId: string | string;
           cursor: string | null;
           epoch: number;
           field: string;
@@ -78,6 +79,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               cursor: string;
               effectId: string;
               hash: string;
+              learned?: ArrayBuffer;
             }>;
             isDone: boolean;
           },
@@ -128,7 +130,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:0cfa412bfe3afb8d161fc5131764c27ce5ece77ac1db685e251ce5500122e83c";
+                  contractId: "sha256:ad3c56bd4de9c69e6b6c7b0ac383007eae0a209430282fe17479059b97f74746";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -180,7 +182,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:0cfa412bfe3afb8d161fc5131764c27ce5ece77ac1db685e251ce5500122e83c";
+                  contractId: "sha256:ad3c56bd4de9c69e6b6c7b0ac383007eae0a209430282fe17479059b97f74746";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -494,7 +496,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:0cfa412bfe3afb8d161fc5131764c27ce5ece77ac1db685e251ce5500122e83c";
+            contractId: "sha256:ad3c56bd4de9c69e6b6c7b0ac383007eae0a209430282fe17479059b97f74746";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -533,6 +535,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 cursor: string;
                 effectId: string;
                 hash: string;
+                learned?: ArrayBuffer;
               }>;
             };
             rowId: string;

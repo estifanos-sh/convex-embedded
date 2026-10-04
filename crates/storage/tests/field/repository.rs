@@ -677,6 +677,7 @@ fn a_pulled_field_s_accepted_frontier_names_none_of_its_pending_groups() {
         .map(|index| {
             let effect = keystroke(&source, &source_id, index, "x");
             storage::RemoteMergeEffect {
+                learned: None,
                 effect_id: effect.effect_id,
                 cursor: format!("cursor:{index:08}"),
                 payload: effect.payload,

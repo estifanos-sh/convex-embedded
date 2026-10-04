@@ -646,6 +646,7 @@ pub fn append_causal_effects(
             cursor: effect.cursor,
             payload: effect.bytes,
             hash: effect.hash,
+            learned: effect.learned,
         });
     }
     Ok(())

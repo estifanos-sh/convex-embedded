@@ -550,7 +550,121 @@ fn open(node: &Summary, depth: usize, stored: &mut Stored<'_>) -> Option<Arc<Nod
     Some(node)
 }
 
+/// A subtree as a stored summary names it: its one leaf, or the branch at the first bit where its
+/// leaves split, which the in-memory trie reaches through single-sided branches the store skips.
+enum Stood<'a> {
+    Leaf(&'a ActorClockLeaf),
+    Split {
+        at: usize,
+        node: &'a Arc<Node>,
+        left: &'a Arc<Node>,
+        right: &'a Arc<Node>,
+    },
+}
+
+fn stood(mut node: &Arc<Node>, mut depth: usize) -> Option<Stood<'_>> {
+    loop {
+        match node.as_ref() {
+            Node::Single { leaf, .. } => return Some(Stood::Leaf(leaf)),
+            Node::Branch {
+                left: Some(left),
+                right: Some(right),
+                ..
+            } => {
+                return Some(Stood::Split {
+                    at: depth,
+                    node,
+                    left,
+                    right,
+                })
+            }
+            Node::Branch {
+                left: Some(only),
+                right: None,
+                ..
+            }
+            | Node::Branch {
+                left: None,
+                right: Some(only),
+                ..
+            } => {
+                node = only;
+                depth += 1;
+            }
+            Node::Branch {
+                left: None,
+                right: None,
+                ..
+            } => return None,
+        }
+    }
+}
+
+/// The actor of the leftmost leaf beneath `node`, which a stored branch summary names.
+fn leftmost(mut node: &Arc<Node>) -> Option<[u8; 16]> {
+    loop {
+        match node.as_ref() {
+            Node::Single { leaf, .. } => return Some(leaf.actor),
+            Node::Branch { left, right, .. } => node = left.as_ref().or(right.as_ref())?,
+        }
+    }
+}
+
+/// A summary as `encodeSummary` in `packages/embedded/src/merge/clock.ts` writes it.
+fn write_summary(stood: &Stood<'_>, out: &mut Vec<u8>) -> Option<()> {
+    match stood {
+        Stood::Leaf(leaf) => {
+            out.push(0x00);
+            out.extend_from_slice(&leaf.actor);
+            crate::bytes::write_varint(leaf.through_counter, out);
+            crate::bytes::write_varint(leaf.terminal_height, out);
+        }
+        Stood::Split { at, node, .. } => {
+            out.push(0x01);
+            out.push(u8::try_from(*at).ok()?);
+            out.extend_from_slice(&digest(Some(node), *at));
+            out.extend_from_slice(&leftmost(node)?);
+            crate::bytes::write_varint(node.maximum(), out);
+            crate::bytes::write_varint(u64::try_from(node.count()).ok()?, out);
+            crate::bytes::write_varint(u64::try_from(node.total()).ok()?, out);
+        }
+    }
+    Some(())
+}
+
 impl ClockTree {
+    /// This trie as a store files it: its root's summary, and the body of every branch beneath, as
+    /// `Paths.encode` in `packages/embedded/src/merge/clock.ts` writes them, so a learner opens it
+    /// from the bytes the deployment would have filed. `None` for a trie no store can spell.
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
+    pub(super) fn stored_form(&self) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+        let Some(root) = self.0.as_ref() else {
+            return Some((Vec::new(), Vec::new()));
+        };
+        let top = stood(root, 0)?;
+        let mut summary = Vec::new();
+        write_summary(&top, &mut summary)?;
+        let mut bodies = Vec::new();
+        let mut stack = vec![top];
+        while let Some(next) = stack.pop() {
+            if let Stood::Split {
+                at, left, right, ..
+            } = next
+            {
+                let left = stood(left, at + 1)?;
+                let right = stood(right, at + 1)?;
+                let mut body = vec![u8::try_from(at).ok()?];
+                write_summary(&left, &mut body)?;
+                write_summary(&right, &mut body)?;
+                bodies.push(body);
+                stack.push(left);
+                stack.push(right);
+            }
+        }
+        Some((summary, bodies))
+    }
+
     /// The trie a stored summary names, its branches opened from `stored`; `None` when a body it
     /// reaches is not stored or does not spell a branch. The caller checks the root it digests to.
     pub(super) fn stored(bytes: &[u8], stored: &mut Stored<'_>) -> Option<Self> {

@@ -52,6 +52,11 @@ export const effectWireValidator = v.object({
   cursor: v.string(),
   bytes: v.bytes(),
   hash: v.string(),
+  /**
+   * For a field with a state image, what resolving this effect's witnesses reads below the
+   * image's cut (`merge::image::Learned`): a replica standing on the image learns it first.
+   */
+  learned: v.optional(v.bytes()),
 });
 
 export const mergeCheckpointManifestValidator = v.object({

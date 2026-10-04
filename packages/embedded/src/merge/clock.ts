@@ -520,6 +520,37 @@ export class ClockTrie {
    * The keys of the branches walks to each of `actors` would open next and the store does not
    * hold: a reader loads them and asks again, a level at a time.
    */
+  /**
+   * The keys of the branches a walk of the whole trie opens next that the store does not hold:
+   * what loading every branch, a level at a time, reads.
+   */
+  unloadedWhole(): string[] {
+    const keys = new Set<string>();
+    const pending: (Node | null)[] = [this.#root];
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+      if (node === null || node.sole !== undefined) continue;
+      if (!node.body && !this.#paths.has(hex(node.hash))) {
+        keys.add(hex(node.hash));
+        continue;
+      }
+      const open = this.#open(node);
+      pending.push(open.left, open.right);
+    }
+    return [...keys];
+  }
+
+  /** Every branch body this trie holds, each with its key: the whole trie as a store files it. */
+  *bodies(): Generator<readonly [string, Uint8Array]> {
+    const stack = this.#root === null ? [] : [this.#root];
+    for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+      if (node.sole !== undefined) continue;
+      const open = this.#open(node);
+      yield [hex(node.hash), Paths.encode(open)];
+      if (open.left !== null) stack.push(open.left);
+      if (open.right !== null) stack.push(open.right);
+    }
+  }
+
   unloaded(actors: readonly Uint8Array[]): string[] {
     const keys = new Set<string>();
     for (const actor of actors) {

@@ -68,14 +68,29 @@ impl MergeField {
         self.0.install_image(kind, bytes)
     }
 
-    pub fn learn(
+    /// Learn a learned section as `merge::image::Learned` spells it.
+    pub fn learn_encoded(
         &mut self,
         kind: MergeFieldKind,
-        facts: &[merge::image::Fact],
-        contexts: &[([u8; 32], &[u8])],
-        nodes: &[&[u8]],
+        bytes: &[u8],
     ) -> Result<(), StorageError> {
-        self.0.learn(kind, facts, contexts, nodes)
+        self.0.learn_encoded(kind, bytes)
+    }
+
+    /// Everything learned beside the image this field stands on, as a hydration learns it again.
+    #[must_use]
+    pub fn learned(&self) -> Option<Vec<u8>> {
+        self.0.learned()
+    }
+
+    /// Admit a checkpoint as a pull does: a state image installs into an empty field, and rebases
+    /// one that holds groups.
+    pub fn admit_checkpoint(
+        &mut self,
+        kind: MergeFieldKind,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        self.0.admit_checkpoint(kind, bytes)
     }
 
     pub fn admit_hydrated(

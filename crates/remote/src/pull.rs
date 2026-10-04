@@ -217,6 +217,9 @@ pub struct PullEffect {
     #[serde(deserialize_with = "Bytes::decode")]
     pub bytes: Vec<u8>,
     pub hash: String,
+    /// What a replica standing on a state image needs to resolve this effect's witnesses.
+    #[serde(default, deserialize_with = "Bytes::optional")]
+    pub learned: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

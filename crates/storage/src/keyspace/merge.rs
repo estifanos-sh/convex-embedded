@@ -133,6 +133,7 @@ fn checkpoint_decode(
         hash: values.text()?,
         through_cursor: values.opt_text()?,
         bytes: values.bytes()?.to_vec(),
+        learned: values.bytes()?.to_vec(),
         created_time: values.int()?,
     })
 }
@@ -376,6 +377,7 @@ impl Keys<'_> {
             .text(&checkpoint.hash)
             .opt_text(checkpoint.through_cursor.as_deref())
             .bytes(&checkpoint.bytes)
+            .bytes(&checkpoint.learned)
             .int(checkpoint.created_time)
             .into_bytes();
         self.write(key, value);

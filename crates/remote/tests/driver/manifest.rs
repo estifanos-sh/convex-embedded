@@ -244,6 +244,7 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
     )
     .unwrap();
     let effect = |cursor: &str, byte: u8| pull::PullEffect {
+        learned: None,
         effect_id: format!("effect-{cursor}"),
         cursor: cursor.to_owned(),
         bytes: vec![byte],
@@ -338,6 +339,7 @@ fn a_never_held_field_whose_window_starts_at_the_beginning_is_admitted_inline() 
         .write(&documents_page_write("srv1"))
         .unwrap();
     let effect = |cursor: &str, byte: u8| pull::PullEffect {
+        learned: None,
         effect_id: format!("effect-{cursor}"),
         cursor: cursor.to_owned(),
         bytes: vec![byte],
@@ -418,6 +420,7 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         held: true,
     };
     let effect = |cursor: &str, byte: u8| pull::PullEffect {
+        learned: None,
         effect_id: format!("effect-{cursor}"),
         cursor: cursor.to_owned(),
         bytes: vec![byte],

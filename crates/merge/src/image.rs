@@ -17,16 +17,22 @@
 //! - contexts: `root 32 ‖ vu32 ‖ summary`; nodes: `vu32 ‖ body`;
 //! - groups: `group 24 ‖ height vu64 ‖ vu32 kept`, ascending by height then group, each kept
 //!   operation `ordinal vu32 ‖ vu32 ‖ operation ‖ window`, a window `0x00` (none), `0x01` (skip),
-//!   `0x02` (named) or `0x03 ‖ bound ‖ bound`, a bound `0x00` (the text's edge), `0x01 ‖ scalar 27`
-//!   (beside it) or `0x02 ‖ scalar 27` (holding it);
-//! - counts: `(0x00 | 0x01 ‖ operation 25) ‖ vu32 ‖ ASCII decimal sum`;
+//!   `0x02` (named) or `0x03 ‖ bound ‖ bound`, a bound `0x00` (the text's edge), `0x01 ‖ scalar 28`
+//!   (beside it) or `0x02 ‖ scalar 28` (holding it);
+//! - counts: `(0x00 | 0x01 ‖ operation 26) ‖ vu32 ‖ ASCII decimal sum`;
 //! - learned: facts as the clock spells them, for placed groups other than each actor's latest,
 //!   which a later witness names; a device keeps here what it learned beside the frames since.
+//!
+//! What a pulled frame's witness names below the cut travels beside the frame as [`Learned`]:
+//! `facts ‖ contexts ‖ nodes`, each list spelled as the image spells it.
 
 use crate::bytes::Reader;
 use crate::protocol::Group;
 use crate::wire::{decode_kept, scalar_name};
 use crate::WireError;
+
+/// A context as a store files it: its root, and its trie's summary.
+pub type Filed<'a> = ([u8; 32], &'a [u8]);
 
 /// The leading byte of an image.
 pub const IMAGE_TAG: u8 = 0x03;
@@ -120,6 +126,20 @@ impl<'a> Cursor<'a> {
         self.take(length)
     }
 
+    fn facts(&mut self) -> Result<Vec<Fact>, WireError> {
+        (0..self.count()?).map(|_| self.fact()).collect()
+    }
+
+    fn contexts(&mut self) -> Result<Vec<Filed<'a>>, WireError> {
+        (0..self.count()?)
+            .map(|_| Ok((self.array()?, self.framed()?)))
+            .collect()
+    }
+
+    fn nodes(&mut self) -> Result<Vec<&'a [u8]>, WireError> {
+        (0..self.count()?).map(|_| self.framed()).collect()
+    }
+
     fn fact(&mut self) -> Result<Fact, WireError> {
         let actor = self.array()?;
         let counter = self.vu64()?;
@@ -185,15 +205,8 @@ impl<'a> Image<'a> {
             }
             clock.push(fact);
         }
-        let mut contexts = Vec::new();
-        for _ in 0..cursor.count()? {
-            let root = cursor.array()?;
-            contexts.push((root, cursor.framed()?));
-        }
-        let mut nodes = Vec::new();
-        for _ in 0..cursor.count()? {
-            nodes.push(cursor.framed()?);
-        }
+        let contexts = cursor.contexts()?;
+        let nodes = cursor.nodes()?;
         let body = cursor.0.rest();
         let mut groups: Vec<Kept> = Vec::new();
         let mut last: Option<(u64, [u8; 24])> = None;
@@ -236,10 +249,7 @@ impl<'a> Image<'a> {
             counts.push((container, sum.to_owned()));
         }
         let body = &body[..body.len() - cursor.0.rest().len()];
-        let mut learned = Vec::new();
-        for _ in 0..cursor.count()? {
-            learned.push(cursor.fact()?);
-        }
+        let learned = cursor.facts()?;
         if !cursor.0.rest().is_empty() {
             return Err(WireError::TrailingBytes);
         }
@@ -286,36 +296,84 @@ impl<'a> Image<'a> {
         let mut out = vec![IMAGE_TAG];
         out.extend_from_slice(&self.epoch.to_be_bytes());
         out.extend_from_slice(&self.lineage);
-        let facts = |out: &mut Vec<u8>, facts: &[Fact]| {
-            count(out, facts.len());
-            for fact in facts {
-                out.extend_from_slice(&fact.actor);
-                vu64(out, fact.counter);
-                vu64(out, fact.height);
-                match fact.cut {
-                    None => out.push(0x00),
-                    Some(cut) => {
-                        out.push(0x01);
-                        out.extend_from_slice(&cut);
-                    }
-                }
-            }
-        };
-        facts(&mut out, &self.clock);
-        count(&mut out, held_contexts.len());
-        for (root, summary) in &held_contexts {
-            out.extend_from_slice(root);
-            count(&mut out, summary.len());
-            out.extend_from_slice(summary);
-        }
-        count(&mut out, held_nodes.len());
-        for node in &held_nodes {
-            count(&mut out, node.len());
-            out.extend_from_slice(node);
-        }
+        write_facts(&mut out, &self.clock);
+        write_contexts(&mut out, &held_contexts);
+        write_nodes(&mut out, &held_nodes);
         out.extend_from_slice(self.body);
-        facts(&mut out, &learned);
+        write_facts(&mut out, &learned);
         out
+    }
+}
+
+/// What resolving a frame's witness needs that an image did not carry: the facts of the groups it
+/// names, the contexts those stood on, and the nodes of those contexts' tries.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Learned<'a> {
+    pub facts: Vec<Fact>,
+    pub contexts: Vec<([u8; 32], &'a [u8])>,
+    pub nodes: Vec<&'a [u8]>,
+}
+
+impl<'a> Learned<'a> {
+    /// The learned section `bytes` spell, or the first way they do not spell one.
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, WireError> {
+        let mut cursor = Cursor(Reader::new(bytes));
+        let learned = Self {
+            facts: cursor.facts()?,
+            contexts: cursor.contexts()?,
+            nodes: cursor.nodes()?,
+        };
+        if !cursor.0.rest().is_empty() {
+            return Err(WireError::TrailingBytes);
+        }
+        Ok(learned)
+    }
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_facts(&mut out, &self.facts);
+        write_contexts(&mut out, &self.contexts);
+        write_nodes(&mut out, &self.nodes);
+        out
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.facts.is_empty() && self.contexts.is_empty() && self.nodes.is_empty()
+    }
+}
+
+fn write_facts(out: &mut Vec<u8>, facts: &[Fact]) {
+    count(out, facts.len());
+    for fact in facts {
+        out.extend_from_slice(&fact.actor);
+        vu64(out, fact.counter);
+        vu64(out, fact.height);
+        match fact.cut {
+            None => out.push(0x00),
+            Some(cut) => {
+                out.push(0x01);
+                out.extend_from_slice(&cut);
+            }
+        }
+    }
+}
+
+fn write_contexts(out: &mut Vec<u8>, contexts: &[([u8; 32], &[u8])]) {
+    count(out, contexts.len());
+    for (root, summary) in contexts {
+        out.extend_from_slice(root);
+        count(out, summary.len());
+        out.extend_from_slice(summary);
+    }
+}
+
+fn write_nodes(out: &mut Vec<u8>, nodes: &[&[u8]]) {
+    count(out, nodes.len());
+    for node in nodes {
+        count(out, node.len());
+        out.extend_from_slice(node);
     }
 }
 

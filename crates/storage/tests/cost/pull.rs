@@ -115,6 +115,7 @@ fn history(history: usize) -> (RemoteMergeCheckpoint, Vec<RemoteMergeEffect>) {
         .map(|offset| {
             let effect = splice(&source, history + offset);
             RemoteMergeEffect {
+                learned: None,
                 effect_id: effect.effect_id,
                 cursor: format!("cursor:{offset:08}"),
                 payload: effect.payload,
@@ -291,6 +292,7 @@ fn pulled_history(count: usize) -> Vec<RemoteMergeEffect> {
         .map(|index| {
             let effect = keystroke_on(&source, &local_id, index);
             RemoteMergeEffect {
+                learned: None,
                 effect_id: effect.effect_id,
                 cursor: format!("cursor:{index:08}"),
                 payload: effect.payload,

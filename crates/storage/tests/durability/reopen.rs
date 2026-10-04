@@ -43,6 +43,7 @@ fn pull(frames: &[Vec<u8>]) -> RemotePageWrite {
                 .iter()
                 .enumerate()
                 .map(|(at, frame)| RemoteMergeEffect {
+                    learned: None,
                     effect_id: format!("pulled:{at}"),
                     cursor: format!("c{at:04}"),
                     payload: frame.clone(),

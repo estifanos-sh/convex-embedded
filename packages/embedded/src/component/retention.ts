@@ -146,10 +146,14 @@ export class Retention {
       for (const blob of page) {
         if (budget <= 0)
           return { deleted: limit - budget, isDone: false, cursor: `blobs:${through}` };
-        const [checkpoint, snapshot] = await Promise.all([
+        const [checkpoint, image, snapshot] = await Promise.all([
           this.ctx.db
             .query("checkpoints")
             .withIndex("by_blobid", (q) => q.eq("blobId", blob._id))
+            .first(),
+          this.ctx.db
+            .query("checkpoints")
+            .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", blob._id))
             .first(),
           this.ctx.db
             .query("snapshots")
@@ -158,6 +162,7 @@ export class Retention {
         ]);
         if (
           checkpoint === null &&
+          image === null &&
           snapshot === null &&
           !(await new Blobs(this.ctx).based(blob._id))
         ) {

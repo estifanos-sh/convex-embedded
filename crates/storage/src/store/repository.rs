@@ -185,6 +185,32 @@ impl Txn<'_> {
         Ok(true)
     }
 
+    /// Keep beside the checkpoint stored at `at` and `epoch` what `field`, which stands on it, has
+    /// learned since: a hydration installs the checkpoint and learns it again. Nothing when the
+    /// field stands on no image or no checkpoint is stored.
+    pub(super) fn merge_checkpoint_learn(
+        &self,
+        at: &FieldAt<'_>,
+        epoch: i64,
+        field: &crate::field::MergeField,
+    ) -> Result<(), StorageError> {
+        let Some(learned) = field.learned() else {
+            return Ok(());
+        };
+        let Some(mut checkpoint) = self.merge_checkpoint_read(at, epoch)? else {
+            return Ok(());
+        };
+        if checkpoint.learned == learned {
+            return Ok(());
+        }
+        checkpoint.learned = learned;
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.checkpoint_write(&identity, &checkpoint);
+            Ok(())
+        })
+    }
+
     pub(super) fn merge_checkpoint_read(
         &self,
         at: &FieldAt<'_>,

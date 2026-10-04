@@ -808,6 +808,7 @@ impl Txn<'_> {
             hash,
             through_cursor: None,
             bytes,
+            learned: Vec::new(),
             created_time: commit_seq,
         };
         self.merge_checkpoint_write(&checkpoint)?;

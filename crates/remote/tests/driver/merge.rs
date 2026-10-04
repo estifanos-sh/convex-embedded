@@ -15,6 +15,7 @@ fn receipt_digest_covers_prepared_merge_bytes_and_distinguishes_equal_cursors() 
 #[test]
 fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
     let first = remote::pull::PullEffect {
+        learned: None,
         effect_id: "effect-1".to_owned(),
         cursor: "cursor-1".to_owned(),
         bytes: vec![1],
@@ -23,16 +24,19 @@ fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
     let mut effects = Vec::new();
     append_causal_effects(vec![first.clone()], &mut effects).unwrap();
     let reordered = remote::pull::PullEffect {
+        learned: None,
         cursor: "cursor-0".to_owned(),
         ..first.clone()
     };
     assert!(append_causal_effects(vec![reordered], &mut effects).is_err());
     let duplicate = remote::pull::PullEffect {
+        learned: None,
         cursor: "cursor-2".to_owned(),
         ..first
     };
     assert!(append_causal_effects(vec![duplicate], &mut effects).is_err());
     let same_commit = remote::pull::PullEffect {
+        learned: None,
         effect_id: "effect-2".to_owned(),
         cursor: "cursor-1".to_owned(),
         bytes: vec![2],
@@ -51,6 +55,7 @@ fn a_tail_spanning_several_hosted_pages_is_accumulated() {
     for page in 0..2 {
         let incoming = (0..512)
             .map(|index| remote::pull::PullEffect {
+                learned: None,
                 effect_id: format!("effect-{page}-{index}"),
                 cursor: format!("{:020}", page * 512 + index),
                 bytes: vec![1],

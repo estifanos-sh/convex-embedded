@@ -7,7 +7,7 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import { mergeCheckpointManifestValidator } from "../component/model";
+import { effectWireValidator, mergeCheckpointManifestValidator } from "../component/model";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
@@ -67,9 +67,7 @@ const pullRequestValidator = v.union(
   rerunValidator,
 );
 
-const effectsValidator = v.array(
-  v.object({ effectId: v.string(), cursor: v.string(), bytes: v.bytes(), hash: v.string() }),
-);
+const effectsValidator = v.array(effectWireValidator);
 
 const pullReturnsValidator = v.union(
   v.object({

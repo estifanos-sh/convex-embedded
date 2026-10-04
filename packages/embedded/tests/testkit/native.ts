@@ -98,6 +98,7 @@ const raws = new WeakMap<object, object>();
 interface Testkit {
   testkitLand(table: string, rowId: string, field: string, kind: string, update: Uint8Array): void;
   testkitDraft(table: string, rowId: string, field: string, kind: string, plan: string): string;
+  testkitPageWrite(page: string): string[];
 }
 
 function testkit(store: Store<NativeStore>): Testkit {
@@ -130,3 +131,35 @@ export function land(
 /** One group a store's field writer would author next, drafted and not committed. */
 
 /** Drafts a visibility group as `drafted` drafts a plan's. */
+
+/** One field's history as a pulled page carries it, bytes as hex. */
+export interface PulledField {
+  readonly table: string;
+  readonly serverId: string;
+  readonly row: string;
+  readonly field: string;
+  readonly kind: Kind;
+  readonly epoch: number;
+  readonly lineage: string;
+  readonly checkpoint: { bytes: string; hash: string; throughCursor?: string } | null;
+  readonly effects: readonly {
+    effectId: string;
+    cursor: string;
+    payload: string;
+    hash: string;
+    learned?: string;
+  }[];
+  readonly acceptedCursor?: string;
+}
+
+/**
+ * Applies one pulled page through the store's own page write, as the driver writes a field's
+ * history once it has paged it from the deployment. Needs the testkit artifact.
+ */
+export function pageWrite(store: Store<NativeStore>, page: PulledField): string[] {
+  try {
+    return testkit(store).testkitPageWrite(JSON.stringify(page));
+  } catch (error) {
+    throw storageError(error);
+  }
+}

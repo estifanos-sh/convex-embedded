@@ -408,6 +408,7 @@ fn effects(ops: &[&MergeWireOp]) -> Vec<RemoteMergeEffect> {
     ops.iter()
         .enumerate()
         .map(|(position, op)| RemoteMergeEffect {
+            learned: None,
             effect_id: op.effect_id.clone(),
             cursor: format!("cursor:{position:08}"),
             payload: op.payload.clone(),

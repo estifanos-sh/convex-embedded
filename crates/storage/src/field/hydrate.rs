@@ -47,6 +47,9 @@ pub(crate) fn hydrate_field(
         if !checkpoint.bytes.is_empty() {
             field.admit_hydrated(manifest.kind, &checkpoint.bytes)?;
         }
+        if !checkpoint.learned.is_empty() {
+            field.learn_encoded(manifest.kind, &checkpoint.learned)?;
+        }
     }
 
     let mut imported_pending = false;

@@ -997,6 +997,26 @@ container's scope (`["tree", container, operation]`), and the view lays the tree
 scope alone by the cycle law `State` applies, so it costs the container's operations, never the
 field's history. A reference whose create is not in its owner's group still folds.
 
+A pull carries a field's state image instead of its history. The image (`crates/merge/src/image.rs`,
+`component/merge/image.ts`) is what the arena's values index holds at a fold cut, grouped by the
+group that wrote it at that group's height, each count's sum, and the clock: every actor's latest
+group with its height and the context it stood on, those tries whole. It is written by
+`protocol.image` off the push and fold path, read off the checkpoint's arena and stored clock, and
+named by its own blob, which never changes: a replica paging it reads one image or is answered
+`stale`. Each fold carries the newest image onto the checkpoint it writes, and a new one is due
+once the history folded since is at least the image's size and `IMAGE_FLOOR_BYTES`, so writing
+images costs the history once over and a cold pull reads the state and at most that much history
+past it (`tests/storage/pull.ts`, counted at 1x and 10x). A replica standing on an image knows
+each actor's latest group at its cut, and every group past it it placed; so a pulled effect carries
+(`learned`, each effect self-contained) only the facts and contexts of groups its witnesses name
+at or below the cut that their actor placed another after, which a stale author's witness names.
+The device learns it before admitting the effect and keeps what it learned beside the stored
+image, so a hydration learns it again. A device that holds the field
+when a newer image arrives rebases: it installs the image and admits each held group past its cut,
+having learned what that group's witness names from its own clock, at the cost of the image and
+those groups, never the history it held. The deployment keeps its history checkpoint for the
+paths that still fold.
+
 A revision restore reinstates only a consistent cut of history its field admitted: every group of
 the snapshot is byte-identical to one the field holds at the snapshot's one epoch, and every group
 any of its contexts names is in the snapshot. A snapshot is carried by whoever created the

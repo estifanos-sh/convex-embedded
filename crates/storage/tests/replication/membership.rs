@@ -645,6 +645,7 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
         .unwrap();
     let effect = &committed.merge_ops[0];
     RemoteMergeEffect {
+        learned: None,
         effect_id: effect.effect_id.clone(),
         cursor: "cursor:incremental".to_owned(),
         payload: effect.payload.clone(),
@@ -700,6 +701,7 @@ fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect
     };
     let effects = [commit(6, "A".into()), commit(0, "B".into())];
     effects.map(|effect| RemoteMergeEffect {
+        learned: None,
         effect_id: effect.effect_id,
         cursor: String::new(),
         payload: effect.payload,

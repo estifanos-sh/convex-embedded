@@ -70,31 +70,45 @@ export class Pull {
 
   /**
    * A checkpoint's chunks, then the effects past it: `cursor` names where the read is in that
-   * sequence, and `null` starts it. `stale` when the checkpoint or its field has moved on.
+   * sequence, and `null` starts it. The checkpoint is named by its row, or by its state image's
+   * blob when it has one, which never changes. `stale` when either or its field has moved on.
    */
   async checkpoint(
-    request: FieldRequest & { checkpointId: Id<"checkpoints">; cursor: string | null },
+    request: FieldRequest & {
+      checkpointId: Id<"checkpoints"> | Id<"blobs">;
+      cursor: string | null;
+    },
   ) {
-    const [checkpoint, field] = await Promise.all([
-      this.ctx.db.get("checkpoints", request.checkpointId),
-      this.#fields.read(request),
-    ]);
+    const field = await this.#fields.read(request);
+    if (!field || field.detached || field.epoch !== request.epoch)
+      return { kind: "stale" as const };
+    const image = this.ctx.db.normalizeId("blobs", request.checkpointId);
+    const row = this.ctx.db.normalizeId("checkpoints", request.checkpointId);
+    const checkpoint =
+      image !== null
+        ? await this.ctx.db
+            .query("checkpoints")
+            .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", image))
+            .first()
+        : row === null
+          ? null
+          : await this.ctx.db.get("checkpoints", row);
     if (
       !checkpoint ||
-      !field ||
-      field.detached ||
       field._id !== checkpoint.fieldId ||
-      field.epoch !== request.epoch ||
-      checkpoint.epoch !== request.epoch
+      checkpoint.epoch !== request.epoch ||
+      (image === null && checkpoint.image !== undefined)
     )
       return { kind: "stale" as const };
     const manifest = Fields.manifest(checkpoint);
+    const blobId = image ?? checkpoint.blobId;
+    const through = image === null ? checkpoint.throughCursor : checkpoint.image?.through;
     const cursor = request.cursor ?? "chunks:0";
     if (cursor.startsWith("chunks:")) {
       const ordinal = Number(cursor.slice("chunks:".length));
       if (!Number.isSafeInteger(ordinal) || ordinal < 0)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge checkpoint chunk cursor is invalid.");
-      const blob = await this.ctx.db.get("blobs", checkpoint.blobId);
+      const blob = await this.ctx.db.get("blobs", blobId);
       if (blob === null) return { kind: "stale" as const };
       const page = await new Blobs(this.ctx).slice(
         blob,
@@ -122,11 +136,16 @@ export class Pull {
       };
     }
     const after = cursor.startsWith("effects:") ? cursor.slice("effects:".length) : cursor;
-    const floor = after === "" ? checkpoint.throughCursor : this.#cursor(after);
+    const floor = after === "" ? through : this.#cursor(after);
     return {
       checkpoint: manifest,
       chunks: [],
-      ...(await this.#effects.page(field, floor, MAX_PULL_MERGE_PAYLOADS)),
+      ...(await this.#effects.page(
+        field,
+        floor,
+        MAX_PULL_MERGE_PAYLOADS,
+        checkpoint.image ?? null,
+      )),
     };
   }
 
@@ -185,7 +204,12 @@ export class Pull {
             return { ...address, lazy: true };
           }
           const checkpoint = await this.#fields.checkpoint(field);
-          const tail = await this.#effects.whole(field, checkpoint?.throughCursor, LISTED_TAIL);
+          const tail = await this.#effects.whole(
+            field,
+            checkpoint?.throughCursor,
+            LISTED_TAIL,
+            checkpoint?.image ?? null,
+          );
           return {
             ...address,
             ...(checkpoint === undefined ? {} : { checkpoint: Fields.manifest(checkpoint) }),

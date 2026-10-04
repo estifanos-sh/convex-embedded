@@ -299,12 +299,23 @@ fn pull_groups_in_scope(change: &crate::types::RemoteMergeChange) -> Result<(), 
     let epoch = change.epoch.to_string();
     let malformed =
         || StorageError::Unsatisfiable("remote pull carries a malformed group".to_owned());
-    let checkpoint = change
-        .checkpoint
-        .as_ref()
-        .map(|checkpoint| merge::checkpoint::Checkpoint::decode(&checkpoint.bytes))
-        .transpose()
-        .map_err(|_| malformed())?;
+    let checkpoint = match change.checkpoint.as_ref() {
+        // A state image names its epoch and lineage once, for every group it carries.
+        Some(image) if image.bytes.first() == Some(&merge::image::IMAGE_TAG) => {
+            let image = merge::image::Image::decode(&image.bytes).map_err(|_| malformed())?;
+            if image.epoch.to_string() != epoch {
+                return Err(StorageError::Inadmissible(merge::Refusal::ForeignEpoch));
+            }
+            if image.lineage != change.lineage {
+                return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
+            }
+            None
+        }
+        checkpoint => checkpoint
+            .map(|checkpoint| merge::checkpoint::Checkpoint::decode(&checkpoint.bytes))
+            .transpose()
+            .map_err(|_| malformed())?,
+    };
     let effects = change
         .effects
         .iter()
@@ -549,6 +560,7 @@ impl Txn<'_> {
             hash: checkpoint.hash.clone(),
             through_cursor: checkpoint.through_cursor.clone(),
             bytes: checkpoint.bytes.clone(),
+            learned: Vec::new(),
             created_time: now_ms,
         };
         self.merge_checkpoint_write(&checkpoint)?;
@@ -561,6 +573,7 @@ impl Txn<'_> {
         }
         let before = materialized.fork();
         materialized.admit_checkpoint(manifest.kind, &checkpoint.bytes)?;
+        self.merge_checkpoint_learn(&checkpoint.at(), change.epoch, materialized)?;
         manifest.checkpoint = Some(reference);
         if !epoch.new {
             manifest.advance()?;
@@ -609,14 +622,22 @@ impl Txn<'_> {
         pending: &merge::hash::HashSet<String>,
     ) -> Result<bool, StorageError> {
         let mut wrote_import_group = false;
+        let mut learned = false;
         for effect in change
             .effects
             .iter()
             .zip(admit_effect)
             .filter_map(|(e, admit)| admit.then_some(e))
         {
+            if let Some(bytes) = &effect.learned {
+                materialized.learn_encoded(manifest.kind, bytes)?;
+                learned = true;
+            }
             wrote_import_group |=
                 self.merge_import_update_changes(field, manifest, materialized, &effect.payload)?;
+        }
+        if learned {
+            self.merge_checkpoint_learn(&manifest.at(), manifest.epoch, materialized)?;
         }
         if wrote_import_group {
             manifest.accepted_frontier = materialized.frontier_without(pending);
