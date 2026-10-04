@@ -180,9 +180,13 @@ pub(crate) fn same_gap(size: usize) -> Sequence {
     sequence
 }
 
-/// A seed element, then `size` more inserted after it by concurrent writers who all saw only the
-/// seed: one fork of siblings ordered by writer priority alone.
+/// A seed element, then `size` more inserted after it by concurrent writers, `FORK` inserts to a
+/// group: one fork of siblings, each round's ordered by writer priority alone. A writer authors
+/// within the witness bound as a device does: no more than `WRITERS` heads stand concurrent, so
+/// past that many groups the writers go on in rounds, each round's having seen the last.
 pub(crate) fn fork(size: usize) -> Sequence {
+    const FORK: usize = 250;
+    const WRITERS: usize = 1_000;
     let mut sequence = Sequence::new();
     sequence.push(&[AuthoredOperation::SequenceInsert {
         container: None,
@@ -190,31 +194,39 @@ pub(crate) fn fork(size: usize) -> Sequence {
         value: value("seed".to_owned()),
     }]);
     let anchor = merge::raw_position(&sequence.placements[0]).unwrap();
-    let context_root = sequence.engine.context_root().unwrap();
-    let context = sequence.engine.context_witness(&[0x10; 16]).unwrap();
-    // 250 inserts a writer keeps a million within the 4,096 writers one causal context names.
-    for (writer, batch) in (0..size).collect::<Vec<_>>().chunks(250).enumerate() {
-        let mut actor = [0x10; 16];
-        actor[8..].copy_from_slice(&u64::try_from(writer + 1).unwrap().to_be_bytes());
-        let operations = batch
-            .iter()
-            .map(|index| AuthoredOperation::SequenceInsert {
-                container: None,
-                after: Some(anchor),
-                value: value(format!("f{index}")),
+    let batches = (0..size).collect::<Vec<_>>();
+    for (round, groups) in batches.chunks(FORK * WRITERS).enumerate() {
+        let context_root = sequence.engine.context_root().unwrap();
+        let writers = groups
+            .chunks(FORK)
+            .enumerate()
+            .map(|(writer, _)| {
+                let mut actor = [0x10; 16];
+                actor[8..].copy_from_slice(&u64::try_from(writer + 1).unwrap().to_be_bytes());
+                (actor, sequence.engine.context_witness(&actor).unwrap())
             })
             .collect::<Vec<_>>();
-        sequence.deliver(
-            &GroupHeader {
-                lineage: [0; 32],
-                actor,
-                counter: 0,
-                epoch: 1,
-                context_root,
-                witness: context.clone(),
-            },
-            &operations,
-        );
+        for ((actor, witness), batch) in writers.into_iter().zip(groups.chunks(FORK)) {
+            let operations = batch
+                .iter()
+                .map(|index| AuthoredOperation::SequenceInsert {
+                    container: None,
+                    after: Some(anchor),
+                    value: value(format!("f{index}")),
+                })
+                .collect::<Vec<_>>();
+            sequence.deliver(
+                &GroupHeader {
+                    lineage: [0; 32],
+                    actor,
+                    counter: u64::try_from(round).unwrap(),
+                    epoch: 1,
+                    context_root,
+                    witness,
+                },
+                &operations,
+            );
+        }
     }
     sequence
 }
