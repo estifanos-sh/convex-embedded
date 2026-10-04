@@ -463,7 +463,7 @@ export class Commit {
   /**
    * Place an effect's groups on the field's clock. An initializer is re-derived from the value its
    * row was inserted with. An authored update is judged by the field's admission against the rows
-   * it names, and against the folded field only when a law must render history.
+   * it names.
    */
   async #place(
     field: Field,
@@ -516,14 +516,11 @@ export class Commit {
     targets: readonly Target[],
     following: ReadonlySet<string>,
   ): Promise<readonly Placed[]> {
-    // An update is judged from the group rows it names and never reads history. What rows cannot
-    // answer (a clock node or group row that is not there) is
-    // judged on the folded field.
-    const quick = await this.#quick(field, kind, frames, following);
-    const admitted =
-      "unknown" in quick
-        ? (await this.#fields.fold(field)).engine.admit(kind, frames, following)
-        : quick;
+    // An update is judged from the group rows it names and never reads history: every placed
+    // group's row carries what admission reads of it.
+    const admitted = await this.#quick(field, kind, frames, following);
+    if ("unknown" in admitted)
+      throw hostedError("EMBEDDED_INVARIANT", "A placed group's row cannot answer admission.");
     if ("deferred" in admitted) throw this.#deferred(targets);
     if ("refused" in admitted) throw inadmissible(admitted.refused);
     return admitted.placed;

@@ -5,7 +5,7 @@ import { compareBytes, hostedWriter, unhex } from "../../merge/identity";
 import { inadmissible } from "../../merge/inadmissible";
 import { Token } from "../../merge/token";
 import type { Infer } from "convex/values";
-import type { Doc, QueryCtx } from "../server";
+import type { QueryCtx } from "../server";
 import type { cutValidator } from "../model";
 import { FieldEngine, groupId, rootKind, type MergeKind } from "./engine";
 import { Edit } from "./edit";
@@ -14,7 +14,6 @@ import { Frame } from "../../merge/frame";
 import { Fields } from "./field";
 import { Walk } from "./walk";
 import { Arena } from "./arena";
-import { Finding } from "./tree";
 import { View } from "./view";
 import { Materialized } from "../../merge/materialize";
 import { rich } from "../../merge/shape";
@@ -136,10 +135,10 @@ export class Writer {
   /**
    * The field at the cut `update`'s one group was authored from, and the scalar its text renders
    * at each of `indexes`: the base a replay diffs the handler's write against. It is the arena's
-   * state with the tail frames the group's author had seen, read as a hosted read reads it. A
-   * group whose context predates the checkpoint is `stale`: the state no longer holds the history
-   * its cut would read, so the field is answered as it stands and the group is judged by its
-   * admission alone.
+   * state with the tail frames the group's author had seen, read as a hosted read reads it, never
+   * by folding the field. A group whose context predates the checkpoint is `stale`: the state no
+   * longer holds the history its cut would read, so the field is answered as it stands and the
+   * group is judged by its admission alone. A group whose context does not resolve is refused.
    */
   async cut(
     at: At,
@@ -169,14 +168,8 @@ export class Writer {
     const tail = await this.#fields.tail(found);
     const folded = await this.#fields.clock(found, { ...tail, frames: [], heights: new Map() });
     let frames: readonly Frame[] | undefined = tail.frames;
-    if (frame !== undefined) {
-      try {
-        frames = await new Arena(this.ctx).seen(found, frame, folded, tail.frames);
-      } catch (error) {
-        if (error instanceof Finding) return await this.#folded(at, found, frame, indexes, shape);
-        throw error;
-      }
-    }
+    if (frame !== undefined)
+      frames = await new Arena(this.ctx).seen(found, frame, folded, tail.frames);
     if (frames === undefined) {
       const [read] = await new Materialize(this.ctx).read([{ ...at, fields: [at.field] }]);
       const values: unknown = read?.values;
@@ -188,8 +181,11 @@ export class Writer {
     }
     const seen = { ...tail, frames };
     const structure = await (await View.open(this.ctx, found, seen))?.structured(rootKind(at.kind));
-    // A restore's checkpoint has no arena until its rebuild publishes one.
-    if (structure === undefined) return await this.#folded(at, found, frame, indexes, shape);
+    if (structure === undefined)
+      throw hostedError(
+        "EMBEDDED_INVARIANT",
+        "A field's arena cannot render the cut a replay stands on.",
+      );
     const walk = new Walk(this.ctx, found, seen);
     const scalars = await Promise.all(
       indexes.map(async (index) => {
@@ -207,39 +203,6 @@ export class Writer {
               table: structure.table,
               placements: structure.placements,
               lineage: unhex(await this.#fields.canonical(found)).slice().buffer,
-            },
-          }
-        : {}),
-    };
-  }
-
-  /**
-   * The cut where the arena cannot answer it, read by folding the field: the group's context is
-   * resolved against every group the field holds, and a context that never resolves is refused.
-   */
-  async #folded(
-    at: At,
-    found: Doc<"fields">,
-    frame: Frame | undefined,
-    indexes: readonly number[],
-    shape?: unknown,
-  ): Promise<Infer<typeof cutValidator>> {
-    const engine = (await this.#fields.fold(found)).engine;
-    const cut = engine.at(at.kind, frame, shape);
-    if (cut === undefined) throw inadmissible("contextMismatch");
-    return {
-      value: cut.value,
-      scalars: indexes.map((index) => {
-        const text = cut.scalars[index];
-        const scalar = text === undefined ? undefined : decodeScalarText(text);
-        return scalar === undefined ? null : scalar.slice().buffer;
-      }),
-      ...(at.kind === "doc" || rich(shape)
-        ? {
-            structure: {
-              table: cut.table,
-              placements: cut.placements,
-              lineage: unhex(engine.lineage).slice().buffer,
             },
           }
         : {}),

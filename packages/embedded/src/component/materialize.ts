@@ -1,9 +1,7 @@
 import { fits } from "../merge/limits";
 import type { Context } from "../merge/clock";
 import type { Frame } from "../merge/frame";
-import { Refusal } from "../merge/refusal";
 import { Arena } from "./merge/arena";
-import { Finding } from "./merge/tree";
 import { inadmissible } from "../merge/inadmissible";
 import { Fields, type Tail } from "./merge/field";
 import { FieldEngine, rootKind, type MergeKind } from "./merge/engine";
@@ -38,64 +36,40 @@ export class Materialize {
   }
 
   /**
-   * One field's value and what reading it spent of the row budget. A text reads its projection,
-   * any other kind its arena's view, each with the unfolded tail, so it costs what renders; a field
-   * neither can answer folds.
+   * One field's value and what reading it spent of the row budget. A plain text reads its
+   * projection, and every field its arena's view, each with the unfolded tail, so it costs what
+   * renders; neither ever folds the field's history.
    */
   async #read(field: Doc<"fields">, extra?: Extra, shape?: unknown) {
     const tail = extra === undefined ? undefined : await this.#extended(field, extra);
-    if (extra === undefined || tail !== undefined) {
-      // A projection renders a text's characters; its marks are the view's.
-      if (field.kind === "text" && !rich(shape)) {
-        const projection = await Projection.open(this.ctx, field, tail);
-        const value = await projection?.value();
-        if (projection !== undefined && value !== undefined) {
-          return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
-        }
-      } else {
-        const view = await View.open(this.ctx, field, tail);
-        const value = await view?.value(rootKind(field.kind), shape);
-        if (view !== undefined && value !== undefined) {
-          return { value, tail: view.tail.effects, bytes: view.tail.bytes };
-        }
+    // A projection renders a text's characters; its marks are the view's.
+    if (field.kind === "text" && !rich(shape)) {
+      const projection = await Projection.open(this.ctx, field, tail);
+      const value = await projection?.value();
+      if (projection !== undefined && value !== undefined) {
+        return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
       }
     }
-    const folded = await this.#fields.fold(field);
-    for (const frame of extra?.frames ?? []) {
-      folded.engine.import(frame.bytes.slice().buffer, field.kind);
-    }
-    return {
-      value: folded.engine.materialize(field.kind, shape),
-      tail: folded.tail,
-      bytes: folded.bytes,
-    };
+    const view = await View.open(this.ctx, field, tail);
+    const value = await view?.value(rootKind(field.kind), shape);
+    if (view === undefined || value === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A field's arena cannot render its value.");
+    return { value, tail: view.tail.effects, bytes: view.tail.bytes };
   }
 
   /**
    * The field's tail with `extra`'s frames placed last: at the heights admission placed them, or
    * a lone frame at the height its context gives it.
    */
-  async #extended(field: Doc<"fields">, extra: Extra): Promise<Tail | undefined> {
-    let tail: Tail;
-    try {
-      tail = await this.#fields.tail(field);
-    } catch (error) {
-      if (error instanceof Refusal) return undefined;
-      throw error;
-    }
+  async #extended(field: Doc<"fields">, extra: Extra): Promise<Tail> {
+    const tail = await this.#fields.tail(field);
     const heights = new Map(tail.heights);
     const contexts = new Map(tail.contexts);
     const frames = [...tail.frames];
     for (const frame of extra.frames) {
       let placed: { readonly height: bigint; readonly context: Context } | undefined;
-      if (extra.placed === undefined) {
-        try {
-          placed = await new Arena(this.ctx).resolved(field, frame);
-        } catch (error) {
-          if (error instanceof Finding) return undefined;
-          throw error;
-        }
-      } else placed = extra.placed.find(({ groupId }) => groupId === frame.group.id);
+      if (extra.placed === undefined) placed = await new Arena(this.ctx).resolved(field, frame);
+      else placed = extra.placed.find(({ groupId }) => groupId === frame.group.id);
       if (placed === undefined) continue;
       heights.set(frame.group.id, placed.height);
       contexts.set(frame.group.id, placed.context);

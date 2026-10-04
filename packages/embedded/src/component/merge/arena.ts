@@ -27,6 +27,7 @@ import { Window } from "./marks";
 import { Order, Unindexable } from "./order";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { hostedError } from "../../lib/error";
+import { inadmissible } from "../../merge/inadmissible";
 
 // By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
 // a replica runs this module in the browser.
@@ -121,7 +122,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * The placement `frame` would take on the field, unplaced: its witness rebuilt against the rows
-   * of the groups it names. Throws a {@link Finding} when it does not resolve there.
+   * of the groups it names. Refuses it, typed, when its witness does not resolve there.
    */
   async resolved(
     field: Doc<"fields">,
@@ -139,10 +140,10 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           rows.paths,
         ),
       );
-      if ("refused" in resolved) throw new Finding(`frame ${frame.group.id} ${resolved.refused}`);
+      if ("refused" in resolved) throw inadmissible(resolved.refused);
       return resolved;
     } catch (error) {
-      if (error instanceof Unanswerable) throw new Finding(`frame ${frame.group.id} unanswerable`);
+      if (error instanceof Unanswerable) throw Arena.#unanswerable(frame);
       throw error;
     }
   }
@@ -151,8 +152,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
    * The tail frames `frame`'s author had seen, when its context holds the cut the field's
    * checkpoint `folded` stands at: the cut its group was authored from is then that state and
    * those frames. `undefined` when the context predates the checkpoint, whose state no longer
-   * holds the history that cut would read. Throws a {@link Finding} when the frame does not
-   * resolve on the field.
+   * holds the history that cut would read. Refuses the frame, typed, when it does not resolve on
+   * the field.
    */
   async seen(
     field: Doc<"fields">,
@@ -171,15 +172,23 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           (id) => rows.cut(id),
           rows.paths,
         );
-        if ("refused" in resolved) throw new Finding(`frame ${frame.group.id} ${resolved.refused}`);
+        if ("refused" in resolved) throw inadmissible(resolved.refused);
         const trie = resolved.context.trie();
         if (!folded.context.trie().within(trie)) return undefined;
         return frames.filter(({ actor, counter }) => (trie.get(actor)?.counter ?? -1n) >= counter);
       });
     } catch (error) {
-      if (error instanceof Unanswerable) throw new Finding(`frame ${frame.group.id} unanswerable`);
+      if (error instanceof Unanswerable) throw Arena.#unanswerable(frame);
       throw error;
     }
+  }
+
+  /** The rows of the groups a frame names cannot answer: every placed group's row carries them. */
+  static #unanswerable(frame: Frame) {
+    return hostedError(
+      "EMBEDDED_INVARIANT",
+      `The rows of the groups ${frame.group.id} names cannot resolve it.`,
+    );
   }
 
   /**

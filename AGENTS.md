@@ -334,8 +334,8 @@ Every kind above is written this way: `e.list`, `e.tree`, `e.cell` and `e.text({
 declare nested kinds inside an `e.doc` projection (declaring one outside a document is
 `EMBEDDED_DEFINITION`), and `e.text`, `e.count` and `e.set` nest the same way. A mark a write
 assigns is fixed at both ends, so text inserted beside it later stays unmarked. A rich text renders
-by its field's shape in both projections, so a document holding one reads through a fold on the
-deployment, since the arena's view holds no marks. `e.text({ marks: true })` is also a field of its
+by its field's shape in both projections, so a document holding one reads through the arena's
+view on the deployment, which holds its marks. `e.text({ marks: true })` is also a field of its
 own, read and written as `{ text, marks }`; its insert seeds its characters alone, so a rich text's
 initial value carries no marks (`EMBEDDED_INVALID_ARGUMENT` otherwise).
 
@@ -389,9 +389,9 @@ operations, bytes) is bounded by the scalars, members or keys that changed times
 factor. A keystroke in a large text is therefore one scan and one hunk; a counted gate asserts it
 at 1× and 10× the text (`tests/unit/diff.ts`). A replay whose group's context covers everything the
 field holds (the common case) reads its base from the projection at that cost; one racing
-concurrent groups rebuilds the cut by folding the field within the fold source bounds, linear in
-the field's retained history: the one path linear in history, until a cut is rebuilt from the
-newest checkpoint inside it.
+concurrent groups reads the arena's state with only the tail frames its author had seen, and one
+whose context predates the newest checkpoint is judged by its admission alone. No read or write
+folds the field's history (`tests/server/history.ts`, counted at 1x and 10x).
 
 Authorization is ordinary code in the application's query and mutation handlers: a query returns
 the fields it may, and every write is the application's own mutation, which checks access again.
@@ -988,7 +988,7 @@ set its scope, a cell or count its entry, a sequence or text the rendered items 
 so it costs what renders and a logarithmic factor. A tree keeps each operation in its
 container's scope (`["tree", container, operation]`), and the view lays the tree out from that
 scope alone by the cycle law `State` applies, so it costs the container's operations, never the
-field's history. A reference whose create is not in its owner's group still folds.
+field's history. A field the arena cannot render is an `EMBEDDED_INVARIANT`, never a fold.
 
 A pull carries a field's state image instead of its history. The image (`crates/merge/src/image.rs`,
 `component/merge/image.ts`) is what the arena's values index holds at a fold cut, grouped by the
@@ -1007,8 +1007,8 @@ The device learns it before admitting the effect and keeps what it learned besid
 image, so a hydration learns it again. A device that holds the field
 when a newer image arrives rebases: it installs the image and admits each held group past its cut,
 having learned what that group's witness names from its own clock, at the cost of the image and
-those groups, never the history it held. The deployment keeps its history checkpoint for the
-paths that still fold.
+those groups, never the history it held. The deployment keeps its history checkpoint for the fold
+that writes the next arena; no read, write or admission folds it.
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
 patches them over the row, and the field's history keeps every group that ever landed. Nothing a

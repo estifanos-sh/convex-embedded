@@ -81,8 +81,8 @@ const valueOf = (held: Held): MergeScalar => {
  *
  * Every answer is `undefined` where the arena cannot give it — a checkpoint without a values
  * index, a tail the index cannot keep, a page that is not what its parent names, or a reference
- * whose create the index does not hold in the referring group — and the caller folds the field
- * instead.
+ * whose create the index does not hold in the referring group — which admitted history never
+ * leaves, so the caller answers it as a broken invariant.
  */
 export class View {
   private readonly values: Lookup;

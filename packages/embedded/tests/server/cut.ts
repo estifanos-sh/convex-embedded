@@ -16,9 +16,9 @@ vi.setConfig({ testTimeout: 300_000 });
 const at: Address = { table: "documents", rowId: "documents:cut", field: "title" };
 
 /**
- * The base a replay diffs a write against is the field at the carried group's cut: read from the
- * projection when the group's context is everything the field holds, and by folding the field when
- * it races work its author had not seen. Both answer what the fold of that cut renders.
+ * The base a replay diffs a write against is the field at the carried group's cut: the arena's
+ * state with the tail frames its author had seen, whether its context is everything the field
+ * holds or it races work its author had not seen. Either answers what the fold of that cut renders.
  */
 test("a carried group's cut is the text its author held, current or racing later groups", async () => {
   await hegel.testAsync(async (tc) => {

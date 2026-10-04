@@ -14,7 +14,7 @@ import { Finding, Tree } from "./tree";
  *
  * Every answer is `undefined` where the arena cannot give it — a checkpoint without a values index,
  * a tail that does not decode, holds a visibility group or names what the order does not hold, or
- * a page that is not what its parent names — and the caller folds the field instead.
+ * a page that is not what its parent names — and the caller reads the field's view instead.
  */
 export class Projection {
   private constructor(

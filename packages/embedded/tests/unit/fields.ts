@@ -475,22 +475,6 @@ describe("merge maintenance", () => {
             detached: false,
           },
         ],
-        effects: [
-          {
-            _id: "effect:1",
-            fieldId: "field:1",
-            state: "applied",
-            appendCursor: 1n,
-            bytes: new Uint8Array([1]).buffer,
-          },
-          {
-            _id: "effect:2",
-            fieldId: "field:2",
-            state: "applied",
-            appendCursor: 2n,
-            bytes: new Uint8Array([2, 3]).buffer,
-          },
-        ],
       },
       { beforeFieldsTake: (rowId) => void started.push(rowId) },
     );
@@ -505,63 +489,12 @@ describe("merge maintenance", () => {
         table: "documents",
         rowId: "documents:1",
         values: {
-          body: { sources: 1, bytes: 1 },
-          title: { sources: 1, bytes: 2 },
+          body: "",
+          title: "",
         },
       },
     ]);
     expect(started).toEqual(["documents:1"]);
-  });
-
-  test("keeps checkpoint first and paged effect rows ordered without skips", async () => {
-    const store = database({
-      fields: [
-        {
-          _id: "field:1",
-          table: "documents",
-          rowId: "documents:1",
-          field: "body",
-          kind: "text",
-          detached: false,
-        },
-      ],
-      checkpoints: [
-        {
-          _id: "checkpoint:1",
-          fieldId: "field:1",
-          state: "ready",
-          blobId: "blob:1",
-        },
-      ],
-      blobs: [{ _id: "blob:1", chunks: 1, state: "ready" }],
-      chunks: [{ _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7]).buffer }],
-      effects: [
-        {
-          _id: "effect:1",
-          fieldId: "field:1",
-          state: "applied",
-          appendCursor: 1n,
-          bytes: new Uint8Array([1]).buffer,
-        },
-        {
-          _id: "effect:3",
-          fieldId: "field:1",
-          state: "applied",
-          appendCursor: 3n,
-          bytes: new Uint8Array([2, 3]).buffer,
-        },
-      ],
-    });
-
-    await expect(
-      materializeRows(store, [{ table: "documents", rowId: "documents:1", fields: ["body"] }]),
-    ).resolves.toEqual([
-      {
-        table: "documents",
-        rowId: "documents:1",
-        values: { body: { sources: 3, bytes: 4 } },
-      },
-    ]);
   });
 
   test("rejects materialization row and field bounds before reading fields", async () => {
@@ -612,21 +545,6 @@ describe("merge maintenance", () => {
       materializeRows(
         database({
           fields: [field],
-          effects: Array.from({ length: 8191 }, (_, i) => effect(i, new Uint8Array([1]).buffer)),
-        }),
-        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
-      ),
-    ).resolves.toEqual([
-      {
-        table: "documents",
-        rowId: "documents:1",
-        values: { body: { sources: 8191, bytes: 8191 } },
-      },
-    ]);
-    await expect(
-      materializeRows(
-        database({
-          fields: [field],
           effects: Array.from({ length: 8192 }, (_, i) => effect(i, new Uint8Array([1]).buffer)),
         }),
         [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
@@ -653,65 +571,6 @@ describe("merge maintenance", () => {
         [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
       ),
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
-
-    const titleField = { ...field, _id: "field:2", field: "title" };
-    const sevenMiB = new Uint8Array(7 * 1024 * 1024).buffer;
-    const sixMiB = new Uint8Array(6 * 1024 * 1024).buffer;
-    await expect(
-      materializeRows(
-        database({
-          fields: [field, titleField],
-          effects: [effect(0, sevenMiB), effect(0, sixMiB, "field:2")],
-        }),
-        [{ table: "documents", rowId: "documents:1", fields: ["body", "title"] }],
-      ),
-    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
-
-    const dualOverflow = new Uint8Array(13 * 1024 * 1024).buffer;
-    await expect(
-      materializeRows(
-        database({
-          fields: [field, titleField],
-          effects: [effect(0, dualOverflow), effect(0, dualOverflow, "field:2")],
-        }),
-        [{ table: "documents", rowId: "documents:1", fields: ["body", "title"] }],
-      ),
-    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
-  });
-
-  test("materializes a field whose lifetime effects exceed the bound but whose tail is small", async () => {
-    // MAX_MATERIALIZE_EFFECTS is 8191. Folding a checkpoint never deletes causal history, so an
-    // active field keeps every applied effect forever; the bound may only cover the
-    // post-checkpoint tail.
-    const lifetime = 8_300;
-    const payloads = Array.from({ length: lifetime }, (_, index) => ({
-      _id: `payload:${index}`,
-      state: "applied",
-      fieldId: "field:1",
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "text",
-      appendCursor: BigInt(index + 1),
-      bytes: new Uint8Array([index % 251]).buffer,
-    }));
-    const store = materializeStore({
-      effects: payloads,
-      checkpoint: {
-        _id: "checkpoint:1",
-        fieldId: "field:1",
-        state: "ready",
-        throughCursor: payloads[lifetime - 4].appendCursor,
-        blobId: "blob:1",
-      },
-      chunks: [
-        { _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7, 7]).buffer },
-      ],
-    });
-
-    await expect(materializeBody(store)).resolves.toEqual([
-      { table: "documents", rowId: "documents:1", values: { body: { sources: 4, bytes: 5 } } },
-    ]);
   });
 
   test("carries no recent window when the newest commit's run overflows it", async () => {
@@ -796,34 +655,11 @@ describe("merge maintenance", () => {
   });
 });
 
-function materializeStore(input: { checkpoint: Row; effects: Row[]; chunks: Row[] }) {
-  return database({
-    fields: [
-      {
-        _id: "field:1",
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        kind: "text",
-        detached: false,
-      },
-    ],
-    checkpoints: [input.checkpoint],
-    effects: input.effects,
-    blobs: [blobRow("blob:1")],
-    chunks: input.chunks,
-  });
-}
-
 function materializeRows(
   store: ReturnType<typeof database>,
   rows: Array<{ table: string; rowId: string; fields: string[] }>,
 ) {
   return fn.invoke(materialize, { db: store.db }, { rows });
-}
-
-function materializeBody(store: ReturnType<typeof database>) {
-  return materializeRows(store, [{ table: "documents", rowId: "documents:1", fields: ["body"] }]);
 }
 
 async function commitEffect(input: {

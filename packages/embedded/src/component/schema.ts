@@ -230,7 +230,7 @@ export default defineSchema({
     digest: v.string().optional(),
     /**
      * The root of the causal context the group was authored against: its cut is the `contexts`
-     * row of that root. A row without one is judged on the folded field.
+     * row of that root.
      */
     root: v.string().optional(),
   })

@@ -32,8 +32,8 @@ const known = (row: Doc<"groups">): Held | undefined => {
  * witness names — its base, which the context is rebuilt from, and each change, which the closure
  * law checks — one `contexts` row per distinct root. A group row carries what
  * admission reads of its operations, so no effect payload is read. What the rows cannot answer — a
- * row without those facts or without a root — throws {@link Unanswerable}, and the caller judges
- * on the folded field, which holds every frame and answers everything.
+ * row without those facts or without a root — throws {@link Unanswerable}; every placed group's
+ * row carries them, so the caller answers it as a broken invariant, never by folding the field.
  */
 export class Rows implements History {
   readonly lineage: string;

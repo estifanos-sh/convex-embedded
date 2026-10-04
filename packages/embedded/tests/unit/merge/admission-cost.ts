@@ -28,10 +28,6 @@ import { forged } from "../../testkit/value";
  * Every case pushes one group standing on the whole history onto a field seeded the way the
  * component holds one after a fold: a checkpoint with its clock, and the effect and group rows of
  * every group it folds. The lane asserts the bound on counted work.
- *
- * Every push here states no requirement. A push that does is judged on the folded field — its
- * checkpoint and tail — so its cost follows the field's size; that is the price of a requirement,
- * paid only by the updates that state one, and it is not bounded here.
  */
 
 const AUTHOR = unhex("0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a");

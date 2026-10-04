@@ -94,7 +94,7 @@ describe("a waiting group is judged again when its leaf arrives", () => {
 });
 
 describe("a group row without a root", () => {
-  test("is judged on the folded field, not refused", async () => {
+  test("is unanswerable to admission, never refused", async () => {
     const ctx = forged<MutationCtx>(commitContext(database({})));
     const field = await new Fields<MutationCtx>(ctx).create(
       { table: "documents", rowId: "documents:1", field: "body" },
