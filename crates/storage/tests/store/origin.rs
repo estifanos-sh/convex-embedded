@@ -225,6 +225,7 @@ fn every_originated_record_round_trips_and_refuses_damaged_bytes() {
             &Origin::encode,
         );
     })
+    .settings(crate::support::settings(100))
     .run();
 }
 
@@ -272,6 +273,7 @@ fn a_disposition_and_the_migration_cursors_round_trip_and_refuse_damaged_bytes()
             &QueuePolicyCursor::encode,
         );
     })
+    .settings(crate::support::settings(100))
     .run();
 }
 
@@ -287,5 +289,6 @@ fn only_a_file_record_names_a_kept_payload() {
         };
         assert_eq!(origin.references(), expected);
     })
+    .settings(crate::support::settings(100))
     .run();
 }

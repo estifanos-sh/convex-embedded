@@ -177,6 +177,12 @@ impl StoreSchema {
             .map(|_| read_table(&mut values))
             .collect::<Result<_, _>>()?;
         values.end()?;
-        Ok(Self { hash, tables })
+        let schema = Self { hash, tables };
+        // A validator is kept as JSON text, which parses from more than one spelling; only the
+        // spelling the schema encodes to is its record.
+        if schema.encode() != bytes {
+            return Err(corrupt("canonical stored schema"));
+        }
+        Ok(schema)
     }
 }

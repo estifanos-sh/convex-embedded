@@ -102,5 +102,45 @@ fn a_stored_schema_round_trips_and_refuses_damaged_bytes() {
             },
         );
     })
+    .settings(crate::support::settings(100))
     .run();
+}
+
+/// Pinned from the garbling law: a validator's text grown by a trailing space still parses to the
+/// same validator, so it read as the schema although those are not the bytes that schema
+/// encodes. A stored schema is read only from its one encoding.
+#[test]
+fn a_stored_validator_text_spelled_another_way_is_refused() {
+    let schema = StoreSchema {
+        hash: "h".to_owned(),
+        tables: vec![TableDef {
+            name: "t".to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: Vec::new(),
+            document: Some(serde_json::json!({ "type": "any" })),
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+        }],
+    };
+    let encoded = schema_encode(&schema);
+    let text = br#"{"type":"any"}"#;
+    let at = encoded
+        .windows(text.len())
+        .position(|window| window == text)
+        .expect("the validator's text");
+    assert_eq!(
+        usize::from(encoded[at - 1]),
+        text.len(),
+        "a one-byte length prefix"
+    );
+    let mut garbled = encoded[..at - 1].to_vec();
+    garbled.push(encoded[at - 1] + 1);
+    garbled.extend_from_slice(text);
+    garbled.push(b' ');
+    garbled.extend_from_slice(&encoded[at + text.len()..]);
+    assert!(
+        schema_decode(&garbled).is_err(),
+        "a validator spelled with a trailing space read as the schema"
+    );
 }

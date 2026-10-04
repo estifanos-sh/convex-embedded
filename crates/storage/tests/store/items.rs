@@ -227,6 +227,7 @@ fn change_items_round_trip_and_refuse_damaged_bytes() {
             },
         );
     })
+    .settings(crate::support::settings(100))
     .run();
 }
 
@@ -248,5 +249,6 @@ fn a_mark_value_round_trips_and_refuses_damaged_bytes() {
             },
         );
     })
+    .settings(crate::support::settings(100))
     .run();
 }
