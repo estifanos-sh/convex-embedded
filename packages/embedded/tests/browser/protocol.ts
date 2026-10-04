@@ -20,8 +20,12 @@ hosted(
     const remoteUrl = hostedRemoteUrl();
     const runId = `offline-protocol-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const result = await browserCommands().embeddedOfflineConflictReconnect(remoteUrl, runId);
-    expect(result.title).toContain(`${runId}:authoritative`);
-    expect(result.title).toContain(`${runId}:offline`);
+    // Both edits rewrite the title from `:local`, so it holds the merge of their character edits:
+    // neither edit alone, and never the base.
+    expect(result.title.startsWith(`${runId}:`)).toBe(true);
+    expect([`${runId}:local`, `${runId}:authoritative`, `${runId}:offline`]).not.toContain(
+      result.title,
+    );
     expect(result.revisions).toBe(0);
     expect(result.offlineRemoteState).toBe("offline");
     expect(result.offlineStatuses).toContain("offline");

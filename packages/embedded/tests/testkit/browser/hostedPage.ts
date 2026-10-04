@@ -1,6 +1,5 @@
 import "./globals";
 import { getTimerTime } from "../../../src/lib/time.js";
-import { storeWindow } from "../window.js";
 
 export interface HostedDocument {
   _creationTime: number;
@@ -338,6 +337,16 @@ export async function installHostedDevicePage(
             ? [{ _creationTime, _id, slug, title, updatedAt }]
             : [],
         );
+      // This body runs in the page, which holds none of the testkit's imports: the store window
+      // is read through the handle key, the package's registered symbol, as `storeWindow` does.
+      const storeWindow = (
+        client: object,
+      ): {
+        rows(
+          table: string,
+          cursor: string | null,
+        ): Promise<{ rows: Record<string, unknown>[]; cursor: string | null }>;
+      } => Reflect.get(Reflect.get(client, Symbol.for("convex-embedded.handle")), "store");
       const allDevtoolsRows = async () =>
         hostedRows((await storeWindow(currentClient()).rows("documents", null)).rows);
       const devtoolsRows = async () => {

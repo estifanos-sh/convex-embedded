@@ -47,10 +47,11 @@ export const browserCommands = {
     const initialTitle = `${runId}:local`;
     const offlineTitle = `${runId}:offline`;
     const authoritativeTitle = `${runId}:authoritative`;
-    // Both edits splice the whole collaborative title, so the title merges them; `updatedAt` is
-    // plain and the later sync, the offline device's, wins it.
+    // Both edits rewrite the collaborative title from the same base, so the title merges their
+    // character edits (no fixed text); `updatedAt` is plain and the later sync, the offline
+    // device's, wins it. Converged is the device holding the deployment's title, both edits in it.
     const merged = (title: string | undefined) =>
-      title !== undefined && title.includes(authoritativeTitle) && title.includes(offlineTitle);
+      title !== undefined && title !== initialTitle && title !== authoritativeTitle;
     let remoteId: string | undefined;
     try {
       await installHostedDevicePage(page, pageUrl, browserUrl, {
@@ -190,21 +191,18 @@ export const browserCommands = {
       await waitForRemoteStatus(page, reconnectEventStart, "connected", REMOTE_STATE_DEADLINE_MS);
       let converged: { revisions: number; title: string };
       try {
-        converged = await poll(
-          async () =>
-            await page.evaluate(
-              async ({ authoritative, offline }) => {
-                const state = globalThis.__embeddedHostedState;
-                const row = await state.one();
-                const revisions = await state.revs(row._id);
-                return row.title.includes(authoritative) && row.title.includes(offline)
-                  ? { revisions: revisions.length, title: row.title }
-                  : undefined;
-              },
-              { authoritative: authoritativeTitle, offline: offlineTitle },
-            ),
-          "the offline write's replay and the authoritative edit merged",
-        );
+        converged = await poll(async () => {
+          const hostedTitle = (await hosted.query(listRootDocuments, { id: remoteId }))[0]?.title;
+          if (!merged(hostedTitle)) return undefined;
+          return await page.evaluate(async (title) => {
+            const state = globalThis.__embeddedHostedState;
+            const row = await state.one();
+            const revisions = await state.revs(row._id);
+            return row.title === title
+              ? { revisions: revisions.length, title: row.title }
+              : undefined;
+          }, hostedTitle);
+        }, "the offline write's replay and the authoritative edit merged");
       } catch (error) {
         const hostedHistory = remoteId
           ? await hosted
