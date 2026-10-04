@@ -11,6 +11,7 @@ import typer
 
 from tool.commands.lane import Lane
 from tool.commands.stack import Stack
+from tool.conflicts import Conflicts
 from tool.core.budget import COMMAND, Budget, Holder
 from tool.core.command import Command
 from tool.core.copies import Copies
@@ -35,6 +36,8 @@ class Land(Command):
     # When the landing's own change was made: what the integration checkout wrote since is carried
     # across an update when a lane's operation leaves it stale.
     began = 0.0
+    # What the integration checkout's working copy held when `began` was taken.
+    recorded = ""
     summary = "Land lanes: stack, validate what they affect, move main."
     panel = "Integrate"
     examples = (
@@ -163,6 +166,7 @@ class Land(Command):
         # Every other workspace is snapshotted before anything is rewritten, and each one the
         # landing (or its rollback) leaves stale is updated with its edits kept.
         self.began = time.time()
+        self.recorded = self.one("@", "commit_id")
         copies = Copies(self.shell, self.output)
         marks = copies.record()
         try:
@@ -239,9 +243,12 @@ class Land(Command):
         """Stack, validate and move main to `batch`; return whether it built the browser module."""
         stack = Stack(self.workspace, self.shell, self.output)
         base = self.one("main", "commit_id")
+        own = self.touched([stack.revset(lane) for lane in batch], base)
         top = stack.stack(batch, "main")
+        self.confined(own, base, top)
         self.shell.run("jj", "new", "--quiet", top)
         self.began = time.time()
+        self.recorded = self.one("@", "commit_id")
         self.shell.run("pnpm", "install", "--offline")
         # The stacked tree's own `tool` generates and validates it, never this process's: a lane
         # that changes `tools/` (a gate, the affected-steps table) is judged by its own code.
@@ -263,6 +270,40 @@ class Land(Command):
         if landed == "@":
             self.shell.run("jj", "new", "--quiet", "main")
         return built, stack
+
+    def touched(self, revisions: list[str], base: str) -> set[str]:
+        """Return the paths the lanes' own commits change, each against its own parents."""
+        moved = " | ".join(f"(({base})..({revision}))" for revision in revisions)
+        listed = self.shell.read(
+            "jj",
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            moved,
+            "-T",
+            'self.diff().files().map(|entry| entry.path().display() ++ "\\n").join("")',
+        )
+        return set(listed.split())
+
+    def confined(self, own: set[str], base: str, top: str) -> None:
+        """Refuse a stack whose diff onto `base` touches a path no lane commit of it changed.
+
+        Stacking replays the lanes' own diffs, and resolution regenerates generated files alone:
+        any other path the stack moves is a tree the lanes never wrote, which would delete or
+        revert main's work.
+        """
+        foreign = sorted(
+            path
+            for path in self.paths(base, top)
+            if path not in own and not Conflicts.GENERATED.match(path)
+        )
+        if foreign:
+            raise RefusalError(
+                action="land the stack",
+                reason=f"its diff touches paths no lane commit changed: {', '.join(foreign)}",
+                fix="rebase the lane onto main in its own workspace, then land again",
+            )
 
     def claim(self, base: str) -> None:
         """Refuse to move main unless it is still `base`, the commit the batch was stacked onto.
@@ -425,4 +466,9 @@ class Land(Command):
         carried across.
         """
         root = Path(self.shell.read("jj", "--ignore-working-copy", "workspace", "root").strip())
-        Copies(self.shell, self.output).carry("the integration checkout", root, self.began)
+        Copies(self.shell, self.output).carry(
+            "the integration checkout",
+            root,
+            self.began,
+            self.recorded,
+        )

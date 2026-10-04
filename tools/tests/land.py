@@ -515,6 +515,71 @@ def test_a_landing_keeps_the_edits_of_a_lane_it_leaves_stale(
     assert "stale" not in repo.jj("status", cwd=lane).lower()
 
 
+@settings(max_examples=8, deadline=None, derandomize=True, database=None)
+@given(
+    stands=st.sampled_from(["on", "above"]),
+    added=st.lists(
+        st.sampled_from(["late", "tests/late", "tests/fixture/late", "deep/er/late"]),
+        min_size=1,
+        max_size=3,
+        unique=True,
+    ),
+)
+def test_a_landing_never_deletes_or_reverts_a_path_the_lane_did_not_touch(
+    tmp_path_factory: pytest.TempPathFactory,
+    stands: str,
+    added: list[str],
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("untouched")
+    repo, land = _landable(tmp_path, "exit 0\n", shared=stands == "above")
+    lane = tmp_path / "a"
+    if stands == "on":
+        # The lane's working copy is its landed commit itself, so the landing rewrites it.
+        repo.jj("edit", "--quiet", "rift/a", cwd=lane)
+    # Main moves on after the lane's base, adding files the lane never saw.
+    repo.jj("new", "--quiet", "main", "-m", "main adds files")
+    for path in added:
+        (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo.root / path).write_text(path)
+    repo.jj("bookmark", "set", "main", "-r", "@")
+    repo.jj("new", "--quiet", "main")
+    own = repo.jj("diff", "--name-only", "-r", "rift/a").split()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+        land.run(["a"])
+
+    assert repo.described("main") == ["a"]
+    held = repo.jj("file", "list", "-r", "main").split()
+    assert all(path in held for path in added), held
+    assert repo.jj("diff", "--name-only", "-r", "main").split() == own
+    if lane.exists():
+        touched = repo.jj("diff", "--name-only", "--from", "main", "--to", "a@", cwd=lane).split()
+        assert not set(touched) & set(added), touched
+        assert all((lane / path).read_text() == path for path in added)
+
+
+class Intruding(Land):
+    """A landing whose stacked tree moves a path its lanes never changed."""
+
+    def paths(self, start: str, end: str) -> list[str]:
+        return [*super().paths(start, end), "intruder"]
+
+
+def test_a_landing_refuses_a_stack_that_touches_a_path_its_lanes_did_not(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+    repo, land = _landable(tmp_path, "exit 0\n")
+    main = repo.field("main", "commit_id")
+
+    with pytest.raises(ToolError, match="intruder"):
+        Intruding(land.workspace, land.shell, land.output).run(["a"])
+
+    assert repo.field("main", "commit_id") == main
+
+
 def test_a_landing_judges_a_lane_by_the_gate_the_lane_itself_changed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
