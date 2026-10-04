@@ -925,9 +925,10 @@ effects and bytes its pushes appended and, as each fold writes its checkpoint, t
 a push reads its backlog off that one row, never the checkpoint; and a push that would
 leave more than `BACKLOG_EFFECTS` effects or `BACKLOG_BYTES` unfolded first folds one slice in its
 own transaction, through the same read and the same write over the checkpoint it read, so a
-scheduled fold racing it writes nothing. The backlog is half what a read of the tail affords (a
-cut spends a few index ranges per tail effect), so every read and replay answers however far the
-scheduled folds fall behind (`tests/server/backlog.ts`). Pushes to one field already serialize on
+scheduled fold racing it writes nothing. A read of the unfolded tail reads its effects, groups and
+the contexts its pushes filed as ranges, so its index ranges do not grow with the tail; the
+backlog is half what such a read affords under Convex's scanned-document limit, so every read and
+replay answers however far the scheduled folds fall behind (`tests/server/backlog.ts`). Pushes to one field already serialize on
 the slot rows they write (a text field's bound row: 3, 21 and about 180 retries for 24, 48 and 96
 pushes from 2, 4 and 8 writers, every one applied), and the counter shares that contention. The
 arena a checkpoint names is the field's state, and nothing else holds it: every fold

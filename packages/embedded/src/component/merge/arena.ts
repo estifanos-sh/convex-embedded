@@ -181,7 +181,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     field: Doc<"fields">,
     frames: readonly Frame[],
     nodes: Nodes,
-    given?: Pick<Tail, "heights" | "contexts">,
+    given?: Pick<Tail, "heights" | "contexts" | "roots">,
   ): Promise<{ readonly frame: Frame; readonly height: bigint; readonly context: Context }[]> {
     const contexts = new Map<string, Context>();
     const placed = [];
@@ -198,26 +198,35 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         placed.push({ frame, height, context: Context.unread });
         continue;
       }
-      const row = await this.ctx.db
-        .query("groups")
-        .withIndex("by_fieldid_and_groupid", (q) =>
-          q.eq("fieldId", field._id).eq("groupId", frame.group.id),
-        )
-        .unique();
-      if (row === null) throw new Finding(`arena frame ${frame.group.id} has no group row`);
+      const placedAt =
+        height ??
+        (
+          await this.ctx.db
+            .query("groups")
+            .withIndex("by_fieldid_and_groupid", (q) =>
+              q.eq("fieldId", field._id).eq("groupId", frame.group.id),
+            )
+            .unique()
+        )?.height;
+      if (placedAt === undefined)
+        throw new Finding(`arena frame ${frame.group.id} has no group row`);
       let context = contexts.get(frame.root);
       if (context === undefined) {
-        const stored = await this.ctx.db
-          .query("contexts")
-          .withIndex("by_fieldid_and_root", (q) =>
-            q.eq("fieldId", field._id).eq("root", frame.root),
-          )
-          .unique();
-        if (stored === null) throw new Finding(`arena frame ${frame.group.id} has no context`);
-        context = Context.of(ClockTrie.stored(new Uint8Array(stored.trie), nodes.paths));
+        const trie =
+          given?.roots?.get(frame.root) ??
+          (
+            await this.ctx.db
+              .query("contexts")
+              .withIndex("by_fieldid_and_root", (q) =>
+                q.eq("fieldId", field._id).eq("root", frame.root),
+              )
+              .unique()
+          )?.trie;
+        if (trie === undefined) throw new Finding(`arena frame ${frame.group.id} has no context`);
+        context = Context.of(ClockTrie.stored(new Uint8Array(trie), nodes.paths));
         contexts.set(frame.root, context);
       }
-      placed.push({ frame, height: row.height, context });
+      placed.push({ frame, height: placedAt, context });
     }
     return placed;
   }

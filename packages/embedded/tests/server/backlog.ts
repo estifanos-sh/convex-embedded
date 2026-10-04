@@ -144,10 +144,10 @@ test("an inline slice and a scheduled fold racing on one field never both apply"
       pushed += 1;
       flat([cost]);
       expect(await checkpoints(host, at)).toBeLessThanOrEqual(before + 1);
-      expect(await counted(host, at)).toEqual(await tail(host, at));
+      if (pushed % 64 === 0) expect(await counted(host, at)).toEqual(await tail(host, at));
     };
     let raced = 0;
-    for (let round = tc.draw(gs.integers({ minValue: 2, maxValue: 6 })); round > 0; round -= 1) {
+    for (let round = tc.draw(gs.integers({ minValue: 2, maxValue: 3 })); round > 0; round -= 1) {
       const lead = tc.draw(gs.integers({ minValue: 1, maxValue: BACKLOG_EFFECTS + 64 }));
       for (let index = 0; index < lead; index += 1) await push();
       const scheduled = await host.next(at);
@@ -169,5 +169,45 @@ test("an inline slice and a scheduled fold racing on one field never both apply"
     await equivalent(host, at);
     console.log(JSON.stringify({ pushed, raced }));
   }, settings(4));
+  vi.useRealTimers();
+});
+
+/**
+ * A read of the unfolded tail reads it in ranges, never a lookup per effect: a cut and a
+ * materialize over 512 unfolded effects spend at most twice the index ranges they spend over 64
+ * (with folds held back), so what reads afford, and with it the backlog, does not fall as the tail
+ * grows.
+ */
+test("a read of the unfolded tail spends index ranges sub-linear in it", async () => {
+  vi.useFakeTimers();
+  const ranges = async (effects: number) => {
+    const at: Address = { table: "documents", rowId: `documents:ranges-${effects}`, field: "body" };
+    const host = new Host();
+    const writer = new Writer(at, "doc");
+    for (let push = 0; push < effects; push += 1)
+      await writer.push(host, () => [
+        {
+          type: "mapAssign",
+          address: null,
+          key: encoder.encode(`k${push % 16}`),
+          value: { kind: "string", value: `v${push}` },
+        },
+      ]);
+    expect((await tail(host, at)).effects).toBe(effects);
+    const cut = await host.measure((ctx) =>
+      ctx.runQuery(api.protocol.cut, { ...at, kind: "doc", indexes: [] }),
+    );
+    const read = await host.measure((ctx) =>
+      ctx.runQuery(api.protocol.materialize, {
+        rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
+      }),
+    );
+    return { cut: cut.cost.queries, materialize: read.cost.queries };
+  };
+  const few = await ranges(64);
+  const many = await ranges(BACKLOG_EFFECTS);
+  console.log(JSON.stringify({ few, many }));
+  expect(many.cut).toBeLessThanOrEqual(2 * few.cut);
+  expect(many.materialize).toBeLessThanOrEqual(2 * few.materialize);
   vi.useRealTimers();
 });

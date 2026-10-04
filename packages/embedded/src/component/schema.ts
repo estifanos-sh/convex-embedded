@@ -263,7 +263,14 @@ export default defineSchema({
     root: v.string(),
     /** The summary of the trie's root node; empty for the empty context. */
     trie: v.bytes(),
-  }).index("by_fieldid_and_root", ["fieldId", "root"]),
+    /**
+     * The log place of the push that first filed it, so a read of the unfolded tail reads the
+     * contexts its groups stand on as one range rather than one lookup per group.
+     */
+    appendCursor: v.optional(v.commitTs()),
+  })
+    .index("by_fieldid_and_root", ["fieldId", "root"])
+    .index("by_fieldid_and_appendcursor", ["fieldId", "appendCursor"]),
 
   /**
    * One branch of a field's context tries, filed under its hash: its bit and its children's

@@ -40,12 +40,13 @@ export const FOLD_GROUP_OPERATIONS = FOLD_OPERATIONS / Number(FOLD_EVERY_HEIGHT)
 const FOLD_BYTES = 2 * 1024 * 1024;
 /**
  * The unfolded tail a push leaves: one that would pass either folds a slice in the push's own
- * transaction first. Half of what a read of the tail affords (a cut spends a few index ranges per
- * tail effect, under Convex's 4,096), so a slice of at least one commit keeps every read answering
- * however far the scheduled folds fall behind.
+ * transaction first. Half of what a read of the tail affords: it reads the tail's effects, groups
+ * and contexts as ranges, about six documents an effect under Convex's 32,000 (so about 5.1k
+ * effects), and at most `MAX_SOURCE_BYTES` of it. A slice of at least one commit keeps every read
+ * answering however far the scheduled folds fall behind.
  */
-export const BACKLOG_EFFECTS = 512;
-export const BACKLOG_BYTES = 4 * 1024 * 1024;
+export const BACKLOG_EFFECTS = 2_560;
+export const BACKLOG_BYTES = MAX_SOURCE_BYTES / 2;
 
 type Field = Doc<"fields">;
 type Checkpoint = Doc<"checkpoints">;
@@ -62,6 +63,8 @@ export interface Tail {
   readonly heights: ReadonlyMap<string, bigint>;
   /** The context of a frame the tail carries but the field has not placed: a preview's. */
   readonly contexts?: ReadonlyMap<string, Context>;
+  /** The stored context tries the tail's pushes filed, by root: what its groups mostly stand on. */
+  readonly roots?: ReadonlyMap<string, ArrayBuffer>;
   /** The tail's effects and their bytes, as a read's budget counts them. */
   readonly effects: number;
   readonly bytes: number;
@@ -160,10 +163,22 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         frames: Update.decode(new Uint8Array(effect.bytes)).frames,
       })),
     );
+    const roots = new Map<string, ArrayBuffer>();
+    if (typeof through === "bigint")
+      for await (const stored of this.ctx.db
+        .query("contexts")
+        .withIndex("by_fieldid_and_appendcursor", (q) => {
+          const range = q.eq("fieldId", field._id);
+          return (
+            after === undefined ? range.gte("appendCursor", 0n) : range.gt("appendCursor", after)
+          ).lte("appendCursor", through);
+        }))
+        roots.set(stored.root, stored.trie);
     return {
       checkpoint,
       frames,
       heights,
+      roots,
       bytes,
       effects: tail.length,
     };

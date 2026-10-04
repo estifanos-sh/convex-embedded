@@ -416,6 +416,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
           fieldId: field._id,
           root,
           trie: trie.summary.slice().buffer,
+          appendCursor,
         });
       }
     }
