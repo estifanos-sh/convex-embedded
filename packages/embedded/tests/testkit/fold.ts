@@ -53,7 +53,12 @@ export class Writer {
     return id;
   }
 
-  async #effect(operations: readonly AuthoredOperation[]): Promise<MergeEffect> {
+  /** Stands every later group on `frame`, another writer's group of the same field. */
+  see(frame: Frame): void {
+    this.#clock.advance(frame.group, frame.root, frame.witness);
+  }
+
+  async #effect(operations: readonly AuthoredOperation[]): Promise<[MergeEffect, Frame]> {
     const frame = new Frame(
       {
         groupId: this.id(0).subarray(0, 24),
@@ -66,7 +71,7 @@ export class Writer {
     this.#counter += 1n;
     const payload = frame.bytes.slice().buffer;
     const hash = await bytesHash(payload);
-    return {
+    const effect: MergeEffect = {
       effectId: `${this.at.rowId}/${this.at.field}:${this.actorId}:${this.#counter}`,
       actorId: this.actorId,
       ...this.at,
@@ -75,15 +80,17 @@ export class Writer {
       hash,
       intent: { op: "merge", updateHash: hash },
     };
+    return [effect, frame];
   }
 
   /** One group of the operations `build` authors against the identities it is handed. */
   async push(
     host: Host,
     build: (id: (ordinal: number) => Uint8Array) => AuthoredOperation[],
-  ): Promise<void> {
-    const effect = await this.#effect(build((ordinal) => this.id(ordinal)));
+  ): Promise<Frame> {
+    const [effect, frame] = await this.#effect(build((ordinal) => this.id(ordinal)));
     expect((await host.push([effect])).result.outcome).toBe("applied");
+    return frame;
   }
 }
 
@@ -100,7 +107,8 @@ const scalarOf = (operation: Uint8Array): Uint8Array => {
  * `BUCKETS` containers under the root, and `text` one chain of typed scalars.
  */
 export class Workload {
-  readonly writer: Writer;
+  /** Its writers, each standing every group on every group pushed before it. */
+  readonly writers: Writer[];
   /** The containers the root publishes. */
   readonly containers: Uint8Array[] = [];
   /** Per container, what it holds that the tail edits: keys, members, elements, nodes, scalars. */
@@ -109,8 +117,34 @@ export class Workload {
   constructor(
     readonly at: Address,
     readonly kind: Kind,
+    writers = 1,
   ) {
-    this.writer = new Writer(at, kind === "text" ? "text" : "doc");
+    this.writers = Array.from(
+      { length: writers },
+      (_, at) =>
+        new Writer(
+          this.at,
+          kind === "text" ? "text" : "doc",
+          (7 + at).toString(16).padStart(2, "0").repeat(16),
+        ),
+    );
+  }
+
+  get writer(): Writer {
+    const [first] = this.writers;
+    if (first === undefined) throw new Error("a workload has no writer");
+    return first;
+  }
+
+  /** One group by writer `by`, which every other writer then stands on. */
+  async #push(
+    host: Host,
+    build: (id: (ordinal: number) => Uint8Array) => AuthoredOperation[],
+    by = 0,
+  ): Promise<void> {
+    const writer = this.writers[by % this.writers.length] ?? this.writer;
+    const frame = await writer.push(host, build);
+    for (const other of this.writers) if (other !== writer) other.see(frame);
   }
 
   get #bucket(): Kind {
@@ -124,7 +158,7 @@ export class Workload {
       return;
     }
     const kind = KINDS.indexOf(this.#bucket);
-    await this.writer.push(host, (id) =>
+    await this.#push(host, (id) =>
       Array.from({ length: BUCKETS }, (_, index): AuthoredOperation[] => {
         const created = id(2 * index);
         this.containers.push(created);
@@ -207,7 +241,7 @@ export class Workload {
     const per = this.kind === "cell" || this.kind === "count" ? 3 : 1;
     for (let start = 0; start < writes; start += Math.floor(OPS / per)) {
       const end = Math.min(writes, start + Math.floor(OPS / per));
-      await this.writer.push(host, (id) =>
+      await this.#push(host, (id) =>
         Array.from({ length: end - start }, (_, index) =>
           this.#write(start + index, id, index * per),
         ).flat(),
@@ -216,7 +250,7 @@ export class Workload {
     if (this.kind !== "tree") return;
     for (let start = 0; start < writes; start += OPS) {
       const end = Math.min(writes, start + OPS);
-      await this.writer.push(host, () =>
+      await this.#push(host, () =>
         Array.from({ length: end - start }, (_, index) => {
           const bucket = (start + index) % BUCKETS;
           const nodes = this.held[bucket] ?? [];
@@ -306,7 +340,7 @@ export class Workload {
         const slot = JSON.stringify(Object.values(edit).map((each) => String(each)));
         edits.set(slot, edit);
       }
-      await this.writer.push(host, () => [...edits.values()]);
+      await this.#push(host, () => [...edits.values()], start / per);
     }
   }
 }
