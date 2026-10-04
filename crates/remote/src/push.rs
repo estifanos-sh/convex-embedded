@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use storage::{MergeFieldKind, MergeMaterialization};
+use storage::MergeFieldKind;
 
 use crate::{
     codec::{self, ActorId, Bytes, Index, Present, Seq, Sha256Hex},
@@ -403,35 +403,12 @@ pub struct RevisionCheckpoint {
     pub operation: String,
     pub table: String,
     pub row_id: String,
-    pub snapshots: Vec<RevisionSnapshot>,
     /// The revision a restore of a refused write carries: the deployment never held one it denied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<JsonValue>,
     /// Where `revision` names a local id; dispatch maps each to its hosted id.
     #[serde(default, skip_serializing)]
     pub id_paths: Vec<String>,
-}
-
-/// One causal field's export carried with a revision checkpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RevisionSnapshot {
-    pub field: String,
-    pub kind: MergeFieldKind,
-    #[serde(deserialize_with = "Bytes::decode", serialize_with = "Bytes::encode")]
-    pub bytes: Vec<u8>,
-    pub hash: String,
-}
-
-impl From<MergeMaterialization> for RevisionSnapshot {
-    fn from(snapshot: MergeMaterialization) -> Self {
-        Self {
-            field: snapshot.field,
-            kind: snapshot.kind,
-            bytes: snapshot.bytes,
-            hash: snapshot.hash,
-        }
-    }
 }
 
 /// The server re-run verdict for one call.

@@ -96,23 +96,12 @@ export interface WriteBatch {
   mergeOps?: MergeOp[];
   mergeSeeds?: MergeSeed[];
   mergeOnlyIds?: DeleteIn[];
-  mergeRestores?: MergeRestore[];
   freshIds?: DeleteIn[];
   dataOnlyIds?: DeleteIn[];
   idMappings?: IdMapping[];
   schedules?: ScheduledJob[];
   pendingCommitTs?: boolean;
 }
-
-export type MergeRestore =
-  | ({ table: string; id: string } & MergeRevisionSnapshot)
-  | {
-      table: string;
-      id: string;
-      field: string;
-      kind: MergeFieldKind;
-      clear: true;
-    };
 
 type CommitChanges = { changes: "include" | "omit" };
 type CommitTimestampOption = {
@@ -375,13 +364,6 @@ export interface FieldRef {
   field: string;
 }
 
-export interface MergeRevisionSnapshot {
-  field: string;
-  kind: MergeFieldKind;
-  bytes: ArrayBuffer;
-  hash: string;
-}
-
 export interface MergeManifest {
   table: string;
   rowId: string;
@@ -399,9 +381,6 @@ export interface MergeManifest {
 
 export interface MergeReads {
   manifest: { read(at: FieldRef): Promise<MergeManifest | undefined> };
-  materialize: {
-    read(table: string, rowId: string, ops?: MergeOp[]): Promise<MergeRevisionSnapshot[]>;
-  };
   value: { read(at: FieldRef, ops?: MergeOp[]): Promise<unknown> };
   /** The group the field's writer authors next, and the scope its identities name. */
   writer: { read(at: FieldRef, kind: MergeFieldKind): Promise<MergeWriter> };

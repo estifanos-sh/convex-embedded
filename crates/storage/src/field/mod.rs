@@ -12,7 +12,6 @@ mod member;
 mod project;
 mod read;
 mod row;
-mod snapshot;
 mod state;
 #[cfg(feature = "testkit")]
 pub mod testkit;
@@ -22,7 +21,6 @@ pub(crate) use text_pages::{changes, Located, PageStore, TextRoot};
 pub(crate) use author::{group_token, identity_token};
 pub use author::{MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeToken};
 pub(crate) use author::{MergeFieldDraft, MergeScalarSelector};
-pub(crate) use snapshot::Snapshot;
 pub(crate) use state::MergeField;
 pub use state::SEED_ACTOR_ID;
 pub(crate) use state::{actor_id_bytes, SEED_ACTOR};

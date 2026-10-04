@@ -8,8 +8,6 @@
 //! - every group the deployment acknowledged is applied on every device;
 //! - a group the deployment rejects mid-branch takes its descendants with it, and they stay on
 //!   their author as rejected groups, never replayed;
-//! - a device that restores a field offline moves it to a new epoch, and its later groups stand on
-//!   that epoch, which the deployment's order never carries;
 //! - offline tree branches converge: drawn inserts, moves and retractions, with every device
 //!   moving a shared node under the next one's (a cycle no author can see) and all of them moving
 //!   one shared node at once;
@@ -221,11 +219,7 @@ fn base() -> (RemoteMergeCheckpoint, RemoteMergeCheckpoint) {
                 .collect(),
         ),
     );
-    let fields = origin
-        .merge()
-        .materialization()
-        .read("issues", "o", &[])
-        .unwrap();
+    let fields = storage::testkit::export(&origin, "issues", "o", &[]).unwrap();
     let bytes = |name: &str| {
         fields
             .iter()
@@ -417,10 +411,9 @@ fn effects(ops: &[&MergeWireOp]) -> Vec<RemoteMergeEffect> {
         .collect()
 }
 
-/// One field as a device holds it: its epoch, the value it renders, the checkpoint bytes its
-/// current state folds to, and every group it holds at that epoch.
+/// One field as a device holds it: the value it renders, the checkpoint bytes its current state
+/// folds to, and every group it holds at its epoch.
 struct Held {
-    epoch: i64,
     value: String,
     state: Vec<u8>,
     groups: Vec<MergeEffectRecord>,
@@ -437,10 +430,7 @@ impl Held {
             .unwrap()
             .unwrap()
             .into_json();
-        let state = store
-            .merge()
-            .materialization()
-            .read("issues", row, &[])
+        let state = storage::testkit::export(store, "issues", row, &[])
             .unwrap()
             .into_iter()
             .find(|materialized| materialized.field == field)
@@ -461,7 +451,6 @@ impl Held {
             after = page.cursor;
         }
         Self {
-            epoch,
             value,
             state,
             groups,
@@ -698,7 +687,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     let moved_at = 2 + draw.index(commits - 2);
     let retracts = draw.below(2) == 0;
 
-    // Offline. Device 0's branch is refused at its middle; device 1 restores its body there.
+    // Offline. Device 0's branch is refused at its middle.
     let mut body: Vec<Vec<MergeWireOp>> = vec![Vec::new(); devices];
     let mut doc: Vec<Vec<MergeWireOp>> = vec![Vec::new(); devices];
     let (mut refused_seq, mut denied_seq) = (0, 0);
@@ -740,32 +729,6 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
             }
             length += 2 - delete;
             body[device].extend(committed.merge_ops);
-            if device == 1 && commit == middle {
-                let at = FieldAt::new("issues", &row, "body");
-                let base = store.merge().checkpoint().read(&at, 1).unwrap().unwrap();
-                store
-                    .doc()
-                    .commit(
-                        WriteBatch {
-                            merge_restores: vec![MergeRestore {
-                                row: RowKey {
-                                    table: "issues".into(),
-                                    document_id: row.clone(),
-                                },
-                                field: "body".into(),
-                                kind: MergeFieldKind::Text,
-                                clear: false,
-                                hash: Some(base.hash),
-                                bytes: Some(base.bytes),
-                            }],
-                            ..WriteBatch::default()
-                        },
-                        &CommitOptions::default(),
-                    )
-                    .unwrap();
-                // The restore reinstates the acknowledged history alone: the base.
-                length = 4;
-            }
 
             let label = format!("{device}:{commit}");
             let (commands, options) = if commit == 0 {
@@ -878,14 +841,16 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     let denied = &doc[owner][denied_at];
 
     // Reconnect: the deployment orders what it acknowledged. Device 0's refused group and every
-    // group after it, and device 1's body, whose epoch is not the deployment's, never enter it.
+    // group after it never enter it.
     let acknowledged_body: Vec<&MergeWireOp> = body
         .iter()
         .enumerate()
-        .flat_map(|(device, ops)| match device {
-            0 => &ops[..middle],
-            1 => &ops[..0],
-            _ => &ops[..],
+        .flat_map(|(device, ops)| {
+            if device == 0 {
+                &ops[..middle]
+            } else {
+                &ops[..]
+            }
         })
         .collect();
     let order = Order {
@@ -952,51 +917,35 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
             assert_eq!(doc.count(MergeEffectStatus::Rejected), 0);
         }
         let body = Held::read(store, &row, "body");
-        match device {
-            0 => {
-                assert_eq!(
-                    body.history(),
-                    reference_body.history(),
-                    "device 0 body history"
-                );
-                assert_eq!(body.value, reference_body.value, "device 0 body converges");
-                assert_eq!(
-                    body.count(MergeEffectStatus::Rejected),
-                    commits - middle,
-                    "the refused group and its descendants stay on their author"
-                );
-                assert_eq!(body.count(MergeEffectStatus::Pending), 0);
-            }
-            1 => {
-                assert_eq!(body.epoch, 2, "device 1's restore moved its body on");
-                assert_eq!(body.count(MergeEffectStatus::Pending), commits - middle - 1);
-            }
-            // A checkpoint holds frames in the order this replica admitted them, so replicas
-            // agree on its groups and value, not its bytes.
-            _ => {
-                assert_eq!(
-                    body.history(),
-                    reference_body.history(),
-                    "device {device} body history"
-                );
-                assert_eq!(
-                    body.value, reference_body.value,
-                    "device {device} body value"
-                );
-            }
+        // A checkpoint holds frames in the order this replica admitted them, so replicas agree on
+        // its groups and value, not its bytes.
+        assert_eq!(
+            body.history(),
+            reference_body.history(),
+            "device {device} body history"
+        );
+        assert_eq!(
+            body.value, reference_body.value,
+            "device {device} body value"
+        );
+        if device == 0 {
+            assert_eq!(
+                body.count(MergeEffectStatus::Rejected),
+                commits - middle,
+                "the refused group and its descendants stay on their author"
+            );
+            assert_eq!(body.count(MergeEffectStatus::Pending), 0);
         }
-        if device != 1 {
-            let applied: merge::hash::HashSet<&str> = body
-                .canonical()
-                .map(|group| group.effect_id.as_str())
-                .collect();
-            for op in &acknowledged_body {
-                assert!(
-                    applied.contains(op.effect_id.as_str()),
-                    "device {device} lost acknowledged group {}",
-                    op.effect_id
-                );
-            }
+        let applied: merge::hash::HashSet<&str> = body
+            .canonical()
+            .map(|group| group.effect_id.as_str())
+            .collect();
+        for op in &acknowledged_body {
+            assert!(
+                applied.contains(op.effect_id.as_str()),
+                "device {device} lost acknowledged group {}",
+                op.effect_id
+            );
         }
         held = held.max(doc.state.len() + body.state.len());
     }
@@ -1020,7 +969,7 @@ fn devices_offline_for_long_divergent_histories_converge_without_losing_an_ackno
     hegel::Hegel::new(|tc: TestCase| {
         // Four devices, so two of them hold the whole acknowledged history and are compared.
         let report = diverge(&mut Drawn(&tc), 4, 150);
-        assert_eq!(report.groups, 150 / 2 + 2 * 150 + 4 * 150 - report.rejected);
+        assert_eq!(report.groups, 150 / 2 + 3 * 150 + 4 * 150 - report.rejected);
         println!(
             "divergence 4x150: {} groups, {} bytes exchanged, {} bytes held, {} allocations per \
              group per device, {} tree commands ({} declined), {} groups refused, {} placements \

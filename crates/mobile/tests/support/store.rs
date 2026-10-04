@@ -122,7 +122,6 @@ pub(crate) fn batch() -> WriteBatch {
         doc_writes: vec![],
         deletes: vec![],
         merge_ops: vec![],
-        merge_restores: vec![],
         merge_seeds: vec![],
         fresh_ids: vec![],
         data_only_ids: vec![],

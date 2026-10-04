@@ -175,7 +175,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const verified = await effects.finish();
       schedules.finish();
       uploads.finish();
-      await revisions.finish();
+      revisions.finish();
       const changes = await capture.changes();
       const changedTargets = changes.map(({ table, rowId }) => ({ table, rowId }));
       const mergeOnlyRows = capture.mergeOnlyRows();
@@ -205,8 +205,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
             runtime,
             ...(identity === null ? {} : { identity }),
             witnesses: witnesses.filter(
-              ({ table, rowId, field }) =>
-                !revisions.hasRestore(table, rowId) && !effects.carries(table, rowId, field),
+              ({ table, rowId, field }) => !effects.carries(table, rowId, field),
             ),
             settlement,
             changes: [

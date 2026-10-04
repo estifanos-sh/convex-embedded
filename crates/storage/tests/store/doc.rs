@@ -93,7 +93,6 @@ fn commit_reports_row_changes_for_observability() {
         &store,
         WriteBatch {
             merge_ops: Vec::new(),
-            merge_restores: vec![],
             merge_seeds: vec![],
             doc_writes: vec![],
             deletes: vec![DeleteIn {
@@ -134,7 +133,6 @@ fn data_only_update_changes_body_without_rewriting_index_columns() {
         &store,
         WriteBatch {
             merge_ops: Vec::new(),
-            merge_restores: vec![],
             merge_seeds: vec![],
             doc_writes: vec![DocWrite {
                 table: "issues".into(),

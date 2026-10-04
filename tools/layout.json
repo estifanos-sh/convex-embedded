@@ -18,7 +18,6 @@
     "packages/embedded/tests/unit/merge/admission-depth.ts",
     "packages/embedded/tests/unit/merge/author-plan.ts",
     "packages/embedded/tests/unit/merge/clock-hashes.ts",
-    "packages/embedded/tests/unit/merge/restore-authority.ts",
     "packages/embedded/tests/unit/query-cursor.ts",
     "packages/embedded/tests/unit/storage-binding-parity.ts",
     "packages/embedded/tests/unit/wasm-artifact.ts",

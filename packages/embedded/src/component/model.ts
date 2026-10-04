@@ -40,13 +40,6 @@ export const rowInputValidator = v.object({
   disclosedFields: v.array(v.string()).optional(),
 });
 
-export const snapshotValidator = v.object({
-  field: v.string(),
-  kind: mergeKindValidator,
-  bytes: v.bytes(),
-  hash: v.string(),
-});
-
 export const effectWireValidator = v.object({
   effectId: v.string(),
   cursor: v.string(),

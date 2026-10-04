@@ -3,10 +3,9 @@ use std::collections::hash_map::Entry;
 use super::batch::BatchRows;
 use super::references::References;
 use super::{
-    hex, millis, origin_key, resolve_pending_commit_ts, wall_ns, Arc, ColValue, CommitOptions,
-    CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, MergeField,
-    Page, Projection, ReadSpec, Sha256, StorageError, TableDef, TablePlacement, Txn, WriteBatch,
-    DEFAULT_READ_PAGE, READ_CAP,
+    millis, origin_key, resolve_pending_commit_ts, wall_ns, Arc, ColValue, CommitOptions,
+    CommitResult, DeleteIn, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, Page, Projection,
+    ReadSpec, StorageError, TableDef, TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::Data;
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
@@ -92,7 +91,6 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         if options.is_device()
             && (!batch.merge_ops.is_empty()
-                || !batch.merge_restores.is_empty()
                 || !batch.fresh_ids.is_empty()
                 || !batch.data_only_ids.is_empty()
                 || !batch.id_mappings.is_empty()
@@ -267,64 +265,19 @@ pub(super) fn doc_scan_run(
     })
 }
 
-// A restore carries the checkpoint it reinstates; the hash proves the bytes are the ones it named.
-fn restore_checkpoint(restore: &crate::types::MergeRestore) -> Result<&[u8], StorageError> {
-    let bytes = restore.bytes.as_deref().ok_or_else(|| {
-        StorageError::Unsatisfiable("merge restore is missing checkpoint bytes".to_owned())
-    })?;
-    let hash = restore.hash.as_deref().ok_or_else(|| {
-        StorageError::Unsatisfiable("merge restore is missing checkpoint hash".to_owned())
-    })?;
-    if hex(&Sha256::digest(bytes)) != hash {
-        return Err(StorageError::Unsatisfiable(
-            "merge restore checkpoint hash mismatch".to_owned(),
-        ));
-    }
-    Ok(bytes)
-}
-
-// The checkpoint's bytes carried into the epoch the restore lands on.
-fn restore_carried(bytes: &[u8], epoch: i64) -> Result<Vec<u8>, StorageError> {
-    let wire_epoch = u64::try_from(epoch)
-        .map_err(|_| StorageError::Unsatisfiable("merge restore epoch is invalid".to_owned()))?;
-    merge::checkpoint::Checkpoint::decode(bytes)
-        .and_then(|checkpoint| checkpoint.rekey(wire_epoch))
-        .map_err(|error| {
-            StorageError::Unsatisfiable(format!(
-                "merge restore checkpoint cannot be carried into its epoch: {error}"
-            ))
-        })
-}
-
-/// The field a restore reinstates in `epoch`: its checkpoint proven by the hash it names, carried
-/// into the epoch, and admitted; with the carried bytes and their hash.
-pub(super) fn restore_field(
-    restore: &crate::types::MergeRestore,
-    epoch: i64,
-    lineage: [u8; 32],
-) -> Result<(Vec<u8>, String, MergeField), StorageError> {
-    let bytes = restore_carried(restore_checkpoint(restore)?, epoch)?;
-    let hash = hex(&Sha256::digest(&bytes));
-    let mut doc = MergeField::default().scoped(lineage);
-    doc.admit_checkpoint(restore.kind, &bytes)?;
-    Ok((bytes, hash, doc))
-}
-
-// The epoch a restore lands on: the lineage's when one advanced, else the next after the
-// existing manifest's, else `first` for a field that never had one.
-fn restore_epoch(
+// The epoch a cleared field ends on: the lineage's when one advanced, else the next after the
+// existing manifest's.
+fn ended_epoch(
     lineage: Option<&merge::checkpoint::CausalScope>,
-    existing: Option<i64>,
-    first: i64,
+    existing: i64,
 ) -> Result<i64, StorageError> {
-    match (lineage, existing) {
-        (Some(scope), _) => i64::try_from(scope.epoch).map_err(|_| {
+    match lineage {
+        Some(scope) => i64::try_from(scope.epoch).map_err(|_| {
             StorageError::Unsatisfiable("merge lineage epoch exceeds storage range".to_owned())
         }),
-        (None, Some(epoch)) => epoch
+        None => existing
             .checked_add(1)
-            .ok_or_else(|| StorageError::Unsatisfiable("merge restore epoch overflow".to_owned())),
-        (None, None) => Ok(first),
+            .ok_or_else(|| StorageError::Unsatisfiable("merge epoch overflow".to_owned())),
     }
 }
 
@@ -696,162 +649,9 @@ impl Txn<'_> {
         Ok(())
     }
 
-    fn restore_declared(&self, restore: &crate::types::MergeRestore) -> Result<(), StorageError> {
-        let definition = self.store().def(&restore.row.table)?;
-        let field = definition
-            .merge_fields
-            .iter()
-            .find(|field| field.field == restore.field)
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "merge restore targets undeclared field {}.{}",
-                    restore.row.table, restore.field
-                ))
-            })?;
-        if field.kind != restore.kind {
-            return Err(StorageError::Unsatisfiable(format!(
-                "merge restore kind changed for {}.{}",
-                restore.row.table, restore.field
-            )));
-        }
-        Ok(())
-    }
-
-    /// A revision's snapshot restores only as a consistent cut of history this store holds for
-    /// its field at the snapshot's epoch: what the store does not hold, it cannot vouch for.
-    fn merge_restore_certify(
-        &self,
-        restore: &crate::types::MergeRestore,
-    ) -> Result<(), StorageError> {
-        let snapshot = crate::field::Snapshot::decode(restore_checkpoint(restore)?)?;
-        let Some(epoch) = snapshot.epoch()? else {
-            return Ok(());
-        };
-        snapshot.certify(&self.merge_held_frames(&restore.at(), restore.kind, epoch)?)
-    }
-
-    /// Every group this store holds for the field at `epoch` — its checkpoint's and every effect's
-    /// but a rejected one's — by group id.
-    fn merge_held_frames(
-        &self,
-        at: &FieldAt<'_>,
-        kind: crate::types::MergeFieldKind,
-        epoch: i64,
-    ) -> Result<FxHashMap<String, Vec<u8>>, StorageError> {
-        let mut held = FxHashMap::default();
-        let mut admit = |bytes: &[u8]| {
-            let refused = |error: merge::WireError| StorageError::Inadmissible(error.refusal());
-            for frame in merge::Update::decode(bytes).map_err(refused)?.frames() {
-                held.insert(
-                    merge::decode_group(frame).map_err(refused)?.id,
-                    frame.to_vec(),
-                );
-            }
-            Ok::<_, StorageError>(())
-        };
-        if let Some(checkpoint) = self.merge_checkpoint_read(at, epoch)? {
-            if !checkpoint.bytes.is_empty() {
-                admit(&checkpoint.bytes)?;
-            }
-        }
-        let mut after = None;
-        loop {
-            let page =
-                self.merge_effect_epoch_page_read(at, epoch, kind, after.as_ref(), READ_CAP)?;
-            for effect in &page.entries {
-                if effect.status != crate::types::MergeEffectStatus::Rejected {
-                    admit(&effect.payload)?;
-                }
-            }
-            if page.is_done {
-                return Ok(held);
-            }
-            after = page.cursor;
-        }
-    }
-
-    #[inline(never)]
-    fn merge_restore(
-        &self,
-        restore: &crate::types::MergeRestore,
-        commit_seq: i64,
-    ) -> Result<(), StorageError> {
-        self.restore_declared(restore)?;
-        if restore.clear {
-            return self.merge_restore_clear(restore);
-        }
-        self.merge_restore_certify(restore)?;
-        let existing = self.merge_manifest_read(&restore.at())?;
-        let before = existing
-            .as_ref()
-            .map(|manifest| {
-                self.merge_repository_hydrate(manifest)
-                    .map(|(field, _)| field)
-            })
-            .transpose()?
-            .unwrap_or_default();
-        let lineage = self.merge_lineage_advance(&restore.at(), false)?;
-        let epoch = restore_epoch(lineage.as_ref(), existing.as_ref().map(|m| m.epoch), 0)?;
-        let version = existing.as_ref().map_or(Ok(1), |manifest| {
-            manifest.version.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("merge restore manifest version overflow".to_owned())
-            })
-        })?;
-        let (bytes, hash, doc) =
-            restore_field(restore, epoch, self.merge_lineage_key(&restore.at())?)?;
-        let checkpoint = crate::types::MergeCheckpoint {
-            table: restore.row.table.clone(),
-            row_id: restore.row.document_id.clone(),
-            field: restore.field.clone(),
-            kind: restore.kind,
-            epoch,
-            hash,
-            through_cursor: None,
-            bytes,
-            learned: Vec::new(),
-            created_time: commit_seq,
-        };
-        self.merge_checkpoint_write(&checkpoint)?;
-        let frontier = doc.frontier();
-        let manifest = crate::types::MergeFieldManifest {
-            table: checkpoint.table,
-            row_id: checkpoint.row_id,
-            field: checkpoint.field,
-            kind: restore.kind,
-            epoch,
-            version,
-            frontier: frontier.clone(),
-            accepted_frontier: frontier,
-            accepted_cursor: None,
-            checkpoint: Some(crate::types::MergeCheckpointRef {
-                hash: checkpoint.hash,
-                through_cursor: None,
-            }),
-            held: true,
-        };
-        self.merge_manifest_write(&manifest)?;
-        let change = crate::field::MergeChangeVersion::derive(
-            &before,
-            &doc,
-            restore.kind,
-            epoch,
-            version,
-            merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
-                tag: merge::change::RestoreTag::Restore,
-                previous_epoch: existing.as_ref().map_or(0, |value| value.epoch).to_string(),
-                epoch: epoch.to_string(),
-            }),
-        )?;
-        self.merge_change_version_write(&restore.at(), restore.kind, &change)?;
-        self.merge_writer_rotate(&restore.at(), epoch)?;
-        self.store().hydrated_field_cache.lock().clear();
-        Ok(())
-    }
-
     /// Reclaim the fields of rows this store deleted, examining at most `limit` manifests after
-    /// `after`. A field whose row is gone and which holds no unsettled local group ends its epoch
-    /// through the restore-clear path; revisions keep their own snapshots, so nothing a restore
-    /// needs goes with it.
+    /// `after`. A field whose row is gone and which holds no unsettled local group ends its epoch;
+    /// revisions keep their own values, so nothing a restore needs goes with it.
     pub(super) fn merge_manifests_clear(
         &self,
         after: Option<&crate::types::MergeManifestCursor>,
@@ -893,17 +693,7 @@ impl Txn<'_> {
             if self.merge_repository_has_pending(&manifest)? {
                 continue;
             }
-            self.merge_restore_clear(&crate::types::MergeRestore {
-                row: crate::types::RowKey {
-                    table: key.table.clone(),
-                    document_id: key.row_id.clone(),
-                },
-                field: key.field.clone(),
-                kind: manifest.kind,
-                clear: true,
-                bytes: None,
-                hash: None,
-            })?;
+            self.merge_field_end(&at, manifest.kind)?;
             cleared += 1;
         }
         let is_done = keys.len() < limit;
@@ -916,11 +706,12 @@ impl Txn<'_> {
 
     // Clearing a field ends its epoch: the tombstone journals what readers held, the lineage
     // advances, and the manifest goes with the field.
-    fn merge_restore_clear(
+    fn merge_field_end(
         &self,
-        restore: &crate::types::MergeRestore,
+        at: &FieldAt<'_>,
+        kind: crate::types::MergeFieldKind,
     ) -> Result<(), StorageError> {
-        let existing = self.merge_manifest_read(&restore.at())?;
+        let existing = self.merge_manifest_read(at)?;
         let before = existing
             .as_ref()
             .map(|manifest| {
@@ -928,15 +719,15 @@ impl Txn<'_> {
                     .map(|(field, _)| field)
             })
             .transpose()?;
-        let lineage = self.merge_lineage_advance(&restore.at(), true)?;
+        let lineage = self.merge_lineage_advance(at, true)?;
         if let (Some(existing), Some(before)) = (existing, before) {
-            let epoch = restore_epoch(lineage.as_ref(), Some(existing.epoch), 0)?;
+            let epoch = ended_epoch(lineage.as_ref(), existing.epoch)?;
             let version = existing.version.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("merge restore manifest version overflow".to_owned())
+                StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
             })?;
             let change = crate::field::MergeChangeVersion::tombstone(
                 &before,
-                restore.kind,
+                kind,
                 epoch,
                 version,
                 merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
@@ -945,9 +736,9 @@ impl Txn<'_> {
                     epoch: epoch.to_string(),
                 }),
             )?;
-            self.merge_change_version_write(&restore.at(), restore.kind, &change)?;
+            self.merge_change_version_write(at, kind, &change)?;
         }
-        self.merge_manifest_delete(&restore.at())?;
+        self.merge_manifest_delete(at)?;
         self.store().hydrated_field_cache.lock().clear();
         Ok(())
     }
@@ -992,9 +783,6 @@ impl Txn<'_> {
             self.origin_schedule_write(job)?;
         }
         let mut result = self.write_commit(changed_tables, changes, options)?;
-        for restore in &batch.merge_restores {
-            self.merge_restore(restore, result.commit_seq)?;
-        }
         if options.is_local() {
             self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
             if !batch.merge_ops.is_empty() {

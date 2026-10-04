@@ -65,19 +65,24 @@ the application's query that reads a row's revisions discloses each one it retur
 replica that reads the row's history pulls it and holds one row per `revId` (Hegel
 `crates/storage/tests/replication/mutation.rs::a_disclosed_revision_is_one_row_with_the_replicas_own_copy`;
 `tests/remote/remote.ts` "watches a server-only query through the hosted Convex subscription";
-`tests/browser/protocol.ts`). `restore` of a `rejected` revision is an ordinary
-replicated mutation: it marks the revision `active` on the device and wherever the deployment keeps
-it, and writes the revision's value over the row with `ctx.db.patch`: plain fields it leaves out are
-cleared, and each collaborative value is diffed against the field as it stands and lands as the
-field's one fresh group. Its replay carries the restored revision as a restore checkpoint, so the
-deployment replays the restore of a rejection it never held; an id the table types in the value
-names the restoring replica's row on the device and is mapped to the hosted row when the push is
-dispatched (Hegel `tests/remote/refused.ts` "a refused write listed, restored and replayed
-converges on every device": a drawn rejection, restored online or offline, leaves the deployment
-and both devices on one row, the revision `active` on the device that held it). The refused bytes are never offered again. A savepoint
-restores exactly the fields it names, an empty one as empty, and an empty field has no checkpoint
-(Hegel `tests/server/revision.ts` "a savepoint of an empty or absent field restores the fields it
-names"). Proof:
+`tests/browser/protocol.ts`). `restore` of any revision is an ordinary replicated mutation: it
+marks the revision `active` on the device and wherever the deployment keeps it, and writes the
+revision's value over the row with `ctx.db.patch`: plain fields it leaves out are cleared, and each
+collaborative value is diffed against the field as it stands and lands as the field's one fresh
+group, so what other writers changed since stays wherever the value does not touch it. A savepoint
+holds its row's values, collaborative ones as a read renders them, and restores exactly as a
+refused write does: no field changes epoch, and a concurrent edit merges with the restore (Hegel
+`tests/runtime/savepoint.ts` "a savepoint restore patches its values over the row, each field
+keeping its epoch"; Hegel `tests/remote/savepoint.ts` "a savepoint restore converges with
+concurrent edits on every device"). A field the savepoint holds empty, or one never written, is
+written back empty (Hegel `tests/runtime/savepoint.ts` "a savepoint of fields never written
+restores them empty, and they edit after it"). A restore of a refused write carries the restored
+revision as a restore checkpoint, so the deployment replays the restore of a rejection it never
+held; an id the table types in the value names the restoring replica's row on the device and is
+mapped to the hosted row when the push is dispatched (Hegel `tests/remote/refused.ts` "a refused
+write listed, restored and replayed converges on every device": a drawn rejection, restored online
+or offline, leaves the deployment and both devices on one row, the revision `active` on the device
+that held it). The refused bytes are never offered again. Proof:
 `crates/storage/tests/replication/mutation.rs::a_refused_write_is_listed_among_its_rows_revisions_as_it_settles`,
 and `tests/runtime/recover.ts` (the device lists each refusal reactively and offline; a restore
 writes the value back with a patch).
@@ -111,7 +116,6 @@ made.
 | checkpoint replay is atomic                              | T    | T     | T   | T   | T        | T    | T    | Hegel `crates/storage/tests/field/checkpoint.rs::a_checkpoint_with_one_inadmissible_group_lands_none_of_its_groups` (drawn document histories writing containers of each kind, one group's context forged: the field reads and reopens as before); `crates/storage/src/field/state.rs::conflicting_group_id_checkpoint_is_rejected_without_admitting_its_prefix`; `crates/merge/tests/checkpoint/candidate.rs`                                                                                                                                                                   |
 | hosted fold keeps the group set                          | T    | T     | T   | T   | T        | T    | T    | `tests/unit/fields.ts` "merge fold" (kind-agnostic bytes); Hegel `crates/merge/tests/checkpoint/candidate.rs` and `tests/storage/hegel-derivation.ts` (context roots alike in both languages)                                                                                                                                                                                                                                                                                                                                                                                    |
 | device-side compaction of field history                  | U    | U     | U   | U   | U        | U    | U    | the device never folds, by design                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| restore to an admitted savepoint                         | U    | U     | U   | T   | U        | T    | U    | `tests/unit/merge/restore-authority.ts`; Hegel `tests/storage/restore.ts` (device and component agree on every drawn snapshot); `crates/storage/tests/field/restore.rs`; `tests/runtime/embedded.ts` "revision restore replaces the opaque merge head atomically"                                                                                                                                                                                                                                                                                                                |
 | epoch change withholds foreign groups                    | T    | T     | T   | T   | T        | T    | T    | `crates/merge/tests/engine/delivery.rs::a_foreign_epoch_group_is_refused_and_contributes_nothing`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | conflicts converge                                       | T    | T     | T   | T   | T        | T    | T    | Hegel: `crates/merge/tests/convergence/drawn.rs` (any two delivery orders), `tests/storage/hegel-parity.ts` (TypeScript = Rust)                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | inadmissible group lands nothing                         | T    | T     | T   | T   | T        | T    | T    | Hegel `crates/storage/tests/field/reference.rs::a_refused_cell_and_set_group_lands_nothing` (drawn cell and set writes, poisoned by a forged context, a dangling container or an unpublished one, refused whole on a forward and a pull); Hegel `crates/storage/tests/field/reference.rs::an_unpublished_container_or_a_wrong_kind_reference_is_refused_on_every_ingest_path` (every container kind; the refusal lands nothing); `tests/storage/transact.ts` "one store commit whose second field names a group its writer does not author next lands neither field nor the row" |
@@ -263,9 +267,9 @@ The authoring limits and the refusal each one answers are listed under
   deployment binds an actor to the first field its effects land in. A group pushed first into the
   wrong field would bind there, and the right field then refuses it. Only a client that sends one
   field's bytes to another can do this, and no product path does.
-- **Savepoint snapshots across replicas.** A savepoint another replica took is pulled and listed
-  without its fields' snapshots, which stay on the deployment; restoring it on this device writes
-  its plain value, and the deployment's replay of that restore republishes the fields.
+- **Savepoint values across replicas.** A savepoint is taken on each side by its own run of the
+  mutation: the deployment's copy holds the values as its replay read them, and a replica keeps
+  whichever copy of the `revId` reached it first.
 - **Offline join, restore, and rejected-state recovery** are proved only for the kinds marked T
   above.
 - **Fresh-store receipt comparison.** A fresh store has no receipt. It re-pulls from zero, and

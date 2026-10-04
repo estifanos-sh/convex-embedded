@@ -3,7 +3,6 @@ import { hostedError } from "../lib/error";
 
 import { canonicalJson } from "../lib/hash";
 import { record } from "../lib/record";
-import { projectWireDoc } from "../schema/define";
 import type { Capture } from "./capture";
 import { componentPath } from "./hosted";
 import type { Installation } from "./installation";
@@ -20,8 +19,8 @@ type MutationRef = FunctionReference<
 >;
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "runMutation" | "runQuery">;
 
-/** One row as a revision holds it: its projected plain value, or its absence. */
-export type RevisionExpectation = {
+/** One row as a revision holds it: its value, collaborative fields included, or its absence. */
+type RevisionRow = {
   table: string;
   rowId: string;
   deleted: boolean;
@@ -29,12 +28,11 @@ export type RevisionExpectation = {
 };
 
 /**
- * The revision calls a replicated mutation makes through `ctx.runMutation`: a create or retain
- * carries the replay's merge snapshots for that ordinal, and a restore is followed by the plain
- * write it grants.
+ * The revision calls a replicated mutation makes through `ctx.runMutation`: a create or retain is
+ * named by the replay's next checkpoint ordinal, so device and deployment hold it under one id,
+ * and a restore of a refused write takes the revision its replay carried.
  */
 export class RevisionCapture {
-  private readonly expectations: RevisionExpectation[] = [];
   private readonly checkpoints = new Map<number, Checkpoint>();
   private nextCheckpointOrdinal = 0;
 
@@ -81,7 +79,7 @@ export class RevisionCapture {
     }
     const operation = /\/rev\/(\w+)$/.exec(path)?.[1];
     if (operation === "create" || operation === "retain") {
-      const requested = this.projected(this.expectation(args));
+      const requested = this.row(args);
       if (operation === "create" && !same(await this.current(args), requested)) {
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
@@ -89,17 +87,12 @@ export class RevisionCapture {
         );
       }
       const replay = this.replayed();
-      const snapshots = this.captured(operation, requested);
+      this.captured(operation, requested);
       const { value: _value, ...rest } = args;
       return this.project(
         await this.invoked(
           replay && operation === "create" ? this.installation.component.rev.create : ref,
-          {
-            ...rest,
-            ...requested,
-            ...(replay ? { replay } : {}),
-            ...(snapshots === undefined ? {} : { snapshots }),
-          },
+          { ...rest, ...requested, ...(replay ? { replay } : {}) },
         ),
       );
     }
@@ -119,21 +112,16 @@ export class RevisionCapture {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
     if (selected.origin === "rejected") return this.project(await this.invoked(ref, args));
     const displaced = await this.current(args);
-    const target = this.expectation(selected);
-    if (!same(displaced, target)) {
+    if (!same(displaced, this.row(selected))) {
       const replay = this.replayed();
-      const snapshots = this.captured("retain", displaced);
+      this.captured("retain", displaced);
       await this.invoked(this.installation.component.rev.retain, {
         ...displaced,
         origin: "displaced",
         ...(replay ? { replay } : {}),
-        ...(snapshots === undefined ? {} : { snapshots }),
       });
     }
-    const result = this.project(await this.invoked(ref, args));
-    this.capture.revisionRestore(target);
-    this.expectations.push(target);
-    return result;
+    return this.project(await this.invoked(ref, args));
   });
 
   /**
@@ -156,69 +144,44 @@ export class RevisionCapture {
     return { ...next.revision, table: args.table, rowId: args.rowId };
   }
 
-  async finish(): Promise<void> {
+  finish(): void {
     if (this.checkpoints.size > 0) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         "Mutation carried unconsumed revision checkpoints.",
       );
     }
-    for (const expectation of this.expectations) {
-      if (!same(await this.current(expectation), expectation)) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          expectation.deleted
-            ? "rev.restore must be followed by the matching document delete."
-            : "rev.restore must be followed by the matching document replace.",
-        );
-      }
-    }
-  }
-
-  hasRestore(table: string, rowId: string): boolean {
-    return this.expectations.some(
-      (expectation) => expectation.table === table && expectation.rowId === rowId,
-    );
   }
 
   private project(result: unknown): unknown {
     return projectRevision(this.installation.placements, this.installation.tableNames, result);
   }
 
-  private expectation(args: Record<string, unknown>): RevisionExpectation {
+  private row(args: Record<string, unknown>): RevisionRow {
+    const table = String(args.table);
+    if (!this.installation.tableNames.includes(table)) {
+      throw hostedError(
+        "EMBEDDED_UNSUPPORTED",
+        `Replicated functions cannot access revisions for non-replicated table ${table}.`,
+      );
+    }
     const deleted = args.deleted === true;
     return {
-      table: String(args.table),
+      table,
       rowId: String(args.rowId),
       deleted,
       ...(deleted ? {} : { value: record(args.value) }),
     };
   }
 
-  private projected(revision: RevisionExpectation): RevisionExpectation {
-    if (revision.deleted) return revision;
-    if (!this.installation.tableNames.includes(revision.table)) {
-      throw hostedError(
-        "EMBEDDED_UNSUPPORTED",
-        `Replicated functions cannot access revisions for non-replicated table ${revision.table}.`,
-      );
-    }
-    const value = projectWireDoc(
-      this.installation.placements,
-      revision.table,
-      revision.value ?? {},
-    );
-    return { ...revision, value };
-  }
-
   /** The row as this transaction sees it, in the shape a revision of it would hold. */
-  private async current(args: Record<string, unknown>): Promise<RevisionExpectation> {
+  private async current(args: Record<string, unknown>): Promise<RevisionRow> {
     const table = String(args.table);
     const rowId = String(args.rowId);
     const current = await this.capture.visible(table, rowId);
     if (current === null) return { table, rowId, deleted: true };
     const { _id, _creationTime, ...value } = current;
-    return this.projected({ table, rowId, deleted: false, value });
+    return this.row({ table, rowId, deleted: false, value });
   }
 
   /**
@@ -235,12 +198,9 @@ export class RevisionCapture {
       : undefined;
   }
 
-  /** The merge snapshots the replay carried for its next revision checkpoint, in order. */
-  private captured(
-    operation: Checkpoint["operation"],
-    revision: RevisionExpectation,
-  ): Checkpoint["snapshots"] | undefined {
-    if (!this.replay) return undefined;
+  /** Takes the replay's next revision checkpoint, which must name this operation on this row. */
+  private captured(operation: Checkpoint["operation"], revision: RevisionRow): void {
+    if (!this.replay) return;
     const ordinal = this.nextCheckpointOrdinal++;
     const checkpoint = this.checkpoints.get(ordinal);
     if (!checkpoint)
@@ -261,30 +221,10 @@ export class RevisionCapture {
         `Revision checkpoint ${ordinal} targets the wrong row.`,
       );
     }
-    if (revision.deleted && operation !== "restore" && checkpoint.snapshots.length > 0) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "A deleted revision cannot carry merge checkpoints.",
-      );
-    }
-    if (checkpoint.snapshots.length > 1_024) {
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision has too many merge fields.");
-    }
-    const fields = new Set<string>();
-    for (const snapshot of checkpoint.snapshots) {
-      if (fields.has(snapshot.field)) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `Duplicate revision checkpoint field ${snapshot.field}.`,
-        );
-      }
-      fields.add(snapshot.field);
-    }
-    return checkpoint.snapshots;
   }
 }
 
-function same(left: RevisionExpectation, right: RevisionExpectation): boolean {
+function same(left: RevisionRow, right: RevisionRow): boolean {
   return (
     left.table === right.table &&
     left.rowId === right.rowId &&

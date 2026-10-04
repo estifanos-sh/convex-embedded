@@ -129,7 +129,7 @@ describe("a group row without a root", () => {
         "map",
       ).judge([each], new Set());
       if (!("placed" in judged)) throw new Error("the seed was not placed");
-      await effects.append(field, `effect:${each.group.id}`, judged.placed);
+      await effects.append(field, `effect:${each.group.id}`, judged.placed, ctx.db.vars.commitTs);
     }
     const row = await ctx.db
       .query("groups")
@@ -228,7 +228,7 @@ describe("a re-offered group beside its successor", () => {
         "map",
       ).judge([each], new Set());
       if (!("placed" in judged)) throw new Error("the history was not placed");
-      await effects.append(field, `effect:${each.group.id}`, judged.placed);
+      await effects.append(field, `effect:${each.group.id}`, judged.placed, ctx.db.vars.commitTs);
     }
     const judged = new Admission(
       await Rows.open(ctx, field, hex(UNSCOPED_LINEAGE), [a1, a2]),

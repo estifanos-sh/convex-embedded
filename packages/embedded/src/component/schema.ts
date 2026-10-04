@@ -210,8 +210,8 @@ export default defineSchema({
     groupId: v.string(),
     effectId: v.string(),
     height: v.int64(),
-    /** Its effect's place in the log; absent for a group a restore placed before every effect. */
-    appendCursor: v.commitTs().optional(),
+    /** Its effect's place in the log. */
+    appendCursor: v.commitTs(),
     /**
      * What admission reads of each operation — type and the structure it names, never a value —
      * so judging a group that names this one reads this row rather than its effect's payload.
@@ -299,28 +299,12 @@ export default defineSchema({
         logBytes: v.number(),
       })
       .optional(),
-    /**
-     * The arena a restore folded from its snapshot, filed whole as pages in one blob, until a build
-     * has copied them into its own: the roots they publish, the blob's size, and how many of the
-     * checkpoint's bytes they cover, past which the build folds what folds appended since.
-     */
-    restoredBlobId: v.id("blobs").optional(),
-    restored: v
-      .object({
-        bytes: v.number(),
-        frames: v.number(),
-        values: v.string(),
-        causal: v.string(),
-        count: v.number(),
-      })
-      .optional(),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_fieldid_and_epoch_and_throughcursor", ["fieldId", "epoch", "throughCursor"])
     .index("by_blobid", ["blobId"])
-    .index("by_imageblobid", ["imageBlobId"])
-    .index("by_restoredblobid", ["restoredBlobId"]),
+    .index("by_imageblobid", ["imageBlobId"]),
 
   /**
    * A retention hold: something in flight — a restore, an export, a reader paging a checkpoint —
@@ -421,17 +405,4 @@ export default defineSchema({
     .index("by_table_and_rowid_and_fingerprint", ["table", "rowId", "fingerprint"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"]),
-
-  snapshots: defineTable({
-    revId: v.string(),
-    field: v.string(),
-    kind: mergeKindValidator,
-    blobId: v.id("blobs"),
-    /** The field epoch the snapshot's groups were admitted at; restoring it proves against them. */
-    fieldId: v.id("fields").optional(),
-    epoch: v.number().optional(),
-  })
-    .index("by_revid", ["revId"])
-    .index("by_blobid", ["blobId"])
-    .index("by_fieldid_and_epoch", ["fieldId", "epoch"]),
 });

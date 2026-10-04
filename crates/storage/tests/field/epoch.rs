@@ -91,10 +91,7 @@ fn checkpoint(text: &str, epoch: u64) -> RemoteMergeCheckpoint {
             &CommitOptions::default(),
         )
         .unwrap();
-    let bytes = origin
-        .merge()
-        .materialization()
-        .read("issues", "o", &[])
+    let bytes = storage::testkit::export(&origin, "issues", "o", &[])
         .unwrap()
         .into_iter()
         .find(|field| field.field == "body")

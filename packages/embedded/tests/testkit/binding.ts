@@ -18,7 +18,6 @@ import type {
   MergeFieldKind,
   MergeOp,
   MergeSeed,
-  MergeRestore,
   IdState,
   IdMapping,
   FunctionKind,
@@ -57,7 +56,6 @@ import type {
   Manifest,
   ChangeRequest,
   ChangePage,
-  Materialization,
   ReadAnswer,
   Token,
   AuthorRequest,
@@ -302,42 +300,6 @@ export function drawMergeSeed(tc: TestCase): MergeSeed {
   const result: MergeSeed = { table: $table, id: $id, field: $field, plan: $plan };
   return result;
 }
-export function drawMergeRestore(tc: TestCase): MergeRestore {
-  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 1 }))) {
-    case 0: {
-      const $table = tc.draw(TEXT);
-      const $id = tc.draw(TEXT);
-      const $field = tc.draw(TEXT);
-      const $fieldKind = drawMergeFieldKind(tc);
-      const $bytes = Uint8Array.from(tc.draw(BYTES));
-      const $hash = tc.draw(TEXT);
-      const result: Extract<MergeRestore, { kind: "checkpoint" }> = {
-        kind: "checkpoint",
-        table: $table,
-        id: $id,
-        field: $field,
-        fieldKind: $fieldKind,
-        bytes: $bytes,
-        hash: $hash,
-      };
-      return result;
-    }
-    default: {
-      const $table = tc.draw(TEXT);
-      const $id = tc.draw(TEXT);
-      const $field = tc.draw(TEXT);
-      const $fieldKind = drawMergeFieldKind(tc);
-      const result: Extract<MergeRestore, { kind: "clear" }> = {
-        kind: "clear",
-        table: $table,
-        id: $id,
-        field: $field,
-        fieldKind: $fieldKind,
-      };
-      return result;
-    }
-  }
-}
 export function drawIdState(tc: TestCase): IdState {
   return tc.draw(gs.sampledFrom(["local", "mapped", "deleted"] as const));
 }
@@ -391,7 +353,6 @@ export function drawWriteBatch(tc: TestCase): WriteBatch {
   const $docWrites = Array.from({ length: tc.draw(COUNT) }, () => drawDocWrite(tc));
   const $deletes = Array.from({ length: tc.draw(COUNT) }, () => drawRowRef(tc));
   const $mergeOps = Array.from({ length: tc.draw(COUNT) }, () => drawMergeOp(tc));
-  const $mergeRestores = Array.from({ length: tc.draw(COUNT) }, () => drawMergeRestore(tc));
   const $mergeSeeds = Array.from({ length: tc.draw(COUNT) }, () => drawMergeSeed(tc));
   const $freshIds = Array.from({ length: tc.draw(COUNT) }, () => drawRowRef(tc));
   const $dataOnlyIds = Array.from({ length: tc.draw(COUNT) }, () => drawRowRef(tc));
@@ -401,7 +362,6 @@ export function drawWriteBatch(tc: TestCase): WriteBatch {
     docWrites: $docWrites,
     deletes: $deletes,
     mergeOps: $mergeOps,
-    mergeRestores: $mergeRestores,
     mergeSeeds: $mergeSeeds,
     freshIds: $freshIds,
     dataOnlyIds: $dataOnlyIds,
@@ -867,14 +827,6 @@ export function drawChangePage(tc: TestCase): ChangePage {
   const result: ChangePage = { page: $page, isDone: $isDone, continueCursor: $continueCursor };
   return result;
 }
-export function drawMaterialization(tc: TestCase): Materialization {
-  const $field = tc.draw(TEXT);
-  const $kind = drawMergeFieldKind(tc);
-  const $bytes = Uint8Array.from(tc.draw(BYTES));
-  const $hash = tc.draw(TEXT);
-  const result: Materialization = { field: $field, kind: $kind, bytes: $bytes, hash: $hash };
-  return result;
-}
 export function drawReadAnswer(tc: TestCase): ReadAnswer {
   switch (tc.draw(gs.integers({ minValue: 0, maxValue: 1 }))) {
     case 0: {
@@ -1197,7 +1149,6 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   MergeFieldKind: drawMergeFieldKind,
   MergeOp: drawMergeOp,
   MergeSeed: drawMergeSeed,
-  MergeRestore: drawMergeRestore,
   IdState: drawIdState,
   IdMapping: drawIdMapping,
   FunctionKind: drawFunctionKind,
@@ -1236,7 +1187,6 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   Manifest: drawManifest,
   ChangeRequest: drawChangeRequest,
   ChangePage: drawChangePage,
-  Materialization: drawMaterialization,
   ReadAnswer: drawReadAnswer,
   Token: drawToken,
   AuthorRequest: drawAuthorRequest,
@@ -1307,11 +1257,6 @@ export const OPERATIONS: {
   "merge.manifestRead": (tc) => [drawFieldRef(tc)],
   "merge.changeCursor": (tc) => [drawFieldRef(tc)],
   "merge.changeList": (tc) => [drawChangeRequest(tc)],
-  "merge.materializationRead": (tc) => [
-    tc.draw(TEXT),
-    tc.draw(TEXT),
-    Array.from({ length: tc.draw(COUNT) }, () => drawMergeOp(tc)),
-  ],
   "merge.valueRead": (tc) => [
     drawFieldRef(tc),
     Array.from({ length: tc.draw(COUNT) }, () => drawMergeOp(tc)),

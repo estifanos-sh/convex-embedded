@@ -7,7 +7,7 @@ import { hostedError } from "../lib/error";
 
 type Chunk = Doc<"chunks">;
 
-/** Content-addressed byte blobs, stored as ordered chunks; a checkpoint or a snapshot names one. */
+/** Content-addressed byte blobs, stored as ordered chunks; a checkpoint names one. */
 export class Blobs<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
@@ -258,12 +258,9 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     return blobId;
   }
 
-  /**
-   * The checkpoints and snapshots naming a blob: as their history, their state image, or a
-   * restored arena's pages.
-   */
-  async #holders(blobId: Id<"blobs">): Promise<Array<Id<"checkpoints"> | Id<"snapshots">>> {
-    const [checkpoints, images, restored, snapshots] = await Promise.all([
+  /** The checkpoints naming a blob, as their history or their state image. */
+  async #holders(blobId: Id<"blobs">): Promise<Array<Id<"checkpoints">>> {
+    const [checkpoints, images] = await Promise.all([
       this.ctx.db
         .query("checkpoints")
         .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
@@ -272,16 +269,8 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
         .query("checkpoints")
         .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", blobId))
         .take(2),
-      this.ctx.db
-        .query("checkpoints")
-        .withIndex("by_restoredblobid", (q) => q.eq("restoredBlobId", blobId))
-        .take(2),
-      this.ctx.db
-        .query("snapshots")
-        .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-        .take(2),
     ]);
-    return [...checkpoints, ...images, ...restored, ...snapshots].map((row) => row._id);
+    return [...checkpoints, ...images].map((row) => row._id);
   }
 
   /** Whether another blob names this one as its base, so its chunks below that share stay. */
@@ -294,7 +283,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Release the blob `holder` references: nothing when another checkpoint, snapshot or blob still
+   * Release the blob `holder` references: nothing when another checkpoint or blob still
    * holds it, else the blob row, the base it stands on in turn, and up to `limit` rows of its
    * chunks; `isDone` once none remain. The row goes first, so no digest lookup finds a blob whose
    * chunks are going; chunks a release leaves behind are the orphan sweep's.
@@ -302,7 +291,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
   async remove(
     this: Blobs<MutationCtx>,
     blobId: Id<"blobs">,
-    holder: Id<"checkpoints"> | Id<"snapshots"> | null,
+    holder: Id<"checkpoints"> | null,
     limit: number,
   ): Promise<{ deleted: number; isDone: boolean }> {
     if ((await this.#holders(blobId)).some((id) => id !== holder) || (await this.based(blobId))) {

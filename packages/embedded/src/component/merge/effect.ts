@@ -266,9 +266,9 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     return wired;
   }
 
-  /** Whether a group placed at `cursor` lies at or below an image's cut `through`; a restore's precede every effect. */
+  /** Whether a group placed at `cursor` lies at or below an image's cut `through`. */
   static #below(cursor: unknown, through: bigint | undefined): boolean {
-    return typeof cursor !== "bigint" || (through !== undefined && cursor <= through);
+    return typeof cursor === "bigint" && through !== undefined && cursor <= through;
   }
 
   /** The state image the field's newest checkpoint stands on, or `null` when it has none. */
@@ -285,7 +285,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * The placed group `id` when a replica standing on the field's state image may not know it: it
-   * lies at or below the image's cut `through` (a restore's groups precede every effect) and its
+   * lies at or below the image's cut `through` and its
    * actor placed another there after it. Its fact and, when it stood on one, its context with
    * that trie's every branch; `null` for any other group, or one with no context root to name.
    */
@@ -381,16 +381,13 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     return id;
   }
 
-  /**
-   * Record placed groups on the field's clock. Groups without a cursor are a restore's, placed in
-   * the epoch it opens, which holds no context yet.
-   */
+  /** Record placed groups on the field's clock. */
   async append(
     this: Effects<MutationCtx>,
     field: Field,
     effectId: string,
     groups: readonly Placed[],
-    appendCursor?: MutationCtx["db"]["vars"]["commitTs"],
+    appendCursor: MutationCtx["db"]["vars"]["commitTs"],
   ): Promise<void> {
     const written = new Set<string>();
     for (const { groupId, height, known, root, context } of groups) {
@@ -403,19 +400,16 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
         operations: [...known.operations],
         digest: known.digest,
         root,
-        ...(appendCursor === undefined ? {} : { appendCursor }),
+        appendCursor,
       });
       if (written.has(root)) continue;
       written.add(root);
-      const held =
-        appendCursor === undefined
-          ? null
-          : await this.ctx.db
-              .query("contexts")
-              .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-                q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
-              )
-              .first();
+      const held = await this.ctx.db
+        .query("contexts")
+        .withIndex("by_fieldid_and_epoch_and_root", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
+        )
+        .first();
       if (held === null) {
         // The trie's branches first, so a row naming the context always reads back whole.
         const trie = context.trie();
@@ -433,7 +427,6 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   /**
    * The actors of up to `limit` effects past `after`, read from their groups rather than their
    * payloads; `undefined` when more effects than that follow. A group's actor is its id's prefix.
-   * A restored group carries no cursor and sorts below every effect's, so it never follows one.
    */
   async actors(
     field: Field,

@@ -107,8 +107,9 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
 
   /**
    * The revision functions of one replicated table, ready to export from a module: `create`
-   * retains the row as it stands, `get` and `list` read what is retained, `restore` writes a
-   * retained revision back over the row, and `remove` deletes one. Each is replicated: a device
+   * retains the row's values as they stand, collaborative ones included, `get` and `list` read
+   * what is retained, `restore` patches a retained revision's values back over the row, and
+   * `remove` deletes one. Each is replicated: a device
    * reads and restores its own revisions offline, among them the version of every write the
    * deployment refused, and the deployment replays each restore as an ordinary mutation.
    *
@@ -132,9 +133,8 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
         handler: async (ctx, args) => {
           const document = await ctx.db.get(args.id);
           if (!document) throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
-          // A savepoint's value is the row's plain fields; its collaborative ones are snapshots.
           const value = Object.fromEntries(
-            Object.entries(document).filter(([key]) => !key.startsWith("_") && !merged?.has(key)),
+            Object.entries(document).filter(([key]) => !key.startsWith("_")),
           );
           const created = await ctx.runMutation(rev.create, {
             table,
@@ -173,35 +173,29 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
         handler: async (ctx, args) => {
           const current = await ctx.db.get(args.id);
           if (!current) throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
-          const at = { table, rowId: args.id, revId: args.revId };
-          // The restore is taken first: a device's replay carries a revision the deployment may
-          // never have held, and the restore is what answers it.
-          const revision = await ctx.runMutation(rev.restore, at);
-          if (revision.origin === "rejected") {
-            // A refused write is written again as a new one: a patch of the values it left, every
-            // plain field it leaves out cleared, and each collaborative value diffed against the
-            // field as it stands now, so what landed since stays where the value does not touch it.
-            if (revision.deleted) {
-              await ctx.db.delete(args.id);
-              return { ...revision, rowId: args.id };
-            }
-            if (revision.value !== undefined)
-              await ctx.db.patch(args.id, {
-                ...Object.fromEntries(
-                  Object.keys(current)
-                    .filter((key) => !key.startsWith("_") && !merged?.has(key))
-                    .map((key) => [key, undefined]),
-                ),
-                ...revision.value,
-              });
+          // The restore is taken first: a device's replay carries a refused write the deployment
+          // never held, and the restore is what answers it.
+          const revision = await ctx.runMutation(rev.restore, {
+            table,
+            rowId: args.id,
+            revId: args.revId,
+          });
+          if (revision.deleted) {
+            await ctx.db.delete(args.id);
             return { ...revision, rowId: args.id };
           }
-          if (revision.deleted)
-            throw hostedError(
-              "EMBEDDED_INVALID_ARGUMENT",
-              "A deleted revision is not restorable here.",
-            );
-          await ctx.db.replace(args.id, revision.value);
+          // A revision is written again as a new write: a patch of its values, every plain field
+          // it leaves out cleared, and each collaborative value diffed against the field as it
+          // stands now, so what landed since stays where the value does not touch it.
+          if (revision.value !== undefined)
+            await ctx.db.patch(args.id, {
+              ...Object.fromEntries(
+                Object.keys(current)
+                  .filter((key) => !key.startsWith("_") && !merged?.has(key))
+                  .map((key) => [key, undefined]),
+              ),
+              ...revision.value,
+            });
           return { ...revision, rowId: args.id };
         },
       }),

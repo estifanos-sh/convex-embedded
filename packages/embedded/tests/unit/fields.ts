@@ -1,6 +1,4 @@
 import { commitTsPlaceholder } from "../../src/runtime/value";
-import { Frame, Update } from "../../src/merge/frame";
-import { knownOf } from "../../src/component/merge/history";
 import { describe, expect, test, vi } from "vitest";
 
 /**
@@ -101,12 +99,10 @@ vi.mock("../../src/component/merge/engine", async (importOriginal) => {
 });
 
 import { Fields } from "../../src/component/merge/field";
-import { Reference } from "../../src/lib/reference";
 import {
   create as revisionCreate,
   get as revisionGet,
   remove as revisionRemove,
-  removePass as revisionRemovePass,
   restore as revisionRestore,
 } from "../../src/component/rev";
 import type { MutationCtx } from "../../src/component/server";
@@ -197,38 +193,6 @@ const lineageExample = async () => {
 /** Restores schedule their field's collection; these tests run no scheduled work. */
 const scheduler = { runAfter: async () => undefined };
 
-const removal = (ref: unknown): boolean =>
-  typeof ref === "object" && ref !== null && Reference.read(ref) === "rev:removePass";
-
-/**
- * Removes a revision, then runs every removal pass it schedules, each at `limit` rows when given;
- * answers how many rows each pass deleted.
- */
-async function removeAll(
-  store: ReturnType<typeof database>,
-  target: { table: string; rowId: string; revId: string },
-  limit?: number,
-): Promise<number[]> {
-  const queued: Array<{ revId: string; limit: number }> = [];
-  const passes = {
-    runAfter: async (_delay: number, ref: unknown, args: { revId: string; limit: number }) => {
-      if (removal(ref)) queued.push(args);
-    },
-  };
-  await fn.invoke(revisionRemove, { db: store.db, scheduler: passes }, target);
-  const spent: number[] = [];
-  for (let next = queued.shift(); next !== undefined; next = queued.shift()) {
-    const before = store.deleted.length;
-    await fn.invoke(
-      revisionRemovePass,
-      { db: store.db, scheduler: passes },
-      { ...next, limit: limit ?? next.limit },
-    );
-    spent.push(store.deleted.length - before);
-  }
-  return spent;
-}
-
 type Blob = { _id: string; hash?: string; bytes?: number; chunks?: number; state?: string };
 function blobRow(blob: string | Blob): Row {
   const value = typeof blob === "string" ? { _id: blob } : blob;
@@ -283,129 +247,33 @@ describe("merge maintenance", () => {
     expect(inserted).toBe(false);
   });
 
-  test("revision removal deletes an unreferenced canonical blob and chunks", async () => {
-    const store = database({
-      revisions: [
-        {
-          _id: "revisions:1",
-          revId: "revision:1",
-          table: "documents",
-          rowId: "documents:1",
-          status: "retained",
-        },
-      ],
-      snapshots: [{ _id: "revisionMerge:1", revId: "revision:1", blobId: "blob:1" }],
-      blobs: [blobRow("blob:1")],
-      chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0 }],
-    });
-    await removeAll(store, { table: "documents", rowId: "documents:1", revId: "revision:1" });
-    expect(store.deleted).toEqual([
-      { table: "revisions", id: "revisions:1" },
-      { table: "blobs", id: "blob:1" },
-      { table: "chunks", id: "blobChunks:1" },
-      { table: "snapshots", id: "revisionMerge:1" },
-    ]);
-  });
-
-  test("an interrupted revision removal leaves no readable revision on released bytes", async () => {
-    const bytes = new Uint8Array([1, 2, 3]).buffer;
-    const store = database({
-      revisions: [
-        {
-          _id: "revisions:1",
-          revId: "revision:1",
-          groupId: "group:1",
-          table: "documents",
-          rowId: "documents:1",
-          origin: "savepoint",
-          status: "retained",
-          deleted: false,
-          createdAt: 1,
-        },
-      ],
-      snapshots: [
-        {
-          _id: "revisionMerge:1",
-          revId: "revision:1",
-          field: "body",
-          kind: "doc",
-          blobId: "blob:1",
-        },
-      ],
-      blobs: [blobRow({ _id: "blob:1", bytes: 6, chunks: 2 })],
-      chunks: [
-        { _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash: "hash:blob:1" },
-        { _id: "blobChunks:2", blobId: "blob:1", ordinal: 1, bytes, hash: "hash:blob:1" },
-      ],
-    });
-    const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
-    const queued: Array<{ revId: string; limit: number }> = [];
-    const passes = {
-      runAfter: async (_delay: number, ref: unknown, args: { revId: string; limit: number }) => {
-        if (removal(ref)) queued.push(args);
-      },
+  test("removing a retained revision deletes its row alone, and the active one stays", async () => {
+    const revision = {
+      groupId: "group:1",
+      table: "documents",
+      rowId: "documents:1",
+      origin: "savepoint",
+      deleted: false,
+      value: { title: "draft", body: "kept by value" },
+      createdAt: 1,
     };
-
-    await expect(
-      fn.invoke(revisionRemove, { db: store.db, scheduler: passes }, target),
-    ).resolves.toBeNull();
-    await expect(fn.invoke(revisionGet, { db: store.db }, target)).resolves.toBeNull();
-    await expect(
-      fn.invoke(revisionRestore, { db: store.db, scheduler }, target),
-    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
-
-    await fn.invoke(
-      revisionRemovePass,
-      { db: store.db, scheduler: passes },
-      {
-        revId: target.revId,
-        limit: 2,
-      },
-    );
-    expect(store.table("blobs")).toEqual([]);
-    expect(store.table("chunks")).toHaveLength(1);
-    expect(queued.at(-1)).toEqual({ revId: target.revId, limit: 2 });
-
-    await removeAll(store, target);
-    expect(store.table("chunks")).toEqual([]);
-    expect(store.table("snapshots")).toEqual([]);
-    expect(store.table("revisions")).toEqual([]);
-  });
-
-  test("a revision removal pass spends at most its limit and reschedules itself", async () => {
-    const bytes = new Uint8Array([1, 2, 3]).buffer;
     const store = database({
       revisions: [
-        {
-          _id: "revisions:1",
-          revId: "revision:1",
-          groupId: "group:1",
-          table: "documents",
-          rowId: "documents:1",
-          origin: "savepoint",
-          status: "retained",
-          deleted: false,
-          createdAt: 1,
-        },
+        { ...revision, _id: "revisions:1", revId: "revision:1", status: "retained" },
+        { ...revision, _id: "revisions:2", revId: "revision:2", status: "active" },
       ],
-      snapshots: [
-        {
-          _id: "revisionMerge:1",
-          revId: "revision:1",
-          field: "body",
-          kind: "doc",
-          blobId: "blob:1",
-        },
-      ],
-      blobs: [blobRow({ _id: "blob:1", bytes: 3, chunks: 1 })],
-      chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash: "hash:blob:1" }],
     });
-    const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
-    const spent = await removeAll(store, target, 1);
-    expect(spent.length).toBeGreaterThan(1);
-    for (const deleted of spent) expect(deleted).toBeLessThanOrEqual(1);
-    expect(store.table("snapshots")).toEqual([]);
-    expect(store.table("chunks")).toEqual([]);
+    const at = { table: "documents", rowId: "documents:1" };
+    await expect(
+      fn.invoke(revisionRemove, { db: store.db, scheduler }, { ...at, revId: "revision:1" }),
+    ).resolves.toBeNull();
+    expect(store.deleted).toEqual([{ table: "revisions", id: "revisions:1" }]);
+    await expect(
+      fn.invoke(revisionGet, { db: store.db }, { ...at, revId: "revision:1" }),
+    ).resolves.toBeNull();
+    await expect(
+      fn.invoke(revisionRemove, { db: store.db, scheduler }, { ...at, revId: "revision:2" }),
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
   });
 
   test("bounds the revision lineage walk instead of scanning every ancestor", async () => {
@@ -492,15 +360,7 @@ describe("merge maintenance", () => {
     ]);
   });
 
-  test("restore advances the field epoch and removes nothing from the superseded one", async () => {
-    const kept = (
-      await structuralEffect({ effectId: "kept", actorId: "aa".repeat(16), counter: 0n, epoch: 1n })
-    ).payload;
-    const bytes = checkpointOf(kept);
-    const hash = await bytesHash(bytes);
-    const carried = Update.decode(new Uint8Array(bytes)).rekey(2n).buffer;
-    const carriedHash = await bytesHash(carried);
-    expect(carriedHash).not.toBe(hash);
+  test("restore marks the revision active and hands back its value, touching no field", async () => {
     const revision = {
       _id: "revisions:1",
       revId: "revision:1",
@@ -510,124 +370,38 @@ describe("merge maintenance", () => {
       origin: "savepoint",
       status: "retained",
       deleted: false,
-      value: { title: "draft" },
+      value: { title: "draft", body: "saved" },
       createdAt: 1,
-    };
-    const field = {
-      _id: "field:1",
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "doc",
-      epoch: 1,
-      detached: false,
     };
     const store = database({
       revisions: [revision],
-      fields: [field],
-      snapshots: [
+      fields: [
         {
-          _id: "revisionMerge:1",
-          revId: "revision:1",
+          _id: "field:1",
+          table: "documents",
+          rowId: "documents:1",
           field: "body",
-          kind: "doc",
-          blobId: "blob:1",
-        },
-      ],
-      blobs: [{ _id: "blob:1", hash, bytes: bytes.byteLength, chunks: 1, state: "ready" }],
-      chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash }],
-      // A restore republishes only groups the field admitted: the kept group's own admission.
-      groups: [
-        {
-          _id: "groups:1",
-          fieldId: "field:1",
-          epoch: 1,
-          groupId: `${"aa".repeat(16)}:0`,
-          effectId: "kept",
-          height: 1n,
-          digest: knownOf(Frame.decode(new Uint8Array(kept))).digest,
+          kind: "text",
+          epoch: 0,
+          detached: false,
         },
       ],
     });
-
     await expect(
       fn.invoke(
         revisionRestore,
         { db: store.db, scheduler },
         { table: "documents", rowId: "documents:1", revId: "revision:1" },
       ),
-    ).resolves.toMatchObject({ revId: "revision:1", status: "active" });
-
+    ).resolves.toMatchObject({
+      revId: "revision:1",
+      status: "active",
+      value: { title: "draft", body: "saved" },
+    });
     expect(store.patched).toEqual([
-      {
-        table: "fields",
-        id: "field:1",
-        value: { epoch: 2, detached: false, updatedAt: expect.any(Number) },
-      },
       { table: "revisions", id: "revisions:1", value: { status: "active" } },
     ]);
-    expect(store.inserted).toEqual([
-      {
-        table: "lineages",
-        value: {
-          table: "documents",
-          rowId: "documents:1",
-          field: "body",
-          epoch: 2,
-          key: expect.any(String),
-          finalKey: expect.any(String),
-        },
-      },
-      // The epoch this restore closed is retired and scheduled for collection, which removes
-      // nothing now.
-      { table: "retired", value: { fieldId: "field:1", epoch: 1 } },
-      { table: "passes", value: { fieldId: "field:1", limit: 256 } },
-      // The restored frames are carried into the new epoch, so the checkpoint is a new blob.
-      { table: "blobs", value: expect.objectContaining({ hash: carriedHash }) },
-      {
-        table: "chunks",
-        value: expect.objectContaining({ ordinal: 0, bytes: carried, hash: carriedHash }),
-      },
-      // The state image and the arena pages the restored frames fold to, each its own blob.
-      { table: "blobs", value: expect.any(Object) },
-      { table: "chunks", value: expect.objectContaining({ ordinal: 0 }) },
-      { table: "blobs", value: expect.any(Object) },
-      { table: "chunks", value: expect.objectContaining({ ordinal: 0 }) },
-      {
-        table: "checkpoints",
-        value: {
-          fieldId: "field:1",
-          epoch: 2,
-          blobId: expect.any(String),
-          bytes: carried.byteLength,
-          hash: carriedHash,
-          clock: expect.any(ArrayBuffer),
-          imageBlobId: expect.any(String),
-          image: expect.objectContaining({ logBytes: carried.byteLength }),
-          restoredBlobId: expect.any(String),
-          restored: expect.objectContaining({ frames: carried.byteLength, count: 1 }),
-          createdAt: expect.any(Number),
-          updatedAt: expect.any(Number),
-        },
-      },
-      // A build copies those pages, so it starts with the restore.
-      { table: "builds", value: { fieldId: "field:1", epoch: 2, offset: 0, count: 0 } },
-      // The restored group is indexed in the new epoch, so a later restore can prove it too.
-      {
-        table: "groups",
-        value: expect.objectContaining({
-          fieldId: "field:1",
-          epoch: 2,
-          groupId: `${"aa".repeat(16)}:0`,
-          height: 1n,
-        }),
-      },
-      // Its cut, so a group standing on it is certified closed from rows.
-      {
-        table: "contexts",
-        value: expect.objectContaining({ fieldId: "field:1", epoch: 2 }),
-      },
-    ]);
+    expect(store.inserted).toEqual([]);
     expect(store.deleted).toEqual([]);
   });
 
@@ -1748,7 +1522,7 @@ interface FoldOptions {
 describe("merge fold", () => {
   const FIELD_ID = "field:1";
 
-  function foldSeed(links: Row[] = [], options: FoldOptions = {}) {
+  function foldSeed(options: FoldOptions = {}) {
     const tail = options.tail ?? 4;
     const checkpointBytes = 2;
     return {
@@ -1799,13 +1573,12 @@ describe("merge fold", () => {
           bytes: new Uint8Array(checkpointBytes).fill(9).buffer,
         },
       ],
-      snapshots: links,
     };
   }
 
   /** Run the fold action against one fake store, dispatching its query and mutation by name. */
-  async function fold(links: Row[] = [], options: FoldOptions = {}) {
-    const store = database(foldSeed(links, options));
+  async function fold(options: FoldOptions = {}) {
+    const store = database(foldSeed(options));
     const inner = {
       db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
       meta: transactionMeta(8 * 1024 * 1024),
@@ -1867,7 +1640,7 @@ describe("merge fold", () => {
   });
 
   test("leaves a tail below the minimum effect count unfolded", async () => {
-    const store = await fold([], { tail: 3 });
+    const store = await fold({ tail: 3 });
     expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
   });
 
@@ -1892,11 +1665,3 @@ describe("merge fold", () => {
     expect(store.table("blobs").map((row) => row._id)).toEqual(["blob:1"]);
   });
 });
-
-/** One frame as the checkpoint that folds it: its length, then the frame. */
-function checkpointOf(frame: ArrayBuffer): ArrayBuffer {
-  const out = new Uint8Array(4 + frame.byteLength);
-  new DataView(out.buffer).setUint32(0, frame.byteLength, false);
-  out.set(new Uint8Array(frame), 4);
-  return out.buffer;
-}

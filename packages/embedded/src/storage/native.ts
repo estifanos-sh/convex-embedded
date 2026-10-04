@@ -20,7 +20,6 @@ import {
   decodeJson,
   decodeJsonValue,
   decodeMapping,
-  decodeMaterialization,
   decodeOriginCursor,
   decodePage,
   decodeSearchPage,
@@ -210,16 +209,6 @@ export class NativeStore implements StoreBinding {
     };
     this.merge = {
       manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },
-      materialize: {
-        read: async (table, rowId, ops) =>
-          decodeMaterialization(
-            await merge.materializationRead(
-              table,
-              rowId,
-              (ops ?? []).map((op) => encodeOp(op)),
-            ),
-          ),
-      },
       value: {
         read: async (at, ops) =>
           decodeJsonValue(

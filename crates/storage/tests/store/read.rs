@@ -285,7 +285,6 @@ fn seeded_vals(rows: usize) -> EmbeddedStore {
         .commit(
             WriteBatch {
                 merge_ops: Vec::new(),
-                merge_restores: vec![],
                 merge_seeds: vec![],
                 doc_writes,
                 deletes: vec![],

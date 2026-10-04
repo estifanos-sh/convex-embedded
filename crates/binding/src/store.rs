@@ -9,9 +9,9 @@ use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, CountSpec, DispositionWrite,
     DocCommit, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata,
     FileStore, Handler, IdMapping, IdentityState, LedgerDelete, MaintenanceStep, MaintenanceWake,
-    Manifest, Materialization, MergeOp, MergeRestore, MigrationCandidate, MigrationStep,
-    MutationCall, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, ReadAnswer,
-    ReadSpec, ResultEntry, Row, Scalar, ScheduledJob, Schema, SearchPage, SearchSpec, WriteBatch,
+    Manifest, MergeOp, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
+    OriginCursor, OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar,
+    ScheduledJob, Schema, SearchPage, SearchSpec, WriteBatch,
 };
 use storage::json;
 
@@ -215,39 +215,6 @@ fn operations(ops: Vec<MergeOp>) -> Result<Vec<storage::MergeOp>, Failure> {
     ops.into_iter().map(TryInto::try_into).collect()
 }
 
-impl TryFrom<MergeRestore> for storage::MergeRestore {
-    type Error = Failure;
-
-    fn try_from(restore: MergeRestore) -> Result<Self, Failure> {
-        let (table, id, field, field_kind, checkpoint) = match restore {
-            MergeRestore::Checkpoint {
-                table,
-                id,
-                field,
-                field_kind,
-                bytes,
-                hash,
-            } => (table, id, field, field_kind, Some((bytes, hash))),
-            MergeRestore::Clear {
-                table,
-                id,
-                field,
-                field_kind,
-            } => (table, id, field, field_kind, None),
-        };
-        let clear = checkpoint.is_none();
-        let (bytes, hash) = checkpoint.unzip();
-        Ok(Self {
-            row: row(table, id),
-            field,
-            kind: kind(field_kind)?,
-            clear,
-            bytes,
-            hash,
-        })
-    }
-}
-
 impl TryFrom<IdMapping> for storage::IdMapping {
     type Error = Failure;
 
@@ -380,11 +347,6 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                     plan: seed.plan,
                 })
                 .collect(),
-            merge_restores: batch
-                .merge_restores
-                .into_iter()
-                .map(TryInto::try_into)
-                .collect::<Result<_, Failure>>()?,
             fresh_ids: batch
                 .fresh_ids
                 .into_iter()
@@ -1144,27 +1106,6 @@ impl Handler for EmbeddedStore {
             is_done: page.is_done,
             continue_cursor: page.continue_cursor,
         })
-    }
-
-    fn merge_materialization_read(
-        &self,
-        table: String,
-        row_id: String,
-        ops: Vec<MergeOp>,
-    ) -> Result<Vec<Materialization>, Failure> {
-        let ops = operations(ops)?;
-        Ok(self
-            .merge()
-            .materialization()
-            .read(&table, &row_id, &ops)?
-            .into_iter()
-            .map(|value| Materialization {
-                field: value.field,
-                kind: named(value.kind),
-                bytes: value.bytes,
-                hash: value.hash,
-            })
-            .collect())
     }
 
     fn merge_value_read(

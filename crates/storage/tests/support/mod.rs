@@ -284,7 +284,6 @@ pub(crate) fn doc_writes(rows: Vec<DocWrite>) -> WriteBatch {
     WriteBatch {
         doc_writes: rows,
         merge_ops: vec![],
-        merge_restores: vec![],
         merge_seeds: vec![],
         deletes: vec![],
         fresh_ids: vec![],

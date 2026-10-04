@@ -164,11 +164,7 @@ fn exchanged(case: usize, runs: &[(u8, String)], groups: usize) -> (Spent, Spent
         groups,
     );
     let (export, materialized) = Spent::measure(&source, || {
-        source
-            .merge()
-            .materialization()
-            .read("issues", "source", &[])
-            .expect("materialization")
+        storage::testkit::export(&source, "issues", "source", &[]).expect("materialization")
     });
     let body = materialized
         .into_iter()

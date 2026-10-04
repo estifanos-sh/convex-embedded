@@ -2,8 +2,7 @@ import type { ModuleMap } from "../runtime/registry";
 import type { MutationCtx } from "./server";
 
 /**
- * The component modules a replica runs in-process; the protocol stays on the deployment. A
- * replica's fields live in its native store, so its restore leaves them to the runtime. They
+ * The component modules a replica runs in-process; the protocol stays on the deployment. They
  * register as the runtime's own plain definitions, so the browser never loads `convex/server`.
  */
 export const embeddedComponentModules: ModuleMap = {
@@ -27,7 +26,6 @@ export const embeddedComponentModules: ModuleMap = {
         handler: (ctx: MutationCtx, args: Parameters<typeof retain.handler>[1]) =>
           retain.handler(ctx, args, "replica"),
       },
-      restoreRead: { kind: "query", placement, visibility: "internal", ...functions.restoreRead },
       get: { kind: "query", placement, ...functions.get },
       list: { kind: "query", placement, ...functions.list },
       restore: {

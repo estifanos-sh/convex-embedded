@@ -400,10 +400,11 @@ import { revisions } from "./embedded";
 export const { create, get, list, restore, remove } = revisions("notes");
 ```
 
-`create({ id })` keeps the row as it stands (a savepoint). `list({ where: { id }, paginationOpts })`
-and `get({ id, revId })` read what is kept, including every write the deployment refused (its
-`origin` is `rejected`). `restore({ id, revId })` writes a revision back over the
-row as an ordinary replicated mutation. All of them work offline.
+`create({ id })` keeps the row's values as they stand, collaborative ones included (a savepoint).
+`list({ where: { id }, paginationOpts })` and `get({ id, revId })` read what is kept, including
+every write the deployment refused (its `origin` is `rejected`). `restore({ id, revId })` patches a
+revision's values back over the row as an ordinary replicated mutation, so a collaborative field
+merges with whatever other writers changed since. All of them work offline.
 
 ## Files
 

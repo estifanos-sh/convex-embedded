@@ -20,8 +20,6 @@ import type {
   IdMapping,
   MergeFieldDef,
   MergeOp,
-  MergeRestore,
-  MergeRevisionSnapshot,
   ReadSpec,
   RemoteMutationSettlement,
   RemoteTick,
@@ -222,20 +220,6 @@ export function encodeOp(op: MergeOp): Call.MergeOp {
   return { table, id, field, seed: RuntimeValue.encode(op.seed), plan, group };
 }
 
-function encodeRestore(restore: MergeRestore): Call.MergeRestore {
-  const { table, id, field } = restore;
-  if ("clear" in restore) return { kind: "clear", table, id, field, fieldKind: restore.kind };
-  return {
-    kind: "checkpoint",
-    table,
-    id,
-    field,
-    fieldKind: restore.kind,
-    bytes: new Uint8Array(restore.bytes),
-    hash: restore.hash,
-  };
-}
-
 /** The batch as the artifact commits it, and whether any of it awaits the commit timestamp. */
 export function encodeBatch(batch: WriteBatch): {
   shape: Call.WriteBatch;
@@ -262,7 +246,6 @@ export function encodeBatch(batch: WriteBatch): {
     }),
     deletes: batch.deletes,
     mergeOps: (batch.mergeOps ?? []).map((entry) => encodeOp(entry)),
-    mergeRestores: (batch.mergeRestores ?? []).map((restore) => encodeRestore(restore)),
     mergeSeeds: batch.mergeSeeds ?? [],
     freshIds: batch.freshIds ?? [],
     dataOnlyIds: batch.dataOnlyIds ?? [],
@@ -346,10 +329,6 @@ export function decodeMapping(mapping: Call.IdMapping): IdMapping {
   if (state === "deleted")
     return { ...rest, mapping: "deleted", ...(convexId === undefined ? {} : { convexId }) };
   throw new EmbeddedInvariantError(`storage id mapping ${state} carries no convex id`);
-}
-
-export function decodeMaterialization(values: Call.Materialization[]): MergeRevisionSnapshot[] {
-  return values.map((value) => ({ ...value, bytes: Uint8Array.from(value.bytes).buffer }));
 }
 
 function encodeField(field: MergeFieldDef): Call.MergeFieldDef {

@@ -34,7 +34,7 @@ export class Change {
         _creationTime: write.creationTime,
       });
     }
-    for (const row of [...batch.deletes, ...(batch.mergeRestores ?? [])]) {
+    for (const row of batch.deletes) {
       change.row(row.table, row.id, undefined);
     }
     return change;

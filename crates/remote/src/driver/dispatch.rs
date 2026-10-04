@@ -595,15 +595,6 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
                 unresolved = true;
                 continue;
             }
-        } else {
-            let snapshots =
-                store
-                    .merge()
-                    .materialization()
-                    .read(&checkpoint.table, &checkpoint.row_id, &[])?;
-            if !snapshots.is_empty() {
-                checkpoint.snapshots = snapshots.into_iter().map(Into::into).collect();
-            }
         }
         let local_id = local_id_of(store, &checkpoint.table, &checkpoint.row_id)?;
         if let Some(hosted) = hosted_id_of(store, &local_id)? {

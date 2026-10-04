@@ -510,20 +510,6 @@ pub(super) fn json_optional_i64(
     }
 }
 
-pub(super) fn json_bytes(
-    value: Option<&serde_json::Value>,
-    field: &str,
-) -> Result<Vec<u8>, StorageError> {
-    let encoded = value
-        .and_then(serde_json::Value::as_object)
-        .and_then(|value| value.get("$bytes"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| json_decode(field))?;
-    base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|error| json_decode(&error.to_string()))
-}
-
 /// The queued references to a commit's effects, each with the epoch it was authored at. The epoch
 /// is the store's own: a pulled restore can replace the field's epoch before the effect settles,
 /// and the push's hydration takes it out before the envelope goes on the wire.
@@ -547,22 +533,6 @@ pub(super) fn merge_effect_reference_encode(
             })
             .collect(),
     )
-}
-
-pub(super) fn revision_checkpoint_blob_keys(
-    envelope_json: &str,
-) -> Result<Vec<String>, StorageError> {
-    let envelope: serde_json::Value =
-        serde_json::from_str(envelope_json).map_err(|error| json_decode(&error.to_string()))?;
-    let mut keys = Vec::new();
-    for checkpoint in json_array_values(&envelope, "revisionCheckpoints")? {
-        for snapshot in json_array_values(checkpoint, "snapshots")? {
-            if let Some(key) = snapshot.get("blobKey").and_then(serde_json::Value::as_str) {
-                keys.push(key.to_owned());
-            }
-        }
-    }
-    Ok(keys)
 }
 
 pub(super) fn decode_base64_field(

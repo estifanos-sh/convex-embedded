@@ -2210,7 +2210,11 @@ describe("server surface", () => {
       meta: {
         getFunctionMetadata: async () => ({ name: "documents:test", visibility: "internal" }),
       },
-      runQuery: async () => [],
+      // A revision holds the row's collaborative values beside its plain ones, as a read renders.
+      runQuery: async (reference: unknown, args: unknown) =>
+        reference === component.protocol.materialize
+          ? materializeOverlays(() => ({ body: "body" }), args)
+          : [],
     };
     await expect(
       handle(rejected)({ ...base, runMutation: async () => null }, {}),
@@ -2229,13 +2233,12 @@ describe("server surface", () => {
             origin: "savepoint",
             status: "active",
             createdAt: 1,
-            merge: [],
           };
         },
       },
       {},
     );
-    expect(forwarded?.value).toMatchObject({ owner: "owner", title: "title" });
+    expect(forwarded?.value).toEqual({ owner: "owner", title: "title", body: "body" });
     expect(at(result, "value")).toMatchObject({ owner: "owner", title: "title" });
   });
 
@@ -2613,7 +2616,6 @@ describe("server surface", () => {
     ];
     const tables: Record<string, Array<Record<string, unknown>>> = {
       revisions,
-      snapshots: [],
       mergeFields: [],
       mergeKinds: [],
     };

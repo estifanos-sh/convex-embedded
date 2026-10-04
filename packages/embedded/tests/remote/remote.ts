@@ -760,9 +760,7 @@ describe("current real Convex vertical slice", () => {
           revId: revision.revId,
         });
       }
-      expect(hostedRevision?.merge).toEqual(
-        expect.arrayContaining([expect.objectContaining({ field: "title", kind: "text" })]),
-      );
+      expect(hostedRevision?.value).toMatchObject({ title: "aXYZWbc" });
       await first.mutation(api.documents.del, { id: local._id });
       removed = true;
       deadline = getTimerTime() + 15_000;

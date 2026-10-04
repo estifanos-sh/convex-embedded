@@ -516,13 +516,9 @@ export class Writer<DM extends GenericDataModel>
         `Local functions cannot replace replicated table ${table}.`,
       );
     }
-    const restore = this.writes.revisionRestores.get(id);
-    const allowedRestore =
-      restore !== undefined && !restore.deleted && Value.equal(data(value), restore.value ?? {});
-    const replaced = allowedRestore ? value : this.replaced(def, current._id, value);
+    const replaced = this.replaced(def, current._id, value);
     this.stage(def, id, data(replaced), current._creationTime);
     if (this.writes.fresh(def.name, id)) await this.seed(def, id, replaced);
-    if (allowedRestore) this.writes.revision(id, undefined);
   }
 
   async delete(
@@ -560,7 +556,6 @@ export class Writer<DM extends GenericDataModel>
         updatedTime: Math.trunc(this.store.clock.read()),
       });
     }
-    if (writes.revisionRestores.get(id)?.deleted) writes.revision(id, undefined);
   }
 
   private stage(

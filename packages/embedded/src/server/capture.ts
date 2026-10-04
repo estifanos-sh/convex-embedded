@@ -25,7 +25,6 @@ import { Lineages } from "./lineage";
 import { Reads } from "./reads";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryRow, Start } from "./query";
-import type { RevisionExpectation } from "./revision";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -57,7 +56,6 @@ export class Capture implements HostedWriter {
   /** Each field this mutation edited, by row: its value with the edits made so far. */
   readonly #previews = new Map<string, Map<string, () => Promise<Value>>>();
   readonly #merged = new Map<string, { table: string; id: string; field: string; value: Value }>();
-  private readonly restoreGrants = new Map<string, RevisionExpectation>();
   /** The rows this query's own handler read, as the deployment materialized them. */
   private readonly captured = new Map<string, QueryRow>();
   /** The rows nested queries read, each disclosed by its own handler. */
@@ -175,25 +173,19 @@ export class Capture implements HostedWriter {
     maybeValue?: GenericDocument,
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
-    const restore = this.revisionRestores("replace", table, id, value);
-    if (!restore) {
-      this.collaborative(table, id, value, true);
-    }
+    this.collaborative(table, id, value, true);
     await this.track(table, id, true);
     const next = this.plainValue(table, value);
     bounded(next);
     await this.writer().replace(table, id, next);
     this.rows.delete(memberKey(table, id));
-    if (restore) this.restoreGrants.delete(memberKey(table, id));
   }
 
   async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
     const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
-    const restore = this.revisionRestores("delete", table, id, undefined);
     await this.track(table, id, true);
     await this.writer().delete(table, id);
     this.rows.delete(memberKey(table, id));
-    if (restore) this.restoreGrants.delete(memberKey(table, id));
   }
 
   /** The page `read` answers, or the one an earlier run of the query read for the same ask. */
@@ -383,10 +375,6 @@ export class Capture implements HostedWriter {
     return this.insertOrder.some((insert) => insert.table === table && insert.id === id);
   }
 
-  revisionRestore(expectation: RevisionExpectation): void {
-    this.restoreGrants.set(memberKey(expectation.table, expectation.rowId), expectation);
-  }
-
   /** A nested mutation may have moved a collaborative field; its materialized value is re-read. */
   clearMaterialized(): void {
     this.overlays.clear();
@@ -510,18 +498,6 @@ export class Capture implements HostedWriter {
         `Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`,
       );
     }
-  }
-
-  private revisionRestores(
-    kind: "replace" | "delete",
-    table: string,
-    id: string,
-    value: unknown,
-  ): boolean {
-    const grant = this.restoreGrants.get(memberKey(table, id));
-    if (!grant) return false;
-    if (kind === "delete") return grant.deleted;
-    return !grant.deleted && canonicalJson(value) === canonicalJson(grant.value);
   }
 
   /**

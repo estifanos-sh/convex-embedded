@@ -1,4 +1,3 @@
-import { EmbeddedInvalidArgumentError } from "../lib/error";
 import type { GenericDataModel } from "convex/server";
 import type {
   DeleteIn,
@@ -6,7 +5,6 @@ import type {
   IdMapping,
   MergeOp,
   MergeSeed,
-  MergeRestore,
   OneDocWriteCommit,
   StoredDoc,
   WriteBatch,
@@ -42,13 +40,6 @@ interface StagedWrite {
   input: DocWrite;
 }
 
-export interface RevisionRestore {
-  table: string;
-  rowId: string;
-  deleted: boolean;
-  value?: Record<string, unknown>;
-}
-
 interface ScopedMutationBatch {
   batch: WriteBatch;
   change: Change | undefined;
@@ -64,7 +55,6 @@ const LISTS = [
   "mergeOps",
   "mergeSeeds",
   "mergeOnlyIds",
-  "mergeRestores",
   "dataOnlyIds",
   "deletes",
   "freshIds",
@@ -78,10 +68,8 @@ export class Staged {
   readonly seeds = new Map<string, MergeSeed>();
   readonly overlays = new Map<string, Overlay>();
   readonly deviceViews = new Map<string, Map<string, StoredDoc>>();
-  readonly mergeRestores: MergeRestore[] = [];
   readonly freshIds: DeleteIn[] = [];
   readonly idMappings: IdMapping[] = [];
-  readonly revisionRestores = new Map<string, RevisionRestore>();
   /** Each field this mutation edits, in the order it first edited it, with its one editor. */
   readonly edits = new Map<string, FieldEdit>();
   /** Each collaborative field this mutation wrote, with the last value written to it. */
@@ -215,13 +203,6 @@ export class Staged {
     );
   }
 
-  revision(id: string, restore: RevisionRestore | undefined): void {
-    const previous = this.revisionRestores.get(id);
-    if (restore === undefined) this.revisionRestores.delete(id);
-    else this.revisionRestores.set(id, restore);
-    this.journal.record(() => this.revision(id, previous));
-  }
-
   /** The row a query sees: the device view laid over the staged write, absent once deleted. */
   private refresh(table: string, id: string): void {
     const overlay = this.overlay(table);
@@ -269,7 +250,6 @@ export class Staged {
     return {
       mergeOps: [...this.ops].sort(([left], [right]) => left - right).map(([, op]) => op),
       mergeOnlyIds,
-      mergeRestores: [...this.mergeRestores],
       mergeSeeds: [...this.seeds.values()],
       dataOnlyIds,
       deletes,
@@ -284,7 +264,6 @@ export class Staged {
     if (
       this.ops.size > 0 ||
       this.seeds.size > 0 ||
-      this.mergeRestores.length > 0 ||
       this.idMappings.length > 0 ||
       [...this.overlays.values()].some((overlay) => overlay.deleted.size > 0)
     ) {
@@ -388,15 +367,6 @@ export class Transaction {
       }
     }
     return { batch, change, rootBatch };
-  }
-
-  /** A restore commits only once the row was replaced or deleted to match the revision. */
-  validateRevisionRestores(): void {
-    for (const unmet of this.scopes.get(ROOT_INSTANCE)?.revisionRestores.values() ?? []) {
-      throw new EmbeddedInvalidArgumentError(
-        `rev.restore must be followed by the matching document ${unmet.deleted ? "delete" : "replace"}.`,
-      );
-    }
   }
 }
 

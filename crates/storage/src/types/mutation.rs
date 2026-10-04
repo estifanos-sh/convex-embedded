@@ -5,16 +5,6 @@ use super::doc::{MergeFieldKind, MergeOperation, RowChange};
 use crate::store::FieldAt;
 use crate::StorageError;
 
-/// An ephemeral export of a causal field. It is produced from the repository for a retained
-/// revision or local Doc binding and is never persisted as an active document projection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeMaterialization {
-    pub field: String,
-    pub kind: MergeFieldKind,
-    pub bytes: Vec<u8>,
-    pub hash: String,
-}
-
 /// One immutable merge effect. Its payload is opaque Doc causal bytes; no materialized value,
 /// sequence-derived base, or projection hash crosses this boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]

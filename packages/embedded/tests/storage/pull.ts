@@ -63,21 +63,25 @@ const wire = (effect: Wired): Effect => ({
   ...(effect.learned === undefined ? {} : { learned: hex(new Uint8Array(effect.learned)) }),
 });
 
-/** How {@link canonical} spells a number JSON cannot: NaN, an infinity, or negative zero. */
-const SPECIAL = "special-float";
-
-/** A value as JSON with every object's own keys sorted: equal values spell it alike. */
+/**
+ * A value as JSON with every object's own keys sorted: equal values spell it alike. A value JSON
+ * cannot spell (NaN, an infinity, negative zero, an int64, bytes) is spelled by its kind and bits.
+ */
 function canonical(value: unknown): string {
   return JSON.stringify(value, (_, held: unknown) =>
     typeof held === "number" && (!Number.isFinite(held) || Object.is(held, -0))
-      ? SPECIAL
-      : held !== null && typeof held === "object" && !Array.isArray(held)
-        ? Object.fromEntries(
-            Object.keys(held)
-              .toSorted()
-              .map((key) => [key, (held as Record<string, unknown>)[key]]),
-          )
-        : held,
+      ? `float:${String(Object.is(held, -0) ? "-0" : held)}`
+      : typeof held === "bigint"
+        ? `int64:${held}`
+        : held instanceof ArrayBuffer
+          ? `bytes:${hex(new Uint8Array(held))}`
+          : held !== null && typeof held === "object" && !Array.isArray(held)
+            ? Object.fromEntries(
+                Object.keys(held)
+                  .toSorted()
+                  .map((key) => [key, (held as Record<string, unknown>)[key]]),
+              )
+            : held,
   );
 }
 
@@ -289,8 +293,8 @@ test("a replica pulling a field's state image reads what its whole history reads
     const image = await deployment.pull();
     const whole = await deployment.pull(true);
     const expected = await deployment.value();
-    // The device's value read does not decode a special float or a key Convex reserves (`$…`).
-    if (expected.includes(`"${SPECIAL}"`) || /"\$[^"]*":/.test(expected)) return;
+    // The device's value read does not decode a key Convex reserves (`$…`).
+    if (/"\$[^"]*":/.test(expected)) return;
     const path = temporaryPath("pull-image");
     expect(canonical(await replica(temporaryPath("pull-history"), whole, kind))).toBe(expected);
     expect(canonical(await replica(path, image, kind))).toBe(expected);

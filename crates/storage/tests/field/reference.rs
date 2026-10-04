@@ -965,10 +965,7 @@ fn a_token_held_across_a_restore_is_refused_as_a_foreign_epoch() {
         let origin = store(&format!("reference_restore_origin_{case}.db"));
         let update = author(&origin, "list-1", &published(kind)).unwrap();
         apply(&origin, "list-1", update, "origin").unwrap();
-        let saved = origin
-            .merge()
-            .materialization()
-            .read("lists", "list-1", &[])
+        let saved = storage::testkit::export(&origin, "lists", "list-1", &[])
             .unwrap()
             .remove(0)
             .bytes;

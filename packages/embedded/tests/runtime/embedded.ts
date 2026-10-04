@@ -54,7 +54,6 @@ import { MAX_PROJECTION_BYTES, fits } from "../../src/merge/limits";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { settings } from "../testkit/merge/history";
-import { bytesHash } from "../../src/lib/hash";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { embedded } from "../testkit/schema";
 
@@ -2285,9 +2284,9 @@ describe("runtime", () => {
     expect(at(history, "page")).toHaveLength(1);
 
     await r.mutation("bridge:edit", { id, body: "changed" });
-    await expect(r.mutation("bridge:restore", { id, revId, write: false })).rejects.toThrow(
-      "matching document replace",
-    );
+    // A restore hands the revision back and writes nothing itself: the caller writes its value.
+    await r.mutation("bridge:restore", { id, revId, write: false });
+    expect(at(await r.query("messages:get", { id }), "body")).toBe("changed");
     await r.mutation("bridge:restore", { id, revId, write: true });
     const restored = await r.query("messages:get", { id });
     expect(at(restored, "body")).toBe("draft");
@@ -2295,7 +2294,7 @@ describe("runtime", () => {
     expect(at(restoredHistory, "page")).toHaveLength(2);
   });
 
-  test("revision restore replaces the opaque merge head atomically", async () => {
+  test("revision restore writes the saved value back over the row as a new write", async () => {
     const revisionSchema = defineSchema({
       docs: defineTable({ body: e.text(), title: v.string() }),
     });
@@ -2356,8 +2355,7 @@ describe("runtime", () => {
             revId: args.revId,
           });
           if (at(revision, "deleted") === true) throw new Error("Revision is deleted.");
-          // A savepoint holds the row's plain fields; its body comes back from the snapshot.
-          await ctx.db.replace(args.id, forged({ title: text(at(revision, "value", "title")) }));
+          await ctx.db.replace(args.id, forged(at(revision, "value")));
         },
       }),
       get: revisionQuery({
@@ -2391,77 +2389,6 @@ describe("runtime", () => {
     await r.mutation("docs:restore", { id, revId: text(at(sameMutation, "revId")) });
     // A savepoint holds the mutation's own write of a collaborative field, as a read there does.
     expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh now" });
-    await store.close();
-  });
-
-  test("a replica restores the snapshot its runtime folded, never one a savepoint carries", async () => {
-    const revisionSchema = defineSchema({
-      docs: defineTable({ body: e.text(), title: v.string() }),
-    });
-    type RevisionDataModel = DataModelFromSchemaDefinition<typeof revisionSchema>;
-    const { mutation: revisionMutation, query: revisionQuery } =
-      defineFunctions<RevisionDataModel>().replicated;
-    const forgedBytes = new TextEncoder().encode("carried by the caller").buffer;
-    const forgedHash = await bytesHash(forgedBytes);
-    const docs = {
-      seed: revisionMutation({
-        args: {},
-        handler: (ctx) => ctx.db.insert("docs", { body: "", title: "draft" }),
-      }),
-      edit: revisionMutation({
-        args: { id: v.id("docs"), index: v.number(), insert: v.string() },
-        handler: (ctx, args) =>
-          textSplice(forged(ctx.db), args.id, {
-            index: args.index,
-            delete: 0,
-            insert: args.insert,
-          }),
-      }),
-      carried: revisionMutation({
-        args: { id: v.id("docs") },
-        handler: async (ctx, args) => {
-          const document = await ctx.db.get(args.id);
-          if (!document) throw new Error("Document not found.");
-          return await ctx.runMutation(embeddedComponentReference("rev/create"), {
-            table: "docs",
-            rowId: args.id,
-            value: { body: document.body, title: document.title },
-            deleted: false,
-            snapshots: [{ field: "body", kind: "text", bytes: forgedBytes, hash: forgedHash }],
-          });
-        },
-      }),
-      restore: revisionMutation({
-        args: { id: v.id("docs"), revId: v.string() },
-        handler: async (ctx, args) => {
-          const revision = await ctx.runMutation(embeddedComponentReference("rev/restore"), {
-            table: "docs",
-            rowId: args.id,
-            revId: args.revId,
-          });
-          // A savepoint holds the row's plain fields; its body comes back from the snapshot.
-          await ctx.db.replace(args.id, forged({ title: text(at(revision, "value", "title")) }));
-        },
-      }),
-      get: revisionQuery({
-        args: { id: v.id("docs") },
-        handler: (ctx, args) => ctx.db.get(args.id),
-      }),
-    };
-    const revisionStoreSchema = embedded(revisionSchema).runtime;
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_component_rev_carried.db"));
-    await store.setup(revisionStoreSchema);
-    const r = new LocalRunner({ docs }, store, revisionStoreSchema);
-
-    const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:carried:seed" }));
-    await r.mutation("docs:edit", { id, index: 0, insert: "hello" });
-    const saved = await r.mutation("docs:carried", { id });
-    expect(at(saved, "merge", 0, "hash")).not.toBe(forgedHash);
-    await r.mutation("docs:edit", { id, index: 5, insert: " world" });
-    await r.mutation("docs:restore", { id, revId: text(at(saved, "revId")) });
-    await r.mutation("docs:edit", { id, index: 5, insert: "!" });
-
-    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello!" });
     await store.close();
   });
 

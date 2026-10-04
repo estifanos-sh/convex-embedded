@@ -27,8 +27,7 @@ export const COLLECT_SLICE = 256;
 /**
  * The retention floor of hosted merge history. A field's current epoch and its latest checkpoint
  * are canonical and never collected; an earlier epoch, or a checkpoint a later fold superseded, is
- * collected only once no unexpired hold names it. An epoch's groups also stay while a retained
- * revision's snapshot was admitted there, since restoring it proves its bytes against them. Collection deletes at most `limit` rows a call
+ * collected only once no unexpired hold names it. Collection deletes at most `limit` rows a call
  * and derives its next step from what is left, so a pass that stops anywhere resumes by running
  * again.
  */
@@ -122,7 +121,7 @@ export class Retention {
   }
 
   /**
-   * Delete blobs no checkpoint, snapshot or other blob names, then chunks whose blob row is gone, at most
+   * Delete blobs no checkpoint or other blob names, then chunks whose blob row is gone, at most
    * `limit` rows a call. A blob a hold protects is named by the checkpoint the hold names, so it is
    * never an orphan. The cursor names the phase and the creation time swept through; a blob whose
    * chunks outlast one call is revisited, since its row goes first and its chunks are then found by
@@ -146,7 +145,7 @@ export class Retention {
       for (const blob of page) {
         if (budget <= 0)
           return { deleted: limit - budget, isDone: false, cursor: `blobs:${through}` };
-        const [checkpoint, image, restored, snapshot] = await Promise.all([
+        const [checkpoint, image] = await Promise.all([
           this.ctx.db
             .query("checkpoints")
             .withIndex("by_blobid", (q) => q.eq("blobId", blob._id))
@@ -155,22 +154,8 @@ export class Retention {
             .query("checkpoints")
             .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", blob._id))
             .first(),
-          this.ctx.db
-            .query("checkpoints")
-            .withIndex("by_restoredblobid", (q) => q.eq("restoredBlobId", blob._id))
-            .first(),
-          this.ctx.db
-            .query("snapshots")
-            .withIndex("by_blobid", (q) => q.eq("blobId", blob._id))
-            .first(),
         ]);
-        if (
-          checkpoint === null &&
-          image === null &&
-          restored === null &&
-          snapshot === null &&
-          !(await new Blobs(this.ctx).based(blob._id))
-        ) {
+        if (checkpoint === null && image === null && !(await new Blobs(this.ctx).based(blob._id))) {
           await this.ctx.db.delete("blobs", blob._id);
           budget -= 1;
         }
@@ -322,9 +307,6 @@ export class Retention {
     if (current) return "done";
     if (pinned.size > 0) return "held";
     for (const table of ["effects", "groups", "contexts", "clockNodes"] as const) {
-      // A snapshot's removal retires its epoch again, so its groups and the contexts they stood on
-      // are found once it goes.
-      if (table !== "effects" && (await this.#snapshotted(field._id, epoch))) continue;
       if (spent.budget <= 0) return "starved";
       const removed =
         table === "effects"
@@ -347,15 +329,6 @@ export class Retention {
       held: spent.held,
       invalidated: spent.invalidated,
     };
-  }
-
-  /** Whether a retained revision's snapshot was admitted at this epoch: restoring it reads its groups. */
-  async #snapshotted(fieldId: Id<"fields">, epoch: number): Promise<boolean> {
-    const link = await this.ctx.db
-      .query("snapshots")
-      .withIndex("by_fieldid_and_epoch", (q) => q.eq("fieldId", fieldId).eq("epoch", epoch))
-      .first();
-    return link !== null;
   }
 
   /** A bounded slice of a retired epoch's rows of `table`, all keyed by field and epoch first. */

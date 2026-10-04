@@ -48,7 +48,6 @@ const embedded = defineEmbedded({
       get: child("rev/get"),
       list: child("rev/list"),
       restore: child("rev/restore"),
-      restoreRead: child("rev/restoreRead"),
       remove: child("rev/remove"),
     },
   }),
@@ -276,7 +275,6 @@ describe("a refused write is kept on its device and restored as a new write", ()
             createdAt: kept.createdAt,
             deleted: false,
             ...(kept.value === undefined ? {} : { value: kept.value }),
-            merge: [],
           }));
           expect(at(await nextUpdate(updates, index + 1), "page")).toEqual(expected);
         }

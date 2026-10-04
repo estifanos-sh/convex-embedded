@@ -98,10 +98,7 @@ fn history(history: usize) -> (RemoteMergeCheckpoint, Vec<RemoteMergeEffect>) {
     for index in 0..history {
         splice(&source, index);
     }
-    let materialized = source
-        .merge()
-        .materialization()
-        .read("issues", "source", &[])
+    let materialized = storage::testkit::export(&source, "issues", "source", &[])
         .expect("materialization")
         .into_iter()
         .find(|value| value.field == "body")

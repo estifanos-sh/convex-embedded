@@ -543,10 +543,7 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
         .unwrap();
     // A checkpoint is the whole field, not one effect: the store's own materialization is what a
     // server would have folded, and it is the only thing `admit_checkpoint` reads.
-    let materialized = source
-        .merge()
-        .materialization()
-        .read("issues", "source", &[])
+    let materialized = storage::testkit::export(&source, "issues", "source", &[])
         .unwrap()
         .into_iter()
         .find(|value| value.field == "body")

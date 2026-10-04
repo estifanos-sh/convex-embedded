@@ -2,19 +2,18 @@ import { ConvexError } from "convex/values";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
 import { commit, materialize } from "../../../src/component/protocol";
-import { create as revisionCreate, restore as revisionRestore } from "../../../src/component/rev";
-import { bytesHash, canonicalJson } from "../../../src/lib/hash";
+import { bytesHash } from "../../../src/lib/hash";
 import { EmbeddedError } from "../../../src/lib/error";
-import { ADMISSION_CODES, Refusal } from "../../../src/merge/refusal";
+import { Refusal } from "../../../src/merge/refusal";
 import { hex, unhex } from "../../../src/merge/identity";
 import { commitContext, commitRequest, type CommitEffect } from "../commit";
 import { database } from "../database";
 import * as fn from "../registered";
-import { at, first, text } from "../value";
+import { at, first } from "../value";
 import { Carrier, finalLineage } from "./lineage";
 
 /**
- * The hosted ingest paths — structural commit, fold import, checkpoint import, and restore — each
+ * The hosted ingest paths — structural commit, fold import, and checkpoint import — each
  * judging one attempt after an admitted prefix, and reporting whether it admitted, refused or
  * deferred it, the typed code of a refusal, and the field before and after.
  *
@@ -235,71 +234,6 @@ export const hostedPaths: readonly Path[] = [
         code: "error" in admitted ? admitted.code : undefined,
         inert: engine.inert(field).map(({ reason }) => reason),
       };
-    },
-  },
-  {
-    name: "restore",
-    /**
-     * A restore republishes only history this field admitted. A savepoint the component folds
-     * restores to exactly the live value; a carried snapshot restores only if every frame in it
-     * was admitted, and is otherwise refused without changing the field.
-     */
-    async run(production) {
-      const store = database({});
-      const result = await pushed(store, production);
-      if (typeof result === "string") return result;
-      const { outcome, carried } = result;
-      const restore = async (snapshots?: readonly Uint8Array[]) => {
-        const snapshot = snapshots === undefined ? undefined : container(snapshots);
-        const revision = await fn.invoke(
-          revisionCreate,
-          { db: store.db, scheduler: { runAfter: async () => undefined } },
-          {
-            table: "documents",
-            rowId: "documents:1",
-            deleted: false,
-            ...(snapshot === undefined
-              ? {}
-              : {
-                  snapshots: [
-                    {
-                      field: "body",
-                      kind: production.field,
-                      bytes: snapshot.buffer,
-                      hash: await bytesHash(snapshot),
-                    },
-                  ],
-                }),
-          },
-        );
-        return await store
-          .transaction(() =>
-            fn.invoke(
-              revisionRestore,
-              { db: store.db, scheduler: { runAfter: async () => undefined } },
-              { table: "documents", rowId: "documents:1", revId: text(at(revision, "revId")) },
-            ),
-          )
-          .then(
-            () => undefined,
-            (error: unknown) => code(error) ?? String(error),
-          );
-      };
-      const live = await read(store);
-      if ("error" in live) return `field unreadable before restore: ${live.error}`;
-      const folded = await restore();
-      if (folded !== undefined) return `a folded savepoint was refused: ${folded}`;
-      const restored = await read(store);
-      if (canonicalJson(restored) !== canonicalJson(live)) return "restore changed the value";
-      if (outcome.admission !== "admitted" && carried.length > 0) {
-        const refused = await restore(carried);
-        if (refused === undefined) return "a carried snapshot of unadmitted frames restored";
-        if (!ADMISSION_CODES.some((known) => known === refused))
-          return `a carried snapshot was refused untyped: ${refused}`;
-        if (canonicalJson(await read(store)) !== canonicalJson(live))
-          return "a refused carried snapshot changed the field";
-      }
-      return outcome;
     },
   },
 ];

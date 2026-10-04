@@ -51,13 +51,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "device_restore"
-path = "fuzz_targets/device_restore.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "value_decode"
 path = "fuzz_targets/value_decode.rs"
 test = false

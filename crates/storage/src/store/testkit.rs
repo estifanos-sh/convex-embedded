@@ -439,35 +439,6 @@ pub fn relineage(update: &[u8], lineage: [u8; 32]) -> Vec<u8> {
     }
 }
 
-/// A device restore of `bytes`, named by `hash`, into `epoch`, exactly as a mutation's restore
-/// performs it before it writes: the carried checkpoint's hash, the field's frontier, and the
-/// value it reads as. A refusal is the restore's own error.
-pub fn merge_restore_field(
-    kind: crate::MergeFieldKind,
-    bytes: Vec<u8>,
-    hash: String,
-    epoch: i64,
-) -> Result<(String, Vec<u8>, serde_json::Value), StorageError> {
-    let restore = crate::types::MergeRestore {
-        row: crate::types::RowKey {
-            table: "t".to_owned(),
-            document_id: "t:1".to_owned(),
-        },
-        field: "f".to_owned(),
-        kind,
-        clear: false,
-        bytes: Some(bytes),
-        hash: Some(hash),
-    };
-    let (_, hash, field) = super::documents::restore_field(&restore, epoch, [0; 32])?;
-    let value = if field.frame_bytes() == 0 {
-        serde_json::Value::Null
-    } else {
-        field.observation(kind)?
-    };
-    Ok((hash, field.frontier(), value))
-}
-
 impl EmbeddedStore {
     /// What the store's engine holds in memory.
     pub fn memory(&self) -> Result<lsm::Memory, StorageError> {
@@ -629,4 +600,41 @@ pub fn inert_reasons(
         field.admit(kind, update)?;
     }
     Ok((before, reasons(&field)?))
+}
+
+/// One collaborative field of a row exported whole: its checkpoint's bytes and their digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exported {
+    pub field: String,
+    pub kind: crate::MergeFieldKind,
+    pub bytes: Vec<u8>,
+    pub hash: String,
+}
+
+/// Every collaborative field `row_id` holds, with `ops` staged over it, each exported as one
+/// checkpoint: what a test seeds a pulled field or a forged history from.
+pub fn export(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    ops: &[crate::MergeOp],
+) -> Result<Vec<Exported>, StorageError> {
+    store.read(|txn| {
+        let definition = txn.store().def(table)?;
+        let replica_id = txn.merge_fork_replica()?;
+        let mut values = Vec::with_capacity(definition.merge_fields.len());
+        for field in &definition.merge_fields {
+            let Some(doc) = txn.merge_forked_field(table, row_id, field, ops, &replica_id)? else {
+                continue;
+            };
+            let bytes = doc.checkpoint_bytes()?;
+            values.push(Exported {
+                field: field.field.clone(),
+                kind: field.kind,
+                hash: merge::bytes::hex(&Sha256::digest(&bytes)),
+                bytes,
+            });
+        }
+        Ok(values)
+    })
 }

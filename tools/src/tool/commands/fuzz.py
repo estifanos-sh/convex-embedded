@@ -21,7 +21,6 @@ class Target(StrEnum):
     ADMISSION = "admission"
     CHECKPOINT_PAGE = "checkpoint_page"
     CROSS_INDEX = "cross_index"
-    DEVICE_RESTORE = "device_restore"
     VALUE_DECODE = "value_decode"
     ALL = "all"
 
@@ -127,7 +126,6 @@ class Fuzz(Command):
             "checkpoint_page": seeds + histories,
             "value_decode": values + seeds,
             "cross_index": indexed,
-            "device_restore": indexed,
         }
         return {target: special.get(target, seeds) for target in self.TARGETS}
 

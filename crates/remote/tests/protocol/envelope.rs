@@ -48,7 +48,6 @@ fn envelope(tc: &hegel::TestCase) -> JsonValue {
         }],
         "revisionCheckpoints": [{
             "ordinal": 0, "operation": "create", "table": word(tc), "rowId": word(tc),
-            "snapshots": [{ "field": word(tc), "kind": "text", "bytes": { "$bytes": base64::engine::general_purpose::STANDARD.encode(&payload) }, "hash": word(tc) }],
         }],
     })
 }
@@ -90,7 +89,6 @@ fn a_drawn_push_envelope_decodes_and_every_required_field_is_required() {
             &["afterImages", "0", "value"][..],
             &["merge", "0", "hash"][..],
             &["revisionCheckpoints", "0", "rowId"][..],
-            &["revisionCheckpoints", "0", "snapshots", "0", "bytes"][..],
         ] {
             assert!(
                 PushEnvelope::decode(&without(&envelope, path).to_string()).is_err(),

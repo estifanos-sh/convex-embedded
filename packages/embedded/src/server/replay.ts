@@ -5,7 +5,6 @@ import {
   failureSettlementInputValidator,
   mergeEffectValidator,
   settlementValidator,
-  snapshotValidator,
 } from "../component/model";
 import { ADMISSION_CODES, type AdmissionCode } from "../merge/refusal";
 import { canonicalJson, hashValue } from "../lib/hash";
@@ -85,16 +84,14 @@ const replayValidator = v.object({
         operation: v.union(v.literal("create"), v.literal("retain")),
         table: v.string(),
         rowId: v.string(),
-        snapshots: v.array(snapshotValidator),
       }),
-      // A restore of a refused write carries the revision its device restored and its groups:
-      // the deployment never holds a write it denied.
+      // A restore of a refused write carries the revision its device restored: the deployment
+      // never holds a write it denied.
       v.object({
         ordinal: v.number(),
         operation: v.literal("restore"),
         table: v.string(),
         rowId: v.string(),
-        snapshots: v.array(snapshotValidator),
         revision: revisionValidator,
       }),
     ),

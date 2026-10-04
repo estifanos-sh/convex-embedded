@@ -55,7 +55,6 @@ function memory() {
     }
     if (table === "blobs") return all.filter((row) => row.hash === values.hash);
     if (table === "chunks") return all.filter((row) => row.blobId === values.blobId);
-    if (table === "snapshots") return all.filter((row) => row.blobId === values.blobId);
     return [];
   };
   const db = {

@@ -479,7 +479,6 @@ pub struct WriteBatch {
     pub doc_writes: Vec<DocWrite>,
     pub deletes: Vec<DeleteIn>,
     pub merge_ops: Vec<MergeOp>,
-    pub merge_restores: Vec<MergeRestore>,
     /// The plan each document an insert of this batch names seeds itself with: the one
     /// shape-aware writer's group over the empty document, which the deployment compiles alike.
     pub merge_seeds: Vec<MergeSeed>,
@@ -504,8 +503,6 @@ impl<'de> Deserialize<'de> for WriteBatch {
             #[serde(default)]
             merge_ops: Vec<MergeOp>,
             #[serde(default)]
-            merge_restores: Vec<MergeRestore>,
-            #[serde(default)]
             merge_seeds: Vec<MergeSeed>,
             #[serde(default)]
             fresh_ids: Vec<RowKey>,
@@ -529,7 +526,6 @@ impl<'de> Deserialize<'de> for WriteBatch {
                 .collect(),
             deletes: wire.deletes,
             merge_ops: wire.merge_ops,
-            merge_restores: wire.merge_restores,
             merge_seeds: wire.merge_seeds,
             fresh_ids: wire.fresh_ids,
             data_only_ids: wire.data_only_ids,
@@ -654,69 +650,6 @@ fn commit_ts_ordinals(flags: impl Iterator<Item = Option<bool>>) -> Vec<usize> {
         .enumerate()
         .filter_map(|(ordinal, flag)| (flag == Some(true)).then_some(ordinal))
         .collect()
-}
-
-#[derive(Debug, Clone)]
-pub struct MergeRestore {
-    pub row: RowKey,
-    pub field: String,
-    pub kind: MergeFieldKind,
-    pub clear: bool,
-    pub bytes: Option<Vec<u8>>,
-    pub hash: Option<String>,
-}
-
-impl MergeRestore {
-    #[must_use]
-    pub(crate) fn at(&self) -> crate::store::FieldAt<'_> {
-        crate::store::FieldAt::new(&self.row.table, &self.row.document_id, &self.field)
-    }
-}
-
-impl<'de> Deserialize<'de> for MergeRestore {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        // Stricter than every sibling shape here, and kept that way rather than resolved: the
-        // bridge has always refused an unrecognized member on a restore where `crates/node`
-        // ignores one.
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct Wire {
-            table: String,
-            id: String,
-            field: String,
-            kind: MergeFieldKind,
-            #[serde(default)]
-            clear: bool,
-            bytes: Option<Vec<u8>>,
-            hash: Option<String>,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        if wire.clear && (wire.bytes.is_some() || wire.hash.is_some()) {
-            return Err(de::Error::custom(
-                "cleared merge restore cannot include checkpoint bytes",
-            ));
-        }
-        if !wire.clear && (wire.bytes.is_none() || wire.hash.is_none()) {
-            return Err(de::Error::custom(
-                "merge restore requires checkpoint bytes and hash",
-            ));
-        }
-        Ok(MergeRestore {
-            row: RowKey {
-                table: wire.table,
-                document_id: wire.id,
-            },
-            field: wire.field,
-            kind: wire.kind,
-            clear: wire.clear,
-            bytes: wire.bytes,
-            hash: wire.hash,
-        })
-    }
 }
 
 /// The plan one inserted document seeds itself with.

@@ -1,7 +1,6 @@
 use super::FieldAt;
 use super::{scoped, subviews};
-use crate::store::{hex, MergeGroupDraft, MergeOp, Sha256, StorageError};
-use sha2::Digest;
+use crate::store::{MergeGroupDraft, MergeOp, StorageError};
 
 scoped! {
     Merge,
@@ -10,7 +9,6 @@ scoped! {
     Effect,
     Change,
     Author,
-    Materialization,
     ProjectedValue,
     Observation,
     Materialized,
@@ -22,7 +20,6 @@ subviews!(Merge {
     effect: Effect,
     change: Change,
     author: Author,
-    materialization: Materialization,
     value: ProjectedValue,
     observation: Observation,
     materialized: Materialized,
@@ -215,35 +212,6 @@ impl Author<'_> {
                     epoch: reservation.epoch,
                 })
             })
-        })
-    }
-}
-
-impl Materialization<'_> {
-    pub fn read(
-        &self,
-        table: &str,
-        row_id: &str,
-        ops: &[MergeOp],
-    ) -> Result<Vec<crate::types::MergeMaterialization>, StorageError> {
-        self.store.read(|txn| {
-            let definition = txn.store().def(table)?;
-            let replica_id = txn.merge_fork_replica()?;
-            let mut values = Vec::with_capacity(definition.merge_fields.len());
-            for field in &definition.merge_fields {
-                let Some(doc) = txn.merge_forked_field(table, row_id, field, ops, &replica_id)?
-                else {
-                    continue;
-                };
-                let bytes = doc.checkpoint_bytes()?;
-                values.push(crate::types::MergeMaterialization {
-                    field: field.field.clone(),
-                    kind: field.kind,
-                    hash: hex(&Sha256::digest(&bytes)),
-                    bytes,
-                });
-            }
-            Ok(values)
         })
     }
 }

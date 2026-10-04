@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { expect, test, vi } from "vitest";
 
 import { LocalRunner } from "../../src/runtime/runner";
+import type { CommitResult } from "../../src/storage/types";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { defineEmbedded } from "../../src/server/define";
@@ -37,13 +38,13 @@ const schema = defineEmbeddedSchema({
     content: v.object({ text: v.string(), marks: v.array(v.any()) }),
   }).index("by_revId", ["revId"]),
   notes: replicatedTable({ body: e.text() }),
+  cards: replicatedTable({ title: v.string(), body: e.text(), votes: e.count() }),
 });
 const revisions = {
   create: child<"mutation">("rev/create"),
   get: child("rev/get"),
   list: child("rev/list"),
   restore: child<"mutation">("rev/restore"),
-  restoreRead: child("rev/restoreRead"),
   remove: child("rev/remove"),
 };
 const embedded = defineEmbedded({
@@ -199,14 +200,50 @@ const notes = {
   }),
 };
 
+const cards = {
+  create: mutation({
+    args: {},
+    handler: async (ctx) => await ctx.db.insert("cards", { title: "", body: "", votes: 0 }),
+  }),
+  write: mutation({
+    args: { id: v.id("cards"), title: v.string(), body: v.string(), votes: v.number() },
+    handler: async (ctx, { id, ...value }) => {
+      await ctx.db.patch(id, value);
+      return null;
+    },
+  }),
+  get: query({
+    args: { id: v.id("cards") },
+    handler: async (ctx, { id }) => {
+      const card = await ctx.db.get(id);
+      return card === null ? null : { title: card.title, body: card.body, votes: card.votes };
+    },
+  }),
+};
+const saves = embedded.revisions("cards");
+
 type Held = { order: string[]; texts: Record<string, string> };
+type Card = { title: string; body: string; votes: number };
 
 async function device(name: string) {
   const store = await openNativeStore(nativeModule().Store, temporaryPath(name));
   await store.setup(schema.runtime);
-  const runner = new LocalRunner({ documents, rev, notes }, store, schema.runtime);
-  return { runner, store };
+  const commits: CommitResult[] = [];
+  const committing = store.commit.bind(store);
+  store.commit = async (batch, options) => {
+    const result = await committing(batch, options);
+    commits.push(result);
+    return result;
+  };
+  const runner = new LocalRunner({ documents, rev, notes, cards, saves }, store, schema.runtime);
+  return { runner, store, commits };
 }
+
+const drawCard = (tc: hegel.TestCase): Card => ({
+  title: tc.draw(gs.text({ alphabet: "xyz", maxSize: 4 })),
+  body: tc.draw(gs.text({ alphabet: "abc ", maxSize: 6 })),
+  votes: tc.draw(gs.integers({ minValue: -5, maxValue: 5 })),
+});
 
 const word = gs.text({ alphabet: "abcdef ", minSize: 1, maxSize: 6 });
 
@@ -260,6 +297,78 @@ test("a savepoint taken in a mutation holds that mutation's own collaborative wr
         await runner.mutation("notes:restore", { id, revId });
         expect(await runner.query("notes:get", { id })).toBe(body);
       }
+    } finally {
+      await store.close();
+    }
+  }, settings(20));
+});
+
+/**
+ * A savepoint holds its row's values, collaborative ones included, and its restore writes them back
+ * with a patch: each collaborative value is diffed against the field as it stands, so the field
+ * keeps its epoch and only a field whose value moved authors a group.
+ */
+test("a savepoint restore patches its values over the row, each field keeping its epoch", async () => {
+  let run = 0;
+  await hegel.testAsync(async (tc) => {
+    run += 1;
+    const { runner, store, commits } = await device(`savepoint_patch_${run}`);
+    try {
+      const id = text(await runner.mutation("cards:create", {}));
+      for (let count = tc.draw(gs.integers({ minValue: 0, maxValue: 3 })); count > 0; count -= 1)
+        await runner.mutation("cards:write", { id, ...drawCard(tc) });
+      const saved = forged<Card>(await runner.query("cards:get", { id }));
+      const { revId } = forged<{ revId: string }>(await runner.mutation("saves:create", { id }));
+      for (let count = tc.draw(gs.integers({ minValue: 0, maxValue: 3 })); count > 0; count -= 1)
+        await runner.mutation("cards:write", { id, ...drawCard(tc) });
+      const before = forged<Card>(await runner.query("cards:get", { id }));
+      const epochs = async () =>
+        await Promise.all(
+          (["body", "votes"] as const).map(
+            async (field) =>
+              (await store.merge.manifest.read({ table: "cards", rowId: id, field }))?.epoch ?? 0,
+          ),
+        );
+      const held = await epochs();
+      commits.length = 0;
+      await runner.mutation("saves:restore", { id, revId });
+      expect(forged<Card>(await runner.query("cards:get", { id }))).toEqual(saved);
+      expect(await epochs()).toEqual(held);
+      const moved = (["body", "votes"] as const).filter((field) => before[field] !== saved[field]);
+      expect(
+        [
+          ...new Set(commits.flatMap((commit) => (commit.mergeOps ?? []).map((op) => op.field))),
+        ].toSorted(),
+      ).toEqual(moved.toSorted());
+    } finally {
+      await store.close();
+    }
+  }, settings(20));
+});
+
+/**
+ * The Empty law on a device: a savepoint taken before its fields were ever written names them
+ * empty, and restoring it empties them, after which they edit as any field does.
+ */
+test("a savepoint of fields never written restores them empty, and they edit after it", async () => {
+  let run = 0;
+  await hegel.testAsync(async (tc) => {
+    run += 1;
+    const { runner, store } = await device(`savepoint_empty_${run}`);
+    try {
+      const id = text(await runner.mutation("cards:create", {}));
+      const { revId } = forged<{ revId: string }>(await runner.mutation("saves:create", { id }));
+      await runner.mutation("cards:write", {
+        id,
+        title: "t",
+        body: tc.draw(gs.text({ alphabet: "abc", minSize: 1, maxSize: 6 })),
+        votes: tc.draw(gs.integers({ minValue: 1, maxValue: 5 })),
+      });
+      await runner.mutation("saves:restore", { id, revId });
+      expect(await runner.query("cards:get", { id })).toEqual({ title: "", body: "", votes: 0 });
+      const later = drawCard(tc);
+      await runner.mutation("cards:write", { id, ...later });
+      expect(await runner.query("cards:get", { id })).toEqual(later);
     } finally {
       await store.close();
     }

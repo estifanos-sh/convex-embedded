@@ -98,20 +98,6 @@ export const BINDING_DECLARATION = {
         plan: "str",
       },
     },
-    MergeRestore: {
-      tag: "kind",
-      variants: {
-        checkpoint: {
-          table: "str",
-          id: "str",
-          field: "str",
-          fieldKind: "MergeFieldKind",
-          bytes: "bytes",
-          hash: "str",
-        },
-        clear: { table: "str", id: "str", field: "str", fieldKind: "MergeFieldKind" },
-      },
-    },
     IdState: { values: ["local", "mapped", "deleted"] },
     IdMapping: {
       fields: {
@@ -143,7 +129,6 @@ export const BINDING_DECLARATION = {
         docWrites: "DocWrite[]",
         deletes: "RowRef[]",
         mergeOps: "MergeOp[]",
-        mergeRestores: "MergeRestore[]",
         mergeSeeds: "MergeSeed[]",
         freshIds: "RowRef[]",
         dataOnlyIds: "RowRef[]",
@@ -330,9 +315,6 @@ export const BINDING_DECLARATION = {
       fields: { table: "str", rowId: "str", field: "str", limit: "u32", cursor: "str?" },
     },
     ChangePage: { fields: { page: "json[]", isDone: "bool", continueCursor: "str" } },
-    Materialization: {
-      fields: { field: "str", kind: "MergeFieldKind", bytes: "bytes", hash: "str" },
-    },
     ReadAnswer: { tag: "kind", variants: { value: { value: "json" }, error: { error: "str" } } },
     Token: { fields: { bytes: "bytes", key: "str" } },
     AuthorRequest: {
@@ -505,10 +487,6 @@ export const BINDING_DECLARATION = {
     "merge.manifestRead": { args: { field: "FieldRef" }, returns: "Manifest?" },
     "merge.changeCursor": { args: { field: "FieldRef" }, returns: "str" },
     "merge.changeList": { args: { request: "ChangeRequest" }, returns: "ChangePage" },
-    "merge.materializationRead": {
-      args: { table: "str", rowId: "str", ops: "MergeOp[]" },
-      returns: "Materialization[]",
-    },
     "merge.valueRead": { args: { field: "FieldRef", ops: "MergeOp[]" }, returns: "json?" },
     "merge.fieldHas": { args: { field: "FieldRef" }, returns: "bool" },
     "merge.fieldReadBatch": {

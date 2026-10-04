@@ -1,10 +1,9 @@
 use super::{
-    hex, json_array_values, json_array_values_mut, json_bytes, json_decode, json_i64, json_map_str,
-    json_str, merge_effect_reference_encode, merge_hydrated_field_key, origin_key,
-    result_disclosed_rows, result_paths_encode, revision_checkpoint_blob_keys, ArchivedRev,
-    AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap, FxHashSet, IdMapping,
-    IdMappingContent, Ident, MergeChangeField, MutationStatus, OriginKind,
+    hex, json_array_values, json_array_values_mut, json_decode, json_i64, json_str,
+    merge_effect_reference_encode, merge_hydrated_field_key, origin_key, result_disclosed_rows,
+    result_paths_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, CommitOptions,
+    CommitResult, CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap,
+    FxHashSet, IdMapping, IdMappingContent, Ident, MergeChangeField, MutationStatus, OriginKind,
     ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
     RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionState, TableDef, Txn,
@@ -722,9 +721,6 @@ impl Txn<'_> {
             "merge".to_owned(),
             self.merge_effect_references(&result.merge_ops)?,
         );
-        for checkpoint in json_array_values_mut(&mut envelope, "revisionCheckpoints")? {
-            self.revision_checkpoint_blob_write(mutation_id, checkpoint)?;
-        }
         // The first replay of a mutation is its own, and the logical fingerprint is the hash of the
         // envelope as queued, before any replay id: a later replay rotates the one and keeps the
         // other.
@@ -782,42 +778,6 @@ impl Txn<'_> {
         Ok(merge_effect_reference_encode(&references))
     }
 
-    pub(super) fn revision_checkpoint_blob_write(
-        &self,
-        mutation_id: &str,
-        checkpoint: &mut serde_json::Value,
-    ) -> Result<(), StorageError> {
-        let ordinal = checkpoint
-            .get("ordinal")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| json_decode("revision checkpoint ordinal"))?;
-        for snapshot in json_array_values_mut(checkpoint, "snapshots")? {
-            let snapshot = snapshot
-                .as_object_mut()
-                .ok_or_else(|| json_decode("revision checkpoint snapshot"))?;
-            let field = json_map_str(snapshot, "field", "revision checkpoint field")?;
-            let hash = json_map_str(snapshot, "hash", "revision checkpoint hash")?;
-            let mut bytes = json_bytes(snapshot.get("bytes"), "revision checkpoint bytes")?;
-            if hex(&Sha256::digest(&bytes)) != hash {
-                return Err(StorageError::Unsatisfiable(
-                    "revision checkpoint hash does not match its bytes".to_owned(),
-                ));
-            }
-            let blob_key = format!("revision-checkpoint/{mutation_id}/{ordinal}/{field}/{hash}");
-            self.driver.keys(&mut |keys| {
-                keys.blob_write(
-                    &self.identity_key.read(),
-                    &blob_key,
-                    std::mem::take(&mut bytes),
-                );
-                Ok(())
-            })?;
-            snapshot.remove("bytes");
-            snapshot.insert("blobKey".to_owned(), serde_json::Value::String(blob_key));
-        }
-        Ok(())
-    }
-
     pub(super) fn hydrate_push_envelope(
         &self,
         envelope_json: &str,
@@ -843,50 +803,11 @@ impl Txn<'_> {
                 serde_json::json!({ "$bytes": base64::engine::general_purpose::STANDARD.encode(payload) }),
             );
         }
-        for checkpoint in json_array_values_mut(&mut envelope, "revisionCheckpoints")? {
-            for snapshot in json_array_values_mut(checkpoint, "snapshots")? {
-                let snapshot = snapshot
-                    .as_object_mut()
-                    .ok_or_else(|| json_decode("queued revision checkpoint snapshot"))?;
-                let bytes = self.revision_checkpoint_blob_read(snapshot)?;
-                snapshot.insert(
-                    "bytes".to_owned(),
-                    serde_json::json!({ "$bytes": base64::engine::general_purpose::STANDARD.encode(bytes) }),
-                );
-                snapshot.remove("blobKey");
-            }
-        }
         serde_json::to_string(&envelope).map_err(|error| StorageError::Decode {
             expected: "hydrated push envelope JSON",
             index: 0,
             got: error.to_string(),
         })
-    }
-
-    pub(super) fn revision_checkpoint_blob_read(
-        &self,
-        snapshot: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Vec<u8>, StorageError> {
-        if snapshot.contains_key("bytes") {
-            return Err(StorageError::Unsatisfiable(
-                "queued revision checkpoint retained snapshot bytes".to_owned(),
-            ));
-        }
-        let blob_key = json_map_str(snapshot, "blobKey", "queued revision checkpoint blobKey")?;
-        let expected_hash = json_map_str(snapshot, "hash", "queued revision checkpoint hash")?;
-        let identity = self.identity_key.read();
-        let bytes = self
-            .driver
-            .keys(&mut |keys| keys.blob_read(&identity, blob_key))?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("queued revision checkpoint blob is absent".to_owned())
-            })?;
-        if hex(&Sha256::digest(&bytes)) != expected_hash {
-            return Err(StorageError::Unsatisfiable(
-                "queued revision checkpoint blob hash does not match its reference".to_owned(),
-            ));
-        }
-        Ok(bytes)
     }
 
     pub(super) fn remote_settlement_write(
@@ -1125,10 +1046,6 @@ impl Txn<'_> {
         let envelope = self
             .watermark_read(&push_watermark)?
             .and_then(|row| row.envelope);
-        let revision_blob_keys = envelope
-            .as_deref()
-            .map(revision_checkpoint_blob_keys)
-            .transpose()?;
         if !merge.is_empty() {
             let envelope = envelope.as_deref().ok_or_else(|| {
                 StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
@@ -1152,12 +1069,6 @@ impl Txn<'_> {
             }
         }
         self.watermark_delete(&push_watermark)?;
-        for blob_key in revision_blob_keys.unwrap_or_default() {
-            self.driver.keys(&mut |keys| {
-                keys.blob_delete(&self.identity_key.read(), &blob_key);
-                Ok(())
-            })?;
-        }
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
         self.origin_delete(OriginKind::Mutation, op_id.as_bytes())?;
         for write in merge {

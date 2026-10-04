@@ -10,14 +10,9 @@ import {
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import { record, shaped, text } from "../lib/record";
+import { record, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
-import type {
-  CommitOptions,
-  MergeRevisionSnapshot,
-  ScheduledFunctionKind,
-  ScheduledJob,
-} from "../storage/types";
+import type { CommitOptions, ScheduledFunctionKind, ScheduledJob } from "../storage/types";
 import { mapped, type Writer } from "./database";
 import { owner } from "./doc";
 import { Pointer } from "../lib/pointer";
@@ -30,7 +25,7 @@ import { afterImages, ReadSet } from "./push-envelope";
 import { embeddedComponentReference, Registry, type RuntimeScope } from "./registry";
 import { Scheduler } from "./scheduler";
 import { functionName } from "./service";
-import { Transaction, type RevisionRestore } from "./transaction";
+import { Transaction } from "./transaction";
 import type { Live } from "./trace";
 import type { Watch } from "./watch";
 
@@ -43,11 +38,18 @@ interface RevisionReplay {
     operation: "create" | "retain" | "restore";
     rowId: string;
     table: string;
-    snapshots: MergeRevisionSnapshot[];
     revision?: Record<string, unknown>;
     /** Where `revision` names a local id, which the push maps to its hosted one. */
     idPaths?: string[];
   }>;
+}
+
+/** One row as a revision holds it: its value, or its absence. */
+interface RevisionRestore {
+  table: string;
+  rowId: string;
+  deleted: boolean;
+  value?: Record<string, unknown>;
 }
 
 interface RunMutationPushCall {
@@ -143,29 +145,20 @@ export class Mutations {
     };
     const db = root.writer(resolved.scope);
     const nested = { ...options, scope: core.scope, tx: root, allowInternal: true };
-    // The component's revision functions run over the local store's native merge state: the
-    // runtime folds the snapshots they retain and applies the ones they restore.
+    // The component's revision functions run in-process over the local store; each that a replay
+    // carries is named by its checkpoint ordinal, so the deployment's run holds it under one id.
     const revision =
       resolved.scope.instancePath === "embedded" && resolved.name.startsWith("rev:")
         ? resolved.name.slice(4)
         : undefined;
-    // A snapshot holds the mutation's own writes so far, as a read of the row there does.
-    const snapshots = async (row: Record<string, unknown>): Promise<MergeRevisionSnapshot[]> => {
-      const [table, rowId] = [String(row.table), String(row.rowId)];
-      return await store.merge.materialize.read(table, rowId, [
-        ...root.staged(core.scope).mergeOpsOf(table, rowId),
-        ...(await root.writer(core.scope).preview(table, rowId)),
-      ]);
-    };
     let checked = await fn.resolve(store, args, {
       checked: argsChecked,
       pending: tx !== undefined,
     });
     if (revision === "create" || revision === "retain") {
-      const taken = await snapshots(checked);
       if (revision === "create") {
-        const current = await revisionCurrent(root.writer(core.scope), checked, core.scope);
-        const expected = plainRevision(revisionRestore(checked), core.scope);
+        const current = await revisionCurrent(root.writer(core.scope), checked);
+        const expected = revisionRestore(checked);
         if (
           current.deleted !== expected.deleted ||
           (!expected.deleted && !Value.equal(current.value, expected.value))
@@ -175,32 +168,22 @@ export class Mutations {
           );
         }
       }
-      const ordinal = replay?.nextCheckpointOrdinal;
       if (replay) {
+        const ordinal = replay.nextCheckpointOrdinal;
         replay.checkpoints.push({
-          ordinal: replay.nextCheckpointOrdinal,
+          ordinal,
           operation: revision,
           rowId: String(checked.rowId),
           table: String(checked.table),
-          snapshots: taken,
         });
         replay.nextCheckpointOrdinal += 1;
+        checked = {
+          ...checked,
+          replay: { createdAt: replay.createdAt, mutationId: replay.mutationId, ordinal },
+        };
       }
-      // A revision holds the row's plain fields, its collaborative ones as the snapshots taken
-      // here, as the deployment's replay of it holds them.
-      const plain = plainRevision(revisionRestore(checked), core.scope);
-      checked = {
-        ...checked,
-        ...(plain.deleted ? {} : { value: plain.value }),
-        snapshots: taken,
-        ...(replay && ordinal !== undefined
-          ? {
-              replay: { createdAt: replay.createdAt, mutationId: replay.mutationId, ordinal },
-            }
-          : {}),
-      };
     } else if (revision === "restore") {
-      const displaced = await revisionCurrent(root.writer(core.scope), checked, core.scope);
+      const displaced = await revisionCurrent(root.writer(core.scope), checked);
       const held = record(await query.run(embeddedComponentReference("rev/get"), checked, nested));
       const target = revisionRestore(held ?? {});
       if (
@@ -345,39 +328,11 @@ export class Mutations {
             operation: "restore",
             rowId: String(checked.rowId),
             table: String(checked.table),
-            snapshots: [],
             revision: local,
             idPaths: localIdPaths(core.scope, local),
           });
           replay.nextCheckpointOrdinal += 1;
         }
-      } else if (revision === "restore") {
-        const restored = revisionRestore(record(validated) ?? {});
-        if (restored.table === "")
-          throw new EmbeddedInvalidArgumentError("rev.restore must return the revision.");
-        const taken = revisionSnapshots(
-          await query.run(embeddedComponentReference("rev/restoreRead"), checked, nested),
-        );
-        const staged = root.staged(core.scope);
-        const restoredFields = new Set(taken.map((snapshot) => snapshot.field));
-        for (const snapshot of taken) {
-          staged.push(staged.mergeRestores, {
-            table: restored.table,
-            id: restored.rowId,
-            ...snapshot,
-          });
-        }
-        for (const field of core.scope.schema.get(restored.table)?.mergeFields ?? []) {
-          if (restoredFields.has(field.field)) continue;
-          staged.push(staged.mergeRestores, {
-            table: restored.table,
-            id: restored.rowId,
-            field: field.field,
-            kind: field.kind,
-            clear: true,
-          });
-        }
-        staged.revision(restored.rowId, restored);
       }
       phase("handler_ms");
     } catch (error) {
@@ -403,7 +358,6 @@ export class Mutations {
     }
     if (tx) return validated;
     try {
-      root.validateRevisionRestores();
       const watching = watch.observed;
       const localSchedules = !core.remoteEnabled && pendingScheduleRows.length > 0;
       const canCommitOneDocWrite =
@@ -476,10 +430,6 @@ export class Mutations {
             ...(checkpoint.revision === undefined
               ? {}
               : { revision: convexToJson(Value.check(checkpoint.revision)) }),
-            snapshots: checkpoint.snapshots.map((snapshot) => ({
-              ...snapshot,
-              bytes: convexToJson(snapshot.bytes),
-            })),
           })),
         });
       }
@@ -558,33 +508,16 @@ export class Mutations {
   }
 }
 
-/** The row a revision names as the transaction sees it now: its plain value, or its absence. */
-/** `revision` with its collaborative fields left to its snapshots. */
-function plainRevision(revision: RevisionRestore, scope: RuntimeScope): RevisionRestore {
-  if (revision.deleted || revision.value === undefined) return revision;
-  const merged = new Set(
-    (scope.schema.get(revision.table)?.mergeFields ?? []).map(({ field }) => field),
-  );
-  const value = Object.fromEntries(
-    Object.entries(revision.value).filter(([key]) => !merged.has(key)),
-  );
-  return { ...revision, value };
-}
-
-/** The row as a revision of it holds it: its plain fields, its collaborative ones being snapshots. */
+/** The row a revision names as the transaction sees it now: its value, or its absence. */
 async function revisionCurrent(
   db: Writer<GenericDataModel>,
   args: Record<string, unknown>,
-  scope: RuntimeScope,
 ): Promise<RevisionRestore> {
   const table = String(args.table);
   const rowId = String(args.rowId);
   const current = await db.get(rowId);
   if (current === null) return { table, rowId, deleted: true };
-  const merged = new Set((scope.schema.get(table)?.mergeFields ?? []).map(({ field }) => field));
-  const value = Object.fromEntries(
-    Object.entries(current).filter(([key]) => !key.startsWith("_") && !merged.has(key)),
-  );
+  const value = Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith("_")));
   return { table, rowId, deleted: false, value };
 }
 
@@ -628,22 +561,3 @@ function localIdPaths(scope: RuntimeScope, revision: Record<string, unknown>): s
     .filter(({ id }) => owner(id) !== undefined)
     .map(({ path }) => `/value${path}`);
 }
-
-function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {
-  if (!Array.isArray(value))
-    throw new EmbeddedInvariantError("rev.restoreRead must return snapshots.");
-  return value.map((entry: unknown) => {
-    const fields = record(entry) ?? {};
-    const snapshot = shaped<MergeRevisionSnapshot>({
-      field: text(fields.field),
-      kind: MERGE_KINDS.find((candidate) => candidate === fields.kind),
-      bytes: fields.bytes instanceof ArrayBuffer ? fields.bytes : undefined,
-      hash: text(fields.hash),
-    });
-    if (snapshot === undefined)
-      throw new EmbeddedInvariantError("rev.restoreRead returned a malformed snapshot.");
-    return snapshot;
-  });
-}
-
-const MERGE_KINDS: readonly MergeRevisionSnapshot["kind"][] = ["text", "count", "doc", "set"];

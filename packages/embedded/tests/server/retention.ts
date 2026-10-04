@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { api, internal } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
-import { Fields } from "../../src/component/merge/field";
 import { COLLECT_SLICE, Retention } from "../../src/component/retention";
 import { Host, type Address, type Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
@@ -125,14 +124,6 @@ describe("history retention", () => {
   });
 });
 
-async function value(host: Host): Promise<unknown> {
-  return await host.convex.run(async (ctx) => {
-    const field = await ctx.db.get(await host.fieldIdIn(ctx, views));
-    if (field === null) throw new Error("field missing");
-    return (await new Fields(ctx).fold(field)).engine.materialize("count");
-  });
-}
-
 async function scheduled(host: Host) {
   return await host.convex.run(
     async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).length,
@@ -151,67 +142,6 @@ async function blobs(host: Host) {
 }
 
 describe("scheduled collection and orphan blobs", () => {
-  test("a restore keeps its new epoch and snapshot through the collection it schedules", async () => {
-    const host = new Host();
-    await folded(host);
-    const saved = await host.convex.mutation(api.rev.create, {
-      table: views.table,
-      rowId: views.rowId,
-      value: {},
-      deleted: false,
-    });
-    for (let run = 64; run < 70; run += 1) await add(host);
-    await host.convex.mutation(api.rev.create, {
-      table: views.table,
-      rowId: views.rowId,
-      value: {},
-      deleted: false,
-    });
-    await host.convex.mutation(api.rev.restore, {
-      table: views.table,
-      rowId: views.rowId,
-      revId: saved.revId,
-    });
-    await host.folds();
-    expect(await rows(host, "effects", 0)).toBe(0);
-    expect(await rows(host, "groups", 0)).toBeGreaterThan(0);
-    expect(await checkpoints(host, 0)).toHaveLength(0);
-    expect(await checkpoints(host, 1)).toHaveLength(1);
-    expect(await rows(host, "groups", 1)).toBeGreaterThan(0);
-    expect(Number(await value(host))).toBe(64);
-    const snapshots = await host.convex.run(async (ctx) => {
-      const all = await ctx.db.query("snapshots").collect();
-      return await Promise.all(all.map(async (row) => await ctx.db.get(row.blobId)));
-    });
-    expect(snapshots.length).toBeGreaterThan(0);
-    expect(snapshots.every((blob) => blob !== null)).toBe(true);
-  });
-
-  test("a retained revision keeps the groups its restore proves against until it is removed", async () => {
-    const host = new Host();
-    await folded(host);
-    const row = { table: views.table, rowId: views.rowId };
-    const first = await host.convex.mutation(api.rev.create, { ...row, value: {}, deleted: false });
-    for (let run = 64; run < 70; run += 1) await add(host);
-    const second = await host.convex.mutation(api.rev.create, {
-      ...row,
-      value: {},
-      deleted: false,
-    });
-    await host.convex.mutation(api.rev.restore, { ...row, revId: first.revId });
-    await host.folds();
-    expect(await rows(host, "groups", 0)).toBeGreaterThan(0);
-    await host.convex.mutation(api.rev.restore, { ...row, revId: second.revId });
-    await host.folds();
-    expect(Number(await value(host))).toBe(70);
-    const third = await host.convex.mutation(api.rev.create, { ...row, value: {}, deleted: false });
-    await host.convex.mutation(api.rev.restore, { ...row, revId: third.revId });
-    for (const revId of [first.revId, second.revId])
-      await host.convex.mutation(api.rev.remove, { ...row, revId });
-    await host.folds();
-    expect(await rows(host, "groups", 0)).toBe(0);
-  });
-
   test("a scheduled pass empties an old epoch across reschedules and leaves no marker", async () => {
     const host = new Host();
     await folded(host);

@@ -344,26 +344,24 @@ fn a_preview_of_a_writer_bound_plan_authors_as_that_group() {
     assert_eq!(text(&store), "hello");
 
     let preview = |group: Option<Vec<u8>>| {
-        store
-            .merge()
-            .materialization()
-            .read(
-                "notes",
+        storage::testkit::export(
+            &store,
+            "notes",
+            "n1",
+            &[op(
                 "n1",
-                &[op(
-                    "n1",
-                    "body",
-                    MergeOperation::Plan {
-                        plan: plan(&insert("!")),
-                        group,
-                    },
-                )],
-            )
-            .expect("preview")
-            .into_iter()
-            .find(|field| field.field == "body")
-            .expect("body")
-            .hash
+                "body",
+                MergeOperation::Plan {
+                    plan: plan(&insert("!")),
+                    group,
+                },
+            )],
+        )
+        .expect("preview")
+        .into_iter()
+        .find(|field| field.field == "body")
+        .expect("body")
+        .hash
     };
     assert_eq!(
         preview(Some(vec![7; 16])),

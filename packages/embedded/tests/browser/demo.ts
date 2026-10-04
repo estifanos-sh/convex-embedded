@@ -670,10 +670,8 @@ describe("browser demo pressure", () => {
       deployment.restoreRev(id, revId),
       writeDemoBody(typist, ` ${runId} during`),
     ]);
-    // A device learns of a restore when its pull carries the new epoch, not when the restore
-    // commits: until then it authors on the epoch it holds, and the deployment refuses that input
-    // as `foreignEpoch`. The device installs the epoch whatever it still has in flight, and only
-    // input typed after that stands on the restored history.
+    // A restore is a write: it diffs each saved value against the field as it stands, so the
+    // text typed since the savepoint is retracted and input typed concurrently merges with it.
     const restored = await pollFor(
       async () => await readDemoBody(typist),
       (body) => !body.includes("lost"),
@@ -692,22 +690,15 @@ describe("browser demo pressure", () => {
     expect(body).toContain(`${runId} base`);
     expect(body).not.toContain("lost");
     expect(await readDemoBody(typist)).toContain(settled);
-    // Input typed against the epoch the restore replaced cannot stand on the restored history.
-    // Which refusal it meets depends on when the device learns of the restore, so each is held
-    // to its law rather than to an order: a group of the replaced epoch is refused
-    // `foreignEpoch`; a write the deployment's handler refuses on what the restore left (a block
-    // it deleted), or one naming a block only a refused write inserted, settles
-    // `EMBEDDED_REJECTED`. None of them rewrites the restored document, and none is kept on the
-    // deployment.
+    // A write the deployment's handler refuses on what the restore left (a block it deleted), or
+    // one naming a block only a refused write inserted, settles `EMBEDDED_REJECTED`. None of them
+    // rewrites the restored document, and none is kept on the deployment.
     const probe = await readDemoProbe(typist);
     const displaced = probe.settlements.filter((settlement) => settlement.outcome !== "applied");
     for (const settlement of displaced) {
       expect(settlement.functionName, JSON.stringify(displaced)).toBe("documents:saveBody");
-      expect(["EMBEDDED_INADMISSIBLE", "EMBEDDED_REJECTED"]).toContain(settlement.code);
-      if (settlement.code === "EMBEDDED_INADMISSIBLE")
-        expect(settlement.refusal).toBe("foreignEpoch");
-      if (settlement.code === "EMBEDDED_REJECTED")
-        expect(settlement.cause ?? "").not.toContain("EMBEDDED_MERGE_EFFECT");
+      expect(settlement.code).toBe("EMBEDDED_REJECTED");
+      expect(settlement.cause ?? "").not.toContain("EMBEDDED_MERGE_EFFECT");
     }
     expect(last(probe.settlements, "settlement").outcome).toBe("applied");
     expect(pageFailures(typist)).toEqual([]);
