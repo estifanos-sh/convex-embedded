@@ -50,6 +50,13 @@ export class Body {
   /** A write is running: the rows lag the editor until it lands. */
   #writing = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /** The error shown came from a read, which the next answer of the reads replaces. */
+  #readFailed = false;
+  /**
+   * The last write was refused (a document the device does not hold yet): the editor's changes
+   * are still to be written, again once the reads next answer.
+   */
+  #saveFailed = false;
   #saving: Promise<void> = Promise.resolve();
   readonly #stops: (() => void)[] = [];
   #loaded!: () => void;
@@ -80,9 +87,10 @@ export class Body {
         const order = outline.localQueryResult();
         if (order === undefined) return;
         this.#order = order;
+        this.#read();
         this.#remote();
       } catch (error) {
-        this.#fail(error);
+        this.#fail(error, true);
       }
     };
     this.#stops.push(outline.onUpdate(readOutline));
@@ -95,13 +103,14 @@ export class Body {
     );
     const readPages = () => {
       const { results, status, error } = pages.snapshot;
-      if (error !== undefined) return this.#fail(error);
+      if (error !== undefined) return this.#fail(error, true);
       if (status === "CanLoadMore") {
         pages.loadMore();
         return;
       }
       if (status === "Exhausted") {
         this.#blocks = [...results];
+        this.#read();
         this.#remote();
       }
     };
@@ -168,6 +177,7 @@ export class Body {
       // The base is what this write saved: typing that landed while it ran is the next write's.
       this.#remember(this.#writes(document));
       this.#shown = new Set([...showing, ...Object.values(created)]);
+      this.#readFailed = false;
       this.#set({ queued: this.#pending, draft: true, error: null });
       // A new block's marks and children are written by the next write, once its row exists. Only
       // a block that has them owes one: a write owing nothing must not follow itself, or a row
@@ -273,7 +283,23 @@ export class Body {
     }
   }
 
-  #fail(error: unknown): void {
+  /**
+   * A read answered: an error an earlier read left is no longer so, and a write the reads were
+   * not ready for is made again.
+   */
+  #read(): void {
+    if (this.#saveFailed) {
+      this.#saveFailed = false;
+      this.#changed();
+    }
+    if (!this.#readFailed) return;
+    this.#readFailed = false;
+    this.#set({ error: null });
+  }
+
+  #fail(error: unknown, read = false): void {
+    this.#readFailed = read;
+    if (!read) this.#saveFailed = true;
     this.#set({
       error: { message: error instanceof Error ? error.message : String(error) },
       queued: false,
