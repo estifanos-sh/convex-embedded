@@ -1040,6 +1040,10 @@ fn devices_offline_for_long_divergent_histories_converge_without_losing_an_ackno
 
 /// The sweep the gate names: counted bytes and allocations per group as devices and offline
 /// branches grow.
+///
+/// Parked: allocations per group still grow with writers, within 2x (3x150 361, 16x150 570,
+/// 16x1000 660, after the cycle law stopped rerunning a refusing tree whole); the term is
+/// unfound, and the split by kind points at list imports under many writers.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release-only scale sweep")]
 fn the_divergence_sweep_reports_counted_cost_per_group() {
