@@ -234,3 +234,103 @@ fn stable_position_select_and_identity_reads_follow_rank_indexes() {
         "point operation traversed retained history: {small} at 1k, {large} at 16k"
     );
 }
+
+fn authored(engine: &Engine, actor: u8, counter: u64, operations: &[AuthoredOperation]) -> Vec<u8> {
+    encode_group(
+        &GroupHeader {
+            lineage: [0; 32],
+            actor: [actor; 16],
+            counter,
+            epoch: 1,
+            context_root: engine.context_root().unwrap(),
+            witness: engine.context_witness(&[actor; 16]).unwrap(),
+        },
+        operations,
+    )
+    .unwrap()
+}
+
+fn delivered(engine: &mut Engine, frame: &[u8]) -> [u8; 26] {
+    let group = decode_group(frame).unwrap();
+    engine.deliver(&group).unwrap();
+    merge::raw_position(&format!("{}:0", group.id)).unwrap()
+}
+
+/// The last offset a scalar identity spells, 65,535, ends its insertion like any other. A mark
+/// whose author never saw what was inserted after that offset, ending on it or starting there,
+/// covers exactly what it names, and the text reads whole around it.
+#[test]
+fn a_mark_at_the_last_offset_covers_what_it_names() {
+    use merge::protocol::{CanonicalValue, MarkBoundaryAffinity, TextMarkAffinity};
+    let mut text = engine();
+    let inserted = authored(
+        &text,
+        0x55,
+        0,
+        &[AuthoredOperation::TextInsert {
+            container: None,
+            after: None,
+            text: "a".repeat(65_536),
+        }],
+    );
+    let full = delivered(&mut text, &inserted);
+    let last = scalar(full, u16::MAX);
+    let mark = |key: &str, scalars: Vec<[u8; 28]>| AuthoredOperation::TextMarkAssign {
+        container: None,
+        scalars,
+        key: key.to_owned(),
+        value: CanonicalValue::Boolean { value: true },
+        affinity: TextMarkAffinity {
+            start: MarkBoundaryAffinity::Fixed,
+            end: MarkBoundaryAffinity::Fixed,
+        },
+    };
+    let ending = authored(
+        &text,
+        0x55,
+        1,
+        &[mark("ending", vec![scalar(full, u16::MAX - 1), last])],
+    );
+    let alone = authored(&text, 0x55, 1, &[mark("alone", vec![last])]);
+    let after = authored(
+        &text,
+        0x66,
+        0,
+        &[AuthoredOperation::TextInsert {
+            container: None,
+            after: Some(last),
+            text: "y".to_owned(),
+        }],
+    );
+    delivered(&mut text, &after);
+    for (frame, key) in [(ending, "ending"), (alone, "alone")] {
+        let mut marked = text.clone();
+        delivered(&mut marked, &frame);
+        let read: Vec<_> = marked
+            .materialized()
+            .text_scalars("", 65_533)
+            .unwrap()
+            .map(|scalar| {
+                let keys: Vec<_> = scalar.marks.iter().map(|mark| mark.key.clone()).collect();
+                (scalar.value, keys)
+            })
+            .collect();
+        let on = |covered: bool| {
+            if covered {
+                vec![key.to_owned()]
+            } else {
+                vec![]
+            }
+        };
+        assert_eq!(
+            read,
+            [
+                ('a', vec![]),
+                ('a', on(key == "ending")),
+                ('a', on(true)),
+                ('y', vec![]),
+            ],
+            "{key}"
+        );
+    }
+}

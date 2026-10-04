@@ -933,14 +933,17 @@ pub(super) fn runs(scalars: &[MaterializedTextScalar]) -> Result<Vec<Run>, Stora
                 && previous.scalar_id.rsplit_once('/').is_some_and(
                     |(previous_insert, previous_offset)| {
                         previous_insert == insert
-                            && previous_offset.parse::<u16>().ok().map(|offset| offset + 1)
+                            && previous_offset
+                                .parse::<u16>()
+                                .ok()
+                                .and_then(|offset| offset.checked_add(1))
                                 == Some(offset)
                     },
                 )
                 && match (previous.production_scalar_id, scalar.production_scalar_id) {
                     (Some(previous), Some(current)) => {
                         previous.operation_id == current.operation_id
-                            && previous.scalar_offset + 1 == current.scalar_offset
+                            && previous.scalar_offset.checked_add(1) == Some(current.scalar_offset)
                             && current.scalar_offset == offset
                     }
                     (None, None) => true,

@@ -689,14 +689,19 @@ impl TextState {
         };
         for segment in self.order.walk(&from, true) {
             let first = if segment.contains(&from) {
-                from.offset + 1
+                from.offset.checked_add(1)
             } else {
-                segment.first
+                Some(segment.first)
             };
             let ends = segment.contains(&to);
-            let end = if ends { to.offset } else { segment.last + 1 };
-            if author.held(&self.inserts[&segment.insert].source) {
-                for offset in first..end {
+            let last = if ends {
+                to.offset.checked_sub(1)
+            } else {
+                Some(segment.last)
+            };
+            let held = author.held(&self.inserts[&segment.insert].source);
+            if let (true, Some(first), Some(last)) = (held, first, last) {
+                for offset in first..=last {
                     let key = ScalarKey {
                         insert: Arc::clone(&segment.insert),
                         offset,
@@ -736,9 +741,9 @@ impl TextState {
                     return None;
                 }
                 let (low, high) = match (segment.contains(from), forward) {
-                    (true, true) => (from.offset + 1, segment.last + 1),
-                    (true, false) => (segment.first, from.offset),
-                    (false, _) => (segment.first, segment.last + 1),
+                    (true, true) => (from.offset.checked_add(1)?, segment.last),
+                    (true, false) => (segment.first, from.offset.checked_sub(1)?),
+                    (false, _) => (segment.first, segment.last),
                 };
                 let key = |offset| ScalarKey {
                     insert: Arc::clone(&segment.insert),
@@ -746,9 +751,9 @@ impl TextState {
                 };
                 let held = |offset: &u16| self.held(&key(*offset), Some(author));
                 if forward {
-                    (low..high).find(held)
+                    (low..=high).find(held)
                 } else {
-                    (low..high).rev().find(held)
+                    (low..=high).rev().find(held)
                 }
                 .map(|offset| key(offset).encode())
             })

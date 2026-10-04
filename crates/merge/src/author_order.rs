@@ -210,6 +210,7 @@ impl<K: Located> AuthorOrder<K> {
             match stretches.last_mut() {
                 Some(last)
                     if last.run == run
+                        && last.len < u16::MAX
                         && u32::from(last.from) + u32::from(last.len) == u32::from(offset) =>
                 {
                     last.len += 1;
@@ -226,7 +227,7 @@ impl<K: Located> AuthorOrder<K> {
             let Some(last) = splice.last() else {
                 continue;
             };
-            let last = K::at(last.run, last.from + last.len - 1);
+            let last = K::at(last.run, last.from + (last.len - 1));
             let Self { order, locations } = self;
             let mut index = |chunk: &Chunk<Stretch<K::Run>>| {
                 visit(chunk.entries.len());

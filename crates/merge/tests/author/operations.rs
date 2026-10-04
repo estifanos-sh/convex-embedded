@@ -182,3 +182,50 @@ fn a_scalar_selection_at_the_bound_is_looked_up() {
         Err(merge::EncodeError::InvalidReference)
     );
 }
+
+/// One insertion may write every offset a scalar identity can spell, 0 through 65,535: the
+/// author's order holds it and still anchors before, inside and after it, and the whole
+/// insertion retracts as one selection.
+#[test]
+fn an_insertion_of_every_offset_anchors_and_retracts_whole() {
+    let mut author = author();
+    let text = author.container_create(ContainerKind::Text).expect("text");
+    publish(&mut author, &text, "body");
+    let start = author
+        .position_capture(Some(&text), None, 0, PositionAffinity::Left)
+        .expect("text start");
+    let full = author
+        .text_insert_at(Some(&text), &start, "a".repeat(65_536))
+        .expect("an insertion of every offset")
+        .scalars;
+    assert_eq!(full.len(), 65_536);
+    assert_eq!(full[65_535].scalar_offset, 65_535);
+    let middle = author
+        .position_capture(Some(&text), None, 32_768, PositionAffinity::Left)
+        .expect("a position inside the insertion");
+    for (index, text_inserted) in [(65_536, "z"), (0, "s")] {
+        let at = author
+            .position_capture(Some(&text), None, index, PositionAffinity::Left)
+            .expect("a position beside the insertion");
+        author
+            .text_insert_at(Some(&text), &at, text_inserted)
+            .expect("an insertion beside it");
+    }
+    author
+        .text_retract(Some(&text), &full)
+        .expect("the whole insertion as one selection");
+    author
+        .text_insert_at(Some(&text), &middle, "m")
+        .expect("an insertion inside it, anchored on a retracted scalar");
+    let group = author.finish().expect("finished group");
+    let decoded = decode_group(group.frame()).expect("canonical authored group");
+    let retracted: usize = decoded
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            merge::protocol::Operation::TextRetract { scalar_ids, .. } => Some(scalar_ids.len()),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(retracted, 65_536);
+}
