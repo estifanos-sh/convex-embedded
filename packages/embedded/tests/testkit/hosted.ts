@@ -6,9 +6,8 @@ import { convexTest, type TestConvex } from "convex-test";
 import { api, internal } from "../../src/component/_generated/api";
 import type { Id, TableNames } from "../../src/component/_generated/dataModel";
 import { Blobs } from "../../src/component/blob";
-import { Arena } from "../../src/component/merge/arena";
-import { ClockTrie, Context, Paths } from "../../src/merge/clock";
 import { Tree, type TreeRead } from "../../src/component/merge/tree";
+import { View } from "../../src/component/merge/view";
 import type { commitRequestValidator, mergeEffectValidator } from "../../src/component/model";
 import { Effects } from "../../src/component/merge/effect";
 import { rootKind } from "../../src/component/merge/engine";
@@ -362,7 +361,7 @@ export class Host {
       done = page.isDone;
     }
     if (root === undefined) return { root: named, pages, live: 0 };
-    const tree = async (name: "groups" | "values" | "order" | "root") =>
+    const tree = async (name: "values" | "order" | "root") =>
       new Map(
         await this.convex.run(async (ctx) =>
           (
@@ -376,7 +375,6 @@ export class Host {
         ),
       );
     const trees = {
-      groups: await tree("groups"),
       values: await tree("values"),
       order: await tree("order"),
       root: await tree("root"),
@@ -413,46 +411,18 @@ export class Host {
     return {
       root,
       pages,
-      live: trees.groups.size + trees.values.size + trees.root.size + order,
-      records: (await Arena.records(root.groups, reader(trees.groups)))
-        .map((record) => ({ ...record, height: record.height.toString() }))
-        .toSorted((left, right) => (left.id < right.id ? -1 : 1)),
+      live: trees.values.size + trees.root.size + order,
+      // What a hosted read takes from this arena alone: its values index and order.
       values:
         root.values === undefined
           ? undefined
-          : await Arena.observations(
-              rootKind(kind),
-              root.values,
-              reader(trees.values),
-              await this.#contexts(fieldId),
-            ),
-    };
-  }
-
-  /** Every context the field's groups stood on, read back whole from its stored rows. */
-  async #contexts(fieldId: Id<"fields">): Promise<(root: string) => Context> {
-    const paths = new Paths();
-    const { contexts, nodes } = await this.convex.run(async (ctx) => ({
-      contexts: await ctx.db
-        .query("contexts")
-        .filter((q) => q.eq(q.field("fieldId"), fieldId))
-        .collect(),
-      nodes: await ctx.db
-        .query("clockNodes")
-        .filter((q) => q.eq(q.field("fieldId"), fieldId))
-        .collect(),
-    }));
-    for (const { key, body } of nodes) paths.load(key, new Uint8Array(body));
-    const byRoot = new Map(
-      contexts.map(({ root, trie }) => [
-        root,
-        Context.of(ClockTrie.stored(new Uint8Array(trie), paths)),
-      ]),
-    );
-    return (root) => {
-      const context = byRoot.get(root);
-      if (context === undefined) throw new Error(`no context ${root} is stored`);
-      return context;
+          : await new View(root.values, reader(trees.values), reader(trees.order), {
+              checkpoint: undefined,
+              frames: [],
+              heights: new Map(),
+              effects: 0,
+              bytes: 0,
+            }).table(rootKind(kind)),
     };
   }
 

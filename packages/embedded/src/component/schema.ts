@@ -309,7 +309,6 @@ export default defineSchema({
       .object({
         bytes: v.number(),
         frames: v.number(),
-        groups: v.string(),
         values: v.string(),
         causal: v.string(),
         count: v.number(),
@@ -359,7 +358,7 @@ export default defineSchema({
   arenaPages: defineTable({
     fieldId: v.id("fields"),
     build: v.string(),
-    tree: v.union(v.literal("groups"), v.literal("values"), v.literal("order"), v.literal("root")),
+    tree: v.union(v.literal("values"), v.literal("order"), v.literal("root")),
     position: v.string(),
     bytes: v.bytes(),
   }).index("by_fieldid_and_build_and_tree_and_position", ["fieldId", "build", "tree", "position"]),
@@ -372,7 +371,6 @@ export default defineSchema({
     fieldId: v.id("fields"),
     epoch: v.number(),
     offset: v.number(),
-    groups: v.string().optional(),
     values: v.string().optional(),
     count: v.number(),
   }).index("by_fieldid", ["fieldId"]),

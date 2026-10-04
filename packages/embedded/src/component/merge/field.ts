@@ -643,7 +643,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       restored: {
         bytes: pages.length,
         frames,
-        groups: fresh.root.groups,
         values: fresh.root.values,
         causal: fresh.root.causal,
         count: fresh.root.count,

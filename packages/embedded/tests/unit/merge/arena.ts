@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 
-import { Arena, type ArenaRecord } from "../../../src/component/merge/arena";
 import {
   Finding,
   LEAF_BYTES,
@@ -25,13 +24,22 @@ class Random {
   }
 }
 
-const records = (count: number): ArenaRecord[] =>
+/** One entry a tree holds: its key and its payload. */
+type Entry = { readonly id: string; readonly payload: string };
+
+const records = (count: number): Entry[] =>
   Array.from({ length: count }, (_, index) => ({
     id: `${(index % 7).toString(16).padStart(32, "0")}:${index}`,
-    height: BigInt(index + 1),
-    root: sha256Text(`root:${index}`),
-    frame: sha256Text(`frame:${index}`),
+    payload: JSON.stringify([
+      `${index + 1}`,
+      sha256Text(`root:${index}`),
+      sha256Text(`frame:${index}`),
+    ]),
   }));
+
+/** Every entry the tree `root` names, read whole and checked. */
+const entries = async (root: string, read: TreeRead): Promise<Entry[]> =>
+  (await Tree.entries(root, read)).map(([id, payload]) => ({ id, payload }));
 
 /** Leaf pages keyed by position, applied the way the component writes a fold: rewrite, drop. */
 class Store {
@@ -50,8 +58,11 @@ class Store {
     return out;
   };
 
-  async insert(batch: readonly ArenaRecord[]): Promise<void> {
-    this.apply(await Arena.insert(this.root, batch, this.read));
+  async insert(batch: readonly Entry[]): Promise<void> {
+    const changes = new Map<string, (held: string | undefined) => string | undefined>(
+      batch.map(({ id, payload }) => [id, () => payload]),
+    );
+    this.apply(await Tree.update(this.root, changes, this.read));
   }
 
   /** The leaf pages the tree holds, beside its directory nodes. */
@@ -66,7 +77,7 @@ class Store {
   }
 }
 
-const sorted = (list: readonly ArenaRecord[]) =>
+const sorted = (list: readonly Entry[]) =>
   list.toSorted((left, right) => (left.id < right.id ? -1 : 1));
 
 const shuffled = <T>(list: readonly T[], random: Random): T[] =>
@@ -98,7 +109,7 @@ describe("arena", () => {
       await scratch.insert(all);
       expect(store.root).toBe(scratch.root);
       expect(bytes(store.pages)).toEqual(bytes(scratch.pages));
-      expect(sorted(await Arena.records(store.root, store.read))).toEqual(sorted(all));
+      expect(sorted(await entries(store.root, store.read))).toEqual(sorted(all));
       expect(store.leaves).toBeGreaterThan(8);
     },
   );
@@ -168,12 +179,6 @@ describe("arena", () => {
     }
   });
 
-  test("a record the arena already holds is a finding", async () => {
-    const store = new Store();
-    await store.insert(all.slice(0, 10));
-    await expect(store.insert(all.slice(9, 11))).rejects.toThrow(Finding);
-  });
-
   test("corrupt, truncated, swapped, missing or stray pages are refused, never read", async () => {
     const base = new Store();
     await base.insert(all.slice(0, 600));
@@ -208,7 +213,7 @@ describe("arena", () => {
             ranges.some(([first, last]) => position >= first && position <= last),
           ),
         );
-      await expect(Arena.records(base.root, read), `round ${round}`).rejects.toThrow(Finding);
+      await expect(entries(base.root, read), `round ${round}`).rejects.toThrow(Finding);
     }
   });
 

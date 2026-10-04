@@ -387,7 +387,7 @@ async function restoredArena(drawn: readonly Edit[], document: boolean, frames: 
   const { root } = await host.arena(body, 1);
   const arena =
     root !== undefined && "build" in root
-      ? { groups: root.groups, values: root.values, causal: root.causal, count: root.count }
+      ? { values: root.values, causal: root.causal, count: root.count }
       : root;
   return { arena, read: await read(host, body, kind, document ? DOCUMENT : RICH), filed };
 }
@@ -415,7 +415,7 @@ test("a restored arena copied from its filed pages is the one its frames fold to
  * A restore's build copies the arena the restored state holds, never folding the history behind
  * it: a block whose `type` was set ten times as often restores to the same values and order
  * pages, copied in as many build steps, which fold nothing. Counted at 1x and 10x of the history
- * at a fixed state; the groups index keeps one record per restored group and grows with them.
+ * at a fixed state.
  */
 test("a restore's build copies the state it restored, flat at 1x and 10x the history", async () => {
   const restoredPages = async (sets: number) => {
@@ -436,7 +436,7 @@ test("a restore's build copies the state it restored, flat at 1x and 10x the his
       const arena = checkpoint?.arena;
       if (field === null || arena === undefined || !("build" in arena))
         throw new Error("the build published no arena");
-      const count = async (tree: "groups" | "values" | "order") =>
+      const count = async (tree: "values" | "order") =>
         (
           await ctx.db
             .query("arenaPages")
@@ -446,7 +446,6 @@ test("a restore's build copies the state it restored, flat at 1x and 10x the his
             .collect()
         ).length;
       return {
-        groups: await count("groups"),
         values: await count("values"),
         order: await count("order"),
       };

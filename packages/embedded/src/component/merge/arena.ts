@@ -1,6 +1,5 @@
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
-import { sha256Digest } from "../../lib/sha";
 import { Clock, ClockTrie, Context, MissingNode, Paths, resolveWitness } from "../../merge/clock";
 import type { Tail } from "./field";
 import { Unanswerable } from "./history";
@@ -9,11 +8,10 @@ import { Nodes } from "./nodes";
 import { ByteReader, vu32 } from "../../merge/bytes";
 import { concat, hex, unhex } from "../../merge/identity";
 import { Refusal } from "../../merge/refusal";
-import type { ObservationTable } from "../../merge/materialize";
-import type { ContainerKind, Operation } from "../../merge/model";
-import { type AuthoredOperation, encodeAuthored } from "../../merge/operation";
+import type { Operation } from "../../merge/model";
+import { encodeAuthored } from "../../merge/operation";
 import { record } from "../../lib/record";
-import { State, scalarKey, type Observation } from "../../merge/state";
+import { scalarKey } from "../../merge/state";
 import { Frame, ROOT, operationText } from "../../merge/frame";
 import { WIRE_BLOB_CHUNK_BYTES } from "../../contract/generated";
 import { Blobs } from "../blob";
@@ -32,7 +30,7 @@ const ARENA_BUILD = Reference.make<typeof internal.protocol.arenaBuild>("protoco
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 /** The trees a filed page names, by the byte that spells each. */
-const TREES: readonly ArenaTree[] = ["groups", "values", "order", "root"];
+const TREES: readonly ArenaTree[] = ["values", "order", "root"];
 
 /** One clock leaf as the clock stores it: three strings, or `undefined`. */
 const leaf = (value: unknown): readonly [string, string, string] | undefined => {
@@ -42,15 +40,6 @@ const leaf = (value: unknown): readonly [string, string, string] | undefined => 
     ? [actor, counter, digest]
     : undefined;
 };
-
-/** One group as the arena indexes it: every field is a function of the group's frame alone. */
-export interface ArenaRecord {
-  readonly id: string;
-  /** One past the greatest height the group's context leaves claim: where every replica places it. */
-  readonly height: bigint;
-  readonly root: string;
-  readonly frame: string;
-}
 
 /** One frame placed: the height its witness resolved to and the context it rebuilt. */
 export interface Placement {
@@ -74,14 +63,13 @@ export interface Fresh {
 /** The roots a checkpoint names: its build, each tree's top node digest, and its group count. */
 export interface ArenaRoot {
   readonly build: string;
-  readonly groups: string;
   /** The values index; absent once a group carries what it does not keep. */
   readonly values?: string;
   readonly causal: string;
   readonly count: number;
 }
 
-export type ArenaTree = "groups" | "values" | "order" | "root";
+export type ArenaTree = "values" | "order" | "root";
 
 /** The values index after a slice, and the order pages it writes beside it. */
 export interface ArenaValues {
@@ -139,16 +127,6 @@ const BUILD_BYTES = 2 * 1024 * 1024;
  */
 export class Arena<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
-
-  /** A placed frame's record: its group at the height the field placed it at. */
-  static record(this: void, frame: Frame, height: bigint): ArenaRecord {
-    return {
-      id: frame.group.id,
-      height,
-      root: frame.root,
-      frame: hex(sha256Digest(frame.identity)),
-    };
-  }
 
   /**
    * The placement `frame` would take on the field, unplaced: its witness rebuilt against the rows
@@ -313,42 +291,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         ? null
         : "finding" in stood
           ? [stood.finding]
-          : [stood.build, stood.groups, stood.values ?? null, stood.causal, stood.count];
+          : [stood.build, stood.values ?? null, stood.causal, stood.count];
     return JSON.stringify(spell(left)) === JSON.stringify(spell(right));
-  }
-
-  /** The groups index after inserting `records`; a record it already holds is a finding. */
-  static async insert(
-    root: string,
-    records: readonly ArenaRecord[],
-    read: TreeRead,
-  ): Promise<TreeUpdate> {
-    const changes = new Map<string, (held: string | undefined) => string | undefined>();
-    for (const record of records) {
-      if (changes.has(record.id)) throw new Finding(`arena already holds ${record.id}`);
-      changes.set(record.id, (held) => {
-        if (held !== undefined) throw new Finding(`arena already holds ${record.id}`);
-        return JSON.stringify([record.height.toString(), record.root, record.frame]);
-      });
-    }
-    return await Tree.update(root, changes, read);
-  }
-
-  /** Every record the groups index holds, read whole and checked. */
-  static async records(root: string, read: TreeRead): Promise<ArenaRecord[]> {
-    return (await Tree.entries(root, read)).map(([id, payload]) => {
-      const parsed: unknown = JSON.parse(payload);
-      const [height, digest, frame]: unknown[] = Array.isArray(parsed) ? parsed : [];
-      if (
-        typeof height !== "string" ||
-        typeof digest !== "string" ||
-        typeof frame !== "string" ||
-        !/^(0|[1-9][0-9]*)$/.test(height)
-      ) {
-        throw new Finding("arena record is malformed");
-      }
-      return { id, height: BigInt(height), root: digest, frame };
-    });
   }
 
   /**
@@ -462,7 +406,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           case "textMarkRetract":
             marks.set(operation.id, {
               operation,
-              held: new Held(height, operation.id, bytes, frame.root),
+              held: new Held(height, operation.id, bytes),
               knows,
             });
             break;
@@ -501,14 +445,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             mark.operation.scalarIds,
           );
           const { held } = mark;
-          const frozen = new Held(
-            held.height,
-            held.id,
-            held.bytes,
-            held.context,
-            undefined,
-            window.encode(),
-          );
+          const frozen = new Held(held.height, held.id, held.bytes, undefined, window.encode());
           step(["mark", mark.operation.containerId, mark.operation.id], (payload) => {
             if (payload !== undefined)
               throw new Finding(`arena already holds ${mark.operation.id}`);
@@ -547,84 +484,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const update = await Tree.update(root, changes, read.values, lookup.pages);
     if (wanted.size > 0) throw new MissingNode([...wanted]);
     return { update, order: pages, walked };
-  }
-
-  /**
-   * Every active container of a field whose root is a `kind`, as `State` materializes the
-   * operations the values index holds, at the heights they were placed at; a count reads as its
-   * sum. A mark's author saw every group the context its root names covers, which `contexts`
-   * reads back.
-   */
-  static async observations(
-    kind: ContainerKind,
-    root: string,
-    read: TreeRead,
-    contexts: (root: string) => Context,
-  ): Promise<ObservationTable> {
-    const groups = new Map<
-      string,
-      {
-        actor: string;
-        counter: bigint;
-        height: bigint;
-        operations: [number, AuthoredOperation][];
-        context?: Context;
-      }
-    >();
-    const counts = new Map<string, string>();
-    const entries = await Tree.entries(root, read);
-    const pieces = new Map(entries);
-    for (const [key, payload] of entries) {
-      const slot: unknown = JSON.parse(key);
-      const [tag, container]: unknown[] = Array.isArray(slot) ? slot : [];
-      if (tag === "count" && typeof container === "string") {
-        counts.set(container, payload);
-        continue;
-      }
-      if (tag === "bytes" || (typeof tag === "string" && Order.tags.has(tag))) continue;
-      for (const kept of Held.decode(payload)) {
-        const held = await kept.whole(async (piece) => pieces.get(piece));
-        const { group, actor, counter, ordinal } = identity(held.id);
-        const entry = groups.get(group) ?? { actor, counter, height: held.height, operations: [] };
-        if (entry.height !== held.height) {
-          throw new Finding(`arena group ${group} holds two heights`);
-        }
-        entry.operations.push([ordinal, held.operation]);
-        if (held.context !== undefined) entry.context = contexts(held.context);
-        groups.set(group, entry);
-      }
-    }
-    const known = (context: Context) => {
-      const trie = context.trie();
-      return [...groups].flatMap(([id, { actor, counter }]) =>
-        (trie.get(unhex(actor))?.counter ?? -1n) >= counter ? [id] : [],
-      );
-    };
-    const state = new State(
-      {
-        epoch: "0",
-        containers: [{ id: ROOT, kind }],
-        groups: [...groups].map(([id, entry]) => ({
-          id,
-          actorId: entry.actor,
-          counter: `${entry.counter}`,
-          epoch: "0",
-          dependencyGroupIds: entry.context === undefined ? [] : known(entry.context),
-          operations: Frame.readable(
-            id,
-            entry.operations.toSorted(([left], [right]) => left - right),
-          ),
-        })),
-      },
-      new Map([...groups].map(([id, { height }]) => [id, height])),
-    );
-    const table: Record<string, Observation> = {
-      ...state.materialize([...groups.keys()]).table,
-    };
-    for (const [container, value] of counts) {
-      if (table[container]?.kind === "count") table[container] = { kind: "count", value };
-    }
-    return table;
   }
 
   #range(fieldId: Id<"fields">, build: string, tree: ArenaTree, span?: readonly [string, string]) {
@@ -688,7 +547,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   async #stand(fieldId: Id<"fields">, build: string, root: Omit<ArenaRoot, "causal"> | undefined) {
     const [causal] = await this.#range(fieldId, build, "root", ["causal", "causal"]).take(1);
     return {
-      groups: root?.groups ?? Tree.empty,
       values: root === undefined ? Tree.empty : root.values,
       count: root?.count ?? 0,
       causal,
@@ -725,32 +583,20 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * What `placed` (in delivery order) adds to the trees `stood` names, read through `read`: the
-   * groups index's update and the values index's with its order pages, absent where the values
-   * index stops. Throws a {@link Finding} when the trees disagree with the root.
+   * What `placed` (in delivery order) adds to the values index `stood` names, read through `read`,
+   * with its order pages; `undefined` where the values index stops. Throws a {@link Finding} when
+   * the trees disagree with the root.
    */
   static async step(
     this: void,
-    stood: { readonly groups: string; readonly values?: string; readonly count: number },
+    stood: { readonly values?: string; readonly count: number },
     placed: readonly Placement[],
-    read: { readonly groups: TreeRead; readonly values: TreeRead; readonly order: TreeRead },
+    read: { readonly values: TreeRead; readonly order: TreeRead },
     nodes: Nodes,
-  ): Promise<{ groups: TreeUpdate; values: ArenaValues | undefined }> {
-    const records = placed.map(({ frame, height }) => Arena.record(frame, height));
-    const groups = await Arena.insert(stood.groups, records, read.groups);
-    const values =
-      stood.values === undefined
-        ? undefined
-        : await nodes.settle(
-            async () =>
-              await Arena.values(
-                stood.values ?? Tree.empty,
-                placed,
-                { values: read.values, order: read.order },
-                stood.count,
-              ),
-          );
-    return { groups, values };
+  ): Promise<ArenaValues | undefined> {
+    const values = stood.values;
+    if (values === undefined) return undefined;
+    return await nodes.settle(async () => await Arena.values(values, placed, read, stood.count));
   }
 
   /**
@@ -765,7 +611,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     nodes: Nodes,
   ): Promise<Fresh | undefined> {
     const trees = new Map<ArenaTree, Map<string, ArrayBuffer>>(
-      (["groups", "values", "order", "root"] as const).map((tree) => [tree, new Map()]),
+      TREES.map((tree) => [tree, new Map()]),
     );
     const read =
       (tree: ArenaTree): TreeRead =>
@@ -785,28 +631,25 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       for (const position of removed) pages.delete(position);
       for (const [position, bytes] of written) pages.set(position, bytes.slice().buffer);
     };
-    let stepped: Awaited<ReturnType<typeof Arena.step>>;
+    let values: ArenaValues | undefined;
     try {
-      stepped = await Arena.step(
-        { groups: Tree.empty, values: Tree.empty, count: 0 },
+      values = await Arena.step(
+        { values: Tree.empty, count: 0 },
         placed,
-        { groups: read("groups"), values: read("values"), order: read("order") },
+        { values: read("values"), order: read("order") },
         nodes,
       );
     } catch (error) {
       if (error instanceof Finding) return undefined;
       throw error;
     }
-    const { groups, values } = stepped;
     if (values === undefined) return undefined;
-    write("groups", groups.written, groups.removed);
     write("values", values.update.written, values.update.removed);
     write("order", values.order);
     const causal = Arena.causal(clock);
     trees.get("root")?.set("causal", causal.bytes);
     return {
       root: {
-        groups: groups.root,
         values: values.update.root,
         causal: causal.digest,
         count: placed.length,
@@ -873,15 +716,13 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   ) {
     const stood = await this.#stand(fieldId, build, root);
     const rows = {
-      groups: new Map<string, Id<"arenaPages">>(),
       values: new Map<string, Id<"arenaPages">>(),
       order: new Map<string, Id<"arenaPages">>(),
     };
-    const { groups, values } = await Arena.step(
+    const values = await Arena.step(
       stood,
       placed,
       {
-        groups: this.#reader(fieldId, build, "groups", rows.groups),
         values: this.#reader(fieldId, build, "values", rows.values),
         order: this.#reader(fieldId, build, "order", rows.order),
       },
@@ -898,7 +739,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         ...(id === undefined ? {} : { id }),
       });
     };
-    const tree = (name: "groups" | "values", update: TreeUpdate) => {
+    const tree = (name: "values", update: TreeUpdate) => {
       for (const [position, bytes] of update.written) page(name, position, bytes);
       for (const position of update.removed) {
         const id = rows[name].get(position);
@@ -906,7 +747,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         removed.push(id);
       }
     };
-    tree("groups", groups);
     // Where the values index stops, no root names its pages any more, and collection takes them.
     if (values !== undefined) {
       tree("values", values.update);
@@ -917,7 +757,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return {
       root: {
         build,
-        groups: groups.root,
         ...(values === undefined ? {} : { values: values.update.root }),
         count: stood.count + placed.length,
       },
@@ -1055,12 +894,12 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       return false;
     }
     const build = marker._id;
+    // A step places at least one group, so a marker that has placed none has no root yet.
     const root =
-      marker.groups === undefined
+      marker.count === 0
         ? undefined
         : {
             build,
-            groups: marker.groups,
             ...(marker.values === undefined ? {} : { values: marker.values }),
             count: marker.count,
           };
@@ -1124,7 +963,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       await this.#apply(field._id, build, advanced.pages, advanced.removed);
       await this.ctx.db.patch("builds", marker._id, {
         offset: marker.offset + at,
-        groups: advanced.root.groups,
         values: advanced.root.values,
         count: advanced.root.count,
       });
@@ -1164,7 +1002,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     } else {
       await this.ctx.db.patch("builds", marker._id, {
         offset: restored.frames,
-        groups: restored.groups,
         values: restored.values,
         count: restored.count,
       });
@@ -1204,9 +1041,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       ...(stood !== undefined && "build" in stood && stood.values === undefined
         ? [stood.build]
         : []),
-      ...(marker !== null && marker.groups !== undefined && marker.values === undefined
-        ? [marker._id]
-        : []),
+      ...(marker !== null && marker.count > 0 && marker.values === undefined ? [marker._id] : []),
     ];
     let deleted = 0;
     for (const build of stopped) {

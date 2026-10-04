@@ -12,18 +12,16 @@ const PIECE = 200_000;
 
 /**
  * One operation a values entry holds: the height its group was placed at, its identity, its wire
- * bytes, for a mark the root of its author's context, which is what its run is resolved against,
- * and for an operation that places an item in a sequence or text its place in the order's leaves.
+ * bytes, for a mark the window its author froze, and for an operation that places an item in a
+ * sequence or text its place in the order's leaves.
  */
 export class Held {
   constructor(
     readonly height: bigint,
     readonly id: string,
     readonly bytes: string,
-    /** A mark's; a mark places no item, so an entry holds a context or a place, never both. */
-    readonly context?: string,
     readonly place?: string,
-    /** A mark's window, frozen as its author held the text (`Window`), beside its context. */
+    /** A mark's window, frozen as its author held the text (`Window`); a mark places no item. */
     readonly window?: string,
   ) {}
 
@@ -31,9 +29,9 @@ export class Held {
     return JSON.stringify(
       held
         .toSorted((left, right) => (left.id < right.id ? -1 : 1))
-        .map(({ height, id, bytes, context, place, window }) =>
-          context !== undefined
-            ? [`${height}`, id, bytes, window === undefined ? [context] : [context, window]]
+        .map(({ height, id, bytes, place, window }) =>
+          window !== undefined
+            ? [`${height}`, id, bytes, [window]]
             : place === undefined
               ? [`${height}`, id, bytes]
               : [`${height}`, id, bytes, place],
@@ -48,21 +46,18 @@ export class Held {
     }
     return parsed.map((entry: unknown): Held => {
       const [height, id, bytes, fourth, ...rest]: unknown[] = Array.isArray(entry) ? entry : [];
-      // A mark keeps its author's context root there, alone in an array; an operation that
-      // places an item its place.
-      const context = Array.isArray(fourth) ? fourth : undefined;
+      // A mark keeps its frozen window there, alone in an array; an operation that places an item
+      // its place.
+      const frozen = Array.isArray(fourth) ? fourth : undefined;
       const place = typeof fourth === "string" ? fourth : undefined;
-      const [root, window, ...more]: unknown[] = context ?? [];
+      const [window, ...more]: unknown[] = frozen ?? [];
       if (
         typeof height !== "string" ||
         !DIGITS.test(height) ||
         typeof id !== "string" ||
         typeof bytes !== "string" ||
-        (fourth !== undefined && context === undefined && place === undefined) ||
-        (context !== undefined &&
-          (typeof root !== "string" ||
-            (window !== undefined && typeof window !== "string") ||
-            more.length > 0)) ||
+        (fourth !== undefined && frozen === undefined && place === undefined) ||
+        (frozen !== undefined && (typeof window !== "string" || more.length > 0)) ||
         rest.length > 0
       ) {
         throw new Finding("arena value entry is malformed");
@@ -71,7 +66,6 @@ export class Held {
         BigInt(height),
         id,
         bytes,
-        typeof root === "string" ? root : undefined,
         place,
         typeof window === "string" ? window : undefined,
       );
@@ -112,7 +106,7 @@ export class Held {
     const pieces = await Promise.all(kept.map(read));
     if (pieces.some((piece) => piece === undefined))
       throw new Finding(`arena operation ${this.id} is missing a piece`);
-    return new Held(this.height, this.id, pieces.join(""), this.context, this.place, this.window);
+    return new Held(this.height, this.id, pieces.join(""), this.place, this.window);
   }
 
   /** The place the entry `payload` holds for the operation `id`, if it holds one. */
@@ -122,7 +116,7 @@ export class Held {
 
   /** This operation at `place`. */
   at(place: string): Held {
-    return new Held(this.height, this.id, this.bytes, this.context, place, this.window);
+    return new Held(this.height, this.id, this.bytes, place, this.window);
   }
 
   /** The operation it holds, decoded by the wire codec that encoded it. */

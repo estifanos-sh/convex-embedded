@@ -53,19 +53,13 @@ const arenaFold = v.union(
   v.object({
     root: v.object({
       build: v.string(),
-      groups: v.string(),
       values: v.string().optional(),
       causal: v.string(),
       count: v.number(),
     }),
     pages: v.array(
       v.object({
-        tree: v.union(
-          v.literal("groups"),
-          v.literal("values"),
-          v.literal("order"),
-          v.literal("root"),
-        ),
+        tree: v.union(v.literal("values"), v.literal("order"), v.literal("root")),
         position: v.string(),
         bytes: v.bytes(),
         id: v.id("arenaPages").optional(),

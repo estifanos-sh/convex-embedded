@@ -459,9 +459,9 @@ export function certify(kind: Kind): void {
       expect(steps.length).toBeGreaterThan(1);
       const rebuilt = await host.arena(at);
       if (built.root === undefined || !("build" in built.root)) throw new Error("arena missing");
-      const { groups: records, values, causal, count } = built.root;
+      const { values, causal, count } = built.root;
       expect(values).toBeDefined();
-      expect(rebuilt.root).toMatchObject({ groups: records, values, causal, count });
+      expect(rebuilt.root).toMatchObject({ values, causal, count });
       expect(rebuilt.values).toEqual(built.values);
     }, settings(1));
     vi.useRealTimers();

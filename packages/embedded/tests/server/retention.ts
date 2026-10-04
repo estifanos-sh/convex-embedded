@@ -446,7 +446,9 @@ describe("collection passes and orphan sweeps at 1x and 10x", () => {
       expect(ten.steps).toBeLessThanOrEqual(12 * one.steps + 2);
       expect(ten.documentsRead).toBeLessThanOrEqual(12 * one.documentsRead);
       expect(ten.documentsWritten).toBeLessThanOrEqual(12 * one.documentsWritten);
-      expect(ten.step.documentsWritten).toBeLessThanOrEqual(limit + 2);
+      // A pass deletes at most its limit; the one that finishes also deletes its marker and starts
+      // the orphan sweep, a marker and its scheduled call.
+      expect(ten.step.documentsWritten).toBeLessThanOrEqual(limit + 3);
       expect(ten.step.documentsRead).toBeLessThanOrEqual(2 * one.step.documentsRead + 8);
       expect(ten.step.queries).toBeLessThanOrEqual(2 * one.step.queries + 8);
     }, settings(3));

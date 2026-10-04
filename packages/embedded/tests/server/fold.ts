@@ -51,8 +51,8 @@ class Twin extends Host {
 function whole(arena: Awaited<ReturnType<Host["arena"]>>) {
   const root = arena.root;
   if (root === undefined || !("build" in root)) throw new Error("arena missing");
-  const { groups, values, causal, count } = root;
-  return { groups, values, causal, count, observations: arena.values };
+  const { values, causal, count } = root;
+  return { values, causal, count, viewed: arena.values };
 }
 
 test.each(KINDS)(

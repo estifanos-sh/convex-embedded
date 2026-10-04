@@ -179,7 +179,6 @@ export const locatedValidator = v.object({ scalar: v.bytes(), value: v.string() 
 export const arenaValidator = v.union(
   v.object({
     build: v.string(),
-    groups: v.string(),
     values: v.string().optional(),
     causal: v.string(),
     count: v.number(),

@@ -12,7 +12,7 @@ import { bytesHash } from "../../src/lib/hash";
 import { Blobs } from "../../src/component/blob";
 import { sha256Bytes } from "../../src/lib/sha";
 import { Arena } from "../../src/component/merge/arena";
-import { LEAF_BYTES, Tree } from "../../src/component/merge/tree";
+import { LEAF_BYTES } from "../../src/component/merge/tree";
 
 const FOLD_EVERY_HEIGHT = 32;
 type MutationRun = Parameters<Parameters<Host["convex"]["run"]>[0]>[0];
@@ -27,10 +27,6 @@ const sizes = [
 vi.setConfig({ testTimeout: 1_800_000 });
 afterEach(() => vi.restoreAllMocks());
 
-/** The groups root a from-scratch arena of `records` publishes. */
-const scratch = async (records: Parameters<typeof Arena.insert>[1]) =>
-  (await Arena.insert(Tree.empty, records, async () => new Map())).root;
-
 /** One device assigning a map key per group, as the product fold cost bench authors it. */
 class Author {
   readonly #actor: Uint8Array;
@@ -43,6 +39,8 @@ class Author {
     readonly actorId = "07070707070707070707070707070707",
     readonly value = "v",
     readonly epoch = 0n,
+    /** How many keys it writes in turn: a field projects into its row, at most 1024 keys. */
+    readonly keys = 1_000n,
   ) {
     this.#actor = unhex(actorId);
   }
@@ -65,8 +63,7 @@ class Author {
         {
           type: "mapAssign",
           address: null,
-          // A field projects into its row, whose objects hold at most 1024 keys.
-          key: new TextEncoder().encode(`key-${this.#counter % 1_000n}`),
+          key: new TextEncoder().encode(`key-${this.#counter % this.keys}`),
           value: { kind: "string", value },
         },
       ],
@@ -283,16 +280,9 @@ test.each([1, 2, 3])(
     expect(sha256Bytes(new Uint8Array(folded.bytes))).toBe(folded.checkpoint.hash);
     expect(folded.blob?.hash).toBe(folded.checkpoint.hash);
     expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
-    // The arena: named by the checkpoint, holding exactly the canonical history's groups, at the
-    // root the group set alone determines.
-    const expected = placement(authors.flatMap((author) => author.frames))
-      .map(({ frame, height }) => Arena.record(frame, height))
-      .toSorted((left, right) => (left.id < right.id ? -1 : 1));
+    // The arena: named by the checkpoint, counting exactly the canonical history's groups.
+    const expected = placement(authors.flatMap((author) => author.frames));
     expect(folded.arena.root).toMatchObject({ count: expected.length });
-    expect(folded.arena.records).toEqual(
-      expected.map((record) => ({ ...record, height: record.height.toString() })),
-    );
-    expect(folded.arena.root).toMatchObject({ groups: await scratch(expected) });
     // The values index reads as State materializes the field.
     expect(folded.arena.values).toEqual(folded.canonical.table);
     // Rewritten in place: the field holds only the pages its arena names.
@@ -594,16 +584,13 @@ test("an arena is rebuilt where it is missing, and a corrupt page is a finding t
   };
   const fold = async () =>
     await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch: 0 });
-  const canonical = async () => {
-    const expected = placement(authors.flatMap((author) => author.frames)).map(
-      ({ frame, height }) => Arena.record(frame, height),
-    );
-    return { count: expected.length, groups: await scratch(expected) };
-  };
+  const canonical = () => ({
+    count: placement(authors.flatMap((author) => author.frames)).length,
+  });
   await grow(96);
   await fold();
   let folded = await stored(host, at);
-  expect(folded.arena.root).toMatchObject(await canonical());
+  expect(folded.arena.root).toMatchObject(canonical());
 
   // A checkpoint without an arena (a restore's, or one whose arena was lost) has its next fold
   // schedule a rebuild, which publishes onto the checkpoint it catches up with.
@@ -615,7 +602,7 @@ test("an arena is rebuilt where it is missing, and a corrupt page is a finding t
   expect((await stored(host, at)).arena.root).toBeUndefined();
   await host.folds();
   folded = await stored(host, at);
-  expect(folded.arena.root).toMatchObject(await canonical());
+  expect(folded.arena.root).toMatchObject(canonical());
   expect(folded.arena.values).toEqual(folded.canonical.table);
   expect(await host.failed()).toEqual([]);
 
@@ -627,7 +614,7 @@ test("an arena is rebuilt where it is missing, and a corrupt page is a finding t
     const pages = await ctx.db
       .query("arenaPages")
       .withIndex("by_fieldid_and_build_and_tree_and_position", (q) =>
-        q.eq("fieldId", folded.checkpoint.fieldId).eq("build", root.build).eq("tree", "groups"),
+        q.eq("fieldId", folded.checkpoint.fieldId).eq("build", root.build).eq("tree", "values"),
       )
       .collect();
     for (const page of pages) {
@@ -645,11 +632,11 @@ test("an arena is rebuilt where it is missing, and a corrupt page is a finding t
   );
   await host.folds();
   folded = await stored(host, at);
-  expect(folded.arena.root).toMatchObject(await canonical());
+  expect(folded.arena.root).toMatchObject(canonical());
   await grow(8);
   await fold();
   folded = await stored(host, at);
-  expect(folded.arena.root).toMatchObject(await canonical());
+  expect(folded.arena.root).toMatchObject(canonical());
   // Collection takes every build but the live one.
   await host.folds();
   expect((await stored(host, at)).arena.pages).toBe(folded.arena.live);
@@ -698,12 +685,8 @@ test("a restore opens an epoch whose arena is rebuilt; collection takes the old 
   await host.folds();
   expect(await host.failed()).toEqual([]);
   const folded = await stored(host, at, 1);
-  const expected = placement([...restored, ...later.frames]).map(({ frame, height }) =>
-    Arena.record(frame, height),
-  );
   expect(folded.arena.root).toMatchObject({
-    count: expected.length,
-    groups: await scratch(expected),
+    count: placement([...restored, ...later.frames]).length,
   });
   const all = new Checkpoint([...restored, ...later.frames]).encode().slice().buffer;
   const engine = hostedOf([all], 1n);
@@ -810,4 +793,52 @@ test("a fold extending a checkpoint a snapshot shares writes what it changes, an
   // A decade of groups is several times the chunks: the smaller checkpoint's last one is partial.
   expect(large.chunks).toBeGreaterThanOrEqual(5 * small.chunks);
   expect(large.written).toBeLessThanOrEqual(small.written + WIRE_BLOB_CHUNK_BYTES);
+});
+
+/**
+ * Every structure a folded field's arena keeps costs the state it holds, never its history: two
+ * writers overwriting the same eight keys ten times as often fold to the same values, order and
+ * root pages, of the same bytes. Counted at 1x and 10x of the history at a fixed state.
+ */
+test("a folded arena keeps the state, flat at 1x and 10x the history behind it", async () => {
+  const kept = async (groups: number) => {
+    const at: Address = { table: "documents", rowId: "documents:kept", field: "body" };
+    const host = new Host();
+    const authors = [
+      new Author(at, "07070707070707070707070707070707", "v", 0n, 8n),
+      new Author(at, "08080808080808080808080808080808", "w", 0n, 8n),
+    ];
+    for (let group = 0; group < groups; group += 1) {
+      const author = authors[group % 2];
+      if (author === undefined) throw new Error("author missing");
+      expect((await host.push([await author.next()])).result.outcome).toBe("applied");
+    }
+    await host.fold(at);
+    await host.folds();
+    const { root } = await host.arena(at);
+    if (root === undefined || !("build" in root)) throw new Error("the fold published no arena");
+    return await host.convex.run(async (ctx) => {
+      const fieldId = await host.fieldIdIn(ctx, at);
+      const tree = async (name: "values" | "order" | "root") => {
+        const pages = await ctx.db
+          .query("arenaPages")
+          .withIndex("by_fieldid_and_build_and_tree_and_position", (q) =>
+            q.eq("fieldId", fieldId).eq("build", root.build).eq("tree", name),
+          )
+          .collect();
+        return {
+          pages: pages.length,
+          bytes: pages.reduce((total, page) => total + page.bytes.byteLength, 0),
+        };
+      };
+      return { values: await tree("values"), order: await tree("order"), root: await tree("root") };
+    });
+  };
+  const base = await kept(64);
+  const history = await kept(640);
+  console.log(JSON.stringify({ base, history }));
+  for (const name of ["values", "order", "root"] as const) {
+    expect(history[name].pages, name).toBe(base[name].pages);
+    expect(history[name].bytes, name).toBeLessThanOrEqual(base[name].bytes + 256);
+  }
 });

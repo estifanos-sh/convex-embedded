@@ -324,16 +324,6 @@ class Index {
   get order(): Order {
     return new Order(new Lookup(this.root, this.#values.read), this.#order.read);
   }
-
-  async observed(kind: Kind): Promise<unknown> {
-    return plain(
-      await Arena.observations(rootKind(kind), this.root, this.read, (root) => {
-        const context = this.#contexts.get(root);
-        if (context === undefined) throw new Error(`no context ${root} was folded`);
-        return context;
-      }),
-    );
-  }
 }
 
 /** What the engine materializes from `frames`. */
@@ -362,7 +352,6 @@ const certify = async (
     expect(await index.fold(order.slice(at, cut)), `the index keeps cut ${cut}`).toBe(true);
     at = cut;
     const folded = order.slice(0, at).map(({ frame }) => frame);
-    expect(await index.observed(kind), `cut ${at}`).toEqual(materialized(kind, folded));
     expect(await index.viewed(kind), `cut ${at} viewed`).toEqual(materialized(kind, folded));
     for (const { container, index: read, state } of await index.ordered(kind, folded)) {
       expect(read, `cut ${at} order of ${container}`).toEqual(state);
