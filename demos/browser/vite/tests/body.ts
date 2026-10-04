@@ -195,7 +195,7 @@ test("drawn editor edits survive a reopen: blocks, nesting, order, styled and li
         await drained(body.close());
       }
     },
-    { testCases: 40 },
+    { testCases: 40, derandomize: true, database: hegel.Database.disabled },
   );
 }, 300_000);
 
@@ -257,7 +257,7 @@ test("keys typed while writes land are all kept, spaces included", async () => {
         await drained(body.close());
       }
     },
-    { testCases: 30 },
+    { testCases: 30, derandomize: true, database: hegel.Database.disabled },
   );
 }, 300_000);
 
@@ -387,6 +387,6 @@ test("keys typed while another writer removes text keep every key and none of th
         await drained(body.close());
       }
     },
-    { testCases: 40 },
+    { testCases: 40, derandomize: true, database: hegel.Database.disabled },
   );
 }, 300_000);

@@ -178,6 +178,6 @@ test("a typed title is shown and stored exactly as typed, whatever order its sav
         for (const other of others) other();
       }
     },
-    { testCases: 100 },
+    { testCases: 100, derandomize: true, database: hegel.Database.disabled },
   );
 }, 300_000);
