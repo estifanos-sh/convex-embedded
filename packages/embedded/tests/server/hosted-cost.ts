@@ -271,6 +271,8 @@ async function sequence(host: Host, at: Address, history: number, visible: numbe
 // Read cost laws: a doc's hosted value read costs what renders, never the history behind it. A
 // sequence reads the rendered placements its checkpoint's order keeps, which carry their values.
 test("materializing a sequence costs its elements, flat at 1x and 10x history and ~10x per element", async () => {
+  // A slice of 240-operation groups reschedules its fold; only the explicit folds below run.
+  vi.useFakeTimers();
   const costs: Cost[] = [];
   for (const [history, visible] of [
     [480, 48],
@@ -303,6 +305,7 @@ test("materializing a sequence costs its elements, flat at 1x and 10x history an
   expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead + 4);
   expect(wide.bytesRead).toBeLessThanOrEqual(12 * large.bytesRead);
   expect(wide.documentsRead).toBeLessThanOrEqual(12 * large.documentsRead);
+  vi.useRealTimers();
 });
 
 afterAll(() => {

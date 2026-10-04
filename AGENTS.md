@@ -916,8 +916,14 @@ unexpired hold names; collection is scheduled by the component, never left to a 
 whose checkpoint was collected is answered `stale`.
 
 A fold execution folds whole commits of a field's tail until it has spent `FOLD_OPERATIONS`
-(operations plus frames), so at most that budget and one commit, and reschedules itself while more
-remains: it reads and writes the arena leaves one slice touches, never the whole field. A push
+(operations plus frames, and twice each order unit an ordering operation or mark reaches), so at
+most that budget and one commit, and reschedules itself while more remains: it reads and writes the
+arena leaves one slice touches, never the whole field, and looks its keys up a directory stride a
+round, each round in at most `RANGES` index ranges joined across the lightest gaps. A sequence, text
+or tree field keeps every ordering operation, so its arena grows with its history by the merge law
+and a fold's bytes plateau once each key it touches has a leaf of its own
+(`tests/server/plateau.ts`: within twice between the slices before the history's midpoint and
+its end, at 2k groups in the server lane and 8k in the cost lane). A push
 schedules one when a group lands at a `FOLD_EVERY_HEIGHT` multiple or carries
 `FOLD_OPERATIONS / FOLD_EVERY_HEIGHT` operations, so one writer's unfolded tail stays under the
 budget. A push folds a slice when the tail nears the bound: the field's `tails` row counts the

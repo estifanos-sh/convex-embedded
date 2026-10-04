@@ -284,6 +284,56 @@ export class Order {
     }
   }
 
+  /**
+   * The values entries folding `operation` reads before it learns anything from the order: its
+   * container's top, the place and element of what it anchors after or names, and a mark's own
+   * entry.
+   */
+  static reads(this: void, operation: Operation): string[] {
+    const place = (id: string) => JSON.stringify(["operation", id]);
+    switch (operation.type) {
+      case "sequenceInsert":
+      case "sequenceMove":
+        return [
+          Order.#key("o", operation.containerId),
+          ...(operation.afterPositionId === null ? [] : [place(operation.afterPositionId)]),
+          ...(operation.type === "sequenceMove"
+            ? [
+                place(operation.elementId),
+                Order.#key("e", operation.containerId, operation.elementId),
+              ]
+            : []),
+        ];
+      case "sequenceRetract":
+        return [
+          Order.#key("o", operation.containerId),
+          place(operation.elementId),
+          Order.#key("e", operation.containerId, operation.elementId),
+        ];
+      case "textInsert":
+        return [
+          Order.#key("o", operation.containerId),
+          ...(operation.afterScalarId === null
+            ? []
+            : [place(scalarOf(operation.afterScalarId).op)]),
+        ];
+      case "textRetract":
+        return [
+          Order.#key("o", operation.containerId),
+          ...operation.scalarIds.map((scalar) => place(scalarOf(scalar).op)),
+        ];
+      case "textMarkAssign":
+      case "textMarkRetract":
+        return [
+          Order.#key("o", operation.containerId),
+          JSON.stringify(["mark", operation.containerId, operation.id]),
+          ...operation.scalarIds.map((scalar) => place(scalarOf(scalar).op)),
+        ];
+      default:
+        return [];
+    }
+  }
+
   readonly #pages = new Map<string, Page>();
   readonly #dirty = new Set<Page>();
   readonly #entries = new Map<string, string | undefined>();
@@ -1656,6 +1706,14 @@ export class Order {
    * top, and every values entry it changed.
    */
   async flush(): Promise<OrderUpdate> {
+    // A split moves every item past it, each kept in its own values entry: those are read as one
+    // batch, never one range an item.
+    await this.values.load(
+      [...this.#moved.keys()].map((id) => {
+        const slash = id.indexOf("/");
+        return JSON.stringify(["operation", slash < 0 ? id : id.slice(0, slash)]);
+      }),
+    );
     for (const id of this.#moved.keys()) {
       const slash = id.indexOf("/");
       if (slash < 0) {

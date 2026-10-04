@@ -122,8 +122,11 @@ export class View {
             order: arenas.read(field._id, "order"),
           };
     const applied = await View.#answer(() =>
-      nodes.settle(() =>
-        Arena.values(stood?.values ?? Tree.empty, placed, stored, stood?.count ?? 0),
+      Arena.step(
+        { values: stood?.values ?? Tree.empty, count: stood?.count ?? 0 },
+        placed,
+        stored,
+        nodes,
       ),
     );
     if (applied === undefined) return undefined;

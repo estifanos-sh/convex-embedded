@@ -261,3 +261,13 @@ def test_a_test_change_rekeys_the_mutants_step(tmp_path: Path) -> None:
     assert before is not None
     (repo.root / "crates/merge/tests/merge.rs").write_text("fn b() {}\n")
     assert validate.key("mutants") != before
+
+
+def test_the_cost_lane_never_runs_in_a_lanes_definition_of_done(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planned = _planned(tmp_path, monkeypatch, "packages/embedded/src/component/merge/order.ts")
+
+    assert "server" in planned
+    assert "cost" not in planned

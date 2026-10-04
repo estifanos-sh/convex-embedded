@@ -36,10 +36,9 @@ export class Projection {
       throw error;
     }
     const arenas = new Arena(ctx);
-    const order = arenas.order(
-      field._id,
-      arenas.lookup(field._id, tail.checkpoint?.arena.values ?? Tree.empty),
-    );
+    const values = arenas.lookup(field._id, tail.checkpoint?.arena.values ?? Tree.empty);
+    await values.load(tail.frames.flatMap(({ group }) => group.operations.flatMap(Order.reads)));
+    const order = arenas.order(field._id, values);
     const applied = await Projection.#read(async () => {
       for (const { group } of tail.frames) {
         const height = tail.heights.get(group.id);

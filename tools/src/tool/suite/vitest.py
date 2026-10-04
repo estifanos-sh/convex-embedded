@@ -30,7 +30,10 @@ class Vitest:
     # lane's definition of done never runs them, and a landing runs them only when a path
     # selects them.
     HOSTED = ("remote", "demo", *BROWSER)
-    ORDER = (*NODE, "demo-unit", *HOSTED)
+    # The counted gates at certification sizes, too slow for a lane's definition of done: a
+    # landing runs them when a path selects them, as the full run always does.
+    LANDED = ("cost",)
+    ORDER = (*NODE, "demo-unit", *LANDED, *HOSTED)
     # What the deployed component, a device's sync path or its store engine runs: the hosted demo
     # and remote lanes are the only tests of it against a real deployment, so a change here
     # selects every hosted lane on top of its row's.
@@ -46,6 +49,8 @@ class Vitest:
         ("packages/embedded/tests/unit/", ("unit",)),
         ("packages/embedded/tests/storage/", ("storage",)),
         ("packages/embedded/tests/runtime/", ("runtime",)),
+        ("packages/embedded/tests/server/plateau.ts", ("server", "cost")),
+        ("packages/embedded/tests/server/hosted-cost.ts", ("server", "cost")),
         ("packages/embedded/tests/server/", ("server",)),
         ("packages/embedded/tests/surface/", ("surface",)),
         ("packages/embedded/tests/browser/demo", ("demo",)),
@@ -63,6 +68,7 @@ class Vitest:
         ("packages/embedded/src/runtime/", ("runtime", "unit", "remote", "browser", "webkit")),
         ("packages/embedded/src/storage/", ("storage", "unit", "runtime", *BROWSER)),
         ("packages/embedded/src/server/", ("server", "runtime", "remote")),
+        ("packages/embedded/src/component/merge/", ("server", "remote", "cost")),
         ("packages/embedded/src/component/", ("server", "remote")),
         ("packages/embedded/src/browser/", ("unit", *BROWSER)),
         ("packages/embedded/src/merge/", ("unit", "server", "storage")),

@@ -15,3 +15,12 @@ def test_a_clean_run_passes() -> None:
 def test_a_change_to_the_shared_demo_app_runs_the_demo_unit_lane() -> None:
     for path in ("demos/app/lib/title.ts", "demos/app/convex/documents.ts"):
         assert "demo-unit" in Vitest.affected([path])
+
+
+def test_a_change_to_the_arena_selects_the_cost_lane_and_others_do_not() -> None:
+    for path in (
+        "packages/embedded/src/component/merge/order.ts",
+        "packages/embedded/tests/server/plateau.ts",
+    ):
+        assert "cost" in Vitest.affected([path])
+    assert "cost" not in Vitest.affected(["packages/embedded/src/component/pull.ts"])

@@ -142,16 +142,26 @@ export class Tree {
 
   /**
    * At most `limit` inclusive position ranges covering every `wanted` position of `order` (a
-   * tree's known positions, ascending). Runs are joined across the fewest positions not wanted
-   * until they fit, so the read spends the fewest extra documents its budget allows.
+   * tree's known positions, ascending). Runs are joined across the lightest gaps not wanted until
+   * they fit — each position weighs one, or what `weights` names (the bytes a leaf or an unread
+   * subtree holds) — so the read spends the least extra its budget allows.
    */
   static ranges(
     order: readonly string[],
     wanted: ReadonlySet<string>,
     limit = RANGES,
+    weights?: ReadonlyMap<string, number>,
   ): [string, string][] {
     const at = order.flatMap((position, index) => (wanted.has(position) ? [index] : []));
-    const gaps = at.slice(1).map((index, gap) => ({ gap, width: index - (at[gap] ?? 0) - 1 }));
+    const weight = (from: number, to: number) => {
+      if (weights === undefined) return to - from;
+      let total = 0;
+      for (let index = from; index < to; index += 1) total += weights.get(order[index] ?? "") ?? 1;
+      return total;
+    };
+    const gaps = at
+      .slice(1)
+      .map((index, gap) => ({ gap, width: weight((at[gap] ?? 0) + 1, index) }));
     const apart = gaps.filter(({ width }) => width > 0);
     const joined = new Set([
       ...gaps.filter(({ width }) => width === 0).map(({ gap }) => gap),

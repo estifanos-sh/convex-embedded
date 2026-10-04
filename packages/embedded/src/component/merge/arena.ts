@@ -99,6 +99,9 @@ const identity = (id: string) => {
  * every delivery order and fold cadence of one history publishes the same root. Pages are rows
  * keyed by position, so a fold reads its touched pages in a few ranges and rewrites them in place.
  */
+/** What one order unit spends of a fold's budget, beside its operation's own entry. */
+const ORDER_UNIT = 2;
+
 export class Arena<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
@@ -247,9 +250,26 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     }
   }
 
-  /** What folding a frame spends of a fold's budget: its operations, and the frame itself. */
+  /**
+   * What folding a frame spends of a fold's budget: its operations, the order units its ordering
+   * operations and marks reach, and the frame itself. A unit weighs `ORDER_UNIT`: it reads an
+   * order leaf and its path and the values entries that place what it anchors on and what a split
+   * moves, each spread across both trees however much history the field holds.
+   */
   static weight(this: void, frame: Frame): number {
-    return frame.group.operations.length + 1;
+    return (
+      frame.group.operations.reduce(
+        (total, operation) =>
+          total +
+          1 +
+          (Order.ordering(operation) ||
+          operation.type === "textMarkAssign" ||
+          operation.type === "textMarkRetract"
+            ? ORDER_UNIT * Order.work(operation)
+            : 0),
+        0,
+      ) + 1
+    );
   }
 
   /**
@@ -396,6 +416,10 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
     }
     const lookup = new Lookup(root, read.values);
+    await lookup.load([
+      ...[...steps.keys()].filter((slot) => !slot.startsWith('["bytes"')),
+      ...placed.flatMap(({ frame }) => frame.group.operations.flatMap(Order.reads)),
+    ]);
     const order = new Order(lookup, read.order);
     // A context names its actors' latest groups, so it holds as many groups as its leaves and their
     // counters sum to; holding as many as were placed before it, it holds every one of them.
@@ -525,9 +549,36 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     read: { readonly values: TreeRead; readonly order: TreeRead },
     nodes: Nodes,
   ): Promise<ArenaValues> {
+    // A settle round that met a context node it had not loaded runs again from the start: it
+    // asks for the pages the last round read, which it reads once.
+    const remembered = {
+      values: Arena.#remembered(read.values),
+      order: Arena.#remembered(read.order),
+    };
     return await nodes.settle(
-      async () => await Arena.values(stood.values, placed, read, stood.count),
+      async () => await Arena.values(stood.values, placed, remembered, stood.count),
     );
+  }
+
+  /** `read`, answering a range it already read from what it read then. */
+  static #remembered(this: void, read: TreeRead): TreeRead {
+    const held = new Map<string, ReadonlyMap<string, ArrayBuffer>>();
+    return async (ranges) => {
+      const key = ([from, to]: readonly [string, string]) => `${from}\0${to}`;
+      const missing = ranges.filter((range) => !held.has(key(range)));
+      const fresh = missing.length === 0 ? new Map<string, ArrayBuffer>() : await read(missing);
+      for (const range of missing) {
+        const [from, to] = range;
+        held.set(
+          key(range),
+          new Map([...fresh].filter(([position]) => position >= from && position <= to)),
+        );
+      }
+      const pages = new Map<string, ArrayBuffer>();
+      for (const range of ranges)
+        for (const [position, bytes] of held.get(key(range)) ?? []) pages.set(position, bytes);
+      return pages;
+    };
   }
 
   /**

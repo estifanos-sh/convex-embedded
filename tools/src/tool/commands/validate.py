@@ -61,6 +61,7 @@ class Step(StrEnum):
     RUNTIME = "runtime"
     REMOTE = "remote"
     DEMO_UNIT = "demo-unit"
+    COST = "cost"
     BROWSER = "browser"
     WEBKIT = "webkit"
     PAGED_CHROMIUM = "paged-chromium"
@@ -76,7 +77,7 @@ class Step(StrEnum):
 class Validate(Command):
     name = "validate"
     reads = False
-    LANES = ("unit", "storage", "server", "surface", "runtime", "remote", "demo-unit")
+    LANES = ("unit", "storage", "server", "surface", "runtime", "remote", "demo-unit", "cost")
     BROWSER = Test.BROWSER
     STEPS = (
         "install",
@@ -517,7 +518,7 @@ class Validate(Command):
     def unhosted(self, paths: list[str]) -> tuple[str, ...]:
         """Return the lanes a change to `paths` can break that run on the host alone."""
         lanes = Vitest.affected(paths)
-        return tuple(lane for lane in lanes if lane not in Vitest.HOSTED)
+        return tuple(lane for lane in lanes if lane not in (*Vitest.HOSTED, *Vitest.LANDED))
 
     def touched(self) -> list[str]:
         """Return the paths this checkout's change touches, as `affected` and mutants see it."""

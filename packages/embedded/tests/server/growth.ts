@@ -15,7 +15,10 @@ const SCALES = process.env["EMBEDDED_FOLD_GROWTH_LARGE"] === "1" ? [4_000, 40_00
  */
 const STATE = 4_096;
 const WRITERS = 3;
-/** The kinds whose folds stay flat as the history grows; sequence, text and tree do not yet. */
+/**
+ * The kinds whose arena holds a fixed state while the history grows; sequence, text and tree keep
+ * every ordering operation, and their folds plateau instead (`tests/server/plateau.ts`).
+ */
 const FLAT: readonly Kind[] = ["cell", "count", "set", "map"];
 /** Operations a group carries. */
 const PER = 8;
@@ -66,12 +69,3 @@ async function linear(kind: Kind): Promise<void> {
 }
 
 test.each(FLAT)("every fold of a %s field's history together writes bytes linear in it", linear);
-
-/**
- * Red: a sequence or text fold reads more index ranges and writes more bytes as the history grows
- * (one execution past `flat`'s 1,056 ranges), and a tree's folds write 18x at 10x the history.
- */
-test.each(["sequence", "text", "tree"] as const)(
-  "every fold of a %s field's history together writes bytes linear in it",
-  linear,
-);

@@ -1,4 +1,4 @@
-import { Tree, NODE, type Named, type TreeRead } from "./tree";
+import { Tree, LEAF_BYTES, NODE, RANGES, type Named, type TreeRead } from "./tree";
 
 /**
  * Point reads of one arena tree: each key loads the directory node of every stride on its path
@@ -26,6 +26,82 @@ export class Lookup {
     const bytes = (await this.read([[position, position]])).get(position);
     if (bytes !== undefined) this.#pages.set(position, bytes);
     return bytes;
+  }
+
+  /**
+   * Load the pages every key of `keys` reaches, so a later {@link get} of any of them reads
+   * nothing: a stride of the directory a round, then the leaves, each round in at most `RANGES`
+   * index ranges joined across the positions the loaded nodes name. A fold looks up keys spread
+   * across the whole tree, which one range a page would spend one query each on.
+   */
+  async load(keys: Iterable<string>): Promise<void> {
+    if (this.root === Tree.empty) return;
+    const paths = [...new Set(keys)].map((key) => Tree.bits(key, this.#paths));
+    for (;;) {
+      const nodes = new Map<string, string>();
+      const leaves = new Map<string, Named>();
+      for (const path of paths) {
+        let prefix = "";
+        let digest = this.root;
+        for (;;) {
+          const entries = this.#nodes.get(prefix);
+          if (entries === undefined) {
+            nodes.set(prefix, digest);
+            break;
+          }
+          const entry = entries.find(({ position }) => path.startsWith(position));
+          if (entry === undefined) break;
+          if (entry.branch) {
+            prefix = entry.position;
+            digest = entry.digest;
+            continue;
+          }
+          if (!this.#leaves.has(entry.position)) leaves.set(entry.position, entry);
+          break;
+        }
+      }
+      if (nodes.size > 0) {
+        const pages = await this.#batch(new Set([...nodes.keys()].map((at) => NODE + at)));
+        for (const [prefix, digest] of nodes) {
+          this.#nodes.set(prefix, Tree.node(pages.get(NODE + prefix), prefix, digest));
+        }
+        continue;
+      }
+      if (leaves.size === 0) return;
+      const pages = await this.#batch(new Set(leaves.keys()));
+      for (const [position, named] of leaves) {
+        this.#leaves.set(position, Tree.leaf(pages.get(position), named, this.#paths));
+      }
+      return;
+    }
+  }
+
+  /**
+   * The `wanted` pages, read in ranges joined across what the loaded nodes name between them, each
+   * leaf and each unread subtree weighed by its bytes, so a join never sweeps a subtree it cannot
+   * see.
+   */
+  async #batch(wanted: ReadonlySet<string>): Promise<ReadonlyMap<string, ArrayBuffer>> {
+    const known = new Set(wanted);
+    const weights = new Map<string, number>();
+    for (const entries of this.#nodes.values()) {
+      for (const { branch, position, size } of entries) {
+        known.add(branch ? NODE + position : position);
+        if (!branch) {
+          weights.set(position, size);
+          continue;
+        }
+        weights.set(NODE + position, LEAF_BYTES);
+        // An unread subtree's leaves sort after its position: it stands for all of them.
+        if (!this.#nodes.has(position)) {
+          known.add(position);
+          weights.set(position, size);
+        }
+      }
+    }
+    const pages = await this.read(Tree.ranges([...known].toSorted(), wanted, RANGES, weights));
+    for (const [position, bytes] of pages) this.#pages.set(position, bytes);
+    return pages;
   }
 
   async get(key: string): Promise<string | undefined> {
