@@ -211,7 +211,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
             settlement,
             changes: [
               ...authoritative,
-              ...(await untouched(ctx, installation, replay.afterImages, changes)),
+              ...(await untouched(ctx, installation, replay.afterImages, authoritative)),
             ],
             merge: effects.all(),
             lineages: inserts.taken.flatMap(({ ordinal, localId }) =>
@@ -249,6 +249,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
 /**
  * Each row the device's run wrote that the deployment's run left as it was, as the deployment
  * holds it: the device's optimistic write of it is replaced by what the deployment's run decided.
+ * A row the run reached only through a collaborative field left its plain fields as they were,
+ * so it is answered too, and the device's optimistic copy settles onto the deployment's row.
  * A row the device inserted has no hosted id and is answered by the replay's own inserts.
  */
 async function untouched(

@@ -21,7 +21,7 @@ import { read as readTime } from "../testkit/time";
 
 const remoteUrl = fixtureRemoteUrl();
 
-type Summary = { _id: Id<"documents">; slug: string; updatedAt: number };
+type Summary = { _id: Id<"documents">; slug: string; title: string; updatedAt: number };
 
 /** Two devices and the deployment, each naming the shared row by its own id. */
 class Pair {
@@ -184,6 +184,35 @@ test("a write over a range the device never fully held applies to the deployment
     } finally {
       for (const id of created)
         await pair.hosted.mutation(api.documents.del, { id }).catch(() => undefined);
+      await pair.close();
+    }
+  }, settings(3));
+}, 600_000);
+
+/**
+ * A plain write reaches every device, whatever that device wrote to the row before: device 1
+ * inserts into the row's collaborative title, and once the deployment holds it, device 0 renames
+ * the row. The rename reaches the deployment and both devices beside the merged title.
+ */
+test("a rename reaches a device that edited the row's title before it", async () => {
+  await hegel.testAsync(async (tc) => {
+    const suffix = tc.draw(gs.text({ alphabet: "xyz", minSize: 1, maxSize: 3 }));
+    const insert = tc.draw(gs.text({ alphabet: "ab", minSize: 1, maxSize: 2 }));
+    const slug = `plain-${crypto.randomUUID()}`;
+    const pair = new Pair();
+    try {
+      await pair.seed(slug);
+      const [renamer, editor] = [pair.clients[0], pair.clients[1]];
+      const [renamed, edited] = [pair.ids[0], pair.ids[1]];
+      if (!renamer || !editor || !renamed || !edited) throw new Error("both devices hold the row");
+      // The editor follows the row by its id: the rename moves it out of the page its slug names,
+      // and a device keeps a row only while a page it holds returns it.
+      pair.stops.push(editor.watch(api.documents.read, { id: edited }).onUpdate(() => undefined));
+      await editor.mutation(api.documents.retitle, { id: edited, index: 0, delete: 0, insert });
+      await pair.converged((row) => row?.title === `${insert}t`, "the title edit");
+      await renamer.mutation(api.documents.write, { id: renamed, slug: `${slug}-${suffix}` });
+      await pair.converged((row) => row?.slug === `${slug}-${suffix}`, "the rename");
+    } finally {
       await pair.close();
     }
   }, settings(3));
