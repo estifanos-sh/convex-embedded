@@ -499,7 +499,7 @@ struct Report {
     exchanged: usize,
     held: usize,
     allocations_per_group: u64,
-    /// The requiring group and its descendants, which the deployment refused.
+    /// The group the deployment's handler rejected, and its descendants.
     rejected: usize,
     /// Tree placements the cycle law renders inert once every branch is joined.
     cycles: usize,
@@ -687,20 +687,20 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     // deployment's handler rejects, while an earlier device moves or retracts that node at a drawn
     // commit.
     let cycle = devices.min(SHARED - 1);
-    let requirer = devices - 1;
+    let owner = devices - 1;
     let spared = (0..SHARED - 1)
-        .filter(|node| *node != requirer % cycle)
+        .filter(|node| *node != owner % cycle)
         .collect::<Vec<_>>();
     let spared = spared[draw.index(spared.len())];
-    let stale_at = 2 + draw.index(commits - 2);
-    let invalidator = draw.index(requirer);
-    let invalidate_at = 2 + draw.index(commits - 2);
+    let denied_at = 2 + draw.index(commits - 2);
+    let mover = draw.index(owner);
+    let moved_at = 2 + draw.index(commits - 2);
     let retracts = draw.below(2) == 0;
 
     // Offline. Device 0's branch is refused at its middle; device 1 restores its body there.
     let mut body: Vec<Vec<MergeWireOp>> = vec![Vec::new(); devices];
     let mut doc: Vec<Vec<MergeWireOp>> = vec![Vec::new(); devices];
-    let (mut refused_seq, mut stale_seq) = (0, 0);
+    let (mut refused_seq, mut denied_seq) = (0, 0);
     let (mut tree, mut declined) = (0, 0);
     for (device, store) in stores.iter().enumerate() {
         let mut branch = Branch::open(store, &row);
@@ -782,16 +782,16 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
                     branch.placement(&branch.shared[SHARED - 1], None, &anchor(draw)),
                     CommitOptions::default(),
                 )
-            } else if device == requirer && commit == stale_at {
+            } else if device == owner && commit == denied_at {
                 (
                     json!([
                         {"type": "treeInsert", "slot": 0, "target": external(&branch.tree),
                          "parent": external(&spared), "anchor": {"type": "end"},
                          "value": {"type": "string", "value": label}},
                     ]),
-                    refusing("stale"),
+                    refusing("denied"),
                 )
-            } else if device == invalidator && commit == invalidate_at {
+            } else if device == mover && commit == moved_at {
                 (
                     if retracts {
                         json!([{"type": "treeRetract", "slot": 0,
@@ -814,8 +814,8 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
             };
             match execute(store, &row, &commands, &result, &options) {
                 Ok((result, committed)) => {
-                    if device == requirer && commit == stale_at {
-                        stale_seq = committed.commit_seq;
+                    if device == owner && commit == denied_at {
+                        denied_seq = committed.commit_seq;
                         branch.nodes.push(result.clone());
                         branch.own.push(result);
                     } else {
@@ -847,7 +847,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     reject(&stores[0], "refused", refused_seq, Rejection::Rejected);
 
     // The deployment judges each document group against what it ordered before it, device by
-    // device, and admits every one; its handler rejects the requirer's group at `stale_at`, and
+    // device, and admits every one; its handler rejects the owner's group at `denied_at`, and
     // with it every later group of its author's branch, each of which names it in its causal past.
     let mut deployment = storage::testkit::field::MergeField::default().scoped([0x1c; 32]);
     deployment
@@ -857,7 +857,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     let mut refusals = Vec::new();
     for (device, ops) in doc.iter().enumerate() {
         for (at, op) in ops.iter().enumerate() {
-            if device == requirer && at == stale_at {
+            if device == owner && at == denied_at {
                 break;
             }
             if let Err(error) = deployment.validate(MergeFieldKind::Doc, &op.payload) {
@@ -873,8 +873,8 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
         Vec::new(),
         "the deployment admits every group its handler keeps"
     );
-    reject(&stores[requirer], "stale", stale_seq, Rejection::Rejected);
-    let stale = &doc[requirer][stale_at];
+    reject(&stores[owner], "denied", denied_seq, Rejection::Rejected);
+    let denied = &doc[owner][denied_at];
 
     // Reconnect: the deployment orders what it acknowledged. Device 0's refused group and every
     // group after it, and device 1's body, whose epoch is not the deployment's, never enter it.
@@ -933,19 +933,19 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
             "device {device} doc holds exactly the acknowledged history"
         );
         assert_eq!(doc.count(MergeEffectStatus::Pending), 0);
-        if device == requirer {
+        if device == owner {
             assert_eq!(
                 doc.count(MergeEffectStatus::Rejected),
-                commits - stale_at,
-                "the stale group and its descendants stay on their author"
+                commits - denied_at,
+                "the denied group and its descendants stay on their author"
             );
             assert!(
                 doc.groups
                     .iter()
                     .any(|group| group.status == MergeEffectStatus::Rejected
-                        && group.effect_id == stale.effect_id
-                        && group.payload == stale.payload),
-                "the stale group is held rejected, bytes and all"
+                        && group.effect_id == denied.effect_id
+                        && group.payload == denied.payload),
+                "the denied group is held rejected, bytes and all"
             );
         } else {
             assert_eq!(doc.count(MergeEffectStatus::Rejected), 0);
@@ -1004,7 +1004,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
         exchanged,
         held,
         allocations_per_group: allocations / u64::try_from(groups * devices).unwrap().max(1),
-        rejected: commits - stale_at,
+        rejected: commits - denied_at,
         cycles: reference_inert
             .iter()
             .filter(|entry| entry["reason"] == "treeCycle")
