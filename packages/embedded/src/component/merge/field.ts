@@ -61,7 +61,9 @@ export interface Tail {
  * folded checkpoint each epoch stands on and the lineage that names a field across its epochs.
  */
 /** A replica-minted id: its table and random prefix, then a sixteen-digit hex counter. */
-const MINTED = /^([^|]+\|[0-9a-f]{16})[0-9a-f]{16}$/;
+const MINTED = /^([^|]+\|[0-9a-f]{16})([0-9a-f]{16})$/;
+/** Consecutive counters one `mints` page holds. */
+const MINT_PAGE = 32;
 
 export class Fields<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
@@ -653,6 +655,28 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       ordinal: row.ordinal,
       ...(lineage === undefined ? {} : { lineage }),
     });
+    const minted = lineage === undefined ? null : MINTED.exec(lineage);
+    if (minted === null) return;
+    const [, prefix, digits] = minted;
+    const counter = Number.parseInt(digits, 16);
+    const page = Math.floor(counter / MINT_PAGE);
+    const held = await this.ctx.db
+      .query("mints")
+      .withIndex("by_table_and_prefix_and_page", (q) =>
+        q.eq("table", row.table).eq("prefix", prefix).eq("page", page),
+      )
+      .unique();
+    if (held === null)
+      await this.ctx.db.insert("mints", {
+        table: row.table,
+        prefix,
+        page,
+        rows: [{ counter, rowId: row.id }],
+      });
+    else
+      await this.ctx.db.patch("mints", held._id, {
+        rows: [...held.rows, { counter, rowId: row.id }],
+      });
   }
 
   /**
@@ -673,52 +697,62 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * The hosted id each lineage id names, or `null` for one no replay has inserted yet. A replica
-   * mints its ids as its table, one random prefix and a counter, so the lineage ids of one
-   * replica's rows sit together in the index: each prefix's ids are read as one range when the
-   * counters they span are not far more than the ids asked, else one by one. A collaborative value
-   * naming a thousand rows costs a read per minting replica, not per row.
+   * mints its ids as its table, one random prefix and a counter, and each insert of one files its
+   * row in the `mints` page of its counter: a value naming a thousand rows reads a page per 32
+   * counters, not a row each. An id no page holds is looked up by itself.
    */
   async hostedOf(rows: readonly { table: string; lineage: string }[]): Promise<(string | null)[]> {
     const found = new Map<string, string>();
-    const ranges = new Map<string, { table: string; lineages: string[] }>();
-    const points: { table: string; lineage: string }[] = [];
-    for (const row of rows) {
-      const minted = MINTED.exec(row.lineage);
-      if (minted === null) {
-        points.push(row);
-        continue;
-      }
-      const key = `${row.table}\u0000${minted[1]}`;
-      const range = ranges.get(key) ?? { table: row.table, lineages: [] };
-      range.lineages.push(row.lineage);
-      ranges.set(key, range);
+    const prefixes = new Map<string, { table: string; prefix: string; pages: Set<number> }>();
+    for (const { table, lineage } of rows) {
+      const minted = MINTED.exec(lineage);
+      if (minted === null) continue;
+      const [, prefix, digits] = minted;
+      const key = `${table}\u0000${prefix}`;
+      const held = prefixes.get(key) ?? { table, prefix, pages: new Set<number>() };
+      held.pages.add(Math.floor(Number.parseInt(digits, 16) / MINT_PAGE));
+      prefixes.set(key, held);
     }
-    for (const { table, lineages } of ranges.values()) {
-      const sorted = lineages.toSorted();
-      const [first, last] = [sorted[0] ?? "", sorted.at(-1) ?? ""];
-      const span = BigInt(`0x${last.slice(-16)}`) - BigInt(`0x${first.slice(-16)}`);
-      if (span > BigInt(4 * sorted.length + 64)) {
-        points.push(...sorted.map((lineage) => ({ table, lineage })));
-        continue;
-      }
-      const inserted = await this.ctx.db
-        .query("insertions")
-        .withIndex("by_table_and_lineage", (q) =>
-          q.eq("table", table).gte("lineage", first).lte("lineage", last),
-        )
-        .collect();
-      for (const insertion of inserted)
-        if (insertion.lineage !== undefined)
-          found.set(`${table}\u0000${insertion.lineage}`, insertion.rowId);
-    }
+    const file = (table: string, prefix: string, held: Doc<"mints"> | null) => {
+      for (const { counter, rowId } of held?.rows ?? [])
+        found.set(`${table}\u0000${prefix}${counter.toString(16).padStart(16, "0")}`, rowId);
+    };
+    // A prefix's pages are read as one range when they lie close together, else one by one.
     await Promise.all(
-      points.map(async ({ table, lineage }) => {
-        const insertion = await this.ctx.db
-          .query("insertions")
-          .withIndex("by_table_and_lineage", (q) => q.eq("table", table).eq("lineage", lineage))
-          .unique();
-        if (insertion !== null) found.set(`${table}\u0000${lineage}`, insertion.rowId);
+      [...prefixes.values()].map(async ({ table, prefix, pages }) => {
+        const [first, last] = [Math.min(...pages), Math.max(...pages)];
+        const index = this.ctx.db
+          .query("mints")
+          .withIndex("by_table_and_prefix_and_page", (q) =>
+            q.eq("table", table).eq("prefix", prefix).gte("page", first).lte("page", last),
+          );
+        if (last - first < 2 * pages.size + 2) {
+          for (const held of await index.collect()) file(table, prefix, held);
+          return;
+        }
+        await Promise.all(
+          [...pages].map(async (page) => {
+            const held = await this.ctx.db
+              .query("mints")
+              .withIndex("by_table_and_prefix_and_page", (q) =>
+                q.eq("table", table).eq("prefix", prefix).eq("page", page),
+              )
+              .unique();
+            file(table, prefix, held);
+          }),
+        );
       }),
+    );
+    await Promise.all(
+      rows
+        .filter(({ table, lineage }) => !found.has(`${table}\u0000${lineage}`))
+        .map(async ({ table, lineage }) => {
+          const insertion = await this.ctx.db
+            .query("insertions")
+            .withIndex("by_table_and_lineage", (q) => q.eq("table", table).eq("lineage", lineage))
+            .unique();
+          if (insertion !== null) found.set(`${table}\u0000${lineage}`, insertion.rowId);
+        }),
     );
     return rows.map(({ table, lineage }) => found.get(`${table}\u0000${lineage}`) ?? null);
   }

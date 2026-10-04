@@ -116,6 +116,18 @@ export default defineSchema({
     .index("by_table_and_rowid", ["table", "rowId"])
     .index("by_table_and_lineage", ["table", "lineage"]),
 
+  /**
+   * The rows one replica minted ids for, a page of counters at a time: the ids it mints are its
+   * table, one random prefix and a counter, and a page holds the hosted row of each of 32
+   * consecutive counters, so a value naming a thousand of them reads a page per 32, not a row each.
+   */
+  mints: defineTable({
+    table: v.string(),
+    prefix: v.string(),
+    page: v.number(),
+    rows: v.array(v.object({ counter: v.number(), rowId: v.string() })),
+  }).index("by_table_and_prefix_and_page", ["table", "prefix", "page"]),
+
   lineages: defineTable({
     key: v.string(),
     finalKey: v.string(),

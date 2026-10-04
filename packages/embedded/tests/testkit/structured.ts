@@ -7,6 +7,8 @@ import {
 import { v, type GenericId } from "convex/values";
 import { convexTest, type TestConvex } from "convex-test";
 
+import { internalMutation } from "../../src/component/_generated/server";
+import { Fields } from "../../src/component/merge/field";
 import componentSchema from "../../src/component/schema";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
@@ -179,18 +181,12 @@ export const order = embedded.replicated.query({
 
 /** The component's insertion rows, written as a replay records a replica's insert. */
 const inspect = {
-  adopt: mutationGeneric({
+  adopt: internalMutation({
     args: { rows: v.array(v.object({ rowId: v.string(), lineage: v.string() })) },
     handler: async (ctx, { rows }) => {
+      const fields = new Fields(ctx);
       for (const [ordinal, { rowId, lineage }] of rows.entries())
-        await ctx.db.insert("insertions", {
-          table: "blocks",
-          rowId,
-          identityKey: "0".repeat(64),
-          mutationId: "adopted",
-          ordinal,
-          lineage,
-        });
+        await fields.insert({ table: "blocks", id: rowId, ordinal }, "adopted", lineage);
     },
   }),
 };

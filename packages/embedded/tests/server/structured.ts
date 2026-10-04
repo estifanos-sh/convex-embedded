@@ -89,6 +89,9 @@ test("an order edit or a retitle reads the order a page at a time, never a read 
         at1000.queries - at100.queries,
         `${label} queries 100=${at100.queries}`,
       ).toBeLessThanOrEqual(6 * PAGES);
+      expect(at1000.documentsRead - at100.documentsRead, `${label} documents`).toBeLessThanOrEqual(
+        6 * PAGES,
+      );
       for (const measure of ["documentsWritten", "bytesWritten"] as const)
         expect(at1000[measure], `${label} ${measure}`).toBeLessThanOrEqual(2 * at100[measure] + 8);
     }
