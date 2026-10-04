@@ -270,11 +270,8 @@ export default defineSchema({
     hash: v.string(),
     /** The clock the fold held over these frames, restored instead of re-deriving every root. */
     clock: v.bytes(),
-    /**
-     * The arena derived from these frames: its build and the digest of each tree's directory, or
-     * the finding that dropped it. Absent while a rebuild is in flight.
-     */
-    arena: arenaValidator.optional(),
+    /** The field's arena as of this checkpoint: the digest of each tree's directory. */
+    arena: arenaValidator,
     /**
      * The newest state image of the field at or before this checkpoint, carried forward by every
      * fold until a newer one is written: what a replica pulling the field installs instead of its
@@ -316,28 +313,15 @@ export default defineSchema({
     "fieldId",
   ]),
   /**
-   * The C2 arena's pages, per field and build: each tree's leaves keyed by position, and under
-   * `root` its directories and causal page. Rewritten in place by the fold, so a dead build is
-   * collected whole.
+   * The C2 arena's pages, per field: each tree's leaves keyed by position, and under `root` its
+   * directories and causal page. Rewritten in place by the fold.
    */
   arenaPages: defineTable({
     fieldId: v.id("fields"),
-    build: v.string(),
     tree: v.union(v.literal("values"), v.literal("order"), v.literal("root")),
     position: v.string(),
     bytes: v.bytes(),
-  }).index("by_fieldid_and_build_and_tree_and_position", ["fieldId", "build", "tree", "position"]),
-
-  /**
-   * One field's arena rebuild in flight: how far into the checkpoint's bytes it has
-   * folded, and the roots of what it has built so far. Its id names the build.
-   */
-  builds: defineTable({
-    fieldId: v.id("fields"),
-    offset: v.number(),
-    values: v.string().optional(),
-    count: v.number(),
-  }).index("by_fieldid", ["fieldId"]),
+  }).index("by_fieldid_and_tree_and_position", ["fieldId", "tree", "position"]),
 
   blobs: defineTable({
     hash: v.string(),

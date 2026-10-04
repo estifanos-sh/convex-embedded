@@ -107,9 +107,7 @@ export class View {
       if (error instanceof Refusal) return undefined;
       throw error;
     }
-    const arena = tail.checkpoint?.arena;
-    const stood = arena !== undefined && "build" in arena ? arena : undefined;
-    if (tail.checkpoint !== undefined && stood?.values === undefined) return undefined;
+    const stood = tail.checkpoint?.arena;
     const arenas = new Arena(ctx);
     const nodes = new Nodes(ctx, field, new Paths());
     const placed = await View.#answer(() => arenas.placements(field, tail.frames, nodes, tail));
@@ -120,8 +118,8 @@ export class View {
       stood === undefined
         ? { values: none, order: none }
         : {
-            values: arenas.read(field._id, stood.build, "values"),
-            order: arenas.read(field._id, stood.build, "order"),
+            values: arenas.read(field._id, "values"),
+            order: arenas.read(field._id, "order"),
           };
     const applied = await View.#answer(() =>
       nodes.settle(() =>

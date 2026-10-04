@@ -1,5 +1,3 @@
-import type { internal } from "../_generated/api";
-import { Reference } from "../../lib/reference";
 import {
   type Clock,
   ClockTrie,
@@ -18,8 +16,6 @@ import { encodeAuthored } from "../../merge/operation";
 import { record } from "../../lib/record";
 import { scalarKey } from "../../merge/state";
 import { Frame, ROOT, operationText } from "../../merge/frame";
-import { WIRE_BLOB_CHUNK_BYTES } from "../../contract/generated";
-import { Blobs } from "../blob";
 import { Finding, Tree, type TreeRead, type TreeUpdate } from "./tree";
 import { Held } from "./held";
 import { Lookup } from "./lookup";
@@ -28,10 +24,6 @@ import { Order, Unindexable } from "./order";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { hostedError } from "../../lib/error";
 import { inadmissible } from "../../merge/inadmissible";
-
-// By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
-// a replica runs this module in the browser.
-const ARENA_BUILD = Reference.make<typeof internal.protocol.arenaBuild>("protocol:arenaBuild");
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -52,11 +44,9 @@ export interface Placement {
   readonly context: Context;
 }
 
-/** The roots a checkpoint names: its build, each tree's top node digest, and its group count. */
+/** The roots a checkpoint names: each tree's top node digest, and its group count. */
 export interface ArenaRoot {
-  readonly build: string;
-  /** The values index; absent once a group carries what it does not keep. */
-  readonly values?: string;
+  readonly values: string;
   readonly causal: string;
   readonly count: number;
 }
@@ -79,17 +69,12 @@ export interface ArenaPage {
   readonly id?: Id<"arenaPages">;
 }
 
-/** A fold's arena: the root it publishes and the pages it writes, why it has none, or none due. */
-export type ArenaFold =
-  | {
-      readonly root: ArenaRoot;
-      readonly pages: ArenaPage[];
-      readonly removed: Id<"arenaPages">[];
-    }
-  | { readonly finding: string }
-  | { readonly absent: true };
-
-type Stood = Doc<"checkpoints">["arena"];
+/** A fold's arena: the root it publishes and the pages it writes. */
+export interface ArenaFold {
+  readonly root: ArenaRoot;
+  readonly pages: ArenaPage[];
+  readonly removed: Id<"arenaPages">[];
+}
 
 const DIGITS = /^(0|[1-9][0-9]*)$/;
 
@@ -107,15 +92,12 @@ const identity = (id: string) => {
   };
 };
 
-/** Bytes of history one rebuild step reads: more than any one frame, so a step always advances. */
-const BUILD_BYTES = 2 * 1024 * 1024;
-
 /**
- * The materialized-state index of one field (C2), derived from the history checkpoint that
- * names it, never read to serve and never authoritative. Each tree is a {@link Tree}: pages keyed by
- * position whose shape is a function of the set of entries alone, so every delivery order, fold
- * cadence and rebuild of one history publishes the same root. Pages are rows keyed by position, so
- * a fold reads its touched pages in a few ranges and rewrites them in place.
+ * The materialized state of one field (C2): what every read, replay and image answers from. Each
+ * fold applies its slice of the tail to it, so it is never rebuilt from history. Each tree is a
+ * {@link Tree}: pages keyed by position whose shape is a function of the set of entries alone, so
+ * every delivery order and fold cadence of one history publishes the same root. Pages are rows
+ * keyed by position, so a fold reads its touched pages in a few ranges and rewrites them in place.
  */
 export class Arena<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
@@ -284,24 +266,13 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return { digest: Tree.digest(bytes), bytes: bytes.slice().buffer };
   }
 
-  /** Whether two roots a checkpoint could name are the same arena. */
-  static same(this: void, left: Stood, right: Stood): boolean {
-    const spell = (stood: Stood) =>
-      stood === undefined
-        ? null
-        : "finding" in stood
-          ? [stood.finding]
-          : [stood.build, stood.values ?? null, stood.causal, stood.count];
-    return JSON.stringify(spell(left)) === JSON.stringify(spell(right));
-  }
-
   /**
    * The values index after the groups `placed` (in the order the field placed them, each with its
    * height) are applied: every cell, map key and set member keeps its live contributions — none a
    * retraction or a later contribution to the slot saw — every count its sum, every create and
    * ordered operation its own entry, and every sequence and text container its {@link Order}.
-   * `undefined` when a group carries what the index does not keep: a visibility group, or an
-   * ordering operation naming what its container's order does not hold.
+   * An ordering operation naming what its container's order does not hold, which admitted
+   * history never carries, is a broken invariant.
    */
   static async values(
     root: string,
@@ -312,7 +283,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     }[],
     read: { readonly values: TreeRead; readonly order: TreeRead },
     before = 0,
-  ): Promise<ArenaValues | undefined> {
+  ): Promise<ArenaValues> {
     const steps = new Map<string, ((held: string | undefined) => string | undefined)[]>();
     // A mark freezes its window where it is placed in the order, after what precedes it there.
     const marks = new Map<
@@ -454,7 +425,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         }
       }
     } catch (error) {
-      if (error instanceof Unindexable) return undefined;
+      if (error instanceof Unindexable)
+        throw hostedError("EMBEDDED_INVARIANT", `The arena cannot place ${error.message}.`);
       throw error;
     }
     const { pages, entries, places, walked } = await order.flush();
@@ -486,13 +458,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return { update, order: pages, walked };
   }
 
-  #range(fieldId: Id<"fields">, build: string, tree: ArenaTree, span?: readonly [string, string]) {
-    return this.ctx.db
-      .query("arenaPages")
-      .withIndex("by_fieldid_and_build_and_tree_and_position", (q) => {
-        const range = q.eq("fieldId", fieldId).eq("build", build).eq("tree", tree);
-        return span === undefined ? range : range.gte("position", span[0]).lte("position", span[1]);
-      });
+  #range(fieldId: Id<"fields">, tree: ArenaTree, span?: readonly [string, string]) {
+    return this.ctx.db.query("arenaPages").withIndex("by_fieldid_and_tree_and_position", (q) => {
+      const range = q.eq("fieldId", fieldId).eq("tree", tree);
+      return span === undefined ? range : range.gte("position", span[0]).lte("position", span[1]);
+    });
   }
 
   /** The container the operation `id` the values index holds belongs to, if it holds one. */
@@ -506,32 +476,27 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return authored.address === null ? ROOT : operationText(authored.address);
   }
 
-  /** Reads of one tree's pages in `build`. */
-  read(fieldId: Id<"fields">, build: string, tree: ArenaTree): TreeRead {
-    return this.#reader(fieldId, build, tree, new Map());
+  /** Reads of one tree's pages. */
+  read(fieldId: Id<"fields">, tree: ArenaTree): TreeRead {
+    return this.#reader(fieldId, tree, new Map());
   }
 
-  /** Point reads of the values tree `root` names in `build`. */
-  lookup(fieldId: Id<"fields">, build: string, root: string): Lookup {
-    return new Lookup(root, this.#reader(fieldId, build, "values", new Map()));
+  /** Point reads of the values tree `root` names. */
+  lookup(fieldId: Id<"fields">, root: string): Lookup {
+    return new Lookup(root, this.#reader(fieldId, "values", new Map()));
   }
 
-  /** The order index of `build`, read through `values`, its values tree. */
-  order(fieldId: Id<"fields">, build: string, values: Lookup): Order {
-    return new Order(values, this.#reader(fieldId, build, "order", new Map()));
+  /** The field's order index, read through `values`, its values tree. */
+  order(fieldId: Id<"fields">, values: Lookup): Order {
+    return new Order(values, this.#reader(fieldId, "order", new Map()));
   }
 
   /** A reader of one tree's leaves that remembers the row of every leaf it read. */
-  #reader(
-    fieldId: Id<"fields">,
-    build: string,
-    tree: ArenaTree,
-    rows: Map<string, Id<"arenaPages">>,
-  ): TreeRead {
+  #reader(fieldId: Id<"fields">, tree: ArenaTree, rows: Map<string, Id<"arenaPages">>): TreeRead {
     return async (ranges) => {
       const pages = new Map<string, ArrayBuffer>();
       for (const span of ranges) {
-        for (const page of await this.#range(fieldId, build, tree, span).collect()) {
+        for (const page of await this.#range(fieldId, tree, span).collect()) {
           pages.set(page.position, page.bytes);
           rows.set(page.position, page._id);
         }
@@ -541,106 +506,26 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The trees `root` names in `build` by their top nodes' digests — empty trees when there is no
-   * root yet — and the causal page the build holds.
-   */
-  async #stand(fieldId: Id<"fields">, build: string, root: Omit<ArenaRoot, "causal"> | undefined) {
-    const [causal] = await this.#range(fieldId, build, "root", ["causal", "causal"]).take(1);
-    return {
-      values: root === undefined ? Tree.empty : root.values,
-      count: root?.count ?? 0,
-      causal,
-    };
-  }
-
-  /**
-   * What `placed` (in delivery order) adds to the values index `stood` names, read through `read`,
-   * with its order pages; `undefined` where the values index stops. Throws a {@link Finding} when
-   * the trees disagree with the root.
+   * What `placed` (in delivery order) adds to the values index `root` names, read through `read`,
+   * with its order pages. Throws a {@link Finding} when the trees disagree with the root.
    */
   static async step(
     this: void,
-    stood: { readonly values?: string; readonly count: number },
+    stood: { readonly values: string; readonly count: number },
     placed: readonly Placement[],
     read: { readonly values: TreeRead; readonly order: TreeRead },
     nodes: Nodes,
-  ): Promise<ArenaValues | undefined> {
-    const values = stood.values;
-    if (values === undefined) return undefined;
-    return await nodes.settle(async () => await Arena.values(values, placed, read, stood.count));
-  }
-
-  /**
-   * The pages `frames` (in delivery order) add to the trees `root` names in `build`, and the root
-   * they publish, with `clock` as its causal page when given. Throws a {@link Finding} when the
-   * stored trees disagree with the root.
-   */
-  async #advance(
-    fieldId: Id<"fields">,
-    build: string,
-    root: Omit<ArenaRoot, "causal"> | undefined,
-    placed: readonly Placement[],
-    clock: ArrayBuffer | undefined,
-    nodes: Nodes,
-  ) {
-    const stood = await this.#stand(fieldId, build, root);
-    const rows = {
-      values: new Map<string, Id<"arenaPages">>(),
-      order: new Map<string, Id<"arenaPages">>(),
-    };
-    const values = await Arena.step(
-      stood,
-      placed,
-      {
-        values: this.#reader(fieldId, build, "values", rows.values),
-        order: this.#reader(fieldId, build, "order", rows.order),
-      },
-      nodes,
+  ): Promise<ArenaValues> {
+    return await nodes.settle(
+      async () => await Arena.values(stood.values, placed, read, stood.count),
     );
-    const pages: ArenaPage[] = [];
-    const removed: Id<"arenaPages">[] = [];
-    const page = (tree: ArenaTree, position: string, bytes: Uint8Array | ArrayBuffer) => {
-      const id = (tree === "root" ? stood.causal?._id : rows[tree].get(position)) ?? undefined;
-      pages.push({
-        tree,
-        position,
-        bytes: bytes instanceof Uint8Array ? bytes.slice().buffer : bytes,
-        ...(id === undefined ? {} : { id }),
-      });
-    };
-    const tree = (name: "values", update: TreeUpdate) => {
-      for (const [position, bytes] of update.written) page(name, position, bytes);
-      for (const position of update.removed) {
-        const id = rows[name].get(position);
-        if (id === undefined) throw new Finding(`arena page ${position} is missing`);
-        removed.push(id);
-      }
-    };
-    // Where the values index stops, no root names its pages any more, and collection takes them.
-    if (values !== undefined) {
-      tree("values", values.update);
-      for (const [position, bytes] of values.order) page("order", position, bytes);
-    }
-    const causal = clock === undefined ? undefined : Arena.causal(clock);
-    if (causal !== undefined) page("root", "causal", causal.bytes);
-    return {
-      root: {
-        build,
-        ...(values === undefined ? {} : { values: values.update.root }),
-        count: stood.count + placed.length,
-      },
-      causal: causal?.digest,
-      pages,
-      removed,
-    };
   }
 
   /**
-   * The arena a fold publishes beside its checkpoint: the one `checkpoint` names with the tail
-   * applied. A checkpoint without one (a restore's, or one holding a finding) has it rebuilt by
-   * {@link build}, so the fold publishes none; a field's first fold starts one from nothing. The
-   * tail's records are checked against the heights the push placed them at, and the causal page
-   * is the fold's own clock.
+   * The arena a fold publishes beside its checkpoint: the one `checkpoint` names (none before the
+   * field's first fold) with the tail applied, the tail's records checked against the heights the
+   * push placed them at, and the fold's own clock as its causal page. An arena that disagrees with
+   * itself is a broken invariant: nothing rebuilds it, since nothing else holds the field's state.
    */
   async fold(
     field: Doc<"fields">,
@@ -649,9 +534,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     placed: ReadonlyMap<string, bigint>,
     clock: ArrayBuffer,
   ): Promise<ArenaFold> {
-    const named = checkpoint?.arena;
-    const stood = named !== undefined && "build" in named ? named : undefined;
-    if (checkpoint !== undefined && stood === undefined) return { absent: true };
+    const stood = checkpoint?.arena;
     try {
       const nodes = new Nodes(this.ctx, field, new Paths());
       const placements = await this.placements(field, appended, nodes);
@@ -660,245 +543,73 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           throw new Finding(`arena record ${frame.group.id} disagrees with its placement`);
         }
       }
-      const advanced = await this.#advance(
-        field._id,
-        stood?.build ?? "0",
-        stood,
+      const [causalRow] = await this.#range(field._id, "root", ["causal", "causal"]).take(1);
+      const rows = {
+        values: new Map<string, Id<"arenaPages">>(),
+        order: new Map<string, Id<"arenaPages">>(),
+      };
+      const values = await Arena.step(
+        { values: stood?.values ?? Tree.empty, count: stood?.count ?? 0 },
         placements,
-        clock,
+        {
+          values: this.#reader(field._id, "values", rows.values),
+          order: this.#reader(field._id, "order", rows.order),
+        },
         nodes,
       );
-      if (advanced.causal === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", "A fold's arena names no causal page.");
+      const pages: ArenaPage[] = [];
+      const removed: Id<"arenaPages">[] = [];
+      const page = (tree: ArenaTree, position: string, bytes: Uint8Array | ArrayBuffer) => {
+        const id = (tree === "root" ? causalRow?._id : rows[tree].get(position)) ?? undefined;
+        pages.push({
+          tree,
+          position,
+          bytes: bytes instanceof Uint8Array ? bytes.slice().buffer : bytes,
+          ...(id === undefined ? {} : { id }),
+        });
+      };
+      for (const [position, bytes] of values.update.written) page("values", position, bytes);
+      for (const position of values.update.removed) {
+        const id = rows.values.get(position);
+        if (id === undefined) throw new Finding(`arena page ${position} is missing`);
+        removed.push(id);
+      }
+      for (const [position, bytes] of values.order) page("order", position, bytes);
+      const causal = Arena.causal(clock);
+      page("root", "causal", causal.bytes);
       return {
-        root: { ...advanced.root, causal: advanced.causal },
-        pages: advanced.pages,
-        removed: advanced.removed,
+        root: {
+          values: values.update.root,
+          causal: causal.digest,
+          count: (stood?.count ?? 0) + placements.length,
+        },
+        pages,
+        removed,
       };
     } catch (error) {
-      if (error instanceof Finding) return { finding: error.message };
+      if (error instanceof Finding)
+        throw hostedError("EMBEDDED_INVARIANT", `merge arena finding: ${error.message}`);
       throw error;
     }
   }
 
-  /** Write the pages an arena step computed: in place where it read a row, else new. */
-  async #apply(
+  /** Publish a fold's arena: its pages, in place where it read a row, else new. */
+  async write(
     this: Arena<MutationCtx>,
-    fieldId: Id<"fields">,
-    build: string,
-    pages: readonly ArenaPage[],
-    removed: readonly Id<"arenaPages">[],
-  ): Promise<void> {
-    for (const id of removed) await this.ctx.db.delete("arenaPages", id);
-    for (const page of pages) {
-      const row = { fieldId, build, tree: page.tree, position: page.position, bytes: page.bytes };
+    field: Doc<"fields">,
+    arena: ArenaFold,
+  ): Promise<ArenaRoot> {
+    for (const id of arena.removed) await this.ctx.db.delete("arenaPages", id);
+    for (const page of arena.pages) {
+      const row = {
+        fieldId: field._id,
+        tree: page.tree,
+        position: page.position,
+        bytes: page.bytes,
+      };
       if (page.id === undefined) await this.ctx.db.insert("arenaPages", row);
       else await this.ctx.db.replace("arenaPages", page.id, row);
     }
-  }
-
-  /**
-   * Publish a fold's arena: its pages, and the root the checkpoint it folded names. A checkpoint
-   * without one — its arena held a finding, or the fold stood on none — has one rebuilt.
-   */
-  async write(this: Arena<MutationCtx>, field: Doc<"fields">, arena: ArenaFold): Promise<Stood> {
-    if ("root" in arena) {
-      await this.#apply(field._id, arena.root.build, arena.pages, arena.removed);
-      return arena.root;
-    }
-    await this.schedule(field);
-    if (!("finding" in arena)) return undefined;
-    console.error(`merge arena finding: ${arena.finding}`);
-    return { finding: arena.finding };
-  }
-
-  /**
-   * Start the field's rebuild unless one is in flight. The marker is read and written in this
-   * transaction, so two schedules racing on one field serialize and one finds the other's.
-   */
-  async schedule(this: Arena<MutationCtx>, field: Doc<"fields">): Promise<void> {
-    const running = await this.ctx.db
-      .query("builds")
-      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
-      .first();
-    if (running !== null) return;
-    await this.ctx.db.insert("builds", {
-      fieldId: field._id,
-      offset: 0,
-      count: 0,
-    });
-    await this.ctx.scheduler.runAfter(0, ARENA_BUILD, { fieldId: field._id });
-  }
-
-  /**
-   * One bounded step of a field's rebuild: fold up to `budget` of its checkpoint's frames past the
-   * marker's offset into the build the marker names, then reschedule; once the build has caught up
-   * with the checkpoint, publish it there. A checkpoint's bytes are its frames in delivery order
-   * and only ever grow, so the build chases a checkpoint that folds keep extending. A build whose
-   * field was detached, or whose checkpoint has an arena, is abandoned
-   * to collection. Whether collection has pages to take: a published build leaves the old ones
-   * dead, and a step where the values index stops leaves its pages.
-   */
-  async build(
-    this: Arena<MutationCtx>,
-    field: Doc<"fields"> | null,
-    checkpoint: Doc<"checkpoints"> | undefined,
-    budget: number,
-  ): Promise<boolean> {
-    if (field === null) return false;
-    const marker = await this.ctx.db
-      .query("builds")
-      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
-      .first();
-    if (marker === null) return false;
-    const stood = checkpoint?.arena;
-    if (field.detached || checkpoint === undefined || (stood !== undefined && "build" in stood)) {
-      await this.ctx.db.delete("builds", marker._id);
-      return false;
-    }
-    const build = marker._id;
-    // A step places at least one group, so a marker that has placed none has no root yet.
-    const root =
-      marker.count === 0
-        ? undefined
-        : {
-            build,
-            ...(marker.values === undefined ? {} : { values: marker.values }),
-            count: marker.count,
-          };
-    try {
-      if (marker.offset === checkpoint.bytes) {
-        const advanced = await this.#advance(
-          field._id,
-          build,
-          root,
-          [],
-          checkpoint.clock,
-          new Nodes(this.ctx, field, new Paths()),
-        );
-        await this.#apply(field._id, build, advanced.pages, advanced.removed);
-        if (advanced.causal === undefined)
-          throw hostedError("EMBEDDED_INVARIANT", "A published arena names no causal page.");
-        await this.ctx.db.patch("checkpoints", checkpoint._id, {
-          arena: { ...advanced.root, causal: advanced.causal },
-        });
-        await this.ctx.db.delete("builds", marker._id);
-        return true;
-      }
-      const remaining = checkpoint.bytes - marker.offset;
-      const frames: Frame[] = [];
-      let at = 0;
-      // One chunk usually holds the step's frames; a longer read is spent only when it does not.
-      for (let length = Math.min(WIRE_BLOB_CHUNK_BYTES, remaining); ; length *= 2) {
-        const bytes = await new Blobs(this.ctx).range(
-          checkpoint.blobId,
-          marker.offset,
-          Math.min(length, BUILD_BYTES, remaining),
-        );
-        frames.length = 0;
-        at = 0;
-        let spent = 0;
-        while (spent < budget && at + 4 <= bytes.length) {
-          const size = new DataView(bytes.buffer, bytes.byteOffset + at).getUint32(0, false);
-          if (at + 4 + size > bytes.length) break;
-          const frame = Frame.decode(bytes.subarray(at + 4, at + 4 + size));
-          frames.push(frame);
-          spent += Arena.weight(frame);
-          at += 4 + size;
-        }
-        if (spent >= budget || bytes.length >= Math.min(BUILD_BYTES, remaining)) break;
-      }
-      if (frames.length === 0)
-        throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint holds a truncated frame.");
-      const nodes = new Nodes(this.ctx, field, new Paths());
-      const advanced = await this.#advance(
-        field._id,
-        build,
-        root,
-        await this.placements(field, frames, nodes),
-        undefined,
-        nodes,
-      );
-      await this.#apply(field._id, build, advanced.pages, advanced.removed);
-      await this.ctx.db.patch("builds", marker._id, {
-        offset: marker.offset + at,
-        values: advanced.root.values,
-        count: advanced.root.count,
-      });
-      await this.ctx.scheduler.runAfter(0, ARENA_BUILD, { fieldId: field._id });
-      return root?.values !== undefined && advanced.root.values === undefined;
-    } catch (error) {
-      if (!(error instanceof Finding)) throw error;
-      console.error(`merge arena finding: ${error.message}`);
-      await this.ctx.db.delete("builds", marker._id);
-      return false;
-    }
-  }
-
-  /**
-   * One bounded step of collecting a field's dead arena pages: those of every build but the one
-   * its current checkpoint names, the one a rebuild in flight writes, and the one a first fold
-   * starts, and the values and order pages of a live build whose values index stopped. At most
-   * `limit` rows a call; `isDone` once none remain.
-   */
-  async collect(
-    this: Arena<MutationCtx>,
-    field: Doc<"fields">,
-    current: Doc<"checkpoints"> | undefined,
-    limit: number,
-  ): Promise<{ deleted: number; isDone: boolean }> {
-    const marker = await this.ctx.db
-      .query("builds")
-      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
-      .first();
-    const stood = current?.arena;
-    const live = new Set<string>([
-      ...(stood !== undefined && "build" in stood ? [stood.build] : []),
-      ...(marker === null ? [] : [marker._id]),
-      ...(current === undefined ? ["0"] : []),
-    ]);
-    const stopped = [
-      ...(stood !== undefined && "build" in stood && stood.values === undefined
-        ? [stood.build]
-        : []),
-      ...(marker !== null && marker.count > 0 && marker.values === undefined ? [marker._id] : []),
-    ];
-    let deleted = 0;
-    for (const build of stopped) {
-      for (const tree of ["values", "order"] as const) {
-        const dead = await this.#range(field._id, build, tree).take(limit - deleted + 1);
-        for (const held of dead.slice(0, limit - deleted)) {
-          await this.ctx.db.delete("arenaPages", held._id);
-        }
-        if (dead.length > limit - deleted) return { deleted: limit, isDone: false };
-        deleted += dead.length;
-      }
-    }
-    let after: string | undefined;
-    for (;;) {
-      const next = await this.ctx.db
-        .query("arenaPages")
-        .withIndex("by_fieldid_and_build_and_tree_and_position", (q) =>
-          after === undefined
-            ? q.eq("fieldId", field._id)
-            : q.eq("fieldId", field._id).gt("build", after),
-        )
-        .first();
-      if (next === null) return { deleted, isDone: true };
-      after = next.build;
-      if (live.has(next.build)) continue;
-      if (deleted >= limit) return { deleted, isDone: false };
-      const dead = await this.ctx.db
-        .query("arenaPages")
-        .withIndex("by_fieldid_and_build_and_tree_and_position", (q) =>
-          q.eq("fieldId", field._id).eq("build", next.build),
-        )
-        .take(limit - deleted + 1);
-      for (const held of dead.slice(0, limit - deleted)) {
-        await this.ctx.db.delete("arenaPages", held._id);
-      }
-      if (dead.length > limit - deleted) return { deleted: limit, isDone: false };
-      deleted += dead.length;
-    }
+    return arena.root;
   }
 }

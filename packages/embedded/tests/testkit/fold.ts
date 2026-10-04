@@ -384,28 +384,6 @@ const widest = (executions: readonly Cost[]) =>
     {},
   );
 
-/** Drop the arena the field's newest checkpoint names and schedule its rebuild. */
-export async function drop(host: Host, at: Address): Promise<void> {
-  const fieldId = await host.fieldId(at);
-  await host.convex.run(async (ctx) => {
-    const [checkpoint] = await ctx.db
-      .query("checkpoints")
-      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
-      .order("desc")
-      .take(1);
-    const field = await ctx.db.get("fields", fieldId);
-    if (checkpoint === undefined || field === null) throw new Error("checkpoint missing");
-    await ctx.db.patch("checkpoints", checkpoint._id, { arena: undefined });
-    await new Arena(ctx).schedule(field);
-  });
-}
-
-/** Drop the arena the field's newest checkpoint names and run its rebuild to the end. */
-async function rebuild(host: Host, at: Address): Promise<Cost[]> {
-  await drop(host, at);
-  return await host.rebuild(at);
-}
-
 /**
  * The limits certification folds 16k entries, which takes minutes; the development loop
  * (`tool validate --dev`, `EMBEDDED_CERTIFY=0`) runs the same checks at a tenth of that.
@@ -413,12 +391,11 @@ async function rebuild(host: Host, at: Address): Promise<Cost[]> {
 const ENTRIES = process.env.EMBEDDED_CERTIFY === "0" ? 1_600 : 16_000;
 
 /**
- * Register one kind's limits certification: at `ENTRIES` entries every fold and rebuild execution
- * stays under Convex's limits and flat, and the rebuild publishes the root the folds built. One
- * file per kind, so the kinds certify in parallel.
+ * Register one kind's limits certification: at `ENTRIES` entries every fold execution stays under
+ * Convex's limits and flat. One file per kind, so the kinds certify in parallel.
  */
 export function certify(kind: Kind): void {
-  test(`at ${ENTRIES} ${kind} entries every fold and rebuild execution stays under Convex's limits and flat, and the rebuild publishes the root the folds built`, async () => {
+  test(`at ${ENTRIES} ${kind} entries every fold execution stays under Convex's limits and flat`, async () => {
     vi.useFakeTimers();
     await hegel.testAsync(async (tc) => {
       const at: Address = { table: "projects", rowId: `projects:${kind}`, field: "board" };
@@ -436,8 +413,6 @@ export function certify(kind: Kind): void {
       for (const execution of [...seeded, ...folded]) flat([execution.read, execution.write]);
       const built = await host.arena(at);
       await equivalent(host, at, workload.writer.kind);
-      const steps = await rebuild(host, at);
-      flat(steps);
       console.log(
         JSON.stringify({
           kind,
@@ -446,16 +421,9 @@ export function certify(kind: Kind): void {
           pages: built.live,
           read: widest([...seeded, ...folded].map((each) => each.read)),
           write: widest([...seeded, ...folded].map((each) => each.write)),
-          rebuild: { steps: steps.length, step: widest(steps) },
         }),
       );
-      expect(steps.length).toBeGreaterThan(1);
-      const rebuilt = await host.arena(at);
-      if (built.root === undefined || !("build" in built.root)) throw new Error("arena missing");
-      const { values, causal, count } = built.root;
-      expect(values).toBeDefined();
-      expect(rebuilt.root).toMatchObject({ values, causal, count });
-      expect(rebuilt.values).toEqual(built.values);
+      expect(built.root).toBeDefined();
     }, settings(1));
     vi.useRealTimers();
   }, 3_600_000); // observations alike; the harness's reads are indexed. // State materializes 16k text scalars in minutes, in the equivalence check and the arena's

@@ -110,9 +110,7 @@ test.each(sizes)(
       folds += 1;
       bytesRead += read.cost.bytesRead;
       decoded += decode.mock.calls.length;
-      const arena = read.result?.arena;
-      if (arena !== undefined && "finding" in arena) throw new Error(arena.finding);
-      const pages = arena !== undefined && "root" in arena ? arena.pages : [];
+      const pages = read.result?.arena.pages ?? [];
       widest = {
         bytesRead: Math.max(widest.bytesRead, read.cost.bytesRead),
         decoded: Math.max(widest.decoded, decode.mock.calls.length),
@@ -553,7 +551,7 @@ test("a blob stored without its digest state has it derived once by the fold tha
   expect(folded.pages).toBe(true);
 });
 
-test("an arena is rebuilt where it is missing, and a corrupt page is a finding the rebuild repairs", async () => {
+test("a corrupt arena page is a typed invariant, and the fold it stops writes nothing", async () => {
   const at: Address = { table: "documents", rowId: "documents:arena", field: "body" };
   const host = new Host();
   const authors = [
@@ -567,39 +565,20 @@ test("an arena is rebuilt where it is missing, and a corrupt page is a finding t
       expect((await host.push([await author.next()])).result.outcome).toBe("applied");
     }
   };
-  const fold = async () =>
-    await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
-  const canonical = () => ({
+  await grow(96);
+  await host.fold(at);
+  const folded = await stored(host, at);
+  expect(folded.arena.root).toMatchObject({
     count: placement(authors.flatMap((author) => author.frames)).length,
   });
-  await grow(96);
-  await fold();
-  let folded = await stored(host, at);
-  expect(folded.arena.root).toMatchObject(canonical());
 
-  // A checkpoint without an arena (a restore's, or one whose arena was lost) has its next fold
-  // schedule a rebuild, which publishes onto the checkpoint it catches up with.
+  // Nothing rebuilds the arena from history: a corrupt leaf on the next fold's path stops that
+  // fold with an invariant, and the field keeps the checkpoint and arena it stood on.
   await host.convex.run(async (ctx) => {
-    await ctx.db.patch("checkpoints", folded.checkpoint._id, { arena: undefined });
-  });
-  await grow(8);
-  await fold();
-  expect((await stored(host, at)).arena.root).toBeUndefined();
-  await host.folds();
-  folded = await stored(host, at);
-  expect(folded.arena.root).toMatchObject(canonical());
-  expect(folded.arena.values).toEqual(folded.canonical.table);
-  expect(await host.failed()).toEqual([]);
-
-  // A corrupt leaf on the next fold's path is a finding: recorded, never trusted, and the fold's
-  // history checkpoint is unaffected; the rebuild it schedules repairs the arena.
-  await host.convex.run(async (ctx) => {
-    const root = folded.arena.root;
-    if (root === undefined || "finding" in root) throw new Error("arena missing");
     const pages = await ctx.db
       .query("arenaPages")
-      .withIndex("by_fieldid_and_build_and_tree_and_position", (q) =>
-        q.eq("fieldId", folded.checkpoint.fieldId).eq("build", root.build).eq("tree", "values"),
+      .withIndex("by_fieldid_and_tree_and_position", (q) =>
+        q.eq("fieldId", folded.checkpoint.fieldId).eq("tree", "values"),
       )
       .collect();
     for (const page of pages) {
@@ -608,23 +587,17 @@ test("an arena is rebuilt where it is missing, and a corrupt page is a finding t
       await ctx.db.patch("arenaPages", page._id, { bytes: bytes.buffer });
     }
   });
-  await grow(8);
-  await fold();
-  folded = await stored(host, at);
-  expect(folded.arena.root).toMatchObject({ finding: expect.stringMatching(/corrupt/) });
-  expect(new Uint8Array(folded.bytes)).toEqual(
-    new Uint8Array(folded.canonical.bytes ?? new ArrayBuffer(0)),
+  await grow(32);
+  await expect(host.fold(at)).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
+  const after = await host.convex.run(async (ctx) =>
+    ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", folded.checkpoint.fieldId))
+      .collect(),
   );
-  await host.folds();
-  folded = await stored(host, at);
-  expect(folded.arena.root).toMatchObject(canonical());
-  await grow(8);
-  await fold();
-  folded = await stored(host, at);
-  expect(folded.arena.root).toMatchObject(canonical());
-  // Collection takes every build but the live one.
-  await host.folds();
-  expect((await stored(host, at)).arena.pages).toBe(folded.arena.live);
+  expect(after.map(({ _id, arena }) => ({ _id, arena }))).toEqual([
+    { _id: folded.checkpoint._id, arena: folded.checkpoint.arena },
+  ]);
 });
 
 test("a fold keeps an operation past one entry in pieces, writing what it folds", async () => {
@@ -677,14 +650,14 @@ test("a folded arena keeps the state, flat at 1x and 10x the history behind it",
     await host.fold(at);
     await host.folds();
     const { root } = await host.arena(at);
-    if (root === undefined || !("build" in root)) throw new Error("the fold published no arena");
+    if (root === undefined) throw new Error("the fold published no arena");
     return await host.convex.run(async (ctx) => {
       const fieldId = await host.fieldIdIn(ctx, at);
       const tree = async (name: "values" | "order" | "root") => {
         const pages = await ctx.db
           .query("arenaPages")
-          .withIndex("by_fieldid_and_build_and_tree_and_position", (q) =>
-            q.eq("fieldId", fieldId).eq("build", root.build).eq("tree", name),
+          .withIndex("by_fieldid_and_tree_and_position", (q) =>
+            q.eq("fieldId", fieldId).eq("tree", name),
           )
           .collect();
         return {

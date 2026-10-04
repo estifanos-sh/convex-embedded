@@ -911,21 +911,20 @@ A fold execution folds whole commits of a field's tail until it has spent `FOLD_
 remains: it reads and writes the arena leaves one slice touches, never the whole field. A push
 schedules one when a group lands at a `FOLD_EVERY_HEIGHT` multiple or carries
 `FOLD_OPERATIONS / FOLD_EVERY_HEIGHT` operations, so one writer's unfolded tail stays under the
-budget. The arena a checkpoint names is
-derived and never served: its pages are keyed by tree position (a prefix of the key's hash bits),
+budget. The arena a checkpoint names is the field's state, and nothing else holds it: every fold
+applies its slice to it, and it is never rebuilt from history. Its pages are keyed by tree position (a prefix of the key's hash bits),
 and a leaf splits while it holds more than `LEAF_ENTRIES` entries or `LEAF_BYTES` and merges into
 its parent once that fits, so the tree's shape and root are a function of the indexed set alone.
 Its directory is paged the same way: a node every `STRIDE` bits of position names the leaves and
 child nodes within its span by digest and subtree totals, and the root is the top node's digest,
 so no page grows with the tree and a slot read loads one node per stride and one leaf. A fold
 reads the nodes and leaves its changed keys reach in at most `RANGES` index ranges a round and
-writes them by the ids it read. A checkpoint without an arena (one whose arena held a finding) is
-rebuilt by a resumable pass over its frames in slices of the same budget (`protocol.arenaBuild`,
-one `builds` marker per field) and published onto the checkpoint it catches up with.
+writes them by the ids it read. A page that does not digest to the name its node gives it is an
+`EMBEDDED_INVARIANT` that stops the fold, which writes nothing (`tests/server/fold-cost.ts`).
 
 The arena's values index covers all seven kinds, and at every fold cut it reads as `State`
 materializes the history that cut folded: the same table, active containers only, whatever the
-delivery order, fold cadence, or rebuild. It holds one entry per slot a group can change: a cell,
+delivery order or fold cadence. It holds one entry per slot a group can change: a cell,
 a map key, or a set member holds its live contributions (none a retraction or a later contribution
 to the slot saw); a count its sum; a container create and every sequence, text and tree operation
 its own entry, and a mark one in its text's scope (`["mark", text, mark]`) with its author's
@@ -934,8 +933,8 @@ height, and a read replays the entries through the one `State`, never a second f
 operation's bytes past `INLINE` hex characters are kept in pieces beside its entry
 (`["bytes", operation, index]`), so an entry stays small however many contributions a slot holds
 or however large one is, and a contribution its slot drops takes its pieces with it
-(`tests/storage/pieces.ts`). A group the index cannot keep (an ordering operation naming an item
-its container's order does not hold) leaves the index absent for that build rather than wrong.
+(`tests/storage/pieces.ts`). An ordering operation naming an item its container's order does not
+hold, which admitted history never carries, is an `EMBEDDED_INVARIANT` rather than a wrong index.
 
 Beside it, every sequence and text container keeps its walk order (`Order`): its placements and
 text runs in the order `State` walks them, in `order` pages that form a B-tree over rank. An item

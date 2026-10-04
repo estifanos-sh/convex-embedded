@@ -325,7 +325,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const arena = await new Arena(this.ctx).fold(field, checkpoint, frames, heights, clock);
     return {
       arena,
-      stood: checkpoint?.arena ?? null,
       base: blob && state ? { blobId: blob._id, from, state } : null,
       rest: rest.buffer,
       clock,
@@ -422,8 +421,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Write the folded checkpoint over the one it read, unless another fold moved the field first or
-   * a rebuild published an arena onto it since: whether it wrote.
+   * Write the folded checkpoint over the one it read, unless another fold moved the field first:
+   * whether it wrote.
    */
   async foldWrite(
     this: Fields<MutationCtx>,
@@ -437,14 +436,12 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       state: ArrayBuffer;
       clock: ArrayBuffer;
       arena: ArenaFold;
-      stood: Checkpoint["arena"] | null;
     },
   ): Promise<boolean> {
     const field = await this.ctx.db.get("fields", args.fieldId);
     if (!field || field.detached) return false;
     const current = await this.checkpoint(field);
     if ((current?._id ?? null) !== args.supersedes) return false;
-    if (!Arena.same(current?.arena, args.stood ?? undefined)) return false;
     const retention = new Retention(this.ctx);
     // A superseded checkpoint someone still reads stays, so its blob is shared, never rewritten.
     const kept = current !== undefined && (await retention.protects(current));
@@ -455,13 +452,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     );
     if (blobId === null) return false;
     const arena = await new Arena(this.ctx).write(field, args.arena);
-    const stopped =
-      current?.arena !== undefined &&
-      "build" in current.arena &&
-      current.arena.values !== undefined &&
-      arena !== undefined &&
-      "build" in arena &&
-      arena.values === undefined;
     const bytes =
       args.from * WIRE_BLOB_CHUNK_BYTES +
       args.chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0);
@@ -476,31 +466,19 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       bytes,
       hash: args.hash,
       clock: args.clock,
-      ...(arena === undefined ? {} : { arena }),
+      arena,
       ...image,
     });
     if (Fields.#due({ bytes, ...image })) {
       await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId: field._id });
     }
-    // It stays for collection to take once released, as do the values pages of an index that
-    // stopped here.
+    // It stays for collection to take once released.
     if (current && !kept) {
       const superseded = await this.ctx.db.get("blobs", current.blobId);
       await this.checkpointRemove(current, (superseded?.chunks ?? 0) + 2);
     }
-    if (kept || stopped) await retention.schedule(field._id);
+    if (kept) await retention.schedule(field._id);
     return true;
-  }
-
-  /** One bounded step of the field's arena rebuild; a published arena leaves the old builds dead. */
-  async build(this: Fields<MutationCtx>, fieldId: Id<"fields">): Promise<void> {
-    const field = await this.ctx.db.get("fields", fieldId);
-    const checkpoint = field === null ? undefined : await this.checkpoint(field);
-    // A step reads and rewrites its pages in one mutation, where a fold spends two: half the budget.
-    if (await new Arena(this.ctx).build(field, checkpoint, FOLD_OPERATIONS / 2)) {
-      await new Retention(this.ctx).schedule(fieldId);
-      await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId });
-    }
   }
 
   /**
@@ -519,17 +497,14 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   /**
    * Write the state image of the field at its current checkpoint when one is due, read off the
    * checkpoint's arena values and the clock it stores: each actor's latest group with its height
-   * and the context it stood on, and those contexts' tries whole. A checkpoint whose arena cannot
-   * answer (a rebuild in flight, a finding) gets none until it can; a group row naming no context
-   * root leaves the field to its history.
+   * and the context it stood on, and those contexts' tries whole.
    */
   async image(this: Fields<MutationCtx>, fieldId: Id<"fields">): Promise<void> {
     const field = await this.ctx.db.get("fields", fieldId);
     if (!field || field.detached) return;
     const checkpoint = await this.checkpoint(field);
     if (checkpoint === undefined || !Fields.#due(checkpoint)) return;
-    const arena = checkpoint.arena;
-    if (arena === undefined || !("build" in arena) || arena.values === undefined) return;
+    const { arena } = checkpoint;
     const lineage = unhex(await this.canonical(field));
     const nodes = new Nodes(this.ctx, field, new Paths());
     const clock = Clock.decode(checkpoint.clock, lineage, []);
@@ -541,14 +516,12 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       const group = await this.ctx.db
         .query("groups")
         .withIndex("by_fieldid_and_groupid", (q) =>
-          q
-            .eq("fieldId", field._id)
-
-            .eq("groupId", `${hex(leaf.actor)}:${leaf.counter}`),
+          q.eq("fieldId", field._id).eq("groupId", `${hex(leaf.actor)}:${leaf.counter}`),
         )
         .unique();
       const root = group?.root;
-      if (root === undefined) return;
+      if (root === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "A placed group's row names no context root.");
       facts.push({
         actor: leaf.actor,
         counter: leaf.counter,
@@ -571,7 +544,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const bytes = await Image.encode({
       lineage,
       root: arena.values,
-      read: new Arena(this.ctx).read(field._id, arena.build, "values"),
+      read: new Arena(this.ctx).read(field._id, "values"),
       facts,
       contexts,
       nodes: [...bodies.values()],
@@ -648,7 +621,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       bytes: number;
       hash: string;
       clock: ArrayBuffer;
-      arena?: Checkpoint["arena"];
+      arena: Checkpoint["arena"];
       imageBlobId?: Id<"blobs">;
       image?: Checkpoint["image"];
     },

@@ -24,13 +24,12 @@ describe("the component answers every failure with a typed code", () => {
       await host.edit(views, "count", (editor) => editor.add({ delta: 1n }));
     }
     await host.folds();
+    // A read renders from the arena alone, so a page that no longer digests to its name breaks it.
     await host.convex.run(async (ctx) => {
-      for (const chunk of await ctx.db.query("chunks").collect()) {
-        await ctx.db.patch(chunk._id, { ordinal: chunk.ordinal + 1 });
-      }
-      // The arena's view reads no chunk, so without its arena the read folds them.
-      for (const checkpoint of await ctx.db.query("checkpoints").collect()) {
-        await ctx.db.patch(checkpoint._id, { arena: undefined });
+      for (const page of await ctx.db.query("arenaPages").collect()) {
+        const bytes = new Uint8Array(page.bytes.slice(0));
+        bytes[3] = (bytes[3] ?? 0) ^ 1;
+        await ctx.db.patch(page._id, { bytes: bytes.buffer });
       }
     });
     await expect(

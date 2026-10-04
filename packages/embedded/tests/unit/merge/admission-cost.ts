@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { describe, expect, test } from "vitest";
 
 import { Blobs } from "../../../src/component/blob";
+import { Tree } from "../../../src/component/merge/tree";
 import { commit } from "../../../src/component/protocol";
 import { Admission } from "../../../src/component/merge/admission";
 import { FieldEngine, rootKind, type MergeKind } from "../../../src/component/merge/engine";
@@ -207,6 +208,8 @@ async function seeded({ kind, history }: Case) {
     bytes: snapshot.byteLength,
     hash,
     clock: engine.exportClock(),
+    // Admission reads group rows and stored contexts, never the arena.
+    arena: { values: Tree.empty, causal: Tree.empty, count: history.length },
   });
   store.beginCommit();
   return { store, ctx, engine, carrier };

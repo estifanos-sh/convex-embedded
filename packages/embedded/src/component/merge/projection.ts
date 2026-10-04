@@ -35,15 +35,10 @@ export class Projection {
       if (error instanceof Refusal) return undefined;
       throw error;
     }
-    const arena = tail.checkpoint?.arena;
-    const stood = arena !== undefined && "build" in arena ? arena : undefined;
-    if (tail.checkpoint !== undefined && stood?.values === undefined) return undefined;
     const arenas = new Arena(ctx);
-    const build = stood?.build ?? "0";
     const order = arenas.order(
       field._id,
-      build,
-      arenas.lookup(field._id, build, stood?.values ?? Tree.empty),
+      arenas.lookup(field._id, tail.checkpoint?.arena.values ?? Tree.empty),
     );
     const applied = await Projection.#read(async () => {
       for (const { group } of tail.frames) {

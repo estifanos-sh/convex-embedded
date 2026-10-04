@@ -4,7 +4,6 @@ import { hostedError } from "../lib/error";
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
 import { Blobs } from "./blob";
-import { Arena } from "./merge/arena";
 import { Fields } from "./merge/field";
 import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
 import type { Doc, Id, MutationCtx } from "./server";
@@ -222,14 +221,7 @@ export class Retention {
     if ((await this.#checkpoints(field, spent)) === "starved") {
       return this.#result(limit, spent, false);
     }
-    if (spent.budget <= 0) return this.#result(limit, spent, false);
-    const arena = await new Arena(this.ctx).collect(
-      field,
-      await this.#fields.checkpoint(field),
-      spent.budget,
-    );
-    spent.budget -= arena.deleted;
-    return this.#result(limit, spent, arena.isDone);
+    return this.#result(limit, spent, spent.budget > 0);
   }
 
   /**

@@ -3,7 +3,7 @@ import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
 import { FOLD_OPERATIONS } from "../../src/component/merge/field";
-import { BUCKETS, drop, encoder, equivalent, KINDS, unfolded, Workload } from "../testkit/fold";
+import { BUCKETS, encoder, equivalent, KINDS, unfolded, Workload } from "../testkit/fold";
 import { Host, type Address, type FoldWrite } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 
@@ -47,16 +47,16 @@ class Twin extends Host {
   }
 }
 
-/** The arena's published root, without the build that wrote it, and what it reads. */
+/** The arena's published root and what it reads. */
 function whole(arena: Awaited<ReturnType<Host["arena"]>>) {
   const root = arena.root;
-  if (root === undefined || !("build" in root)) throw new Error("arena missing");
+  if (root === undefined) throw new Error("arena missing");
   const { values, causal, count } = root;
   return { values, causal, count, viewed: arena.values };
 }
 
 test.each(KINDS)(
-  "a %s fold or rebuild killed before its commit leaves the whole root it stood on, and resuming reaches the uninterrupted one",
+  "a %s fold killed before its commit leaves the whole root it stood on, and resuming reaches the uninterrupted one",
   async (kind) => {
     vi.useFakeTimers();
     await hegel.testAsync(async (tc) => {
@@ -75,26 +75,21 @@ test.each(KINDS)(
       await reference.fold(at);
       const uninterrupted = whole(await reference.arena(at));
 
-      const cuts = { fold: 0, build: 0 };
-      const survives = async (execution: "fold" | "build") => {
+      let cuts = 0;
+      const survives = async () => {
         const before = await host.arena(at);
-        const due = await host.kill(at, execution);
+        const due = await host.kill(at);
         expect(await host.arena(at)).toEqual(before);
-        if (due) cuts[execution] += 1;
+        if (due) cuts += 1;
         return due;
       };
-      while (await survives("fold")) {
+      while (await survives()) {
         await equivalent(host, at, workload.writer.kind);
         await host.fold(at, 1);
       }
       expect(whole(await host.arena(at))).toEqual(uninterrupted);
       await equivalent(host, at, workload.writer.kind);
-
-      await drop(host, at);
-      while (await survives("build")) await host.rebuild(at, 1);
-      expect(whole(await host.arena(at))).toEqual(uninterrupted);
-      expect(cuts.fold).toBeGreaterThan(0);
-      expect(cuts.build).toBeGreaterThan(0);
+      expect(cuts).toBeGreaterThan(0);
       console.log(JSON.stringify({ kind, cuts }));
     }, settings(3));
     vi.useRealTimers();
@@ -104,11 +99,10 @@ test.each(KINDS)(
 /**
  * A fold write whose response was lost is delivered again with the same arguments, right after
  * it committed or after the next one did: the replay changes nothing (no checkpoint, arena page,
- * blob, build marker or scheduled fold), and the field folds on to the root it reaches running
- * each write once. A rebuild that published is delivered once more and changes nothing either.
+ * blob or scheduled fold), and the field folds on to the root it reaches running each write once.
  */
 test.each(KINDS)(
-  "a %s fold write or rebuild step delivered again after it committed changes nothing",
+  "a %s fold write delivered again after it committed changes nothing",
   async (kind) => {
     // Scheduled folds run only when the law runs them, so each snapshot is the law's alone.
     vi.useFakeTimers();
@@ -143,13 +137,6 @@ test.each(KINDS)(
       expect(delivered.length).toBeGreaterThan(0);
       expect(whole(await host.arena(at))).toEqual(uninterrupted);
       await equivalent(host, at, workload.writer.kind);
-
-      await drop(host, at);
-      expect((await host.rebuild(at)).length).toBeGreaterThan(0);
-      const published = await host.tables();
-      await host.step(at);
-      expect(await host.tables()).toEqual(published);
-      expect(whole(await host.arena(at))).toEqual(uninterrupted);
       console.log(JSON.stringify({ kind, folds: delivered.length, lates }));
     }, settings(3));
     vi.useRealTimers();

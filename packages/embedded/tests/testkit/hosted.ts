@@ -194,7 +194,6 @@ export class Host {
     fieldId: Id<"fields">,
     folded: NonNullable<FunctionReturnType<typeof internal.protocol.foldRead>>,
   ) {
-    if ("finding" in folded.arena) throw new Error(folded.arena.finding);
     return {
       fieldId,
       throughCursor: folded.through,
@@ -203,41 +202,25 @@ export class Host {
       ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
       clock: folded.clock,
       arena: folded.arena,
-      stood: folded.stood,
     };
   }
 
   /**
-   * Run the field's next fold execution, or its arena rebuild's next step, and kill it inside its
-   * transaction once it has written everything, as a process dying before the commit would; false
-   * when none is due. Nothing a killed execution wrote commits.
+   * Run the field's next fold execution and kill it inside its transaction once it has written
+   * everything, as a process dying before the commit would; false when none is due. Nothing a
+   * killed execution wrote commits.
    */
-  async kill(at: Address, execution: "fold" | "build"): Promise<boolean> {
+  async kill(at: Address): Promise<boolean> {
     const fieldId = await this.fieldId(at);
-    let run: ((ctx: GenericMutationCtx<DataModel>) => Promise<unknown>) | undefined;
-    if (execution === "fold") {
-      const folded = await this.convex.run((ctx) =>
-        ctx.runQuery(internal.protocol.foldRead, { fieldId }),
-      );
-      if (folded !== null) {
-        const args = await this.#folded(fieldId, folded);
-        run = (ctx) => ctx.runMutation(internal.protocol.foldWrite, args);
-      }
-    } else {
-      const running = await this.convex.run(async (ctx) =>
-        ctx.db
-          .query("builds")
-          .withIndex("by_fieldid", (q) => q.eq("fieldId", fieldId))
-          .first(),
-      );
-      if (running !== null)
-        run = (ctx) => ctx.runMutation(internal.protocol.arenaBuild, { fieldId });
-    }
-    if (run === undefined) return false;
+    const folded = await this.convex.run((ctx) =>
+      ctx.runQuery(internal.protocol.foldRead, { fieldId }),
+    );
+    if (folded === null) return false;
+    const args = await this.#folded(fieldId, folded);
     const killed = "killed before its commit";
     const outcome = await this.convex
       .run(async (ctx) => {
-        await run(ctx);
+        await ctx.runMutation(internal.protocol.foldWrite, args);
         throw new Error(killed);
       })
       .catch((error: unknown) => error);
@@ -257,12 +240,6 @@ export class Host {
   /** Delivers one fold write; whether it wrote. */
   async write(args: FoldWrite): Promise<boolean> {
     return await this.convex.run((ctx) => ctx.runMutation(internal.protocol.foldWrite, args));
-  }
-
-  /** Delivers one step of the field's arena rebuild. */
-  async step(at: Address): Promise<void> {
-    const fieldId = await this.fieldId(at);
-    await this.convex.run((ctx) => ctx.runMutation(internal.protocol.arenaBuild, { fieldId }));
   }
 
   /** Every document of every component table, and every scheduled function, by table. */
@@ -290,26 +267,6 @@ export class Host {
     return held;
   }
 
-  /** Every step of the field's arena rebuild, each measured under this host's limits. */
-  async rebuild(at: Address, limit = Number.POSITIVE_INFINITY): Promise<Cost[]> {
-    const fieldId = await this.fieldId(at);
-    const steps: Cost[] = [];
-    while (steps.length < limit) {
-      const running = await this.convex.run(async (ctx) =>
-        ctx.db
-          .query("builds")
-          .withIndex("by_fieldid", (q) => q.eq("fieldId", fieldId))
-          .first(),
-      );
-      if (running === null) return steps;
-      const step = await this.measure((ctx) =>
-        ctx.runMutation(internal.protocol.arenaBuild, { fieldId }),
-      );
-      steps.push(step.cost);
-    }
-    return steps;
-  }
-
   /** The scheduled functions that failed, by name. */
   async failed(): Promise<string[]> {
     return await this.convex.run(async (ctx) =>
@@ -322,21 +279,20 @@ export class Host {
   /**
    * The arena the field's newest checkpoint names, read whole and certified — every page checked
    * against the node naming it, and the tree's shape against its entries — beside the count of
-   * every page the field holds; `undefined` for a checkpoint without one. Each tree and each slice
-   * of the count is read in its own transaction, as a field past one transaction's reads needs.
+   * every page the field holds; `undefined` before the field's first fold. Each tree and each
+   * slice of the count is read in its own transaction, as a field past one transaction's reads
+   * needs.
    */
   async arena(at: Address) {
     const fieldId = await this.fieldId(at);
-    const { root, named, kind } = await this.convex.run(async (ctx) => {
+    const { root, kind } = await this.convex.run(async (ctx) => {
       const [checkpoint] = await ctx.db
         .query("checkpoints")
         .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
         .order("desc")
         .take(1);
-      const stood = checkpoint?.arena;
       return {
-        named: stood,
-        root: stood !== undefined && "build" in stood ? stood : undefined,
+        root: checkpoint?.arena,
         kind: (await ctx.db.get("fields", fieldId))?.kind ?? "doc",
       };
     });
@@ -346,22 +302,22 @@ export class Host {
       const page = await this.convex.run(async (ctx) =>
         ctx.db
           .query("arenaPages")
-          .withIndex("by_fieldid_and_build_and_tree_and_position", (q) => q.eq("fieldId", fieldId))
+          .withIndex("by_fieldid_and_tree_and_position", (q) => q.eq("fieldId", fieldId))
           .paginate({ numItems: 500, cursor }),
       );
       pages += page.page.length;
       cursor = page.continueCursor;
       done = page.isDone;
     }
-    if (root === undefined) return { root: named, pages, live: 0 };
+    if (root === undefined) return { root, pages, live: 0 };
     const tree = async (name: "values" | "order" | "root") =>
       new Map(
         await this.convex.run(async (ctx) =>
           (
             await ctx.db
               .query("arenaPages")
-              .withIndex("by_fieldid_and_build_and_tree_and_position", (q) =>
-                q.eq("fieldId", fieldId).eq("build", root.build).eq("tree", name),
+              .withIndex("by_fieldid_and_tree_and_position", (q) =>
+                q.eq("fieldId", fieldId).eq("tree", name),
               )
               .collect()
           ).map((page) => [page.position, page.bytes] as const),
@@ -382,8 +338,7 @@ export class Host {
         );
     // The order pages each container's top reaches.
     let order = 0;
-    const entries =
-      root.values === undefined ? [] : await Tree.entries(root.values, reader(trees.values));
+    const entries = await Tree.entries(root.values, reader(trees.values));
     for (const [key, payload] of entries) {
       const [tag, container]: unknown[] = JSON.parse(key);
       if (tag !== "o" || typeof container !== "string") continue;
@@ -406,16 +361,13 @@ export class Host {
       pages,
       live: trees.values.size + trees.root.size + order,
       // What a hosted read takes from this arena alone: its values index and order.
-      values:
-        root.values === undefined
-          ? undefined
-          : await new View(root.values, reader(trees.values), reader(trees.order), {
-              checkpoint: undefined,
-              frames: [],
-              heights: new Map(),
-              effects: 0,
-              bytes: 0,
-            }).table(rootKind(kind)),
+      values: await new View(root.values, reader(trees.values), reader(trees.order), {
+        checkpoint: undefined,
+        frames: [],
+        heights: new Map(),
+        effects: 0,
+        bytes: 0,
+      }).table(rootKind(kind)),
     };
   }
 

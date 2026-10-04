@@ -163,16 +163,12 @@ export const cutValidator = v.object({
 /** The scalar a text renders at an index, and its value. */
 export const locatedValidator = v.object({ scalar: v.bytes(), value: v.string() });
 
-/** The arena a checkpoint names: its build and the digest of each tree, or the finding that dropped it. */
-export const arenaValidator = v.union(
-  v.object({
-    build: v.string(),
-    values: v.string().optional(),
-    causal: v.string(),
-    count: v.number(),
-  }),
-  v.object({ finding: v.string() }),
-);
+/** The arena a checkpoint names: the digest of each tree and the groups it holds. */
+export const arenaValidator = v.object({
+  values: v.string(),
+  causal: v.string(),
+  count: v.number(),
+});
 
 export const retentionReasonValidator = v.union(v.literal("export"), v.literal("read"));
 

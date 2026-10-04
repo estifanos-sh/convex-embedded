@@ -48,28 +48,18 @@ const effectPage = {
   isDone: v.boolean(),
 };
 const foldArgs = { fieldId: v.id("fields") };
-const arenaFold = v.union(
-  v.object({
-    root: v.object({
-      build: v.string(),
-      values: v.string().optional(),
-      causal: v.string(),
-      count: v.number(),
+const arenaFold = v.object({
+  root: arenaValidator,
+  pages: v.array(
+    v.object({
+      tree: v.union(v.literal("values"), v.literal("order"), v.literal("root")),
+      position: v.string(),
+      bytes: v.bytes(),
+      id: v.id("arenaPages").optional(),
     }),
-    pages: v.array(
-      v.object({
-        tree: v.union(v.literal("values"), v.literal("order"), v.literal("root")),
-        position: v.string(),
-        bytes: v.bytes(),
-        id: v.id("arenaPages").optional(),
-      }),
-    ),
-    removed: v.array(v.id("arenaPages")),
-  }),
-  v.object({ finding: v.string() }),
-  v.object({ absent: v.literal(true) }),
-);
-const stood = v.union(arenaValidator, v.null());
+  ),
+  removed: v.array(v.id("arenaPages")),
+});
 
 export const commit = mutation({
   args: { request: commitRequestValidator },
@@ -268,7 +258,6 @@ export const fold = internalAction({
       ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
       clock: folded.clock,
       arena: folded.arena,
-      stood: folded.stood,
     });
     if (written && folded.more) await ctx.scheduler.runAfter(0, internal.protocol.fold, args);
     return null;
@@ -281,7 +270,6 @@ export const foldRead = internalQuery({
     v.null(),
     v.object({
       arena: arenaFold,
-      stood,
       base: v.union(
         v.null(),
         v.object({ blobId: v.id("blobs"), from: v.number(), state: v.bytes() }),
@@ -307,7 +295,6 @@ export const foldWrite = internalMutation({
     state: v.bytes(),
     clock: v.bytes(),
     arena: arenaFold,
-    stood,
   },
   returns: v.boolean(),
   handler: (ctx, args) => new Fields(ctx).foldWrite(args),
@@ -319,16 +306,6 @@ export const image = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     await new Fields(ctx).image(args.fieldId);
-    return null;
-  },
-});
-
-/** One bounded step of a field's arena rebuild, rescheduled by the step until it publishes. */
-export const arenaBuild = internalMutation({
-  args: { fieldId: v.id("fields") },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    await new Fields(ctx).build(args.fieldId);
     return null;
   },
 });
