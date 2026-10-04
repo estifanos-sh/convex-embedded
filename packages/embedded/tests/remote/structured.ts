@@ -232,10 +232,12 @@ test("concurrent structured editing by devices offline and online converges on e
     let keys = 0;
     // The block each comment was written on, by key.
     const commented = new Map<string, string>();
-    const pick = <T>(items: readonly T[]): T | undefined =>
-      items.length === 0
-        ? undefined
-        : items[tc.draw(gs.integers({ minValue: 0, maxValue: items.length - 1 }))];
+    // Always one draw of one range: what a device holds varies with timing, and Hegel replays a
+    // case only while its draws keep their shape.
+    const pick = <T>(items: readonly T[]): T | undefined => {
+      const at = tc.draw(gs.integers({ minValue: 0, maxValue: 63 }));
+      return items.length === 0 ? undefined : items[at % items.length];
+    };
     try {
       await devices.seed(`structured-${crypto.randomUUID()}`);
       for (let step = 0; step < steps; step += 1) {
@@ -554,9 +556,9 @@ test("a device whose document write is rejected keeps receiving the document", a
  * A device that writes while its socket is down keeps receiving once it returns (AGENTS.md,
  * "Pages": Converge): device 0, cut off, makes one drawn edit of the document, device 1 retitles
  * it, device 0's socket returns and its write lands, and device 0 converges on the deployment's
- * document and on a block device 1 adds after. Red: an edit that deletes a block (a remove, a
- * merge) leaves device 0 refusing the next page answer as `EMBEDDED_DESYNC` (a disclosed member
- * with no id mapping: the block it deleted), and it never takes another.
+ * document and on a block device 1 adds after. An edit that deletes a block (a remove, a merge)
+ * settles before a page answer read ahead of it, which still names the block: that answer is
+ * stale and the page is read again ("Pages": Taken).
  */
 test("a device that edited while cut off keeps receiving once its socket returns", async () => {
   await hegel.testAsync(async (tc) => {

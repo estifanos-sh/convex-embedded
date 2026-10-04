@@ -375,6 +375,7 @@ fn empty_pull_result() -> storage::RemotePageWriteResult {
         projection_deleted: 0,
         merge: Vec::new(),
         result_changed: None,
+        stale: false,
     }
 }
 

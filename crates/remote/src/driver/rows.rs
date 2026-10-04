@@ -663,6 +663,17 @@ impl RowsLane {
         }
     }
 
+    /// A page write the store took nothing of: its answer was read before a delete this replica
+    /// has settled since, so the page is read again.
+    pub fn stale(&mut self, key: &str) {
+        let Some(page_id) = Self::page_id(key) else {
+            return;
+        };
+        if self.pages.contains_key(page_id) && !self.backlog.iter().any(|held| held == page_id) {
+            self.backlog.push_back(page_id.to_owned());
+        }
+    }
+
     /// Scope entries still waiting on their first page, and those held back.
     #[must_use]
     pub fn pending(&self) -> (usize, usize) {

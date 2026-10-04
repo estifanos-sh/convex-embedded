@@ -937,7 +937,8 @@ impl RemoteDriver {
             .active
             .as_ref()
             .map(|active| active.subscription.clone());
-        let committed = applied.is_ok();
+        let committed = applied.as_ref().is_ok_and(|applied| !applied.stale);
+        let stale = applied.as_ref().is_ok_and(|applied| applied.stale);
         if matches!(&applied, Err(storage::StorageError::CommitIndeterminate(_))) {
             self.attempts_checked = false;
             self.indeterminate = true;
@@ -969,10 +970,12 @@ impl RemoteDriver {
         let tick = self
             .subscriptions
             .complete_write(&mut self.pushes, applied)?;
-        if committed {
-            if let Some(subscription) = subscription {
+        if let Some(subscription) = subscription {
+            if committed {
                 self.rows.landed(&subscription);
                 self.rows_fence_release();
+            } else if stale {
+                self.rows.stale(&subscription);
             }
         }
         if !self.fenced {

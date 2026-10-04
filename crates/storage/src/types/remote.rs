@@ -212,6 +212,9 @@ pub struct RemotePageWriteResult {
     /// carried no result or hit the zero-write fast path. Surfaces the membership-free result change
     /// so the tick can re-emit a watch whose reconstruction changed with no member/projection row.
     pub result_changed: Option<String>,
+    /// The page named live a row this replica holds as deleted by the deployment: an answer read
+    /// before that delete, so it wrote nothing and the page is read again.
+    pub stale: bool,
 }
 
 /// One hosted/local document-ID binding accepted with an applied push verdict.

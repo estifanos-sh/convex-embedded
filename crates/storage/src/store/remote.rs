@@ -1884,9 +1884,31 @@ impl Txn<'_> {
                 plain_hash: &record.plain_hash,
                 live: record.row.is_some(),
             };
-            if !self.remote_projection_held(&held)? {
-                fresh.push(record.clone());
+            if self.remote_projection_held(&held)? {
+                continue;
             }
+            // Ids are never reused, so a row the deployment told this replica it deleted, named
+            // live, is an answer read before that delete.
+            if held.live
+                && self
+                    .local_id_for_server(&record.table, &record.server_document_id)?
+                    .is_none()
+                && self
+                    .deleted_local_id_for_server(&record.table, &record.server_document_id)?
+                    .is_some()
+            {
+                return Ok(RemotePageWriteResult {
+                    projection: AuthoritativeApplyResult {
+                        committed: Vec::new(),
+                        reroots: Vec::new(),
+                    },
+                    projection_deleted: 0,
+                    merge: Vec::new(),
+                    result_changed: None,
+                    stale: true,
+                });
+            }
+            fresh.push(record.clone());
         }
         let mut projection = self.remote_doc_page_write(&fresh)?;
 
@@ -1947,6 +1969,7 @@ impl Txn<'_> {
             projection_deleted,
             merge,
             result_changed,
+            stale: false,
         })
     }
 

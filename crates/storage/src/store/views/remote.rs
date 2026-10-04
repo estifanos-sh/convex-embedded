@@ -98,6 +98,7 @@ impl Subscription<'_> {
                     projection_deleted,
                     merge: Vec::new(),
                     result_changed: None,
+                    stale: false,
                 })
             })?;
             txn.store()
@@ -408,6 +409,26 @@ impl RemotePage<'_> {
                     }
                 }
                 let result = txn.remote_page_write(pull)?;
+                if result.stale {
+                    if receipt.is_some() {
+                        let identity = txn.identity_key.read();
+                        txn.driver.keys(&mut |keys| {
+                            if let Some(held) =
+                                keys.page_attempt_read(&identity, &pull.subscription)?
+                            {
+                                keys.page_attempt_write(
+                                    &identity,
+                                    &RemotePageAttempt {
+                                        ready_to_repull: true,
+                                        ..held
+                                    },
+                                );
+                            }
+                            Ok(())
+                        })?;
+                    }
+                    return Ok(result);
+                }
                 if let Some(receipt) = receipt {
                     let identity = txn.identity_key.read();
                     txn.driver.keys(&mut |keys| {

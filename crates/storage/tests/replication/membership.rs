@@ -1450,3 +1450,159 @@ fn a_member_that_leaves_every_page_leaves_its_projection() {
         None
     );
 }
+
+/// Commits the delete of `local_id` as the queued push `mutation_id`; its commit sequence.
+fn queued_delete(store: &EmbeddedStore, mutation_id: &str, local_id: &str) -> i64 {
+    let call = MutationCall {
+        args: "{}".into(),
+        mutation_id: mutation_id.into(),
+        name: "issues:remove".into(),
+    };
+    store.mutation().cache().read(&call).unwrap();
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                deletes: vec![DeleteIn {
+                    table: "issues".into(),
+                    id: local_id.into(),
+                }],
+                ..WriteBatch::default()
+            },
+            &terminal_options(
+                call,
+                "null",
+                false,
+                Some((
+                    format!(r#"{{"mutationId":"{mutation_id}","commitSeq":0,"merge":[]}}"#),
+                    5,
+                )),
+            ),
+        )
+        .unwrap()
+        .commit_seq
+}
+
+/// Settles the queued delete of `local_id` as applied: the deployment deleted `SERVER_ID`.
+fn settle_delete(store: &EmbeddedStore, seq: i64, local_id: String) {
+    store
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: "remove".into(),
+            expected_commit_seq: seq,
+            now_ms: 3,
+            outcome: RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                refused: Vec::new(),
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                committed_at: Some(3.0),
+                projections: vec![AuthoritativeRow {
+                    local_document_id: Some(local_id),
+                    row: None,
+                    ..projection(SERVER_ID, "first", 3.0, 3)
+                }],
+                merge: Vec::new(),
+            },
+        })
+        .unwrap();
+}
+
+/// A page answer read before this replica's own delete settled still names the deleted row,
+/// live (AGENTS.md, "Pages": Converge, Taken): it is stale, so it writes nothing and says so,
+/// and the answer read after the delete lands as any other page does.
+#[test]
+fn a_page_read_before_the_replicas_settled_delete_is_stale_and_the_next_one_lands() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let others = tc.draw(hegel::generators::integers::<usize>().max_value(3));
+        let retitled = tc.draw(hegel::generators::booleans());
+        let receipted = tc.draw(hegel::generators::booleans());
+        let store = reopen(&storage::testkit::Scratch::path(
+            "membership_stale_delete.db",
+        ));
+        let subscription = "issues:list:{}";
+        let other = |index: usize| format!("j575pnjjhzf95ze91djp5v26b188xr{index:02}");
+        let ids = std::iter::once(SERVER_ID.to_owned())
+            .chain((0..others).map(other))
+            .collect::<Vec<_>>();
+        let page = |ids: &[String], title: &str, clock: f64, at: i64| {
+            snapshot(
+                subscription,
+                ids.iter().map(|id| member(id)).collect(),
+                ids.iter()
+                    .map(|id| projection(id, title, clock, at))
+                    .collect(),
+                at,
+            )
+        };
+        // A page re-run under a receipt resolves its attempt whether or not it was taken, so the
+        // next attempt can be staged.
+        let write = |pull: &RemotePageWrite, page_id: &str| {
+            if !receipted {
+                return store.remote().page().write(pull);
+            }
+            store
+                .remote()
+                .page()
+                .attempt()
+                .write(subscription, page_id)
+                .unwrap();
+            store.remote().page().receipt().write(
+                pull,
+                &RemotePageReceipt {
+                    page_id: page_id.to_owned(),
+                },
+            )
+        };
+        write(&page(&ids, "first", 1.0, 1), &"1".repeat(64)).unwrap();
+        let deleted = store
+            .id()
+            .local()
+            .read("issues", SERVER_ID)
+            .unwrap()
+            .unwrap();
+        let seq = queued_delete(&store, "remove", &deleted);
+        settle_delete(&store, seq, deleted);
+        let titles = |store: &EmbeddedStore| {
+            rows(store)
+                .into_iter()
+                .map(|row| row["title"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let listed = |store: &EmbeddedStore| {
+            store
+                .remote()
+                .member()
+                .list(subscription)
+                .unwrap()
+                .into_iter()
+                .map(|member| member.server_document_id)
+                .collect::<Vec<_>>()
+        };
+        let held = (titles(&store), listed(&store));
+        assert_eq!(held.0, vec!["first".to_owned(); others]);
+
+        let stale = write(
+            &page(&ids, if retitled { "stale" } else { "first" }, 2.0, 4),
+            &"2".repeat(64),
+        )
+        .unwrap();
+        assert!(
+            stale.stale,
+            "an answer naming a row this replica's settled delete removed"
+        );
+        assert_eq!(
+            (titles(&store), listed(&store)),
+            held,
+            "a stale answer writes nothing"
+        );
+
+        let next = write(&page(&ids[1..], "next", 4.0, 5), &"3".repeat(64)).unwrap();
+        assert!(!next.stale);
+        assert_eq!(titles(&store), vec!["next".to_owned(); others]);
+        assert_eq!(listed(&store), ids[1..].to_vec());
+    })
+    .settings(settings(20))
+    .run();
+}
