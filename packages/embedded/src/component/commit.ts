@@ -16,7 +16,13 @@ import { fits } from "../merge/limits";
 import { Writer } from "./merge/writer";
 import { FieldEngine, Update, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
-import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS, Fields } from "./merge/field";
+import {
+  BACKLOG_BYTES,
+  BACKLOG_EFFECTS,
+  FOLD_EVERY_HEIGHT,
+  FOLD_GROUP_OPERATIONS,
+  Fields,
+} from "./merge/field";
 import { Arena } from "./merge/arena";
 import type {
   commitRequestValidator,
@@ -409,6 +415,15 @@ export class Commit {
     // the one refusal vocabulary rather than failing untyped, and its history stays as it was.
     if (found?.detached) throw inadmissible("targetNotLive");
     const field = found ?? (await this.#fields.create(effect, effect.kind, { slots: true }));
+    if (found) {
+      const backlog = await this.#fields.backlog(field);
+      if (
+        backlog.effects + 1 > BACKLOG_EFFECTS ||
+        backlog.bytes + effect.payload.byteLength > BACKLOG_BYTES
+      ) {
+        await this.#fields.slice(field._id);
+      }
+    }
     // The lineage, the prior effect, and the placement are independent reads of one field. A
     // replayed effect is settled from `prior` alone: its placement against a clock that already
     // holds it is not consulted, so that outcome is held, not thrown.
@@ -444,6 +459,7 @@ export class Commit {
       if (!fits(value)) throw inadmissible("limitExceeded");
     }
     await this.#effects.write(field, effect, ordinal, placement.groups);
+    await this.#fields.appended(field, effect.payload.byteLength);
     if (slots === "unrecorded")
       await this.ctx.db.patch("fields", field._id, { slotted: undefined });
     else await slots?.write(this.ctx);

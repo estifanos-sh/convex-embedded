@@ -913,7 +913,17 @@ A fold execution folds whole commits of a field's tail until it has spent `FOLD_
 remains: it reads and writes the arena leaves one slice touches, never the whole field. A push
 schedules one when a group lands at a `FOLD_EVERY_HEIGHT` multiple or carries
 `FOLD_OPERATIONS / FOLD_EVERY_HEIGHT` operations, so one writer's unfolded tail stays under the
-budget. The arena a checkpoint names is the field's state, and nothing else holds it: every fold
+budget. A push folds a slice when the tail nears the bound: the field's `tails` row counts the
+effects and bytes its pushes appended and, as each fold writes its checkpoint, the ones folded, so
+a push reads its backlog off that one row, never the checkpoint; and a push that would
+leave more than `BACKLOG_EFFECTS` effects or `BACKLOG_BYTES` unfolded first folds one slice in its
+own transaction, through the same read and the same write over the checkpoint it read, so a
+scheduled fold racing it writes nothing. The backlog is half what a read of the tail affords (a
+cut spends a few index ranges per tail effect), so every read and replay answers however far the
+scheduled folds fall behind (`tests/server/backlog.ts`). Pushes to one field already serialize on
+the slot rows they write (a text field's bound row: 3, 21 and about 180 retries for 24, 48 and 96
+pushes from 2, 4 and 8 writers, every one applied), and the counter shares that contention. The
+arena a checkpoint names is the field's state, and nothing else holds it: every fold
 applies its slice to it, and it is never rebuilt from history. Its pages are keyed by tree position (a prefix of the key's hash bits),
 and a leaf splits while it holds more than `LEAF_ENTRIES` entries or `LEAF_BYTES` and merges into
 its parent once that fits, so the tree's shape and root are a function of the indexed set alone.

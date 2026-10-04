@@ -261,11 +261,26 @@ export default defineSchema({
     body: v.bytes(),
   }).index("by_fieldid_and_key", ["fieldId", "key"]),
 
+  /**
+   * How much log a field has appended, effects and bytes, counted by the push that appends it, and
+   * how much its newest checkpoint folded, recorded by the fold that writes it: the difference is
+   * the unfolded tail a push bounds, read off this one row.
+   */
+  tails: defineTable({
+    fieldId: v.id("fields"),
+    effects: v.number(),
+    bytes: v.number(),
+    foldedEffects: v.number(),
+    foldedBytes: v.number(),
+  }).index("by_fieldid", ["fieldId"]),
+
   checkpoints: defineTable({
     fieldId: v.id("fields"),
     throughCursor: v.int64().optional(),
     /** The bytes of log folded through this checkpoint, which decide when an image is due. */
     bytes: v.number(),
+    /** The effects of log folded through this checkpoint, as `tails` counts them appended. */
+    effects: v.optional(v.number()),
     /** The clock the folds held over the log, restored instead of re-deriving every root. */
     clock: v.bytes(),
     /** The field's arena as of this checkpoint: the digest of each tree's directory. */

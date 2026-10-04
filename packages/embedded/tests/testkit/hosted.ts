@@ -198,6 +198,7 @@ export class Host {
       throughCursor: folded.through,
       supersedes: folded.supersedes,
       bytes: folded.bytes,
+      effects: folded.effects,
       clock: folded.clock,
       arena: folded.arena,
     };

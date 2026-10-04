@@ -38,6 +38,14 @@ export const FOLD_EVERY_HEIGHT = 32n;
 export const FOLD_GROUP_OPERATIONS = FOLD_OPERATIONS / Number(FOLD_EVERY_HEIGHT);
 /** The tail bytes one fold execution reads, beside its operations. */
 const FOLD_BYTES = 2 * 1024 * 1024;
+/**
+ * The unfolded tail a push leaves: one that would pass either folds a slice in the push's own
+ * transaction first. Half of what a read of the tail affords (a cut spends a few index ranges per
+ * tail effect, under Convex's 4,096), so a slice of at least one commit keeps every read answering
+ * however far the scheduled folds fall behind.
+ */
+export const BACKLOG_EFFECTS = 512;
+export const BACKLOG_BYTES = 4 * 1024 * 1024;
 
 type Field = Doc<"fields">;
 type Checkpoint = Doc<"checkpoints">;
@@ -249,6 +257,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     return {
       arena,
       bytes: (checkpoint?.bytes ?? 0) + read,
+      effects: (checkpoint?.effects ?? 0) + tail.length,
       clock,
       through,
       supersedes: checkpoint?._id ?? null,
@@ -340,6 +349,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       throughCursor: bigint;
       supersedes: Id<"checkpoints"> | null;
       bytes: number;
+      effects: number;
       clock: ArrayBuffer;
       arena: ArenaFold;
     },
@@ -361,10 +371,20 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     await this.checkpointWrite(field, {
       throughCursor: args.throughCursor,
       bytes,
+      effects: args.effects,
       clock: args.clock,
       arena,
       ...image,
     });
+    const tail = await this.ctx.db
+      .query("tails")
+      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
+      .unique();
+    if (tail !== null)
+      await this.ctx.db.patch("tails", tail._id, {
+        foldedEffects: args.effects,
+        foldedBytes: bytes,
+      });
     if (Fields.#due({ bytes, ...image })) {
       await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId: field._id });
     }
@@ -505,12 +525,66 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     }
   }
 
+  /** The field's unfolded tail, effects and bytes: what its pushes appended less what it folded. */
+  async backlog(field: Field): Promise<{ effects: number; bytes: number }> {
+    const tail = await this.ctx.db
+      .query("tails")
+      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
+      .unique();
+    return {
+      effects: (tail?.effects ?? 0) - (tail?.foldedEffects ?? 0),
+      bytes: (tail?.bytes ?? 0) - (tail?.foldedBytes ?? 0),
+    };
+  }
+
+  /** Count one appended effect of `bytes` toward the field's tail. */
+  async appended(this: Fields<MutationCtx>, field: Field, bytes: number): Promise<void> {
+    const held = await this.ctx.db
+      .query("tails")
+      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
+      .unique();
+    if (held === null) {
+      await this.ctx.db.insert("tails", {
+        fieldId: field._id,
+        effects: 1,
+        bytes,
+        foldedEffects: 0,
+        foldedBytes: 0,
+      });
+      return;
+    }
+    await this.ctx.db.patch("tails", held._id, {
+      effects: held.effects + 1,
+      bytes: held.bytes + bytes,
+    });
+  }
+
+  /**
+   * Fold one slice of the field's tail in the caller's transaction, as a scheduled fold would:
+   * the same read, and the same write over the checkpoint it read, so a scheduled fold racing it
+   * finds that checkpoint superseded and writes nothing.
+   */
+  async slice(this: Fields<MutationCtx>, fieldId: Id<"fields">): Promise<void> {
+    const folded = await this.foldRead(fieldId);
+    if (folded === null) return;
+    await this.foldWrite({
+      fieldId,
+      throughCursor: folded.through,
+      supersedes: folded.supersedes,
+      bytes: folded.bytes,
+      effects: folded.effects,
+      clock: folded.clock,
+      arena: folded.arena,
+    });
+  }
+
   checkpointWrite(
     this: Fields<MutationCtx>,
     field: Field,
     checkpoint: {
       throughCursor?: bigint;
       bytes: number;
+      effects?: number;
       clock: ArrayBuffer;
       arena: Checkpoint["arena"];
       imageBlobId?: Id<"blobs">;

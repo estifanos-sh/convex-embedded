@@ -254,6 +254,7 @@ export const fold = internalAction({
       throughCursor: folded.through,
       supersedes: folded.supersedes,
       bytes: folded.bytes,
+      effects: folded.effects,
       clock: folded.clock,
       arena: folded.arena,
     });
@@ -269,6 +270,7 @@ export const foldRead = internalQuery({
     v.object({
       arena: arenaFold,
       bytes: v.number(),
+      effects: v.number(),
       clock: v.bytes(),
       through: v.int64(),
       supersedes: v.union(v.id("checkpoints"), v.null()),
@@ -284,6 +286,7 @@ export const foldWrite = internalMutation({
     throughCursor: v.int64(),
     supersedes: v.union(v.id("checkpoints"), v.null()),
     bytes: v.number(),
+    effects: v.number(),
     clock: v.bytes(),
     arena: arenaFold,
   },

@@ -87,10 +87,11 @@ export class Writer {
   async push(
     host: Host,
     build: (id: (ordinal: number) => Uint8Array) => AuthoredOperation[],
-  ): Promise<Frame> {
+  ): Promise<{ frame: Frame; cost: Cost }> {
     const [effect, frame] = await this.#effect(build((ordinal) => this.id(ordinal)));
-    expect((await host.push([effect])).result.outcome).toBe("applied");
-    return frame;
+    const pushed = await host.push([effect]);
+    expect(pushed.result.outcome).toBe("applied");
+    return { frame, cost: pushed.cost };
   }
 }
 
@@ -143,7 +144,7 @@ export class Workload {
     by = 0,
   ): Promise<void> {
     const writer = this.writers[by % this.writers.length] ?? this.writer;
-    const frame = await writer.push(host, build);
+    const { frame } = await writer.push(host, build);
     for (const other of this.writers) if (other !== writer) other.see(frame);
   }
 
