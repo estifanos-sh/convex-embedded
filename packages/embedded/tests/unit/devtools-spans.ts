@@ -71,20 +71,20 @@ describe("the replication alerts read newest first", () => {
   });
 
   test("names retained revisions, a blocked pull, and rebases with their counts", () => {
-    const conflict: Span = {
+    const refused: Span = {
       ...tick(2, { "push.rebases": 2 }),
       events: [
-        { name: "conflict", at: 2, attributes: { table: "documents", id: "d1", rev: "r1" } },
+        { name: "retained", at: 2, attributes: { table: "documents", id: "d1", rev: "r1" } },
       ],
     };
-    const found = alerts([conflict, tick(1, { "pull.diagnostics": 1 }, "blocked")]);
+    const found = alerts([refused, tick(1, { "pull.diagnostics": 1 }, "blocked")]);
     expect(found.map((alert) => [alert.kind, alert.severity])).toEqual([
       ["retained-revisions", "alarm"],
       ["pull-blocked", "alarm"],
       ["push-rebasing", "warn"],
     ]);
     expect(found[2]?.title).toBe("2 push rebases");
-    expect(troubled(conflict)).toBe(true);
+    expect(troubled(refused)).toBe(true);
     expect(troubled(tick(3, { "push.accepted": 1 }))).toBe(false);
   });
 });

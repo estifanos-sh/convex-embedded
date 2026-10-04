@@ -21,9 +21,7 @@ export const get = replicated.query({
 /**
  * Moves a document to `status` as the signed-in reviewer. A published document is final: a
  * device that changed its status offline, unaware another had published it, is refused when the
- * deployment replays the change, and keeps its write as a `rejected` revision. A device that
- * changed it from a status another device has since changed conflicts, and keeps its write as a
- * `conflict` revision.
+ * deployment replays the change, and keeps its write as a `rejected` revision.
  */
 export const update = replicated.mutation({
   args: { id: v.id("documents"), status: statusValidator },

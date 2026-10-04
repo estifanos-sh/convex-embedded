@@ -11,8 +11,8 @@ const settings = {
   database: hegel.Database.disabled,
   suppressHealthCheck: Object.values(hegel.HealthCheck),
 };
-const ORIGINS = ["savepoint", "conflict", "rejected", "displaced", "delete"] as const;
-const KINDS = ["conflict", "rejected", "savepoint", "other"] as const;
+const ORIGINS = ["savepoint", "rejected", "displaced", "delete"] as const;
+const KINDS = ["rejected", "savepoint", "other"] as const;
 
 /**
  * The revisions panel over drawn revision lists: every retained revision is listed exactly once,

@@ -2,7 +2,7 @@
  * The browser demo's document details across devices: likes (a count) and tags (a set) written
  * as plain values converge whatever each device wrote, online or offline; only a signed-in
  * device changes a document's review status; and a status change the deployment refuses is kept
- * as a `conflict` or `rejected` revision the revisions panel lists and restores, the restored
+ * as a `rejected` revision the revisions panel lists and restores, the restored
  * value reaching every device.
  */
 import * as hegel from "@hegeldev/hegel";
@@ -208,26 +208,6 @@ describe("browser demo document details", () => {
     );
     await a.page.locator('button[aria-label="Sign out"]').click();
     await a.page.locator('.signIn[data-auth="signed-out"]').waitFor();
-  }, 300_000);
-
-  test("a status change that lost the race is kept as a conflict and restored everywhere", async () => {
-    const a = await device("Ada");
-    const b = await device("Bea");
-    await signedIn(a.page);
-    await signedIn(b.page);
-    const { id, title } = await create(a.page, "conflict");
-    await selectDemoDocument(b.page, title);
-    await until(() => status(b.page), "draft", "both devices start from a draft");
-    await b.context.setOffline(true);
-    await setStatus(b.page, "published");
-    await setStatus(a.page, "review");
-    await until(async () => (await deployment.getReview(id))?.status, "review", "A lands first");
-    await b.context.setOffline(false);
-    await waitForDemoSynced(b.page);
-    await until(() => status(b.page), "review", "the device that lost the race shows the winner");
-    await restore(b.page, "conflict", "published");
-    await until(() => status(a.page), "published", "the restored value reaches the other device");
-    await until(async () => (await deployment.getReview(id))?.status, "published", "and lands");
   }, 300_000);
 
   test("a status change the app refused on replay is kept as rejected and restored everywhere", async () => {

@@ -2,7 +2,15 @@
 
 import type { Span } from "../../../runtime/trace";
 import type { PanelClient } from "../../panel";
-import { alerts, conflicts, count, tick, troubled, type Conflict, type Spans } from "../../spans";
+import {
+  alerts,
+  count,
+  retainedRevisions,
+  tick,
+  troubled,
+  type RetainedRevision,
+  type Spans,
+} from "../../spans";
 import { badge, button, el, empty, replace, segmented, time } from "../dom";
 import { jsonViewer } from "../json";
 import type { Tab } from "../app";
@@ -16,7 +24,6 @@ const COUNTERS: Array<[label: string, key: string]> = [
   ["Push accepted", "push.accepted"],
   ["Push failed", "push.failed"],
   ["Push rebases", "push.rebases"],
-  ["Push conflicts", "push.conflicts"],
   ["Pull attempted", "pull.attempted"],
   ["Pull applied", "pull.changes"],
   ["Pull snapshots", "pull.snapshots"],
@@ -46,7 +53,7 @@ export class ReplicationTab implements Tab {
   private readonly main = el("main", { className: "ce-admin-main" });
   private readonly detail = el("aside", { className: "ce-admin-detail" });
   private readonly grid = el("div", { className: "ce-admin-grid" }, this.main, this.detail);
-  private readonly conflicts = el("div", {});
+  private readonly retained = el("div", {});
 
   constructor(
     private readonly client: Pick<PanelClient, "connection">,
@@ -61,7 +68,7 @@ export class ReplicationTab implements Tab {
         this.toolbar,
         this.summary,
         el("div", { className: "ce-page-body" }, this.grid),
-        this.conflicts,
+        this.retained,
       ),
     );
     this.stops = [
@@ -111,7 +118,7 @@ export class ReplicationTab implements Tab {
       ),
     );
     const found = alerts(all);
-    const retained = all.flatMap(conflicts);
+    const retained = all.flatMap(retainedRevisions);
     replace(
       this.summary,
       found.length === 0
@@ -169,7 +176,7 @@ export class ReplicationTab implements Tab {
         : this.table(events),
     );
     replace(this.detail, selected && detail(selected));
-    replace(this.conflicts, retained.length > 0 && conflictStrip(retained));
+    replace(this.retained, retained.length > 0 && retainedStrip(retained));
   }
 
   private table(events: Span[]): HTMLElement {
@@ -178,7 +185,6 @@ export class ReplicationTab implements Tab {
       "Span",
       "Push a/acc/fail",
       "Rebase",
-      "Conflict",
       "Retained",
       "Pull a/snap",
       "Rows",
@@ -195,7 +201,7 @@ export class ReplicationTab implements Tab {
         ...events.map((span) => {
           const a = span.attributes;
           const ticked = tick(span);
-          const retained = conflicts(span).length;
+          const retained = retainedRevisions(span).length;
           const cell = (value: number) => (ticked ? String(value) : "");
           return el(
             "tr",
@@ -217,7 +223,6 @@ export class ReplicationTab implements Tab {
                 : "",
             }),
             el("td", { text: cell(count(a, "push.rebases")) }),
-            el("td", { text: cell(count(a, "push.conflicts")) }),
             el("td", { className: retained > 0 ? "ce-cell-alarm" : "", text: cell(retained) }),
             el("td", {
               text: ticked ? `${count(a, "pull.attempted")}/${count(a, "pull.snapshots")}` : "",
@@ -277,10 +282,10 @@ function detail(span: Span): HTMLElement {
   );
 }
 
-function conflictStrip(retained: Conflict[]): HTMLElement {
+function retainedStrip(retained: RetainedRevision[]): HTMLElement {
   return el(
     "div",
-    { className: "ce-section ce-conflicts" },
+    { className: "ce-section ce-retained" },
     el("h3", { text: "Retained revisions" }),
     el(
       "table",
@@ -297,14 +302,14 @@ function conflictStrip(retained: Conflict[]): HTMLElement {
       el(
         "tbody",
         {},
-        ...retained.map((conflict) =>
+        ...retained.map((revision) =>
           el(
             "tr",
             {},
-            el("td", { text: time(conflict.at) }),
-            el("td", { text: conflict.table }),
-            el("td", { text: conflict.id }),
-            el("td", { text: conflict.rev }),
+            el("td", { text: time(revision.at) }),
+            el("td", { text: revision.table }),
+            el("td", { text: revision.id }),
+            el("td", { text: revision.rev }),
           ),
         ),
       ),

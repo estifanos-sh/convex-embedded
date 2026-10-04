@@ -33,8 +33,8 @@ const schema = defineEmbeddedSchema({
   }).index("by_documentId", ["documentId"]),
   documents: replicatedTable({
     body: order(),
-    // A plain field, written server-first: two devices that change it from the same status
-    // conflict, and the one that lands second keeps its write as a revision of the document.
+    // A plain field: the deployment's run of each write decides it, and a write the app's own
+    // rule refuses there (a published document is final) is kept as a revision of the document.
     status: v.optional(v.union(v.literal("draft"), v.literal("review"), v.literal("published"))),
     reviewer: v.optional(v.string()),
     slug: v.string(),

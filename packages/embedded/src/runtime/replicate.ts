@@ -336,7 +336,7 @@ function tickEvents(tick: RemoteTick, live: Live): void {
     live.event("refused", { result: refusal.resultCacheKey, cause: refusal.message });
   }
   for (const reroot of tick.retainedRevisions) {
-    live.event("conflict", { table: reroot.table, id: reroot.id, rev: reroot.revId });
+    live.event("retained", { table: reroot.table, id: reroot.id, rev: reroot.revId });
   }
   for (const settlement of tick.settlements) {
     live.event("settled", {

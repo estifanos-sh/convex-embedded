@@ -252,7 +252,7 @@ describe("the replication loop frames its own lifecycle", () => {
     }
   });
 
-  test("a tick records every conflict and settlement as an event on its span", async () => {
+  test("a tick records every retained revision and settlement as an event on its span", async () => {
     const runner = new FrameRunner();
     const { trace } = runner;
     const events: SpanEvent[] = [];
@@ -282,7 +282,7 @@ describe("the replication loop frames its own lifecycle", () => {
     });
     await loop.stop();
     expect(events).toMatchObject([
-      { attributes: { id: "documents:1", rev: "rev1", table: "documents" }, name: "conflict" },
+      { attributes: { id: "documents:1", rev: "rev1", table: "documents" }, name: "retained" },
       {
         attributes: { function: "documents:save", mutation: "m1", outcome: "applied" },
         name: "settled",

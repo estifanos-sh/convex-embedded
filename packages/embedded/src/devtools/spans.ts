@@ -48,7 +48,7 @@ export function strings(attributes: Attributes, name: string): string[] {
   return value.filter((entry): entry is string => typeof entry === "string");
 }
 
-export interface Conflict {
+export interface RetainedRevision {
   at: number;
   id: string;
   rev: string;
@@ -75,7 +75,7 @@ export function troubled(span: Span): boolean {
     count(span.attributes, "push.failed") > 0 ||
     count(span.attributes, "push.rebases") > 0 ||
     count(span.attributes, "pull.diagnostics") > 0 ||
-    conflicts(span).length > 0
+    retainedRevisions(span).length > 0
   );
 }
 
@@ -83,9 +83,9 @@ function sum(ticks: readonly Span[], key: string): number {
   return ticks.reduce((total, span) => total + count(span.attributes, key), 0);
 }
 
-export function conflicts(span: Span): Conflict[] {
+export function retainedRevisions(span: Span): RetainedRevision[] {
   return span.events.flatMap((event) => {
-    if (event.name !== "conflict") return [];
+    if (event.name !== "retained") return [];
     const table = text(event.attributes, "table");
     const id = text(event.attributes, "id");
     const rev = text(event.attributes, "rev");
@@ -114,18 +114,18 @@ export function alerts(events: readonly Span[]): Alert[] {
     if (count(span.attributes, "push.accepted") > 0) accepted = true;
   }
 
-  const retained = ticks.flatMap(conflicts).length;
+  const retained = ticks.flatMap(retainedRevisions).length;
   if (retained > 0) {
     found.push({
-      at: ticks.find((span) => conflicts(span).length > 0)?.start ?? 0,
+      at: ticks.find((span) => retainedRevisions(span).length > 0)?.start ?? 0,
       detail:
-        "A local edit lost its compare-and-swap and was demoted to a retained revision. The document no longer shows it; read it back through rev.list.",
+        "The deployment refused a local edit, which was kept as a rejected revision. The document no longer shows it; read it back through rev.list.",
       kind: "retained-revisions",
       severity: "alarm",
       title:
         retained === 1
-          ? "1 local edit demoted to a revision"
-          : `${retained} local edits demoted to revisions`,
+          ? "1 refused edit kept as a revision"
+          : `${retained} refused edits kept as revisions`,
     });
   }
 

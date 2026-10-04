@@ -8,7 +8,7 @@ const TAG_LENGTH = 32;
 /**
  * A document's likes and tags, or `null` until the device holds the row a document is created
  * with. A device writes them only once it holds that row: one that wrote a row of its own
- * meanwhile would find the deployment's on replay and conflict.
+ * meanwhile would insert a row the deployment's run of the same mutation does not.
  */
 export const get = replicated.query({
   args: { id: v.id("documents") },

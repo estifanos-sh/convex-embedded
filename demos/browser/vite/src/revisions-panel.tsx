@@ -1,5 +1,5 @@
 import { Fragment, useEffect, type ReactElement } from "react";
-import { ArrowLeft, Ban, GitFork, Loader2, RotateCcw, Save, X } from "lucide-react";
+import { ArrowLeft, Ban, Loader2, RotateCcw, Save, X } from "lucide-react";
 
 import type { EmbeddedRevision } from "@estifanos-sh/convex-embedded/browser";
 
@@ -15,7 +15,6 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
 });
 
 const ORIGINS: Record<EmbeddedRevision["origin"], string> = {
-  conflict: "Conflict",
   delete: "Deleted row",
   displaced: "Displaced version",
   rejected: "Rejected write",
@@ -23,9 +22,8 @@ const ORIGINS: Record<EmbeddedRevision["origin"], string> = {
 };
 
 /**
- * A document's revisions: the writes the deployment refused — a `conflict` lost the race for a
- * field another device changed first, a `rejected` one the application's handler refused on
- * replay — and the savepoints the app took. Restoring one writes its values back as an ordinary
+ * A document's revisions: the writes the deployment refused (`rejected`: the application's
+ * handler refused it when the deployment ran it again) and the savepoints the app took. Restoring one writes its values back as an ordinary
  * replicated mutation, so every device converges on it.
  */
 export function RevisionsPanel(props: {
@@ -148,13 +146,7 @@ export function RevisionsPanel(props: {
                     data-origin={entry.origin}
                     onClick={() => props.onSelect(entry.revId)}
                   >
-                    {entry.origin === "conflict" ? (
-                      <GitFork size={15} />
-                    ) : entry.origin === "rejected" ? (
-                      <Ban size={15} />
-                    ) : (
-                      <Save size={15} />
-                    )}
+                    {entry.origin === "rejected" ? <Ban size={15} /> : <Save size={15} />}
                     <span>
                       <strong>{ORIGINS[entry.origin]}</strong>
                       <small>{formatTime(entry.createdAt)}</small>
@@ -196,9 +188,9 @@ function RevisionFields(props: { preview: EmbeddedRevision | null }): ReactEleme
     return (
       <article className="mx-auto max-w-3xl px-8 py-12 md:px-12">
         <p className="text-[0.95rem] leading-7 text-content-tertiary">
-          A write the deployment refused is kept here as a revision instead of being lost: a
-          conflict when another device changed the same field first, a rejected write when the app
-          refused it. Restore one to write its values back, or take a savepoint to come back to.
+          A write the app refused when the deployment ran it again is kept here as a revision
+          instead of being lost. Restore one to write its values back, or take a savepoint to come
+          back to.
         </p>
       </article>
     );

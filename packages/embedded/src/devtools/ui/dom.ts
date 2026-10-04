@@ -219,5 +219,5 @@ export const styleText = `
 .ce-alert[data-severity=alarm] .ce-alert-head strong{color:var(--ce-foreground-error)}
 .ce-alert-head span{color:var(--ce-foreground-muted);font:11px var(--ce-font-mono);flex-shrink:0}
 .ce-alert-body{margin:6px 0 0;color:var(--ce-foreground-secondary);font:12px/1.5 var(--ce-font-sans)}
-.ce-conflicts{max-height:200px;overflow:auto;border-top:1px solid var(--ce-border-primary);border-bottom:0}
+.ce-retained{max-height:200px;overflow:auto;border-top:1px solid var(--ce-border-primary);border-bottom:0}
 `;

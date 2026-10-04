@@ -9,13 +9,12 @@ export type RevisionEntry = {
 
 /** A titled run of the panel: the revisions of one kind, newest first. */
 export type RevisionSection = {
-  readonly kind: "savepoint" | "conflict" | "rejected" | "other";
+  readonly kind: "savepoint" | "rejected" | "other";
   readonly title: string;
   readonly entries: readonly RevisionEntry[];
 };
 
 const SECTIONS: readonly Omit<RevisionSection, "entries">[] = [
-  { kind: "conflict", title: "Conflicts" },
   { kind: "rejected", title: "Rejected writes" },
   { kind: "savepoint", title: "Savepoints" },
   { kind: "other", title: "Earlier versions" },
@@ -42,9 +41,7 @@ export function revisionSections(revisions: readonly EmbeddedRevision[]): Revisi
 }
 
 function sectionOf(origin: EmbeddedRevision["origin"]): RevisionSection["kind"] {
-  return origin === "savepoint" || origin === "conflict" || origin === "rejected"
-    ? origin
-    : "other";
+  return origin === "savepoint" || origin === "rejected" ? origin : "other";
 }
 
 function compare(left: string, right: string): number {
