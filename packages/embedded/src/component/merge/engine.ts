@@ -26,7 +26,7 @@ import type { ContainerKind, Group } from "../../merge/model.js";
 import { type AuthoredOperation, encodeAuthored } from "../../merge/operation.js";
 import { type AdmissionCode, Refusal, refuse } from "../../merge/refusal.js";
 import { State } from "../../merge/state.js";
-import { decodeShape } from "../../merge/shape.js";
+import { decodeShape, rich } from "../../merge/shape.js";
 import { Seed } from "../../merge/seed.js";
 import { nestingOf } from "./depth.js";
 import { type Anchors, Edit } from "./edit.js";
@@ -94,9 +94,17 @@ export const operationAdmits = (
 export const rootKind = (kind: MergeKind): ContainerKind =>
   kind === "doc" ? "map" : kind === "text" ? "text" : kind === "count" ? "count" : "set";
 
-/** The value a field of each kind reads as while it holds nothing. */
-const emptyValue = (kind: MergeKind): unknown =>
-  kind === "text" ? "" : kind === "count" ? 0 : kind === "set" ? [] : {};
+/** The value a field of each kind reads as while it holds nothing; a rich text reads as one. */
+const emptyValue = (kind: MergeKind, shape?: unknown): unknown =>
+  kind === "text"
+    ? rich(shape)
+      ? { text: "", marks: [] }
+      : ""
+    : kind === "count"
+      ? 0
+      : kind === "set"
+        ? []
+        : {};
 
 /**
  * The operations that seed a field with the plain value it held before it became collaborative.
@@ -458,9 +466,9 @@ export class FieldEngine implements History {
    * empty value is what the field holds, not a stand-in for what it does not.
    */
   materialize(kind: MergeKind, shape?: unknown): unknown {
-    if (this.#held.size === 0) return emptyValue(kind);
+    if (this.#held.size === 0) return emptyValue(kind, shape);
     const materialized = this.materialized(kind);
-    return materialized.has(ROOT) ? materialized.project(ROOT, shape) : emptyValue(kind);
+    return materialized.has(ROOT) ? materialized.project(ROOT, shape) : emptyValue(kind, shape);
   }
 
   /**
@@ -706,7 +714,7 @@ export class FieldEngine implements History {
     }
     const materialized = state.materialize(delivery);
     if (!materialized.has(ROOT))
-      return { value: emptyValue(kind), scalars: [], table: {}, placements: {} };
+      return { value: emptyValue(kind, shape), scalars: [], table: {}, placements: {} };
     const table = materialized.table;
     // A document's diff anchors on the placement each list element renders at.
     const placements: Record<string, string> = {};

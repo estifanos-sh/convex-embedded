@@ -12,6 +12,10 @@ import { api } from "../../src/component/_generated/api";
 import { convexOf, drawConvex } from "../testkit/convex";
 import { Job, jobComponent } from "../testkit/job";
 import { documentShape } from "../../src/schema/shape";
+import { frame, OTHER } from "../testkit/merge/group";
+import { bytesHash } from "../../src/lib/hash";
+import { hex } from "../../src/merge/identity";
+import { canonicalMarks, drawRich, type Rich } from "../testkit/rich";
 import { settings } from "../testkit/merge/history";
 import * as fn from "../testkit/registered";
 
@@ -229,5 +233,106 @@ describe("ctx.db.insert of a row with collaborative fields from application serv
       host.convex.run(async (ctx) => fn.invoke(failing, new Job(ctx, []).context, {})),
     ).rejects.toThrow("refused");
     expect(await read(host, "notes:new0")).toEqual({ value: 0, tags: [], body: "" });
+  });
+});
+
+const posts = defineEmbeddedSchema({
+  posts: replicatedTable({
+    owner: v.string(),
+    content: e.text({ marks: true }),
+    extra: v.optional(e.text({ marks: true })),
+  }),
+});
+
+describe("a rich text written from application server code", () => {
+  const embedded = defineEmbedded({ component: jobComponent, schema: posts });
+  const RICH = { kind: "text", marks: true } as const;
+  const read = (host: Host, rowId: string, field: "content" | "extra") =>
+    host.convex.run(async (ctx) => {
+      const [row] = await ctx.runQuery(api.protocol.materialize, {
+        rows: [{ table: "posts", rowId, fields: [field], shapes: { [field]: RICH } }],
+      });
+      const value = (row?.values as Record<string, Rich | undefined> | undefined)?.[field];
+      return canonicalMarks(value ?? { text: "", marks: [] });
+    });
+
+  test("a job inserts and patches a rich text, marks included, and each write reads back as written", async () => {
+    await hegel.testAsync(async (tc) => {
+      const seeded = drawRich(tc, undefined);
+      const host = new Host();
+      const rows: Array<{ _id: string } & Record<string, unknown>> = [];
+      const create = embedded.replicated.internalMutation({
+        args: {},
+        handler: async (ctx) => await ctx.db.insert("posts", { owner: "o", content: seeded }),
+      });
+      const id = await host.convex.run(async (ctx) => {
+        const job = new Job(ctx, []);
+        const inserted = (await fn.invoke(create, job.context, {})) as string;
+        rows.push(...job.inserted);
+        return inserted;
+      });
+      expect(await read(host, id, "content")).toEqual(seeded);
+      let held = seeded;
+      for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 3 })); step > 0; step -= 1) {
+        const field = tc.draw(gs.sampledFrom(["content", "extra"] as const));
+        const next = drawRich(tc, field === "content" ? held : await read(host, id, "extra"));
+        const write = embedded.replicated.internalMutation({
+          args: {},
+          handler: async (ctx) => {
+            await ctx.db.patch(branded("posts", id), { [field]: next });
+            return null;
+          },
+        });
+        await host.convex.run(async (ctx) => fn.invoke(write, new Job(ctx, rows).context, {}));
+        expect(await read(host, id, field)).toEqual(next);
+        if (field === "content") held = next;
+      }
+
+      // A device that saw none of it inserts at the start concurrently: the deployment keeps both,
+      // the job's characters and marks around the device's, and a job's next patch builds on that.
+      const payload = frame(
+        OTHER,
+        0n,
+        [],
+        [{ type: "textInsert", address: null, after: null, text: new TextEncoder().encode("Z") }],
+      ).bytes.slice().buffer;
+      const hash = await bytesHash(payload);
+      await host.push([
+        {
+          effectId: "device:0",
+          actorId: hex(OTHER),
+          table: "posts",
+          rowId: id,
+          field: "content",
+          kind: "text",
+          payload,
+          hash,
+          intent: { op: "merge", updateHash: hash },
+        },
+      ]);
+      const merged = await read(host, id, "content");
+      const at = Array.from(merged.text).indexOf("Z");
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(Array.from(merged.text).toSpliced(at, 1).join("")).toBe(held.text);
+      const unshifted = canonicalMarks({
+        text: held.text,
+        marks: merged.marks.flatMap((mark) => {
+          const from = mark.from > at ? mark.from - 1 : mark.from;
+          const to = mark.to > at ? mark.to - 1 : mark.to;
+          return from < to ? [{ ...mark, from, to }] : [];
+        }),
+      });
+      expect(unshifted).toEqual(held);
+      const after = drawRich(tc, merged);
+      const patch = embedded.replicated.internalMutation({
+        args: {},
+        handler: async (ctx) => {
+          await ctx.db.patch(branded("posts", id), { content: after });
+          return null;
+        },
+      });
+      await host.convex.run(async (ctx) => fn.invoke(patch, new Job(ctx, rows).context, {}));
+      expect(await read(host, id, "content")).toEqual(after);
+    }, settings(20));
   });
 });
