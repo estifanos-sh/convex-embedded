@@ -919,13 +919,17 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
     }
     if (
       meta.kind === "doc" &&
-      (typeof initial !== "object" ||
-        initial === null ||
-        Array.isArray(initial) ||
-        Object.keys(initial).length !== 0)
+      (typeof initial !== "object" || initial === null || Array.isArray(initial))
     ) {
       throw new EmbeddedInvalidArgumentError(
-        `insert: ${def.name}.${meta.field} initial document must be an empty object; write it with a later patch`,
+        `insert: ${def.name}.${meta.field} initial document must be an object`,
+      );
+    }
+    const nested = meta.kind === "doc" ? Object.keys(meta.shape?.keys ?? {}) : [];
+    const seeded = nested.find((key) => record(initial)?.[key] !== undefined);
+    if (seeded !== undefined) {
+      throw new EmbeddedInvalidArgumentError(
+        `insert: ${def.name}.${meta.field}.${seeded} is a nested collaborative value; write it with a later patch`,
       );
     }
   }

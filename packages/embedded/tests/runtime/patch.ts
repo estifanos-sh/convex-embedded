@@ -1,6 +1,6 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { ConvexError, convexToJson, v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { expect, test } from "vitest";
 
 import { FieldEngine, groupId } from "../../src/component/merge/engine";
@@ -21,6 +21,7 @@ import { nativeModule, openNativeStore } from "../testkit/native";
 import * as fn from "../testkit/registered";
 import { temporaryPath } from "../testkit/runtime";
 import { forged, text } from "../testkit/value";
+import { convexOf, drawConvex } from "../testkit/convex";
 
 /**
  * A collaborative field is a column the application's mutation writes with `ctx.db.patch`: the
@@ -915,42 +916,6 @@ test("a rich text field's patches land as written and replay byte for byte", asy
   }, settings(40));
 }, 300_000);
 
-/** A Convex value: every leaf type, the floats JSON cannot spell among them, nested. */
-function drawConvex(tc: hegel.TestCase, depth: number): unknown {
-  const leaf = tc.draw(gs.integers({ minValue: 0, maxValue: depth > 0 ? 8 : 6 }));
-  switch (leaf) {
-    case 0:
-      return tc.draw(gs.sampledFrom([Number.NaN, Infinity, -Infinity, -0, 0, 1.5, -2]));
-    case 1:
-      return BigInt(tc.draw(gs.integers({ minValue: -(2 ** 40), maxValue: 2 ** 40 })));
-    case 2:
-      return Uint8Array.from(
-        tc.draw(gs.arrays(gs.integers({ minValue: 0, maxValue: 255 }), { maxSize: 4 })),
-      ).buffer;
-    case 3:
-      return tc.draw(word);
-    case 4:
-      return tc.draw(gs.booleans());
-    case 5:
-      return null;
-    case 6:
-      return tc.draw(gs.sampledFrom([Number.NaN, -0, Infinity]));
-    case 7:
-      return Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })) }, () =>
-        drawConvex(tc, depth - 1),
-      );
-    default:
-      return Object.fromEntries(
-        tc
-          .draw(gs.arrays(gs.sampledFrom(["a", "b", "c"]), { maxSize: 3 }))
-          .map((key) => [key, drawConvex(tc, depth - 1)]),
-      );
-  }
-}
-
-/** A value as Convex compares it: its Convex JSON, which tells NaN, -0 and int64 apart. */
-const convexOf = (value: unknown): string => canonicalJson(convexToJson(value as never));
-
 /** A plain-value list as its writer meant it: an object item's engine `_id` left out. */
 const items = (list: readonly unknown[]): unknown[] =>
   list.map((item) => {
@@ -968,7 +933,12 @@ const items = (list: readonly unknown[]): unknown[] =>
 test("every Convex value round-trips through a document, a set, a list and a cell on the device and the deployment alike, and seeds a row inserted with it", async () => {
   await hegel.testAsync(async (tc) => {
     const { runner, commits, id, history } = await device("patch_values.db");
-    // A row inserted with members seeds its set from them; a document is seeded empty.
+    // A row inserted with the values seeds its document and its set from them.
+    const seedOutline = Object.fromEntries(
+      tc
+        .draw(gs.arrays(gs.sampledFrom(["x", "y"]), { maxSize: 2 }))
+        .map((key) => [key, drawConvex(tc, 2)]),
+    );
     const seedMembers = [
       ...new Map(
         tc
@@ -978,11 +948,12 @@ test("every Convex value round-trips through a document, a set, a list and a cel
       ).values(),
     ];
     const seededId = text(
-      await runner.mutation("docs:seeded", { outline: {}, anything: seedMembers }),
+      await runner.mutation("docs:seeded", { outline: seedOutline, anything: seedMembers }),
     );
     const seeded = forged<{ outline: unknown; anything: unknown[] }>(
       await runner.query("docs:get", { id: seededId }),
     );
+    expect(convexOf(seeded.outline)).toBe(convexOf(seedOutline));
     expect(seeded.anything.map(convexOf).toSorted()).toEqual(seedMembers.map(convexOf).toSorted());
     for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 3 })); step > 0; step -= 1) {
       const outline = Object.fromEntries(
