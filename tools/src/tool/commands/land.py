@@ -28,6 +28,9 @@ class Land(Command):
     """`tool land`: stack lanes onto main, validate what they can break, and move main."""
 
     name = "land"
+    # The fates of a landing's stack whose originals it accounts for: moved into main, copied
+    # there, or already there.
+    STACKED = frozenset({"moved", "copied", "stacked", "abandoned"})
     summary = "Land lanes: stack, validate what they affect, move main."
     panel = "Integrate"
     examples = (
@@ -250,8 +253,9 @@ class Land(Command):
 
     def settle(self, batch: list[str], stack: Stack) -> None:
         """Release the landed lanes and the copies the stack no longer needs."""
+        stacked = {change for change, fate, _, _ in stack.fates if fate in Land.STACKED}
         for lane in batch:
-            self.release(lane)
+            self.release(lane, stacked)
         # A commit the stack copied because a lane's working copy built on it is spent once that
         # workspace is gone and nothing else builds on it.
         copied = [change for change, fate, _, _ in stack.fates if fate == "copied"]
@@ -305,8 +309,12 @@ class Land(Command):
         record.ship(self.one("main", "change_id.short(8)"), now)
         return Record.moved(now, then)
 
-    def release(self, lane: str) -> None:
-        """Delete a landed lane's bookmarks, and its workspace once nothing unlanded is in it."""
+    def release(self, lane: str, stacked: set[str]) -> None:
+        """Delete a landed lane's bookmarks, and its workspace once nothing unlanded is in it.
+
+        `stacked` names the changes this landing stacked: a commit under the lane's working copy
+        that main lacks is spent only when it is one of them, an original the stack copied.
+        """
         for bookmark in (f"rift/{lane}", Lane.bookmark(lane)):
             if self.one(f'present(bookmarks(exact:"{bookmark}"))', "change_id"):
                 self.shell.run("jj", "bookmark", "delete", "--quiet", f"exact:{bookmark}")
@@ -320,8 +328,25 @@ class Land(Command):
         if self.shell.run("jj", "util", "snapshot", "--quiet", cwd=root, check=False):
             self.output.warning(f"land: {lane} could not be snapshotted; keeping its workspace")
             return
-        if self.one(f"{lane}@ ~ ::main ~ empty()", "change_id"):
-            self.output.warning(f"land: {lane}@ holds work main lacks; keeping its workspace")
+        held = self.shell.read(
+            "jj",
+            "log",
+            "--no-graph",
+            "-r",
+            f"::{lane}@ ~ ::main ~ empty()",
+            "-T",
+            'change_id ++ " " ++ change_id.short(8) ++ " " ++ description.first_line() ++ "\\n"',
+        )
+        unlanded = [
+            named
+            for change, named in (line.split(" ", 1) for line in held.splitlines() if line)
+            if change not in stacked
+        ]
+        if unlanded:
+            self.output.warning(
+                f"land: {lane}@ stands on work main lacks; keeping its workspace: "
+                + "; ".join(unlanded),
+            )
             return
         copy = self.one(f"{lane}@", "commit_id")
         self.shell.run("jj", "workspace", "forget", lane)

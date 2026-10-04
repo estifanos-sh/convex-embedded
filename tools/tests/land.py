@@ -415,18 +415,25 @@ def test_a_landed_lane_moves_main_and_leaves_no_bookmark_or_workspace(
     assert not (tmp_path / "a").exists()
 
 
-@settings(max_examples=6, deadline=None, derandomize=True, database=None)
-@given(shared=st.booleans(), edit=st.sampled_from(["added", "changed"]))
-def test_a_landing_keeps_a_lane_workspace_holding_edits_jj_never_recorded(
+@settings(max_examples=8, deadline=None, derandomize=True, database=None)
+@given(shared=st.booleans(), edit=st.sampled_from(["added", "changed", "unlanded"]))
+def test_a_landing_keeps_a_lane_workspace_holding_work_main_lacks(
     tmp_path_factory: pytest.TempPathFactory,
     shared: bool,  # noqa: FBT001
     edit: str,
 ) -> None:
     tmp_path = tmp_path_factory.mktemp("dirty")
     repo, land = _landable(tmp_path, "exit 0\n", shared=shared)
-    # The lane's agent writes after its last jj command, so no snapshot holds the edit yet.
-    written = tmp_path / "a" / ("notes" if edit == "added" else "s")
-    written.write_text("unrecorded")
+    lane = tmp_path / "a"
+    written = lane / ("s" if edit == "changed" else "notes")
+    if edit == "unlanded":
+        # Work the lane committed past what it landed: `@` stands on it, empty.
+        repo.jj("new", "--quiet", "a@", "-m", "unlanded", cwd=lane)
+        written.write_text("unlanded")
+        repo.jj("new", "--quiet", cwd=lane)
+    else:
+        # The lane's agent writes after its last jj command, so no snapshot holds the edit yet.
+        written.write_text("unrecorded")
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
@@ -434,9 +441,13 @@ def test_a_landing_keeps_a_lane_workspace_holding_edits_jj_never_recorded(
 
     assert repo.described("main") == ["a"]
     assert "a" in repo.jj("workspace", "list", "-T", 'name ++ "\\n"').split()
-    assert written.read_text() == "unrecorded"
-    recorded = repo.jj("diff", "--name-only", "-r", "a@", cwd=tmp_path / "a").split()
-    assert written.name in recorded
+    assert written.read_text() == ("unlanded" if edit == "unlanded" else "unrecorded")
+    if edit == "unlanded":
+        # The original the stack copied stays under it too, beside the work it builds on.
+        assert "unlanded" in repo.described("::a@ ~ ::main ~ empty()")
+    else:
+        recorded = repo.jj("diff", "--name-only", "-r", "a@", cwd=lane).split()
+        assert written.name in recorded
 
 
 def test_a_landing_judges_a_lane_by_the_gate_the_lane_itself_changed(
