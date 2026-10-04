@@ -2,13 +2,16 @@ import { ByteReader } from "../../merge/bytes";
 import { IdentityError, unhex } from "../../merge/identity";
 import { type AuthoredOperation, decodeAuthored } from "../../merge/operation";
 import { Refusal } from "../../merge/refusal";
-import { Finding } from "./tree";
+import { Finding, LEAF_BYTES } from "./tree";
 
 const DIGITS = /^(0|[1-9][0-9]*)$/;
 /** Hex characters of an operation an entry keeps inline; a longer one is kept in pieces beside. */
 const INLINE = 2048;
-/** Hex characters of one piece of an operation kept beside its entry. */
-const PIECE = 200_000;
+/**
+ * Hex characters of one piece of an operation kept beside its entry: half a leaf, so a piece shares
+ * its leaf and a lookup that lands beside one reads a leaf's bytes, never a whole insertion's.
+ */
+const PIECE = LEAF_BYTES / 2;
 
 /**
  * One operation a values entry holds: the height its group was placed at, its identity, its wire
