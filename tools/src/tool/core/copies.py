@@ -78,19 +78,30 @@ class Copies:
     def carry(self, name: str, root: Path, began: float) -> None:
         """Snapshot the workspace at `root`, updating it with its edits kept when it is stale.
 
-        Every file written since `began` is carried across the update and recorded, so no edit
-        is lost.
+        Every file written since `began` is carried across the update, and every file its last
+        recorded snapshot holds that is gone from disk is deleted after it, then recorded: no
+        edit, and no deletion, is lost.
         """
         if not self.shell.run("jj", "util", "snapshot", "--quiet", cwd=root, check=False):
             return
         edited = {path: path.read_bytes() for path in self.edited(root, began)}
+        deleted = self.deleted(root)
         self.shell.run("jj", "workspace", "update-stale", "--quiet", cwd=root)
         for path, content in edited.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
+        for path in deleted:
+            path.unlink(missing_ok=True)
         self.shell.run("jj", "util", "snapshot", "--quiet", cwd=root)
-        carried = ", ".join(str(path.relative_to(root)) for path in edited) or "nothing"
-        self.output.warning(f"land: updated stale {name}, carrying {carried}")
+        carried = ", ".join(str(path.relative_to(root)) for path in [*edited, *deleted])
+        self.output.warning(f"land: updated stale {name}, carrying {carried or 'nothing'}")
+
+    def deleted(self, root: Path) -> list[Path]:
+        """Return the files the workspace's last recorded snapshot holds that are gone from disk."""
+        recorded = self.shell.read("jj", "--ignore-working-copy", "file", "list", cwd=root)
+        return [
+            root / line for line in recorded.splitlines() if line and not (root / line).exists()
+        ]
 
     def edited(self, root: Path, since: float) -> list[Path]:
         """Return the files under `root` written since `since`, outside the trees no edit is in."""

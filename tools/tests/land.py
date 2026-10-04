@@ -239,6 +239,7 @@ validate)
       # Another lane edits while the landing runs, and an operation rewrites what it and the
       # integration checkout stand on, leaving them stale.
       printf during > "$STRAND/during"
+      if [ -n "$DELETE" ]; then rm "$STRAND/$DELETE"; fi
       cd "$STRAND"
       JJ_OP_USERNAME=lane jj --ignore-working-copy rebase --quiet -s "$STRANDED" -d 'root()'
       if [ -n "$STALE" ]; then
@@ -462,7 +463,7 @@ def test_a_landing_keeps_a_lane_workspace_holding_work_main_lacks(
 
 
 @settings(max_examples=6, deadline=None, derandomize=True, database=None)
-@given(edit=st.sampled_from(["added", "changed"]), stale=st.booleans())
+@given(edit=st.sampled_from(["added", "changed", "deleted"]), stale=st.booleans())
 def test_a_landing_keeps_the_edits_of_a_lane_it_leaves_stale(
     tmp_path_factory: pytest.TempPathFactory,
     edit: str,
@@ -476,8 +477,10 @@ def test_a_landing_keeps_the_edits_of_a_lane_it_leaves_stale(
     repo.jj("new", "--quiet", "main")
     repo.lane("c", stranded)
     lane = tmp_path / "c"
+    # A deletion is made while the landing runs, after the lane's snapshot.
     before = lane / ("before" if edit == "added" else "c")
-    before.write_text("before")
+    if edit != "deleted":
+        before.write_text("before")
     land = Land(
         land.workspace,
         Shell(
@@ -487,6 +490,7 @@ def test_a_landing_keeps_the_edits_of_a_lane_it_leaves_stale(
                 "STRAND": str(lane),
                 "STRANDED": stranded,
                 **({"STALE": "1"} if stale else {}),
+                **({"DELETE": "c"} if edit == "deleted" else {}),
             },
             output=Output(),
         ),
@@ -498,10 +502,15 @@ def test_a_landing_keeps_the_edits_of_a_lane_it_leaves_stale(
         land.run(["a"])
 
     assert repo.described("main") == ["a"]
-    assert before.read_text() == "before"
+    assert before.exists() == (edit != "deleted")
+    if edit != "deleted":
+        assert before.read_text() == "before"
     assert (lane / "during").read_text() == "during"
     recorded = repo.jj("diff", "--name-only", "-r", "c@", cwd=lane).split()
-    assert before.name in recorded
+    held = repo.jj("file", "list", "-r", "c@", cwd=lane).split()
+    assert (before.name in held) == (edit != "deleted")
+    if edit != "deleted":
+        assert before.name in recorded
     assert "during" in recorded
     assert "stale" not in repo.jj("status", cwd=lane).lower()
 
