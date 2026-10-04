@@ -241,3 +241,73 @@ fn every_delivery_order_picks_the_same_placements() {
         }
     }
 }
+
+/// Cycle-law work per edit in one forest tree that holds refused placements: `writers` actors
+/// each move one node of a pair under the other's (a cycle no author sees, so one of each pair
+/// is refused), beside `nodes` nodes inserted under the same top node, then 32 moves within that
+/// tree by the newest writer. The work counts the nodes every rerun visits and every search and
+/// step of the cycle law, per edit.
+fn work_per_edit_in_a_refusing_tree(writers: usize, nodes: usize) -> usize {
+    let mut state = TreeState::default();
+    let mut index = 0;
+    let mut push = |state: &mut TreeState, height: usize, actor: u8, operation: Operation| {
+        state.add(&op_at(index, height, actor, operation));
+        index += 1;
+    };
+    push(&mut state, 1, 1, insert("top", None, None));
+    for node in 0..nodes {
+        let after = node.checked_sub(1).map(|before| format!("n:{before}"));
+        push(
+            &mut state,
+            node + 2,
+            1,
+            insert(&format!("n:{node}"), Some("top"), after.as_deref()),
+        );
+    }
+    let height = nodes + 2;
+    for writer in 0..writers {
+        let (left, right) = (format!("n:{}", 2 * writer), format!("n:{}", 2 * writer + 1));
+        let actor = u8::try_from(2 + 2 * writer).unwrap();
+        push(
+            &mut state,
+            height,
+            actor,
+            movement(&format!("l:{writer}"), &left, Some(&right), None),
+        );
+        push(
+            &mut state,
+            height,
+            actor + 1,
+            movement(&format!("r:{writer}"), &right, Some(&left), None),
+        );
+    }
+    assert!(state.membership.cycles.demotions > 0, "a pair was refused");
+    state.membership.cycles = merge::testkit::CycleWork::default();
+    let edits = 32;
+    for edit in 0..edits {
+        let node = format!("n:{}", nodes - 1 - edit);
+        let parent = format!("n:{}", nodes - 2 - edit);
+        push(
+            &mut state,
+            height + 1 + edit,
+            1,
+            movement(&format!("e:{edit}"), &node, Some(&parent), None),
+        );
+    }
+    assert!(!state.membership.fallen);
+    let cycles = &state.membership.cycles;
+    (cycles.searches + cycles.steps + cycles.demotions + cycles.rerun_nodes) / edits
+}
+
+/// No-quadratics gate for the cycle law: a move's work in a tree holding refused placements
+/// follows what the move reaches, not the tree's size or the writers whose cycles it holds.
+#[test]
+fn a_move_in_a_tree_holding_refusals_costs_what_it_reaches() {
+    let small = work_per_edit_in_a_refusing_tree(2, 200);
+    let large = work_per_edit_in_a_refusing_tree(20, 2_000);
+    eprintln!("refusing tree: work per edit 2x200 {small}, 20x2000 {large}");
+    assert!(
+        large <= 2 * small,
+        "work per edit grew with the tree: {small} -> {large}"
+    );
+}
