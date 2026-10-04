@@ -1,5 +1,4 @@
 import { rich } from "../merge/shape";
-import { ConvexError } from "convex/values";
 import { hostedError } from "../lib/error";
 import type { GenericId, Value } from "convex/values";
 import type {
@@ -73,7 +72,6 @@ export class Capture implements HostedWriter {
    * trip, so a row is read once and dropped when this capture writes it.
    */
   private readonly rows = new Map<string, GenericDocument | null>();
-  private hostedOnly = false;
   /** What a captured query's reads depend on, for the pages that hold it. */
   readonly reads: Reads | undefined;
   /**
@@ -136,7 +134,6 @@ export class Capture implements HostedWriter {
 
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
     assertReplicatedTable(this.installation.tableNames, table);
-    this.assertHostedMergeInsert(table, value);
     const plain = this.plainValue(table, value);
     bounded(plain);
     const id = await this.writer().insert(table, plain);
@@ -386,10 +383,6 @@ export class Capture implements HostedWriter {
     return this.insertOrder.some((insert) => insert.table === table && insert.id === id);
   }
 
-  rejectHostedMerge(): void {
-    this.hostedOnly = true;
-  }
-
   revisionRestore(expectation: RevisionExpectation): void {
     this.restoreGrants.set(memberKey(expectation.table, expectation.rowId), expectation);
   }
@@ -516,17 +509,6 @@ export class Capture implements HostedWriter {
         "EMBEDDED_INVALID_ARGUMENT",
         `Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`,
       );
-    }
-  }
-
-  private assertHostedMergeInsert(table: string, value: GenericDocument): void {
-    if (!this.hostedOnly) return;
-    for (const field of this.installation.mergeFields.get(table)?.keys() ?? []) {
-      if (fieldValue(value, field) === undefined) continue;
-      throw new ConvexError({
-        code: "EMBEDDED_UNSUPPORTED",
-        message: `A hosted insert cannot create the collaborative field ${table}.${field}: its initial causal state is authored by an Embedded client. Insert this row through a replicated mutation called from an Embedded client.`,
-      });
     }
   }
 

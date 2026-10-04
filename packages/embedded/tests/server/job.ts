@@ -8,6 +8,7 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { Host } from "../testkit/hosted";
 import { branded } from "../testkit/id";
+import { api } from "../../src/component/_generated/api";
 import { Job, jobComponent } from "../testkit/job";
 import { settings } from "../testkit/merge/history";
 import * as fn from "../testkit/registered";
@@ -88,5 +89,86 @@ describe("ctx.db.patch of a collaborative field from application server code", (
       },
     });
     await expect(run(tally, { id: "counters:404" })).rejects.toBeDefined();
+  });
+});
+
+const notes = defineEmbeddedSchema({
+  notes: replicatedTable({
+    owner: v.string(),
+    value: e.count(),
+    tags: e.set(v.string()),
+    body: e.text(),
+  }),
+});
+
+describe("ctx.db.insert of a row with collaborative fields from application server code", () => {
+  const embedded = defineEmbedded({ component: jobComponent, schema: notes });
+  const fields = ["value", "tags", "body"];
+  const read = (host: Host, rowId: string) =>
+    host.convex.run(async (ctx) => {
+      const [row] = await ctx.runQuery(api.protocol.materialize, {
+        rows: [{ table: "notes", rowId, fields }],
+      });
+      // A field nothing authored holds no state and reads as its kind's empty value.
+      const values = { value: 0, tags: [], body: "", ...(row?.values as Record<string, unknown>) };
+      // A set reads in canonical member order; the law is about its members.
+      return { ...values, tags: [...(values.tags as string[])].sort() };
+    });
+
+  test("a job seeds each field of the row it inserts as the field epoch's hosted writer, in its own transaction, and a later job's patch builds on the seed", async () => {
+    await hegel.testAsync(async (tc) => {
+      const word = gs.text({ alphabet: "abc ", maxSize: 6 });
+      const value = tc.draw(gs.integers({ minValue: -5, maxValue: 5 }));
+      const tags = [...new Set(tc.draw(gs.arrays(word, { maxSize: 3 })))].sort();
+      const body = tc.draw(word);
+      const rewritten = tc.draw(gs.optional(word)) ?? undefined;
+      const appended = tc.draw(word);
+      const host = new Host();
+      const create = embedded.replicated.internalMutation({
+        args: {},
+        handler: async (ctx) => {
+          const id = await ctx.db.insert("notes", { owner: "o", value, tags, body });
+          if (rewritten !== undefined) await ctx.db.patch(id, { body: rewritten });
+          return id;
+        },
+      });
+      const jobs: Job[] = [];
+      const id = await host.convex.run(async (ctx) => {
+        const job = new Job(ctx, []);
+        jobs.push(job);
+        return (await fn.invoke(create, job.context, {})) as string;
+      });
+      const seeded = rewritten ?? body;
+      expect(await read(host, id)).toEqual({ value, tags, body: seeded });
+
+      const [row] = jobs[0]?.inserted ?? [];
+      if (row === undefined) throw new Error("the job inserted no row");
+      const append = embedded.replicated.internalMutation({
+        args: {},
+        handler: async (ctx) => {
+          const current = await ctx.db.get(branded("notes", id));
+          if (current === null) throw new Error("missing");
+          await ctx.db.patch(branded("notes", id), { body: `${current.body}${appended}` });
+          return null;
+        },
+      });
+      await host.convex.run(async (ctx) => fn.invoke(append, new Job(ctx, [row]).context, {}));
+      expect(await read(host, id)).toEqual({ value, tags, body: `${seeded}${appended}` });
+    }, settings(10));
+  });
+
+  test("a job that throws after inserting a row with collaborative fields authors nothing", async () => {
+    const host = new Host();
+    const failing = embedded.replicated.internalMutation({
+      args: {},
+      handler: async (ctx) => {
+        await ctx.db.insert("notes", { owner: "o", value: 1, tags: ["a"], body: "seed" });
+        throw new Error("refused");
+      },
+    });
+    await expect(
+      host.convex.run(async (ctx) => fn.invoke(failing, new Job(ctx, []).context, {})),
+    ).rejects.toThrow("refused");
+    expect(await read(host, "notes:new0")).toEqual({ value: 0, tags: [], body: "" });
   });
 });

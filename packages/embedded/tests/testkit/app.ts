@@ -155,9 +155,7 @@ export const note = replicated.mutation({
   args: { updatedAt: v.number(), count: v.number() },
   handler: async (ctx, { updatedAt, count }) => {
     for (let index = 0; index < count; index += 1) {
-      // A hosted insert cannot author a collaborative field's first state, so the title is left
-      // for the edits; the insert type asks for every declared field.
-      await ctx.db.insert("notes", { updatedAt: updatedAt + index } as never);
+      await ctx.db.insert("notes", { updatedAt: updatedAt + index, title: "" });
     }
   },
 });

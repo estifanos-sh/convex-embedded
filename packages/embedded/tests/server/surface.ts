@@ -1695,44 +1695,6 @@ describe("server surface", () => {
     expect(fields(at(commits, 0, "request")).merge).toHaveLength(1);
   });
 
-  test("refuses a hosted insert that carries a collaborative field", async () => {
-    const embedded = defineEmbedded({ component, schema });
-    const rows: Array<Record<string, unknown>> = [];
-    const hostedCtx = {
-      auth: { getUserIdentity: async () => null },
-      db: {
-        insert: async (table: string, value: Record<string, unknown>) => {
-          rows.push({ table, ...value });
-          return `${table}:1`;
-        },
-        get: async () => null,
-        normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
-      },
-      meta: {
-        getFunctionMetadata: async () => ({
-          name: "documents:create",
-          componentPath: "",
-          type: "mutation" as const,
-          visibility: "internal" as const,
-        }),
-        getRequestMetadata: async () => ({ requestId: "request-1" }),
-      },
-      runQuery: async () => [],
-      runMutation: async () => null,
-    };
-    const create = embedded.replicated.mutation({
-      args: {},
-      handler: async (ctx) => {
-        await ctx.db.insert("documents", { owner: "o", title: "T", body: "seed" });
-        return null;
-      },
-    });
-    await expect(fn.invoke(create, hostedCtx, {})).rejects.toThrow(
-      /hosted insert cannot create the collaborative field documents\.body/,
-    );
-    expect(rows).toEqual([]);
-  });
-
   test("verifies every merge read witness the device's run carries", async () => {
     const reads = [
       {

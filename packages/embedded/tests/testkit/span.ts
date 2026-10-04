@@ -11,8 +11,8 @@ import { forged } from "./value";
 /**
  * An app that saves a document with its blocks, under convex-test with the component: a revision
  * of the document row and each block's values beside it, written in one mutation and put back by
- * another. A hosted insert cannot author a collaborative field's first state, so the rows are
- * plain; collaborative fields restore through a revision's snapshots as any savepoint's do.
+ * another. The rows are plain; collaborative fields restore through a revision's snapshots as any
+ * savepoint's do.
  */
 export const schema = defineEmbeddedSchema({
   documents: replicatedTable({ order: v.array(v.id("blocks")) }),

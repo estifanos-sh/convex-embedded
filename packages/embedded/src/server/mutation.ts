@@ -93,7 +93,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         replay === undefined ||
         requestMetadata === undefined
       ) {
-        capture.rejectHostedMerge();
         const edits = new Edits(ctx, capture, installation);
         const result = await handler(hostedIntentCtx(ctx, capture, installation), authoredArgs);
         await edits.author();

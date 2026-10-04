@@ -29,6 +29,8 @@ type Row = { readonly _id: string } & Record<string, unknown>;
  */
 export class Job {
   readonly changed: unknown[] = [];
+  /** The rows the job inserted, in order, each under the next id of its table. */
+  readonly inserted: Row[] = [];
 
   constructor(
     private readonly ctx: GenericMutationCtx<DataModel>,
@@ -38,12 +40,17 @@ export class Job {
   ) {}
 
   get context() {
-    const { ctx, rows, name, visibility, changed } = this;
+    const { ctx, rows, name, visibility, changed, inserted } = this;
     return {
       auth: { getUserIdentity: async () => null },
       db: {
         get: async (_table: string, id?: string) =>
-          rows.find((row) => row._id === (id ?? _table)) ?? null,
+          [...rows, ...inserted].find((row) => row._id === (id ?? _table)) ?? null,
+        insert: async (table: string, value: Record<string, unknown>) => {
+          const _id = `${table}:new${inserted.length}`;
+          inserted.push({ ...value, _id, _creationTime: 1 });
+          return _id;
+        },
         patch: async () => undefined,
         normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
       },

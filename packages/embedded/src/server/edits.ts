@@ -115,7 +115,12 @@ export class Edits {
   }
 
   async author(): Promise<void> {
-    for (const { table, id, field, value: written } of this.capture.merged()) {
+    // A row this mutation inserted seeds each field it names: the seed is the diff from the
+    // empty field, authored as any later patch of it is.
+    const seeds = this.capture
+      .initializers()
+      .map(({ table, rowId, field, value }) => ({ table, id: rowId, field, value }));
+    for (const { table, id, field, value: written } of [...seeds, ...this.capture.merged()]) {
       const declared = this.installation.mergeFields.get(table)?.get(field);
       if (declared === undefined) continue;
       // The handler wrote hosted ids; the group names each row by its lineage id.
@@ -125,15 +130,8 @@ export class Edits {
         await this.#document(at, value);
         continue;
       }
-      const [read] = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
-        rows: [{ table, rowId: id, fields: [field] }],
-      });
-      const stored = record(read?.values)?.[field];
-      const diff = diffed(
-        declared.kind,
-        stored === undefined ? emptyMergeValue(declared.kind) : stored,
-        value,
-      );
+      const stored = this.capture.inserted(table, id) ? undefined : await this.#stored(at);
+      const diff = diffed(declared.kind, stored ?? emptyMergeValue(declared.kind), value);
       if (diff.empty) continue;
       const key = JSON.stringify([table, id, field]);
       const editor = this.#edits.get(key)?.editor ?? this.#editor(at);
@@ -152,6 +150,14 @@ export class Edits {
       if (declared?.kind === "set") memberCheck(declared.member, edited.update, at.table, at.rowId);
       await this.capture.writeMerge({ table: at.table, rowId: at.rowId });
     }
+  }
+
+  /** The field's value as the transaction reads it, `undefined` while it holds none. */
+  async #stored({ table, rowId, field }: At): Promise<unknown> {
+    const [read] = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
+      rows: [{ table, rowId, fields: [field] }],
+    });
+    return record(read?.values)?.[field];
   }
 
   /** A document's write diffed against the field as the transaction reads it. */
@@ -195,11 +201,6 @@ export class Edits {
     const hosted = new HostedField(this.ctx, this.installation, at);
     const editor: Editor = new Editor(at.kind, {
       open: async () => {
-        if (this.capture.inserted(at.table, at.rowId))
-          throw hostedError(
-            "EMBEDDED_INVALID_ARGUMENT",
-            `field: ${at.table}.${at.field} is edited in a mutation after the one that inserts its row`,
-          );
         if ((await this.capture.known(at.table, at.rowId)) === null)
           throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${at.rowId}`);
         const opened = await hosted.open();
