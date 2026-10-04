@@ -24,6 +24,7 @@ import type * as rev from "../rev.js";
 import type * as schedule from "../schedule.js";
 import type * as search from "../search.js";
 import type * as seed from "../seed.js";
+import type * as structured from "../structured.js";
 import type * as time from "../time.js";
 
 import type {
@@ -49,6 +50,7 @@ declare const fullApi: ApiFromModules<{
   schedule: typeof schedule;
   search: typeof search;
   seed: typeof seed;
+  structured: typeof structured;
   time: typeof time;
 }>;
 
