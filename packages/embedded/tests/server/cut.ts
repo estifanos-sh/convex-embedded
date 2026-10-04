@@ -141,3 +141,33 @@ test("a carried group's cut before a restore's arena is rebuilt reads as the res
   expect(cut.value).toBe("a".repeat(16));
   expect(cut.stale).toBeUndefined();
 });
+
+/**
+ * A carried group on a field no group has reached yet (a row whose insert seeded it empty) reads
+ * its cut as the field's empty value in its declared shape: a rich text as `{ text, marks }`, as
+ * every other read of it answers, so a handler that reads the marks of an empty block never
+ * finds a bare string on the deployment that its device never saw.
+ */
+test("a cut of a field no group reached reads as its shape's empty value", async () => {
+  await hegel.testAsync(async (tc) => {
+    const host = new Host();
+    const marked = tc.draw(gs.booleans());
+    const empty: Address = {
+      table: "blocks",
+      rowId: `blocks:${tc.draw(gs.integers({ minValue: 0, maxValue: 99 }))}`,
+      field: "content",
+    };
+    const typed = await new Typist(empty).splice(0, 0, tc.draw(gs.sampledFrom(["a", "bc"])));
+    const cut = await host.convex.run(
+      async (ctx) =>
+        await ctx.runQuery(api.protocol.cut, {
+          ...empty,
+          kind: "text",
+          update: typed.effect.payload,
+          indexes: [],
+          ...(marked ? { shape: { kind: "text", marks: true } } : {}),
+        }),
+    );
+    expect(cut.value).toEqual(marked ? { text: "", marks: [] } : "");
+  }, settings(8));
+});
