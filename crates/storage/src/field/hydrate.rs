@@ -286,12 +286,23 @@ pub(crate) fn apply_repository_intent(
         )
     })?;
     match intent {
-        MergeRepositoryIntentKind::Initializer { value } => {
+        MergeRepositoryIntentKind::Initializer { value, plan } => {
             if actor != SEED_ACTOR || !field.is_empty() {
                 return Err(StorageError::Unsatisfiable(
                     "merge initializer requires the empty document and reserved seed actor"
                         .to_owned(),
                 ));
+            }
+            if let Some(plan) = plan {
+                return field
+                    .author_plan(
+                        kind,
+                        SEED_ACTOR,
+                        None,
+                        epoch,
+                        MergeAuthorPlan::from_json(plan)?,
+                    )
+                    .map(Some);
             }
             let operations = seed_operations(kind, value)?;
             if operations.is_empty() {
@@ -521,6 +532,7 @@ mod field_tests {
             None,
             &MergeRepositoryIntentKind::Initializer {
                 value: JsonValue::from(text.clone()),
+                plan: None,
             },
         )
         .expect("seed a long text")
@@ -562,6 +574,7 @@ mod field_tests {
             None,
             &MergeRepositoryIntentKind::Initializer {
                 value: JsonValue::from("history"),
+                plan: None,
             },
         )
         .expect("seed the field");
@@ -618,6 +631,7 @@ mod field_tests {
                 None,
                 &MergeRepositoryIntentKind::Initializer {
                     value: JsonValue::from("history"),
+                    plan: None,
                 },
             )
             .expect("seed the field");

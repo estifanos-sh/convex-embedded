@@ -95,7 +95,9 @@ export const mergeEffectValidator = v.object({
   hash: v.string(),
   intent: v.union(
     v.object({ op: v.literal("merge"), updateHash: v.string() }),
-    v.object({ op: v.literal("initialize"), value: v.any() }),
+    // A document's seed carries the shape its writer authored it under, so the component
+    // compiles the same group from the same plan.
+    v.object({ op: v.literal("initialize"), value: v.any(), shape: v.optional(v.any()) }),
   ),
 });
 

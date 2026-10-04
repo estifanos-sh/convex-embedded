@@ -399,7 +399,7 @@ pub(super) fn merge_repository_intent_json(
     intent: &crate::types::MergeRepositoryIntentKind,
 ) -> Result<serde_json::Value, StorageError> {
     match intent {
-        crate::types::MergeRepositoryIntentKind::Initializer { value } => {
+        crate::types::MergeRepositoryIntentKind::Initializer { value, .. } => {
             Ok(serde_json::json!({ "op": "initialize", "value": value }))
         }
         crate::types::MergeRepositoryIntentKind::Operation(operation) => {

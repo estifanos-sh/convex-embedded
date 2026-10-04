@@ -369,7 +369,13 @@ export class EffectCursor {
 
   private hosted(effect: MergeEffect): MergeEffect {
     const rowId = this.rowBindings.get(effect.rowId);
-    return rowId === undefined ? effect : { ...effect, rowId };
+    const bound = rowId === undefined ? effect : { ...effect, rowId };
+    if (bound.intent.op !== "initialize" || bound.kind !== "doc") return bound;
+    const shape = documentShape(
+      { mergeFields: [...(this.mergeFields.get(bound.table)?.values() ?? [])] },
+      bound.field,
+    );
+    return { ...bound, intent: { ...bound.intent, shape } };
   }
 
   private bindRow(effect: MergeEffect, table: string, hostedRowId: string): boolean {

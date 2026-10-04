@@ -90,6 +90,14 @@ export const BINDING_DECLARATION = {
         group: "bytes",
       },
     },
+    MergeSeed: {
+      fields: {
+        table: "str",
+        id: "str",
+        field: "str",
+        plan: "str",
+      },
+    },
     MergeRestore: {
       tag: "kind",
       variants: {
@@ -136,6 +144,7 @@ export const BINDING_DECLARATION = {
         deletes: "RowRef[]",
         mergeOps: "MergeOp[]",
         mergeRestores: "MergeRestore[]",
+        mergeSeeds: "MergeSeed[]",
         freshIds: "RowRef[]",
         dataOnlyIds: "RowRef[]",
         idMappings: "IdMapping[]",

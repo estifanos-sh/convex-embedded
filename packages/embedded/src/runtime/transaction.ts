@@ -5,6 +5,7 @@ import type {
   DocWrite,
   IdMapping,
   MergeOp,
+  MergeSeed,
   MergeRestore,
   OneDocWriteCommit,
   StoredDoc,
@@ -61,6 +62,7 @@ interface TransactionOptions {
 
 const LISTS = [
   "mergeOps",
+  "mergeSeeds",
   "mergeOnlyIds",
   "mergeRestores",
   "dataOnlyIds",
@@ -73,6 +75,7 @@ const LISTS = [
 /** Everything one scope's writer has staged; the batch the store commits is read from it. */
 export class Staged {
   readonly docWrites = new Map<string, Map<string, StagedWrite>>();
+  readonly seeds = new Map<string, MergeSeed>();
   readonly overlays = new Map<string, Overlay>();
   readonly deviceViews = new Map<string, Map<string, StoredDoc>>();
   readonly mergeRestores: MergeRestore[] = [];
@@ -201,6 +204,17 @@ export class Staged {
     );
   }
 
+  /** The plan an inserted row's document seeds itself with, or none once it holds nothing. */
+  seed(table: string, id: string, field: string, plan: string | undefined): void {
+    const key = `${rowKey(table, id)}\u0000${field}`;
+    const previous = this.seeds.get(key);
+    if (plan === undefined) this.seeds.delete(key);
+    else this.seeds.set(key, { table, id, field, plan });
+    this.journal.record(() =>
+      previous === undefined ? this.seeds.delete(key) : this.seeds.set(key, previous),
+    );
+  }
+
   revision(id: string, restore: RevisionRestore | undefined): void {
     const previous = this.revisionRestores.get(id);
     if (restore === undefined) this.revisionRestores.delete(id);
@@ -256,6 +270,7 @@ export class Staged {
       mergeOps: [...this.ops].sort(([left], [right]) => left - right).map(([, op]) => op),
       mergeOnlyIds,
       mergeRestores: [...this.mergeRestores],
+      mergeSeeds: [...this.seeds.values()],
       dataOnlyIds,
       deletes,
       freshIds: [...this.freshIds],
@@ -268,6 +283,7 @@ export class Staged {
   oneDocWrite(): OneDocWriteCommit | undefined {
     if (
       this.ops.size > 0 ||
+      this.seeds.size > 0 ||
       this.mergeRestores.length > 0 ||
       this.idMappings.length > 0 ||
       [...this.overlays.values()].some((overlay) => overlay.deleted.size > 0)

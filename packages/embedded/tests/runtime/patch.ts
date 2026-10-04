@@ -8,8 +8,9 @@ import { unhex } from "../../src/merge/identity";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { base64, unbase64 } from "../../src/lib/base64";
 import { canonicalJson } from "../../src/lib/hash";
+import { documentShape } from "../../src/schema/shape";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
-import type { MergeKind } from "../../src/component/merge/engine";
+import type { Intent, MergeKind } from "../../src/component/merge/engine";
 import { LocalRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
@@ -20,7 +21,7 @@ import { settings } from "../testkit/merge/history";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import * as fn from "../testkit/registered";
 import { temporaryPath } from "../testkit/runtime";
-import { forged, text } from "../testkit/value";
+import { first, forged, text } from "../testkit/value";
 import { convexOf, drawConvex } from "../testkit/convex";
 
 /**
@@ -139,6 +140,23 @@ const docs = {
         content: { text: "", marks: [] },
         anything,
       }),
+  }),
+  insertPlan: mutation({
+    args: { plan: v.any(), after: v.optional(v.any()) },
+    handler: async (ctx, { plan, after }) => {
+      const id = await ctx.db.insert("docs", {
+        owner: "o",
+        body: "",
+        outline: {},
+        plan,
+        votes: 0,
+        tags: [],
+        content: { text: "", marks: [] },
+        anything: [],
+      });
+      if (after !== undefined) await ctx.db.patch(id, { plan: after });
+      return id;
+    },
   }),
   values: mutation({
     args: {
@@ -321,10 +339,17 @@ async function replay(
   result: unknown = null,
 ): Promise<Effect[]> {
   const committed: Effect[] = [];
+  const inserted = new Map<string, Record<string, unknown>>();
   const ctx = {
     auth: { getUserIdentity: async () => null },
     db: {
-      get: async (_table: string, id?: string) => ((id ?? _table) === HOSTED ? { ...ROW } : null),
+      get: async (_table: string, id?: string) =>
+        (id ?? _table) === HOSTED ? { ...ROW } : (inserted.get(id ?? _table) ?? null),
+      insert: async (table: string, value: Record<string, unknown>) => {
+        const id = `${table}:${inserted.size + 2}`;
+        inserted.set(id, { ...value, _id: id, _creationTime: 1 });
+        return id;
+      },
       patch: async () => undefined,
       normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
     },
@@ -1000,5 +1025,65 @@ test("every Convex value round-trips through a document, a set, a list and a cel
       expect(convexOf(items(held.plan?.values ?? []))).toBe(convexOf(values));
       expect(convexOf(held.plan?.cell ?? null)).toBe(convexOf(cell));
     }
+  }, settings(40));
+}, 300_000);
+
+test("a row inserted with a document of every nested kind seeds it whole, alike on the device and the deployment, and a write in the same mutation replaces the seed", async () => {
+  await hegel.testAsync(async (tc) => {
+    const { runner, commits } = await device("patch_seed_plan.db");
+    const plan = drawPlan(tc, {});
+    const after = tc.draw(gs.booleans()) ? drawPlan(tc, {}) : undefined;
+    const before = commits.length;
+    const id = text(await runner.mutation("docs:insertPlan", { plan, after }));
+    const seeded = after ?? plan;
+    const row = forged<{ plan: Plan }>(await runner.query("docs:get", { id }));
+    expect(meant(row.plan)).toEqual(meant(seeded));
+
+    const seeds = commits
+      .slice(before)
+      .flatMap((result) => result.mergeOps ?? [])
+      .filter((op) => op.field === "plan");
+    if (Object.keys(seeded).length === 0) {
+      expect(seeds).toEqual([]);
+      return;
+    }
+    const [seed] = seeds;
+    if (seed === undefined) throw new Error("an inserted document authored no seed");
+    expect(seeds).toHaveLength(1);
+    const payload = unbase64(seed.payload);
+    const frame = Frame.decode(payload);
+    const engine = new FieldEngine(frame.epoch, frame.lineage);
+    const shape = documentShape(
+      {
+        mergeFields: schema.analysis.storeSchema.tables.find(({ name }) => name === "docs")
+          ?.mergeFields,
+      },
+      "plan",
+    );
+    expect(
+      await engine.verify(
+        { kind: "doc", actorId: seed.actorId, intent: { op: "initialize", value: seeded, shape } },
+        payload.slice().buffer,
+      ),
+    ).toBe("admitted");
+    engine.import(payload.slice().buffer, "doc");
+    expect(meant(forged<Plan>(engine.materialize("doc", shape)))).toEqual(meant(seeded));
+
+    // The deployment's replay binds the carried seed to the row its run inserts, and hands the
+    // component the shape it compiles the seed under.
+    const carried = commits
+      .slice(before)
+      .flatMap((result) => result.mergeOps ?? [])
+      .map((op) => ({ ...first(effects([op])), rowId: op.rowId }));
+    const replayed = await replay(docs.insertPlan, { plan, after }, carried, new History([]));
+    const [hosted] = replayed.filter((effect) => effect.field === "plan");
+    if (hosted === undefined) throw new Error("the replay committed no seed");
+    expect(new Uint8Array(hosted.payload)).toEqual(payload);
+    expect(
+      await new FieldEngine(frame.epoch, frame.lineage).verify(
+        { kind: "doc", actorId: hosted.actorId, intent: forged<Intent>(hosted.intent) },
+        hosted.payload,
+      ),
+    ).toBe("admitted");
   }, settings(40));
 }, 300_000);

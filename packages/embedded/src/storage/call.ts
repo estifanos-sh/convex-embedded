@@ -81,6 +81,12 @@ export interface MergeOp {
   plan: string;
   group: Uint8Array;
 }
+export interface MergeSeed {
+  table: string;
+  id: string;
+  field: string;
+  plan: string;
+}
 export type MergeRestore =
   | {
       kind: "checkpoint";
@@ -119,6 +125,7 @@ export interface WriteBatch {
   deletes: RowRef[];
   mergeOps: MergeOp[];
   mergeRestores: MergeRestore[];
+  mergeSeeds: MergeSeed[];
   freshIds: RowRef[];
   dataOnlyIds: RowRef[];
   idMappings: IdMapping[];
@@ -828,6 +835,20 @@ function readMergeOp(input: Reader): MergeOp {
   };
   return result;
 }
+function writeMergeSeed(out: Writer, value: MergeSeed): void {
+  out.str(value.table);
+  out.str(value.id);
+  out.str(value.field);
+  out.str(value.plan);
+}
+function readMergeSeed(input: Reader): MergeSeed {
+  const $table = input.str();
+  const $id = input.str();
+  const $field = input.str();
+  const $plan = input.str();
+  const result: MergeSeed = { table: $table, id: $id, field: $field, plan: $plan };
+  return result;
+}
 function writeMergeRestore(out: Writer, value: MergeRestore): void {
   switch (value.kind) {
     case "checkpoint":
@@ -1042,6 +1063,10 @@ function writeWriteBatch(out: Writer, value: WriteBatch): void {
   for (const v0 of value.mergeRestores) {
     writeMergeRestore(out, v0);
   }
+  out.count(value.mergeSeeds.length);
+  for (const v0 of value.mergeSeeds) {
+    writeMergeSeed(out, v0);
+  }
   out.count(value.freshIds.length);
   for (const v0 of value.freshIds) {
     writeRowRef(out, v0);
@@ -1064,6 +1089,7 @@ function readWriteBatch(input: Reader): WriteBatch {
   const $deletes = input.list(() => readRowRef(input));
   const $mergeOps = input.list(() => readMergeOp(input));
   const $mergeRestores = input.list(() => readMergeRestore(input));
+  const $mergeSeeds = input.list(() => readMergeSeed(input));
   const $freshIds = input.list(() => readRowRef(input));
   const $dataOnlyIds = input.list(() => readRowRef(input));
   const $idMappings = input.list(() => readIdMapping(input));
@@ -1073,6 +1099,7 @@ function readWriteBatch(input: Reader): WriteBatch {
     deletes: $deletes,
     mergeOps: $mergeOps,
     mergeRestores: $mergeRestores,
+    mergeSeeds: $mergeSeeds,
     freshIds: $freshIds,
     dataOnlyIds: $dataOnlyIds,
     idMappings: $idMappings,
@@ -3869,6 +3896,7 @@ export interface Types {
   DocWrite: DocWrite;
   MergeFieldKind: MergeFieldKind;
   MergeOp: MergeOp;
+  MergeSeed: MergeSeed;
   MergeRestore: MergeRestore;
   IdState: IdState;
   IdMapping: IdMapping;
@@ -4033,6 +4061,7 @@ const CODECS: Codecs = {
   DocWrite: [writeDocWrite, readDocWrite],
   MergeFieldKind: [writeMergeFieldKind, readMergeFieldKind],
   MergeOp: [writeMergeOp, readMergeOp],
+  MergeSeed: [writeMergeSeed, readMergeSeed],
   MergeRestore: [writeMergeRestore, readMergeRestore],
   IdState: [writeIdState, readIdState],
   IdMapping: [writeIdMapping, readIdMapping],

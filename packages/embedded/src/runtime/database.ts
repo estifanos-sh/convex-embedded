@@ -56,6 +56,7 @@ import { Patch as FieldPatch } from "../merge/patch";
 import { Nested } from "../merge/nested";
 import { Reads } from "../merge/reads";
 import { documentShape } from "../schema/shape";
+import { Seed } from "../merge/seed";
 import type { ContainerKind } from "../merge/operation";
 import { commitTsPlaceholder, Value } from "./value";
 
@@ -415,7 +416,7 @@ export class Writer<DM extends GenericDataModel>
     return this.writes.overlay(def.name);
   }
 
-  insert<T extends TableNamesInDataModel<DM>>(
+  async insert<T extends TableNamesInDataModel<DM>>(
     table: T,
     value: EmbeddedInsertDocument<WithoutSystemFields<Doc<DM, T>>>,
   ): Promise<Id<T>> {
@@ -442,7 +443,8 @@ export class Writer<DM extends GenericDataModel>
       });
     }
     this.stage(def, id, data(fields), creationTime);
-    return Promise.resolve(id);
+    await this.seed(def, id, fields);
+    return id;
   }
 
   async patch<T extends TableNamesInDataModel<DM>>(
@@ -464,6 +466,7 @@ export class Writer<DM extends GenericDataModel>
       );
     }
     const written = this.collaborative(def, current._id, partial);
+    if (this.writes.fresh(def.name, id)) await this.seed(def, id, { ...current, ...partial });
     const mergeOnly = written > 0 && written === Object.keys(partial).length;
     const mergedData = data({ ...current, ...partial });
     const patched = new Set(Object.keys(partial));
@@ -518,6 +521,7 @@ export class Writer<DM extends GenericDataModel>
       restore !== undefined && !restore.deleted && Value.equal(data(value), restore.value ?? {});
     const replaced = allowedRestore ? value : this.replaced(def, current._id, value);
     this.stage(def, id, data(replaced), current._creationTime);
+    if (this.writes.fresh(def.name, id)) await this.seed(def, id, replaced);
     if (allowedRestore) this.writes.revision(id, undefined);
   }
 
@@ -849,6 +853,26 @@ export class Writer<DM extends GenericDataModel>
   }
 
   /**
+   * The seed of each document an inserted row holds: the plan the one shape-aware writer authors
+   * over the empty document, which the store authors under the reserved seed actor and the
+   * deployment compiles alike. A write in the mutation that inserts the row replaces it.
+   */
+  private async seed(def: TableDef, id: string, row: Record<string, unknown>): Promise<void> {
+    for (const merge of def.mergeFields ?? []) {
+      if (merge.kind !== "doc") continue;
+      const value = fieldValue(row, merge.field);
+      const empty = record(value) === undefined || Object.keys(record(value) ?? {}).length === 0;
+      const plan = empty
+        ? undefined
+        : await Seed.plan(documentShape(def, merge.field), value, {
+            lineage: new Uint8Array(32),
+            epoch: 0n,
+          });
+      this.writes.seed(def.name, id, merge.field, plan);
+    }
+  }
+
+  /**
    * A replace's value, which names every collaborative field: one it omits would be dropped by
    * a writer that may never have read it, so it is refused as Convex refuses a missing field.
    */
@@ -923,13 +947,6 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
     ) {
       throw new EmbeddedInvalidArgumentError(
         `insert: ${def.name}.${meta.field} initial document must be an object`,
-      );
-    }
-    const nested = meta.kind === "doc" ? Object.keys(meta.shape?.keys ?? {}) : [];
-    const seeded = nested.find((key) => record(initial)?.[key] !== undefined);
-    if (seeded !== undefined) {
-      throw new EmbeddedInvalidArgumentError(
-        `insert: ${def.name}.${meta.field}.${seeded} is a nested collaborative value; write it with a later patch`,
       );
     }
   }

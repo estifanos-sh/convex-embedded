@@ -1399,6 +1399,7 @@ mod tests {
                 kind: MergeFieldKind::Doc,
                 intent: MergeRepositoryIntentKind::Initializer {
                     value: serde_json::json!({ "body": "first", "title": "hello" }),
+                    plan: None,
                 },
                 created_time: 1,
             },

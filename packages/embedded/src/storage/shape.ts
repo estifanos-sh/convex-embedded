@@ -263,6 +263,7 @@ export function encodeBatch(batch: WriteBatch): {
     deletes: batch.deletes,
     mergeOps: (batch.mergeOps ?? []).map((entry) => encodeOp(entry)),
     mergeRestores: (batch.mergeRestores ?? []).map((restore) => encodeRestore(restore)),
+    mergeSeeds: batch.mergeSeeds ?? [],
     freshIds: batch.freshIds ?? [],
     dataOnlyIds: batch.dataOnlyIds ?? [],
     idMappings: (batch.idMappings ?? []).map((entry) => encodeMapping(entry)),

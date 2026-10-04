@@ -480,6 +480,9 @@ pub struct WriteBatch {
     pub deletes: Vec<DeleteIn>,
     pub merge_ops: Vec<MergeOp>,
     pub merge_restores: Vec<MergeRestore>,
+    /// The plan each document an insert of this batch names seeds itself with: the one
+    /// shape-aware writer's group over the empty document, which the deployment compiles alike.
+    pub merge_seeds: Vec<MergeSeed>,
     pub fresh_ids: Vec<RowKey>,
     pub data_only_ids: Vec<RowKey>,
     pub id_mappings: Vec<IdMapping>,
@@ -503,6 +506,8 @@ impl<'de> Deserialize<'de> for WriteBatch {
             #[serde(default)]
             merge_restores: Vec<MergeRestore>,
             #[serde(default)]
+            merge_seeds: Vec<MergeSeed>,
+            #[serde(default)]
             fresh_ids: Vec<RowKey>,
             #[serde(default)]
             data_only_ids: Vec<RowKey>,
@@ -525,6 +530,7 @@ impl<'de> Deserialize<'de> for WriteBatch {
             deletes: wire.deletes,
             merge_ops: wire.merge_ops,
             merge_restores: wire.merge_restores,
+            merge_seeds: wire.merge_seeds,
             fresh_ids: wire.fresh_ids,
             data_only_ids: wire.data_only_ids,
             id_mappings: wire.id_mappings,
@@ -713,6 +719,39 @@ impl<'de> Deserialize<'de> for MergeRestore {
     }
 }
 
+/// The plan one inserted document seeds itself with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeSeed {
+    pub row: RowKey,
+    pub field: String,
+    pub plan: String,
+}
+
+impl<'de> Deserialize<'de> for MergeSeed {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire {
+            table: String,
+            id: String,
+            field: String,
+            plan: String,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            row: RowKey {
+                table: wire.table,
+                document_id: wire.id,
+            },
+            field: wire.field,
+            plan: wire.plan,
+        })
+    }
+}
+
+/// One collaborative edit a batch stages.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeOp {
     pub row: RowKey,

@@ -17,6 +17,7 @@ import type {
   DocWrite,
   MergeFieldKind,
   MergeOp,
+  MergeSeed,
   MergeRestore,
   IdState,
   IdMapping,
@@ -293,6 +294,14 @@ export function drawMergeOp(tc: TestCase): MergeOp {
   };
   return result;
 }
+export function drawMergeSeed(tc: TestCase): MergeSeed {
+  const $table = tc.draw(TEXT);
+  const $id = tc.draw(TEXT);
+  const $field = tc.draw(TEXT);
+  const $plan = tc.draw(TEXT);
+  const result: MergeSeed = { table: $table, id: $id, field: $field, plan: $plan };
+  return result;
+}
 export function drawMergeRestore(tc: TestCase): MergeRestore {
   switch (tc.draw(gs.integers({ minValue: 0, maxValue: 1 }))) {
     case 0: {
@@ -383,6 +392,7 @@ export function drawWriteBatch(tc: TestCase): WriteBatch {
   const $deletes = Array.from({ length: tc.draw(COUNT) }, () => drawRowRef(tc));
   const $mergeOps = Array.from({ length: tc.draw(COUNT) }, () => drawMergeOp(tc));
   const $mergeRestores = Array.from({ length: tc.draw(COUNT) }, () => drawMergeRestore(tc));
+  const $mergeSeeds = Array.from({ length: tc.draw(COUNT) }, () => drawMergeSeed(tc));
   const $freshIds = Array.from({ length: tc.draw(COUNT) }, () => drawRowRef(tc));
   const $dataOnlyIds = Array.from({ length: tc.draw(COUNT) }, () => drawRowRef(tc));
   const $idMappings = Array.from({ length: tc.draw(COUNT) }, () => drawIdMapping(tc));
@@ -392,6 +402,7 @@ export function drawWriteBatch(tc: TestCase): WriteBatch {
     deletes: $deletes,
     mergeOps: $mergeOps,
     mergeRestores: $mergeRestores,
+    mergeSeeds: $mergeSeeds,
     freshIds: $freshIds,
     dataOnlyIds: $dataOnlyIds,
     idMappings: $idMappings,
@@ -1185,6 +1196,7 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   DocWrite: drawDocWrite,
   MergeFieldKind: drawMergeFieldKind,
   MergeOp: drawMergeOp,
+  MergeSeed: drawMergeSeed,
   MergeRestore: drawMergeRestore,
   IdState: drawIdState,
   IdMapping: drawIdMapping,

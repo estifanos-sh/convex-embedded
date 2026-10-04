@@ -82,10 +82,19 @@ export interface MergeOp {
   group: Uint8Array;
 }
 
+/** The plan an inserted row's document seeds itself with. */
+export interface MergeSeed {
+  table: string;
+  id: string;
+  field: string;
+  plan: string;
+}
+
 export interface WriteBatch {
   docWrites: DocWrite[];
   deletes: DeleteIn[];
   mergeOps?: MergeOp[];
+  mergeSeeds?: MergeSeed[];
   mergeOnlyIds?: DeleteIn[];
   mergeRestores?: MergeRestore[];
   freshIds?: DeleteIn[];

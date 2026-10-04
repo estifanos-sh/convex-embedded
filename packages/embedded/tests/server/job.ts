@@ -9,7 +9,9 @@ import { e } from "../../src/schema/values";
 import { Host } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { api } from "../../src/component/_generated/api";
+import { convexOf, drawConvex } from "../testkit/convex";
 import { Job, jobComponent } from "../testkit/job";
+import { documentShape } from "../../src/schema/shape";
 import { settings } from "../testkit/merge/history";
 import * as fn from "../testkit/registered";
 
@@ -99,6 +101,18 @@ const notes = defineEmbeddedSchema({
     tags: e.set(v.string()),
     body: e.text(),
   }),
+  pages: replicatedTable({
+    owner: v.string(),
+    outline: e.doc(
+      v.object({
+        title: v.optional(e.text()),
+        tags: v.optional(e.set(v.string())),
+        votes: v.optional(e.count()),
+        items: v.optional(e.list(v.object({ label: v.string() }))),
+        note: v.optional(v.any()),
+      }),
+    ),
+  }),
 });
 
 describe("ctx.db.insert of a row with collaborative fields from application server code", () => {
@@ -155,6 +169,51 @@ describe("ctx.db.insert of a row with collaborative fields from application serv
       await host.convex.run(async (ctx) => fn.invoke(append, new Job(ctx, [row]).context, {}));
       expect(await read(host, id)).toEqual({ value, tags, body: `${seeded}${appended}` });
     }, settings(10));
+  });
+
+  test("a job inserts a document holding every nested kind and any Convex value, seeded whole as its hosted writer", async () => {
+    await hegel.testAsync(async (tc) => {
+      const word = gs.text({ alphabet: "abc ", maxSize: 6 });
+      const outline: Record<string, unknown> = {};
+      if (tc.draw(gs.booleans())) outline.title = tc.draw(word);
+      if (tc.draw(gs.booleans()))
+        outline.tags = [...new Set(tc.draw(gs.arrays(word, { maxSize: 3 })))].sort();
+      if (tc.draw(gs.booleans()))
+        outline.votes = tc.draw(gs.integers({ minValue: -5, maxValue: 5 }));
+      if (tc.draw(gs.booleans()))
+        outline.items = tc.draw(gs.arrays(word, { maxSize: 3 })).map((label) => ({ label }));
+      if (tc.draw(gs.booleans())) outline.note = drawConvex(tc, 2);
+      const host = new Host();
+      const create = embedded.replicated.internalMutation({
+        args: {},
+        handler: async (ctx) => await ctx.db.insert("pages", { owner: "o", outline } as never),
+      });
+      const id = await host.convex.run(
+        async (ctx) => (await fn.invoke(create, new Job(ctx, []).context, {})) as string,
+      );
+      const shape = documentShape(
+        notes.analysis.storeSchema.tables.find(({ name }) => name === "pages") ?? {},
+        "outline",
+      );
+      const held = await host.convex.run(async (ctx) => {
+        const [row] = await ctx.runQuery(api.protocol.materialize, {
+          rows: [{ table: "pages", rowId: id, fields: ["outline"], shapes: { outline: shape } }],
+        });
+        return (row?.values as { outline?: Record<string, unknown> } | undefined)?.outline ?? {};
+      });
+      const meant = (value: Record<string, unknown>) => ({
+        ...value,
+        ...(Array.isArray(value.tags) ? { tags: [...(value.tags as string[])].sort() } : {}),
+        ...(Array.isArray(value.items)
+          ? {
+              items: (value.items as Record<string, unknown>[]).map(
+                ({ _id: _ignored, ...item }) => item,
+              ),
+            }
+          : {}),
+      });
+      expect(convexOf(meant(held))).toBe(convexOf(meant(outline)));
+    }, settings(20));
   });
 
   test("a job that throws after inserting a row with collaborative fields authors nothing", async () => {

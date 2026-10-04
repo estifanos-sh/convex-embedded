@@ -596,6 +596,42 @@ impl MergeOp {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct MergeSeed {
+    pub table: String,
+    pub id: String,
+    pub field: String,
+    pub plan: String,
+}
+
+impl MergeSeed {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.id);
+        out.str(&self.field);
+        out.str(&self.plan);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            id: input.str()?,
+            field: input.str()?,
+            plan: input.str()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            table: tc.draw(gs::text().max_size(12)),
+            id: tc.draw(gs::text().max_size(12)),
+            field: tc.draw(gs::text().max_size(12)),
+            plan: tc.draw(gs::text().max_size(12)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum MergeRestore {
     Checkpoint {
         table: String,
@@ -938,6 +974,7 @@ pub struct WriteBatch {
     pub deletes: Vec<RowRef>,
     pub merge_ops: Vec<MergeOp>,
     pub merge_restores: Vec<MergeRestore>,
+    pub merge_seeds: Vec<MergeSeed>,
     pub fresh_ids: Vec<RowRef>,
     pub data_only_ids: Vec<RowRef>,
     pub id_mappings: Vec<IdMapping>,
@@ -956,6 +993,9 @@ impl WriteBatch {
             v0.encode(out);
         });
         out.list(&self.merge_restores, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.merge_seeds, &mut |out, v0| {
             v0.encode(out);
         });
         out.list(&self.fresh_ids, &mut |out, v0| {
@@ -978,6 +1018,7 @@ impl WriteBatch {
             deletes: input.list(&mut |input| RowRef::decode(input))?,
             merge_ops: input.list(&mut |input| MergeOp::decode(input))?,
             merge_restores: input.list(&mut |input| MergeRestore::decode(input))?,
+            merge_seeds: input.list(&mut |input| MergeSeed::decode(input))?,
             fresh_ids: input.list(&mut |input| RowRef::decode(input))?,
             data_only_ids: input.list(&mut |input| RowRef::decode(input))?,
             id_mappings: input.list(&mut |input| IdMapping::decode(input))?,
@@ -994,6 +1035,7 @@ impl WriteBatch {
             merge_restores: (0..tc.draw(count()))
                 .map(|_| MergeRestore::draw(tc))
                 .collect(),
+            merge_seeds: (0..tc.draw(count())).map(|_| MergeSeed::draw(tc)).collect(),
             fresh_ids: (0..tc.draw(count())).map(|_| RowRef::draw(tc)).collect(),
             data_only_ids: (0..tc.draw(count())).map(|_| RowRef::draw(tc)).collect(),
             id_mappings: (0..tc.draw(count())).map(|_| IdMapping::draw(tc)).collect(),
@@ -6386,6 +6428,7 @@ macro_rules! types {
             DocWrite,
             MergeFieldKind,
             MergeOp,
+            MergeSeed,
             MergeRestore,
             IdState,
             IdMapping,

@@ -159,6 +159,7 @@ struct InitialMergeValue {
     field: String,
     kind: crate::types::MergeFieldKind,
     value: serde_json::Value,
+    plan: Option<String>,
 }
 
 impl InitialMergeValue {

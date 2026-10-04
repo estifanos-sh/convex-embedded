@@ -255,6 +255,9 @@ impl MergeRepositoryIntent {
 pub enum MergeRepositoryIntentKind {
     Initializer {
         value: JsonValue,
+        /// A document's seed: the plan the one shape-aware writer authors over the empty
+        /// document. A value of any other kind seeds from itself.
+        plan: Option<String>,
     },
     Operation(MergeOperation),
     SeededOperation {

@@ -125,12 +125,22 @@ impl Txn<'_> {
                 let Some(value) = crate::data::Data::json_path(&write.data, &field.field)? else {
                     continue;
                 };
+                let plan = batch
+                    .merge_seeds
+                    .iter()
+                    .find(|seed| {
+                        seed.row.table == write.table
+                            && seed.row.document_id == write.id
+                            && seed.field == field.field
+                    })
+                    .map(|seed| seed.plan.clone());
                 values.push(InitialMergeValue {
                     table: write.table.clone(),
                     row_id: write.id.clone(),
                     field: field.field.clone(),
                     kind: field.kind,
                     value,
+                    plan,
                 });
             }
         }
@@ -147,6 +157,7 @@ impl Txn<'_> {
         for (ordinal, value) in values.iter().enumerate() {
             let intent = crate::types::MergeRepositoryIntentKind::Initializer {
                 value: value.value.clone(),
+                plan: value.plan.clone(),
             };
             let effect = self
                 .merge_repository_intent_apply(

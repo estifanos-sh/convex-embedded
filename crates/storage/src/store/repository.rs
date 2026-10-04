@@ -241,7 +241,10 @@ impl Txn<'_> {
             crate::field::SEED_ACTOR_ID,
             scope.epoch,
             None,
-            &crate::types::MergeRepositoryIntentKind::Initializer { value: seed },
+            &crate::types::MergeRepositoryIntentKind::Initializer {
+                value: seed,
+                plan: None,
+            },
         )?;
         let reader = crate::field::MergeMaterializedReader::new(
             &doc,

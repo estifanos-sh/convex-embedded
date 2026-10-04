@@ -371,6 +371,15 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                 })
                 .collect(),
             merge_ops: operations(batch.merge_ops)?,
+            merge_seeds: batch
+                .merge_seeds
+                .into_iter()
+                .map(|seed| storage::MergeSeed {
+                    row: row(seed.table, seed.id),
+                    field: seed.field,
+                    plan: seed.plan,
+                })
+                .collect(),
             merge_restores: batch
                 .merge_restores
                 .into_iter()

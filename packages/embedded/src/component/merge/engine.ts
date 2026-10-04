@@ -26,7 +26,10 @@ import type { ContainerKind, Group } from "../../merge/model.js";
 import { type AuthoredOperation, encodeAuthored } from "../../merge/operation.js";
 import { type AdmissionCode, Refusal, refuse } from "../../merge/refusal.js";
 import { State } from "../../merge/state.js";
+import { decodeShape } from "../../merge/shape.js";
+import { Seed } from "../../merge/seed.js";
 import { nestingOf } from "./depth.js";
+import { type Anchors, Edit } from "./edit.js";
 import { Admission, type Judged, type Placed } from "./admission.js";
 import { type Held, type History, knownOf } from "./history.js";
 
@@ -40,6 +43,7 @@ export { Update } from "../../merge/frame.js";
 export type MergeKind = "text" | "count" | "doc" | "set";
 
 const SEED = unhex(SEED_ACTOR);
+const EMPTY_SHAPE = Object.freeze({ kind: "map" as const, keys: {} });
 const ACTOR_BYTES = 16;
 const MAX_I64 = 9_223_372_036_854_775_807n;
 const MIN_I64 = -9_223_372_036_854_775_808n;
@@ -513,12 +517,30 @@ export class FieldEngine implements History {
     const working = this.#fork();
     if (declared.op === "initialize") {
       if (working.#held.size !== 0) return false;
-      const operations = seedOperations(kind, declared["value"]);
+      const operations =
+        kind === "doc"
+          ? await this.#documentSeed(declared["value"], declared["shape"])
+          : seedOperations(kind, declared["value"]);
       if (operations === null || operations.length === 0) return false;
       return this.#placedBy(working, working.#authored(SEED, operations, frame));
     }
 
     return false;
+  }
+
+  /**
+   * A document's seed: the group the one shape-aware writer authors over the empty document,
+   * compiled here from the same plan the device's store authored it from.
+   */
+  async #documentSeed(value: unknown, shape: unknown): Promise<AuthoredOperation[] | null> {
+    if (record(value) === undefined) return null;
+    const scope = { lineage: this.#lineage, epoch: this.#epoch };
+    const plan = await Seed.plan(decodeShape(shape) ?? EMPTY_SHAPE, value, scope);
+    const unread: Anchors = {
+      last: () => Promise.reject(hostedError("EMBEDDED_INVARIANT", "A seed reads no order.")),
+      preceding: () => Promise.reject(hostedError("EMBEDDED_INVARIANT", "A seed reads no order.")),
+    };
+    return await Edit.compile(plan, Seed.group, "map", scope, unread);
   }
 
   #placedBy(working: FieldEngine, admitted: boolean): boolean {

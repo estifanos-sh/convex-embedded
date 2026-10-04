@@ -8,6 +8,7 @@ import { component as componentApi, path, protocol, reference } from "./componen
 export const jobComponent = componentApi({
   protocol: {
     writer: protocol("writer"),
+    cut: protocol("cut"),
     locate: protocol("locate"),
     preview: protocol("preview"),
     edit: protocol("edit"),
@@ -66,6 +67,7 @@ export class Job {
       runQuery: async (called: unknown, args: never) => {
         const at = path(called) ?? "";
         if (at.endsWith("protocol:writer")) return await ctx.runQuery(api.protocol.writer, args);
+        if (at.endsWith("protocol:cut")) return await ctx.runQuery(api.protocol.cut, args);
         if (at.endsWith("protocol:locate")) return await ctx.runQuery(api.protocol.locate, args);
         if (at.endsWith("protocol:preview")) return await ctx.runQuery(api.protocol.preview, args);
         if (at.endsWith("protocol:materialize"))
