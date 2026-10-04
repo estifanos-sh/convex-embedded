@@ -425,7 +425,9 @@ export class FieldEngine implements History {
 
   /** The clock over every group this field holds, for storing beside {@link snapshot}. */
   exportClock(): ArrayBuffer {
-    return this.#clock.encode([...this.#held.keys()]);
+    if (this.#withheld.size > 0)
+      throw hostedError("EMBEDDED_INVARIANT", "A checkpoint's clock would withhold a group.");
+    return this.#clock.encode();
   }
 
   /** Every group this field holds with the height its context resolved to, in delivery order. */

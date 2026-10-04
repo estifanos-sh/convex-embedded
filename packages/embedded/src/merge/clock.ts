@@ -873,26 +873,20 @@ export class Clock {
   /**
    * The clock a checkpoint was folded with, restored beside its frames. The bytes are the JSON
    * `encode` stored; each placed frame's context is rebuilt from its witness in order, so every
-   * cut a later witness names is held again. Only the groups whose context never resolved are
-   * named in the stored clock. Not a wire shape: a checkpoint without one still imports by replay.
+   * cut a later witness names is held again. Nothing the component stores withholds a group: a
+   * push standing on work not placed is deferred, and a restore refuses a snapshot any of whose
+   * groups would not place. Not a wire shape: a checkpoint without one still imports by replay.
    */
   static decode(
     bytes: ArrayBuffer,
     lineage: Uint8Array,
     frames: readonly { readonly id: string; readonly root: string; readonly witness: Witness }[],
   ): Clock {
-    const { clock, withheld } = Clock.#stored(bytes, lineage);
-    const unresolved = new Set(withheld);
-    const ids = new Set(frames.map(({ id }) => id));
-    if (withheld.some((id) => !ids.has(id))) {
-      throw new EmbeddedInvariantError(
-        "clock snapshot withholds a group its checkpoint does not hold",
-      );
-    }
+    const clock = Clock.#stored(bytes, lineage);
     // The frames are in delivery order, and a frame withheld then released was placed after the
     // frames it waited on: each is placed once every group its witness names is.
     const early = (witness: Witness) => witness.named.some((id) => !clock.#cuts.has(id));
-    let pending = frames.filter(({ id }) => !unresolved.has(id));
+    let pending = [...frames];
     while (pending.length > 0) {
       const waiting = pending.filter(({ witness }) => early(witness));
       if (waiting.length === pending.length) return malformed();
@@ -910,8 +904,7 @@ export class Clock {
 
   /**
    * A stored clock carried over the groups appended after its checkpoint, each at the height it
-   * was placed at, without the checkpoint's frames. `undefined` when the stored clock withholds a
-   * group: releasing it needs the frame it withholds.
+   * was placed at, without the checkpoint's frames.
    */
   static extend(
     stored: ArrayBuffer | undefined,
@@ -921,24 +914,23 @@ export class Clock {
       readonly epoch: bigint;
       readonly height: bigint;
     }[],
-  ): ArrayBuffer | undefined {
-    const restored = stored === undefined ? undefined : Clock.#stored(stored, lineage);
-    if (restored !== undefined && restored.withheld.length > 0) return undefined;
-    const clock = restored?.clock ?? new Clock(groups[0]?.epoch ?? 0n, lineage);
+  ): ArrayBuffer {
+    const clock =
+      stored === undefined
+        ? new Clock(groups[0]?.epoch ?? 0n, lineage)
+        : Clock.#stored(stored, lineage);
     for (const { group, height } of groups) clock.#place(group, height);
-    return clock.encode(groups.map(({ group }) => group.id));
+    return clock.encode();
   }
 
-  static #stored(bytes: ArrayBuffer, lineage: Uint8Array): { clock: Clock; withheld: string[] } {
-    const { epoch, usable, root, leaves, withheld } =
+  static #stored(bytes: ArrayBuffer, lineage: Uint8Array): Clock {
+    const { epoch, usable, root, leaves } =
       record(JSON.parse(new TextDecoder().decode(bytes))) ?? {};
     if (
       typeof epoch !== "string" ||
       typeof usable !== "boolean" ||
       typeof root !== "string" ||
-      !Array.isArray(leaves) ||
-      !Array.isArray(withheld) ||
-      withheld.some((id) => typeof id !== "string")
+      !Array.isArray(leaves)
     )
       return malformed();
     const clock = new Clock(BigInt(epoch), lineage);
@@ -960,7 +952,7 @@ export class Clock {
     if (usable && clock.#trie.root(UNSCOPED, clock.#epoch).slice(3) !== root) return malformed();
     clock.#root = clock.#trie.root(clock.#lineage, clock.#epoch).slice(3);
     clock.#usable = usable;
-    return { clock, withheld };
+    return clock;
   }
 
   get epoch(): bigint {
@@ -1128,8 +1120,8 @@ export class Clock {
     return this.#trie.root(UNSCOPED, this.#epoch).slice(3);
   }
 
-  /** The clock at rest, as JSON bytes stored beside a checkpoint; `groupIds` are its frames. */
-  encode(groupIds: readonly string[]): ArrayBuffer {
+  /** The clock at rest, as JSON bytes stored beside a checkpoint. */
+  encode(): ArrayBuffer {
     return new TextEncoder().encode(
       JSON.stringify({
         epoch: this.#epoch.toString(),
@@ -1140,7 +1132,6 @@ export class Clock {
           leaf.counter.toString(),
           leaf.height.toString(),
         ]),
-        withheld: groupIds.filter((id) => !this.#heights.has(id)),
       }),
     ).buffer;
   }

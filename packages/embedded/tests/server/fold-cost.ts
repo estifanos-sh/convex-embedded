@@ -377,7 +377,6 @@ test("a group pushed before its dependency is deferred across a fold, then folds
   expect(new Uint8Array(cut.bytes)).toEqual(
     new Uint8Array(cut.canonical.bytes ?? new ArrayBuffer(0)),
   );
-  expect(JSON.parse(new TextDecoder().decode(cut.checkpoint.clock)).withheld).toEqual([]);
   expect((await host.push([late])).result.outcome).toBe("applied");
   expect((await host.push([pending])).result.outcome).toBe("applied");
   for (let index = 0; index < 4; index += 1) {

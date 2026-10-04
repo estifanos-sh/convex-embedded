@@ -89,20 +89,16 @@ export class Writer {
       { lineage: next.lineage, epoch: BigInt(next.epoch) },
       new Walk(this.ctx, next.found, next.tail),
     );
-    const frame =
-      next.clock !== undefined
-        ? FieldEngine.frame(
-            next.clock,
-            next.lineage,
-            next.actor,
-            next.counter,
-            operations,
-            next.found === null
-              ? undefined
-              : await new Nodes(this.ctx, next.found, new Paths()).witness(next.clock, next.actor),
-          )
-        : next.engine?.authored(next.actor, operations);
-    if (frame === undefined) throw hostedError("EMBEDDED_INVARIANT", "An edit stood on no field.");
+    const frame = FieldEngine.frame(
+      next.clock,
+      next.lineage,
+      next.actor,
+      next.counter,
+      operations,
+      next.found === null
+        ? undefined
+        : await new Nodes(this.ctx, next.found, new Paths()).witness(next.clock, next.actor),
+    );
     return { next, frame };
   }
 
@@ -263,10 +259,7 @@ export class Writer {
     };
   }
 
-  /**
-   * The writer and what its next group stands on: the field's stored clock and the writer's next
-   * counter on it, or the folded field where the clock withholds a group.
-   */
+  /** The writer and what its next group stands on: the field's clock and its next counter on it. */
   async next(at: At) {
     const found = await this.#fields.read(at);
     if (found && found.kind !== at.kind) {
@@ -282,14 +275,8 @@ export class Writer {
     const tail = found === null ? undefined : await this.#fields.tail(found);
     const clock =
       found === null ? new Clock(BigInt(epoch), lineage) : await this.#fields.clock(found, tail);
-    if (clock !== undefined) {
-      const held = clock.context.trie().get(actor);
-      const counter = held === undefined ? 0n : held.counter + 1n;
-      return { found, epoch, actor, lineage, tail, clock, counter, engine: undefined };
-    }
-    if (found === null)
-      throw hostedError("EMBEDDED_INVARIANT", "An empty field withholds no group.");
-    const engine = (await this.#fields.fold(found)).engine;
-    return { found, epoch, actor, lineage, tail, clock, counter: engine.counter(actor), engine };
+    const held = clock.context.trie().get(actor);
+    const counter = held === undefined ? 0n : held.counter + 1n;
+    return { found, epoch, actor, lineage, tail, clock, counter };
   }
 }

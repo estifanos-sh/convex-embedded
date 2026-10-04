@@ -207,15 +207,16 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
    * its tail placed. `undefined` when the stored clock withholds a group, which only replaying the
    * checkpoint's frames releases.
    */
-  async clock(field: Field, tail?: Tail): Promise<Clock | undefined> {
+  async clock(field: Field, tail?: Tail): Promise<Clock> {
     const { checkpoint, frames, heights } = tail ?? (await this.tail(field));
     const lineage = unhex(await this.canonical(field));
     if (checkpoint === undefined && frames.length === 0)
       return new Clock(BigInt(field.epoch), lineage);
     const stored = Clock.extend(checkpoint?.clock, lineage, Fields.#placed(frames, heights));
-    if (stored === undefined) return undefined;
     const clock = Clock.decode(stored, lineage, []);
-    return clock.usable ? clock : undefined;
+    if (!clock.usable)
+      throw hostedError("EMBEDDED_INVARIANT", "A field's clock holds an actor that is not one.");
+    return clock;
   }
 
   /**
@@ -272,15 +273,11 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const appended = new Frames(frames).encode();
     const bytes = (checkpoint?.bytes ?? 0) + appended.length;
     if (bytes === 0 || bytes > WIRE_CHECKPOINT_MAX_BYTES) return null;
-    // Nothing the component stores withholds a group: a push standing on work not placed is
-    // deferred, and a restore refuses a snapshot any of whose groups would not place.
     const clock = Clock.extend(
       checkpoint?.clock,
       unhex(await this.canonical(field)),
       Fields.#placed(frames, heights),
     );
-    if (clock === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint clock withholds a group.");
     const blob =
       checkpoint === undefined ? null : await this.ctx.db.get("blobs", checkpoint.blobId);
     if (checkpoint !== undefined && !blob)

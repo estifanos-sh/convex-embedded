@@ -172,7 +172,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   async seen(
     field: Doc<"fields">,
     frame: Frame,
-    folded: Clock | undefined,
+    folded: Clock,
     frames: readonly Frame[],
   ): Promise<readonly Frame[] | undefined> {
     const rows = await Rows.open(this.ctx, field, hex(frame.lineage), [frame]);
@@ -188,7 +188,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         );
         if ("refused" in resolved) throw new Finding(`frame ${frame.group.id} ${resolved.refused}`);
         const trie = resolved.context.trie();
-        if (folded === undefined || !folded.context.trie().within(trie)) return undefined;
+        if (!folded.context.trie().within(trie)) return undefined;
         return frames.filter(({ actor, counter }) => (trie.get(actor)?.counter ?? -1n) >= counter);
       });
     } catch (error) {

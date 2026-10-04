@@ -44,9 +44,6 @@ class Author {
 }
 
 const buffer = (frame: Frame): ArrayBuffer => frame.bytes.slice().buffer;
-const clockOf = (engine: FieldEngine) =>
-  JSON.parse(new TextDecoder().decode(engine.exportClock())) as { withheld: string[] };
-
 /**
  * A delivery in which `late` arrives after the group standing on it, so that group is withheld
  * from its arrival until `late` does.
@@ -67,23 +64,27 @@ describe("withheld dependency bytes across publication cuts", () => {
   const whole = new FieldEngine(0n);
   for (const frame of frames) whole.import(buffer(frame));
 
+  /**
+   * A checkpoint is published only over groups that placed: a fold folds what pushes appended,
+   * which admission placed, and a restore refuses a snapshot any of whose groups would not place.
+   * So a stored clock never withholds a group, and an engine still withholding one refuses to
+   * export the clock a checkpoint would carry rather than store one that does.
+   */
   test.each(frames.map((_, cut) => cut + 1))(
-    "a checkpoint published after %i deliveries restores and resumes to the whole field",
+    "a checkpoint published after %i deliveries restores and resumes to the whole field, or is refused while one withholds",
     (cut) => {
       const source = new FieldEngine(0n);
       for (const frame of frames.slice(0, cut)) source.import(buffer(frame));
       const bytes = source.snapshot();
       if (bytes === null) throw new Error("snapshot missing");
-      const withheld = cut >= 2 && cut < 4 ? [pending.group.id] : [];
-      expect(clockOf(source).withheld).toEqual(withheld);
       expect(new Checkpoint(frames.slice(0, cut)).encode()).toEqual(bytes);
-
-      // A fresh process holds the withheld bytes as withheld, and releases them when `late` lands.
+      if (source.held(pending.group.id)?.withheld === true) {
+        expect(() => source.exportClock()).toThrow(/withhold/);
+        return;
+      }
       const restored = new FieldEngine(0n);
       restored.importCheckpoint(bytes.buffer, source.exportClock());
-      expect(restored.held(pending.group.id)?.withheld ?? false).toBe(withheld.length > 0);
       expect(restored.snapshot()).toEqual(bytes);
-      expect(clockOf(restored).withheld).toEqual(withheld);
       for (const frame of frames.slice(cut)) restored.import(buffer(frame));
       expect(restored.snapshot()).toEqual(whole.snapshot());
       expect(new Uint8Array(restored.exportClock())).toEqual(new Uint8Array(whole.exportClock()));
@@ -91,17 +92,6 @@ describe("withheld dependency bytes across publication cuts", () => {
       expect(restored.held(late.group.id)?.withheld).toBe(false);
     },
   );
-
-  test("a stored clock that withholds cannot be carried without the frame it withholds", () => {
-    const source = new FieldEngine(0n);
-    for (const frame of frames.slice(0, 2)) source.import(buffer(frame));
-    expect(clockOf(source).withheld).toEqual([pending.group.id]);
-    expect(
-      Clock.extend(source.exportClock(), UNSCOPED_LINEAGE, [
-        { group: late.group, epoch: late.epoch, height: 2n },
-      ]),
-    ).toBeUndefined();
-  });
 
   test("a carried clock equals the clock of replaying the frames it was carried over", () => {
     const source = new FieldEngine(0n);
@@ -118,8 +108,6 @@ describe("withheld dependency bytes across publication cuts", () => {
         height: replayed.height(frame.group.id) ?? 0n,
       })),
     );
-    expect(new Uint8Array(carried ?? new ArrayBuffer(0))).toEqual(
-      new Uint8Array(replayed.exportClock()),
-    );
+    expect(new Uint8Array(carried)).toEqual(new Uint8Array(replayed.exportClock()));
   });
 });
