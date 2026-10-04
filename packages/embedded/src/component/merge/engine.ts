@@ -56,13 +56,9 @@ const actor = (actorId: string): Uint8Array | undefined => {
 };
 
 /**
- * One plain JSON value as the value currency.
- *
- * The client parses its intents from JSON text, where `1` is an exact integer and `1.0` is a float;
- * the intent reaches the component through Convex, which carries every JSON number as a float64, so
- * the distinction is gone by the time it arrives. An integral number is therefore spelled as the
- * exact integer it reads as, and {@link exact} accepts the float spelling of the same
- * magnitude — the one place the component cannot re-derive the client's bytes exactly.
+ * One Convex value as the value currency, each type as itself: a float64 keeps its bits (NaN in
+ * its one canonical spelling, -0 apart from 0), an int64 is an integer, and bytes are bytes, as
+ * the device's seed spells them from the same value.
  */
 const mergeValue = (json: unknown): MergeValue => {
   if (json === null || json === undefined) return { kind: "null" };
@@ -70,13 +66,12 @@ const mergeValue = (json: unknown): MergeValue => {
   if (typeof json === "string") return { kind: "string", value: json };
   if (typeof json === "bigint") return { kind: "bigint", value: json };
   if (typeof json === "number") {
-    if (Number.isInteger(json) && Math.abs(json) <= Number.MAX_SAFE_INTEGER) {
-      return { kind: "bigint", value: BigInt(json) };
-    }
     const view = new DataView(new ArrayBuffer(8));
-    view.setFloat64(0, json, false);
-    return { kind: "number", bits: view.getBigUint64(0, false) };
+    view.setFloat64(0, Number.isNaN(json) ? Number.NaN : json, false);
+    const bits = Number.isNaN(json) ? 0x7ff8_0000_0000_0000n : view.getBigUint64(0, false);
+    return { kind: "number", bits };
   }
+  if (json instanceof ArrayBuffer) return { kind: "bytes", value: new Uint8Array(json.slice(0)) };
   if (Array.isArray(json)) return { kind: "array", items: json.map(mergeValue) };
   const entries = Object.entries(record(json) ?? {})
     .map(([key, value]) => ({ key, value: mergeValue(value) }))

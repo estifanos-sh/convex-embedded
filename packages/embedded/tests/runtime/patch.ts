@@ -1,6 +1,6 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, convexToJson, v } from "convex/values";
 import { expect, test } from "vitest";
 
 import { FieldEngine, groupId } from "../../src/component/merge/engine";
@@ -45,6 +45,8 @@ const schema = defineEmbeddedSchema({
         note: v.optional(v.string()),
         content: v.optional(e.text({ marks: true })),
         order: v.optional(e.list(v.string())),
+        values: v.optional(e.list(v.any())),
+        cell: v.optional(e.cell(v.any())),
         blocks: v.optional(
           e.tree(
             v.object({
@@ -59,6 +61,7 @@ const schema = defineEmbeddedSchema({
     votes: e.count(),
     tags: e.set(v.string()),
     content: e.text({ marks: true }),
+    anything: e.set(v.any()),
   }),
 });
 
@@ -94,6 +97,7 @@ const docs = {
         votes: 0,
         tags: [],
         content: { text: "", marks: [] },
+        anything: [],
       }),
   }),
   write: mutation({
@@ -118,6 +122,33 @@ const docs = {
     args: { id: v.id("docs"), content: v.any() },
     handler: async (ctx, { id, content }) => {
       await ctx.db.patch(id, { content });
+      return null;
+    },
+  }),
+  seeded: mutation({
+    args: { outline: v.any(), anything: v.array(v.any()) },
+    handler: async (ctx, { outline, anything }) =>
+      await ctx.db.insert("docs", {
+        owner: "o",
+        body: "",
+        outline,
+        plan: {},
+        votes: 0,
+        tags: [],
+        content: { text: "", marks: [] },
+        anything,
+      }),
+  }),
+  values: mutation({
+    args: {
+      id: v.id("docs"),
+      outline: v.any(),
+      anything: v.array(v.any()),
+      values: v.array(v.any()),
+      cell: v.any(),
+    },
+    handler: async (ctx, { id, outline, anything, values, cell }) => {
+      await ctx.db.patch(id, { outline, anything, plan: { values, cell } });
       return null;
     },
   }),
@@ -251,6 +282,7 @@ const KINDS: Record<string, MergeKind> = {
   content: "text",
   votes: "count",
   tags: "set",
+  anything: "set",
 };
 
 const HOSTED = "docs:1";
@@ -263,6 +295,7 @@ const ROW = {
   votes: 0,
   tags: [],
   content: { text: "", marks: [] },
+  anything: [],
 };
 
 const effects = (ops: readonly CommitMergeWireOp[]): Effect[] =>
@@ -854,6 +887,123 @@ test("a rich text field's patches land as written and replay byte for byte", asy
       history.add(ops);
       held = forged<{ content: Rich }>(await runner.query("docs:get", { id })).content;
       expect(held).toEqual(canonicalMarks(content));
+    }
+  }, settings(40));
+}, 300_000);
+
+/** A Convex value: every leaf type, the floats JSON cannot spell among them, nested. */
+function drawConvex(tc: hegel.TestCase, depth: number): unknown {
+  const leaf = tc.draw(gs.integers({ minValue: 0, maxValue: depth > 0 ? 8 : 6 }));
+  switch (leaf) {
+    case 0:
+      return tc.draw(gs.sampledFrom([Number.NaN, Infinity, -Infinity, -0, 0, 1.5, -2]));
+    case 1:
+      return BigInt(tc.draw(gs.integers({ minValue: -(2 ** 40), maxValue: 2 ** 40 })));
+    case 2:
+      return Uint8Array.from(
+        tc.draw(gs.arrays(gs.integers({ minValue: 0, maxValue: 255 }), { maxSize: 4 })),
+      ).buffer;
+    case 3:
+      return tc.draw(word);
+    case 4:
+      return tc.draw(gs.booleans());
+    case 5:
+      return null;
+    case 6:
+      return tc.draw(gs.sampledFrom([Number.NaN, -0, Infinity]));
+    case 7:
+      return Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })) }, () =>
+        drawConvex(tc, depth - 1),
+      );
+    default:
+      return Object.fromEntries(
+        tc
+          .draw(gs.arrays(gs.sampledFrom(["a", "b", "c"]), { maxSize: 3 }))
+          .map((key) => [key, drawConvex(tc, depth - 1)]),
+      );
+  }
+}
+
+/** A value as Convex compares it: its Convex JSON, which tells NaN, -0 and int64 apart. */
+const convexOf = (value: unknown): string => canonicalJson(convexToJson(value as never));
+
+/** A plain-value list as its writer meant it: an object item's engine `_id` left out. */
+const items = (list: readonly unknown[]): unknown[] =>
+  list.map((item) => {
+    if (
+      item === null ||
+      typeof item !== "object" ||
+      Array.isArray(item) ||
+      item instanceof ArrayBuffer
+    )
+      return item;
+    const { _id: _ignored, ...rest } = item as Record<string, unknown>;
+    return rest;
+  });
+
+test("every Convex value round-trips through a document, a set, a list and a cell on the device and the deployment alike, and seeds a row inserted with it", async () => {
+  await hegel.testAsync(async (tc) => {
+    const { runner, commits, id, history } = await device("patch_values.db");
+    // A row inserted with members seeds its set from them; a document is seeded empty.
+    const seedMembers = [
+      ...new Map(
+        tc
+          .draw(gs.arrays(gs.just(null), { maxSize: 2 }))
+          .map(() => drawConvex(tc, 1))
+          .map((member) => [convexOf(member), member]),
+      ).values(),
+    ];
+    const seededId = text(
+      await runner.mutation("docs:seeded", { outline: {}, anything: seedMembers }),
+    );
+    const seeded = forged<{ outline: unknown; anything: unknown[] }>(
+      await runner.query("docs:get", { id: seededId }),
+    );
+    expect(seeded.anything.map(convexOf).toSorted()).toEqual(seedMembers.map(convexOf).toSorted());
+    for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 3 })); step > 0; step -= 1) {
+      const outline = Object.fromEntries(
+        tc
+          .draw(gs.arrays(gs.sampledFrom(["x", "y", "z"]), { maxSize: 3 }))
+          .map((key) => [key, drawConvex(tc, 2)]),
+      );
+      const anything = tc
+        .draw(gs.arrays(gs.just(null), { maxSize: 3 }))
+        .map(() => drawConvex(tc, 1));
+      const members = [...new Map(anything.map((member) => [convexOf(member), member])).values()];
+      const values = tc.draw(gs.arrays(gs.just(null), { maxSize: 3 })).map(() => drawConvex(tc, 1));
+      const cell = drawConvex(tc, 1);
+      const written = { outline, anything: members, values, cell };
+      const before = commits.length;
+      await runner.mutation("docs:values", { id, ...written });
+      const ops = commits.slice(before).flatMap((result) => result.mergeOps ?? []);
+      const replayed = await replay(docs.values, { id: HOSTED, ...written }, effects(ops), history);
+      expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual(
+        ops.map((op) => unbase64(op.payload)),
+      );
+      history.add(ops);
+      const row = forged<{
+        outline: unknown;
+        anything: unknown[];
+        plan: { values?: unknown[]; cell?: unknown };
+      }>(await runner.query("docs:get", { id }));
+      expect(convexOf(row.outline)).toBe(convexOf(outline));
+      expect(row.anything.map(convexOf).toSorted()).toEqual(members.map(convexOf).toSorted());
+      expect(convexOf(items(row.plan.values ?? []))).toBe(convexOf(values));
+      expect(convexOf(row.plan.cell ?? null)).toBe(convexOf(cell));
+      const [hosted] = history.current({
+        rows: [{ table: "docs", rowId: HOSTED, fields: ["outline", "anything", "plan"] }],
+      });
+      const held = hosted?.values as {
+        outline?: unknown;
+        anything?: unknown[];
+        plan?: { values?: unknown[]; cell?: unknown };
+      };
+      expect(convexOf(held.outline ?? {})).toBe(convexOf(outline));
+      expect((held.anything ?? []).map(convexOf).toSorted()).toEqual(
+        members.map(convexOf).toSorted(),
+      );
+      expect(convexOf(items(held.plan?.values ?? []))).toBe(convexOf(values));
+      expect(convexOf(held.plan?.cell ?? null)).toBe(convexOf(cell));
     }
   }, settings(40));
 }, 300_000);

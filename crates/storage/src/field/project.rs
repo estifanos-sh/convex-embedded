@@ -9,6 +9,7 @@
 //! field through this module while the hosted component reads the same groups through that one. A
 //! divergence here is a field that renders one way on the device and another way in the component.
 
+use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use rustc_hash::FxHashSet;
 use serde_json::{json, Map as JsonMap, Number as JsonNumber, Value as JsonValue};
@@ -442,7 +443,7 @@ impl Projector<'_> {
             }
             let (id, value, children) = tree_node_parts(node)?;
             let mut object = match item(id, self.scalar(value, depth + 1)?) {
-                JsonValue::Object(object) => object,
+                JsonValue::Object(object) if !tagged_object(&object) => object,
                 other => {
                     let mut object = JsonMap::new();
                     object.insert("_id".to_owned(), JsonValue::String(item_id(id)));
@@ -569,6 +570,9 @@ fn item_id(id: &str) -> String {
 /// A list item or tree node as it renders: an object value carries its engine identity under the
 /// reserved key `_id`, as a Convex document carries its own; any other value renders as itself.
 fn item(id: &str, value: JsonValue) -> JsonValue {
+    if tagged(&value) {
+        return value;
+    }
     let JsonValue::Object(fields) = value else {
         return value;
     };
@@ -608,17 +612,32 @@ fn plain(value: &JsonValue) -> JsonValue {
         Some("integer") => value
             .get("value")
             .and_then(JsonValue::as_str)
-            .and_then(|text| text.parse::<f64>().ok())
-            .map_or(JsonValue::Null, |number| json!(number)),
+            .and_then(|text| text.parse::<i64>().ok())
+            .map_or(
+                JsonValue::Null,
+                |integer| json!({ "$integer": STANDARD.encode(integer.to_le_bytes()) }),
+            ),
         Some("float") => value
             .get("bits")
             .and_then(JsonValue::as_str)
             .and_then(|bits| u64::from_str_radix(bits, 16).ok())
             .map_or(JsonValue::Null, application_float),
-        // Bytes have no plain rendering; they cross as themselves, which is what the client's own
-        // reader does with them.
+        Some("bytes") => value
+            .get("base64")
+            .cloned()
+            .map_or(JsonValue::Null, |base64| json!({ "$bytes": base64 })),
         _ => value.clone(),
     }
+}
+
+/// Whether `value` is a leaf in Convex's JSON: an object of one `$`-prefixed key, which renders
+/// an int64, a float JSON cannot spell, or bytes.
+fn tagged(value: &JsonValue) -> bool {
+    value.as_object().is_some_and(tagged_object)
+}
+
+fn tagged_object(object: &JsonMap<String, JsonValue>) -> bool {
+    object.len() == 1 && object.keys().all(|key| key.starts_with('$'))
 }
 
 fn application_float(raw: u64) -> JsonValue {
@@ -626,7 +645,7 @@ fn application_float(raw: u64) -> JsonValue {
     if value.is_finite() && raw != (-0.0_f64).to_bits() {
         return JsonNumber::from_f64(value).map_or(JsonValue::Null, JsonValue::Number);
     }
-    json!({ "$float": base64::engine::general_purpose::STANDARD.encode(raw.to_le_bytes()) })
+    json!({ "$float": STANDARD.encode(raw.to_le_bytes()) })
 }
 
 fn unknown_reference(id: &str) -> StorageError {

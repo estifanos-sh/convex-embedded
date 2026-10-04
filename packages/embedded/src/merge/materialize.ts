@@ -1,6 +1,7 @@
 import { itemId } from "./frame.js";
 import type { MergeScalar } from "./model.js";
 import type { Observation } from "./state.js";
+import { unbase64 } from "../lib/base64";
 import { EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
 
@@ -51,7 +52,13 @@ export function forest<Node, Value>(
  * beside it for a node, and as itself in a list, which then has no identity to diff by.
  */
 function item(id: string, value: unknown): unknown {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    value instanceof ArrayBuffer
+  )
+    return value;
   const object: Record<string, unknown> = { _id: itemId(id) };
   for (const [key, entry] of Object.entries(value))
     if (key !== "_id") assignOwn(object, key, entry);
@@ -61,7 +68,10 @@ function item(id: string, value: unknown): unknown {
 /** A tree node's own fields: its object value with `_id`, or `_id` beside any other value. */
 function nodeFields(id: string, value: unknown): Record<string, unknown> {
   const rendered = item(id, value);
-  return rendered !== null && typeof rendered === "object" && !Array.isArray(rendered)
+  return rendered !== null &&
+    typeof rendered === "object" &&
+    !Array.isArray(rendered) &&
+    !(rendered instanceof ArrayBuffer)
     ? { ...rendered }
     : { _id: itemId(id), value };
 }
@@ -320,16 +330,14 @@ export class Materialized {
       case "string":
         return value.value;
       case "integer":
-        return Number(value.value);
+        return BigInt(value.value);
       case "float": {
         const view = new DataView(new ArrayBuffer(8));
         view.setBigUint64(0, BigInt(`0x${value.bits}`), false);
         return view.getFloat64(0, false);
       }
       case "bytes":
-        // Bytes have no plain rendering; they cross as themselves, which is what the client's own
-        // reader does with them.
-        return value;
+        return unbase64(value.base64).buffer;
     }
   }
 }

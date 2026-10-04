@@ -3,7 +3,7 @@ import { ConvexError } from "convex/values";
 import { FieldEngine } from "../../../src/component/merge/engine";
 import { commit, materialize } from "../../../src/component/protocol";
 import { create as revisionCreate, restore as revisionRestore } from "../../../src/component/rev";
-import { bytesHash } from "../../../src/lib/hash";
+import { bytesHash, canonicalJson } from "../../../src/lib/hash";
 import { EmbeddedError } from "../../../src/lib/error";
 import { ADMISSION_CODES, Refusal } from "../../../src/merge/refusal";
 import { hex, unhex } from "../../../src/merge/identity";
@@ -290,13 +290,13 @@ export const hostedPaths: readonly Path[] = [
       const folded = await restore();
       if (folded !== undefined) return `a folded savepoint was refused: ${folded}`;
       const restored = await read(store);
-      if (JSON.stringify(restored) !== JSON.stringify(live)) return "restore changed the value";
+      if (canonicalJson(restored) !== canonicalJson(live)) return "restore changed the value";
       if (outcome.admission !== "admitted" && carried.length > 0) {
         const refused = await restore(carried);
         if (refused === undefined) return "a carried snapshot of unadmitted frames restored";
         if (!ADMISSION_CODES.some((known) => known === refused))
           return `a carried snapshot was refused untyped: ${refused}`;
-        if (JSON.stringify(await read(store)) !== JSON.stringify(live))
+        if (canonicalJson(await read(store)) !== canonicalJson(live))
           return "a refused carried snapshot changed the field";
       }
       return outcome;

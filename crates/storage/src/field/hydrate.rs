@@ -107,32 +107,61 @@ fn canonical(value: &JsonValue) -> CanonicalValue {
         JsonValue::String(value) => CanonicalValue::String {
             value: value.clone(),
         },
-        JsonValue::Number(number) => {
-            // An integer stays exact; anything else keeps its bits, because a decimal rendering of
-            // a float round-trips differently on a different platform and these bytes are compared
-            // across replicas.
-            number.as_i64().map_or_else(
-                || CanonicalValue::Float {
-                    bits: format!("{:016x}", number.as_f64().unwrap_or(0.0).to_bits()),
+        // A JSON number is a Convex float64, integral or not: an int64 is spelled `$integer`. It
+        // keeps its bits, because a decimal rendering of a float round-trips differently on a
+        // different platform and these bytes are compared across replicas.
+        JsonValue::Number(number) => CanonicalValue::Float {
+            bits: format!("{:016x}", number.as_f64().unwrap_or(0.0).to_bits()),
+        },
+        JsonValue::Object(entries) if entries.len() == 1 => {
+            match entries
+                .iter()
+                .next()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+            {
+                Some(("$integer", Some(encoded))) => {
+                    tagged(encoded).map_or(CanonicalValue::Null, |bytes| CanonicalValue::Integer {
+                        value: i64::from_le_bytes(bytes).to_string(),
+                    })
+                }
+                Some(("$float", Some(encoded))) => {
+                    tagged(encoded).map_or(CanonicalValue::Null, |bytes| CanonicalValue::Float {
+                        bits: format!("{:016x}", f64::from_le_bytes(bytes).to_bits()),
+                    })
+                }
+                Some(("$bytes", Some(encoded))) => CanonicalValue::Bytes {
+                    base64: encoded.to_owned(),
                 },
-                |exact| CanonicalValue::Integer {
-                    value: exact.to_string(),
-                },
-            )
+                _ => object(entries),
+            }
         }
         JsonValue::Array(items) => CanonicalValue::Array {
             items: items.iter().map(canonical).collect(),
         },
-        JsonValue::Object(entries) => CanonicalValue::Object {
-            entries: entries
-                .iter()
-                .map(|(key, value)| merge::protocol::ObjectEntry {
-                    key: key.clone(),
-                    value: canonical(value),
-                })
-                .collect(),
-        },
+        JsonValue::Object(entries) => object(entries),
     }
+}
+
+fn object(entries: &serde_json::Map<String, JsonValue>) -> CanonicalValue {
+    CanonicalValue::Object {
+        entries: entries
+            .iter()
+            .map(|(key, value)| merge::protocol::ObjectEntry {
+                key: key.clone(),
+                value: canonical(value),
+            })
+            .collect(),
+    }
+}
+
+/// The eight little-endian bytes a Convex `$integer` or `$float` spells in base64.
+fn tagged(encoded: &str) -> Option<[u8; 8]> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?
+        .try_into()
+        .ok()
 }
 
 /// The scalars one insertion may hold: its last scalar's offset is a `u16` of at most 32,767.

@@ -1,4 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
+import { canonicalJson } from "../../src/lib/hash";
 import type { FieldValue } from "../../src/merge/binding";
 import { Plan } from "../../src/merge/plan";
 import { commitTsPlaceholder } from "../../src/runtime/value";
@@ -1178,7 +1179,7 @@ describe("ingest verdicts", () => {
         }
         if (outcome.admission !== "refused") continue;
         refusals.set(path.name, outcome.code);
-        if (JSON.stringify(outcome.after) !== JSON.stringify(outcome.before)) {
+        if (canonicalJson(outcome.after) !== canonicalJson(outcome.before)) {
           failures.push(`${path.name}: refused but the field changed`);
         }
         if (!ADMISSION_CODES.some((known) => known === outcome.code)) {
