@@ -13,6 +13,7 @@ from tool.commands.lane import Lane
 from tool.commands.stack import Stack
 from tool.core.budget import COMMAND, Budget, Holder
 from tool.core.command import Command
+from tool.core.copies import Copies
 from tool.core.deployments import Deployments
 from tool.core.error import FailureError, RefusalError
 from tool.core.lock import Lock
@@ -31,6 +32,9 @@ class Land(Command):
     # The fates of a landing's stack whose originals it accounts for: moved into main, copied
     # there, or already there.
     STACKED = frozenset({"moved", "copied", "stacked", "abandoned"})
+    # When the landing's own change was made: what the integration checkout wrote since is carried
+    # across an update when a lane's operation leaves it stale.
+    began = 0.0
     summary = "Land lanes: stack, validate what they affect, move main."
     panel = "Integrate"
     examples = (
@@ -156,19 +160,37 @@ class Land(Command):
         Every jj operation the landing runs, its children's included, is recorded under a user
         name of its own, so a rollback can tell them from a lane's working at the same time.
         """
-        start = self.shell.read("jj", "op", "log", "--no-graph", "-n", "1", "-T", "id").strip()
-        marker = f"land.{start[:12]}"
-        shell = self.shell
-        self.shell = shell.with_env({"JJ_OP_USERNAME": marker})
+        # Every other workspace is snapshotted before anything is rewritten, and each one the
+        # landing (or its rollback) leaves stale is updated with its edits kept.
+        self.began = time.time()
+        copies = Copies(self.shell, self.output)
+        marks = copies.record()
         try:
-            built, stack = self.land(batch, full=full)
-        except BaseException:
-            self.rollback(start, marker)
-            raise
+            start = self.shell.read(
+                "jj",
+                "--ignore-working-copy",
+                "op",
+                "log",
+                "--no-graph",
+                "-n",
+                "1",
+                "-T",
+                "id",
+            ).strip()
+            marker = f"land.{start[:12]}"
+            shell = self.shell
+            self.shell = shell.with_env({"JJ_OP_USERNAME": marker})
+            try:
+                built, stack = self.land(batch, full=full)
+            except BaseException:
+                self.rollback(start, marker)
+                raise
+            finally:
+                self.shell = shell
+            self.settle(batch, stack)
+            return built
         finally:
-            self.shell = shell
-        self.settle(batch, stack)
-        return built
+            copies.refresh(marks)
 
     def rollback(self, start: str, marker: str) -> None:
         """Undo every operation the landing ran since `start`, and nothing a lane ran.
@@ -176,8 +198,10 @@ class Land(Command):
         With no other operation since, the repository is restored to `start` as it was; else
         each of the landing's own is reverted, newest first, and the lane's work stays.
         """
+        self.fresh()
         listed = self.shell.read(
             "jj",
+            "--ignore-working-copy",
             "op",
             "log",
             "--no-graph",
@@ -217,11 +241,13 @@ class Land(Command):
         base = self.one("main", "commit_id")
         top = stack.stack(batch, "main")
         self.shell.run("jj", "new", "--quiet", top)
+        self.began = time.time()
         self.shell.run("pnpm", "install", "--offline")
         # The stacked tree's own `tool` generates and validates it, never this process's: a lane
         # that changes `tools/` (a gate, the affected-steps table) is judged by its own code.
         self.shell.run("uv", "run", "tool", "generate")
         built = "wasm" in self.validate(batch, full=full)
+        self.fresh()
         landed = "@-"
         if self.one("@ ~ empty()", "change_id"):
             landed = "@"
@@ -253,6 +279,7 @@ class Land(Command):
 
     def settle(self, batch: list[str], stack: Stack) -> None:
         """Release the landed lanes and the copies the stack no longer needs."""
+        self.fresh()
         stacked = {change for change, fate, _, _ in stack.fates if fate in Land.STACKED}
         for lane in batch:
             self.release(lane, stacked)
@@ -365,9 +392,37 @@ class Land(Command):
 
     def paths(self, start: str, end: str) -> list[str]:
         """Return the paths the diff from `start` to `end` touches."""
-        listed = self.shell.read("jj", "diff", "--name-only", "--from", start, "--to", end)
+        listed = self.shell.read(
+            "jj",
+            "--ignore-working-copy",
+            "diff",
+            "--name-only",
+            "--from",
+            start,
+            "--to",
+            end,
+        )
         return listed.split()
 
     def one(self, revset: str, field: str) -> str:
         """Return `field` of the commits `revset` names, joined, or nothing for none."""
-        return self.shell.read("jj", "log", "--no-graph", "-r", revset, "-T", field).strip()
+        return self.shell.read(
+            "jj",
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            revset,
+            "-T",
+            field,
+        ).strip()
+
+    def fresh(self) -> None:
+        """Keep the integration checkout current, its own writes kept.
+
+        A lane's operation that rewrote what the checkout stands on leaves it stale mid-landing,
+        so it is updated with what it wrote since the landing began (the regenerated files)
+        carried across.
+        """
+        root = Path(self.shell.read("jj", "--ignore-working-copy", "workspace", "root").strip())
+        Copies(self.shell, self.output).carry("the integration checkout", root, self.began)

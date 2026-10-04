@@ -235,6 +235,17 @@ validate)
     if [ -n "$FOREIGN" ]; then
       (cd "$FOREIGN" && JJ_OP_USERNAME=lane jj new --quiet -m later)
     fi
+    if [ -n "$STRAND" ]; then
+      # Another lane edits while the landing runs, and an operation rewrites what it and the
+      # integration checkout stand on, leaving them stale.
+      printf during > "$STRAND/during"
+      cd "$STRAND"
+      JJ_OP_USERNAME=lane jj --ignore-working-copy rebase --quiet -s "$STRANDED" -d 'root()'
+      if [ -n "$STALE" ]; then
+        JJ_OP_USERNAME=lane jj --ignore-working-copy describe --quiet -r default@ -m stale
+      fi
+      cd - > /dev/null
+    fi
     sh tools/gate ;;
   esac ;;
 esac
@@ -448,6 +459,51 @@ def test_a_landing_keeps_a_lane_workspace_holding_work_main_lacks(
     else:
         recorded = repo.jj("diff", "--name-only", "-r", "a@", cwd=lane).split()
         assert written.name in recorded
+
+
+@settings(max_examples=6, deadline=None, derandomize=True, database=None)
+@given(edit=st.sampled_from(["added", "changed"]), stale=st.booleans())
+def test_a_landing_keeps_the_edits_of_a_lane_it_leaves_stale(
+    tmp_path_factory: pytest.TempPathFactory,
+    edit: str,
+    stale: bool,  # noqa: FBT001
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("strand")
+    repo, land = _landable(tmp_path, "exit 0\n")
+    # Lane `c` stands on a commit of its own; its agent writes before the landing and while it
+    # runs, recording neither, and an operation during the landing rewrites that commit.
+    stranded = repo.commit("stranded", "main")
+    repo.jj("new", "--quiet", "main")
+    repo.lane("c", stranded)
+    lane = tmp_path / "c"
+    before = lane / ("before" if edit == "added" else "c")
+    before.write_text("before")
+    land = Land(
+        land.workspace,
+        Shell(
+            repo.root,
+            {
+                **repo.env,
+                "STRAND": str(lane),
+                "STRANDED": stranded,
+                **({"STALE": "1"} if stale else {}),
+            },
+            output=Output(),
+        ),
+        Output(),
+    )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+        land.run(["a"])
+
+    assert repo.described("main") == ["a"]
+    assert before.read_text() == "before"
+    assert (lane / "during").read_text() == "during"
+    recorded = repo.jj("diff", "--name-only", "-r", "c@", cwd=lane).split()
+    assert before.name in recorded
+    assert "during" in recorded
+    assert "stale" not in repo.jj("status", cwd=lane).lower()
 
 
 def test_a_landing_judges_a_lane_by_the_gate_the_lane_itself_changed(
