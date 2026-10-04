@@ -6,7 +6,7 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { BlockNoteEditor, type Block, type PartialBlock } from "@blocknote/core";
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 
 import { api } from "../../../app/convex/_generated/api";
 import type { Id } from "../../../app/convex/_generated/dataModel";
@@ -27,6 +27,10 @@ beforeAll(async () => {
   });
   await client.open();
 }, 120_000);
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 afterAll(async () => {
   await client?.close();
@@ -67,9 +71,43 @@ function spelled(blocks: readonly Block[]): unknown {
   return strip(writesOf(blocks, (id) => id));
 }
 
+/** One turn of the event loop, in which the store's own work lands. */
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * The body's timers are simulated: every pause before a save and after a write fires when the
+ * property says, never by the wall clock, so no draw depends on the machine's load.
+ */
+function simulated(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+
+/** Settles `pending`, firing every timer it waits behind; the store's work runs between. */
+async function drained<T>(pending: Promise<T>): Promise<T> {
+  let done = false;
+  const settled = pending.finally(() => {
+    done = true;
+  });
+  while (!done) {
+    vi.runOnlyPendingTimers();
+    await tick();
+  }
+  return await settled;
+}
+
+/** Fires timers and lets the store work until `done` holds and no timer is left to fire. */
+async function quiet(done: () => boolean = () => true): Promise<void> {
+  // A hang guard only: the loop ends on the condition, never on a count of turns.
+  for (let guard = 0; guard < 100_000; guard += 1) {
+    if (done() && vi.getTimerCount() === 0) return;
+    vi.runOnlyPendingTimers();
+    await tick();
+  }
+}
+
 async function settle(body: Body): Promise<void> {
   // A new block's marks and children land with the write after the one that inserts its row.
-  for (let round = 0; round < 3; round += 1) await body.flush();
+  for (let round = 0; round < 3; round += 1) await drained(body.flush());
 }
 
 /**
@@ -78,6 +116,7 @@ async function settle(body: Body): Promise<void> {
  * content rich text whose styles and links are marks.
  */
 test("drawn editor edits survive a reopen: blocks, nesting, order, styled and linked text", async () => {
+  simulated();
   await hegel.testAsync(
     async (tc) => {
       const created = await client.mutation(api.documents.write, {});
@@ -88,7 +127,7 @@ test("drawn editor edits survive a reopen: blocks, nesting, order, styled and li
       const body = new Body(client, editor, id);
       body.open();
       try {
-        await body.ready;
+        await drained(body.ready);
         for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 6 })); step > 0; step -= 1) {
           const document = editor.document;
           const at = document[tc.draw(gs.integers({ minValue: 0, maxValue: document.length - 1 }))];
@@ -128,22 +167,19 @@ test("drawn editor edits survive a reopen: blocks, nesting, order, styled and li
         });
         const reopened = new Body(client, other, id);
         reopened.open();
-        await reopened.ready;
+        await drained(reopened.ready);
         // A watch first answers what the client last read and then catches up; wait for that.
-        for (
-          let turn = 0;
-          turn < 200 &&
-          JSON.stringify(spelled(other.document)) !== JSON.stringify(spelled(editor.document));
-          turn += 1
-        )
-          await new Promise((resolve) => setTimeout(resolve, 0));
+        await quiet(
+          () =>
+            JSON.stringify(spelled(other.document)) === JSON.stringify(spelled(editor.document)),
+        );
         try {
           expect(spelled(other.document)).toEqual(spelled(editor.document));
         } finally {
-          await reopened.close();
+          await drained(reopened.close());
         }
       } finally {
-        await body.close();
+        await drained(body.close());
       }
     },
     { testCases: 40 },
@@ -155,6 +191,7 @@ test("drawn editor edits survive a reopen: blocks, nesting, order, styled and li
  * arrive and reads its rows back never drops one, a leading space included.
  */
 test("keys typed while writes land are all kept, spaces included", async () => {
+  simulated();
   await hegel.testAsync(
     async (tc) => {
       const created = await client.mutation(api.documents.write, {});
@@ -165,7 +202,7 @@ test("keys typed while writes land are all kept, spaces included", async () => {
       const body = new Body(client, editor, id);
       body.open();
       try {
-        await body.ready;
+        await drained(body.ready);
         const typed = tc.draw(
           gs.arrays(gs.sampledFrom(["a", "b", " "]), { minSize: 1, maxSize: 12 }),
         );
@@ -178,17 +215,23 @@ test("keys typed while writes land are all kept, spaces included", async () => {
           expected += key;
           switch (tc.draw(gs.sampledFrom(["none", "turn", "flush"] as const))) {
             case "turn":
-              await new Promise((resolve) => setTimeout(resolve, 0));
+              vi.advanceTimersToNextTimer();
+              await tick();
               break;
             case "flush":
-              await body.flush();
+              await drained(body.flush());
               break;
             default:
           }
         }
         await settle(body);
-        for (let turn = 0; turn < 50; turn += 1)
-          await new Promise((resolve) => setTimeout(resolve, 0));
+        const shown = () =>
+          editor.document
+            .flatMap((block) => (Array.isArray(block.content) ? block.content : []))
+            .map((item) => ("text" in item ? String(item.text) : ""))
+            .join("");
+        // The rows the editor shows catch up with every key once the writes' answers land.
+        await quiet(() => shown() === expected);
         const text = editor.document.map((block) => JSON.stringify(block.content)).join("");
         expect(
           editor.document
@@ -198,7 +241,7 @@ test("keys typed while writes land are all kept, spaces included", async () => {
           text,
         ).toBe(expected);
       } finally {
-        await body.close();
+        await drained(body.close());
       }
     },
     { testCases: 30 },
@@ -211,6 +254,7 @@ test("keys typed while writes land are all kept, spaces included", async () => {
  * removed, however the keys, the saves and the removals interleave.
  */
 test("keys typed while another writer removes text keep every key and none of the removed text", async () => {
+  simulated();
   await hegel.testAsync(
     async (tc) => {
       const created = await client.mutation(api.documents.write, {});
@@ -221,7 +265,7 @@ test("keys typed while another writer removes text keep every key and none of th
       const body = new Body(client, editor, id);
       body.open();
       try {
-        await body.ready;
+        await drained(body.ready);
         const seed = "ABCDEFGH";
         const first = editor.document.at(-1);
         if (first === undefined) throw new Error("the editor holds no block");
@@ -304,16 +348,16 @@ test("keys typed while another writer removes text keep every key and none of th
               break;
             }
             case "turn":
-              await new Promise((resolve) => setTimeout(resolve, 0));
+              vi.advanceTimersToNextTimer();
+              await tick();
               break;
             case "flush":
-              await body.flush();
+              await drained(body.flush());
               break;
           }
         }
         await settle(body);
-        for (let turn = 0; turn < 50; turn += 1)
-          await new Promise((resolve) => setTimeout(resolve, 0));
+        await quiet();
         await settle(body);
         const text = (await stored()).map((row) => row.content.text).join("");
         expect(
@@ -323,7 +367,7 @@ test("keys typed while another writer removes text keep every key and none of th
         for (const gone of removed)
           expect(text, `${gone} stays removed: ${JSON.stringify(text)}`).not.toContain(gone);
       } finally {
-        await body.close();
+        await drained(body.close());
       }
     },
     { testCases: 40 },
