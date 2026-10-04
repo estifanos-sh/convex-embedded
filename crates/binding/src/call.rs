@@ -5237,10 +5237,6 @@ fn read_upload(reply: &[u8]) -> Result<String, Failure> {
 #[cfg(feature = "testkit")]
 mod calls {
     #![expect(clippy::too_many_lines, reason = "one arm per declared operation")]
-    #![expect(
-        clippy::large_enum_variant,
-        reason = "a host call carries a whole tick, drawn and compared singly"
-    )]
 
     #[cfg(not(target_arch = "wasm32"))]
     use super::{count, gs};
