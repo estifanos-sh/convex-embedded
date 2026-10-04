@@ -150,6 +150,8 @@ export class Watch {
   private readonly refusals = new Map<string, EmbeddedError>();
   private scopeIdentity: string | undefined;
   private notifyQueued = false;
+  /** The sequence of the first change queued since the watchers were last judged. */
+  private queuedFrom = 0;
   private queued = new Change();
   private remoteScopeWritten = false;
   private remoteScopeRefresh = 0;
@@ -159,7 +161,12 @@ export class Watch {
   /** How many changes have reached the watchers: the commit sequence an answer is read at. */
   private sequence = 0;
   private readonly run = randomId("watch");
-  /** Each `fresh` caller, waiting for every answer read before its sequence to be delivered. */
+  /**
+   * Each watcher a change hit that has not answered since, with the sequence of the first change
+   * it owes an answer for: a watcher answers, or finds its value unchanged, at or after it.
+   */
+  private readonly owed = new Map<Watcher, number>();
+  /** Each `fresh` caller, waiting for every watcher a change up to its sequence hit to answer. */
   private readonly waiting: Array<{ seq: number; resolve: (at: Committed) => void }> = [];
 
   constructor(
@@ -204,6 +211,7 @@ export class Watch {
       watcher.subscribers.delete(subscriber);
       if (!watcher.subscribers.size) {
         watchers.delete(key);
+        this.paid(watcher);
         this.readers.delete(watcher, watcher.reads);
         this.enroll(watcher, false);
         this.mapped.delete(watcher);
@@ -219,10 +227,15 @@ export class Watch {
     this.sequence += 1;
     // Judged at the commit, before its write resolves: a run in flight that read what the commit
     // changed must never answer, however late the notification below runs.
-    for (const watcher of this.running) if (watcher.hit(change)) watcher.dirty = true;
+    for (const watcher of this.running) {
+      if (!watcher.hit(change)) continue;
+      watcher.dirty = true;
+      this.owe(watcher);
+    }
     this.changes.write({ change, source });
     this.queued.add(change);
     if (this.notifyQueued) return;
+    this.queuedFrom = this.sequence;
     this.notifyQueued = true;
     try {
       this.core.defer(() => this.flush());
@@ -233,8 +246,8 @@ export class Watch {
 
   /**
    * Resolves with the commit sequence as it stands now, once every watcher a commit up to it hit
-   * has delivered an answer read at or after it: a write resolved now, then this, is never
-   * followed by an answer read before the write.
+   * has answered at or after it: a write that resolves after this has already been answered by
+   * every watch it changed, and no answer read before it follows.
    */
   fresh(): Promise<Committed> {
     const seq = this.sequence;
@@ -249,9 +262,7 @@ export class Watch {
     const waiting = this.waiting.splice(0);
     for (const waiter of waiting) {
       let behind = this.notifyQueued;
-      for (const watcher of this.running) {
-        if (watcher.dirty && watcher.reading < waiter.seq) behind = true;
-      }
+      for (const seq of this.owed.values()) if (seq <= waiter.seq) behind = true;
       if (behind) this.waiting.push(waiter);
       else waiter.resolve({ run: this.run, seq: waiter.seq });
     }
@@ -332,6 +343,7 @@ export class Watch {
                 );
               }
             }
+            this.paid(watcher);
           } finally {
             watcher.inflight = null;
             this.running.delete(watcher);
@@ -346,13 +358,26 @@ export class Watch {
         for (const subscriber of watcher.subscribers) {
           if (subscriber.onError) callSafely(() => subscriber.onError?.(error));
         }
+        if (!watcher.dirty) this.paid(watcher);
         if (watcher.dirty || watcher.missed) this.rerun(watcher);
       }
     });
   }
 
+  /** `watcher` owes an answer for the changes from `from` on. */
+  private owe(watcher: Watcher, from = this.sequence): void {
+    const owed = this.owed.get(watcher);
+    if (owed === undefined || from < owed) this.owed.set(watcher, from);
+  }
+
+  /** A watcher answered, or found nothing changed, at or after every change it owed. */
+  private paid(watcher: Watcher): void {
+    if (this.owed.delete(watcher)) queueMicrotask(() => this.answered());
+  }
+
   private flush(): void {
     this.notifyQueued = false;
+    const from = this.queuedFrom;
     const change = this.queued;
     this.queued = new Change();
     if (!this.watchers.size || change.empty) {
@@ -363,8 +388,10 @@ export class Watch {
       const reached = new Set(this.running);
       this.readers.reach(change, reached);
       for (const watcher of reached) {
-        if (watcher.hit(change)) this.rerun(watcher, change);
-        else if (watcher.inflight) watcher.missed = true;
+        if (watcher.hit(change)) {
+          this.owe(watcher, from);
+          this.rerun(watcher, change);
+        } else if (watcher.inflight) watcher.missed = true;
       }
       this.answered();
     });

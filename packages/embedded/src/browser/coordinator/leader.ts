@@ -459,8 +459,11 @@ export class Leader {
     );
   }
 
+  /**
+   * Posts every answer held while the runner's mutations ran, ahead of a result: however many of
+   * its writes are still running, a result never reaches the page before an answer it changed.
+   */
   private flushRunnerWatchUpdates(runner: RunnerState): void {
-    if (runner.activeMutations > 0) return;
     for (const [watchId, key] of runner.watches) {
       const subscriber = this.watches.get(key)?.subscribers.get(`${runner.id}:${watchId}`);
       if (!subscriber?.pendingUpdate) continue;

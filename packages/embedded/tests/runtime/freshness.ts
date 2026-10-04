@@ -90,6 +90,7 @@ test("a watch never answers with a value a resolved mutation of its runtime repl
         let resolved = 0;
         let latest = -1;
         const answered: { value: number; resolved: number }[] = [];
+        const unanswered: { value: number; resolved: number }[] = [];
         const stop = runner.watch(counters.get, { id }, (value) => {
           latest = value as number;
           answered.push({ value: latest, resolved });
@@ -106,6 +107,9 @@ test("a watch never answers with a value a resolved mutation of its runtime repl
               writes.push(
                 runner.mutation(counters.bump, { id }).then((n) => {
                   resolved = Math.max(resolved, n as number);
+                  // The watch the write changed has already answered at or after it.
+                  if (latest >= 0 && latest < (n as number))
+                    unanswered.push({ value: latest, resolved: n as number });
                 }),
               );
               break;
@@ -127,6 +131,7 @@ test("a watch never answers with a value a resolved mutation of its runtime repl
         for (let index = 0; index < 100 && latest !== resolved; index += 1) await turn();
         stop();
         expect(answered.filter(({ value, resolved }) => value < resolved)).toEqual([]);
+        expect(unanswered).toEqual([]);
         expect(latest).toBe(resolved);
       } finally {
         runner.close();
@@ -178,6 +183,7 @@ test("across the worker hop, a page never receives a watch answer a resolved mut
           let resolved = 0;
           let latest = -1;
           const stale: { value: number; resolved: number }[] = [];
+          const unanswered: { value: number; resolved: number }[] = [];
           const results = new Map<number, (value: unknown) => void>();
           const page: RunnerState = {
             activeMutations: 0,
@@ -190,7 +196,13 @@ test("across the worker hop, a page never receives a watch answer a resolved mut
                 latest = response.value as number;
                 if (latest < resolved) stale.push({ value: latest, resolved });
               }
-              if (response.op === "result") results.get(response.id)?.(response.result);
+              if (response.op === "result") {
+                const n = response.result;
+                // A write's result reaches the page only after every watch it changed answered.
+                if (typeof n === "number" && latest >= 0 && latest < n)
+                  unanswered.push({ value: latest, resolved: n });
+                results.get(response.id)?.(response.result);
+              }
             },
           };
           leader.attach(page);
@@ -272,6 +284,7 @@ test("across the worker hop, a page never receives a watch answer a resolved mut
             vi.runOnlyPendingTimers();
           }
           expect(stale).toEqual([]);
+          expect(unanswered).toEqual([]);
           expect(latest).toBe(resolved);
         } finally {
           await leader.close();

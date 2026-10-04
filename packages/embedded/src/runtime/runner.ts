@@ -338,9 +338,12 @@ export class LocalRunner implements Runner {
     options: RunMutationOptions = {},
   ): Promise<unknown> {
     const detached = Value.object(args);
-    return this.core.queue(() =>
+    const result = await this.core.queue(() =>
       this.mutations.run(ref, detached, { ...options, argsChecked: true }),
     );
+    // A write resolves only once every watch it changed has answered at or after it.
+    await this.watches.fresh();
+    return result;
   }
 
   /** Runs a local action. */

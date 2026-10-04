@@ -725,7 +725,9 @@ by it as a hosted insert is, and reaches every device by sync (`tests/server/set
 `crates/remote/tests/driver/insert.rs`). Collaborative fields merge and
 never conflict; a replay whose collaborative reads a foreign effect moved is `EMBEDDED_REBASE`
 and is sent again once the device holds what the deployment does. Mutations resolve locally;
-nothing waits on a verdict. A write committed at any point before or during a remote's start, on
+nothing waits on a verdict. When a write resolves, every subscribed watch it changed has already
+answered at or after it, and no answer read before it follows, on every runner: in process, and
+across a browser worker's leader and its followers (`tests/runtime/freshness.ts`). A write committed at any point before or during a remote's start, on
 any leader the store passes to, is pushed exactly once after that start completes
 (`tests/unit/tabs.ts`, "a hosted store pushes every write across leader handoffs").
 

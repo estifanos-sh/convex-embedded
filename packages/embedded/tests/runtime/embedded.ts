@@ -3299,20 +3299,23 @@ describe("runtime", () => {
       });
     };
 
+    // A write resolves only once the watch it changed has answered, so each write is awaited
+    // once the parked run is released.
     let parked = park();
-    await r.mutation("messages:tag", { name: "t1" });
+    const t1 = r.mutation("messages:tag", { name: "t1" });
     await parked;
-    await r.mutation("messages:send", { body: "a", channel: "live" });
+    const a = r.mutation("messages:send", { body: "a", channel: "live" });
     release();
-    expect(await nextUpdate(updates, 1)).toEqual({ bodies: ["a"], tags: ["t1"] });
+    await Promise.all([t1, a]);
+    expect(updates.at(-1)).toEqual({ bodies: ["a"], tags: ["t1"] });
 
     parked = park();
-    await r.mutation("messages:send", { body: "b", channel: "live" });
+    const b = r.mutation("messages:send", { body: "b", channel: "live" });
     await parked;
-    await r.mutation("messages:tag", { name: "t2" });
+    const t2 = r.mutation("messages:tag", { name: "t2" });
     release();
-    expect(await nextUpdate(updates, 2)).toEqual({ bodies: ["a", "b"], tags: ["t1", "t2"] });
-    expect(updates).toHaveLength(3);
+    await Promise.all([b, t2]);
+    expect(updates.at(-1)).toEqual({ bodies: ["a", "b"], tags: ["t1", "t2"] });
 
     off();
     gatedRelease = undefined;
@@ -3353,13 +3356,16 @@ describe("runtime", () => {
     };
 
     const parked = park();
-    await r.mutation("messages:rename", { id: first, body: "a1" });
+    const renamed = r.mutation("messages:rename", { id: first, body: "a1" });
     await parked;
-    await r.mutation("messages:rename", { id: second, body: "b1" });
+    const again = r.mutation("messages:rename", { id: second, body: "b1" });
     release();
+    await Promise.all([renamed, again]);
 
-    await nextUpdate(updates, 1);
-    expect(updates.slice(1)).toEqual([{ bodies: ["a1", "b1"], changed: undefined }]);
+    const last = updates.at(-1);
+    expect(last?.bodies).toEqual(["a1", "b1"]);
+    // The rerun after the second write names only what that write changed, never the first's row.
+    expect(last?.changed ?? []).not.toContain(first);
 
     off();
     gatedRelease = undefined;
