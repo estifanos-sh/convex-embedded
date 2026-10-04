@@ -865,3 +865,91 @@ fn a_page_s_rows_carry_the_snapshot_they_were_read_at() {
     )
     .run();
 }
+
+/// Collection takes a field's log below its state image's cut, so a causal read from below that
+/// floor answers `stale`. A replica holding the field (its cursor names where it stopped, however
+/// many pages it has paged since) installs the image the deployment offers instead, as one too far
+/// behind does, and its page lands from it; with no image offered the read is a stale restart.
+#[test]
+fn a_causal_read_below_the_collected_floor_installs_the_offered_image() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let earlier = tc.draw(gs::integers::<usize>().max_value(2));
+        let offered = tc.draw(gs::booleans());
+        let image = [3u8, 1, 4, 1, 5];
+        let checkpoint: remote::pull::PullCheckpoint = serde_json::from_value(serde_json::json!({
+            "id": "image",
+            "throughCursor": "cursor-9",
+            "bytes": image.len(),
+            "hash": remote::codec::sha256_hex(&image),
+        }))
+        .unwrap();
+        let payload = minted_initial("remote-stale-causal-floor-mint.db");
+        let mut fetch = remote::driver::history::MergeFetch {
+            accepted_matches_latest: false,
+            checkpoint: None,
+            cursor: Some("cursor-1".to_owned()),
+            bytes: Vec::new(),
+            chunk_count: 0,
+            ordinal: 0,
+            effects: Vec::new(),
+        };
+        let offer = offered.then_some(&checkpoint);
+        for page in 0..earlier {
+            let effect = remote_effect(
+                &format!("remote:earlier:{page}"),
+                &format!("cursor-{}", page + 2),
+                &payload,
+            );
+            let value = Value::try_from(serde_json::json!({
+                "effects": [{
+                    "effectId": effect.effect_id,
+                    "cursor": effect.cursor,
+                    "bytes": serde_json::Value::from(Value::Bytes(effect.payload)),
+                    "hash": effect.hash,
+                }],
+                "continueCursor": format!("cursor-{}", page + 2),
+                "isDone": false,
+            }))
+            .unwrap();
+            let paged = remote::driver::history::apply_merge_history_page(
+                &mut fetch,
+                offer.filter(|_| false),
+                FunctionResult::Value(value),
+            );
+            assert!(matches!(paged, Ok(false)), "{paged:?}");
+        }
+        let stale = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
+        let outcome = remote::driver::history::apply_merge_history_page(
+            &mut fetch,
+            offer,
+            FunctionResult::Value(stale),
+        );
+        if !offered {
+            assert!(
+                matches!(outcome, Err(RemoteError::StaleCheckpoint)),
+                "{outcome:?}"
+            );
+            return;
+        }
+        assert!(matches!(outcome, Ok(false)), "{outcome:?}");
+        assert_eq!(
+            fetch.checkpoint.as_ref().map(|fold| fold.id.as_str()),
+            Some("image")
+        );
+        assert_eq!(
+            fetch.cursor, None,
+            "the image's transfer starts at its first chunk"
+        );
+        assert!(
+            fetch.effects.is_empty(),
+            "the effects paged below the floor are the image's"
+        );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(24)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}

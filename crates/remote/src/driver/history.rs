@@ -459,7 +459,18 @@ pub fn apply_merge_history_page(
         ..
     } = fetch;
     let Some(checkpoint) = checkpoint.as_ref() else {
-        let page = pull::CausalPage::decode(value)?.ok_or(RemoteError::StaleCheckpoint)?;
+        let Some(page) = pull::CausalPage::decode(value)? else {
+            // Collection took the log below the image's cut, where this replica reads: it installs
+            // the image instead, and what it paged below the cut is the image's.
+            let Some(fold) = offered.cloned() else {
+                return Err(RemoteError::StaleCheckpoint);
+            };
+            effects.clear();
+            *bytes = Vec::with_capacity(fold.bytes);
+            *checkpoint = Some(fold);
+            *cursor = None;
+            return Ok(false);
+        };
         // A tail that does not fit one page is a replica far behind; when the deployment offers a
         // fold, one checkpoint is cheaper than paging the rest of the tail.
         if !page.is_done && effects.is_empty() {
