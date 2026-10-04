@@ -839,7 +839,11 @@ done page at the end of the range, which then grows with every row written past 
 answer is complete except a done answer given before the deployment's copy of the page reached the
 device: it says only what the device holds so far, and pins nothing, so a device that answers
 before its rows land never pins its first page to the whole table. Every cursor an application
-sees is a device cursor; the deployment's own cursors never leave row sync. The device sends its
+sees is a device cursor; the deployment's own cursors never leave row sync. A done page's
+`continueCursor` is its provisional end, wherever the page first pins, never a key the device may
+later contradict: a page chained from it starts at the end of the range until then and re-anchors
+in place at the pin, so pages tile whatever order their loads and the first complete answer come
+in (`tests/runtime/pages.ts`, "a page chained from a provisional end"). The device sends its
 pin with the page's subscription, the deployment's page ends there too, and a pin that moves
 reopens the page in place without a row leaving the store. No run of a page's query asks for more
 rows than the device asked for. A row in the store is replaced only by a version read at

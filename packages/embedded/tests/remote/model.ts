@@ -860,9 +860,26 @@ class Machine {
  * - a closed page chain and another device's insert leave replication running
  *   (`crates/remote/src/driver/rows.rs` `rerun`).
  * - a page whose watch closed in the instant its store crashed is released after the reopen with
- *   its retained result, so a row another device then removes leaves the crashed device too.
+ *   its retained result, so a row another device then removes leaves the crashed device too;
+ * - a page opened offline from a done page's cursor starts wherever that page first pins, so the
+ *   two tile once the device reconnects (`tests/runtime/pages.ts`).
  */
 const pinned: Array<{ name: string; run: Case }> = [
+  {
+    name: "a page opened from a done page's cursor before that page first pins tiles with it",
+    run: {
+      devices: 2,
+      latency: 0,
+      steps: [
+        { kind: "down", device: 1 },
+        { kind: "insert", device: 0, value: 1 },
+        { kind: "page", device: 1, size: 1 },
+        { kind: "more", device: 1, size: 1 },
+        { kind: "up", device: 1 },
+        { kind: "insert", device: 0, value: 2 },
+      ],
+    },
+  },
   {
     name: "a row removed after a device crashed and reopened leaves that device too",
     run: {

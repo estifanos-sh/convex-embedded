@@ -10,7 +10,8 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/err
 /**
  * The hosted subscription's arguments for a watch of `args`, each local id at `idPaths` and the
  * pagination cursor's boundary row mapped to their hosted ids, and the end the watch pinned its
- * paginated read at (`ends`): the range's end, or the boundary row it stands after. `undefined`
+ * paginated read at (`ends`): the range's end, or the boundary row it stands after. A cursor at
+ * a page's provisional end starts where that page pinned its end (`starts`). `undefined`
  * while an id or cursor row they name has no hosted twin yet; a pinned end whose row has none is
  * left out until it does.
  */
@@ -19,6 +20,7 @@ export async function hostedPullArgs(
   idPaths: readonly string[],
   args: Record<string, unknown>,
   ends: ReadonlyMap<string, string> = new Map(),
+  starts: ReadonlyMap<string, string> = new Map(),
 ): Promise<Pick<RemoteSubscription, "args" | "cursor" | "end"> | undefined> {
   const encoded = Value.json(args);
   for (const pointer of idPaths) {
@@ -47,7 +49,9 @@ export async function hostedPullArgs(
     end === undefined || end === null ? {} : { end: { boundary: end === "end" ? null : end } };
   const cursor = cursors[0];
   if (!cursor) return { args: encoded, ...bounded };
-  const boundary = await hostedBoundary(store, cursor.value);
+  const page = PageCursor.decode(cursor.value)?.page;
+  const start = page === undefined ? cursor.value : (starts.get(page) ?? cursor.value);
+  const boundary = await hostedBoundary(store, start);
   if (boundary === null || boundary === "end") return undefined;
   Pointer.write(encoded, cursor.path, null);
   return { args: encoded, cursor: { path: cursor.path, boundary }, ...bounded };

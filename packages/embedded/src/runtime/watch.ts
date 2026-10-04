@@ -146,6 +146,13 @@ export class Watch {
   /** Watchers whose kept subscription read an id mapping, which a remote change can move. */
   private readonly mapped = new Set<Watcher>();
   private readonly scope = new Scope<Watcher>();
+  /**
+   * Where each watched page pinned its end, by `PageCursor.page`: the start of every page chained
+   * from that page's provisional end.
+   */
+  private readonly starts = new Map<string, string>();
+  /** The watchers with a page started at each page's pinned end, by `PageCursor.page`. */
+  private readonly anchored = new Map<string, Set<Watcher>>();
   /** Each refused hosted result's refusal, which every watcher answering into it reports. */
   private readonly refusals = new Map<string, EmbeddedError>();
   private scopeIdentity: string | undefined;
@@ -213,6 +220,11 @@ export class Watch {
         watchers.delete(key);
         this.paid(watcher);
         this.readers.delete(watcher, watcher.reads);
+        this.anchor(watcher, watcher.reads, undefined);
+        for (const read of watcher.ends.keys()) {
+          const page = PageCursor.page(read);
+          if (!this.anchored.has(page)) this.starts.delete(page);
+        }
         this.enroll(watcher, false);
         this.mapped.delete(watcher);
         void this.deleteResult(watcher);
@@ -305,6 +317,7 @@ export class Watch {
           watcher.missed = false;
           reads = new Reads();
           reads.ends = watcher.ends;
+          reads.starts = this.starts;
           watcher.inflight = reads;
           watcher.reading = this.sequence;
           this.running.add(watcher);
@@ -399,8 +412,46 @@ export class Watch {
 
   private track(watcher: Watcher, reads: Reads): void {
     this.readers.delete(watcher, watcher.reads);
+    const live = this.watchers.get(watcher.key) === watcher;
+    this.anchor(watcher, watcher.reads, live ? reads : undefined);
     watcher.reads = reads;
-    if (this.watchers.get(watcher.key) === watcher) this.readers.add(watcher, reads);
+    if (live) this.readers.add(watcher, reads);
+  }
+
+  /** Moves `watcher` from the pages its `old` reads started at to those `next` starts at. */
+  private anchor(watcher: Watcher, old: Reads, next: Reads | undefined): void {
+    for (const page of old.anchors) {
+      const held = this.anchored.get(page);
+      held?.delete(watcher);
+      if (held?.size === 0) this.anchored.delete(page);
+    }
+    for (const page of next?.anchors ?? []) {
+      let held = this.anchored.get(page);
+      if (held === undefined) {
+        held = new Set();
+        this.anchored.set(page, held);
+      }
+      held.add(watcher);
+    }
+  }
+
+  /**
+   * Publishes the ends `watcher` pinned since `before`, and re-anchors each page chained from one
+   * that moved: it reads again from the new end and forms its hosted subscription there, in place.
+   */
+  private ended(watcher: Watcher, before: ReadonlyMap<string, string>): void {
+    for (const read of new Set([...before.keys(), ...watcher.ends.keys()])) {
+      const end = watcher.ends.get(read);
+      if (end === before.get(read)) continue;
+      const page = PageCursor.page(read);
+      if (end === undefined) this.starts.delete(page);
+      else this.starts.set(page, end);
+      for (const chained of this.anchored.get(page) ?? []) {
+        if (this.watchers.get(chained.key) !== chained) continue;
+        this.keep(chained, undefined);
+        this.rerun(chained);
+      }
+    }
   }
 
   /** Asks whether `watcher` is remote-scoped now and enrolls it accordingly. */
@@ -415,13 +466,15 @@ export class Watch {
     if (scoped) {
       // A done answer pinned while no hosted copy existed said only what the device held; kept,
       // it would pin the hosted page at the end of the range and pull the whole table.
-      let unpinned = false;
-      for (const [key, end] of watcher.ends) {
+      const before = new Map(watcher.ends);
+      for (const [key, end] of before) {
         if (PageCursor.decode(end)?.boundary !== undefined) continue;
         watcher.ends.delete(key);
-        unpinned = true;
       }
-      if (unpinned) this.keep(watcher, undefined);
+      if (watcher.ends.size !== before.size) {
+        this.keep(watcher, undefined);
+        this.ended(watcher, before);
+      }
     }
     const kept = watcher.described;
     if (scoped) {
@@ -499,7 +552,7 @@ export class Watch {
       const subscription =
         watched.placement === "local"
           ? undefined
-          : await hostedPullArgs(core.store, idPaths, watcher.args, watcher.ends);
+          : await hostedPullArgs(core.store, idPaths, watcher.args, watcher.ends, this.starts);
       const fn = functionName(watcher.ref);
       const descriptor =
         subscription === undefined
@@ -617,9 +670,10 @@ export class Watch {
   }
 
   /**
-   * A served page with the device's cursor at its end, never the deployment's: the end of the
-   * range once it is done, or else the cursor just past its last row, which a page chained from
-   * it resolves to the deployment's own cursor through that row. `undefined`, so the device's own
+   * A served page with the device's cursor at its end, never the deployment's: its provisional
+   * end once it is done (the end it pinned, once it has), or else the cursor just past its last
+   * row, which a page chained from it resolves to the deployment's own cursor through that row.
+   * `undefined`, so the device's own
    * run answers, when no row the device holds names that end, or when the watch pinned its read
    * at another end: a page may only answer to the end its next page starts at. The value of a run
    * that paginated nothing is served as it is; one that paginated and answers no page is not
@@ -631,16 +685,19 @@ export class Watch {
     const fields = record(value);
     if (fields === undefined || typeof fields.continueCursor !== "string" || others.length > 0)
       return undefined;
-    let cursor: string | undefined = PageCursor.END;
-    if (fields.isDone === false) {
-      const id = record(Array.isArray(fields.page) ? fields.page.at(-1) : undefined)?._id;
-      const table = typeof id === "string" ? owner(id) : undefined;
-      const last =
-        table === undefined || typeof id !== "string"
-          ? undefined
-          : await this.core.store.doc.read(table, id);
-      cursor = last === undefined ? undefined : PageCursor.after(last, read);
+    if (fields.isDone !== false) {
+      if (!read.pinned) return { ...fields, continueCursor: PageCursor.provisional(read.key) };
+      return PageCursor.decode(read.continueCursor)?.end === true
+        ? { ...fields, continueCursor: read.continueCursor }
+        : undefined;
     }
+    const id = record(Array.isArray(fields.page) ? fields.page.at(-1) : undefined)?._id;
+    const table = typeof id === "string" ? owner(id) : undefined;
+    const last =
+      table === undefined || typeof id !== "string"
+        ? undefined
+        : await this.core.store.doc.read(table, id);
+    const cursor = last === undefined ? undefined : PageCursor.after(last, read);
     if (cursor === undefined) return undefined;
     if (!read.pinned) return { ...fields, continueCursor: cursor };
     if (!PageCursor.same(cursor, read.continueCursor)) return undefined;
@@ -671,8 +728,10 @@ export class Watch {
     const moved =
       ends.size !== watcher.ends.size ||
       [...ends].some(([key, end]) => watcher.ends.get(key) !== end);
+    const before = watcher.ends;
     watcher.ends = ends;
     if (moved && watcher.described !== undefined) this.keep(watcher, undefined);
+    if (moved) this.ended(watcher, before);
   }
 
   /**

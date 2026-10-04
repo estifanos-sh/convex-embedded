@@ -477,7 +477,7 @@ describe("a served page carries the device's cursor", () => {
           ),
         );
         if (end === undefined) {
-          expect(page.continueCursor).toBe(PageCursor.END);
+          expect(PageCursor.decode(page.continueCursor)?.end).toBe(true);
           expect(page.page.map((row) => row._id)).toEqual(device.ids);
           return;
         }
@@ -593,6 +593,162 @@ class Rewritten {
     }
   }
 }
+
+describe("a page chained from a provisional end", () => {
+  /**
+   * A done answer given before the deployment's copy of its page reached the device ends at the
+   * page's provisional end, which stands wherever the page first pins. A page chained from it
+   * starts there: at the end of the range while nothing is pinned, and at the pinned end once the
+   * first complete answer pins one, re-anchored in place. So whatever order the next page is
+   * opened in, the first complete answer lands and rows are written before and after, the chain
+   * tiles a prefix of the range, each row on exactly one page.
+   */
+  test("pages opened from a provisional end, across a drawn order of more, the first complete answer and inserts, hold every row once", async () => {
+    await hegel.testAsync(async (tc) => {
+      const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+      const size = tc.draw(gs.integers({ minValue: 1, maxValue: 3 * numItems }));
+      const held = tc.draw(gs.integers({ minValue: 0, maxValue: Math.min(size, numItems) - 1 }));
+      const inserts = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+      const mores = tc.draw(gs.integers({ minValue: 1, maxValue: 2 }));
+      const events: Array<"more" | "serve" | "insert"> = ["serve"];
+      for (let at = 0; at < mores; at += 1)
+        events.splice(tc.draw(gs.integers({ minValue: 0, maxValue: events.length })), 0, "more");
+      for (let at = 0; at < inserts; at += 1)
+        events.splice(tc.draw(gs.integers({ minValue: 0, maxValue: events.length })), 0, "insert");
+      const device = new Served(size + inserts, numItems);
+      const pages: PaginationResult<Row>[][] = [];
+      const open = new Set<string>();
+      device.runner.trace.subscribe((span: Span) => {
+        if (span.name !== "watch.rerun" && span.name !== "watch.notify") return;
+        if (span.end === undefined) open.add(span.id);
+        else open.delete(span.id);
+      });
+      // Every rerun a step started has answered: none is open across a few turns.
+      const quiet = async (): Promise<void> => {
+        for (let turn = 0; turn < 4; turn += 1) {
+          await until(() => open.size === 0);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+      };
+      try {
+        for (let rank = 1; rank <= held; rank += 1) device.land(rank);
+        const first: PaginationResult<Row>[] = [];
+        pages.push(first);
+        device.runner.watch(
+          "served:page",
+          { channel: "c", paginationOpts: { cursor: null, numItems } },
+          (value) => first.push(value as PaginationResult<Row>),
+        );
+        await until(() => first.length > 0);
+        await quiet();
+        await until(() => device.store.scope !== undefined);
+        const key = device.store.subscription.resultCacheKey;
+        expect(first.at(-1)?.isDone).toBe(true);
+        const landed = new Set<number>();
+        for (let rank = 1; rank <= held; rank += 1) landed.add(rank);
+        let inserted = size;
+        let copied = false;
+        let pinnedEnd = false;
+        // The deployment's copy of the first page: the rows it holds up to the end the device
+        // pinned, or its first page of them while nothing is pinned.
+        const hosted = async (): Promise<void> => {
+          const ranks = [...landed].sort((a, b) => a - b);
+          const answer = first.at(-1);
+          const end =
+            answer?.isDone === false
+              ? PageCursor.decode(answer.continueCursor)?.boundary?.rowId
+              : undefined;
+          const through = end === undefined ? undefined : device.ids.indexOf(end) + 1;
+          const page =
+            through !== undefined
+              ? ranks.filter((rank) => rank <= through)
+              : pinnedEnd
+                ? ranks
+                : ranks.slice(0, numItems);
+          const isDone = through === undefined && page.length === ranks.length;
+          await device.store.result.write(
+            entry(key, "served:page", {
+              page: page.map((rank) => ({
+                _id: Served.hosted(rank),
+                _creationTime: rank,
+                channel: "c",
+                rank,
+              })),
+              isDone,
+              continueCursor: "07cf1d80fd4b002295ad",
+              pageStatus: null,
+              splitCursor: null,
+            }),
+          );
+          pinnedEnd = pinnedEnd || isDone;
+          consumeRemoteTick(
+            {
+              ...emptyRemoteTick(),
+              changedResults: [key],
+              changedTables: ["messages"],
+              pullAttempted: 1,
+            },
+            device.runner,
+          );
+          await quiet();
+        };
+        for (const event of events) {
+          if (event === "more") {
+            const cursor = pages.at(-1)?.at(-1)?.continueCursor ?? null;
+            const answers: PaginationResult<Row>[] = [];
+            pages.push(answers);
+            device.runner.watch(
+              "served:page",
+              { channel: "c", paginationOpts: { cursor, numItems } },
+              (value) => answers.push(value as PaginationResult<Row>),
+            );
+            await until(() => answers.length > 0);
+            await quiet();
+          } else if (event === "insert") {
+            inserted += 1;
+            device.land(inserted);
+            landed.add(inserted);
+            if (copied) await hosted();
+            else {
+              consumeRemoteTick(
+                { ...emptyRemoteTick(), changedTables: ["messages"], pullAttempted: 1 },
+                device.runner,
+              );
+              await quiet();
+            }
+          } else {
+            for (let rank = 1; rank <= size; rank += 1) {
+              device.land(rank);
+              landed.add(rank);
+            }
+            copied = true;
+            await hosted();
+          }
+        }
+        const rows = device.ids.filter((_, index) => landed.has(index + 1));
+        const shown = (): string[] =>
+          pages.flatMap((answers) => answers.at(-1)?.page.map((row) => row._id) ?? []);
+        const tiled = (): boolean => {
+          const ids = shown();
+          return (
+            ids.length === new Set(ids).size &&
+            ids.every((id, index) => id === rows[index]) &&
+            (pages.at(-1)?.at(-1)?.isDone !== true || ids.length === rows.length)
+          );
+        };
+        // A hang guard only: the pages answer once their reruns settle.
+        for (let turns = 0; turns < 200 && !tiled(); turns += 1)
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        const ids = shown();
+        expect(new Set(ids).size, JSON.stringify(ids)).toBe(ids.length);
+        expect(ids).toEqual(rows.slice(0, ids.length));
+        if (pages.at(-1)?.at(-1)?.isDone === true) expect(ids).toEqual(rows);
+      } finally {
+        device.runner.close();
+      }
+    }, settings(100));
+  }, 300_000);
+});
 
 describe("a cursor stands at its row", () => {
   test("pages chained across drawn creation-time rewrites of their rows, as sync makes them, hold every row once and keep their ends", async () => {

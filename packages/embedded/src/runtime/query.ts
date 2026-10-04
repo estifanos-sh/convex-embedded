@@ -35,6 +35,7 @@ import {
   type TableDef,
 } from "../storage/types";
 import { base64url, unbase64url } from "../lib/base64";
+import { sha256Text } from "../lib/sha";
 import { fieldValue } from "../schema/field";
 import type { Disclosure } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
@@ -67,6 +68,11 @@ export interface ReadTracker {
   written?(table: string, id: string, field: string): void;
   /** The end a watch pinned the paginated read `key` names at: Convex's query journal. */
   pinned?(key: string): string | undefined;
+  /**
+   * Where the page `page` (by `PageCursor.page`) pinned its end, which a page chained from its
+   * provisional end starts at; `undefined` while it has pinned nothing.
+   */
+  anchor?(page: string): string | undefined;
   paged?(read: Paged): void;
   authority?: ReadAuthority;
 }
@@ -460,18 +466,17 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const query = this.use();
     const orderFields = query.orderFields();
     const signature = query.signature();
-    const start = PageCursor.read(options.cursor, signature);
+    const cursor = PageCursor.read(options.cursor, signature);
+    const anchor = cursor?.page === undefined ? undefined : query.tracker?.anchor?.(cursor.page);
+    const start = anchor === undefined ? cursor : PageCursor.read(anchor, signature);
     const key = `${signature}\0${options.cursor ?? ""}`;
     const endCursor = options.endCursor ?? query.tracker?.pinned?.(key) ?? null;
     const end = PageCursor.read(endCursor, signature);
+    const read = { key, pinned: end !== undefined, fields: orderFields, signature };
     if (start?.end) {
-      return {
-        continueCursor: PageCursor.END,
-        isDone: true,
-        page: [],
-        pageStatus: null,
-        splitCursor: null,
-      };
+      const continueCursor = endCursor ?? PageCursor.provisional(key);
+      query.tracker?.paged?.({ ...read, continueCursor, isDone: true });
+      return { continueCursor, isDone: true, page: [], pageStatus: null, splitCursor: null };
     }
     const after = start === undefined ? undefined : await query.standing(start, orderFields);
     const endKey =
@@ -496,12 +501,11 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       }
     }
     const last = page.at(-1);
-    const read = { key, pinned: end !== undefined, fields: orderFields, signature };
     const continueCursor =
       endCursor !== null
         ? endCursor
         : exhausted || last === undefined
-          ? PageCursor.END
+          ? PageCursor.provisional(key)
           : PageCursor.encode(query.key(last, orderFields), orderFields, signature);
     const isDone = end === undefined ? exhausted : end.end && exhausted;
     query.tracker?.paged?.({ ...read, continueCursor, isDone });
@@ -950,7 +954,22 @@ export class PageCursor {
     private readonly keys: readonly JSONValue[],
     private readonly missing: ReadonlySet<number>,
     private readonly query: string | undefined,
+    /** The page a provisional end stands at the end of, by `PageCursor.page`. */
+    readonly page?: string,
   ) {}
+
+  /** The name a paginated read's end is pinned under, wherever a cursor names it. */
+  static page(key: string): string {
+    return sha256Text(key);
+  }
+
+  /**
+   * The end of the done page `key` reads, wherever that page first pins: the end of the range,
+   * or the row its first complete answer stops at. A page chained from it starts there.
+   */
+  static provisional(key: string): string {
+    return base64url(JSON.stringify({ e: true, p: PageCursor.page(key) }));
+  }
 
   static encode(key: KeyTuple, fields: readonly string[], query: string): string {
     const missing: number[] = [];
@@ -1003,7 +1022,9 @@ export class PageCursor {
       return undefined;
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-    const { f: fields, k: keys, u: missing, q: query } = parsed;
+    const { f: fields, k: keys, u: missing, q: query, e: end, p: page } = parsed;
+    if (end === true && typeof page === "string")
+      return new PageCursor(value, [], [], new Set(), undefined, page);
     if (
       !Array.isArray(fields) ||
       !Array.isArray(keys) ||
@@ -1038,7 +1059,7 @@ export class PageCursor {
   }
 
   get end(): boolean {
-    return this.text === PageCursor.END;
+    return this.text === PageCursor.END || this.page !== undefined;
   }
 
   get key(): KeyTuple {
