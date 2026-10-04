@@ -715,7 +715,9 @@ reaches the device while a write of a row is queued updates the row's base and l
 optimistic row in place, as a Convex optimistic update stays until its mutation settles
 (`tests/server/loss.ts`, `tests/remote/plain.ts`, `crates/remote/tests/driver/loss.rs`,
 `crates/storage/tests/replication/mutation.rs`). The run wins on inserts too: within each table
-the device's inserts take the run's in order, the settlement names each it took by the device's
+the device's inserts take the run's in order, except that when the run made more rows of a table
+than the device inserted, a device insert takes the first unused run row holding every value it
+seeded, else the next in order (with equal counts, strict order); the settlement names each it took by the device's
 ordinal, and the device binds those to their hosted ids and drops every row of its own the run did
 not make in the settling transaction; a row the run made beyond them is the deployment's, seeded
 by it as a hosted insert is, and reaches every device by sync (`tests/server/settlement.ts`,

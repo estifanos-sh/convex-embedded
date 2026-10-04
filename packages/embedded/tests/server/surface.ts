@@ -1,3 +1,5 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { FieldEngine } from "../../src/component/merge/engine";
 import {
   defineTable,
@@ -18,6 +20,7 @@ import { queryCtx, routedQueryCtx } from "../testkit/context";
 
 import { defineEmbedded } from "../../src/server/define";
 import { ACTOR, frame } from "../testkit/merge/group";
+import { settings } from "../testkit/merge/history";
 import type { MergeValue } from "../../src/merge/value";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
@@ -1120,12 +1123,16 @@ describe("server surface", () => {
   ) => {
     const commit = protocol("commit");
     const cut = protocol("cut");
+    const writer = protocol("writer");
+    const edit = protocol("edit");
     const replayComponent = componentApi({
       protocol: {
         installation: {},
         pull: componentPullReference,
         commit,
         cut,
+        writer,
+        edit,
         materialize: componentMaterializeReference,
       },
       rev: {
@@ -1144,6 +1151,7 @@ describe("server surface", () => {
     );
     const patches: Array<Record<string, unknown>> = [];
     const commits: Array<Record<string, unknown>> = [];
+    const edits: Array<Record<string, unknown>> = [];
     let materializes = 0;
     const envelope = {
       replicaId: "0123456789abcdef0123456789abcdef",
@@ -1218,6 +1226,12 @@ describe("server surface", () => {
       scheduler: {},
       storage: {},
       runQuery: async (reference: unknown, args: unknown) => {
+        // A row the run makes that no carried seed names is seeded by the field's hosted writer.
+        if (reference === writer) {
+          const group = new Uint8Array(24);
+          group.fill(0x5e, 0, 16);
+          return { group: group.buffer, lineage: new ArrayBuffer(32) };
+        }
         if (reference === cut) {
           // Every carried group here names an empty context: its cut is the empty field.
           const { kind, update, indexes } = forged<{
@@ -1246,6 +1260,16 @@ describe("server surface", () => {
           commits.push(args);
           return settlementStub;
         }
+        // The hosted writer's seed of a row the run made that no device seed names.
+        if (reference === edit) {
+          edits.push(args);
+          const added: AuthoredOperation = {
+            type: "setAdd",
+            address: null,
+            value: { kind: "string", value: "a" },
+          };
+          return { update: frame(ACTOR, 0n, [], [added]).bytes.slice().buffer };
+        }
         if (reference === componentRowsChangedReference) return null;
         throw new Error("Unexpected component mutation during replay.");
       },
@@ -1262,7 +1286,7 @@ describe("server surface", () => {
       ...target.args,
       embeddedReplay: envelope,
     });
-    return { result, patches, commits, materializes, rowId };
+    return { result, patches, commits, edits, materializes, rowId };
   };
 
   let effectOrdinal = 0;
@@ -1634,6 +1658,88 @@ describe("server surface", () => {
     const committed = at(request, "merge");
     expect(committed).toHaveLength(1);
     expect(at(committed, 0, "rowId")).toBe(at(inserted, 0, "id"));
+  });
+
+  /**
+   * Over drawn runs that insert rows the device never did before, between and after the device's
+   * own, with drawn seeded values (two rows may hold equal ones): every device insert binds to a
+   * run row holding every value it seeded, no two device inserts bind to one run row, and every
+   * row the run made carries the seed of the value it holds, so the device and the deployment
+   * converge on the run's rows.
+   */
+  test("a device's seeds bind to run rows holding their values, one row each, over drawn runs", async () => {
+    const MEMBERS = [["a"], ["b"], ["a", "b"]] as const;
+    await hegel.testAsync(async (tc) => {
+      const member = gs.sampledFrom(MEMBERS.map((each) => [...each]));
+      const device = tc.draw(gs.arrays(member, { minSize: 1, maxSize: 3 }));
+      const extras = tc.draw(gs.arrays(member, { minSize: 1, maxSize: 3 }));
+      // Each extra row lands before the device row at its drawn place, or after them all.
+      const places = extras.map(() =>
+        tc.draw(gs.integers({ minValue: 0, maxValue: device.length })),
+      );
+      const run: string[][] = [];
+      for (let index = 0; index <= device.length; index += 1) {
+        extras.forEach((value, extra) => {
+          if (places[extra] === index) run.push(value);
+        });
+        const own = device[index];
+        if (own !== undefined) run.push(own);
+      }
+      const locals = device.map(
+        (_, ordinal) => `counters|${(ordinal + 1).toString(16).padStart(32, "d")}`,
+      );
+      const seeds = await Promise.all(
+        device.map((value, ordinal) =>
+          seedEffect("counters", locals[ordinal] ?? "", "members", "set", value),
+        ),
+      );
+      const { result, commits, edits } = await replayHarness(
+        seeds,
+        async (ctx) => {
+          for (const members of run) {
+            await ctx.db.insert("counters", { members, owner: "o", value: 0 });
+          }
+          return null;
+        },
+        null,
+        [],
+        [],
+        device.map((_, ordinal) => ({
+          mutationId: "mutation-1",
+          ordinal,
+          table: "counters",
+          localId: locals[ordinal],
+        })),
+      );
+      expect(result).toMatchObject({ outcome: "applied" });
+      const request = fields(at(commits, 0, "request"));
+      const inserted = at(request, "settlement", "inserts") as Array<{
+        ordinal: number;
+        id: string;
+      }>;
+      const committed = at(request, "merge") as Array<Record<string, unknown>>;
+      const runRows = run.map((members, index) => ({
+        id: `counters:hosted-${index + 1}`,
+        members,
+      }));
+      expect(inserted).toHaveLength(device.length);
+      expect(new Set(inserted.map(({ id }) => id)).size).toBe(inserted.length);
+      for (const { ordinal, id } of inserted) {
+        const row = runRows.find((each) => each.id === id);
+        expect(row?.members).toEqual(device[ordinal]);
+        const seed = seeds[ordinal];
+        expect(committed.find((effect) => effect.effectId === seed?.effectId)?.rowId).toBe(id);
+      }
+      // Every row the run made is seeded once: by the device seed it took, else by the hosted
+      // writer from the value the run wrote.
+      for (const row of runRows) {
+        const byDevice = committed.filter(
+          (effect) => effect.rowId === row.id && effect.field === "members",
+        );
+        const byWriter = edits.filter((each) => each.rowId === row.id);
+        expect(byDevice.length + byWriter.length, row.id).toBe(1);
+      }
+    }, settings(60));
   });
 
   test("binds each seed effect to its own row when one mutation inserts several", async () => {
