@@ -1,10 +1,10 @@
 import { performance } from "node:perf_hooks";
-import type { FunctionReturnType, GenericMutationCtx } from "convex/server";
+import type { FunctionArgs, FunctionReturnType, GenericMutationCtx } from "convex/server";
 import type { Infer } from "convex/values";
 import { convexTest, type TestConvex } from "convex-test";
 
 import { api, internal } from "../../src/component/_generated/api";
-import type { Id } from "../../src/component/_generated/dataModel";
+import type { Id, TableNames } from "../../src/component/_generated/dataModel";
 import { Blobs } from "../../src/component/blob";
 import { Arena } from "../../src/component/merge/arena";
 import { ClockTrie, Context, Paths } from "../../src/merge/clock";
@@ -29,6 +29,7 @@ export type Cost = {
   bytesWritten: number;
 };
 export type Address = { table: string; rowId: string; field: string };
+export type FoldWrite = FunctionArgs<typeof internal.protocol.foldWrite>;
 export type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
 
 const modules = {
@@ -248,6 +249,51 @@ export class Host {
       .catch((error: unknown) => error);
     if (!(outcome instanceof Error) || !outcome.message.includes(killed)) throw outcome;
     return true;
+  }
+
+  /** The arguments of the field's next fold write, read as `protocol.fold` reads them. */
+  async next(at: Address): Promise<FoldWrite | undefined> {
+    const fieldId = await this.fieldId(at);
+    const folded = await this.convex.run((ctx) =>
+      ctx.runQuery(internal.protocol.foldRead, { fieldId, epoch: 0 }),
+    );
+    return folded === null ? undefined : await this.#folded(fieldId, 0, folded);
+  }
+
+  /** Delivers one fold write; whether it wrote. */
+  async write(args: FoldWrite): Promise<boolean> {
+    return await this.convex.run((ctx) => ctx.runMutation(internal.protocol.foldWrite, args));
+  }
+
+  /** Delivers one step of the field's arena rebuild. */
+  async step(at: Address): Promise<void> {
+    const fieldId = await this.fieldId(at);
+    await this.convex.run((ctx) => ctx.runMutation(internal.protocol.arenaBuild, { fieldId }));
+  }
+
+  /** Every document of every component table, and every scheduled function, by table. */
+  async tables(): Promise<Record<string, unknown[]>> {
+    const names = Object.keys(schema.tables).filter((name): name is TableNames =>
+      Object.hasOwn(schema.tables, name),
+    );
+    const held: Record<string, unknown[]> = {};
+    for (const table of names) {
+      const rows: unknown[] = [];
+      let cursor: string | null = null;
+      for (let done = false; !done;) {
+        const page = await this.convex.run((ctx) =>
+          ctx.db.query(table).paginate({ numItems: 500, cursor }),
+        );
+        rows.push(...page.page);
+        cursor = page.continueCursor;
+        done = page.isDone;
+      }
+      held[table] = rows;
+    }
+    held["_scheduled_functions"] = await this.convex.run((ctx) =>
+      ctx.db.system.query("_scheduled_functions").collect(),
+    );
+    return held;
   }
 
   /** Every step of the field's arena rebuild, each measured under this host's limits. */
