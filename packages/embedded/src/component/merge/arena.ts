@@ -1,19 +1,14 @@
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
 import { sha256Digest } from "../../lib/sha";
-import {
-  type Clock,
-  ClockTrie,
-  Context,
-  MissingNode,
-  Paths,
-  resolveWitness,
-} from "../../merge/clock";
+import { Clock, ClockTrie, Context, MissingNode, Paths, resolveWitness } from "../../merge/clock";
 import type { Tail } from "./field";
 import { Unanswerable } from "./history";
 import { Rows } from "./rows";
 import { Nodes } from "./nodes";
-import { hex, unhex } from "../../merge/identity";
+import { ByteReader, vu32 } from "../../merge/bytes";
+import { concat, hex, unhex } from "../../merge/identity";
+import { Refusal } from "../../merge/refusal";
 import type { ObservationTable } from "../../merge/materialize";
 import type { ContainerKind, Operation } from "../../merge/model";
 import { type AuthoredOperation, encodeAuthored } from "../../merge/operation";
@@ -36,6 +31,8 @@ const ARENA_BUILD = Reference.make<typeof internal.protocol.arenaBuild>("protoco
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+/** The trees a filed page names, by the byte that spells each. */
+const TREES: readonly ArenaTree[] = ["groups", "values", "order", "root"];
 
 /** One clock leaf as the clock stores it: three strings, or `undefined`. */
 const leaf = (value: unknown): readonly [string, string, string] | undefined => {
@@ -53,6 +50,25 @@ export interface ArenaRecord {
   readonly height: bigint;
   readonly root: string;
   readonly frame: string;
+}
+
+/** One frame placed: the height its witness resolved to and the context it rebuilt. */
+export interface Placement {
+  readonly frame: Frame;
+  readonly height: bigint;
+  readonly context: Context;
+}
+
+/** An arena folded in memory, before a build files it: its roots and every page it holds. */
+export interface Fresh {
+  readonly root: Omit<ArenaRoot, "build"> & { readonly values: string };
+  readonly pages: readonly {
+    readonly tree: ArenaTree;
+    readonly position: string;
+    readonly bytes: ArrayBuffer;
+  }[];
+  /** Reads of its values tree, which a state image is written from. */
+  readonly values: TreeRead;
 }
 
 /** The roots a checkpoint names: its build, each tree's top node digest, and its group count. */
@@ -680,6 +696,169 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
+   * `frames` in the order a field places them, on a clock of their own: each once every group its
+   * witness names is placed. A frame whose witness never resolves is left out, as a field refuses
+   * it.
+   */
+  static placed(this: void, frames: readonly Frame[]): Placement[] {
+    const [first] = frames;
+    if (first === undefined) return [];
+    const clock = new Clock(first.epoch, first.lineage);
+    const out: Placement[] = [];
+    let pending = [...frames];
+    for (let progressed = true; progressed && pending.length > 0;) {
+      progressed = false;
+      const waiting: Frame[] = [];
+      for (const frame of pending) {
+        if (clock.missing(frame.witness)) {
+          waiting.push(frame);
+          continue;
+        }
+        const resolved = clock.advance(frame.group, frame.root, frame.witness);
+        progressed = true;
+        if (resolved === undefined || "refused" in resolved) continue;
+        out.push({ frame, height: resolved.height, context: resolved.context });
+      }
+      pending = waiting;
+    }
+    return out;
+  }
+
+  /**
+   * What `placed` (in delivery order) adds to the trees `stood` names, read through `read`: the
+   * groups index's update and the values index's with its order pages, absent where the values
+   * index stops. Throws a {@link Finding} when the trees disagree with the root.
+   */
+  static async step(
+    this: void,
+    stood: { readonly groups: string; readonly values?: string; readonly count: number },
+    placed: readonly Placement[],
+    read: { readonly groups: TreeRead; readonly values: TreeRead; readonly order: TreeRead },
+    nodes: Nodes,
+  ): Promise<{ groups: TreeUpdate; values: ArenaValues | undefined }> {
+    const records = placed.map(({ frame, height }) => Arena.record(frame, height));
+    const groups = await Arena.insert(stood.groups, records, read.groups);
+    const values =
+      stood.values === undefined
+        ? undefined
+        : await nodes.settle(
+            async () =>
+              await Arena.values(
+                stood.values ?? Tree.empty,
+                placed,
+                { values: read.values, order: read.order },
+                stood.count,
+              ),
+          );
+    return { groups, values };
+  }
+
+  /**
+   * The arena `placed` builds from nothing, folded in memory, with `clock` as its causal page:
+   * what a restore's frames build, filed by a build later without folding them again. `undefined`
+   * when the values index cannot keep them, which leaves the build to fold them.
+   */
+  static async fresh(
+    this: void,
+    placed: readonly Placement[],
+    clock: ArrayBuffer,
+    nodes: Nodes,
+  ): Promise<Fresh | undefined> {
+    const trees = new Map<ArenaTree, Map<string, ArrayBuffer>>(
+      (["groups", "values", "order", "root"] as const).map((tree) => [tree, new Map()]),
+    );
+    const read =
+      (tree: ArenaTree): TreeRead =>
+      async (ranges) =>
+        new Map(
+          [...(trees.get(tree) ?? [])].filter(([position]) =>
+            ranges.some(([first, last]) => position >= first && position <= last),
+          ),
+        );
+    const write = (
+      tree: ArenaTree,
+      written: ReadonlyMap<string, Uint8Array>,
+      removed: readonly string[] = [],
+    ) => {
+      const pages = trees.get(tree);
+      if (pages === undefined) return;
+      for (const position of removed) pages.delete(position);
+      for (const [position, bytes] of written) pages.set(position, bytes.slice().buffer);
+    };
+    let stepped: Awaited<ReturnType<typeof Arena.step>>;
+    try {
+      stepped = await Arena.step(
+        { groups: Tree.empty, values: Tree.empty, count: 0 },
+        placed,
+        { groups: read("groups"), values: read("values"), order: read("order") },
+        nodes,
+      );
+    } catch (error) {
+      if (error instanceof Finding) return undefined;
+      throw error;
+    }
+    const { groups, values } = stepped;
+    if (values === undefined) return undefined;
+    write("groups", groups.written, groups.removed);
+    write("values", values.update.written, values.update.removed);
+    write("order", values.order);
+    const causal = Arena.causal(clock);
+    trees.get("root")?.set("causal", causal.bytes);
+    return {
+      root: {
+        groups: groups.root,
+        values: values.update.root,
+        causal: causal.digest,
+        count: placed.length,
+      },
+      pages: [...trees].flatMap(([tree, pages]) =>
+        [...pages].map(([position, bytes]) => ({ tree, position, bytes })),
+      ),
+      values: read("values"),
+    };
+  }
+
+  /** An arena's pages as one blob files them: each `tree u8 ‖ vu32 ‖ position ‖ vu32 ‖ bytes`. */
+  static file(this: void, pages: Fresh["pages"]): Uint8Array {
+    return concat(
+      ...pages.map(({ tree, position, bytes }) => {
+        const at = encoder.encode(position);
+        return concat(
+          Uint8Array.of(TREES.indexOf(tree)),
+          vu32(at.length),
+          at,
+          vu32(bytes.byteLength),
+          new Uint8Array(bytes),
+        );
+      }),
+    );
+  }
+
+  /**
+   * The whole pages `bytes` hold from their start, as {@link file} files them, and how many bytes
+   * those span: a page the end cuts is left for the next read.
+   */
+  static filed(this: void, bytes: Uint8Array): { pages: Fresh["pages"]; read: number } {
+    const reader = new ByteReader(bytes);
+    const pages: Fresh["pages"][number][] = [];
+    let read = 0;
+    for (;;) {
+      if (reader.rest.length === 0) return { pages, read };
+      try {
+        const tree = TREES[reader.byte()];
+        const position = decoder.decode(reader.take(reader.vu32()));
+        const page = reader.take(reader.vu32());
+        if (tree === undefined) throw new Finding("a filed arena page names no tree");
+        pages.push({ tree, position, bytes: page.slice().buffer });
+      } catch (error) {
+        if (error instanceof Refusal && error.code === "truncated") return { pages, read };
+        throw error;
+      }
+      read = bytes.length - reader.rest.length;
+    }
+  }
+
+  /**
    * The pages `frames` (in delivery order) add to the trees `root` names in `build`, and the root
    * they publish, with `clock` as its causal page when given. Throws a {@link Finding} when the
    * stored trees disagree with the root.
@@ -688,11 +867,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     fieldId: Id<"fields">,
     build: string,
     root: Omit<ArenaRoot, "causal"> | undefined,
-    placed: readonly {
-      readonly frame: Frame;
-      readonly height: bigint;
-      readonly context: Context;
-    }[],
+    placed: readonly Placement[],
     clock: ArrayBuffer | undefined,
     nodes: Nodes,
   ) {
@@ -702,27 +877,16 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       values: new Map<string, Id<"arenaPages">>(),
       order: new Map<string, Id<"arenaPages">>(),
     };
-    const records = placed.map(({ frame, height }) => Arena.record(frame, height));
-    const groups = await Arena.insert(
-      stood.groups,
-      records,
-      this.#reader(fieldId, build, "groups", rows.groups),
+    const { groups, values } = await Arena.step(
+      stood,
+      placed,
+      {
+        groups: this.#reader(fieldId, build, "groups", rows.groups),
+        values: this.#reader(fieldId, build, "values", rows.values),
+        order: this.#reader(fieldId, build, "order", rows.order),
+      },
+      nodes,
     );
-    const values =
-      stood.values === undefined
-        ? undefined
-        : await nodes.settle(
-            async () =>
-              await Arena.values(
-                stood.values ?? Tree.empty,
-                placed,
-                {
-                  values: this.#reader(fieldId, build, "values", rows.values),
-                  order: this.#reader(fieldId, build, "order", rows.order),
-                },
-                stood.count,
-              ),
-          );
     const pages: ArenaPage[] = [];
     const removed: Id<"arenaPages">[] = [];
     const page = (tree: ArenaTree, position: string, bytes: Uint8Array | ArrayBuffer) => {
@@ -901,6 +1065,10 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             count: marker.count,
           };
     try {
+      if (checkpoint.restoredBlobId !== undefined && checkpoint.restored !== undefined) {
+        await this.#copy(field, checkpoint, marker, checkpoint.restoredBlobId, checkpoint.restored);
+        return false;
+      }
       if (marker.offset === checkpoint.bytes) {
         const advanced = await this.#advance(
           field._id,
@@ -968,6 +1136,46 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       await this.ctx.db.delete("builds", marker._id);
       return false;
     }
+  }
+
+  /**
+   * One bounded step copying a restored arena's filed pages into the marker's build. Once every one
+   * is copied, the marker stands on their roots at the frames they cover and the checkpoint no
+   * longer names them; the build then folds what folds appended since, as any rebuild does.
+   */
+  async #copy(
+    this: Arena<MutationCtx>,
+    field: Doc<"fields">,
+    checkpoint: Doc<"checkpoints">,
+    marker: Doc<"builds">,
+    blobId: Id<"blobs">,
+    restored: NonNullable<Doc<"checkpoints">["restored"]>,
+  ): Promise<void> {
+    const blobs = new Blobs(this.ctx);
+    const length = Math.min(BUILD_BYTES, restored.bytes - marker.offset);
+    const { pages, read } = Arena.filed(await blobs.range(blobId, marker.offset, length));
+    if (read === 0 && length > 0) throw new Finding("a filed arena page outgrows a build step");
+    for (const page of pages) {
+      await this.ctx.db.insert("arenaPages", { fieldId: field._id, build: marker._id, ...page });
+    }
+    const offset = marker.offset + read;
+    if (offset < restored.bytes) {
+      await this.ctx.db.patch("builds", marker._id, { offset });
+    } else {
+      await this.ctx.db.patch("builds", marker._id, {
+        offset: restored.frames,
+        groups: restored.groups,
+        values: restored.values,
+        count: restored.count,
+      });
+      await this.ctx.db.patch("checkpoints", checkpoint._id, {
+        restoredBlobId: undefined,
+        restored: undefined,
+      });
+      const filed = await this.ctx.db.get("blobs", blobId);
+      await blobs.remove(blobId, checkpoint._id, (filed?.chunks ?? 0) + 2);
+    }
+    await this.ctx.scheduler.runAfter(0, ARENA_BUILD, { fieldId: field._id });
   }
 
   /**

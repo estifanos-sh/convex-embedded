@@ -299,12 +299,29 @@ export default defineSchema({
         logBytes: v.number(),
       })
       .optional(),
+    /**
+     * The arena a restore folded from its snapshot, filed whole as pages in one blob, until a build
+     * has copied them into its own: the roots they publish, the blob's size, and how many of the
+     * checkpoint's bytes they cover, past which the build folds what folds appended since.
+     */
+    restoredBlobId: v.id("blobs").optional(),
+    restored: v
+      .object({
+        bytes: v.number(),
+        frames: v.number(),
+        groups: v.string(),
+        values: v.string(),
+        causal: v.string(),
+        count: v.number(),
+      })
+      .optional(),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_fieldid_and_epoch_and_throughcursor", ["fieldId", "epoch", "throughCursor"])
     .index("by_blobid", ["blobId"])
-    .index("by_imageblobid", ["imageBlobId"]),
+    .index("by_imageblobid", ["imageBlobId"])
+    .index("by_restoredblobid", ["restoredBlobId"]),
 
   /**
    * A retention hold: something in flight — a restore, an export, a reader paging a checkpoint —

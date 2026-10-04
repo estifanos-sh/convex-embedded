@@ -926,9 +926,13 @@ Its directory is paged the same way: a node every `STRIDE` bits of position name
 child nodes within its span by digest and subtree totals, and the root is the top node's digest,
 so no page grows with the tree and a slot read loads one node per stride and one leaf. A fold
 reads the nodes and leaves its changed keys reach in at most `RANGES` index ranges a round and
-writes them by the ids it read. A checkpoint without an arena (a restore's, or one whose arena held a finding) is rebuilt
-by a resumable pass over its frames in slices of the same budget (`protocol.arenaBuild`, one
-`builds` marker per field) and published onto the checkpoint it catches up with.
+writes them by the ids it read. A restore folds its snapshot's frames into an arena in memory, in the transaction that already
+imports them, and files that arena's pages and the state image read off it as blobs its checkpoint
+names: a pull serves the restored field at once, and a resumable build (`protocol.arenaBuild`, one
+`builds` marker per field) copies the pages in bounded slices, then folds what folds appended since
+and publishes onto the checkpoint it catches up with; it never folds the restored history again
+(`tests/server/restore.ts`, counted at 1x and 10x). A checkpoint whose arena held a finding is
+rebuilt by the same pass over its frames in slices of the fold budget.
 
 The arena's values index covers all seven kinds, and at every fold cut it reads as `State`
 materializes the history that cut folded: the same table, active containers only, whatever the

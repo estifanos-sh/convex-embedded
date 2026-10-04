@@ -588,6 +588,11 @@ describe("merge maintenance", () => {
         table: "chunks",
         value: expect.objectContaining({ ordinal: 0, bytes: carried, hash: carriedHash }),
       },
+      // The state image and the arena pages the restored frames fold to, each its own blob.
+      { table: "blobs", value: expect.any(Object) },
+      { table: "chunks", value: expect.objectContaining({ ordinal: 0 }) },
+      { table: "blobs", value: expect.any(Object) },
+      { table: "chunks", value: expect.objectContaining({ ordinal: 0 }) },
       {
         table: "checkpoints",
         value: {
@@ -597,10 +602,16 @@ describe("merge maintenance", () => {
           bytes: carried.byteLength,
           hash: carriedHash,
           clock: expect.any(ArrayBuffer),
+          imageBlobId: expect.any(String),
+          image: expect.objectContaining({ logBytes: carried.byteLength }),
+          restoredBlobId: expect.any(String),
+          restored: expect.objectContaining({ frames: carried.byteLength, count: 1 }),
           createdAt: expect.any(Number),
           updatedAt: expect.any(Number),
         },
       },
+      // A build copies those pages, so it starts with the restore.
+      { table: "builds", value: { fieldId: "field:1", epoch: 2, offset: 0, count: 0 } },
       // The restored group is indexed in the new epoch, so a later restore can prove it too.
       {
         table: "groups",

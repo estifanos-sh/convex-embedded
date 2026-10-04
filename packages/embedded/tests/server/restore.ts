@@ -37,6 +37,8 @@ class Writers {
   readonly scalars: Uint8Array[] = [];
   /** The text the writers edit: the root, or the block's. */
   #address: Uint8Array | null = null;
+  /** A document's block map, once seeded. */
+  #block: Uint8Array | null = null;
 
   constructor(
     private readonly host: Host,
@@ -54,6 +56,7 @@ class Writers {
       const block = operation(2);
       const content = operation(4);
       this.#address = content;
+      this.#block = block;
       return [
         { type: "containerCreate", kind: 6 },
         {
@@ -130,6 +133,20 @@ class Writers {
       return [{ type: "textInsert", address: this.#address, after, text: encoder.encode(text) }];
     });
     this.scalars.push(...Array.from(text, (_, offset) => scalar(inserted, offset)));
+  }
+
+  /** `writer` sets the seeded block's `type`, replacing what it held. */
+  async retype(writer: number, value: string) {
+    const block = this.#block;
+    if (block === null) throw new Error("no block is seeded");
+    await this.#push(writer, () => [
+      {
+        type: "mapAssign",
+        address: block,
+        key: encoder.encode("type"),
+        value: { kind: "string", value },
+      },
+    ]);
   }
 
   /** `writer` marks the scalars from `from` up to `to` with `key`. */
@@ -307,4 +324,139 @@ test("a push onto a restored epoch reads what it names, flat at 1x and 10x the r
       2 * base.bytesRead,
     );
   }
+});
+
+/** One drawn edit: an insertion of `text`, or a mark of a run of what was inserted before it. */
+type Edit =
+  | { readonly writer: number; readonly text: string }
+  | { readonly writer: number; readonly from: number; readonly to: number; readonly key: string };
+
+/** Drawn insertions and marks by two writers, drawn whole so two hosts can replay them alike. */
+function edits(tc: hegel.TestCase): Edit[] {
+  const word = gs.text({ alphabet: "abc ", minSize: 1, maxSize: 4 });
+  const drawn: Edit[] = [];
+  let length = 0;
+  for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 6 })); step > 0; step -= 1) {
+    const writer = tc.draw(gs.integers({ minValue: 0, maxValue: 1 }));
+    if (tc.draw(gs.booleans()) && length > 0) {
+      const from = tc.draw(gs.integers({ minValue: 0, maxValue: length - 1 }));
+      const to = tc.draw(gs.integers({ minValue: from, maxValue: length }));
+      drawn.push({ writer, from, to, key: tc.draw(gs.sampledFrom(["b", "i"])) });
+    } else {
+      const text = tc.draw(word);
+      drawn.push({ writer, text });
+      length += Array.from(text).length;
+    }
+  }
+  return drawn;
+}
+
+/**
+ * The field restored after `drawn`: written, saved, written again and restored; with `frames`, the
+ * restore's filed arena pages are withdrawn before any build step, so the build folds the restored
+ * frames as it did before a restore filed them. Its arena's roots, how it reads, and whether the
+ * restore named a state image and filed pages at once.
+ */
+async function restoredArena(drawn: readonly Edit[], document: boolean, frames: boolean) {
+  const host = new Host();
+  const kind = document ? "doc" : "text";
+  const writers = new Writers(host, body, kind);
+  if (document) await writers.seed();
+  for (const edit of drawn) {
+    if ("text" in edit) await writers.insert(edit.writer, edit.text);
+    else await writers.mark(edit.writer, edit.from, edit.to, edit.key);
+  }
+  await host.folds();
+  const { revId } = await host.convex.mutation(api.rev.create, { ...row, deleted: false });
+  await writers.insert(0, "lost");
+  await host.folds();
+  expect((await host.convex.mutation(api.rev.restore, { ...row, revId })).status).toBe("active");
+  const filed = await host.convex.run(async (ctx) => {
+    const field = await new Fields(ctx).read(body);
+    const checkpoint = field === null ? undefined : await new Fields(ctx).checkpoint(field);
+    if (frames && checkpoint !== undefined) {
+      await ctx.db.patch("checkpoints", checkpoint._id, {
+        restoredBlobId: undefined,
+        restored: undefined,
+      });
+    }
+    return checkpoint?.image !== undefined && checkpoint.restoredBlobId !== undefined;
+  });
+  await host.folds();
+  expect(await host.failed()).toEqual([]);
+  const { root } = await host.arena(body, 1);
+  const arena =
+    root !== undefined && "build" in root
+      ? { groups: root.groups, values: root.values, causal: root.causal, count: root.count }
+      : root;
+  return { arena, read: await read(host, body, kind, document ? DOCUMENT : RICH), filed };
+}
+
+/**
+ * A restore files the arena its snapshot's frames build and the state image read off it, and a
+ * build copies those pages instead of folding the frames: for any drawn text or document, saved
+ * and restored, the arena it publishes is the one folding the restored frames publishes, root for
+ * root, and the field reads the same through it.
+ */
+test("a restored arena copied from its filed pages is the one its frames fold to", async () => {
+  await hegel.testAsync(async (tc) => {
+    const document = tc.draw(gs.booleans());
+    const drawn = edits(tc);
+    const copied = await restoredArena(drawn, document, false);
+    const folded = await restoredArena(drawn, document, true);
+    expect(copied.filed).toBe(true);
+    expect(copied.arena).toEqual(folded.arena);
+    expect(copied.read).toEqual(folded.read);
+    expect(copied.read.viewed).toEqual(copied.read.folded);
+  }, settings(20));
+});
+
+/**
+ * A restore's build copies the arena the restored state holds, never folding the history behind
+ * it: a block whose `type` was set ten times as often restores to the same values and order
+ * pages, copied in as many build steps, which fold nothing. Counted at 1x and 10x of the history
+ * at a fixed state; the groups index keeps one record per restored group and grows with them.
+ */
+test("a restore's build copies the state it restored, flat at 1x and 10x the history", async () => {
+  const restoredPages = async (sets: number) => {
+    const host = new Host();
+    const writers = new Writers(host, body, "doc");
+    await writers.seed();
+    await writers.insert(0, "words");
+    for (let set = 0; set < sets; set += 1) await writers.retype(set % 2, `t${set % 3}`);
+    await host.folds();
+    const { revId } = await host.convex.mutation(api.rev.create, { ...row, deleted: false });
+    await writers.insert(0, "lost");
+    await host.folds();
+    expect((await host.convex.mutation(api.rev.restore, { ...row, revId })).status).toBe("active");
+    const steps = await host.rebuild(body);
+    const pages = await host.convex.run(async (ctx) => {
+      const field = await new Fields(ctx).read(body);
+      const checkpoint = field === null ? undefined : await new Fields(ctx).checkpoint(field);
+      const arena = checkpoint?.arena;
+      if (field === null || arena === undefined || !("build" in arena))
+        throw new Error("the build published no arena");
+      const count = async (tree: "groups" | "values" | "order") =>
+        (
+          await ctx.db
+            .query("arenaPages")
+            .withIndex("by_fieldid_and_build_and_tree_and_position", (q) =>
+              q.eq("fieldId", field._id).eq("build", arena.build).eq("tree", tree),
+            )
+            .collect()
+        ).length;
+      return {
+        groups: await count("groups"),
+        values: await count("values"),
+        order: await count("order"),
+      };
+    });
+    return { steps: steps.length, pages };
+  };
+  const base = await restoredPages(40);
+  const history = await restoredPages(400);
+  console.info(JSON.stringify({ base, history }));
+  expect(history.pages.values).toBeLessThanOrEqual(base.pages.values + 1);
+  expect(history.pages.order).toBe(base.pages.order);
+  expect(history.steps).toBe(base.steps);
 });

@@ -8,7 +8,7 @@ import { bytesHash } from "../../lib/hash";
 import { Sha256 } from "../../lib/sha";
 import { Blobs } from "../blob";
 import type { internal } from "../_generated/api";
-import { Arena, type ArenaFold } from "./arena";
+import { Arena, type ArenaFold, type Fresh, type Placement } from "./arena";
 import { Image, type Fact, type Filed } from "./image";
 import { Nodes } from "./nodes";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
@@ -526,6 +526,11 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       current?.imageBlobId === undefined || current.image === undefined
         ? {}
         : { imageBlobId: current.imageBlobId, image: current.image };
+    // A restore's arena pages a build is still copying stay named until it has copied them.
+    const restored =
+      current?.restoredBlobId === undefined || current.restored === undefined
+        ? {}
+        : { restoredBlobId: current.restoredBlobId, restored: current.restored };
     await this.checkpointWrite(field, {
       throughCursor: args.throughCursor,
       blobId,
@@ -534,6 +539,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       clock: args.clock,
       ...(arena === undefined ? {} : { arena }),
       ...image,
+      ...restored,
     });
     if (Fields.#due({ bytes, ...image })) {
       await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId: field._id });
@@ -557,6 +563,92 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       await new Retention(this.ctx).schedule(fieldId);
       await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId });
     }
+  }
+
+  /**
+   * Open a restored epoch on `bytes`, the restore's frames: its checkpoint, the arena those frames
+   * build, folded in memory and filed for a build to copy without folding them again, and the
+   * state image read off that arena, so a pull serves the restored field at once. Frames the
+   * values index cannot keep leave the build to fold them.
+   */
+  async restore(
+    this: Fields<MutationCtx>,
+    field: Field,
+    bytes: ArrayBuffer,
+    hash: string,
+    clock: ArrayBuffer,
+  ): Promise<void> {
+    const blobs = new Blobs(this.ctx);
+    const blobId = await blobs.write(await Blobs.split(bytes), hash);
+    if (blobId === null) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
+    const placed = Arena.placed(Update.decode(new Uint8Array(bytes)).frames);
+    const fresh = await Arena.fresh(placed, clock, new Nodes(this.ctx, field, new Paths()));
+    const filed =
+      fresh === undefined ? {} : await this.#filed(field, fresh, placed, bytes.byteLength);
+    await this.checkpointWrite(field, { blobId, bytes: bytes.byteLength, hash, clock, ...filed });
+    if (fresh !== undefined) await new Arena(this.ctx).schedule(field);
+  }
+
+  /**
+   * File a restored arena's pages, and the state image read off them, as blobs its checkpoint
+   * names: the image is each actor's latest placed group with the context it stood on.
+   */
+  async #filed(
+    this: Fields<MutationCtx>,
+    field: Field,
+    fresh: Fresh,
+    placed: readonly Placement[],
+    frames: number,
+  ) {
+    const latest = new Map<string, Placement>();
+    for (const each of placed) {
+      const actor = hex(each.frame.actor);
+      const held = latest.get(actor);
+      if (held === undefined || held.frame.counter < each.frame.counter) latest.set(actor, each);
+    }
+    const bodies = new Map<string, Uint8Array>();
+    const contexts: Filed[] = [];
+    const facts: Fact[] = [];
+    for (const { frame, height, context } of latest.values()) {
+      const trie = context.trie();
+      facts.push({ actor: frame.actor, counter: frame.counter, height, cut: unhex(frame.root) });
+      if (!contexts.some(([root]) => hex(root) === frame.root))
+        contexts.push([unhex(frame.root), trie.summary]);
+      for (const [key, body] of trie.fresh(() => false)) bodies.set(key, body);
+    }
+    const blobs = new Blobs(this.ctx);
+    const image = await Image.encode({
+      epoch: BigInt(field.epoch),
+      lineage: unhex(await this.canonical(field)),
+      root: fresh.root.values,
+      read: fresh.values,
+      facts,
+      contexts,
+      nodes: [...bodies.values()],
+    });
+    const pages = Arena.file(fresh.pages);
+    const write = async (bytes: Uint8Array) => {
+      const buffer = bytes.slice().buffer;
+      const hash = await bytesHash(buffer);
+      const blobId = await blobs.write(await Blobs.split(buffer), hash);
+      if (blobId === null)
+        throw hostedError("EMBEDDED_INVARIANT", "A restored blob is unavailable.");
+      return { blobId, hash };
+    };
+    const [imaged, filed] = [await write(image), await write(pages)];
+    return {
+      imageBlobId: imaged.blobId,
+      image: { bytes: image.length, hash: imaged.hash, logBytes: frames },
+      restoredBlobId: filed.blobId,
+      restored: {
+        bytes: pages.length,
+        frames,
+        groups: fresh.root.groups,
+        values: fresh.root.values,
+        causal: fresh.root.causal,
+        count: fresh.root.count,
+      },
+    };
   }
 
   /**
@@ -712,6 +804,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       arena?: Checkpoint["arena"];
       imageBlobId?: Id<"blobs">;
       image?: Checkpoint["image"];
+      restoredBlobId?: Id<"blobs">;
+      restored?: Checkpoint["restored"];
     },
   ): Promise<Id<"checkpoints">> {
     const now = readTime();
@@ -734,10 +828,11 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const released = await blobs.remove(checkpoint.blobId, checkpoint._id, limit);
     if (!released.isDone || released.deleted >= limit) return { ...released, isDone: false };
     let deleted = released.deleted;
-    if (checkpoint.imageBlobId !== undefined) {
-      const image = await blobs.remove(checkpoint.imageBlobId, checkpoint._id, limit - deleted);
-      deleted += image.deleted;
-      if (!image.isDone || deleted >= limit) return { deleted, isDone: false };
+    for (const named of [checkpoint.imageBlobId, checkpoint.restoredBlobId]) {
+      if (named === undefined) continue;
+      const released = await blobs.remove(named, checkpoint._id, limit - deleted);
+      deleted += released.deleted;
+      if (!released.isDone || deleted >= limit) return { deleted, isDone: false };
     }
     await this.ctx.db.delete("checkpoints", checkpoint._id);
     return { deleted: deleted + 1, isDone: true };

@@ -269,17 +269,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         field = { ...field, epoch, detached: false };
       } else field = await fields.create(address, link.kind, epoch);
       // An empty field has no checkpoint: its new epoch opens with nothing folded.
-      if (bytes.byteLength > 0) {
-        const blobId = await blobs.write(await Blobs.split(bytes), hash);
-        if (blobId === null)
-          throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
-        await fields.checkpointWrite(field, {
-          blobId,
-          bytes: bytes.byteLength,
-          hash,
-          clock: engine.exportClock(),
-        });
-      }
+      if (bytes.byteLength > 0) await fields.restore(field, bytes, hash, engine.exportClock());
       await new Effects(this.ctx).append(field, `restore:${revId}`, engine.groupHeights());
     }
   }

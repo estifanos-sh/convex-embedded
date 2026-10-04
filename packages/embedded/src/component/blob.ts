@@ -258,9 +258,12 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     return blobId;
   }
 
-  /** The checkpoints and snapshots naming a blob, as their history or their state image. */
+  /**
+   * The checkpoints and snapshots naming a blob: as their history, their state image, or a
+   * restored arena's pages.
+   */
   async #holders(blobId: Id<"blobs">): Promise<Array<Id<"checkpoints"> | Id<"snapshots">>> {
-    const [checkpoints, images, snapshots] = await Promise.all([
+    const [checkpoints, images, restored, snapshots] = await Promise.all([
       this.ctx.db
         .query("checkpoints")
         .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
@@ -270,11 +273,15 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
         .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", blobId))
         .take(2),
       this.ctx.db
+        .query("checkpoints")
+        .withIndex("by_restoredblobid", (q) => q.eq("restoredBlobId", blobId))
+        .take(2),
+      this.ctx.db
         .query("snapshots")
         .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
         .take(2),
     ]);
-    return [...checkpoints, ...images, ...snapshots].map((row) => row._id);
+    return [...checkpoints, ...images, ...restored, ...snapshots].map((row) => row._id);
   }
 
   /** Whether another blob names this one as its base, so its chunks below that share stay. */
