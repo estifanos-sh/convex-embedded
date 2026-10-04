@@ -9,6 +9,11 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = 'binary(bench) | binary(cost) | (binary(tree) & test(/^(walk|scale)::/))'
 threads-required = "num-test-threads"
 
+# The release divergence sweep authors and imports its 16x1000 point in one test.
+[[profile.default.overrides]]
+filter = 'test(the_divergence_sweep)'
+slow-timeout = { period = "120s", terminate-after = 10 }
+
 [profile.ci]
 failure-output = "immediate-final"
 

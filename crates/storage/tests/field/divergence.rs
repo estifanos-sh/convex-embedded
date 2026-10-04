@@ -1045,10 +1045,10 @@ fn devices_offline_for_long_divergent_histories_converge_without_losing_an_ackno
 fn the_divergence_sweep_reports_counted_cost_per_group() {
     // `DIVERGENCE_SWEEP=3x1000,16x150,...` runs other points.
     let points = std::env::var("DIVERGENCE_SWEEP").map_or_else(
-        // Two commits in three insert into the document's one list, so a point of more than
-        // 12,288 commits in all holds a list past the 8,192 items a projection may, and its read is
-        // `limitExceeded` by the bounds law.
-        |_| vec![(3, 150), (8, 500), (16, 750)],
+        // One drawn command in six inserts into the document's one list, so a point of more than
+        // about 49,000 commits in all holds a list past the 8,192 items a projection may, and its
+        // read is `limitExceeded` by the bounds law.
+        |_| vec![(3, 150), (8, 500), (16, 1000)],
         |points| {
             points
                 .split(',')
