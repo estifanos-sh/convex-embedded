@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import * as hegel from "@hegeldev/hegel";
@@ -50,6 +50,28 @@ import { Scratch } from "../testkit/scratch";
 const remoteUrl = fixtureRemoteUrl();
 const LONG = process.env["HEGEL_SOAK"] !== undefined;
 const STEPS = LONG ? 40 : 12;
+/**
+ * The soak's settings (`tool test remote --soak`), each unset in the default pass, which draws
+ * them: `MODEL_STEPS` steps in every case rather than up to `STEPS`, `MODEL_LATENCY` milliseconds
+ * on every link, `MODEL_DEVICES` devices, `MODEL_PAGES` times the weight of `page` and `more`,
+ * and `MODEL_TALLY`, a file the steps drawn per kind are written to as JSON.
+ */
+const [fixedSteps, fixedLatency, fixedDevices, pageWeight] = [
+  "STEPS",
+  "LATENCY",
+  "DEVICES",
+  "PAGES",
+].map((name) => {
+  const value = process.env[`MODEL_${name}`];
+  return value === undefined ? undefined : Number(value);
+});
+const SOAK = {
+  steps: fixedSteps,
+  latency: fixedLatency,
+  devices: fixedDevices,
+  pages: pageWeight ?? 1,
+  tally: process.env["MODEL_TALLY"],
+};
 const KEYS = 8;
 const VALUES = 3;
 const PAGES = 4;
@@ -455,8 +477,10 @@ class Machine {
       ...(online.length > 0 ? (["down"] as const) : []),
       ...(offline.length > 0 ? (["up"] as const) : []),
       "restart",
-      ...(paged.length < all.length ? (["page"] as const) : []),
-      ...(more.length > 0 ? (["more"] as const) : []),
+      ...Array.from({ length: SOAK.pages }, () => [
+        ...(paged.length < all.length ? (["page"] as const) : []),
+        ...(more.length > 0 ? (["more"] as const) : []),
+      ]).flat(),
       ...(paged.length > 0 ? (["close"] as const) : []),
       ...(restorable.length > 0 ? (["restore"] as const) : []),
       "crash",
@@ -830,7 +854,7 @@ class Machine {
         await machine.step(step);
       }
       if (draw === undefined) return taken;
-      const steps = draw.draw(gs.integers({ minValue: 1, maxValue: STEPS }));
+      const steps = SOAK.steps ?? draw.draw(gs.integers({ minValue: 1, maxValue: STEPS }));
       for (let index = 0; index < steps; index += 1) {
         const step = machine.draw(draw);
         draw.note(JSON.stringify(step));
@@ -966,12 +990,14 @@ describe("the client state machine against the deployment", () => {
     async () => {
       const tally = new Map<string, number>();
       await hegel.testAsync(async (tc) => {
-        const devices = tc.draw(gs.integers({ minValue: 2, maxValue: 4 }));
-        const latency = tc.draw(gs.sampledFrom([0, 5, 40]));
+        const devices = SOAK.devices ?? tc.draw(gs.integers({ minValue: 2, maxValue: 4 }));
+        const latency = SOAK.latency ?? tc.draw(gs.sampledFrom([0, 5, 40]));
         for (const { kind } of await Machine.run({ devices, latency, steps: [] }, tc))
           tally.set(kind, (tally.get(kind) ?? 0) + 1);
       }, settings(6));
-      console.log(`model steps ${JSON.stringify(Object.fromEntries(tally))}`);
+      const drawn = JSON.stringify(Object.fromEntries(tally));
+      console.log(`model steps ${drawn}`);
+      if (SOAK.tally !== undefined) await writeFile(SOAK.tally, drawn);
     },
     LONG ? 86_400_000 : 900_000,
   );
