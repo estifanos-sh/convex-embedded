@@ -549,8 +549,9 @@ export class Commit {
     targets: readonly Target[],
     following: ReadonlySet<string>,
   ): Promise<readonly Placed[]> {
-    // An update is judged from the group rows it names and never reads history. What rows cannot
-    // answer — a group a restore placed — is judged on the folded field.
+    // An update is judged from the group rows it names and never reads history, a restored
+    // epoch's included. What rows cannot answer (a clock node or group row that is not there) is
+    // judged on the folded field.
     const quick = await this.#quick(field, kind, frames, following);
     const admitted =
       "unknown" in quick

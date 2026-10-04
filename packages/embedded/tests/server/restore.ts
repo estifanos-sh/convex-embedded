@@ -221,3 +221,90 @@ test("a restored text rebuilds its arena and reads as its restored history does"
     expect(after.viewed).toEqual(after.folded);
   }, settings(30));
 });
+
+/**
+ * `keys` keystrokes into a text by one device, each its own group, a savepoint, a restore, every
+ * scheduled pass when `rebuilt`, then one more group a device authors on the restored field: what
+ * admitting that group reads.
+ */
+async function restoredPush(keys: number, rebuilt: boolean, kind: "text" | "doc") {
+  const host = new Host();
+  const writers = new Writers(host, body, kind);
+  if (kind === "doc") await writers.seed();
+  for (let key = 0; key < keys; key += 1) await writers.insert(0, "k");
+  await host.folds();
+  const { revId } = await host.convex.mutation(api.rev.create, { ...row, deleted: false });
+  await writers.insert(0, "lost");
+  await host.folds();
+  expect((await host.convex.mutation(api.rev.restore, { ...row, revId })).status).toBe("active");
+  if (rebuilt) await host.folds();
+  // Two devices author on the restored field as it stands; the second's push races the first's.
+  const actors = [unhex("5a".repeat(16)), unhex("5b".repeat(16))];
+  // Each anchors on the last character the restored text holds, an operation the restore placed;
+  // in a document, each also writes the block's type, into a map the restore placed.
+  const anchor = writers.scalars[keys - 1] ?? null;
+  const block = concat(groupId(WRITERS[0] ?? new Uint8Array(16), 0n), Uint8Array.of(2));
+  const payloads = await host.convex.run(async (ctx) => {
+    const field = await new Fields(ctx).read(body);
+    if (field === null) throw new Error("the restore left no field");
+    const engine = (await new Fields(ctx).fold(field)).engine;
+    return actors.map(
+      (actor) =>
+        engine
+          .authored(actor, [
+            kind === "doc"
+              ? {
+                  type: "mapAssign",
+                  address: block,
+                  key: encoder.encode("type"),
+                  value: { kind: "string", value: "heading" },
+                }
+              : { type: "textInsert", address: null, after: anchor, text: encoder.encode("x") },
+          ])
+          .bytes.slice().buffer,
+    );
+  });
+  const costs = [];
+  for (const [index, payload] of payloads.entries()) {
+    const actor = actors[index] ?? new Uint8Array(16);
+    const hash = await bytesHash(payload);
+    const pushed = await host.push([
+      {
+        effectId: `restore:after:${index}`,
+        actorId: hex(actor),
+        ...body,
+        kind,
+        payload,
+        hash,
+        intent: { op: "merge", updateHash: hash },
+      },
+    ]);
+    expect(pushed.result.outcome).toBe("applied");
+    costs.push(pushed.cost);
+  }
+  return costs.at(-1) ?? costs[0];
+}
+
+/**
+ * A group pushed onto a restored epoch is admitted from the rows it names, as on any epoch: the
+ * documents and bytes its push reads do not grow with the history the restore carried, before
+ * the restore's arena is rebuilt and after. Counted at 1x and 10x of that history.
+ */
+test("a push onto a restored epoch reads what it names, flat at 1x and 10x the restored history", async () => {
+  for (const [kind, rebuilt] of [
+    ["text", false],
+    ["text", true],
+    ["doc", false],
+    ["doc", true],
+  ] as const) {
+    const base = await restoredPush(40, rebuilt, kind);
+    const history = await restoredPush(400, rebuilt, kind);
+    console.info(JSON.stringify({ kind, rebuilt, base, history }));
+    expect(history.documentsRead, `documents, ${kind} rebuilt ${rebuilt}`).toBeLessThanOrEqual(
+      base.documentsRead + 8,
+    );
+    expect(history.bytesRead, `bytes, ${kind} rebuilt ${rebuilt}`).toBeLessThanOrEqual(
+      2 * base.bytesRead,
+    );
+  }
+});
