@@ -6,12 +6,13 @@ use super::{
     IdMapping, IdMappingContent, Ident, MergeChangeField, MutationStatus, OriginKind,
     ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionState, TableDef, Txn,
-    WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
+    RowChangeOp, RowHead, Sha256, StorageError, SubscriptionState, TableDef, Txn, WriteBatch,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
+use crate::types::RowKey;
 use std::sync::Arc;
 
 use crate::types::Sha256Hex;
@@ -398,14 +399,12 @@ impl Txn<'_> {
         let local_id = self
             .projection_map_remote_id(&change.table, &change.document_id, None, now_ms)?
             .local_id;
-        let local_row = self.doc_read(&change.table, &local_id)?;
-        let pending_delete = local_row.is_none()
+        let held = self.doc_has(&change.table, &local_id)?;
+        let pending_delete = !held
             && self
                 .read_dirty_head(&change.table, &local_id)?
                 .is_some_and(|head| head.change.op == RowChangeOp::Delete);
-        if self.remote_doc_read(&change.table, &local_id)?.is_none()
-            || (local_row.is_none() && !pending_delete)
-        {
+        if self.remote_doc_read(&change.table, &local_id)?.is_none() || (!held && !pending_delete) {
             return Err(StorageError::Unsatisfiable(format!(
                 "remote pull merge field {}.{} has no authoritative projection",
                 change.table, change.document_id
@@ -1951,7 +1950,7 @@ impl Txn<'_> {
         &self,
         changes: &[crate::types::RemoteMergeChange],
         now_ms: i64,
-    ) -> Result<Vec<RowChange>, StorageError> {
+    ) -> Result<Vec<RowKey>, StorageError> {
         let mut out = Vec::new();
         for change in changes {
             if let Some(row) = self.remote_pull_merge_change(change, now_ms)? {
@@ -1965,7 +1964,7 @@ impl Txn<'_> {
         &self,
         change: &crate::types::RemoteMergeChange,
         now_ms: i64,
-    ) -> Result<Option<RowChange>, StorageError> {
+    ) -> Result<Option<RowKey>, StorageError> {
         let Some((local_id, pending_delete)) = self.pull_target(change, now_ms)? else {
             return Ok(None);
         };
@@ -2048,14 +2047,10 @@ impl Txn<'_> {
         if !wrote_import_group && !checkpoint_wrote_manifest && !is_new_manifest {
             return Ok(None);
         }
-        Ok(self
-            .doc_read(&change.table, &local_id)?
-            .map(|row| RowChange {
-                op: RowChangeOp::Write,
-                table: change.table.clone(),
-                id: local_id,
-                row: Some(row),
-            }))
+        Ok(Some(RowKey {
+            table: change.table.clone(),
+            document_id: local_id,
+        }))
     }
 
     pub(super) fn remote_doc_write(&self, state: &RowHead) -> Result<(), StorageError> {

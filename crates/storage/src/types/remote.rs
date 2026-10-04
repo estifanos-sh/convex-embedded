@@ -210,7 +210,8 @@ pub struct RetainedRevision {
 pub struct RemotePageWriteResult {
     pub projection: AuthoritativeApplyResult,
     pub projection_deleted: usize,
-    pub merge: Vec<super::doc::RowChange>,
+    /// The rows a page's merge history changed a field of.
+    pub merge: Vec<super::doc::RowKey>,
     /// The retained-result cache key this page durably rewrote, or `None` when the page
     /// carried no result or hit the zero-write fast path. Surfaces the membership-free result change
     /// so the tick can re-emit a watch whose reconstruction changed with no member/projection row.

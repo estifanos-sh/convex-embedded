@@ -590,7 +590,11 @@ impl Store {
         };
         let store = self.lane.store()?;
         let written = store.remote().page().write(&write).map_err(storage_error)?;
-        Ok(written.merge.into_iter().map(|change| change.id).collect())
+        Ok(written
+            .merge
+            .into_iter()
+            .map(|row| row.document_id)
+            .collect())
     }
 
     /// Lands an update another replica authored in one field of this store, as the group a pull
