@@ -21,6 +21,7 @@ import { settings } from "../testkit/merge/history";
 import { Partition } from "../testkit/partition";
 import { fixtureRemoteUrl } from "../testkit/remote";
 import { waitUntil } from "../testkit/runtime";
+import { nativeModule } from "../testkit/native";
 import { Scratch } from "../testkit/scratch";
 
 /**
@@ -34,7 +35,12 @@ import { Scratch } from "../testkit/scratch";
  * (a missing or locked row) is `rejected` and stays on its device alone; the collaborative title
  * merges and never refuses. Online writes settle before the next step, so a refusal comes only
  * from an offline window, and the model replays a device's queue in order when its socket comes
- * back.
+ * back. A device's store also crashes mid-run (a store job panics, ending the instance) and
+ * reopens the same path, keeping what it committed; a device saves a row (`rev:create`) and
+ * restores the savepoint by value, an ordinary write: its plain fields take the saved values, its
+ * title is diffed from the title the restoring device holds back to the saved one, and a title
+ * edit another device made concurrently merges with it (`tests/remote/savepoint.ts`). Each
+ * device reaches the deployment through a link that holds every chunk a drawn latency.
  *
  * TODO(patch lane): collaborative `count` and `set` steps, and the text step as a plain
  * `ctx.db.patch` of the title, once plain patch reaches collaborative fields on main; the title
@@ -57,6 +63,7 @@ type Step =
   | { kind: "set"; device: number; key: number; value: number }
   | { kind: "text"; device: number; key: number; index: number; text: string }
   | { kind: "remove"; device: number; key: number }
+  | { kind: "drop"; device: number; key: number }
   | { kind: "lock"; device: number; key: number }
   | { kind: "down"; device: number }
   | { kind: "up"; device: number }
@@ -64,11 +71,16 @@ type Step =
   | { kind: "page"; device: number; size: number }
   | { kind: "more"; device: number; size: number }
   | { kind: "close"; device: number }
-  | { kind: "restore"; device: number; refusal: number };
+  | { kind: "restore"; device: number; refusal: number }
+  | { kind: "crash"; device: number }
+  | { kind: "save"; device: number; key: number }
+  | { kind: "revert"; device: number; save: number };
 
 /** A run of the machine: how many devices, and the steps in order. */
 interface Case {
   devices: number;
+  /** Milliseconds each device's link holds every chunk, each way. */
+  latency?: number;
   steps: Step[];
 }
 
@@ -82,7 +94,15 @@ interface Row {
 type Write =
   | { kind: "insert"; key: number; row: Row }
   | { kind: "set"; key: number; value: number }
-  | { kind: "text"; key: number; text: string };
+  | { kind: "text"; key: number; text: string }
+  | { kind: "drop"; key: number };
+
+/** A savepoint a device took of a row: the row as the deployment held it then. */
+interface Save {
+  device: number;
+  key: number;
+  row: Row;
+}
 
 interface Refusal {
   device: number;
@@ -103,6 +123,7 @@ class Model {
   readonly queues: Write[][];
   readonly online: boolean[];
   readonly refusals: Refusal[] = [];
+  readonly saves: Save[] = [];
   keys = 0;
 
   constructor(devices: number) {
@@ -115,6 +136,11 @@ class Model {
     const view = this.views[device];
     if (view === undefined) throw new Error(`no device ${device}`);
     if (write.kind === "insert") view.set(write.key, { ...write.row });
+    if (write.kind === "drop") {
+      view.delete(write.key);
+      this.queues[device]?.push(write);
+      return;
+    }
     const row = view.get(write.key);
     if (row === undefined) throw new Error(`device ${device} writes a row it does not hold`);
     if (write.kind === "set") row.value = write.value;
@@ -150,6 +176,17 @@ class Model {
     this.settle();
   }
 
+  /**
+   * A savepoint restored online: the row's plain fields as saved, and its title diffed from what
+   * the deployment holds back to the saved title; an edit still queued elsewhere merges after.
+   */
+  revert(save: Save): void {
+    const row = this.server.get(save.key);
+    if (row === undefined) throw new Error("revert of a row the deployment no longer holds");
+    this.server.set(save.key, { ...save.row });
+    this.settle();
+  }
+
   settle(): void {
     for (const [index, view] of this.views.entries())
       if (this.online[index] === true) this.mirror(view);
@@ -176,8 +213,13 @@ class Model {
       this.server.set(write.key, { ...write.row });
       return;
     }
+    if (write.kind === "drop") {
+      this.server.delete(write.key);
+      return;
+    }
     if (write.kind === "text") {
-      if (row === undefined) throw new Error("a title edit reached a removed row");
+      // A title edit of a row another device deleted is refused by its handler.
+      if (row === undefined) return;
       row.title = sorted(row.title + write.text);
       return;
     }
@@ -210,6 +252,8 @@ class Device {
   readonly ids = new Map<number, Id<"documents">>();
   /** Every connection error code the device reported. */
   readonly codes: string[] = [];
+  /** Reads issued to find a crashed store ended, each its own query so none answers cached. */
+  private reads = 0;
   private stops: (() => void)[] = [];
 
   private constructor(
@@ -219,11 +263,11 @@ class Device {
     private readonly prefix: string,
   ) {}
 
-  static async open(index: number, prefix: string): Promise<Device> {
+  static async open(index: number, prefix: string, latency: number): Promise<Device> {
     const device = new Device(
       index,
       Scratch.directory(`model-${index}-`),
-      await Partition.open(remoteUrl),
+      await Partition.open(remoteUrl, latency),
       prefix,
     );
     await device.start();
@@ -251,6 +295,41 @@ class Device {
 
   async restart(): Promise<void> {
     await this.stop();
+    await this.start();
+  }
+
+  /**
+   * Crashes the device's store mid-run: its next job panics, which ends the instance (every later
+   * call answers `EMBEDDED_STORE_ENDED`), and the device reopens the same path, as an app
+   * relaunched after a crash does. What it committed before is what it reopens with.
+   */
+  async crash(): Promise<void> {
+    const module: object = nativeModule();
+    if (!("testkitPanic" in module) || typeof module.testkitPanic !== "function")
+      throw new TypeError("build the native artifact with testkit");
+    Reflect.apply(module.testkitPanic, module, [join(this.directory, "embedded.sqlite3")]);
+    // The panic takes the next store job, the device's own replication tick or this read, so the
+    // device reads until the instance answers it has ended.
+    const ended = await waitUntil(
+      () =>
+        this.client
+          .query(api.documents.read, {
+            prefix: this.prefix,
+            limit: 64,
+            slug: `${this.prefix}-read-${(this.reads += 1)}`,
+          })
+          .then(
+            () => "ok",
+            (error: unknown) => Machine.typed(error),
+          ),
+      (code) => code !== "ok",
+      `device ${this.index}'s store to end`,
+      GUARD,
+    );
+    expect(["EMBEDDED_INVARIANT", "EMBEDDED_STORE_ENDED"]).toContain(ended);
+    this.closePages();
+    for (const stop of this.stops.splice(0)) stop();
+    await this.client.close().catch(() => undefined);
     await this.start();
   }
 
@@ -314,6 +393,9 @@ class Device {
 
 /** The machine: real devices and the deployment, driven step by step beside the model. */
 class Machine {
+  /** The revision id of each savepoint the model holds, in order. */
+  readonly saves: string[] = [];
+
   private constructor(
     readonly devices: Device[],
     readonly model: Model,
@@ -321,10 +403,11 @@ class Machine {
     readonly prefix: string,
   ) {}
 
-  static async open(devices: number): Promise<Machine> {
+  static async open(devices: number, latency: number): Promise<Machine> {
     const prefix = `model-${crypto.randomUUID()}`;
     const opened: Device[] = [];
-    for (let index = 0; index < devices; index += 1) opened.push(await Device.open(index, prefix));
+    for (let index = 0; index < devices; index += 1)
+      opened.push(await Device.open(index, prefix, latency));
     return new Machine(opened, new Model(devices), new ConvexHttpClient(remoteUrl), prefix);
   }
 
@@ -355,6 +438,11 @@ class Machine {
           model.online[refusal.device] === true &&
           model.server.has(refusal.key),
       );
+    const droppable = offline.filter((device) => held(device).length > 0);
+    const savable = online.filter((device) => held(device).some((key) => model.server.has(key)));
+    const revertible = model.saves
+      .map((save, index) => ({ save, index }))
+      .filter(({ save }) => model.online[save.device] === true && model.server.has(save.key));
     const paged = all.filter((device) => (this.devices[device]?.pages.length ?? 0) > 0);
     const more = paged.filter((device) => (this.devices[device]?.pages.length ?? 0) < PAGES);
     const kinds: Step["kind"][] = [
@@ -362,6 +450,7 @@ class Machine {
       ...(all.some((device) => settable(device).length > 0) ? (["set"] as const) : []),
       ...(all.some((device) => editable(device).length > 0) ? (["text"] as const) : []),
       ...(online.length > 0 && removable.length > 0 ? (["remove"] as const) : []),
+      ...(droppable.length > 0 ? (["drop"] as const) : []),
       ...(online.length > 0 && model.server.size > 0 ? (["lock"] as const) : []),
       ...(online.length > 0 ? (["down"] as const) : []),
       ...(offline.length > 0 ? (["up"] as const) : []),
@@ -370,6 +459,9 @@ class Machine {
       ...(more.length > 0 ? (["more"] as const) : []),
       ...(paged.length > 0 ? (["close"] as const) : []),
       ...(restorable.length > 0 ? (["restore"] as const) : []),
+      "crash",
+      ...(savable.length > 0 ? (["save"] as const) : []),
+      ...(revertible.length > 0 ? (["revert"] as const) : []),
     ];
     const kind = tc.draw(gs.sampledFrom(kinds));
     const pick = (devices: number[]) => tc.draw(gs.sampledFrom(devices));
@@ -391,6 +483,10 @@ class Machine {
       }
       case "remove":
         return { kind, device: pick(online), key: pick(removable) };
+      case "drop": {
+        const device = pick(droppable);
+        return { kind, device, key: pick(held(device)) };
+      }
       case "lock":
         return { kind, device: pick(online), key: pick([...model.server.keys()]) };
       case "down":
@@ -416,6 +512,16 @@ class Machine {
       case "restore": {
         const { index, refusal } = tc.draw(gs.sampledFrom(restorable));
         return { kind, device: refusal.device, refusal: index };
+      }
+      case "crash":
+        return { kind, device: pick(all) };
+      case "save": {
+        const device = pick(savable);
+        return { kind, device, key: pick(held(device).filter((key) => model.server.has(key))) };
+      }
+      case "revert": {
+        const { index, save } = tc.draw(gs.sampledFrom(revertible));
+        return { kind, device: save.device, save: index };
       }
     }
   }
@@ -468,11 +574,19 @@ class Machine {
             delete: 0,
             insert: step.text,
           });
-          model.write(step.device, { kind: "text", key: step.key, text: step.text });
+          model.write(step.device, {
+            kind: "text",
+            key: step.key,
+            text: step.text,
+          });
           break;
         case "remove":
           await device.client.mutation(api.documents.del, { id: await device.id(step.key) });
           model.remove(step.key);
+          break;
+        case "drop":
+          await device.client.mutation(api.documents.del, { id: await device.id(step.key) });
+          model.write(step.device, { kind: "drop", key: step.key });
           break;
         case "lock":
           await device.client.mutation(api.model.lock, { id: await device.id(step.key) });
@@ -524,6 +638,31 @@ class Machine {
           });
           expect(restored).toMatchObject({ revId: revision.revId, status: "active" });
           model.restore(refusal);
+          break;
+        }
+        case "crash":
+          await device.crash();
+          break;
+        case "save": {
+          const row = model.server.get(step.key);
+          if (row === undefined) throw new Error(`save of a row the deployment no longer holds`);
+          const saved = await device.client.mutation(api.rev.create, {
+            id: await device.id(step.key),
+          });
+          this.saves.push(saved.revId);
+          model.saves.push({ device: step.device, key: step.key, row: { ...row } });
+          break;
+        }
+        case "revert": {
+          const save = model.saves[step.save];
+          const revId = this.saves[step.save];
+          if (save === undefined || revId === undefined) throw new Error(`no save ${step.save}`);
+          const restored = await device.client.mutation(api.rev.restore, {
+            id: await device.id(save.key),
+            revId,
+          });
+          expect(restored).toMatchObject({ revId, status: "active" });
+          model.revert(save);
           break;
         }
       }
@@ -682,15 +821,15 @@ class Machine {
    * Runs a whole case, drawn or pinned. A failing case prints its steps before Hegel replays it,
    * so one that does not fail again on replay can still be pinned.
    */
-  static async run(run: Case, draw?: hegel.TestCase): Promise<void> {
-    const machine = await Machine.open(run.devices);
+  static async run(run: Case, draw?: hegel.TestCase): Promise<Step[]> {
+    const machine = await Machine.open(run.devices, run.latency ?? 0);
     const taken: Step[] = [];
     try {
       for (const step of run.steps) {
         taken.push(step);
         await machine.step(step);
       }
-      if (draw === undefined) return;
+      if (draw === undefined) return taken;
       const steps = draw.draw(gs.integers({ minValue: 1, maxValue: STEPS }));
       for (let index = 0; index < steps; index += 1) {
         const step = machine.draw(draw);
@@ -698,9 +837,10 @@ class Machine {
         taken.push(step);
         await machine.step(step);
       }
+      return taken;
     } catch (error) {
       console.error(
-        `model case failed: ${JSON.stringify({ devices: run.devices, steps: taken })}\n`,
+        `model case failed: ${JSON.stringify({ devices: run.devices, latency: run.latency, steps: taken })}\n`,
         error,
       );
       throw error;
@@ -710,16 +850,68 @@ class Machine {
   }
 }
 
-/** Shrunk counterexamples the machine found, each pinned as the step list it shrank to. */
 /**
- * Counterexamples the machine found, each pinned as the step list it failed on.
+ * Counterexamples the machine found, each pinned as the step list it failed on and run every
+ * pass, since the replication fixes that closed them:
  *
- * The first ended device 0's replication with `EMBEDDED_REPLICATION` ("embedded:page answered a
- * page the replica does not hold", `crates/remote/src/driver/rows.rs` `rerun`) once its page
- * chain closed and another device's insert re-ran its pages. It is timing-dependent (it failed
- * on one replay of two) and still open, so it runs in the long pass only until `rerun` is fixed.
+ * - a title a device edits offline across another device's savepoint restore merges with it
+ *   (the restore is an ordinary write);
+ * - a device that removes a row its page chain holds keeps syncing;
+ * - a closed page chain and another device's insert leave replication running
+ *   (`crates/remote/src/driver/rows.rs` `rerun`).
+ *
+ * One is still red and runs in the long pass alone: a device whose store crashes while it holds a
+ * page, and reopens, keeps a row another device then removes, its sync idle, every run; a
+ * graceful restart in the crash's place converges.
  */
-const pinned: Array<{ name: string; run: Case }> = [
+const pinned: Array<{ name: string; run: Case; red?: true }> = [
+  {
+    name: "a row removed after a device crashed and reopened leaves that device too",
+    red: true,
+    run: {
+      devices: 2,
+      latency: 5,
+      steps: [
+        { kind: "page", device: 0, size: 3 },
+        { kind: "insert", device: 1, value: 1 },
+        { kind: "crash", device: 0 },
+        { kind: "set", device: 1, key: 0, value: 2 },
+        { kind: "insert", device: 1, value: 0 },
+        { kind: "page", device: 1, size: 2 },
+        { kind: "remove", device: 1, key: 0 },
+      ],
+    },
+  },
+  {
+    name: "a title edited offline across another device's savepoint restore converges",
+    run: {
+      devices: 2,
+      steps: [
+        { kind: "insert", device: 0, value: 1 },
+        { kind: "save", device: 0, key: 0 },
+        { kind: "down", device: 1 },
+        { kind: "text", device: 1, key: 0, index: 0, text: "b" },
+        { kind: "revert", device: 0, save: 0 },
+        { kind: "up", device: 1 },
+      ],
+    },
+  },
+  {
+    name: "a device that removes a row its page chain holds keeps syncing",
+    run: {
+      devices: 3,
+      steps: [
+        { kind: "restart", device: 1 },
+        { kind: "insert", device: 0, value: 1 },
+        { kind: "insert", device: 1, value: 0 },
+        { kind: "page", device: 0, size: 2 },
+        { kind: "insert", device: 1, value: 2 },
+        { kind: "more", device: 0, size: 2 },
+        { kind: "more", device: 0, size: 3 },
+        { kind: "remove", device: 0, key: 1 },
+      ],
+    },
+  },
   {
     name: "a closed page chain and a concurrent insert leave replication running",
     run: {
@@ -758,13 +950,18 @@ describe("the client state machine against the deployment", () => {
   test(
     "every device converges with the model, and no refused write is lost",
     async () => {
+      const tally = new Map<string, number>();
       await hegel.testAsync(async (tc) => {
         const devices = tc.draw(gs.integers({ minValue: 2, maxValue: 4 }));
-        await Machine.run({ devices, steps: [] }, tc);
+        const latency = tc.draw(gs.sampledFrom([0, 5, 40]));
+        for (const { kind } of await Machine.run({ devices, latency, steps: [] }, tc))
+          tally.set(kind, (tally.get(kind) ?? 0) + 1);
       }, settings(6));
+      console.log(`model steps ${JSON.stringify(Object.fromEntries(tally))}`);
     },
     LONG ? 86_400_000 : 900_000,
   );
 
-  if (LONG) for (const { name, run } of pinned) test(name, () => Machine.run(run), 300_000);
+  for (const { name, run, red } of pinned)
+    if (LONG || red !== true) test(name, async () => void (await Machine.run(run)), 300_000);
 });
