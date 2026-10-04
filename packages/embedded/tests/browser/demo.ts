@@ -707,9 +707,11 @@ describe("browser demo pressure", () => {
     expect(last(probe.settlements, "settlement").outcome).toBe("applied");
     expect(pageFailures(typist)).toEqual([]);
     expectNoFault(typist, probe);
-    expect(await deployment.listRetainedRevs(id), "a refused write stays on its device").toEqual(
-      [],
-    );
+    // The restore keeps what it overwrote as a `displaced` revision; nothing refused is kept.
+    expect(
+      (await deployment.listRetainedRevs(id)).filter(({ origin }) => origin !== "displaced"),
+      "a refused write stays on its device",
+    ).toEqual([]);
     await expectNoLoss(author, id);
   }, 300_000);
 

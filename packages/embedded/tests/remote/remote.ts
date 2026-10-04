@@ -590,7 +590,7 @@ describe("current real Convex vertical slice", () => {
     }
   }, 25_000);
 
-  test("carries opaque merge checkpoints through app-authorized savepoint replay", async () => {
+  test("carries a device savepoint's values through app-authorized replay and restores them by patch", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `merge-revision-${crypto.randomUUID()}`;
     const created = await seedDocument({
@@ -656,10 +656,9 @@ describe("current real Convex vertical slice", () => {
           15_000,
         ),
       ).toMatchObject({
-        // A device's savepoint snapshots every declared field, an empty one as empty.
-        merge: expect.arrayContaining([expect.objectContaining({ field: "title", kind: "text" })]),
+        // A savepoint holds the row's values, its collaborative title as a read renders it.
         rowId: created._id,
-        value: { slug },
+        value: { slug, title: "seed saved" },
       });
 
       await client.mutation(api.documents.write, {
