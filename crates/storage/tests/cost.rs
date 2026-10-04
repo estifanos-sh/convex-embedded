@@ -7,6 +7,8 @@ mod support;
 mod backlog;
 #[path = "cost/batch.rs"]
 mod batch;
+#[path = "cost/blocks.rs"]
+mod blocks;
 #[path = "cost/checkpoint.rs"]
 mod checkpoint;
 #[path = "cost/detail.rs"]
