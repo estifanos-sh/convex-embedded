@@ -8,6 +8,7 @@ import {
 } from "node:http";
 import { request as secure } from "node:https";
 import { connect as tcp, type AddressInfo, type Socket } from "node:net";
+import { performance } from "node:perf_hooks";
 import type { Duplex } from "node:stream";
 import { connect as tls } from "node:tls";
 
@@ -35,15 +36,22 @@ export class Partition {
   private readonly server = createServer((incoming, outgoing) => this.forward(incoming, outgoing));
   url = "";
 
-  private constructor(private readonly target: URL) {
+  /**
+   * `latency` holds each chunk of a socket (the sync protocol's) that many milliseconds in each
+   * direction, in order, as a distant deployment would.
+   */
+  private constructor(
+    private readonly target: URL,
+    private readonly latency: number,
+  ) {
     this.server.on("connection", (socket: Socket) => this.track(socket));
     this.server.on("upgrade", (incoming: IncomingMessage, socket: Duplex, head: Buffer) =>
       this.upgrade(incoming, socket, head),
     );
   }
 
-  static async open(target: string): Promise<Partition> {
-    const partition = new Partition(new URL(target));
+  static async open(target: string, latency = 0): Promise<Partition> {
+    const partition = new Partition(new URL(target), latency);
     await new Promise<void>((done) => partition.server.listen(0, "127.0.0.1", done));
     const address: AddressInfo | string | null = partition.server.address();
     if (address === null || typeof address === "string")
@@ -136,7 +144,21 @@ export class Partition {
         client.destroy();
         upstream.destroy();
       });
-    client.pipe(upstream);
-    upstream.pipe(client);
+    this.carry(client, upstream);
+    this.carry(upstream, client);
+  }
+
+  private carry(from: Duplex, to: Duplex): void {
+    if (this.latency === 0) {
+      from.pipe(to);
+      return;
+    }
+    let due = 0;
+    from.on("data", (chunk: Buffer) => {
+      due = Math.max(performance.now() + this.latency, due);
+      setTimeout(() => {
+        if (!to.destroyed) to.write(chunk);
+      }, due - performance.now());
+    });
   }
 }

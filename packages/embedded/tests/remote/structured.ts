@@ -229,6 +229,12 @@ test("concurrent structured editing by devices offline and online converges on e
     const count = tc.draw(gs.integers({ minValue: 2, maxValue: 4 }));
     const steps = tc.draw(gs.integers({ minValue: 8, maxValue: 24 }));
     const devices = new Devices(count);
+    // Each device reaches the deployment over its own link, some as far away as a cloud region.
+    for (const device of devices.directories.keys())
+      devices.proxies[device] = await Partition.open(
+        remoteUrl,
+        tc.draw(gs.sampledFrom([0, 15, 60])),
+      );
     let keys = 0;
     // The block each comment was written on, by key.
     const commented = new Map<string, string>();
@@ -361,6 +367,8 @@ test("concurrent structured editing by devices offline and online converges on e
             if (!devices.online[device]) await devices.open(device, true);
             break;
           case "reopen": {
+            // Cut off first: an online device keeps taking pulls until it closes.
+            if (devices.online[device]) await devices.open(device, false);
             const before = await devices.read(device);
             await devices.open(device, false);
             expect(await devices.read(device), `device ${device} reopened`).toEqual(before);
@@ -387,7 +395,10 @@ test("concurrent structured editing by devices offline and online converges on e
             JSON.stringify(bare(await devices.read(device))),
           ),
         );
-        throw new Error(`${String(error)}\n${held.join("\n")}`);
+        const failure = `${String(error)}\n${held.join("\n")}\n${devices.events
+          .map((events, device) => `device ${device}:\n${events.join("\n")}`)
+          .join("\n")}`;
+        throw new Error(failure);
       });
       const hosted = await devices.read("hosted");
       const present = new Set(blocks(hosted).map((block) => block.node.key));
@@ -400,6 +411,13 @@ test("concurrent structured editing by devices offline and online converges on e
       }
       expect(settled).toBeDefined();
       dangling += hosted.comments.filter((comment) => comment.block === null).length;
+    } catch (error) {
+      // Printed as it fails: a case that later passes is reported only as flaky.
+      if (!(error instanceof Error && error.name === "StopTestError"))
+        console.error(
+          `a drawn case failed: ${error instanceof Error ? error.stack : String(error)}`,
+        );
+      throw error;
     } finally {
       await devices.close();
     }
