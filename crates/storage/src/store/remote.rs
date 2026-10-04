@@ -28,6 +28,16 @@ pub(super) struct ResultDisclosure<'a> {
     pub(super) replacing_result_key: Option<&'a str>,
 }
 
+/// What an applied settlement writes, borrowed from its outcome.
+#[derive(Clone, Copy)]
+pub(super) struct Applied<'a> {
+    ids: &'a [crate::types::RemoteIdMapping],
+    dropped: &'a [crate::types::RemoteRowTarget],
+    schedules: &'a [crate::types::RemoteScheduleMapping],
+    projections: &'a [AuthoritativeRow],
+    merge: &'a [crate::types::MergeRemoteWrite],
+}
+
 impl EmbeddedStore {
     pub(super) fn validate_remote_push_settlement(
         &self,
@@ -41,11 +51,17 @@ impl EmbeddedStore {
         match &settlement.outcome {
             RemoteSettlementOutcome::Applied {
                 ids,
+                dropped,
                 schedules,
                 projections,
                 merge,
                 ..
-            } => self.validate_remote_push_applied(ids, schedules, projections, merge)?,
+            } => {
+                for target in dropped {
+                    self.replicated_def(&target.table)?;
+                }
+                self.validate_remote_push_applied(ids, schedules, projections, merge)?;
+            }
             RemoteSettlementOutcome::Rejected {
                 schedules,
                 targets,
@@ -859,13 +875,22 @@ impl Txn<'_> {
         let mut projection = match &settlement.outcome {
             RemoteSettlementOutcome::Applied {
                 ids,
+                dropped,
                 schedules,
                 projections,
                 merge,
                 ..
-            } => {
-                self.remote_push_apply(settlement, commit_seq, ids, schedules, projections, merge)?
-            }
+            } => self.remote_push_apply(
+                settlement,
+                commit_seq,
+                &Applied {
+                    ids,
+                    dropped,
+                    schedules,
+                    projections,
+                    merge,
+                },
+            )?,
             RemoteSettlementOutcome::Rejected {
                 rejection,
                 schedules,
@@ -926,12 +951,28 @@ impl Txn<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
         commit_seq: i64,
-        ids: &[crate::types::RemoteIdMapping],
-        schedules: &[crate::types::RemoteScheduleMapping],
-        projections: &[AuthoritativeRow],
-        merge: &[crate::types::MergeRemoteWrite],
+        applied: &Applied<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
+        let Applied {
+            ids,
+            dropped,
+            schedules,
+            projections,
+            merge,
+        } = *applied;
         self.schedule_remote_complete(schedules, settlement.now_ms)?;
+        // A row this mutation inserted that the deployment's run did not make leaves the device
+        // before the mutation settles, as a rejected write's row does.
+        let mut dropped_rows = Vec::new();
+        for target in dropped {
+            let (_, removed) = self.remote_settle_rejected_dirty(
+                &settlement.mutation_id,
+                target,
+                settlement.expected_commit_seq,
+                settlement.now_ms,
+            )?;
+            dropped_rows.extend(removed);
+        }
         for mapping in ids {
             self.projection_map_remote_id(
                 &mapping.table,
@@ -951,7 +992,9 @@ impl Txn<'_> {
                 settlement.now_ms,
             )?;
         }
-        let projection = self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
+        let mut projection =
+            self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
+        projection.committed.extend(dropped_rows);
         self.remote_push_complete(&settlement.mutation_id, merge, commit_seq)?;
         Ok(projection)
     }

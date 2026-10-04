@@ -53,7 +53,7 @@ function checkedI64(value: bigint): bigint {
 }
 
 const I64_MAX = (1n << 63n) - 1n;
-const REJECTED = ["EMBEDDED_REJECTED", "EMBEDDED_DIVERGENCE", "EMBEDDED_REPLAY_RECLAIMED"] as const;
+const REJECTED = ["EMBEDDED_REJECTED", "EMBEDDED_REPLAY_RECLAIMED"] as const;
 
 function scalar(value: ColValue, allowPending = false): Call.Scalar {
   if (pendingColumn(value)) {

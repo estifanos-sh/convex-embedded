@@ -242,13 +242,16 @@ export class Commit {
         "Embedded commit carries too many merge effects.",
       );
     const targets = new Set<string>();
-    for (const [ordinal, insert] of request.settlement.inserts.entries()) {
-      if (insert.ordinal !== ordinal) {
+    let previous = -1;
+    for (const insert of request.settlement.inserts) {
+      // The device inserts the run made a row for: a subset of its ordinals, ascending.
+      if (!Number.isInteger(insert.ordinal) || insert.ordinal <= previous) {
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
-          "merge settlement insert ordinals must match their array positions.",
+          "merge settlement insert ordinals must ascend.",
         );
       }
+      previous = insert.ordinal;
       const target = JSON.stringify([insert.table, insert.id]);
       if (targets.has(target))
         throw hostedError(

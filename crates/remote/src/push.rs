@@ -462,7 +462,6 @@ impl PushOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectionCode {
     Rejected,
-    Divergence,
     Inadmissible(storage::Refusal),
     /// Not a hosted verdict: the deployment refused a replay it had already settled and
     /// reclaimed, and the replica settles it without knowing the outcome.
@@ -474,7 +473,6 @@ impl RejectionCode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Rejected => "EMBEDDED_REJECTED",
-            Self::Divergence => "EMBEDDED_DIVERGENCE",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
             Self::Reclaimed => "EMBEDDED_REPLAY_RECLAIMED",
         }
@@ -485,7 +483,6 @@ impl RejectionCode {
     pub const fn rejection(self) -> storage::Rejection {
         match self {
             Self::Rejected => storage::Rejection::Rejected,
-            Self::Divergence => storage::Rejection::Divergence,
             Self::Inadmissible(refusal) => storage::Rejection::Inadmissible(refusal),
             Self::Reclaimed => storage::Rejection::Reclaimed,
         }
@@ -657,9 +654,6 @@ impl PushResponse {
         let verdict = match (outcome, failure.code.as_str(), &reason, refusal) {
             (PushOutcome::Rejected, "EMBEDDED_REJECTED", _, None) => {
                 PushVerdict::Rejected(RejectionCode::Rejected)
-            }
-            (PushOutcome::Rejected, "EMBEDDED_DIVERGENCE", _, None) => {
-                PushVerdict::Rejected(RejectionCode::Divergence)
             }
             (PushOutcome::Rejected, "EMBEDDED_INADMISSIBLE", _, Some(refusal)) => {
                 PushVerdict::Rejected(RejectionCode::Inadmissible(refusal))

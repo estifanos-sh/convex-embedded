@@ -248,6 +248,7 @@ fn settle(store: &EmbeddedStore, row: &str, typed: &Typed, applied: bool) {
     let outcome = if applied {
         RemoteSettlementOutcome::Applied {
             ids: Vec::new(),
+            dropped: Vec::new(),
             schedules: Vec::new(),
             committed_at: None,
             projections: Vec::new(),

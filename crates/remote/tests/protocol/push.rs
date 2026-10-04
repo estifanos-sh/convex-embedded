@@ -317,11 +317,6 @@ fn structured_push_failure_codes_decode_to_closed_verdicts() {
             "EMBEDDED_REJECTED",
             PushVerdict::Rejected(RejectionCode::Rejected),
         ),
-        (
-            "rejected",
-            "EMBEDDED_DIVERGENCE",
-            PushVerdict::Rejected(RejectionCode::Divergence),
-        ),
         ("rebase", "EMBEDDED_REBASE", PushVerdict::Rebase),
     ];
     for (outcome, code, expected) in cases {
@@ -345,7 +340,7 @@ fn a_rejection_reason_is_carried_bounded_and_only_for_rejections() {
     );
     let decoded = PushResponse::decode(&failure_response(
         "rejected",
-        &json!({ "code": "EMBEDDED_DIVERGENCE" }),
+        &json!({ "code": "EMBEDDED_REJECTED" }),
     ))
     .expect("a reason is optional");
     assert_eq!(decoded.reason, None);

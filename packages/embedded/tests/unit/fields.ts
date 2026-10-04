@@ -180,8 +180,11 @@ const lineageExample = async () => {
         ],
       },
       {
-        name: "noncanonical insert ordinal",
-        inserts: [{ ordinal: 1, table, id: rowId }],
+        name: "descending insert ordinals",
+        inserts: [
+          { ordinal: 1, table, id: rowId },
+          { ordinal: 0, table, id: `${rowId}2` },
+        ],
       },
     ],
     expected: {
@@ -1233,7 +1236,7 @@ describe("merge verification engine", () => {
       }
     }
   });
-  test("rejects ambiguous or noncanonical settlement insert ordinals atomically", async () => {
+  test("rejects ambiguous or unordered settlement insert ordinals atomically", async () => {
     const fixture = await lineageExample();
     const effect = {
       ...(await commitEffect({

@@ -19,7 +19,7 @@ import type { Installation } from "./installation";
 import { assertReplicated, replicatedRunQuery } from "./query";
 import {
   REPLAY_FIELD,
-  assertExpectedInserts,
+  matchInserts,
   assertWireAfterImages,
   replayFailureOf,
   identityAttribute,
@@ -167,13 +167,12 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           error instanceof Error ? error.message : String(error),
         );
       }
-      for (const insert of capture.inserts()) {
-        const lineage = replay.inserts[insert.ordinal]?.localId;
-        if (lineage !== undefined) capture.lineages.inserted(insert.table, insert.id, lineage);
+      const inserts = matchInserts(replay.mutationId, replay.inserts, capture.inserts());
+      for (const { table, id, localId } of inserts.taken) {
+        if (localId !== undefined) capture.lineages.inserted(table, id, localId);
       }
-      const verified = await effects
-        .initializers(capture.initializers())
-        .then(async () => await effects.finish());
+      const seeds = await effects.initializers(capture.initializers(), inserts);
+      const verified = await effects.finish();
       schedules.finish();
       uploads.finish();
       await revisions.finish();
@@ -183,12 +182,11 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const authoritative = changes.filter(
         (change) => !mergeOnlyRows.has(`${change.table}\u0000${change.rowId}`),
       );
-      assertExpectedInserts(replay.mutationId, replay.inserts, capture.inserts());
       const settlement = {
         mutationId,
         outcome: "applied" as const,
         result: result ?? null,
-        inserts: capture.inserts(),
+        inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
         schedules: schedules.list().map((id, ordinal) => ({ ordinal, id })),
         uploads: uploads.list().map((url, ordinal) => ({ ordinal, url })),
       };
@@ -216,7 +214,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
               ...(await untouched(ctx, installation, replay.afterImages, changes)),
             ],
             merge: effects.all(),
-            lineages: replay.inserts.flatMap(({ ordinal, localId }) =>
+            lineages: inserts.taken.flatMap(({ ordinal, localId }) =>
               localId === undefined ? [] : [{ ordinal, lineage: localId }],
             ),
           },
@@ -235,6 +233,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       // and throwing here rolls that commit back: a replay whose collaborative reads moved settles
       // as the rebase it is, and only one whose reads held is a group the device forged.
       if (!verified) throw effects.mismatch();
+      // A row the run made that no device seed names is the deployment's: it seeds the row as a
+      // hosted insert does, once the commit has recorded the lineage the row's fields are keyed by.
+      await new Edits(ctx, capture, installation).seed(seeds);
       await new Mirror(ctx, installation).write([...capture.initializers(), ...effects.all()]);
       return withCarriedEffectRows(replay.merge, committed);
     },

@@ -67,12 +67,12 @@ fn refused_behind_a_rerun(device: &mut Device, seq: i64, row: &str) {
     model
         .settlements
         .push_back(FunctionResult::ConvexError(ConvexError {
-            message: "EMBEDDED_DIVERGENCE failed the replicated mutation".to_owned(),
-            data: settlement_error("EMBEDDED_DIVERGENCE"),
+            message: "EMBEDDED_REJECTED failed the replicated mutation".to_owned(),
+            data: settlement_error("EMBEDDED_REJECTED"),
         }));
     model
         .settlements
-        .push_back(rejected_push_result(&id, "EMBEDDED_DIVERGENCE"));
+        .push_back(rejected_push_result(&id, "EMBEDDED_REJECTED"));
     model.offline = true;
     let group = model.rows.get(row).map_or(0, |held| held.group);
     model.write(row, Some(Row::new(group, "refused")));

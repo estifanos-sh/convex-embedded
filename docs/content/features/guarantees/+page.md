@@ -25,8 +25,8 @@ durable rows. `store.mutation().disposition(id)` reads it after any restart.
 
 The edges are: accept (memory only), commit (one transaction holds the rows, the record, the field
 groups, and the envelope), replay rotation, applied settlement, rejecting settlement, failure, and
-reclamation. A rejecting settlement records its closed code (`EMBEDDED_REJECTED`,
-`EMBEDDED_DIVERGENCE`, or `EMBEDDED_INADMISSIBLE`; never application text) in the
+reclamation. A rejecting settlement records its closed code (`EMBEDDED_REJECTED`
+or `EMBEDDED_INADMISSIBLE`; never application text) in the
 same transaction that re-roots the lost rows and marks the field groups `Rejected`. A same-id retry
 then fails with an `EmbeddedError` (`MutationRejectedError`) whose `code` is that code. If an envelope disagrees with its record, the read fails as an incompatible store
 (`EMBEDDED_STORAGE`) instead of guessing.

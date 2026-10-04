@@ -13,7 +13,7 @@ import componentSchema from "../../src/component/schema";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
-import { component } from "./component";
+import { child, component } from "./component";
 
 /**
  * A notes app whose one replicated write sets a field of a row unless the row is locked, so a
@@ -59,6 +59,44 @@ export const touch = embedded.replicated.mutation({
     if (row === null) await ctx.db.insert("cards", { title: "gone" });
     else await ctx.db.patch(id, { b: row.b + 1 });
     return null;
+  },
+});
+
+/**
+ * Files `notes` notes and `cards` cards titled `title`: a device whose run read other rows files
+ * other rows, so its replay carries inserts the deployment's run does not make, or makes more of.
+ */
+export const file = embedded.replicated.mutation({
+  args: { notes: v.number(), cards: v.number(), title: v.string() },
+  handler: async (ctx, args) => {
+    for (let index = 0; index < args.notes; index += 1)
+      await ctx.db.insert("notes", { a: index, b: 0, locked: false });
+    for (let index = 0; index < args.cards; index += 1)
+      await ctx.db.insert("cards", { title: args.title });
+    return null;
+  },
+});
+
+/** Every note and card the deployment holds, each card with its title and lineage id. */
+export const held = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const notes = (await ctx.db.query("notes").collect()).map((row) => row._id as string);
+    const cards = (await ctx.db.query("cards").collect()).map((row) => row._id as string);
+    const values = (await ctx.runQuery(child<"query">("protocol/materialize"), {
+      rows: cards.map((rowId) => ({ table: "cards", rowId, fields: ["title"] })),
+    })) as Array<{ values: { title?: string } }>;
+    const lineages = (await ctx.runQuery(child<"query">("protocol/lineages"), {
+      rows: cards.map((id) => ({ table: "cards", id })),
+    })) as string[];
+    return {
+      notes,
+      cards: cards.map((id, index) => ({
+        id,
+        title: values[index]?.values.title ?? "",
+        lineage: lineages[index],
+      })),
+    };
   },
 });
 

@@ -250,6 +250,9 @@ pub struct RemoteSettlementWrite {
 pub enum RemoteSettlementOutcome {
     Applied {
         ids: Vec<RemoteIdMapping>,
+        /// The rows this mutation inserted that the deployment's run did not make: the device
+        /// drops each in the settling transaction.
+        dropped: Vec<RemoteRowTarget>,
         schedules: Vec<RemoteScheduleMapping>,
         projections: Vec<AuthoritativeRow>,
         merge: Vec<super::mutation::MergeRemoteWrite>,
@@ -270,7 +273,6 @@ pub enum RemoteSettlementOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
     Rejected,
-    Divergence,
     /// The field refused the append, by the admission law it names.
     Inadmissible(merge::Refusal),
     /// The deployment had already settled and reclaimed it, so its outcome is not known here:
@@ -283,7 +285,6 @@ impl Rejection {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Rejected => "EMBEDDED_REJECTED",
-            Self::Divergence => "EMBEDDED_DIVERGENCE",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
             Self::Reclaimed => "EMBEDDED_REPLAY_RECLAIMED",
         }

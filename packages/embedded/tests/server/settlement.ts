@@ -4,19 +4,18 @@ import { expect, test, vi } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { record } from "../../src/lib/record";
-import { REPLAY_FIELD } from "../../src/server/replay";
 import { settings } from "../testkit/merge/history";
 import { Notes } from "../testkit/notes";
 
 vi.setConfig({ testTimeout: 600_000 });
 
 /**
- * One replica's replays of a write, some carrying an insert the deployment's run never makes,
- * pushed in order, retried, and called directly, against a model: a replay whose carried inserts
- * diverge fails every direct call and records nothing, and settles through the push endpoint as
- * `EMBEDDED_DIVERGENCE` on its first answer; any other applies; a retry answers the first
- * settlement, with the rows it names as they stand now, and runs nothing; and the row ends as the
- * applied replays left it.
+ * One replica's replay of a write that inserts rows, where the device's run inserted other rows
+ * than the deployment's: more, fewer, or of another table. The deployment's run wins: within each
+ * table the device's inserts take the run's rows in order, a device row the run did not make is
+ * named by no insert (the device drops it), and every row the run made is the deployment's, its
+ * collaborative fields seeded by the deployment and named by its own id unless a device insert it
+ * took names it by the device's.
  */
 
 const runtime = {
@@ -25,14 +24,20 @@ const runtime = {
   contractId: CURRENT_WIRE_CONTRACT_ID,
 };
 
-async function request(id: string, index: number, diverges: boolean) {
-  const mutationId = `ada:${index}`;
+type Table = "notes" | "cards";
+
+function local(table: Table, ordinal: number): string {
+  return `${table}|${(ordinal + 1).toString(16).padStart(32, "0")}`;
+}
+
+function request(tables: readonly Table[], args: { notes: number; cards: number; title: string }) {
+  const mutationId = "ada:0";
   return {
     kind: "mutation" as const,
-    functionName: "notes:set",
-    args: { id, field: "a", value: index + 1 },
+    functionName: "notes:file",
+    args,
     replicaId: "1".padStart(32, "0"),
-    commitSeq: BigInt(index + 1),
+    commitSeq: 1n,
     consumedSeq: 0n,
     mutationId,
     replayId: mutationId,
@@ -40,7 +45,12 @@ async function request(id: string, index: number, diverges: boolean) {
     runtime,
     mutationTime: 1,
     randomSeed: "seed",
-    inserts: diverges ? [{ mutationId, ordinal: 0, table: "notes" }] : [],
+    inserts: tables.map((table, ordinal) => ({
+      mutationId,
+      ordinal,
+      table,
+      localId: local(table, ordinal),
+    })),
     reads: [],
     schedules: [],
     uploads: [],
@@ -56,60 +66,40 @@ function verdict(settlement: unknown): unknown {
   return rest;
 }
 
-test("a replay whose carried inserts the deployment never makes settles as a divergence once", async () => {
+type Held = { notes: string[]; cards: Array<{ id: string; title: string; lineage: string }> };
+
+test("a replay's inserts take the deployment's run's rows table by table, in order, and the run wins", async () => {
   await hegel.testAsync(async (tc) => {
     const notes = new Notes();
-    const id = await notes.run<string>("notes:seed", {});
-    const length = tc.draw(gs.integers({ minValue: 1, maxValue: 6 }));
-    const diverges = Array.from({ length }, () => tc.draw(gs.booleans()));
-    const settlements = new Map<number, unknown>();
-    let pushed = 0;
-    let a = 0;
-    const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 16 }));
-    for (let step = 0; step < steps || pushed < length; step += 1) {
-      const kind =
-        step >= steps ? "push" : tc.draw(gs.sampledFrom(["push", "retry", "direct"] as const));
-      if (kind === "push" && pushed < length) {
-        const index = pushed;
-        pushed += 1;
-        const settled = await notes.run(
-          "notes:push",
-          { request: await request(id, index, diverges[index] === true) },
-          "ada",
-        );
-        expect(settled).toMatchObject(
-          diverges[index] === true
-            ? { outcome: "rejected", error: { code: "EMBEDDED_DIVERGENCE" } }
-            : { outcome: "applied" },
-        );
-        if (diverges[index] !== true) a = index + 1;
-        settlements.set(index, settled);
-      } else if (kind === "retry" && pushed > 0) {
-        const index = tc.draw(gs.integers({ minValue: 0, maxValue: pushed - 1 }));
-        const retried = await notes.run(
-          "notes:push",
-          { request: await request(id, index, diverges[index] === true) },
-          "ada",
-        );
-        expect(verdict(retried)).toEqual(verdict(settlements.get(index)));
-      } else if (kind === "direct") {
-        const index = tc.draw(gs.integers({ minValue: 0, maxValue: Math.min(pushed, length - 1) }));
-        const {
-          kind: _kind,
-          functionName: _name,
-          args,
-          ...replay
-        } = await request(id, index, diverges[index] === true);
-        const call = notes.run("notes:set", { ...args, [REPLAY_FIELD]: replay }, "ada");
-        if (diverges[index] === true) await expect(call).rejects.toThrow("EMBEDDED_DIVERGENCE");
-        else if (settlements.has(index)) await expect(call).rejects.toThrow("EMBEDDED_DUPLICATE");
-        else {
-          settlements.set(index, await call);
-          a = index + 1;
-          pushed += 1;
-        }
-      }
-      expect(await notes.run("notes:read", { id })).toMatchObject({ a });
+    const tables = tc.draw(gs.arrays(gs.sampledFrom(["notes", "cards"] as const), { maxSize: 4 }));
+    const args = {
+      notes: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })),
+      cards: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })),
+      title: tc.draw(gs.sampledFrom(["", "filed"])),
+    };
+    const settled = await notes.run("notes:push", { request: request(tables, args) }, "ada");
+    expect(settled).toMatchObject({ outcome: "applied" });
+    const held = await notes.run<Held>("notes:held", {});
+    expect(held.notes).toHaveLength(args.notes);
+    expect(held.cards).toHaveLength(args.cards);
+    const made: Record<Table, string[]> = {
+      notes: held.notes,
+      cards: held.cards.map(({ id }) => id),
+    };
+    const taken: Record<Table, number> = { notes: 0, cards: 0 };
+    const expected: Array<{ ordinal: number; table: Table; id: string }> = [];
+    for (const [ordinal, table] of tables.entries()) {
+      const id = made[table][taken[table]];
+      taken[table] += 1;
+      if (id !== undefined) expected.push({ ordinal, table, id });
     }
+    expect(record(settled)?.inserts).toEqual(expected);
+    for (const card of held.cards) {
+      expect(card.title).toBe(args.title);
+      const took = expected.find(({ id }) => id === card.id);
+      expect(card.lineage).toBe(took === undefined ? card.id : local("cards", took.ordinal));
+    }
+    const retried = await notes.run("notes:push", { request: request(tables, args) }, "ada");
+    expect(verdict(retried)).toEqual(verdict(settled));
   }, settings(40));
 });

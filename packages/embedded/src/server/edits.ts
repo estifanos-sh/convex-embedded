@@ -114,13 +114,34 @@ export class Edits {
     return [...this.#edits.values()].flatMap(({ at, editor }) => (editor.empty ? [] : [at]));
   }
 
+  /**
+   * Authors every collaborative write the mutation made. A row this mutation inserted seeds each
+   * field it names: the seed is the diff from the empty field, authored as any later patch is.
+   */
   async author(): Promise<void> {
-    // A row this mutation inserted seeds each field it names: the seed is the diff from the
-    // empty field, authored as any later patch of it is.
-    const seeds = this.capture
-      .initializers()
-      .map(({ table, rowId, field, value }) => ({ table, id: rowId, field, value }));
-    for (const { table, id, field, value: written } of [...seeds, ...this.capture.merged()]) {
+    await this.#write(this.#seeds(this.capture.initializers()));
+    await this.#write(this.capture.merged());
+    await this.#commit();
+  }
+
+  /** Seeds the fields of rows this mutation inserted, each from the empty field. */
+  async seed(
+    seeds: ReadonlyArray<{ table: string; rowId: string; field: string; value: unknown }>,
+  ): Promise<void> {
+    await this.#write(this.#seeds(seeds));
+    await this.#commit();
+  }
+
+  #seeds(
+    seeds: ReadonlyArray<{ table: string; rowId: string; field: string; value: unknown }>,
+  ): Array<{ table: string; id: string; field: string; value: unknown }> {
+    return seeds.map(({ table, rowId, field, value }) => ({ table, id: rowId, field, value }));
+  }
+
+  async #write(
+    writes: ReadonlyArray<{ table: string; id: string; field: string; value: unknown }>,
+  ): Promise<void> {
+    for (const { table, id, field, value: written } of writes) {
       const declared = this.installation.mergeFields.get(table)?.get(field);
       if (declared === undefined) continue;
       // The handler wrote hosted ids; the group names each row by its lineage id.
@@ -138,6 +159,10 @@ export class Edits {
       this.#edits.set(key, { at, editor });
       await hostedWrite(() => new Patch(editor).write(diff));
     }
+  }
+
+  /** Authors each edited field's group under its hosted writer, in the mutation's transaction. */
+  async #commit(): Promise<void> {
     for (const { at, editor } of this.#edits.values()) {
       const group = editor.scope?.group;
       if (editor.empty || group === undefined) continue;

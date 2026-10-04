@@ -128,7 +128,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:67bc59874a2b5d442e2fac508e163dd02cdc3c04a496ad339bde53f1a71cf74b";
+                  contractId: "sha256:e60cf0ac6c0c5f779dcc7708f54d0c70cb6196c8f503af4ffc9ac2443194968f";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -180,17 +180,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:67bc59874a2b5d442e2fac508e163dd02cdc3c04a496ad339bde53f1a71cf74b";
+                  contractId: "sha256:e60cf0ac6c0c5f779dcc7708f54d0c70cb6196c8f503af4ffc9ac2443194968f";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
                 settlement:
                   | {
                       error:
-                        | {
-                            code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
-                            reason?: string;
-                          }
+                        | { code: "EMBEDDED_REJECTED"; reason?: string }
                         | {
                             code: "EMBEDDED_INADMISSIBLE";
                             refusal:
@@ -293,10 +290,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | { op: "del"; plainHash: string; rowId: string; table: string }
             >;
             error:
-              | {
-                  code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
-                  reason?: string;
-                }
+              | { code: "EMBEDDED_REJECTED"; reason?: string }
               | {
                   code: "EMBEDDED_INADMISSIBLE";
                   refusal:
@@ -500,7 +494,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:67bc59874a2b5d442e2fac508e163dd02cdc3c04a496ad339bde53f1a71cf74b";
+            contractId: "sha256:e60cf0ac6c0c5f779dcc7708f54d0c70cb6196c8f503af4ffc9ac2443194968f";
             moduleGraphHash: string;
             schemaHash: string;
           };

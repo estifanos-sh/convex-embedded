@@ -513,8 +513,8 @@ mod tests {
             settlements: vec![RemoteMutationSettlement {
                 mutation_id: "m".to_owned(),
                 function: "documents:write".to_owned(),
-                outcome: RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Divergence),
-                cause: Some(super::RemoteMutationCause::new(None, "diverged")),
+                outcome: RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Rejected),
+                cause: Some(super::RemoteMutationCause::new(None, "refused")),
                 retained_revisions: vec![storage::RetainedRevision {
                     table: "documents".to_owned(),
                     local_document_id: "documents|local".to_owned(),
@@ -533,8 +533,8 @@ mod tests {
                 "mutationId": "m",
                 "functionName": "documents:write",
                 "outcome": "rejected",
-                "code": "EMBEDDED_DIVERGENCE",
-                "cause": { "message": "diverged" },
+                "code": "EMBEDDED_REJECTED",
+                "cause": { "message": "refused" },
                 "retainedRevisions": [{ "table": "documents", "id": "documents|local", "revId": "rev:archived" }],
             })
         );

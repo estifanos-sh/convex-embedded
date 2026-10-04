@@ -223,7 +223,7 @@ function settlement<Fields extends PropertyValidators>(fields: Fields) {
       outcome: v.literal("rejected"),
       error: v.union(
         v.object({
-          code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_DIVERGENCE")),
+          code: v.literal("EMBEDDED_REJECTED"),
           /** Bounded diagnostic text; the durable disposition is the code alone. */
           reason: v.string().optional(),
         }),

@@ -14,19 +14,18 @@ import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define"
 import { readWitnessValidator } from "./witness";
 import { revisionValidator } from "../contract/revision";
 import { WIRE_REASON_CHARS } from "../contract/generated";
+import { hostedError } from "../lib/error";
 
 /** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
 export const REPLAY_FIELD = "embeddedReplay";
 const REJECTION_REASON_MAX = WIRE_REASON_CHARS;
 const REPLAY_FAILURE_CODES = [
   "EMBEDDED_REBASE",
-  "EMBEDDED_DIVERGENCE",
   "EMBEDDED_REJECTED",
   "EMBEDDED_INADMISSIBLE",
 ] as const;
 const REPLAY_FAILURE_MESSAGES: Record<ReplayFailureCode, string> = {
   EMBEDDED_REBASE: "An authoritative merge dependency advanced after the local mutation ran.",
-  EMBEDDED_DIVERGENCE: "The authoritative mutation result diverged from the local mutation result.",
   EMBEDDED_REJECTED: "The authoritative mutation rejected the optimistic local write.",
   EMBEDDED_INADMISSIBLE:
     "The authoritative field refused a merge group the local mutation authored.",
@@ -190,26 +189,45 @@ export function assertWireAfterImages(
   }
 }
 
-export function assertExpectedInserts(
+/** The device's inserts as the deployment's run settles them. */
+export type InsertMatch = {
+  /** Each device insert the run made a row for, by the device's ordinal. */
+  readonly taken: ReadonlyArray<{ ordinal: number; table: string; id: string; localId?: string }>;
+  /** The local id of each device insert the run made no row for: the device drops that row. */
+  readonly dropped: ReadonlySet<string>;
+};
+
+/**
+ * Matches the device's inserts to the run's: within each table the device's take the run's in
+ * order. The run wins, so a device insert left over names a row the deployment never made, and a
+ * run insert left over is the deployment's own row, which reaches every device by sync.
+ */
+export function matchInserts(
   mutationId: string,
   expected: ReplayRequest["inserts"],
-  actual: Array<{ ordinal: number; table: string; id: string }>,
-): void {
+  actual: ReadonlyArray<{ table: string; id: string }>,
+): InsertMatch {
   if (
-    expected.length !== actual.length ||
-    expected.some(
-      (insert, index) =>
-        insert.mutationId !== mutationId ||
-        insert.ordinal !== index ||
-        insert.table !== actual[index]?.table,
-    )
-  ) {
-    throw replayFailure(
-      "EMBEDDED_DIVERGENCE",
-      [],
-      "The authoritative run's inserts do not match the insert references the replay carried.",
+    expected.some((insert, index) => insert.mutationId !== mutationId || insert.ordinal !== index)
+  )
+    throw hostedError(
+      "EMBEDDED_INVALID_ARGUMENT",
+      "A replay's inserts must be its own mutation's ordinals, in order.",
     );
+  const made = new Map<string, string[]>();
+  for (const { table, id } of actual) made.set(table, [...(made.get(table) ?? []), id]);
+  const next = new Map<string, number>();
+  const taken: Array<{ ordinal: number; table: string; id: string; localId?: string }> = [];
+  const dropped = new Set<string>();
+  for (const { ordinal, table, localId } of expected) {
+    const index = next.get(table) ?? 0;
+    next.set(table, index + 1);
+    const id = made.get(table)?.[index];
+    if (id !== undefined)
+      taken.push({ ordinal, table, id, ...(localId === undefined ? {} : { localId }) });
+    else if (localId !== undefined) dropped.add(localId);
   }
+  return { taken, dropped };
 }
 
 export async function identityAttribute(

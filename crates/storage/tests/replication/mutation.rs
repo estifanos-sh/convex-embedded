@@ -301,6 +301,7 @@ fn a_settlement_under_a_later_local_edit_records_the_server_base() {
             now_ms: 7,
             outcome: RemoteSettlementOutcome::Applied {
                 ids: Vec::new(),
+                dropped: Vec::new(),
                 schedules: Vec::new(),
                 committed_at: None,
                 projections: vec![AuthoritativeRow {
@@ -753,6 +754,7 @@ fn settle_restore(store: &EmbeddedStore, seq: i64, committed: Option<i64>) {
     let outcome = match committed {
         Some(at) => RemoteSettlementOutcome::Applied {
             ids: Vec::new(),
+            dropped: Vec::new(),
             schedules: Vec::new(),
             committed_at: Some(f64::from(u32::try_from(at).unwrap_or(0))),
             projections: Vec::new(),
@@ -894,10 +896,9 @@ fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let rejection = [
             Rejection::Rejected,
-            Rejection::Divergence,
             Rejection::Inadmissible(storage::Refusal::TargetNotLive),
             Rejection::Reclaimed,
-        ][tc.draw(hegel::generators::integers::<usize>().max_value(3))];
+        ][tc.draw(hegel::generators::integers::<usize>().max_value(2))];
         let title = tc.draw(hegel::generators::text().alphabet("abcxyz 01").max_size(8));
         let later = tc.draw(hegel::generators::booleans());
         let with_table = tc.draw(hegel::generators::booleans());
@@ -1041,6 +1042,7 @@ fn settle_applied(store: &EmbeddedStore, mutation_id: &str, seq: i64, row: Autho
             now_ms: 7,
             outcome: RemoteSettlementOutcome::Applied {
                 ids: Vec::new(),
+                dropped: Vec::new(),
                 schedules: Vec::new(),
                 committed_at: row.logical_clock,
                 projections: vec![row],

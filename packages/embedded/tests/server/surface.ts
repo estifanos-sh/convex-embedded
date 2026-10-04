@@ -2400,7 +2400,7 @@ describe("server surface", () => {
     };
     const errors = [
       { outcome: "rebase", error: { code: "EMBEDDED_REBASE" } },
-      { outcome: "rejected", error: { code: "EMBEDDED_DIVERGENCE", reason: "raw" } },
+      { outcome: "rejected", error: { code: "EMBEDDED_REJECTED", reason: "raw" } },
       { outcome: "rejected", error: { code: "EMBEDDED_REJECTED" } },
     ];
 

@@ -48,8 +48,6 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_INVARIANT: "an internal engine or binding assumption broke; this is a bug",
   EMBEDDED_DEFINITION: "a schema or function definition is invalid, or could not be bundled",
   EMBEDDED_REJECTED: "the application's own handler refused the write on the deployment",
-  EMBEDDED_DIVERGENCE:
-    "the deployment's run of the write returned another result than the device's",
   EMBEDDED_INADMISSIBLE: "the field refused an append, with the admission law it broke",
   EMBEDDED_REBASE: "the write stands on history the deployment has not applied yet",
   EMBEDDED_REPLAY_RECLAIMED: "the deployment already settled and reclaimed the write",
@@ -316,7 +314,6 @@ export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, 
 
 /** The closed code a deployment settled a local write with instead of applying it. */
 export type MutationRejection =
-  | "EMBEDDED_DIVERGENCE"
   | "EMBEDDED_REPLAY_RECLAIMED"
   | "EMBEDDED_INADMISSIBLE"
   | "EMBEDDED_REJECTED";
@@ -332,9 +329,7 @@ export class MutationRejectedError extends EmbeddedError {
   constructor(mutationId: string, recorded: string | undefined) {
     const [code, named] = (recorded ?? "").split(":");
     const rejection: MutationRejection =
-      code === "EMBEDDED_DIVERGENCE" ||
-      code === "EMBEDDED_REPLAY_RECLAIMED" ||
-      code === "EMBEDDED_INADMISSIBLE"
+      code === "EMBEDDED_REPLAY_RECLAIMED" || code === "EMBEDDED_INADMISSIBLE"
         ? code
         : "EMBEDDED_REJECTED";
     const refusal =

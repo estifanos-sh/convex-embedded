@@ -12,7 +12,7 @@ import type { Value } from "convex/values";
 import { MemberSchema } from "../merge/member";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import type { Capture } from "./capture";
-import { convexErrorData, replayFailure } from "./replay";
+import { convexErrorData, replayFailure, type InsertMatch } from "./replay";
 import type { MergeFields } from "./define";
 import type { Installation } from "./installation";
 import type { MergeField } from "../schema/define";
@@ -49,6 +49,8 @@ export class EffectCursor {
   readonly #carried = new Map<string, Carried>();
   /** The editor a revision restore authored a carried group through, by the field it edits. */
   private readonly mergeFields: MergeFields;
+  /** The seeds of device rows the deployment's run did not make, which commit nothing. */
+  readonly #dropped = new Set<MergeEffect>();
   /** The first carried effect found wrong: the replay fails on it, whatever the handler did. */
   #fault: ConvexError<{ code: string; message: string }> | undefined;
 
@@ -69,7 +71,9 @@ export class EffectCursor {
   }
 
   all(): MergeEffect[] {
-    return this.effects.map((effect) => this.hosted(effect));
+    return this.effects
+      .filter((effect) => !this.#dropped.has(effect))
+      .map((effect) => this.hosted(effect));
   }
 
   /** Whether a carried group edits the field: the replay reads it at the group's cut, unwitnessed. */
@@ -77,9 +81,20 @@ export class EffectCursor {
     return this.#carried.has(JSON.stringify([table, rowId, field]));
   }
 
+  /**
+   * Binds each carried seed to the row the deployment's run inserted for it, and answers the
+   * seeds the deployment authors itself: each field of a row the run made that no carried seed
+   * names. A seed of a row the run did not make is dropped with that row.
+   */
   async initializers(
     values: Array<{ table: string; rowId: string; field: string; value: unknown }>,
-  ): Promise<void> {
+    inserts: InsertMatch,
+  ): Promise<Array<{ table: string; rowId: string; field: string; value: unknown }>> {
+    for (const { id, localId } of inserts.taken) {
+      if (localId === undefined) continue;
+      this.rowBindings.set(localId, id);
+      this.boundRows.add(id);
+    }
     const pending = new Map<string, Array<{ rowId: string; fields: Map<string, unknown> }>>();
     for (const value of values) {
       if (this.operated.has(`${value.table}\u0000${value.rowId}\u0000${value.field}`)) continue;
@@ -93,6 +108,11 @@ export class EffectCursor {
       pending.set(value.table, rows);
     }
     for (const effect of this.initializerEffects) {
+      if (inserts.dropped.has(effect.rowId)) {
+        this.initialized += 1;
+        this.#dropped.add(effect);
+        continue;
+      }
       const rows = pending.get(effect.table) ?? [];
       const bound = this.rowBindings.get(effect.rowId);
       const row = bound === undefined ? rows[0] : rows.find((entry) => entry.rowId === bound);
@@ -114,11 +134,11 @@ export class EffectCursor {
       this.initialized += 1;
       await this.capture.writeMerge(this.hosted(effect));
     }
-    for (const rows of pending.values()) {
-      if (rows.length > 0) {
-        throw refused("A collaborative insert carried no merge initializer for one of its fields.");
-      }
-    }
+    return [...pending].flatMap(([table, rows]) =>
+      rows.flatMap(({ rowId, fields }) =>
+        [...fields].map(([field, value]) => ({ table, rowId, field, value })),
+      ),
+    );
   }
 
   /** Throws the carried effect found wrong, if any: a protocol fault, never a rejection. */

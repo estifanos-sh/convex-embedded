@@ -24,6 +24,7 @@ struct Validated {
     envelope: Arc<PushEnvelope>,
     response: PushResponse,
     ids: Vec<storage::RemoteIdMapping>,
+    dropped: Vec<storage::RemoteRowTarget>,
     schedules: Vec<storage::RemoteScheduleMapping>,
     projections: Vec<AuthoritativeRow>,
 }
@@ -41,7 +42,7 @@ fn validate(
             "remote push settlement mutation ID does not match its queued envelope",
         ));
     }
-    let ids = validate_insert_settlement(&queued, &response)?;
+    let (ids, dropped) = validate_insert_settlement(&queued, &response)?;
     let schedules = validate_schedule_settlement(&queued, &response)?
         .into_iter()
         .map(|(local_id, server_id)| storage::RemoteScheduleMapping {
@@ -60,6 +61,7 @@ fn validate(
         envelope,
         response,
         ids,
+        dropped,
         schedules,
         projections,
     })
@@ -86,6 +88,7 @@ impl PushLane {
             envelope,
             response,
             ids,
+            dropped,
             schedules,
             projections,
         } = session
@@ -110,6 +113,7 @@ impl PushLane {
         let outcome = match response_outcome {
             PushOutcome::Applied => storage::RemoteSettlementOutcome::Applied {
                 ids,
+                dropped,
                 schedules,
                 projections,
                 merge: applied_merge_writes(&queued, &envelope, &response)?,
@@ -605,10 +609,13 @@ fn settled_in_order<'a, D, S>(
     Ok(settled)
 }
 
+/// The deployment's run wins on inserts: an applied settlement names, by the device's ordinal and
+/// in ascending order, each insert the run made a row for, and the device binds each to its hosted
+/// id. Every insert it leaves out names a row the run did not make, which the device drops.
 fn validate_insert_settlement(
     envelope: &PushEnvelope,
     response: &crate::push::PushResponse,
-) -> RemoteResult<Vec<storage::RemoteIdMapping>> {
+) -> RemoteResult<(Vec<storage::RemoteIdMapping>, Vec<storage::RemoteRowTarget>)> {
     if envelope.inserts.len() != envelope.id_allocations.len() {
         return Err(RemoteError::protocol(
             "queued push insert declarations do not match its local ID allocations",
@@ -621,23 +628,35 @@ fn validate_insert_settlement(
             ));
         }
     }
-    let settled = settled_in_order(
-        envelope,
-        &envelope.inserts,
-        &response.inserts,
-        response.outcome() == PushOutcome::Applied,
-        "inserts",
-        |insert| (insert.mutation_id.as_str(), insert.ordinal),
-        |settled| settled.ordinal,
-    )?;
-    let mut mappings = Vec::with_capacity(settled.len());
-    for (ordinal, settled) in settled.iter().enumerate() {
-        if settled.table != envelope.inserts[ordinal].table || settled.id.is_empty() {
+    for (expected, reference) in envelope.inserts.iter().enumerate() {
+        if reference.mutation_id != envelope.mutation_id || reference.ordinal != expected {
             return Err(RemoteError::protocol(
-                "applied push inserts must match their declarations in ordinal order",
+                "queued push inserts must be contiguous ordinals owned by the mutation",
             ));
         }
-        if response.inserts[..ordinal]
+    }
+    if response.outcome() != PushOutcome::Applied {
+        if !response.inserts.is_empty() {
+            return Err(RemoteError::protocol(
+                "a non-applied push settlement cannot contain hosted inserts",
+            ));
+        }
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut mappings = Vec::with_capacity(response.inserts.len());
+    let mut taken = vec![false; envelope.inserts.len()];
+    let mut previous = None;
+    for (index, settled) in response.inserts.iter().enumerate() {
+        let declared = envelope.inserts.get(settled.ordinal);
+        if previous.is_some_and(|previous| settled.ordinal <= previous)
+            || declared.is_none_or(|declared| declared.table != settled.table)
+            || settled.id.is_empty()
+        {
+            return Err(RemoteError::protocol(
+                "applied push inserts must name declared ordinals in ascending order",
+            ));
+        }
+        if response.inserts[..index]
             .iter()
             .any(|prior| prior.table == settled.table && prior.id == settled.id)
         {
@@ -645,13 +664,27 @@ fn validate_insert_settlement(
                 "applied push contains a duplicate hosted insert ID",
             ));
         }
+        previous = Some(settled.ordinal);
+        taken[settled.ordinal] = true;
         mappings.push(storage::RemoteIdMapping {
             table: settled.table.clone(),
             server_document_id: settled.id.clone(),
-            local_document_id: envelope.id_allocations[ordinal].clone(),
+            local_document_id: envelope.id_allocations[settled.ordinal].clone(),
         });
     }
-    Ok(mappings)
+    let dropped = envelope
+        .inserts
+        .iter()
+        .zip(&envelope.id_allocations)
+        .zip(taken)
+        .filter(|(_, taken)| !taken)
+        .map(|((declared, local), _)| storage::RemoteRowTarget {
+            table: declared.table.clone(),
+            local_document_id: local.clone(),
+            retain: false,
+        })
+        .collect();
+    Ok((mappings, dropped))
 }
 
 fn validate_schedule_settlement(

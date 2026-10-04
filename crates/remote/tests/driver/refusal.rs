@@ -111,9 +111,9 @@ impl Hosted {
         }
         if matches!(drawn.kind, Kind::Refused) {
             if direct {
-                return failure("EMBEDDED_DIVERGENCE");
+                return failure("EMBEDDED_REJECTED");
             }
-            let refused = rejected_push_result(&id, "EMBEDDED_DIVERGENCE");
+            let refused = rejected_push_result(&id, "EMBEDDED_REJECTED");
             if let Some(arm) = self.arms.remove(&id) {
                 self.faults
                     .lock()
@@ -269,19 +269,14 @@ fn draw_queue(tc: &hegel::TestCase) -> Vec<Drawn> {
     queue
 }
 
-/// The code each replay settles with: a divergence for one refused on every run, a rejection for
-/// one naming a row whose insert settled without applying (it can never run on the deployment),
-/// and none for any other, which applies.
+/// The code each replay settles with: a rejection for one refused on every run, and for one
+/// naming a row whose insert settled without applying (it can never run on the deployment), and
+/// none for any other, which applies.
 fn expected(queue: &[Drawn]) -> Vec<Option<&'static str>> {
     let mut codes: Vec<Option<&'static str>> = Vec::with_capacity(queue.len());
     for drawn in queue {
-        let code = if drawn.names.is_some_and(|named| codes[named].is_some()) {
-            Some("EMBEDDED_REJECTED")
-        } else if matches!(drawn.kind, Kind::Refused) {
-            Some("EMBEDDED_DIVERGENCE")
-        } else {
-            None
-        };
+        let cascaded = drawn.names.is_some_and(|named| codes[named].is_some());
+        let code = (cascaded || matches!(drawn.kind, Kind::Refused)).then_some("EMBEDDED_REJECTED");
         codes.push(code);
     }
     codes
@@ -365,7 +360,8 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
         let hosted = hosted
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (index, code) in expected(&queue).into_iter().enumerate() {
+        let codes = expected(&queue);
+        for (index, code) in codes.iter().copied().enumerate() {
             let id = Drawn::id(index);
             assert_eq!(settled.get(&id).copied(), Some(code), "{id} of {queue:?}");
             let calls = hosted
@@ -374,9 +370,14 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
                 .filter(|(received, _, _)| *received == id)
                 .map(|(_, direct, _)| *direct)
                 .collect::<Vec<_>>();
+            // A replay refused on its own runs is sent and retried; one naming a row whose insert
+            // never applied is settled without being sent.
+            let cascaded = queue[index]
+                .names
+                .is_some_and(|named| codes[named].is_some());
             let sent = match code {
                 None => vec![true],
-                Some("EMBEDDED_DIVERGENCE") => vec![true, false],
+                Some(_) if !cascaded => vec![true, false],
                 Some(_) => Vec::new(),
             };
             assert_eq!(calls, sent, "{id} of {queue:?} went out as {calls:?}");

@@ -24,7 +24,6 @@ const ROWS: [&str; 2] = ["srv1", "srv2"];
 enum Verdict {
     Applied,
     Rejected,
-    Divergence,
 }
 
 #[derive(Clone, Copy, Debug, hegel::PrettyPrintable)]
@@ -182,11 +181,10 @@ impl Hosted {
                     applied(&mutation_id, &effects)
                 }
                 Verdict::Rejected => rejected_push_result(&mutation_id, "EMBEDDED_REJECTED"),
-                Verdict::Divergence => rejected_push_result(&mutation_id, "EMBEDDED_DIVERGENCE"),
             }
         };
         if direct && (!matches!(verdict, Verdict::Applied) || chained) {
-            return direct_failure(Self::failure(verdict));
+            return direct_failure("EMBEDDED_REJECTED");
         }
         if !matches!(verdict, Verdict::Applied) || chained {
             self.refused.extend(authored);
@@ -200,14 +198,6 @@ impl Hosted {
 impl Hosted {
     fn applied(&self, mutation_id: &str) -> bool {
         self.settled.contains_key(mutation_id) && !self.unapplied.contains(mutation_id)
-    }
-
-    /// The code the replicated mutation's own call fails with for a verdict it does not apply.
-    fn failure(verdict: Verdict) -> &'static str {
-        match verdict {
-            Verdict::Divergence => "EMBEDDED_DIVERGENCE",
-            Verdict::Applied | Verdict::Rejected => "EMBEDDED_REJECTED",
-        }
     }
 }
 
@@ -698,12 +688,7 @@ fn draw_history(tc: &hegel::TestCase) -> History {
         .max_size(12),
     );
     let mut history = History::new(faults.into());
-    let verdicts = vec![
-        Verdict::Applied,
-        Verdict::Applied,
-        Verdict::Rejected,
-        Verdict::Divergence,
-    ];
+    let verdicts = vec![Verdict::Applied, Verdict::Applied, Verdict::Rejected];
     let restored = tc.draw(gs::integers::<usize>().max_value(4));
     for _ in 0..restored {
         let row = tc.draw(gs::integers::<usize>().max_value(ROWS.len() - 1));

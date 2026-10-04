@@ -65,6 +65,8 @@ mod drain;
 mod exit;
 #[path = "driver/history.rs"]
 mod history;
+#[path = "driver/insert.rs"]
+mod insert;
 #[path = "driver/lane.rs"]
 mod lane;
 #[path = "driver/loss.rs"]
