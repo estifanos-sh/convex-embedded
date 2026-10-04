@@ -72,7 +72,12 @@ test("typing into a block costs the same reads and writes at 100 and 1,000 block
   }
 }, 600_000);
 
-/** Order pages hold about 32 items: 900 more blocks are about 29 more pages to read. */
+/**
+ * Order pages hold about 32 items: 900 more blocks are about 29 more pages to read. Bytes read are
+ * not gated yet: they still grow about 370 a block, since a page encodes about 130 bytes an item
+ * and one edit reads the order in more than one component call; a compact page encoding or one
+ * build per mutation waits on the component work in flight.
+ */
 const PAGES = Math.ceil(900 / 32);
 
 test("an order edit or a retitle reads the order a page at a time, never a read per block", async () => {
