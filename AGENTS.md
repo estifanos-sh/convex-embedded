@@ -1141,7 +1141,7 @@ one-word modules as `#[path = "<domain>/<name>.rs"] mod <name>;`, with shared he
 `tests/support/`. Every folder and file below `tests/` is one lowercase word named for what it
 tests, never for the tool that runs it (no `hegel_`, `_tests`, `test_`, underscores or hyphens);
 TypeScript test files follow the same rule. Release cost gates live in each crate's `bench`
-binary (`tool test rust --cost`), and process-exclusive gates in `bench` and `cost`.
+and `cost` binaries (`tool test rust --cost`), and process-exclusive gates in `bench` and `cost`.
 `tool check shape` enforces this (`.ast-grep/rules/no-test-module-file.yml`,
 `tools/src/tool/core/layout.py`, whose list of not-yet-moved paths, `tools/layout.json`, only shrinks and is read from the tree it checks).
 

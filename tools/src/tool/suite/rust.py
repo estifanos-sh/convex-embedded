@@ -22,7 +22,8 @@ class Rust:
     """
 
     SELECTION = ("--workspace", "--all-features", "--locked")
-    COST = ("bench",)
+    # Each crate's release-only gates: `bench`, and the `cost` gates a debug build ignores.
+    COST = ("bench", "cost")
     WHOLE = frozenset({"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"})
     LISTED = 20
 
