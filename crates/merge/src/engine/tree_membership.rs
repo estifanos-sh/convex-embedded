@@ -6,8 +6,10 @@
 //! first candidate, in descending priority, that the cycle law accepts: a candidate is refused
 //! when its node and parent are already joined by accepted placements of higher priority. That
 //! law is a priority-ordered greedy, so a change reaches only the forest trees it touches:
-//! - with no refusal anywhere in those trees, a new candidate that closes a cycle wins and the
-//!   lowest placement on the cycle loses, and the loser's own candidates are settled next;
+//! - when no refused candidate could be unblocked by the change (none in those trees, or none
+//!   whose refusal runs through the placement that moves), a new candidate that closes a cycle
+//!   wins and the lowest placement on the cycle loses, and the loser's own candidates are settled
+//!   next;
 //! - otherwise the greedy is rerun over those trees, grown by any tree it joins.
 //!
 //! A placement whose anchor is not a placement under the same parent anchors nothing and renders
@@ -685,7 +687,7 @@ impl Membership {
             self.refresh_demoted(node);
             return;
         }
-        if self.quiet(Parent::Node(node)) && self.quiet(parent) {
+        if (self.quiet(Parent::Node(node)) && self.quiet(parent)) || !self.unblocks(node) {
             self.settle_on(node, None);
         } else {
             let mut seeds = vec![node];
@@ -693,6 +695,75 @@ impl Membership {
                 seeds.push(parent);
             }
             self.rerun(&seeds);
+        }
+    }
+
+    /// Whether moving `node` can unblock a refused candidate. A candidate `(y → u)` was refused
+    /// because `u` was below `y` through placements of higher priority; taking `node` out from
+    /// under its ancestors can break that only when the path from `u` up to `y` runs through
+    /// `node`'s own placement: `y` above `node` and `u` at or below it. Joining `node` under a new
+    /// parent only adds paths, so it refuses nothing beyond the cycle it may close, which
+    /// [`Self::settle_on`] settles. Its cost is the ancestors' refused candidates times the depth.
+    fn unblocks(&mut self, node: usize) -> bool {
+        let mut cursor = node;
+        while let Parent::Node(above) = self.records[cursor].parent {
+            #[cfg(any(test, feature = "testkit"))]
+            {
+                self.cycles.steps += 1;
+            }
+            if self.records[above].insert.is_none() {
+                return false;
+            }
+            if self.records[above].demoted {
+                let refused: Vec<usize> = match &self.records[above].selected {
+                    Some(selected) => self.records[above]
+                        .candidates
+                        .range(selected..)
+                        .skip(1)
+                        .filter_map(|(_, (parent, _))| match parent {
+                            Parent::Node(target) => Some(*target),
+                            _ => None,
+                        })
+                        .collect(),
+                    None => self.records[above]
+                        .candidates
+                        .values()
+                        .filter_map(|(parent, _)| match parent {
+                            Parent::Node(target) => Some(*target),
+                            _ => None,
+                        })
+                        .collect(),
+                };
+                if refused
+                    .into_iter()
+                    .any(|target| self.below(target, node, above))
+                {
+                    return true;
+                }
+            }
+            cursor = above;
+        }
+        false
+    }
+
+    /// Whether `target` is `node` or below it, walking up from `target` no further than `stop`.
+    fn below(&mut self, target: usize, node: usize, stop: usize) -> bool {
+        let mut cursor = target;
+        loop {
+            #[cfg(any(test, feature = "testkit"))]
+            {
+                self.cycles.steps += 1;
+            }
+            if cursor == node {
+                return true;
+            }
+            if cursor == stop {
+                return false;
+            }
+            match self.records[cursor].parent {
+                Parent::Node(above) if self.records[above].insert.is_some() => cursor = above,
+                _ => return false,
+            }
         }
     }
 
@@ -736,6 +807,10 @@ impl Membership {
                 }
                 Some((priority, None)) => {
                     self.adopt(node, Some(priority));
+                    return;
+                }
+                Some((_, Some(loser))) if self.unblocks(loser) => {
+                    self.rerun(&[node, loser]);
                     return;
                 }
                 Some((priority, Some(loser))) => {
