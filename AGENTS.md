@@ -710,7 +710,10 @@ Plain fields are plain Convex. A device runs a mutation optimistically on what i
 replay re-runs the same handler on what the deployment holds; that run is the truth, so for plain
 fields the later sync wins unless the handler reads and decides. No plain read is witnessed: a
 replay that reads a range the device never fully held runs over the deployment's whole range. A
-replay the application's handler throws on is `EMBEDDED_REJECTED`. An applied settlement answers
+replay the application's handler throws on is `EMBEDDED_REJECTED`; a later offline write whose
+group descends from a group a refused write authored is `EMBEDDED_INADMISSIBLE` `contextMismatch`,
+since admission runs before the handler and the refused group is never placed
+(`tests/remote/divergence.ts`). An applied settlement answers
 every row the device's run wrote, and every row the deployment's run wrote that the device holds,
 as the deployment left it, and the device writes each over its optimistic write in the
 settlement's transaction, unless a later local write still stands on the row; a page that
