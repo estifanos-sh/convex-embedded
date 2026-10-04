@@ -12,7 +12,7 @@ import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
 import type { StoreSchema } from "../../src/storage/types";
-import { Host } from "../testkit/hosted";
+import { Host, logged } from "../testkit/hosted";
 import { delivery, settings } from "../testkit/merge/history";
 import { placement } from "../testkit/merge/placement";
 import { nativeModule, openNativeStore, pageWrite, type PulledField } from "../testkit/native";
@@ -149,7 +149,7 @@ class Deployment {
       const fields = new Fields(ctx);
       const field = await fields.read(this.at);
       if (field === null) throw new Error("the deployment holds no field");
-      return canonical((await fields.fold(field)).engine.materialize(this.kind));
+      return canonical((await logged(ctx, field._id)).materialize(this.kind));
     });
   }
 
@@ -195,9 +195,7 @@ class Deployment {
       return { ...page, checkpoint: null, effects, acceptedCursor: effects.at(-1)?.cursor };
     }
     const checkpointId = await this.host.convex.run(async (ctx) => {
-      const id =
-        ctx.db.normalizeId("blobs", checkpoint.id) ??
-        ctx.db.normalizeId("checkpoints", checkpoint.id);
+      const id = ctx.db.normalizeId("blobs", checkpoint.id);
       if (id === null) throw new Error("the manifest names no checkpoint");
       return id;
     });

@@ -68,44 +68,30 @@ export class Pull {
   }
 
   /**
-   * A checkpoint's chunks, then the effects past it: `cursor` names where the read is in that
-   * sequence, and `null` starts it. The checkpoint is named by its row, or by its state image's
-   * blob when it has one, which never changes. `stale` when either or its field has moved on.
+   * A state image's chunks, then the effects past its cut: `cursor` names where the read is in
+   * that sequence, and `null` starts it. The image is named by its blob, which never changes;
+   * `stale` when it or its field has moved on.
    */
-  async checkpoint(
-    request: FieldRequest & {
-      checkpointId: Id<"checkpoints"> | Id<"blobs">;
-      cursor: string | null;
-    },
-  ) {
+  async checkpoint(request: FieldRequest & { checkpointId: Id<"blobs">; cursor: string | null }) {
     const field = await this.#fields.read(request);
     if (!field || field.detached) return { kind: "stale" as const };
     const image = this.ctx.db.normalizeId("blobs", request.checkpointId);
-    const row = this.ctx.db.normalizeId("checkpoints", request.checkpointId);
     const checkpoint =
-      image !== null
-        ? await this.ctx.db
+      image === null
+        ? null
+        : await this.ctx.db
             .query("checkpoints")
             .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", image))
-            .first()
-        : row === null
-          ? null
-          : await this.ctx.db.get("checkpoints", row);
-    if (
-      !checkpoint ||
-      field._id !== checkpoint.fieldId ||
-      (image === null && checkpoint.image !== undefined)
-    )
+            .first();
+    const manifest = checkpoint === null ? undefined : Fields.manifest(checkpoint);
+    if (image === null || !checkpoint || field._id !== checkpoint.fieldId || !manifest)
       return { kind: "stale" as const };
-    const manifest = Fields.manifest(checkpoint);
-    const blobId = image ?? checkpoint.blobId;
-    const through = image === null ? checkpoint.throughCursor : checkpoint.image?.through;
     const cursor = request.cursor ?? "chunks:0";
     if (cursor.startsWith("chunks:")) {
       const ordinal = Number(cursor.slice("chunks:".length));
       if (!Number.isSafeInteger(ordinal) || ordinal < 0)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge checkpoint chunk cursor is invalid.");
-      const blob = await this.ctx.db.get("blobs", blobId);
+      const blob = await this.ctx.db.get("blobs", image);
       if (blob === null) return { kind: "stale" as const };
       const page = await new Blobs(this.ctx).slice(
         blob,
@@ -113,9 +99,9 @@ export class Pull {
         ordinal + MAX_PULL_CHECKPOINT_CHUNKS + 1,
       );
       const chunks = page.slice(0, MAX_PULL_CHECKPOINT_CHUNKS);
-      // Collection deletes a blob's row, then each base it stands on, before any of their chunks,
-      // over as many slices as it takes, so a slice that stops at a missing base or chunk is partly
-      // collected and reads as stale, never torn.
+      // Collection deletes a blob's row before any of its chunks, over as many slices as it
+      // takes, so a slice that stops at a missing chunk is partly collected and reads as stale,
+      // never torn.
       if (
         chunks.length !== Math.min(MAX_PULL_CHECKPOINT_CHUNKS, blob.chunks - ordinal) ||
         chunks.some((chunk, index) => chunk.ordinal !== ordinal + index)
@@ -133,7 +119,7 @@ export class Pull {
       };
     }
     const after = cursor.startsWith("effects:") ? cursor.slice("effects:".length) : cursor;
-    const floor = after === "" ? through : this.#cursor(after);
+    const floor = after === "" ? checkpoint.image?.through : this.#cursor(after);
     return {
       checkpoint: manifest,
       chunks: [],
@@ -199,6 +185,10 @@ export class Pull {
             return { ...address, lazy: true };
           }
           const checkpoint = await this.#fields.checkpoint(field);
+          // A replica stands on the field's state image, or on nothing and reads the log whole;
+          // the recent window follows the newest fold either way, and a replica behind it
+          // fetches the rest causally.
+          const manifest = Fields.manifest(checkpoint);
           const tail = await this.#effects.whole(
             field,
             checkpoint?.throughCursor,
@@ -207,7 +197,7 @@ export class Pull {
           );
           return {
             ...address,
-            ...(checkpoint === undefined ? {} : { checkpoint: Fields.manifest(checkpoint) }),
+            ...(manifest === undefined ? {} : { checkpoint: manifest }),
             ...tail,
           };
         }),

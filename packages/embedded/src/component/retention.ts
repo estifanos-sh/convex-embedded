@@ -3,7 +3,6 @@ import type { Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
-import { Blobs } from "./blob";
 import { Fields } from "./merge/field";
 import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
 import type { Doc, Id, MutationCtx } from "./server";
@@ -139,17 +138,11 @@ export class Retention {
       for (const blob of page) {
         if (budget <= 0)
           return { deleted: limit - budget, isDone: false, cursor: `blobs:${through}` };
-        const [checkpoint, image] = await Promise.all([
-          this.ctx.db
-            .query("checkpoints")
-            .withIndex("by_blobid", (q) => q.eq("blobId", blob._id))
-            .first(),
-          this.ctx.db
-            .query("checkpoints")
-            .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", blob._id))
-            .first(),
-        ]);
-        if (checkpoint === null && image === null && !(await new Blobs(this.ctx).based(blob._id))) {
+        const image = await this.ctx.db
+          .query("checkpoints")
+          .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", blob._id))
+          .first();
+        if (image === null) {
           await this.ctx.db.delete("blobs", blob._id);
           budget -= 1;
         }

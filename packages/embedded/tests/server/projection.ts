@@ -8,7 +8,7 @@ import { Fields } from "../../src/component/merge/field";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
-import { Host, type Address } from "../testkit/hosted";
+import { Host, type Address, logged } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { Job, jobComponent } from "../testkit/job";
 import { settings } from "../testkit/merge/history";
@@ -47,7 +47,7 @@ async function folded(host: Host) {
   return await host.convex.run(async (ctx) => {
     const field = await ctx.db.get(await host.fieldIdIn(ctx, at));
     if (field === null) return "";
-    const value = (await new Fields(ctx).fold(field)).engine.materialize("text");
+    const value = (await logged(ctx, field._id)).materialize("text");
     if (typeof value !== "string") throw new Error("a text field read as another kind");
     return value;
   });
@@ -74,10 +74,9 @@ afterEach(() => {
  * Over drawn histories — two devices typing concurrently, hosted jobs splicing what the whole field
  * renders, and folds cut at drawn points — a job's splice locates and anchors in the text's
  * projection and renders exactly the splice of what the folded field renders, and the hosted value
- * reads as the folded field does. Nothing a projection answers folds the field.
+ * reads as the folded field does. No read folds the field.
  */
 test("a job's splice from the text's projection renders as the folded field's, over drawn histories and fold cuts", async () => {
-  const fold = vi.spyOn(Fields.prototype, "fold");
   let jobs = 0;
   let cuts = 0;
   let checkpointed = 0;
@@ -105,11 +104,9 @@ test("a job's splice from the text's projection renders as the folded field's, o
           gs.integers({ minValue: 0, maxValue: Math.min(3, scalars.length - index) }),
         );
         if (remove === 0 && insert.length === 0) continue;
-        fold.mockClear();
         await host.convex.run((ctx) =>
           fn.invoke(splice, new Job(ctx, [row]).context, { index, remove, insert }),
         );
-        expect(fold).not.toHaveBeenCalled();
         scalars.splice(index, remove, ...Array.from(insert));
         expect(await folded(host)).toBe(scalars.join(""));
         jobs += 1;
@@ -130,11 +127,9 @@ test("a job's splice from the text's projection renders as the folded field's, o
     }
     if (!started) return;
     const value = await folded(host);
-    fold.mockClear();
     const read = await host.convex.query(api.protocol.materialize, {
       rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
     });
-    expect(fold).not.toHaveBeenCalled();
     expect(read).toEqual([{ table: at.table, rowId: at.rowId, values: { body: value } }]);
   }, settings(100));
   console.log(JSON.stringify({ jobs, checkpointed, cuts }));

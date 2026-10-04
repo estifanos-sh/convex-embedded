@@ -264,11 +264,9 @@ export default defineSchema({
   checkpoints: defineTable({
     fieldId: v.id("fields"),
     throughCursor: v.int64().optional(),
-    blobId: v.id("blobs"),
-    /** The blob's size and digest, carried here so a pull reads the checkpoint row alone. */
+    /** The bytes of log folded through this checkpoint, which decide when an image is due. */
     bytes: v.number(),
-    hash: v.string(),
-    /** The clock the fold held over these frames, restored instead of re-deriving every root. */
+    /** The clock the folds held over the log, restored instead of re-deriving every root. */
     clock: v.bytes(),
     /** The field's arena as of this checkpoint: the digest of each tree's directory. */
     arena: arenaValidator,
@@ -291,7 +289,6 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_fieldid_and_throughcursor", ["fieldId", "throughCursor"])
-    .index("by_blobid", ["blobId"])
     .index("by_imageblobid", ["imageBlobId"]),
 
   /**
@@ -327,23 +324,9 @@ export default defineSchema({
     hash: v.string(),
     bytes: v.number(),
     chunks: v.number(),
-    /**
-     * The SHA-256 state over every chunk before the last, from which an append resumes `hash`.
-     * Derived, so a blob stored without it has it rebuilt by the first fold that extends it.
-     */
-    state: v.bytes().optional(),
-    /**
-     * The blob holding this one's first `shared` chunks, whole and at the same ordinals: a fold
-     * extending a blob another holder keeps writes only the chunks it changes. `base` holds at
-     * least chunk `shared - 1` itself, so a read walks at most one base per chunk.
-     */
-    base: v.id("blobs").optional(),
-    shared: v.number().optional(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  })
-    .index("by_hash", ["hash"])
-    .index("by_base", ["base"]),
+  }).index("by_hash", ["hash"]),
 
   chunks: defineTable({
     blobId: v.id("blobs"),

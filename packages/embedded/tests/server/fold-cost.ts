@@ -9,8 +9,6 @@ import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { finalLineage, hostedOf } from "../testkit/merge/lineage";
 import { placement } from "../testkit/merge/placement";
 import { bytesHash } from "../../src/lib/hash";
-import { Blobs } from "../../src/component/blob";
-import { sha256Bytes } from "../../src/lib/sha";
 import { LEAF_BYTES } from "../../src/component/merge/tree";
 
 const FOLD_EVERY_HEIGHT = 32;
@@ -148,18 +146,6 @@ async function stored(host: Host, at: Address) {
       .order("desc")
       .take(1);
     if (checkpoint === undefined) throw new Error("checkpoint missing");
-    const blob = await ctx.db.get("blobs", checkpoint.blobId);
-    const chunks = (await new Blobs(ctx).chunks(checkpoint.blobId, 64)) ?? [];
-    const bytes = new Uint8Array(
-      chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0),
-    );
-    let offset = 0;
-    let pages = true;
-    for (const chunk of chunks) {
-      pages &&= sha256Bytes(new Uint8Array(chunk.bytes)) === chunk.hash;
-      bytes.set(new Uint8Array(chunk.bytes), offset);
-      offset += chunk.bytes.byteLength;
-    }
     const effects = await ctx.db
       .query("effects")
       .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", fieldId))
@@ -168,32 +154,14 @@ async function stored(host: Host, at: Address) {
     for (const effect of effects) canonical.replay(effect.bytes);
     return {
       checkpoint,
-      blob,
-      chunks: chunks.length,
-      pages,
-      bytes: bytes.buffer,
       last: effects.at(-1),
       canonical: {
-        bytes: canonical.snapshot()?.buffer,
         clock: new TextDecoder().decode(canonical.exportClock()),
         table: canonical.materialized("doc").table,
       },
     };
   });
   return { ...held, arena };
-}
-
-/** The blob the field's newest checkpoint names, or `""` before its first fold. */
-async function blobOf(host: Host, at: Address): Promise<string> {
-  const fieldId = await host.fieldId(at);
-  return await host.convex.run(async (ctx) => {
-    const [checkpoint] = await ctx.db
-      .query("checkpoints")
-      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
-      .order("desc")
-      .take(1);
-    return checkpoint?.blobId ?? "";
-  });
 }
 
 /** A deterministic interleaving of each author's groups, each author's own order kept. */
@@ -222,7 +190,6 @@ test.each([1, 2, 3])(
       new Author(at, "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c", "z"),
     ];
     const order = interleave([500, 400, 300], seed);
-    const blobs = new Set<string>();
     for (let start = 0; start < order.length; start += 16) {
       const effects: MergeEffect[] = [];
       for (const pick of order.slice(start, start + 16)) {
@@ -247,7 +214,6 @@ test.each([1, 2, 3])(
       }
       expect((await host.push(effects)).result.outcome).toBe("applied");
       await host.folds();
-      blobs.add(await blobOf(host, at));
     }
     // A tail short of a fold, then the fold that lands it.
     const [, , last] = authors;
@@ -258,13 +224,6 @@ test.each([1, 2, 3])(
     await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
     const folded = await stored(host, at);
     expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
-    expect(folded.chunks).toBeGreaterThan(1);
-    expect(folded.pages).toBe(true);
-    expect(new Uint8Array(folded.bytes)).toEqual(
-      new Uint8Array(folded.canonical.bytes ?? new ArrayBuffer(0)),
-    );
-    expect(sha256Bytes(new Uint8Array(folded.bytes))).toBe(folded.checkpoint.hash);
-    expect(folded.blob?.hash).toBe(folded.checkpoint.hash);
     expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
     // The arena: named by the checkpoint, counting exactly the canonical history's groups.
     const expected = placement(authors.flatMap((author) => author.frames));
@@ -273,8 +232,6 @@ test.each([1, 2, 3])(
     expect(folded.arena.values).toEqual(folded.canonical.table);
     // Rewritten in place: the field holds only the pages its arena names.
     expect(folded.arena.pages).toBe(folded.arena.live);
-    // Every fold after the first rewrote one blob in place.
-    expect(blobs.size).toBeLessThanOrEqual(3);
   },
 );
 
@@ -350,9 +307,7 @@ test("a group pushed before its dependency is deferred across a fold, then folds
   await host.folds();
   await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
   const cut = await stored(host, at);
-  expect(new Uint8Array(cut.bytes)).toEqual(
-    new Uint8Array(cut.canonical.bytes ?? new ArrayBuffer(0)),
-  );
+  expect(cut.arena.values).toEqual(cut.canonical.table);
   expect((await host.push([late])).result.outcome).toBe("applied");
   expect((await host.push([pending])).result.outcome).toBe("applied");
   for (let index = 0; index < 4; index += 1) {
@@ -361,21 +316,12 @@ test("a group pushed before its dependency is deferred across a fold, then folds
   await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
   const folded = await stored(host, at);
   expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
-  expect(new Uint8Array(folded.bytes)).toEqual(
-    new Uint8Array(folded.canonical.bytes ?? new ArrayBuffer(0)),
-  );
+  expect(folded.arena.values).toEqual(folded.canonical.table);
   expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
-  // A fresh process restores the stored checkpoint to the same field.
-  const restored = hostedOf([folded.bytes]);
-  restored.importCheckpoint(folded.bytes, folded.checkpoint.clock);
-  expect(new Uint8Array(restored.snapshot() ?? new ArrayBuffer(0))).toEqual(
-    new Uint8Array(folded.bytes),
-  );
-  expect(new TextDecoder().decode(restored.exportClock())).toBe(folded.canonical.clock);
 });
 
-/** Two chunks of checkpoint and a tail due to fold, then each stored index or page corrupted in turn. */
-test("a fold refuses a corrupt page or index; one it cannot see fails the published digest", async () => {
+/** A tail due to fold, then each stored clock or index corrupted in turn. */
+test("a fold refuses a corrupt clock or index", async () => {
   const at: Address = { table: "documents", rowId: "documents:corrupt", field: "body" };
   const host = new Host();
   const author = new Author(at, "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e", "x".repeat(400));
@@ -390,34 +336,12 @@ test("a fold refuses a corrupt page or index; one it cannot see fails the publis
   }
   const fieldId = await host.fieldId(at);
   const base = await stored(host, at);
-  expect(base.chunks).toBeGreaterThan(1);
   const fold = () => host.convex.action(internal.protocol.fold, { fieldId });
-  const flip = (bytes: ArrayBuffer, at = 0) => {
-    const out = new Uint8Array(bytes.slice(0));
-    out[at] = (out[at] ?? 0) ^ 1;
-    return out.buffer;
-  };
-
-  const chunk = async (ordinal: number) =>
-    await host.convex.run(async (ctx) => {
-      const row = await ctx.db
-        .query("chunks")
-        .withIndex("by_blobid_and_ordinal", (q) =>
-          q.eq("blobId", base.checkpoint.blobId).eq("ordinal", ordinal),
-        )
-        .unique();
-      if (row === null) throw new Error("chunk missing");
-      return row;
-    });
-  const last = await chunk(base.chunks - 1);
   const group = await host.convex.run(async (ctx) => {
     const row = await ctx.db
       .query("groups")
       .withIndex("by_fieldid_and_appendcursor", (q) =>
-        q
-          .eq("fieldId", fieldId)
-
-          .gt("appendCursor", base.checkpoint.throughCursor ?? 0n),
+        q.eq("fieldId", fieldId).gt("appendCursor", base.checkpoint.throughCursor ?? 0n),
       )
       .first();
     if (row === null) throw new Error("group missing");
@@ -426,24 +350,6 @@ test("a fold refuses a corrupt page or index; one it cannot see fails the publis
   const cases: Array<
     [string, (ctx: MutationRun) => Promise<void>, (ctx: MutationRun) => Promise<void>, RegExp]
   > = [
-    [
-      "the last page",
-      (ctx) => ctx.db.patch("chunks", last._id, { bytes: flip(last.bytes, 5) }),
-      (ctx) => ctx.db.patch("chunks", last._id, { bytes: last.bytes }),
-      /does not match its digest/,
-    ],
-    [
-      "the digest state",
-      (ctx) =>
-        ctx.db.patch("blobs", base.checkpoint.blobId, {
-          state: flip(base.blob?.state ?? new ArrayBuffer(32)),
-        }),
-      (ctx) =>
-        ctx.db.patch("blobs", base.checkpoint.blobId, {
-          state: base.blob?.state ?? new ArrayBuffer(32),
-        }),
-      /does not match its digest/,
-    ],
     [
       "the clock",
       (ctx) =>
@@ -482,73 +388,10 @@ test("a fold refuses a corrupt page or index; one it cannot see fails the publis
     await expect(fold(), name).rejects.toThrow(message);
     await host.convex.run(async (ctx) => await repair(ctx));
   }
-  // An earlier page the fold never reads: the fold extends it, and the digest it publishes, the one
-  // every replica checks its bytes against, no longer matches them.
-  const early = await chunk(0);
-  await host.convex.run(
-    async (ctx) => await ctx.db.patch("chunks", early._id, { bytes: flip(early.bytes, 9) }),
-  );
   await fold();
   const folded = await stored(host, at);
   expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
-  expect(sha256Bytes(new Uint8Array(folded.bytes))).not.toBe(folded.checkpoint.hash);
-  expect(folded.pages).toBe(false);
-  await host.convex.run(
-    async (ctx) => await ctx.db.patch("chunks", early._id, { bytes: early.bytes }),
-  );
-  const repaired = await stored(host, at);
-  expect(new Uint8Array(repaired.bytes)).toEqual(
-    new Uint8Array(repaired.canonical.bytes ?? new ArrayBuffer(0)),
-  );
-  expect(sha256Bytes(new Uint8Array(repaired.bytes))).toBe(repaired.checkpoint.hash);
-  expect(repaired.pages).toBe(true);
-});
-
-test("a blob stored without its digest state has it derived once by the fold that extends it", async () => {
-  const at: Address = { table: "documents", rowId: "documents:stateless", field: "body" };
-  const host = new Host();
-  const author = new Author(at, "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "x".repeat(400));
-  for (let placed = 0; placed < 640; placed += 16) {
-    const effects = [];
-    for (let index = 0; index < 16; index += 1) effects.push(await author.next());
-    expect((await host.push(effects)).result.outcome).toBe("applied");
-    await host.folds();
-  }
-  for (let index = 0; index < 8; index += 1) {
-    expect((await host.push([await author.next()])).result.outcome).toBe("applied");
-  }
-  const fieldId = await host.fieldId(at);
-  const base = await stored(host, at);
-  expect(base.chunks).toBeGreaterThan(1);
-  const fold = () => host.convex.action(internal.protocol.fold, { fieldId });
-  const early = await host.convex.run(async (ctx) => {
-    await ctx.db.patch("blobs", base.checkpoint.blobId, { state: undefined });
-    const row = await ctx.db
-      .query("chunks")
-      .withIndex("by_blobid_and_ordinal", (q) =>
-        q.eq("blobId", base.checkpoint.blobId).eq("ordinal", 0),
-      )
-      .unique();
-    if (row === null) throw new Error("chunk missing");
-    const bytes = new Uint8Array(row.bytes.slice(0));
-    bytes[9] = (bytes[9] ?? 0) ^ 1;
-    await ctx.db.patch("chunks", row._id, { bytes: bytes.buffer });
-    return row;
-  });
-  // A state derived from a corrupt page does not resume to the published digest.
-  await expect(fold()).rejects.toThrow(/does not match its digest/);
-  await host.convex.run(
-    async (ctx) => await ctx.db.patch("chunks", early._id, { bytes: early.bytes }),
-  );
-  await fold();
-  const folded = await stored(host, at);
-  expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
-  expect(new Uint8Array(folded.bytes)).toEqual(
-    new Uint8Array(folded.canonical.bytes ?? new ArrayBuffer(0)),
-  );
-  expect(sha256Bytes(new Uint8Array(folded.bytes))).toBe(folded.checkpoint.hash);
-  expect(folded.blob?.state).toBeInstanceOf(ArrayBuffer);
-  expect(folded.pages).toBe(true);
+  expect(folded.arena.values).toEqual(folded.canonical.table);
 });
 
 test("a corrupt arena page is a typed invariant, and the fold it stops writes nothing", async () => {

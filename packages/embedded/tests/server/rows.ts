@@ -3,11 +3,10 @@ import { describe, expect, test } from "vitest";
 
 import { api, internal } from "../../src/component/_generated/api";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { Fields } from "../../src/component/merge/field";
 import { bytesHash } from "../../src/lib/hash";
 import type { Frame } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
-import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
+import { Host, type Address, type Cost, type MergeEffect, logged } from "../testkit/hosted";
 import { ACTOR, frame } from "../testkit/merge/group";
 
 /**
@@ -89,7 +88,7 @@ async function state(host: Host, id: string) {
       .query("groups")
       .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", field._id))
       .collect();
-    const value = (await new Fields(ctx).fold(field)).engine.materialize("doc");
+    const value = (await logged(ctx, field._id)).materialize("doc");
     return { detached: field.detached, groups: groups.length, value };
   });
 }

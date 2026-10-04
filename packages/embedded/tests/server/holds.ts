@@ -9,8 +9,8 @@ import { bytesHash } from "../../src/lib/hash";
 import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 
-// At the wire's 192 KiB a checkpoint of this field never spans two chunks, so no fold would ever
-// stand a blob on a base; at 2 KiB a few dozen groups span several.
+// At the wire's 192 KiB a state image of this field never spans two chunks; at 2 KiB one spans
+// several, so a read and a collection slice can stop between them.
 vi.mock("../../src/contract/generated", async (actual) => ({
   ...(await actual<typeof import("../../src/contract/generated")>()),
   WIRE_BLOB_CHUNK_BYTES: 2_048,
@@ -52,14 +52,14 @@ type Held = {
 
 /**
  * Drawn growth, folds, holds live and expired, releases, scheduled passes and collection slices of
- * drawn limits on one field; a fold over a held checkpoint spanning several chunks stands its blob
- * on the held one as a base.
+ * drawn limits on one field, and every state image a checkpoint named read back by a device.
  */
 class Retained {
   readonly host = new Host();
   adds = 0;
   readonly holds: Held[] = [];
-  readonly chunks = new Map<Id<"checkpoints">, { bytes: string[] }>();
+  readonly checkpoints = new Set<Id<"checkpoints">>();
+  readonly images = new Map<Id<"blobs">, { bytes: string[] }>();
   latest: Id<"checkpoints"> | undefined;
 
   constructor(readonly tc: hegel.TestCase) {}
@@ -97,23 +97,28 @@ class Retained {
       return await Promise.all(
         rows.map(async (row) => ({
           id: row._id,
-          bytes: await Promise.all(
-            ((await new Blobs(ctx).chunks(row.blobId, Number.MAX_SAFE_INTEGER)) ?? []).map(
-              async (chunk) => await bytesHash(chunk.bytes),
-            ),
-          ),
+          image: row.imageBlobId,
+          bytes:
+            row.imageBlobId === undefined
+              ? []
+              : await Promise.all(
+                  (
+                    (await new Blobs(ctx).chunks(row.imageBlobId, Number.MAX_SAFE_INTEGER)) ?? []
+                  ).map(async (chunk) => await bytesHash(chunk.bytes)),
+                ),
         })),
       );
     });
-    for (const { id, bytes } of known) {
-      if (!this.chunks.has(id)) this.chunks.set(id, { bytes });
+    for (const { id, image, bytes } of known) {
+      this.checkpoints.add(id);
+      if (image !== undefined && !this.images.has(image)) this.images.set(image, { bytes });
     }
     this.latest = known.at(-1)?.id ?? this.latest;
   }
 
   async hold(reader = false) {
     if (this.adds === 0) return;
-    const named = [...this.chunks.keys()];
+    const named = [...this.checkpoints];
     const kept = await this.snapshot();
     const checkpointId =
       !reader && named.length > 0 && this.tc.draw(gs.booleans())
@@ -132,8 +137,8 @@ class Retained {
   }
 
   /**
-   * A reader holds the field while folds run under it, so each fold stands its blob on the held
-   * one; once released, collection takes a superseded blob another fold stepped past, in slices.
+   * A reader holds the field while folds run under it, so each superseded checkpoint and its image
+   * stay; once released, collection takes them, in slices.
    */
   async read() {
     await this.hold(true);
@@ -157,9 +162,9 @@ class Retained {
     expect(collected.deleted).toBeLessThanOrEqual(limit);
   }
 
-  /** Every checkpoint ever folded reads as stale or as exactly the chunks it was folded with. */
+  /** Every state image a checkpoint ever named reads as stale or as exactly the chunks written. */
   async reads() {
-    for (const [id, known] of this.chunks) {
+    for (const [id, known] of this.images) {
       const read = await this.host.convex.query(api.protocol.checkpointRead, {
         ...views,
         checkpointId: id,

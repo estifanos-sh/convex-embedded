@@ -1,12 +1,11 @@
 import { expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
-import { Fields } from "../../src/component/merge/field";
 import { bytesHash } from "../../src/lib/hash";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
 import { concat, hex, unhex } from "../../src/merge/identity";
-import { Host, type Address } from "../testkit/hosted";
+import { Host, type Address, logged } from "../testkit/hosted";
 import { groupId } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 600_000 });
@@ -103,7 +102,7 @@ test("a document's rich block texts read in one query as their histories do", as
         at.map(async (address) => {
           const field = await ctx.db.get(await host.fieldIdIn(ctx, address));
           if (field === null) return undefined;
-          return (await new Fields(ctx).fold(field)).engine.materialize("text", RICH);
+          return (await logged(ctx, field._id)).materialize("text", RICH);
         }),
       ),
     );

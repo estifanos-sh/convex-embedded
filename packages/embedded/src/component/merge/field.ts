@@ -1,11 +1,9 @@
-import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
 import { Reference } from "../../lib/reference";
 import { Clock, ClockTrie, type Context, Paths } from "../../merge/clock";
-import { Checkpoint as Frames, type Frame, Update } from "../../merge/frame";
+import { type Frame, Update } from "../../merge/frame";
 import { hex, identityKeyOf, lineageKey, provisionalKey, unhex } from "../../merge/identity";
 import { Refusal } from "../../merge/refusal";
 import { bytesHash } from "../../lib/hash";
-import { Sha256 } from "../../lib/sha";
 import { Blobs } from "../blob";
 import type { internal } from "../_generated/api";
 import { Arena, type ArenaFold } from "./arena";
@@ -16,13 +14,12 @@ import {
   IMAGE_FLOOR_BYTES,
   MAX_MERGE_FIELDS_PER_ROW,
   MAX_SOURCE_BYTES,
-  MAX_SOURCE_CHECKPOINT_CHUNKS,
   MAX_SOURCE_EFFECTS,
 } from "../bounds";
 import { read as readTime } from "../time";
 import { Retention } from "../retention";
 import { Effects } from "./effect";
-import { FieldEngine, type MergeKind } from "./engine";
+import type { MergeKind } from "./engine";
 import { hostedError } from "../../lib/error";
 
 const MIN_FOLD_TAIL_EFFECTS = 4;
@@ -115,62 +112,19 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * A checkpoint as the wire carries it: its state image when it has one, named by the image's
-   * blob, which never changes, so a replica paging it reads one image or is told it is stale.
+   * A checkpoint as the wire carries it: its state image, named by the image's blob, which never
+   * changes, so a replica paging it reads one image or is told it is stale. A checkpoint before
+   * its first image carries none, and a replica reads the field's log instead.
    */
-  static manifest(this: void, checkpoint: Checkpoint) {
-    const image = checkpoint.image;
-    if (image !== undefined && checkpoint.imageBlobId !== undefined) {
-      return {
-        id: checkpoint.imageBlobId,
-        bytes: image.bytes,
-        hash: image.hash,
-        ...(image.through === undefined ? {} : { throughCursor: Effects.encode(image.through) }),
-      };
-    }
+  static manifest(this: void, checkpoint: Checkpoint | undefined) {
+    const image = checkpoint?.image;
+    if (image === undefined || checkpoint?.imageBlobId === undefined) return undefined;
     return {
-      id: checkpoint._id,
-      bytes: checkpoint.bytes,
-      hash: checkpoint.hash,
-      ...(checkpoint.throughCursor === undefined
-        ? {}
-        : { throughCursor: Effects.encode(checkpoint.throughCursor) }),
+      id: checkpoint.imageBlobId,
+      bytes: image.bytes,
+      hash: image.hash,
+      ...(image.through === undefined ? {} : { throughCursor: Effects.encode(image.through) }),
     };
-  }
-
-  /**
-   * The field's state folded into one engine — its checkpoint restored with the clock it was
-   * folded with, then every effect since — under one transaction's bounds.
-   */
-  async fold(field: Field) {
-    const checkpoint = await this.checkpoint(field);
-    const [source, tail] = await Promise.all([
-      checkpoint === undefined
-        ? []
-        : new Blobs(this.ctx).chunks(checkpoint.blobId, MAX_SOURCE_CHECKPOINT_CHUNKS),
-      new Effects(this.ctx).tail(field, checkpoint?.throughCursor, MAX_SOURCE_EFFECTS + 1),
-    ]);
-    if (source === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "merge field checkpoint exceeds its bounded source.");
-    if (tail.length > MAX_SOURCE_EFFECTS) {
-      throw hostedError("EMBEDDED_INVARIANT", "merge field tail exceeds its bounded source.");
-    }
-    const bytes =
-      (checkpoint?.bytes ?? 0) + tail.reduce((total, effect) => total + effect.bytes.byteLength, 0);
-    if (bytes > MAX_SOURCE_BYTES)
-      throw hostedError("EMBEDDED_INVARIANT", "merge field bytes exceed its bounded source.");
-    const engine = new FieldEngine(unhex(await this.canonical(field)));
-    if (checkpoint !== undefined) {
-      try {
-        engine.importCheckpoint(Blobs.join(source), checkpoint.clock);
-      } catch (error) {
-        // The deployment wrote this checkpoint itself, so bytes that do not decode are its bug.
-        if (!(error instanceof Refusal)) throw error;
-        throw hostedError("EMBEDDED_INVARIANT", `merge checkpoint does not decode: ${error.code}.`);
-      }
-    }
-    for (const effect of tail) engine.replay(effect.bytes);
-    return { engine, checkpoint, tail: tail.length, bytes };
   }
 
   /**
@@ -238,15 +192,14 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * A slice of a field's tail folded onto its checkpoint, off the push path. A push only appends
-   * and schedules a fold; the fold reads the checkpoint row, its blob's last chunk, and at most
-   * {@link FOLD_OPERATIONS} of the tail at one snapshot, and writes through a mutation that reads
-   * nothing a push writes, so neither conflicts with the other. A fold another fold overtook
-   * writes nothing; `more` says the tail runs past the slice.
+   * and schedules a fold; the fold reads the checkpoint row and at most {@link FOLD_OPERATIONS} of
+   * the tail at one snapshot, and writes through a mutation that reads nothing a push writes, so
+   * neither conflicts with the other. A fold another fold overtook writes nothing; `more` says the
+   * tail runs past the slice.
    *
-   * A checkpoint is its frames in delivery order, so the folded one is the checkpoint's bytes
-   * followed by the frames the slice placed first: the fold decodes the slice alone and rewrites
-   * only the blob's last chunk. Its clock is the stored clock carried over those frames. `null`
-   * when nothing is due to fold.
+   * A checkpoint holds no history: it is the arena the slice advances, the stored clock carried
+   * over the frames the slice placed, and how many bytes of log it has folded. `null` when nothing
+   * is due to fold.
    */
   async foldRead(fieldId: Id<"fields">) {
     const field = await this.ctx.db.get("fields", fieldId);
@@ -287,46 +240,15 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     }
     if (through === undefined) return null;
     const { frames, heights } = await this.#appended(field, after, through, tail);
-    const appended = new Frames(frames).encode();
-    const bytes = (checkpoint?.bytes ?? 0) + appended.length;
-    if (bytes === 0 || bytes > WIRE_CHECKPOINT_MAX_BYTES) return null;
     const clock = Clock.extend(
       checkpoint?.clock,
       unhex(await this.canonical(field)),
       Fields.#placed(frames, heights),
     );
-    const blob =
-      checkpoint === undefined ? null : await this.ctx.db.get("blobs", checkpoint.blobId);
-    if (checkpoint !== undefined && !blob)
-      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is unavailable.");
-    const from = blob ? blob.chunks - 1 : 0;
-    const [chunk] = blob ? await new Blobs(this.ctx).slice(blob, from, from + 1) : [];
-    if (blob && !chunk)
-      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is incomplete.");
-    const state = blob && (blob.state ?? (await this.#state(blob._id, from)));
-    // The resumed digest covers only what this fold reads, so the chunk and the state it resumes
-    // from are checked against the digest the checkpoint was published under before they extend it.
-    if (
-      blob &&
-      chunk &&
-      state &&
-      (blob.hash !== checkpoint?.hash ||
-        hex(
-          new Sha256(new Uint8Array(state), from * WIRE_BLOB_CHUNK_BYTES).finish(
-            new Uint8Array(chunk.bytes),
-          ),
-        ) !== blob.hash)
-    ) {
-      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob does not match its digest.");
-    }
-    const rest = new Uint8Array((chunk?.bytes.byteLength ?? 0) + appended.length);
-    if (chunk) rest.set(new Uint8Array(chunk.bytes));
-    rest.set(appended, rest.length - appended.length);
     const arena = await new Arena(this.ctx).fold(field, checkpoint, frames, heights, clock);
     return {
       arena,
-      base: blob && state ? { blobId: blob._id, from, state } : null,
-      rest: rest.buffer,
+      bytes: (checkpoint?.bytes ?? 0) + read,
       clock,
       through,
       supersedes: checkpoint?._id ?? null,
@@ -344,19 +266,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       throw error;
     }
     return frames.reduce((total, frame) => total + Arena.work(frame), 0);
-  }
-
-  /**
-   * The SHA-256 state over a blob's first `from` chunks, for a blob stored without it: derived
-   * once, by the fold that first extends the blob, which stores the state its append resumes to.
-   */
-  async #state(blobId: Id<"blobs">, from: number): Promise<ArrayBuffer> {
-    const chunks = (await new Blobs(this.ctx).chunks(blobId, MAX_SOURCE_CHECKPOINT_CHUNKS)) ?? [];
-    if (chunks.length <= from)
-      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is incomplete.");
-    const digest = new Sha256();
-    for (const chunk of chunks.slice(0, from)) digest.absorb(new Uint8Array(chunk.bytes));
-    return digest.state.slice().buffer;
   }
 
   /**
@@ -430,10 +339,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       fieldId: Id<"fields">;
       throughCursor: bigint;
       supersedes: Id<"checkpoints"> | null;
-      from: number;
-      chunks: Array<{ bytes: ArrayBuffer; hash: string }>;
-      hash: string;
-      state: ArrayBuffer;
+      bytes: number;
       clock: ArrayBuffer;
       arena: ArenaFold;
     },
@@ -443,18 +349,10 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const current = await this.checkpoint(field);
     if ((current?._id ?? null) !== args.supersedes) return false;
     const retention = new Retention(this.ctx);
-    // A superseded checkpoint someone still reads stays, so its blob is shared, never rewritten.
+    // A superseded checkpoint someone still reads stays, with the image it names.
     const kept = current !== undefined && (await retention.protects(current));
-    const blobs = new Blobs(this.ctx);
-    const blobId = await blobs.extend(
-      current === undefined ? null : { blobId: current.blobId, holder: kept ? null : current._id },
-      args,
-    );
-    if (blobId === null) return false;
     const arena = await new Arena(this.ctx).write(field, args.arena);
-    const bytes =
-      args.from * WIRE_BLOB_CHUNK_BYTES +
-      args.chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0);
+    const { bytes } = args;
     // A newer checkpoint stands on the same state image until the next one is written.
     const image =
       current?.imageBlobId === undefined || current.image === undefined
@@ -462,9 +360,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         : { imageBlobId: current.imageBlobId, image: current.image };
     await this.checkpointWrite(field, {
       throughCursor: args.throughCursor,
-      blobId,
       bytes,
-      hash: args.hash,
       clock: args.clock,
       arena,
       ...image,
@@ -473,10 +369,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId: field._id });
     }
     // It stays for collection to take once released.
-    if (current && !kept) {
-      const superseded = await this.ctx.db.get("blobs", current.blobId);
-      await this.checkpointRemove(current, (superseded?.chunks ?? 0) + 2);
-    }
+    if (current && !kept) await this.checkpointRemove(current, 2);
     if (kept) await retention.schedule(field._id);
     return true;
   }
@@ -617,9 +510,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     field: Field,
     checkpoint: {
       throughCursor?: bigint;
-      blobId: Id<"blobs">;
       bytes: number;
-      hash: string;
       clock: ArrayBuffer;
       arena: Checkpoint["arena"];
       imageBlobId?: Id<"blobs">;
@@ -635,18 +526,15 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     });
   }
 
-  /** Delete a checkpoint and, when nothing else holds its blob, the blob's chunks up to `limit` rows. */
+  /** Delete a checkpoint and, when nothing else holds its image, the image's chunks up to `limit` rows. */
   async checkpointRemove(
     this: Fields<MutationCtx>,
     checkpoint: Checkpoint,
     limit: number,
   ): Promise<{ deleted: number; isDone: boolean }> {
-    const blobs = new Blobs(this.ctx);
-    const released = await blobs.remove(checkpoint.blobId, checkpoint._id, limit);
-    if (!released.isDone || released.deleted >= limit) return { ...released, isDone: false };
-    let deleted = released.deleted;
+    let deleted = 0;
     if (checkpoint.imageBlobId !== undefined) {
-      const image = await blobs.remove(checkpoint.imageBlobId, checkpoint._id, limit - deleted);
+      const image = await new Blobs(this.ctx).remove(checkpoint.imageBlobId, checkpoint._id, limit);
       deleted += image.deleted;
       if (!image.isDone || deleted >= limit) return { deleted, isDone: false };
     }

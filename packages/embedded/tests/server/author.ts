@@ -16,7 +16,7 @@ import type { AuthoredOperation } from "../../src/merge/operation";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
-import { Host, type Address, type MergeEffect } from "../testkit/hosted";
+import { Host, type Address, type MergeEffect, logged } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { Job, jobComponent } from "../testkit/job";
 import { settings } from "../testkit/merge/history";
@@ -321,7 +321,7 @@ class Run {
           .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", found._id))
           .collect();
         out[kind] = {
-          value: (await new Fields(ctx).fold(found)).engine.materialize(kind),
+          value: (await logged(ctx, found._id)).materialize(kind),
           groups: groups.map((group) => group.groupId),
         };
       }
@@ -424,7 +424,7 @@ describe("a mutation no device ran edits as the field's hosted writer", () => {
       const value = await host.convex.run(async (ctx) => {
         const field = await ctx.db.get(await host.fieldIdIn(ctx, fields.text));
         if (field === null) throw new Error("field missing");
-        return (await new Fields(ctx).fold(field)).engine.materialize("text");
+        return (await logged(ctx, field._id)).materialize("text");
       });
       expect(value).toBe(`${text.slice(0, step.index)}yz${text.slice(step.index + 2)}`);
       return authored.cost;

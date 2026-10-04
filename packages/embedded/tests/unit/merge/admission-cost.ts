@@ -2,7 +2,6 @@ import { performance } from "node:perf_hooks";
 
 import { describe, expect, test } from "vitest";
 
-import { Blobs } from "../../../src/component/blob";
 import { Tree } from "../../../src/component/merge/tree";
 import { commit } from "../../../src/component/protocol";
 import { Admission } from "../../../src/component/merge/admission";
@@ -194,19 +193,9 @@ async function seeded({ kind, history }: Case) {
       },
     ]);
   }
-  const snapshot = engine.snapshot();
-  if (snapshot === null) throw new Error("the history fits one checkpoint");
-  const hash = await bytesHash(snapshot);
-  const blobId = await new Blobs<MutationCtx>(mutation).write(
-    await Blobs.split(snapshot.buffer),
-    hash,
-  );
-  if (blobId === null) throw new Error("the checkpoint blob was written");
   await fields.checkpointWrite(field, {
     throughCursor: store.commitTs(),
-    blobId,
-    bytes: snapshot.byteLength,
-    hash,
+    bytes: 0,
     clock: engine.exportClock(),
     // Admission reads group rows and stored contexts, never the arena.
     arena: { values: Tree.empty, causal: Tree.empty, count: history.length },

@@ -3,11 +3,10 @@ import * as gs from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
-import { Fields } from "../../src/component/merge/field";
 import { View } from "../../src/component/merge/view";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { KINDS, Writer, encoder, type Kind } from "../testkit/fold";
-import { Host, type Address } from "../testkit/hosted";
+import { Host, type Address, logged } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 
 vi.setConfig({ testTimeout: 1_800_000 });
@@ -20,7 +19,7 @@ async function read(host: Host, at: Address) {
   return await host.convex.run(async (ctx) => {
     const field = await ctx.db.get(await host.fieldIdIn(ctx, at));
     if (field === null) throw new Error("field missing");
-    const folded = (await new Fields(ctx).fold(field)).engine.materialize("doc");
+    const folded = (await logged(ctx, field._id)).materialize("doc");
     const view = await View.open(ctx, field);
     return { folded, viewed: await view?.value("map") };
   });

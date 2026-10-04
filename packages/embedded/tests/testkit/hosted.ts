@@ -5,18 +5,17 @@ import { convexTest, type TestConvex } from "convex-test";
 
 import { api, internal } from "../../src/component/_generated/api";
 import type { Id, TableNames } from "../../src/component/_generated/dataModel";
-import { Blobs } from "../../src/component/blob";
 import { Tree, type TreeRead } from "../../src/component/merge/tree";
 import { View } from "../../src/component/merge/view";
 import type { commitRequestValidator, mergeEffectValidator } from "../../src/component/model";
 import { Effects } from "../../src/component/merge/effect";
-import { rootKind } from "../../src/component/merge/engine";
+import { FieldEngine, rootKind } from "../../src/component/merge/engine";
 import schema from "../../src/component/schema";
 import type { DataModel } from "../../src/component/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { bytesHash, hashValue } from "../../src/lib/hash";
 import { Editor, type FieldKind } from "../../src/merge/editor";
-import { Carrier, finalLineage } from "./merge/lineage";
+import { Carrier, finalLineage, hostedOf } from "./merge/lineage";
 
 export type Request = Infer<typeof commitRequestValidator>;
 export type MergeEffect = Infer<typeof mergeEffectValidator>;
@@ -198,8 +197,7 @@ export class Host {
       fieldId,
       throughCursor: folded.through,
       supersedes: folded.supersedes,
-      from: folded.base?.from ?? 0,
-      ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
+      bytes: folded.bytes,
       clock: folded.clock,
       arena: folded.arena,
     };
@@ -394,4 +392,21 @@ export class Host {
       return field._id;
     });
   }
+}
+
+/**
+ * The field as its whole log renders: every effect the deployment applied, replayed in log order
+ * into one engine. What a test compares the deployment's arena, projection and cuts against.
+ */
+export async function logged(
+  ctx: GenericMutationCtx<DataModel>,
+  fieldId: Id<"fields">,
+): Promise<FieldEngine> {
+  const effects = await ctx.db
+    .query("effects")
+    .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", fieldId))
+    .collect();
+  const engine = hostedOf(effects.map((effect) => effect.bytes));
+  for (const effect of effects) engine.replay(effect.bytes);
+  return engine;
 }

@@ -40,7 +40,11 @@ async function checkpoints(host: Host) {
       .query("checkpoints")
       .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
       .collect();
-    return rows.map((row) => ({ id: row._id, through: row.throughCursor }));
+    return rows.map((row) => ({
+      id: row._id,
+      image: row.imageBlobId,
+      through: row.throughCursor,
+    }));
   });
 }
 
@@ -72,18 +76,25 @@ async function hold(host: Host, reason: Reason, checkpointId?: Id<"checkpoints">
 }
 
 describe("history retention", () => {
-  test("a device reading a collected checkpoint is told stale, deterministically", async () => {
+  test("a device reading a replaced state image is told stale, deterministically", async () => {
     const host = new Host();
     for (let run = 0; run < 32; run += 1) await add(host);
     await host.folds();
     const [first] = await checkpoints(host);
-    if (first === undefined) throw new Error("no first checkpoint");
-    for (let run = 32; run < 64; run += 1) await add(host);
-    await host.folds();
+    const image = first?.image;
+    if (image === undefined) throw new Error("no first checkpoint image");
+    // Grow until a newer image replaces the first: its blob is then released.
+    for (let run = 32; run < 4_096; run += 1) {
+      await add(host);
+      if (run % 32 !== 31) continue;
+      await host.folds();
+      const [latest] = (await checkpoints(host)).toReversed();
+      if (latest?.image !== undefined && latest.image !== image) break;
+    }
     const read = () =>
       host.convex.query(api.protocol.checkpointRead, {
         ...views,
-        checkpointId: first.id,
+        checkpointId: image,
         cursor: null,
       });
     const answers = await Promise.all([read(), read()]);
@@ -222,11 +233,9 @@ describe("scheduled collection and orphan blobs", () => {
     expect(after.chunks).toBe(before.chunks - 4);
     expect(await host.convex.run(async (ctx) => await ctx.db.get(orphan))).toBeNull();
     const [kept] = await checkpoints(host);
-    if (kept === undefined) throw new Error("no checkpoint");
-    const blobId = await host.convex.run(async (ctx) => (await ctx.db.get(kept.id))?.blobId);
-    expect(
-      await host.convex.run(async (ctx) => (blobId ? await ctx.db.get(blobId) : null)),
-    ).not.toBeNull();
+    const image = kept?.image;
+    if (image === undefined) throw new Error("no checkpoint image");
+    expect(await host.convex.run(async (ctx) => await ctx.db.get(image))).not.toBeNull();
   });
 
   test("collection and a fold's hold check read the unexpired holds, beside 1x and 10x expired ones", async () => {

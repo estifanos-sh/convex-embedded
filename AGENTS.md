@@ -1008,8 +1008,9 @@ The device learns it before admitting the effect and keeps what it learned besid
 image, so a hydration learns it again. A device that holds the field
 when a newer image arrives rebases: it installs the image and admits each held group past its cut,
 having learned what that group's witness names from its own clock, at the cost of the image and
-those groups, never the history it held. The deployment keeps its history checkpoint for the fold
-that writes the next arena; no read, write or admission folds it.
+those groups, never the history it held. A checkpoint holds no history: it is the arena, the clock,
+its cut in the log and how much log it has folded, beside the newest image. A field before its first
+image is pulled as its log, which the deployment keeps whole.
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
 patches them over the row, and the field's history keeps every group that ever landed. Nothing a
@@ -1129,10 +1130,9 @@ path could multiply, including the distinct writers per field as well as the his
 lands with its gate, and a quadratic path found in existing code is a bug fixed red-first, never a
 slow test.
 
-Each behaviour has one implementation. Folding a merge field's history into a checkpoint is the
-component's (`Fields.fold`, run off the push path by `protocol.foldRead` / `foldWrite` in
-`FOLD_OPERATIONS` slices); the device engine replays checkpoints and tails and
-never folds. A second implementation standing beside the product one as a "reference" or
+Each behaviour has one implementation. Folding a merge field's log into its arena is the
+component's (`protocol.foldRead` / `foldWrite`, off the push path in `FOLD_OPERATIONS` slices); the
+device engine installs images and replays tails, and never folds. A second implementation standing beside the product one as a "reference" or
 "oracle" is dead code: Hegel properties are the oracle, and a test asserts a law over drawn
 inputs, parity between the engines on the same bytes, or the product path.
 

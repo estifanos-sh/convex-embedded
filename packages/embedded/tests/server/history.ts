@@ -15,8 +15,8 @@ type Read = { value: unknown; cost: Cost };
 /**
  * A text whose history grows while its state stays put: the seed in two groups, then `rounds` of a
  * character typed and taken away again, folded as the deployment folds it. Rounds that end on a
- * fold height leave no tail, so each history stands on the same state. Its history checkpoint's bytes
- * are then deleted, so a read, a replay's cut or an admission that folded would fail; each is
+ * fold height leave no tail, so each history stands on the same state, and its checkpoint holds no
+ * history: a read, a replay's cut and an admission each answer from the arena; each is
  * measured at the state the rounds leave.
  */
 async function measured(rounds: number): Promise<{ read: Read; cut: Read; push: Cost }> {
@@ -52,13 +52,6 @@ async function measured(rounds: number): Promise<{ read: Read; cut: Read; push: 
       .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
       .collect();
     expect(checkpoints.length).toBeGreaterThan(0);
-    for (const { blobId } of checkpoints) {
-      const chunks = await ctx.db
-        .query("chunks")
-        .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
-        .collect();
-      for (const chunk of chunks) await ctx.db.delete("chunks", chunk._id);
-    }
   });
 
   const read = await host.measure((ctx) =>
@@ -82,7 +75,7 @@ async function measured(rounds: number): Promise<{ read: Read; cut: Read; push: 
 
 /**
  * No read, replay or admission folds a field's history: each answers from the arena's state and
- * the tail the newest fold left, with the history checkpoint's bytes gone, and costs the same
+ * the tail the newest fold left, and costs the same
  * queries and no more documents at ten times the history behind one state.
  */
 test("a read, a replay's cut and a push never read the field's history", async () => {

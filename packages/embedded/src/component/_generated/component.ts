@@ -46,7 +46,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          checkpointId: string | string;
+          checkpointId: string;
           cursor: string | null;
           field: string;
           rowId: string;

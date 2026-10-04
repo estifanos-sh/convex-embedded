@@ -2,7 +2,6 @@ import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import { internal } from "./_generated/api";
-import { Blobs } from "./blob";
 import { Commit } from "./commit";
 import { Writer } from "./merge/writer";
 import { Ledger } from "./ledger";
@@ -188,7 +187,7 @@ export const causalRead = query({
 });
 
 export const checkpointRead = query({
-  args: { ...fieldRequest, checkpointId: v.union(v.id("checkpoints"), v.id("blobs")) },
+  args: { ...fieldRequest, checkpointId: v.id("blobs") },
   returns: v.union(
     v.object({ kind: v.literal("stale") }),
     v.object({
@@ -254,8 +253,7 @@ export const fold = internalAction({
       ...args,
       throughCursor: folded.through,
       supersedes: folded.supersedes,
-      from: folded.base?.from ?? 0,
-      ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
+      bytes: folded.bytes,
       clock: folded.clock,
       arena: folded.arena,
     });
@@ -270,11 +268,7 @@ export const foldRead = internalQuery({
     v.null(),
     v.object({
       arena: arenaFold,
-      base: v.union(
-        v.null(),
-        v.object({ blobId: v.id("blobs"), from: v.number(), state: v.bytes() }),
-      ),
-      rest: v.bytes(),
+      bytes: v.number(),
       clock: v.bytes(),
       through: v.int64(),
       supersedes: v.union(v.id("checkpoints"), v.null()),
@@ -289,10 +283,7 @@ export const foldWrite = internalMutation({
     ...foldArgs,
     throughCursor: v.int64(),
     supersedes: v.union(v.id("checkpoints"), v.null()),
-    from: v.number(),
-    chunks: v.array(v.object({ bytes: v.bytes(), hash: v.string() })),
-    hash: v.string(),
-    state: v.bytes(),
+    bytes: v.number(),
     clock: v.bytes(),
     arena: arenaFold,
   },

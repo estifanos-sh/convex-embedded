@@ -79,10 +79,8 @@ async function reads(shape: Shape, groups: number, recent: number) {
   const [manifest] = pull.result.merge;
   if (manifest?.checkpoint === undefined) throw new Error("the pulled field names no checkpoint");
   const named = manifest.checkpoint.id;
-  // A checkpoint with a state image is named by the image's blob.
-  const checkpointId = await host.convex.run(
-    async (ctx) => ctx.db.normalizeId("blobs", named) ?? ctx.db.normalizeId("checkpoints", named),
-  );
+  // A checkpoint is named by its state image's blob.
+  const checkpointId = await host.convex.run(async (ctx) => ctx.db.normalizeId("blobs", named));
   if (checkpointId === null) throw new Error("the pulled checkpoint is no checkpoint id");
   const chunks = await host.measure((ctx) =>
     ctx.runQuery(api.protocol.checkpointRead, { ...at, checkpointId, cursor: null }),
