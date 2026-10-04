@@ -136,7 +136,7 @@ fn canonical(value: &JsonValue) -> CanonicalValue {
 }
 
 /// The scalars one insertion may hold: its last scalar's offset is a `u16` of at most 32,767.
-const MAX_INSERTED_SCALARS: usize = 32_768;
+const MAX_INSERTED_SCALARS: usize = 65_536;
 
 /// A text seed as consecutive insertions of the seed group, each anchored after the last scalar of
 /// the one before, so a text longer than one insertion may hold is still one canonical seed.
@@ -150,10 +150,10 @@ fn text_seed(text: &str) -> Vec<AuthoredOperation> {
             after,
             text: run.iter().collect(),
         });
-        let mut last = [0_u8; 27];
+        let mut last = [0_u8; 28];
         last[..16].copy_from_slice(&SEED_ACTOR);
-        last[24] = u8::try_from(ordinal).unwrap_or(u8::MAX);
-        last[25..].copy_from_slice(
+        last[24..26].copy_from_slice(&u16::try_from(ordinal).unwrap_or(u16::MAX).to_be_bytes());
+        last[26..].copy_from_slice(
             &u16::try_from(run.len() - 1)
                 .unwrap_or(u16::MAX)
                 .to_be_bytes(),
@@ -655,7 +655,7 @@ mod field_tests {
         let mut bytes = vec![1];
         bytes.extend_from_slice(&[0; 40]);
         bytes.extend_from_slice(&SEED_ACTOR);
-        bytes.extend_from_slice(&[0; 9]);
+        bytes.extend_from_slice(&[0; 10]);
         let token = crate::field::MergeToken {
             key: merge::token::IdentityTokenValue::key(&bytes),
             bytes,

@@ -17,7 +17,7 @@ pub(crate) trait Located: Copy + Eq + Hash {
     fn at(run: Self::Run, offset: u16) -> Self;
 }
 
-impl Located for [u8; 25] {
+impl Located for [u8; 26] {
     type Run = Self;
     fn located(&self) -> (Self, u16) {
         (*self, 0)
@@ -28,18 +28,18 @@ impl Located for [u8; 25] {
     }
 }
 
-impl Located for [u8; 27] {
-    type Run = [u8; 25];
-    fn located(&self) -> ([u8; 25], u16) {
-        let mut run = [0; 25];
-        run.copy_from_slice(&self[..25]);
-        (run, u16::from_be_bytes([self[25], self[26]]))
+impl Located for [u8; 28] {
+    type Run = [u8; 26];
+    fn located(&self) -> ([u8; 26], u16) {
+        let mut run = [0; 26];
+        run.copy_from_slice(&self[..26]);
+        (run, u16::from_be_bytes([self[26], self[27]]))
     }
 
-    fn at(run: [u8; 25], offset: u16) -> Self {
-        let mut raw = [0; 27];
-        raw[..25].copy_from_slice(&run);
-        raw[25..].copy_from_slice(&offset.to_be_bytes());
+    fn at(run: [u8; 26], offset: u16) -> Self {
+        let mut raw = [0; 28];
+        raw[..26].copy_from_slice(&run);
+        raw[26..].copy_from_slice(&offset.to_be_bytes());
         raw
     }
 }

@@ -189,7 +189,7 @@ impl Draw {
     }
 }
 
-fn raw(id: &str) -> [u8; 25] {
+fn raw(id: &str) -> [u8; 26] {
     merge::raw_position(id).unwrap()
 }
 

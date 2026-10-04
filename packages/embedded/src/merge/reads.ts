@@ -1,6 +1,6 @@
 import type { ContainerRef, SequenceEntry, TreeEntry } from "./binding";
 import type { Editor, LocatedScalar } from "./editor";
-import { operationText } from "./frame";
+import { itemId, operationText } from "./frame";
 import type { Base, BaseElement, BaseNode } from "./nested";
 import type { ContainerKind } from "./operation";
 import { Token } from "./token";
@@ -88,7 +88,7 @@ export class Reads implements Base {
   /** The `_id` a list item renders: its element's operation, spelled as the projection spells it. */
   static id(entry: { readonly id: { readonly bytes: ArrayBuffer; readonly key: string } }): string {
     const named = Token.decode(entry.id);
-    return named === undefined ? "" : operationText(named.raw);
+    return named === undefined ? "" : itemId(operationText(named.raw));
   }
 
   static element(entry: SequenceEntry<unknown, unknown>): BaseElement {

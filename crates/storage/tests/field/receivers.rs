@@ -379,9 +379,9 @@ fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
     Hegel::new(|tc: TestCase| {
         let published = tc.draw(gs::text().min_size(1).max_size(8));
         let edited = tc.draw(gs::text().max_size(8));
-        let mut create = [0xaa; 25];
+        let mut create = [0xaa; 26];
         create[16..24].copy_from_slice(&0u64.to_be_bytes());
-        create[24] = 0;
+        create[24..].copy_from_slice(&0_u16.to_be_bytes());
         let mut seen = Engine::new(
             "0",
             &[Container {

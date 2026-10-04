@@ -31,14 +31,17 @@ mod wire;
 pub mod witness;
 
 pub use author::{
-    raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSource, AuthoredGroup,
-    GroupPosition, RawPosition, RawScalar, TextInsertion,
+    item_id, raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSource,
+    AuthoredGroup, GroupPosition, RawPosition, RawScalar, TextInsertion,
 };
 pub use author_history::AuthorHistory;
 pub use author_sequence::AuthorSequence;
 pub use author_text::AuthorText;
 pub use author_tree::AuthorTree;
-pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
+pub use identity::{
+    ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId, OPERATION_BYTES,
+    SCALAR_BYTES,
+};
 
 pub use encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader, Prelude};
 pub use engine::{Engine, EngineError, Refusal};

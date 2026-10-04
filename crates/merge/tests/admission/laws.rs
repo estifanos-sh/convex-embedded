@@ -10,20 +10,20 @@ const A: [u8; 16] = [0xaa; 16];
 const B: [u8; 16] = [0xbb; 16];
 const MAP: u8 = 3;
 
-fn operation(actor: [u8; 16], counter: u64, ordinal: u8) -> [u8; 25] {
-    let mut id = [0; 25];
+fn operation(actor: [u8; 16], counter: u64, ordinal: u16) -> [u8; 26] {
+    let mut id = [0; 26];
     id[..16].copy_from_slice(&actor);
     id[16..24].copy_from_slice(&counter.to_be_bytes());
-    id[24] = ordinal;
+    id[24..].copy_from_slice(&ordinal.to_be_bytes());
     id
 }
 
-fn text(id: [u8; 25]) -> String {
+fn text(id: [u8; 26]) -> String {
     format!(
         "{}:{}:{}",
         merge::bytes::hex(&id[..16]),
         u64::from_be_bytes(id[16..24].try_into().expect("counter")),
-        id[24]
+        u16::from_be_bytes([id[24], id[25]])
     )
 }
 
@@ -77,7 +77,7 @@ fn verdict(engine: &mut Engine, group: &Group) -> Option<Refusal> {
     engine.refusal(&group.id)
 }
 
-fn map_value(container: [u8; 25]) -> CanonicalValue {
+fn map_value(container: [u8; 26]) -> CanonicalValue {
     CanonicalValue::Container {
         container_id: text(container),
         kind: ContainerKind::Map,
@@ -96,13 +96,13 @@ enum Wrap {
 fn ladder(length: u8, wrap: Wrap) -> Vec<AuthoredOperation> {
     let mut operations = Vec::new();
     for level in 0..length {
-        let create = operation(A, 0, level * 2);
+        let create = operation(A, 0, u16::from(level) * 2);
         let reference = map_value(create);
         operations.push(AuthoredOperation::ContainerCreate { kind: MAP });
         operations.push(AuthoredOperation::MapAssign {
             container: level
                 .checked_sub(1)
-                .map(|parent| operation(A, 0, parent * 2)),
+                .map(|parent| operation(A, 0, u16::from(parent) * 2)),
             key: "k".to_owned(),
             value: match wrap {
                 Wrap::Bare => reference,
@@ -289,8 +289,8 @@ fn a_placement_cannot_anchor_on_itself() {
 #[test]
 fn a_text_insert_anchors_on_a_scalar_its_author_saw() {
     let mut engine = engine(ContainerKind::Text);
-    let mut anchor = [0; 27];
-    anchor[..25].copy_from_slice(&operation(B, 9, 0));
+    let mut anchor = [0; 28];
+    anchor[..26].copy_from_slice(&operation(B, 9, 0));
     let operations = [AuthoredOperation::TextInsert {
         container: None,
         after: Some(anchor),

@@ -81,8 +81,8 @@ export class HostedField {
     ]);
     if (found === null) return null as never;
     const scalar = new Uint8Array(found.scalar);
-    const operationId = Token.identity("operation", scope.scope, scalar.subarray(0, 25));
-    const scalarOffset = new DataView(scalar.buffer).getUint16(25);
+    const operationId = Token.identity("operation", scope.scope, scalar.subarray(0, 26));
+    const scalarOffset = new DataView(scalar.buffer).getUint16(26);
     const id = Token.scalar(operationId, scalarOffset);
     const located: LocatedScalar = {
       id: Object.freeze({ ...id, operationId, scalarOffset }),

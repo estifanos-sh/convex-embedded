@@ -1,3 +1,4 @@
+import { itemId } from "./frame.js";
 import type { MergeScalar } from "./model.js";
 import type { Observation } from "./state.js";
 import { EmbeddedInvariantError } from "../lib/error";
@@ -51,7 +52,7 @@ export function forest<Node, Value>(
  */
 function item(id: string, value: unknown): unknown {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
-  const object: Record<string, unknown> = { _id: id };
+  const object: Record<string, unknown> = { _id: itemId(id) };
   for (const [key, entry] of Object.entries(value))
     if (key !== "_id") assignOwn(object, key, entry);
   return object;
@@ -62,7 +63,7 @@ function nodeFields(id: string, value: unknown): Record<string, unknown> {
   const rendered = item(id, value);
   return rendered !== null && typeof rendered === "object" && !Array.isArray(rendered)
     ? { ...rendered }
-    : { _id: id, value };
+    : { _id: itemId(id), value };
 }
 
 const assignOwn = (object: Record<string, unknown>, key: string, value: unknown): void => {

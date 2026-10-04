@@ -16,7 +16,7 @@ export const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
 };
 
 export const operationId = (actor: Uint8Array, counter: bigint, ordinal: number): Uint8Array =>
-  concat(groupId(actor, counter), Uint8Array.of(ordinal));
+  concat(groupId(actor, counter), Uint8Array.of(ordinal >> 8, ordinal & 0xff));
 
 /** One group at epoch zero, committing to the clock `seen` digests. */
 export const frame = (

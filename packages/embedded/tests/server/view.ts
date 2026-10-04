@@ -36,7 +36,7 @@ interface Held {
 }
 
 const scalar = (operation: Uint8Array): Uint8Array => {
-  const out = new Uint8Array(27);
+  const out = new Uint8Array(28);
   out.set(operation);
   return out;
 };

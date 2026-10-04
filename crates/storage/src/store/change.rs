@@ -656,7 +656,7 @@ fn native_scalar_token(
     })
 }
 
-fn operation_text(value: &str) -> Result<[u8; 25], ()> {
+fn operation_text(value: &str) -> Result<[u8; 26], ()> {
     let mut parts = value.split(':');
     let actor = merge::bytes::decode_hex(parts.next().ok_or(())?).map_err(|_| ())?;
     let counter = parts.next().ok_or(())?.parse::<u64>().map_err(|_| ())?;
@@ -664,13 +664,13 @@ fn operation_text(value: &str) -> Result<[u8; 25], ()> {
         .next()
         .filter(|_| parts.next().is_none())
         .ok_or(())?
-        .parse::<u8>()
+        .parse::<u16>()
         .map_err(|_| ())?;
     let actor: [u8; 16] = actor.try_into().map_err(|_| ())?;
-    let mut output = [0_u8; 25];
+    let mut output = [0_u8; 26];
     output[..16].copy_from_slice(&actor);
     output[16..24].copy_from_slice(&counter.to_be_bytes());
-    output[24] = ordinal;
+    output[24..].copy_from_slice(&ordinal.to_be_bytes());
     Ok(output)
 }
 
@@ -1829,14 +1829,14 @@ mod tests {
         assert_eq!(width(&item["page"][0]["origin"]["groupId"]["bytes"]), 68);
         assert_eq!(
             width(&item["page"][0]["owners"][0]["ref"]["id"]["bytes"]),
-            66
+            67
         );
         assert_eq!(item["page"][0]["owners"][0]["ref"]["kind"], "map");
-        assert_eq!(width(&item["page"][0]["left"]["bytes"]), 68);
+        assert_eq!(width(&item["page"][0]["left"]["bytes"]), 69);
         assert_eq!(item["page"][0]["removed"][0]["count"], 1);
         let run = &item["page"][0]["values"][0]["scalars"];
         assert_eq!(run.as_array().expect("runs").len(), 1);
-        assert_eq!(width(&run[0]["operationId"]["bytes"]), 66);
+        assert_eq!(width(&run[0]["operationId"]["bytes"]), 67);
         assert_eq!(run[0]["scalarOffset"], 0);
         assert_eq!(
             run[0]["count"], 3,

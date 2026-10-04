@@ -73,7 +73,7 @@ export type PlanScalar = {
  *
  * @remarks The runs a read hands out (`TextRun.scalars`, a change's `removed`) are runs in this
  * sense, so a selection can be retracted or marked as the runs it was read as. One operation may
- * cover at most 4,096 runs and 32,768 scalars.
+ * cover at most 4,096 runs and 65,536 scalars.
  */
 export type PlanScalarRun = PlanScalar & { readonly count: number };
 /**
@@ -657,7 +657,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
 
   #scalar(input: PlanScalar): Wire {
     const offset = input?.scalarOffset;
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 32767)
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 65535)
       throw new EmbeddedInvalidArgumentError("Invalid planned scalar selector");
     const symbol = this.#symbol(input.operationId, "text-write");
     return symbol === undefined
@@ -673,7 +673,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
       throw new EmbeddedInvalidArgumentError("Invalid planned scalar selection");
     return values.map((value) => {
       const { count } = value;
-      if (!Number.isSafeInteger(count) || count < 1 || value.scalarOffset + count > 32768)
+      if (!Number.isSafeInteger(count) || count < 1 || value.scalarOffset + count > 65536)
         throw new EmbeddedInvalidArgumentError("Invalid planned scalar run");
       return { ref: this.#scalar(value), count };
     });

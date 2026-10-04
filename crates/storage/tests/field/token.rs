@@ -10,7 +10,7 @@ fn token(lineage: [u8; 32], epoch: u64, kind: IdentityKind) -> MergeToken {
         kind,
         field_lineage_key: lineage,
         epoch,
-        raw_identity: [0x0b; 25],
+        raw_identity: [0x0b; 26],
     }
     .encode()
     .expect("encodes")
@@ -69,7 +69,7 @@ fn identity_and_group_tokens_answer_by_scope() {
         let other: [u8; 32] = bytes(32).try_into().expect("32 bytes");
         let source = tc.draw(gs::integers::<u64>().max_value(u64::MAX - 1));
         let restored = source + 1;
-        let mut raw: [u8; 25] = bytes(25).try_into().expect("25 bytes");
+        let mut raw: [u8; 26] = bytes(26).try_into().expect("26 bytes");
         raw[0] |= 1;
         let group = tc.draw(gs::booleans());
         let token = |lineage: [u8; 32], epoch: u64, kind: IdentityKind| -> MergeToken {

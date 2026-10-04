@@ -46,10 +46,10 @@ export class Writer {
 
   /** The identity the operation at `ordinal` of the next group takes. */
   id(ordinal: number): Uint8Array {
-    const id = new Uint8Array(25);
+    const id = new Uint8Array(26);
     id.set(this.#actor);
     new DataView(id.buffer).setBigUint64(16, this.#counter, false);
-    id[24] = ordinal;
+    new DataView(id.buffer).setUint16(24, ordinal);
     return id;
   }
 
@@ -89,7 +89,7 @@ export class Writer {
 }
 
 const scalarOf = (operation: Uint8Array): Uint8Array => {
-  const scalar = new Uint8Array(27);
+  const scalar = new Uint8Array(28);
   scalar.set(operation);
   return scalar;
 };

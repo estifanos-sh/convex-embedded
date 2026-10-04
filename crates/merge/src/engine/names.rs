@@ -39,12 +39,12 @@ impl<'a> Names<'a> {
     }
 
     #[must_use]
-    pub fn operation(self, bytes: &[u8; 25]) -> Option<&'a str> {
+    pub fn operation(self, bytes: &[u8; 26]) -> Option<&'a str> {
         if !self.engine.symbolic_names {
             let counter = u64::from_be_bytes(bytes[16..24].try_into().ok()?);
             let group_id = format!("{}:{counter}", crate::bytes::hex(&bytes[..16]));
             let group = self.engine.reachable.get(&group_id)?;
-            let ordinal = usize::from(bytes[24]);
+            let ordinal = usize::from(u16::from_be_bytes([bytes[24], bytes[25]]));
             if group
                 .operation_id(ordinal)
                 .as_ref()
@@ -70,9 +70,9 @@ impl<'a> Names<'a> {
     }
 
     #[must_use]
-    pub fn scalar(self, bytes: &[u8; 27]) -> Option<String> {
-        let operation = self.operation(bytes[..25].try_into().ok()?)?;
-        let offset = u16::from_be_bytes(bytes[25..].try_into().ok()?);
+    pub fn scalar(self, bytes: &[u8; 28]) -> Option<String> {
+        let operation = self.operation(bytes[..26].try_into().ok()?)?;
+        let offset = u16::from_be_bytes(bytes[26..].try_into().ok()?);
         Some(format!("{operation}/{offset}"))
     }
 }

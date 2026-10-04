@@ -193,7 +193,7 @@ const dangling = (operation: AuthoredOperation, byte: number): AuthoredOperation
     if (Array.isArray(value) && value.every((each) => each instanceof Uint8Array)) {
       return [key, value.map((each: Uint8Array) => ghost(byte, each.length))];
     }
-    if (key === "address" && value === null) return [key, ghost(byte, 25)];
+    if (key === "address" && value === null) return [key, ghost(byte, 26)];
     return [key, value];
   });
   return Object.fromEntries(entries) as AuthoredOperation;
@@ -266,9 +266,9 @@ export function forge(
         .bytes;
     case "kind": {
       const ordinal = decoded.operations.findIndex(({ type }) => type !== "containerCreate");
-      const address = new Uint8Array(25);
+      const address = new Uint8Array(26);
       address.set(decoded.groupId);
-      address[24] = ordinal;
+      new DataView(address.buffer).setUint16(24, ordinal);
       return new Frame(header, [
         ...decoded.operations,
         { type: "countAdd", address, delta: BigInt(byte) },

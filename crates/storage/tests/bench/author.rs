@@ -552,7 +552,7 @@ fn a_result_spells_identities_as_base64_text_and_a_request_may_spell_them_as_byt
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(bytes)
         .expect("token bytes decode");
-    assert_eq!(decoded.len(), 66);
+    assert_eq!(decoded.len(), 67);
     let mut as_bytes = text.clone();
     as_bytes["bytes"] = Value::Array(decoded.into_iter().map(Value::from).collect());
     insert_at_end(&store, &as_bytes, "x", "insert");

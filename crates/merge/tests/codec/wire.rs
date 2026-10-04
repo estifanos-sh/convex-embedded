@@ -65,7 +65,7 @@ mod authoring {
             },
             AuthoredOperation::TextRetract {
                 container: None,
-                scalars: vec![[0x33; 27]],
+                scalars: vec![[0x33; 28]],
             },
         ];
         let frame = encode_group(&header(), &operations).expect("encodes");
@@ -90,12 +90,12 @@ mod authoring {
             },
             AuthoredOperation::SequenceMove {
                 container: None,
-                element: [0x44; 25],
-                after: Some([0x55; 25]),
+                element: [0x44; 26],
+                after: Some([0x55; 26]),
             },
             AuthoredOperation::SequenceRetract {
                 container: None,
-                element: [0x44; 25],
+                element: [0x44; 26],
             },
             AuthoredOperation::TreeInsert {
                 container: None,
@@ -105,40 +105,40 @@ mod authoring {
             },
             AuthoredOperation::TreeMove {
                 container: None,
-                node: [0x66; 25],
-                parent: Some([0x77; 25]),
-                after: Some([0x88; 25]),
+                node: [0x66; 26],
+                parent: Some([0x77; 26]),
+                after: Some([0x88; 26]),
             },
             AuthoredOperation::TreeRetract {
                 container: None,
-                node: [0x66; 25],
+                node: [0x66; 26],
             },
             // Parent and anchor are two optional identities in a row, so a decoder that reads them
             // in the other order still decodes. These two moves are asymmetric in opposite ways,
             // which is what makes the swap observable rather than merely round-trippable.
             AuthoredOperation::TreeMove {
                 container: None,
-                node: [0x66; 25],
-                parent: Some([0x99; 25]),
+                node: [0x66; 26],
+                parent: Some([0x99; 26]),
                 after: None,
             },
             AuthoredOperation::TreeMove {
                 container: None,
-                node: [0x66; 25],
+                node: [0x66; 26],
                 parent: None,
-                after: Some([0x99; 25]),
+                after: Some([0x99; 26]),
             },
             AuthoredOperation::TreeMove {
                 container: None,
-                node: [0x66; 25],
-                parent: Some([0x99; 25]),
+                node: [0x66; 26],
+                parent: Some([0x99; 26]),
                 after: None,
             },
             AuthoredOperation::TreeMove {
                 container: None,
-                node: [0x66; 25],
+                node: [0x66; 26],
                 parent: None,
-                after: Some([0x99; 25]),
+                after: Some([0x99; 26]),
             },
         ];
         let frame = encode_group(&header(), &operations).expect("encodes");
@@ -409,7 +409,7 @@ mod authoring {
             &header(),
             &[AuthoredOperation::TextRetract {
                 container: None,
-                scalars: vec![[0x33; 27], [0x33; 27]],
+                scalars: vec![[0x33; 28], [0x33; 28]],
             }],
         );
         assert_eq!(result, Err(EncodeError::NonCanonicalScalars));
@@ -449,22 +449,22 @@ mod authoring {
         assert_eq!(decode_group(&unknown), Err(WireError::UnknownTag));
     }
 
-    /// A text scalar is `actor:counter:ordinal/offset`, and the offset is the two bytes after the
-    /// ordinal, big-endian. The ordinal sits directly before them, so a decoder reading one byte
-    /// early still names a plausible scalar for every identity whose ordinal and offset bytes happen
-    /// to agree.
+    /// A text scalar is `actor:counter:ordinal/offset`: the ordinal is two bytes and the offset the
+    /// two after them, each big-endian. They sit side by side, so a decoder reading either a byte
+    /// out of place still names a plausible scalar for every identity whose bytes happen to agree;
+    /// every `u16` offset is one an insertion of at most 65,536 scalars names.
     #[test]
     fn a_text_scalar_keeps_its_ordinal_and_its_offset_apart() {
-        let mut anchor = [0_u8; 27];
+        let mut anchor = [0_u8; 28];
         anchor[15] = 0x09;
         anchor[16..24].copy_from_slice(&5_u64.to_be_bytes());
-        anchor[24] = 7;
-        anchor[25] = 0x01;
-        anchor[26] = 0x02;
-        // 32,767 is the last offset the protocol has.
+        anchor[24] = 0x01;
+        anchor[25] = 0x07;
+        anchor[26] = 0x01;
+        anchor[27] = 0x02;
         let mut last = anchor;
-        last[25] = 0x7f;
         last[26] = 0xff;
+        last[27] = 0xff;
 
         let frame = encode_group(
             &header(),
@@ -490,7 +490,7 @@ mod authoring {
         };
         assert_eq!(
             after_scalar_id.as_deref(),
-            Some("00000000000000000000000000000009:5:7/258")
+            Some("00000000000000000000000000000009:5:263/258")
         );
         let Operation::TextRetract { scalar_ids, .. } = &decoded.operations[1] else {
             panic!("the second operation is a text retraction");
@@ -498,22 +498,9 @@ mod authoring {
         assert_eq!(
             scalar_ids,
             &[
-                "00000000000000000000000000000009:5:7/258".to_owned(),
-                "00000000000000000000000000000009:5:7/32767".to_owned(),
+                "00000000000000000000000000000009:5:263/258".to_owned(),
+                "00000000000000000000000000000009:5:263/65535".to_owned(),
             ]
         );
-
-        let mut over = last;
-        over[25] = 0x80;
-        over[26] = 0x00;
-        let frame = encode_group(
-            &header(),
-            &[AuthoredOperation::TextRetract {
-                container: None,
-                scalars: vec![over],
-            }],
-        )
-        .expect("encodes");
-        assert_eq!(decode_group(&frame), Err(WireError::ScalarOffsetOverflow));
     }
 }

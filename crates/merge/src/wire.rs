@@ -25,13 +25,13 @@ use crate::protocol::{
 pub(crate) const PRELUDE_BYTES: usize = 102;
 const ACTOR_BYTES: usize = 16;
 const GROUP_ID_BYTES: usize = 24;
-const OPERATION_ID_BYTES: usize = 25;
-const SCALAR_ID_BYTES: usize = 27;
-/// the rule — a text scalar's offset is a `u16` whose maximum is 32,767.
-const MAX_SCALAR_OFFSET: u16 = 32_767;
+const OPERATION_ID_BYTES: usize = crate::OPERATION_BYTES;
+const SCALAR_ID_BYTES: usize = crate::SCALAR_BYTES;
+/// A text scalar's offset is any `u16`: an insertion holds at most 65,536 scalars.
+const MAX_SCALAR_OFFSET: u16 = u16::MAX;
 const MAX_REFERENCED_RUNS: usize = 4_096;
 /// The scalars one retract or mark may cover: the same bound as one insert may write.
-const MAX_REFERENCED_SCALARS: usize = 32_768;
+const MAX_REFERENCED_SCALARS: usize = 65_536;
 /// Arrays and objects nest at most this deep; a scalar may sit inside the deepest of them.
 const MAX_NESTING: usize = 16;
 const MAX_MAGNITUDE_BYTES: usize = 32;
@@ -139,7 +139,7 @@ fn operation_text(bytes: &[u8]) -> String {
     format!(
         "{}:{}",
         group_text(&bytes[..GROUP_ID_BYTES]),
-        bytes[GROUP_ID_BYTES]
+        u16::from_be_bytes([bytes[GROUP_ID_BYTES], bytes[GROUP_ID_BYTES + 1]])
     )
 }
 
@@ -185,20 +185,10 @@ fn read_optional_scalar(reader: &mut Reader<'_>) -> Result<Option<String>, WireE
         0x00 => Ok(None),
         0x01 => {
             let bytes = read_identity(reader, SCALAR_ID_BYTES)?;
-            check_scalar_offset(&bytes)?;
             Ok(Some(scalar_text(&bytes)))
         }
         _ => Err(WireError::NonCanonical),
     }
-}
-
-fn check_scalar_offset(bytes: &[u8]) -> Result<(), WireError> {
-    let offset =
-        (u16::from(bytes[OPERATION_ID_BYTES]) << 8) | u16::from(bytes[OPERATION_ID_BYTES + 1]);
-    if offset > MAX_SCALAR_OFFSET {
-        return Err(WireError::ScalarOffsetOverflow);
-    }
-    Ok(())
 }
 
 fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
@@ -860,14 +850,13 @@ pub(crate) fn decode_kept(
     })
 }
 
-/// `actor:counter:ordinal/offset` for a scalar's 27 bytes, as the wire spells it everywhere.
+/// `actor:counter:ordinal/offset` for a scalar's 28 bytes, as the wire spells it everywhere.
 pub(crate) fn scalar_name(bytes: &[u8; SCALAR_ID_BYTES]) -> Result<String, WireError> {
     nonzero_actor(bytes)?;
-    check_scalar_offset(bytes)?;
     Ok(scalar_text(bytes))
 }
 
-/// `actor:counter:ordinal` for an operation's 25 bytes.
+/// `actor:counter:ordinal` for an operation's 26 bytes.
 pub(crate) fn operation_name(bytes: &[u8; OPERATION_ID_BYTES]) -> Result<String, WireError> {
     nonzero_actor(bytes)?;
     Ok(operation_text(bytes))

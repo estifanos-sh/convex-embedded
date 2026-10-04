@@ -206,7 +206,7 @@ impl GroupRecord {
     fn operation_id(&self, ordinal: usize) -> Option<OperationId> {
         Some(OperationId::from_parts(
             self.identity?,
-            u8::try_from(ordinal).ok()?,
+            u16::try_from(ordinal).ok()?,
         ))
     }
 }

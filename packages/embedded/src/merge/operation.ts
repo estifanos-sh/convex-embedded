@@ -2,7 +2,7 @@
  * The production operation codec: one authored operation's tag, address, and payload.
  *
  * An operation names where it applies before what it does. The address is either the field's one
- * reserved root or a dynamic container, and a dynamic one carries the 25-byte `ContainerId` derived
+ * reserved root or a dynamic container, and a dynamic one carries the 26-byte `ContainerId` derived
  * from its creating operation — never a caller-supplied kind, which the rule reserves
  * for the typed ref the engine derives itself.
  */
@@ -18,11 +18,11 @@ import {
   encodeValue,
 } from "./value.js";
 
-const OPERATION_ID_BYTES = 25;
+const OPERATION_ID_BYTES = 26;
 const ACTOR_BYTES = 16;
 /** A `ScalarId` is an `OperationId` plus its `u16` offset; protocol caps the offset at 32,767. */
 const SCALAR_ID_BYTES = OPERATION_ID_BYTES + 2;
-const MAX_SCALAR_OFFSET = 32_767;
+const MAX_SCALAR_OFFSET = 65_535;
 /** Seven container kinds, in the order the rule registers them. */
 export const CONTAINER_KINDS = ["cell", "count", "set", "map", "sequence", "text", "tree"] as const;
 
@@ -110,7 +110,7 @@ export type AuthoredOperation =
 /** the rule bounds one operation's referenced runs before any are read. */
 const MAX_REFERENCED_RUNS_PER_OPERATION = 4_096;
 /** The scalars one operation's runs may expand to: what one insert may write. */
-const MAX_REFERENCED_SCALARS_PER_OPERATION = 32_768;
+const MAX_REFERENCED_SCALARS_PER_OPERATION = 65_536;
 
 /**
  * Root or one dynamic container; a dynamic address carries the container's own identity.
@@ -255,16 +255,7 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
     case "sequenceRetract":
       return { type, address, elementId: operationId() };
     case "textInsert": {
-      const after = readOptional(reader, () => {
-        const scalar = identity(reader, SCALAR_ID_BYTES);
-        if (
-          ((scalar[OPERATION_ID_BYTES] << 8) | scalar[OPERATION_ID_BYTES + 1]) >
-          MAX_SCALAR_OFFSET
-        ) {
-          refuse("scalarOffsetOverflow");
-        }
-        return scalar;
-      });
+      const after = readOptional(reader, () => identity(reader, SCALAR_ID_BYTES));
       const text = readString(reader);
       if (text.length === 0) refuse("nonCanonical");
       // Every scalar of an insertion must be addressable by a 16-bit offset.

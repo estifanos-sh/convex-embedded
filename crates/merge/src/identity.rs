@@ -6,14 +6,16 @@ use crate::hashing::domain;
 
 const ACTOR_BYTES: usize = 16;
 const GROUP_BYTES: usize = 24;
-const OPERATION_BYTES: usize = 25;
+/// A group's identity and the operation's `u16` ordinal within it.
+pub const OPERATION_BYTES: usize = 26;
 const IDENTITY_KEY_BYTES: usize = 32;
 const MUTATION_ID_BYTES_MAX: usize = 128;
 const TABLE_BYTES_MAX: usize = 128;
 const FIELD_BYTES_MAX: usize = 1_024;
 const TOKEN_IDENTIFIER_BYTES_MAX: usize = 1_024;
-const SCALAR_BYTES: usize = 27;
-const MAX_SCALAR_OFFSET: u16 = 0x7fff;
+/// An operation's identity and the scalar's `u16` offset within its insertion: every offset an
+/// insertion of at most 65,536 scalars can name.
+pub const SCALAR_BYTES: usize = 28;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 /// Closed validation categories for fixed-width merge identities.
@@ -23,7 +25,6 @@ pub(crate) enum IdentityErrorCode {
     InsertOrdinalOverflow,
     FieldTooLong,
     MutationIdTooLong,
-    ScalarOffsetOverflow,
     TableTooLong,
     TokenIdentifierTooLong,
     ZeroActor,
@@ -232,32 +233,32 @@ impl GroupId {
 impl OperationId {
     /// Returns the operation's zero-based group ordinal.
     #[must_use]
-    pub(crate) const fn ordinal(&self) -> u8 {
-        self.0[GROUP_BYTES]
+    pub(crate) const fn ordinal(&self) -> u16 {
+        u16::from_be_bytes([self.0[GROUP_BYTES], self.0[GROUP_BYTES + 1]])
     }
 
-    /// Decodes the binding boundary's exact 25-byte representation.
+    /// Decodes the binding boundary's exact 26-byte representation.
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         if bytes.len() != OPERATION_BYTES {
             return Err(IdentityError::new(
                 IdentityErrorCode::InvalidLength,
-                "operation id must be exactly 25 bytes",
+                "operation id must be exactly 26 bytes",
             ));
         }
         GroupId::decode(&bytes[..GROUP_BYTES])?;
         Ok(Self(bytes.try_into().map_err(|_| {
             IdentityError::new(
                 IdentityErrorCode::InvalidLength,
-                "operation id must be exactly 25 bytes",
+                "operation id must be exactly 26 bytes",
             )
         })?))
     }
 
-    pub(crate) fn from_parts(group: GroupId, ordinal: u8) -> Self {
+    pub(crate) fn from_parts(group: GroupId, ordinal: u16) -> Self {
         let mut bytes = [0; OPERATION_BYTES];
         bytes[..GROUP_BYTES].copy_from_slice(group.as_bytes());
-        bytes[GROUP_BYTES] = ordinal;
+        bytes[GROUP_BYTES..].copy_from_slice(&ordinal.to_be_bytes());
         Self(bytes)
     }
 
@@ -281,27 +282,20 @@ impl EncodedScalarId {
         if bytes.len() != SCALAR_BYTES {
             return Err(IdentityError::new(
                 IdentityErrorCode::InvalidLength,
-                "scalar id must be exactly 27 bytes",
+                "scalar id must be exactly 28 bytes",
             ));
         }
         OperationId::decode(&bytes[..OPERATION_BYTES])?;
-        let scalar_offset = u16::from_be_bytes(
-            bytes[OPERATION_BYTES..]
-                .try_into()
-                .map_err(|_| invalid_length("scalar offset must be two bytes"))?,
-        );
-        checked_scalar_offset(scalar_offset)?;
         Ok(Self(bytes.try_into().map_err(|_| {
-            invalid_length("scalar id must be exactly 27 bytes")
+            invalid_length("scalar id must be exactly 28 bytes")
         })?))
     }
 
-    pub(crate) fn from_scalar_id(value: &ScalarId) -> Result<Self, IdentityError> {
+    pub(crate) fn from_scalar_id(value: &ScalarId) -> Self {
         let mut bytes = [0; SCALAR_BYTES];
         bytes[..OPERATION_BYTES].copy_from_slice(value.operation_id.as_bytes());
-        bytes[OPERATION_BYTES..]
-            .copy_from_slice(&checked_scalar_offset(value.scalar_offset)?.to_be_bytes());
-        Ok(Self(bytes))
+        bytes[OPERATION_BYTES..].copy_from_slice(&value.scalar_offset.to_be_bytes());
+        Self(bytes)
     }
 
     #[must_use]
@@ -325,16 +319,6 @@ impl EncodedScalarId {
 
 fn invalid_length(message: &'static str) -> IdentityError {
     IdentityError::new(IdentityErrorCode::InvalidLength, message)
-}
-
-fn checked_scalar_offset(value: u16) -> Result<u16, IdentityError> {
-    if value > MAX_SCALAR_OFFSET {
-        return Err(IdentityError::new(
-            IdentityErrorCode::ScalarOffsetOverflow,
-            "scalar offset exceeds the text-operation limit",
-        ));
-    }
-    Ok(value)
 }
 
 fn bounded_text<'a>(
@@ -459,7 +443,7 @@ mod tests {
     #[test]
     fn fixed_width_identities_decode_exactly_their_width() {
         Hegel::new(|tc: TestCase| {
-            let raw = tc.draw(gs::vecs(gs::integers::<u8>()).max_size(32));
+            let raw = tc.draw(gs::vecs(gs::integers::<u8>()).max_size(34));
             let width = |expected: usize, result: Result<Vec<u8>, IdentityError>| match result {
                 Ok(decoded) => {
                     assert_eq!(raw.len(), expected);
@@ -468,16 +452,9 @@ mod tests {
                 Err(error) if raw.len() != expected => {
                     assert_eq!(error.code, IdentityErrorCode::InvalidLength);
                 }
-                Err(error) if raw[..ACTOR_BYTES].iter().all(|byte| *byte == 0) => {
-                    assert_eq!(error.code, IdentityErrorCode::ZeroActor);
-                }
                 Err(error) => {
-                    assert_eq!(expected, SCALAR_BYTES);
-                    assert!(
-                        u16::from_be_bytes([raw[OPERATION_BYTES], raw[OPERATION_BYTES + 1]])
-                            > MAX_SCALAR_OFFSET
-                    );
-                    assert_eq!(error.code, IdentityErrorCode::ScalarOffsetOverflow);
+                    assert!(raw[..ACTOR_BYTES].iter().all(|byte| *byte == 0));
+                    assert_eq!(error.code, IdentityErrorCode::ZeroActor);
                 }
             };
             width(
@@ -511,7 +488,10 @@ mod tests {
                 tc.draw(gs::integers::<u64>()),
                 tc.draw(gs::integers::<u64>()),
             );
-            let ordinals = (tc.draw(gs::integers::<u8>()), tc.draw(gs::integers::<u8>()));
+            let ordinals = (
+                tc.draw(gs::integers::<u16>()),
+                tc.draw(gs::integers::<u16>()),
+            );
             let groups = (
                 GroupId::from_parts(left, counters.0),
                 GroupId::from_parts(right, counters.1),
@@ -555,31 +535,21 @@ mod tests {
         .run();
     }
 
-    /// A scalar identity encodes any offset up to its limit and round-trips it, and refuses one
-    /// past it.
+    /// A scalar identity encodes every `u16` offset and round-trips it.
     #[test]
-    fn scalar_identities_round_trip_every_offset_under_the_limit() {
+    fn scalar_identities_round_trip_every_offset() {
         Hegel::new(|tc: TestCase| {
             let operation = OperationId::from_parts(
                 GroupId::from_parts(actor(&tc), tc.draw(gs::integers::<u64>())),
-                tc.draw(gs::integers::<u8>()),
+                tc.draw(gs::integers::<u16>()),
             );
-            let scalar_offset = tc.draw(gs::integers::<u16>());
             let scalar = ScalarId {
                 operation_id: operation,
-                scalar_offset,
+                scalar_offset: tc.draw(gs::integers::<u16>()),
             };
-            match EncodedScalarId::from_scalar_id(&scalar) {
-                Ok(encoded) => {
-                    assert!(scalar_offset <= MAX_SCALAR_OFFSET);
-                    let decoded = EncodedScalarId::decode(encoded.as_bytes()).expect("decodes");
-                    assert_eq!(decoded.scalar_id(), scalar);
-                }
-                Err(error) => {
-                    assert!(scalar_offset > MAX_SCALAR_OFFSET);
-                    assert_eq!(error.code, IdentityErrorCode::ScalarOffsetOverflow);
-                }
-            }
+            let encoded = EncodedScalarId::from_scalar_id(&scalar);
+            let decoded = EncodedScalarId::decode(encoded.as_bytes()).expect("decodes");
+            assert_eq!(decoded.scalar_id(), scalar);
         })
         .settings(settings())
         .run();

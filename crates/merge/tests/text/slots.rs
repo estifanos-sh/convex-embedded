@@ -42,7 +42,7 @@ impl Replica {
         }
     }
 
-    fn author(&mut self, operations: &[AuthoredOperation]) -> (Group, [u8; 25]) {
+    fn author(&mut self, operations: &[AuthoredOperation]) -> (Group, [u8; 26]) {
         let frame = encode_group(
             &GroupHeader {
                 lineage: [0; 32],
@@ -62,7 +62,7 @@ impl Replica {
         (group, operation)
     }
 
-    fn mark(&mut self, scalars: &[[u8; 27]], value: Option<bool>) -> Group {
+    fn mark(&mut self, scalars: &[[u8; 28]], value: Option<bool>) -> Group {
         let operation = match value {
             Some(value) => AuthoredOperation::TextMarkAssign {
                 container: None,
@@ -81,7 +81,7 @@ impl Replica {
         self.author(&[operation]).0
     }
 
-    fn list(&self, scalar: [u8; 27], maximal: bool) -> (usize, Vec<MaterializedContribution>) {
+    fn list(&self, scalar: [u8; 28], maximal: bool) -> (usize, Vec<MaterializedContribution>) {
         let scalar = merge::scalar_text(&scalar).unwrap();
         self.engine
             .materialized()
@@ -98,7 +98,7 @@ impl Replica {
             .unwrap()
     }
 
-    fn get(&self, operation: &OperationId, scalar: [u8; 27]) -> Option<Disposition> {
+    fn get(&self, operation: &OperationId, scalar: [u8; 28]) -> Option<Disposition> {
         let scalar = merge::scalar_text(&scalar).unwrap();
         self.engine
             .materialized()
@@ -107,15 +107,15 @@ impl Replica {
     }
 }
 
-fn scalar(operation: [u8; 25], offset: u16) -> [u8; 27] {
-    let mut scalar = [0; 27];
-    scalar[..25].copy_from_slice(&operation);
-    scalar[25..].copy_from_slice(&offset.to_be_bytes());
+fn scalar(operation: [u8; 26], offset: u16) -> [u8; 28] {
+    let mut scalar = [0; 28];
+    scalar[..26].copy_from_slice(&operation);
+    scalar[26..].copy_from_slice(&offset.to_be_bytes());
     scalar
 }
 
 /// Two replicas holding one four-scalar insertion.
-fn pair() -> (Replica, Replica, Vec<[u8; 27]>) {
+fn pair() -> (Replica, Replica, Vec<[u8; 28]>) {
     let mut left = Replica::new(0x55);
     let mut right = Replica::new(0x66);
     let (group, insert) = left.author(&[AuthoredOperation::TextInsert {
@@ -213,7 +213,7 @@ fn a_mark_that_saw_another_replaces_it_on_the_scalars_both_cover() {
         "a mark retraction is ranked in the slot, so what it saw is replaced, never retracted"
     );
 
-    let replacers = |scalar: [u8; 27]| {
+    let replacers = |scalar: [u8; 28]| {
         let scalar = merge::scalar_text(&scalar).unwrap();
         let (count, page) = left
             .engine

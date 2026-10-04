@@ -117,7 +117,7 @@ pub(crate) struct MergeReadScalarRun {
 
 impl MergeReadScalarRun {
     /// The encoded width of one run: its operation, offset, and count.
-    const BINDING_BYTES: usize = 25 + 2 + 5;
+    const BINDING_BYTES: usize = 26 + 2 + 5;
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -290,7 +290,7 @@ pub(crate) struct MergeReadInertEntry {
 #[cfg(feature = "testkit")]
 impl BindingResult for MergeReadInertEntry {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_identity(output, &self.operation_id, 25)?;
+        push_identity(output, &self.operation_id, 26)?;
         output.push(self.reason as u8);
         Ok(())
     }
@@ -551,7 +551,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 .ok_or_else(|| read_error("cell is not active"))?
                 .map(|entry| {
                     let value = self.value(Some(engine), entry.value)?;
-                    if 25 + value.binding_bytes()?.len() > MAX_PAGE_BYTES {
+                    if 26 + value.binding_bytes()?.len() > MAX_PAGE_BYTES {
                         return Err(read_error("materialized result exceeds its byte bound"));
                     }
                     Ok((
@@ -1231,9 +1231,9 @@ impl<'a> MergeMaterializedReader<'a> {
                         .flatten()
                         .ok_or_else(|| read_error("position capture index is invalid"))?;
                     let id = required(entry.production_scalar_id, &entry.scalar_id)?;
-                    let mut bytes = [0; 27];
-                    bytes[..25].copy_from_slice(id.operation_id.as_bytes());
-                    bytes[25..].copy_from_slice(&id.scalar_offset.to_be_bytes());
+                    let mut bytes = [0; 28];
+                    bytes[..26].copy_from_slice(id.operation_id.as_bytes());
+                    bytes[26..].copy_from_slice(&id.scalar_offset.to_be_bytes());
                     Ok(PositionAnchor::Scalar(bytes))
                 })
             }
@@ -1269,7 +1269,7 @@ impl<'a> MergeMaterializedReader<'a> {
         engine: &Engine,
         address: &MergeReadContainer,
         container: &str,
-        parent: (Option<&str>, Option<[u8; 25]>),
+        parent: (Option<&str>, Option<[u8; 26]>),
         kind: PositionKind,
         token: Option<&MergeToken>,
     ) -> Result<usize, StorageError> {
@@ -1778,7 +1778,7 @@ impl BindingResult for MergeValue {
             }
             Self::Container { id, .. } => {
                 output.push(7);
-                push_identity(output, id, 25)?;
+                push_identity(output, id, 26)?;
             }
             Self::Array { items } => {
                 output.push(8);
@@ -1803,30 +1803,30 @@ impl BindingResult for MergeValue {
 impl BindingResult for MergeReadMapEntry {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_string(output, &self.key)?;
-        push_identity(output, &self.operation_id, 25)?;
+        push_identity(output, &self.operation_id, 26)?;
         self.value.encode_binding(output)
     }
 }
 
 impl BindingResult for MergeReadSequenceEntry {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_identity(output, &self.id, 25)?;
-        push_identity(output, &self.position_id, 25)?;
+        push_identity(output, &self.id, 26)?;
+        push_identity(output, &self.position_id, 26)?;
         self.value.encode_binding(output)
     }
 }
 
 impl BindingResult for MergeReadTreeEntry {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_identity(output, &self.id, 25)?;
+        push_identity(output, &self.id, 26)?;
         match &self.parent_node_id {
             None => output.push(0),
             Some(parent) => {
                 output.push(1);
-                push_identity(output, parent, 25)?;
+                push_identity(output, parent, 26)?;
             }
         }
-        push_identity(output, &self.position_id, 25)?;
+        push_identity(output, &self.position_id, 26)?;
         self.value.encode_binding(output)
     }
 }
@@ -1843,7 +1843,7 @@ impl BindingResult for MergeReadTextRun {
         push_string(output, &self.text)?;
         push_vu32(output, self.scalars.len())?;
         for run in &self.scalars {
-            push_identity(output, &run.operation_id, 25)?;
+            push_identity(output, &run.operation_id, 26)?;
             output.extend_from_slice(&run.scalar_offset.to_be_bytes());
             push_vu32(output, usize::try_from(run.count).map_err(read_error)?)?;
         }
@@ -1858,7 +1858,7 @@ impl BindingResult for MergeReadTextRun {
 impl BindingResult for MergeReadTextMark {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_string(output, &self.key)?;
-        push_identity(output, &self.operation_id, 25)?;
+        push_identity(output, &self.operation_id, 26)?;
         self.value.encode_binding(output)
     }
 }
@@ -1910,10 +1910,10 @@ fn push_scalar_identity(
     output: &mut Vec<u8>,
     scalar: &MergeReadScalarId,
 ) -> Result<(), StorageError> {
-    if scalar.bytes.len() < 27 {
+    if scalar.bytes.len() < 28 {
         return Err(read_error("scalar identity has an invalid width"));
     }
-    output.extend_from_slice(&scalar.bytes[scalar.bytes.len() - 27..]);
+    output.extend_from_slice(&scalar.bytes[scalar.bytes.len() - 28..]);
     Ok(())
 }
 
@@ -2173,9 +2173,9 @@ fn capture_anchor(
 
 /// The engine's name for a production scalar.
 fn scalar_name(id: &merge::ScalarId) -> Result<String, StorageError> {
-    let mut raw = [0; 27];
-    raw[..25].copy_from_slice(id.operation_id.as_bytes());
-    raw[25..].copy_from_slice(&id.scalar_offset.to_be_bytes());
+    let mut raw = [0; 28];
+    raw[..26].copy_from_slice(id.operation_id.as_bytes());
+    raw[26..].copy_from_slice(&id.scalar_offset.to_be_bytes());
     merge::scalar_text(&raw).ok_or_else(|| read_error("scalar identity is invalid"))
 }
 
@@ -2202,15 +2202,15 @@ mod tests {
         }
     }
 
-    fn operation(actor: [u8; 16], counter: u64, ordinal: u8) -> [u8; 25] {
-        let mut bytes = [0; 25];
+    fn operation(actor: [u8; 16], counter: u64, ordinal: u16) -> [u8; 26] {
+        let mut bytes = [0; 26];
         bytes[..16].copy_from_slice(&actor);
         bytes[16..24].copy_from_slice(&counter.to_be_bytes());
-        bytes[24] = ordinal;
+        bytes[24..].copy_from_slice(&ordinal.to_be_bytes());
         bytes
     }
 
-    fn operation_name(actor: [u8; 16], counter: u64, ordinal: u8) -> String {
+    fn operation_name(actor: [u8; 16], counter: u64, ordinal: u16) -> String {
         format!("{}:{counter}:{ordinal}", merge::bytes::hex(&actor))
     }
 
@@ -2437,10 +2437,10 @@ mod tests {
     )]
     fn plain_text_reads_ignore_marks_and_keep_hidden_anchor_pagination() {
         let actor = [3; 16];
-        let mut insertion = [0; 27];
-        insertion[..25].copy_from_slice(&operation(actor, 0, 0));
+        let mut insertion = [0; 28];
+        insertion[..26].copy_from_slice(&operation(actor, 0, 0));
         let mut retracted = insertion;
-        retracted[25..].copy_from_slice(&1_u16.to_be_bytes());
+        retracted[26..].copy_from_slice(&1_u16.to_be_bytes());
         let mut field = MergeField::default();
         field
             .author(
@@ -2459,12 +2459,12 @@ mod tests {
                             insertion,
                             {
                                 let mut value = insertion;
-                                value[25..].copy_from_slice(&1_u16.to_be_bytes());
+                                value[26..].copy_from_slice(&1_u16.to_be_bytes());
                                 value
                             },
                             {
                                 let mut value = insertion;
-                                value[25..].copy_from_slice(&2_u16.to_be_bytes());
+                                value[26..].copy_from_slice(&2_u16.to_be_bytes());
                                 value
                             },
                         ],

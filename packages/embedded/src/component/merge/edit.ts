@@ -296,7 +296,7 @@ export class Edit {
     const ordinal = this.#operations.length;
     if (ordinal > 0xff) throw invalid("An edit's plan holds too many commands.");
     this.#operations.push(operation);
-    return concat(this.group, Uint8Array.of(ordinal));
+    return concat(this.group, Uint8Array.of(ordinal >> 8, ordinal & 0xff));
   }
 
   #operate(operation: AuthoredOperation): void {
@@ -375,7 +375,7 @@ export class Edit {
       typeof offset !== "number" ||
       !Number.isSafeInteger(offset) ||
       offset < 0 ||
-      offset > 32_767
+      offset > 65_535
     )
       throw invalid("A scalar selector names its offset.");
     if (ref?.type === "externalScalar")
@@ -421,7 +421,7 @@ export class Edit {
       throw unsupported("an insertion before an item the same edit placed");
     }
     const spelled = text
-      ? `${operationText(named.subarray(0, 25))}/${offsetOf(named)}`
+      ? `${operationText(named.subarray(0, 26))}/${offsetOf(named)}`
       : operationText(named);
     const found = await this.anchors.preceding(container, spelled, text);
     return found === null ? null : unit(found, text);
@@ -531,18 +531,18 @@ function key(container: Uint8Array | null, parent: Uint8Array | null): string {
 
 /** The scalar `offset` of the write `operation` (the write's own id, or one of its scalars). */
 function scalar(operation: Uint8Array, offset: number): Uint8Array {
-  return concat(operation.subarray(0, 25), Uint8Array.of(offset >> 8, offset & 0xff));
+  return concat(operation.subarray(0, 26), Uint8Array.of(offset >> 8, offset & 0xff));
 }
 
 function offsetOf(scalar: Uint8Array): number {
-  return new DataView(scalar.buffer, scalar.byteOffset).getUint16(25);
+  return new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
 }
 
 /** A unit the order spells: a scalar `op/offset`, or a placement's operation text. */
 function unit(spelled: string, text: boolean): Uint8Array {
   const bytes = decodeScalarText(text ? spelled : `${spelled}/0`);
   if (bytes === undefined) throw hostedError("EMBEDDED_INVARIANT", `The order holds ${spelled}.`);
-  return text ? bytes : bytes.subarray(0, 25);
+  return text ? bytes : bytes.subarray(0, 26);
 }
 
 function unsupported(what: string) {

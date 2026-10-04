@@ -770,7 +770,7 @@ impl<'a> Materialized<'a> {
             .get(&format!("{}:{counter}", crate::bytes::hex(&bytes[..16])))?;
         Some(super::OpRef {
             group: group.clone(),
-            ordinal: usize::from(bytes[24]),
+            ordinal: usize::from(u16::from_be_bytes([bytes[24], bytes[25]])),
         })
     }
 

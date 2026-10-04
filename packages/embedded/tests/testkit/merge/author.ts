@@ -64,16 +64,16 @@ export class GroupAuthor {
     if (rootKind === "sequence") this.sequences.set("", []);
     if (rootKind === "tree") this.trees.set(this.treeScope("", null), []);
     for (const container of frozen) {
-      const id = this.identity(container.id, 25);
+      const id = this.identity(container.id, 26);
       if (this.containers.has(id) || !CONTAINER_KINDS.includes(container.kind))
         refuse("invalidReference");
       this.containers.set(id, container.kind);
-      this.nodes.set(id, new Set(container.nodes.map((node) => this.identity(node, 25))));
-      this.scalars.set(id, new Set(container.scalars.map((scalar) => this.identity(scalar, 27))));
+      this.nodes.set(id, new Set(container.nodes.map((node) => this.identity(node, 26))));
+      this.scalars.set(id, new Set(container.scalars.map((scalar) => this.identity(scalar, 28))));
       if (container.kind === "sequence")
         this.sequences.set(
           id,
-          (container.elements ?? []).map((element) => this.identity(element, 25)),
+          (container.elements ?? []).map((element) => this.identity(element, 26)),
         );
       if (container.kind === "tree") this.trees.set(this.treeScope(id, null), []);
     }
@@ -94,7 +94,7 @@ export class GroupAuthor {
   }
 
   containerValue(id: Uint8Array): MergeValue {
-    if (!this.containers.has(this.identity(id, 25))) refuse("invalidReference");
+    if (!this.containers.has(this.identity(id, 26))) refuse("invalidReference");
     return { kind: "container", operationId: id.slice() };
   }
 
@@ -113,10 +113,10 @@ export class GroupAuthor {
     value: MergeValue,
   ): Uint8Array {
     const owner = this.requireKind(container, "tree")!;
-    this.requireMember(this.nodes.get(owner), parent, 25);
-    const scope = this.treeScope(owner, parent === null ? null : this.identity(parent, 25));
+    this.requireMember(this.nodes.get(owner), parent, 26);
+    const scope = this.treeScope(owner, parent === null ? null : this.identity(parent, 26));
     const order = this.trees.get(scope);
-    const insertionIndex = this.insertionIndex(order, after, 25);
+    const insertionIndex = this.insertionIndex(order, after, 26);
     const children = this.publications(value);
     const id = this.push({ type: "treeInsert", address: container, parent, after, value });
     for (const child of children) this.owners.set(child, owner);
@@ -137,7 +137,7 @@ export class GroupAuthor {
     const children = this.publications(value);
     const id = this.push({ type: "sequenceInsert", address: container, after, value });
     for (const child of children) this.owners.set(child, owner);
-    order!.splice(this.insertionIndex(order, after, 25), 0, hex(id));
+    order!.splice(this.insertionIndex(order, after, 26), 0, hex(id));
     return id;
   }
 
@@ -155,10 +155,10 @@ export class GroupAuthor {
     text: string,
   ): { operationId: Uint8Array; scalars: Uint8Array[] } {
     const owner = this.requireKind(container, "text");
-    this.requireMember(this.scalars.get(owner ?? ""), after, 27);
+    this.requireMember(this.scalars.get(owner ?? ""), after, 28);
     const encoded = this.utf8(text);
     const count = Array.from(text).length;
-    if (count === 0 || count > 32768) refuse("limitExceeded");
+    if (count === 0 || count > 65536) refuse("limitExceeded");
     const operationId = this.push({ type: "textInsert", address: container, after, text: encoded });
     const scalars = Array.from({ length: count }, (_, offset) =>
       concat(operationId, Uint8Array.of(offset >> 8, offset & 255)),
@@ -191,8 +191,8 @@ export class GroupAuthor {
     const after = this.resolveAnchor(state, order);
     const parent = state.parent === null ? null : unhex(state.parent);
     if (container === null) {
-      this.requireMember(this.nodes.get(""), parent, 25);
-      const insertionIndex = this.insertionIndex(order, after, 25);
+      this.requireMember(this.nodes.get(""), parent, 26);
+      const insertionIndex = this.insertionIndex(order, after, 26);
       const children = this.publications(value);
       const id = this.push({ type: "treeInsert", address: null, parent, after, value });
       for (const child of children) this.owners.set(child, null);
@@ -212,12 +212,12 @@ export class GroupAuthor {
   ): GroupPosition {
     if (affinity !== "left" && affinity !== "right") refuse("invalidReference");
     if (index < 0n || index > BigInt(Number.MAX_SAFE_INTEGER)) refuse("invalidReference");
-    const owner = container === null ? null : this.identity(container, 25);
+    const owner = container === null ? null : this.identity(container, 26);
     const kind = (owner === null ? this.rootKind : this.containers.get(owner)) as OrderedKind;
     if (kind !== "sequence" && kind !== "text" && kind !== "tree") refuse("invalidReference");
     if (kind !== "tree" && parent !== null) refuse("invalidReference");
-    const parentKey = parent === null ? null : this.identity(parent, 25);
-    if (parent !== null) this.requireMember(this.nodes.get(owner ?? ""), parent, 25);
+    const parentKey = parent === null ? null : this.identity(parent, 26);
+    if (parent !== null) this.requireMember(this.nodes.get(owner ?? ""), parent, 26);
     const order =
       kind === "sequence"
         ? this.sequences.get(owner ?? "")
@@ -254,7 +254,7 @@ export class GroupAuthor {
     affinity: number,
   ): Uint8Array {
     const owner = this.requireKind(container, "text")!;
-    for (const scalar of scalars) this.requireMember(this.scalars.get(owner), scalar, 27);
+    for (const scalar of scalars) this.requireMember(this.scalars.get(owner), scalar, 28);
     if (!Number.isInteger(affinity) || affinity < 0 || affinity > 3) refuse("invalidReference");
     const order = [...this.scalars.get(owner)!];
     const range = scalars.map(hex);
@@ -290,7 +290,7 @@ export class GroupAuthor {
       bytes,
       groupId: this.header.groupId.slice(),
       operationIds: this.operations.map((_, ordinal) =>
-        concat(this.header.groupId, Uint8Array.of(ordinal)),
+        concat(this.header.groupId, Uint8Array.of(ordinal >> 8, ordinal & 0xff)),
       ),
     };
   }
@@ -300,13 +300,13 @@ export class GroupAuthor {
     const reader = new ByteReader(encodeAuthored(operation));
     const copied = decodeAuthored(reader);
     if (reader.rest.length > 0) refuse("trailingBytes");
-    const id = concat(this.header.groupId, Uint8Array.of(this.operations.length));
+    const id = concat(this.header.groupId, Uint8Array.of(0, this.operations.length));
     this.operations.push(copied);
     return id;
   }
 
   private requireKind(container: Uint8Array | null, kind: ContainerKind): string | null {
-    const id = container === null ? null : this.identity(container, 25);
+    const id = container === null ? null : this.identity(container, 26);
     if ((id === null ? this.rootKind : this.containers.get(id)) !== kind)
       refuse("invalidReference");
     return id;
@@ -318,7 +318,7 @@ export class GroupAuthor {
     kind: OrderedKind,
   ): GroupPositionState {
     const state = groupPositions.get(position);
-    const owner = container === null ? null : this.identity(container, 25);
+    const owner = container === null ? null : this.identity(container, 26);
     if (
       state === undefined ||
       state.owner !== this ||
@@ -384,11 +384,6 @@ export class GroupAuthor {
   private identity(value: Uint8Array, width: number): string {
     if (value.length !== width || value.subarray(0, 16).every((byte) => byte === 0))
       refuse("invalidReference");
-    if (
-      width === 27 &&
-      new DataView(value.buffer, value.byteOffset, value.byteLength).getUint16(25) > 32767
-    )
-      refuse("invalidReference");
     return hex(value);
   }
 
@@ -405,7 +400,7 @@ export class GroupAuthor {
     while (pending.length > 0) {
       const current = pending.pop()!;
       if (current.kind === "container") {
-        const id = this.identity(current.operationId, 25);
+        const id = this.identity(current.operationId, 26);
         if (!this.containers.has(id)) refuse("invalidReference");
         if (!this.owners.has(id) || this.owners.get(id) !== undefined || children.has(id))
           refuse("invalidOwnership");

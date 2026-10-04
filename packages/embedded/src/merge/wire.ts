@@ -197,7 +197,7 @@ const selector = (
 ): { operationId: { bytes: number[]; key: string }; scalarOffset: number } => {
   const object = fields(value, "scalar selector");
   const offset = object.scalarOffset;
-  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 32767)
+  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 65535)
     return invalid("scalar offset");
   return { operationId: encodeIdentity(object.operationId), scalarOffset: offset };
 };
@@ -210,7 +210,7 @@ export function scalarId<S>(input: unknown): ScalarId<S> {
     key: string(object.key, "scalar identity"),
     operationId: decodeIdentity<S, "operation">(object.operationId),
     scalarOffset:
-      typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0 && offset <= 32767
+      typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0 && offset <= 65535
         ? offset
         : invalid("scalar offset"),
   });

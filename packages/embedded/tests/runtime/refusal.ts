@@ -124,7 +124,7 @@ function draw(tc: hegel.TestCase): Step {
       return {
         kind,
         scalar: tc.draw(gs.sampledFrom(["a", "é", "語", "😀"])),
-        length: tc.draw(gs.integers({ minValue: 32_769, maxValue: 33_024 })),
+        length: tc.draw(gs.integers({ minValue: 65_537, maxValue: 65_792 })),
       };
     case "member": {
       const members = tc.draw(gs.arrays(gs.sampledFrom(["x", "y", "z"]), { maxSize: 3 }));

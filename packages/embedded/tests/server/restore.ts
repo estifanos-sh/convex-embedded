@@ -102,7 +102,7 @@ class Writers {
         authorContextRoot: unhex(this.#clock.root),
         witness: this.#clock.witness(hex(actor)),
       },
-      build((ordinal) => concat(id, Uint8Array.of(ordinal))),
+      build((ordinal) => concat(id, Uint8Array.of(0, ordinal))),
     );
     const placed = this.#clock.advance(frame.group, frame.root, frame.witness);
     if (placed === undefined || "refused" in placed) throw new Error("the group did not place");
@@ -243,7 +243,7 @@ async function restoredPush(keys: number, rebuilt: boolean, kind: "text" | "doc"
   // Each anchors on the last character the restored text holds, an operation the restore placed;
   // in a document, each also writes the block's type, into a map the restore placed.
   const anchor = writers.scalars[keys - 1] ?? null;
-  const block = concat(groupId(WRITERS[0] ?? new Uint8Array(16), 0n), Uint8Array.of(2));
+  const block = concat(groupId(WRITERS[0] ?? new Uint8Array(16), 0n), Uint8Array.of(0, 2));
   const payloads = await host.convex.run(async (ctx) => {
     const field = await new Fields(ctx).read(body);
     if (field === null) throw new Error("the restore left no field");

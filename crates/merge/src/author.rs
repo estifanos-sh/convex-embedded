@@ -14,9 +14,8 @@ use crate::token::{
 };
 use crate::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 
-const MAX_SCALAR_OFFSET: u16 = 32_767;
 /// The scalars one retract or mark may cover: the same bound as one insert may write.
-const MAX_REFERENCED_SCALARS: usize = 32_768;
+const MAX_REFERENCED_SCALARS: usize = 65_536;
 
 #[cfg(feature = "testkit")]
 thread_local! {
@@ -38,8 +37,8 @@ pub(crate) fn visit(entries: usize) {
     VISITED.with(|visited| visited.set(visited.get() + entries));
 }
 
-pub type RawPosition = [u8; 25];
-pub type RawScalar = [u8; 27];
+pub type RawPosition = [u8; 26];
+pub type RawScalar = [u8; 28];
 /// A container's operation bytes; `None` is the root.
 type Scope = Option<RawPosition>;
 
@@ -164,7 +163,7 @@ impl Container {
     }
 
     fn scalar_position(&self, scalar: &ScalarId) -> Option<usize> {
-        self.scalars().ok()?.rank(&scalar_bytes(scalar).ok()?)
+        self.scalars().ok()?.rank(&scalar_bytes(scalar))
     }
 
     /// A nonempty run of scalars in order with no visible scalar between two of them.
@@ -263,7 +262,7 @@ impl Author {
 
     fn push(&mut self, operation: AuthoredOperation) -> Result<OperationId, EncodeError> {
         let ordinal =
-            u8::try_from(self.operations.len()).map_err(|_| EncodeError::TooManyOperations)?;
+            u16::try_from(self.operations.len()).map_err(|_| EncodeError::TooManyOperations)?;
         let id = OperationId::from_parts(self.group_id, ordinal);
         self.operations.push(operation);
         self.operation_ids.push(id);
@@ -533,11 +532,8 @@ impl Author {
         if scalar_count == 0 {
             return Err(EncodeError::EmptyText);
         }
-        let last = u16::try_from(scalar_count - 1)
-            .ok()
-            .filter(|offset| *offset <= MAX_SCALAR_OFFSET)
-            .ok_or(EncodeError::TooManyScalars)?;
-        let after = after.map(scalar_bytes).transpose()?;
+        let last = u16::try_from(scalar_count - 1).map_err(|_| EncodeError::TooManyScalars)?;
+        let after = after.map(scalar_bytes);
         let operation_id = self.push(AuthoredOperation::TextInsert {
             container: container.map(operation_bytes),
             after,
@@ -677,7 +673,7 @@ impl Author {
         }
         self.push(AuthoredOperation::TextMarkAssign {
             container: container.map(operation_bytes),
-            scalars: sorted_scalars(scalars)?,
+            scalars: sorted_scalars(scalars),
             key: key.into(),
             value,
             affinity,
@@ -695,7 +691,7 @@ impl Author {
             .validate_scalar_range(scalars)?;
         self.push(AuthoredOperation::TextMarkRetract {
             container: container.map(operation_bytes),
-            scalars: sorted_scalars(scalars)?,
+            scalars: sorted_scalars(scalars),
             key: key.into(),
             affinity,
         })
@@ -711,7 +707,7 @@ impl Author {
         let Container::Text(held) = held else {
             unreachable!("the container kind was checked")
         };
-        let scalars = sorted_scalars(scalars)?;
+        let scalars = sorted_scalars(scalars);
         held.retract(scalars.iter().copied());
         self.push(AuthoredOperation::TextRetract {
             container: container.map(operation_bytes),
@@ -811,7 +807,7 @@ impl Author {
             container,
             None,
             PositionKind::Text,
-            PositionAnchor::Scalar(scalar_bytes(scalar)?),
+            PositionAnchor::Scalar(scalar_bytes(scalar)),
             affinity,
         )
     }
@@ -1026,13 +1022,13 @@ fn scope(container: Option<&ContainerId>) -> Scope {
 }
 
 fn scalar_raw(scalar: &ScalarId) -> RawScalar {
-    let mut raw = [0; 27];
-    raw[..25].copy_from_slice(scalar.operation_id.as_bytes());
-    raw[25..].copy_from_slice(&scalar.scalar_offset.to_be_bytes());
+    let mut raw = [0; 28];
+    raw[..26].copy_from_slice(scalar.operation_id.as_bytes());
+    raw[26..].copy_from_slice(&scalar.scalar_offset.to_be_bytes());
     raw
 }
 
-fn node_bytes(node: &NodeId) -> [u8; 25] {
+fn node_bytes(node: &NodeId) -> [u8; 26] {
     *node.operation().as_bytes()
 }
 
@@ -1043,19 +1039,15 @@ fn node_from_raw(raw: &RawPosition) -> Result<NodeId, EncodeError> {
 }
 
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
-fn scalar_bytes(scalar: &ScalarId) -> Result<[u8; 27], EncodeError> {
-    EncodedScalarId::from_scalar_id(scalar)
-        .map(|encoded| *encoded.as_bytes())
-        .map_err(|_| EncodeError::ScalarOffsetOverflow)
+#[must_use]
+fn scalar_bytes(scalar: &ScalarId) -> [u8; 28] {
+    *EncodedScalarId::from_scalar_id(scalar).as_bytes()
 }
 
-fn sorted_scalars(scalars: &[ScalarId]) -> Result<Vec<[u8; 27]>, EncodeError> {
-    let mut encoded = scalars
-        .iter()
-        .map(scalar_bytes)
-        .collect::<Result<Vec<_>, _>>()?;
+fn sorted_scalars(scalars: &[ScalarId]) -> Vec<[u8; 28]> {
+    let mut encoded = scalars.iter().map(scalar_bytes).collect::<Vec<_>>();
     encoded.sort_unstable();
-    Ok(encoded)
+    encoded
 }
 
 pub(crate) fn operation_text(operation: &OperationId) -> String {
@@ -1086,20 +1078,18 @@ pub fn raw_scalar(value: &str) -> Option<RawScalar> {
 /// The raw scalar `offset` scalars into the text `operation` inserted, if the offset fits.
 #[must_use]
 pub fn raw_scalar_at(operation: &RawPosition, offset: usize) -> Option<RawScalar> {
-    let offset = u16::try_from(offset)
-        .ok()
-        .filter(|offset| *offset <= MAX_SCALAR_OFFSET)?;
-    let mut raw = [0; 27];
-    raw[..25].copy_from_slice(operation);
-    raw[25..].copy_from_slice(&offset.to_be_bytes());
+    let offset = u16::try_from(offset).ok()?;
+    let mut raw = [0; 28];
+    raw[..26].copy_from_slice(operation);
+    raw[26..].copy_from_slice(&offset.to_be_bytes());
     Some(raw)
 }
 
 /// The text form of a raw scalar, `operation/offset`.
 #[must_use]
 pub fn scalar_text(raw: &RawScalar) -> Option<String> {
-    let operation = OperationId::decode(&raw[..25]).ok()?;
-    let offset = u16::from_be_bytes([raw[25], raw[26]]);
+    let operation = OperationId::decode(&raw[..26]).ok()?;
+    let offset = u16::from_be_bytes([raw[26], raw[27]]);
     Some(format!("{}/{offset}", operation_text(&operation)))
 }
 
@@ -1118,18 +1108,29 @@ pub(crate) fn parse_operation_text(value: &str) -> Result<RawPosition, EncodeErr
         .parse::<u64>()
         .map_err(|_| EncodeError::InvalidReference)?;
     let ordinal = ordinal
-        .parse::<u8>()
+        .parse::<u16>()
         .map_err(|_| EncodeError::InvalidReference)?;
-    let mut raw = [0; 25];
+    let mut raw = [0; 26];
     raw[..16].copy_from_slice(&actor);
     raw[16..24].copy_from_slice(&counter.to_be_bytes());
-    raw[24] = ordinal;
+    raw[24..].copy_from_slice(&ordinal.to_be_bytes());
     if operation_text(&OperationId::decode(&raw).map_err(|_| EncodeError::InvalidReference)?)
         != value
     {
         return Err(EncodeError::InvalidReference);
     }
     Ok(raw)
+}
+
+/// The opaque `_id` a list item or tree node renders with, as a Convex document carries its own:
+/// its creating operation's twenty-six bytes, base64url without padding. Nothing in it names the
+/// actor that wrote it, and an application holds it only to write the item back.
+#[must_use]
+pub fn item_id(operation: &str) -> Option<String> {
+    use base64::Engine as _;
+    parse_operation_text(operation)
+        .ok()
+        .map(|raw| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
 }
 
 fn capture_anchor<K: crate::author_order::Located>(

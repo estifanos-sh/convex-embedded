@@ -3,6 +3,7 @@ import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
+import { itemId, operationText } from "../../../src/merge/frame";
 import { type InertReference, Materialized } from "../../../src/merge/materialize";
 import { type Observation, State } from "../../../src/merge/state";
 import { history, settings } from "../../testkit/merge/history";
@@ -146,3 +147,32 @@ test("listing a projection's inert references grows no faster than them", () => 
     expect(ten).toBeLessThanOrEqual(12 * one + 64);
   }, settings(8));
 }, 600_000);
+
+/**
+ * A list item's or tree node's `_id` is opaque: its creating operation's twenty-six bytes,
+ * base64url without padding, for every actor, counter and 16-bit ordinal. It names no actor and no
+ * counter as text, it reads back to exactly those bytes, and two operations never share one.
+ */
+test("an item's _id is its operation's twenty-six bytes, opaque and one per operation", () => {
+  hegel.test((tc) => {
+    const operation = () => {
+      const bytes = new Uint8Array(26);
+      for (let at = 0; at < 26; at += 1)
+        bytes[at] = tc.draw(gs.integers({ minValue: 0, maxValue: 255 }));
+      bytes[15] = (bytes[15] ?? 0) | 1;
+      return bytes;
+    };
+    const left = operation();
+    const right = operation();
+    const id = itemId(operationText(left));
+    expect(id).toMatch(/^[A-Za-z0-9_-]{35}$/);
+    expect(id).not.toContain(operationText(left).split(":")[0]);
+    const decoded = Uint8Array.from(
+      atob(id.replaceAll("-", "+").replaceAll("_", "/") + "="),
+      (character) => character.charCodeAt(0),
+    );
+    expect(decoded).toEqual(left);
+    if (operationText(left) !== operationText(right))
+      expect(itemId(operationText(right))).not.toBe(id);
+  }, settings(200));
+});

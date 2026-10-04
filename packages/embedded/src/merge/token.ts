@@ -5,7 +5,7 @@ import { compareBytes, concat } from "./identity";
 export type TokenKind = "operation" | "container" | "element" | "node" | "position";
 
 const TAGS: readonly TokenKind[] = ["operation", "container", "element", "node", "position"];
-const IDENTITY_BYTES = 66;
+const IDENTITY_BYTES = 67;
 const GROUP_BYTES = 68;
 const GROUP_MAGIC = new TextEncoder().encode("CCGI");
 

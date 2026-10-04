@@ -24,7 +24,7 @@ const TAG_ARRAY = 0x08;
 const TAG_OBJECT = 0x09;
 
 /** An `OperationId` is `ActorId[16] || counter:u64_be || ordinal:u8` (the rule). */
-const OPERATION_ID_BYTES = 25;
+const OPERATION_ID_BYTES = 26;
 const ACTOR_BYTES = 16;
 /** A magnitude is at most 256 bits, so the descriptor's length nibble tops out at 32. */
 const MAX_BIGINT_MAGNITUDE_BYTES = 32;

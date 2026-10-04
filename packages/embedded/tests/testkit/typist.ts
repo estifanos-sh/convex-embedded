@@ -16,11 +16,10 @@ export const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
 };
 
 const scalarId = (group: Uint8Array, ordinal: number, offset: number): Uint8Array => {
-  const out = new Uint8Array(27);
+  const out = new Uint8Array(28);
   out.set(group);
-  out[24] = ordinal;
-  out[25] = (offset >> 8) & 0xff;
-  out[26] = offset & 0xff;
+  new DataView(out.buffer).setUint16(24, ordinal);
+  new DataView(out.buffer).setUint16(26, offset);
   return out;
 };
 

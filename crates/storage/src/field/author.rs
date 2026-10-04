@@ -128,7 +128,7 @@ pub struct MergeFieldAuthorRequest {
 const AUTHOR_PLAN_MAX_BYTES: usize = 262_144;
 const AUTHOR_PLAN_MAX_COMMANDS: usize = 256;
 /// The scalars one insert may write, and so the furthest a run into it may reach.
-const MAX_RUN_SCALARS: usize = 32_768;
+const MAX_RUN_SCALARS: usize = 65_536;
 
 #[derive(Debug)]
 pub struct MergeAuthorPlan {

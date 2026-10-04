@@ -12,7 +12,7 @@ fn allocated(run: impl FnOnce()) -> usize {
     usize::try_from(HEAP.measure(run).0.allocated).expect("bytes")
 }
 
-fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> [u8; 25] {
+fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> [u8; 26] {
     let frame = encode_group(
         &GroupHeader {
             lineage: [0; 32],
@@ -31,7 +31,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
 }
 
 /// One insert of `size` scalars and `marks` marks each covering all of them.
-fn marked(size: usize, marks: usize) -> (Engine, Vec<[u8; 27]>) {
+fn marked(size: usize, marks: usize) -> (Engine, Vec<[u8; 28]>) {
     let mut text = Engine::new(
         "1",
         &[Container {
@@ -51,9 +51,9 @@ fn marked(size: usize, marks: usize) -> (Engine, Vec<[u8; 27]>) {
     );
     let scalars = (0..size)
         .map(|offset| {
-            let mut scalar = [0; 27];
-            scalar[..25].copy_from_slice(&insert);
-            scalar[25..].copy_from_slice(&u16::try_from(offset).unwrap().to_be_bytes());
+            let mut scalar = [0; 28];
+            scalar[..26].copy_from_slice(&insert);
+            scalar[26..].copy_from_slice(&u16::try_from(offset).unwrap().to_be_bytes());
             scalar
         })
         .collect::<Vec<_>>();

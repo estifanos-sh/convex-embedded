@@ -63,7 +63,7 @@ class Text {
         authorContextRoot: unhex(this.#clock.root),
         witness: this.#clock.witness(hex(ACTOR)),
       },
-      build((ordinal) => concat(id, Uint8Array.of(ordinal))),
+      build((ordinal) => concat(id, Uint8Array.of(0, ordinal))),
     );
     this.#counter += 1n;
     const placed = this.#clock.advance(frame.group, frame.root, frame.witness);

@@ -63,7 +63,7 @@ fn a_scalar_selection_travels_as_runs_and_is_bounded() {
     author
         .text_retract(Some(&text), &selected)
         .expect("retract across the gap");
-    let too_many: Vec<_> = std::iter::repeat_n(insertion.scalars[0], 32_769).collect();
+    let too_many: Vec<_> = std::iter::repeat_n(insertion.scalars[0], 65_537).collect();
     assert_eq!(
         author.text_retract(Some(&text), &too_many),
         Err(merge::EncodeError::TooManyScalars)
@@ -176,7 +176,7 @@ fn a_scalar_selection_that_skips_a_visible_scalar_is_refused() {
 #[test]
 fn a_scalar_selection_at_the_bound_is_looked_up() {
     let (mut author, text, scalars) = text_author();
-    let at_bound: Vec<_> = std::iter::repeat_n(scalars[0], 32_768).collect();
+    let at_bound: Vec<_> = std::iter::repeat_n(scalars[0], 65_536).collect();
     assert_eq!(
         author.text_retract(Some(&text), &at_bound),
         Err(merge::EncodeError::InvalidReference)

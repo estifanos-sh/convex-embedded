@@ -17,7 +17,7 @@ fn engine() -> Engine {
     .unwrap()
 }
 
-fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> [u8; 25] {
+fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> [u8; 26] {
     let frame = encode_group(
         &GroupHeader {
             lineage: [0; 32],
@@ -36,14 +36,14 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
     operation
 }
 
-fn scalar(operation: [u8; 25], offset: u16) -> [u8; 27] {
-    let mut scalar = [0; 27];
-    scalar[..25].copy_from_slice(&operation);
-    scalar[25..].copy_from_slice(&offset.to_be_bytes());
+fn scalar(operation: [u8; 26], offset: u16) -> [u8; 28] {
+    let mut scalar = [0; 28];
+    scalar[..26].copy_from_slice(&operation);
+    scalar[26..].copy_from_slice(&offset.to_be_bytes());
     scalar
 }
 
-fn chain(interior: u64) -> (Engine, Vec<[u8; 25]>) {
+fn chain(interior: u64) -> (Engine, Vec<[u8; 26]>) {
     let mut text = engine();
     let mut after = None;
     let mut operations = Vec::new();
@@ -91,7 +91,7 @@ fn symbolic_fixture_names_keep_their_wire_identity_lookup() {
         }],
     })
     .unwrap();
-    let mut raw = [0; 25];
+    let mut raw = [0; 26];
     raw[..16].fill(0x55);
     assert_eq!(text.names().operation(&raw), Some("symbolic-insert"));
     raw[..16].fill(0x66);

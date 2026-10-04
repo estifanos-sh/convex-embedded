@@ -323,7 +323,9 @@ it, per kind:
 A list of plain values (`e.list(v.id("blocks"))`, a row order) is its own identity: a dropped
 value is retracted, a new one inserted after the value before it, and only values outside the
 longest run the base already orders move; a value held twice is told apart by its occurrence.
-An `_id` a list or tree value names that the base does not hold is `EMBEDDED_INVALID_ARGUMENT`;
+An `_id` is opaque (`crates/merge/src/author.rs` `item_id`): an application reads and writes it
+back, never builds or parses it. An `_id` a list or tree value names that the base does not hold
+is `EMBEDDED_INVALID_ARGUMENT`;
 the engine assigns every `_id` when the mutation commits, and the next read of the row carries it.
 A document declares its nested kinds in its projection validator (`e.doc(v.object({ blocks:
 e.tree(v.object({ type: v.string(), content: e.text({ marks: true }) })) }))`): a key or item field
@@ -508,9 +510,13 @@ rejects.
   holds the same bounds whole (its fields, every inline projection among them, by the same
   `fits`): a device write or a hosted replicated mutation whose row would cross one is
   `limitExceeded` and writes nothing, instead of failing untyped at the deployment's commit.
-  One text insertion holds at most 32,768 scalars, and one retraction or mark covers at most
-  32,768 (each scalar addressed by a 16-bit offset); authoring and admission refuse more as
+  One text insertion holds at most 65,536 scalars, and one retraction or mark covers at most
+  65,536 (each scalar addressed by a 16-bit offset); authoring and admission refuse more as
   `limitExceeded` on both sides, and nothing splits the write: the application does.
+- Widths: an operation identity is its group's 24 bytes and a 16-bit ordinal (26 bytes), and a
+  scalar identity that and a 16-bit offset (28 bytes); every identity token carries them whole. A
+  list item's or tree node's `_id` is its creating operation's 26 bytes, base64url without
+  padding: opaque, naming no actor, and written back only as it was read.
 
 ### Admission laws
 

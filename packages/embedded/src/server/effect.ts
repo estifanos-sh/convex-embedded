@@ -329,8 +329,8 @@ export class EffectCursor {
       const bytes = scalars[at];
       if (bytes === null || bytes === undefined) return;
       const scalar = new Uint8Array(bytes);
-      const operationId = Token.identity("operation", scope, scalar.subarray(0, 25));
-      const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(25);
+      const operationId = Token.identity("operation", scope, scalar.subarray(0, 26));
+      const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
       const id = Token.scalar(operationId, scalarOffset);
       located.set(
         index,

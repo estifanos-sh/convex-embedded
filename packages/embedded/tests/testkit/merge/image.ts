@@ -35,7 +35,7 @@ export class Image {
   static operation(this: void, id: string): Uint8Array {
     const bytes = decodeScalarText(`${id}/0`);
     if (bytes === undefined) throw new Finding(`arena operation ${id} is malformed`);
-    return bytes.subarray(0, 25);
+    return bytes.subarray(0, 26);
   }
 
   static #bound(anchor: string | null, inclusive: boolean): Uint8Array {

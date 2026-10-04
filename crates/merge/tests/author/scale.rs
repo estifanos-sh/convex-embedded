@@ -36,7 +36,7 @@ impl AuthorSource for Held {
 }
 
 fn operation(index: usize) -> RawPosition {
-    let mut raw = [0; 25];
+    let mut raw = [0; 26];
     raw[..16].copy_from_slice(&[2; 16]);
     raw[16..24].copy_from_slice(&(index as u64).to_be_bytes());
     raw

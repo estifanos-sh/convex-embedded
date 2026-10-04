@@ -17,8 +17,8 @@ import { EmbeddedInvariantError } from "../lib/error";
 
 const ACTOR_BYTES = 16;
 const GROUP_ID_BYTES = 24;
-const OPERATION_ID_BYTES = 25;
-const SCALAR_ID_BYTES = 27;
+const OPERATION_ID_BYTES = 26;
+const SCALAR_ID_BYTES = 28;
 /** declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || fieldLineage 32 || count 2 */
 export const GROUP_PRELUDE_BYTES = 102;
 const GROUP_ID_AT = 4;
@@ -141,10 +141,10 @@ const groupText = (bytes: Uint8Array): string =>
 
 /** `actor:counter:ordinal` — an operation, element, node, or position. */
 export const operationText = (bytes: Uint8Array): string =>
-  `${groupText(bytes.subarray(0, GROUP_ID_BYTES))}:${bytes[GROUP_ID_BYTES]}`;
+  `${groupText(bytes.subarray(0, GROUP_ID_BYTES))}:${new DataView(bytes.buffer, bytes.byteOffset).getUint16(GROUP_ID_BYTES)}`;
 
 /**
- * The twenty-seven bytes of one text scalar and its `actor:counter:ordinal/offset` spelling.
+ * The twenty-eight bytes of one text scalar and its `actor:counter:ordinal/offset` spelling.
  *
  * A materialized read reports a scalar by that name, and an author that means "after this scalar"
  * has to put the identity back on the wire.
@@ -154,23 +154,41 @@ export function encodeScalarText(bytes: Uint8Array): string {
   return `${operationText(bytes.subarray(0, OPERATION_ID_BYTES))}/${offset}`;
 }
 
+/**
+ * The opaque `_id` a list item or tree node renders with, as a Convex document carries its own:
+ * its creating operation's twenty-six bytes, base64url without padding. Nothing in it names the
+ * actor that wrote it; a name that is not an operation's (a fixture's) renders as itself.
+ * `crates/merge/src/author.rs` `item_id` is the same spelling.
+ */
+export function itemId(operation: string): string {
+  const bytes = decodeScalarText(`${operation}/0`);
+  if (bytes === undefined || operationText(bytes.subarray(0, OPERATION_ID_BYTES)) !== operation)
+    return operation;
+  return base64(bytes.subarray(0, OPERATION_ID_BYTES))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
+
 export function decodeScalarText(text: string): Uint8Array | undefined {
   const slash = text.lastIndexOf("/");
   if (slash < 0) return undefined;
   const [actor, counterText, ordinalText, ...more] = text.slice(0, slash).split(":");
   if (actor === undefined || more.length > 0 || !/^[0-9a-f]{32}$/.test(actor)) return undefined;
-  const counter = Number(counterText);
+  if (counterText === undefined || !/^(0|[1-9][0-9]*)$/.test(counterText)) return undefined;
+  const counter = BigInt(counterText);
   const ordinal = Number(ordinalText);
   const offset = Number(text.slice(slash + 1));
-  if (!Number.isSafeInteger(counter) || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
+  if (counter > 0xffff_ffff_ffff_ffffn || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
     return undefined;
   }
+  if (ordinal < 0 || ordinal > 0xffff || offset < 0 || offset > 0xffff) return undefined;
   const out = new Uint8Array(SCALAR_ID_BYTES);
   out.set(unhex(actor));
-  new DataView(out.buffer).setBigUint64(ACTOR_BYTES, BigInt(counter), false);
-  out[OPERATION_ID_BYTES - 1] = ordinal & 0xff;
-  out[OPERATION_ID_BYTES] = (offset >> 8) & 0xff;
-  out[OPERATION_ID_BYTES + 1] = offset & 0xff;
+  const view = new DataView(out.buffer);
+  view.setBigUint64(ACTOR_BYTES, counter, false);
+  view.setUint16(GROUP_ID_BYTES, ordinal, false);
+  view.setUint16(OPERATION_ID_BYTES, offset, false);
   return out;
 }
 

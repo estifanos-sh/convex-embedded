@@ -596,7 +596,7 @@ enum Ingest {
 }
 
 /// One operation of `kind` writing into `container`.
-fn written(kind: merge::protocol::ContainerKind, container: [u8; 25]) -> merge::AuthoredOperation {
+fn written(kind: merge::protocol::ContainerKind, container: [u8; 26]) -> merge::AuthoredOperation {
     use merge::protocol::{CanonicalValue, ContainerKind};
     use merge::AuthoredOperation as Op;
     let container = Some(container);
@@ -644,7 +644,7 @@ fn forged(
 ) -> Vec<u8> {
     use merge::protocol::CanonicalValue;
     use merge::AuthoredOperation as Op;
-    let mut own = [0; 25];
+    let mut own = [0; 26];
     own[..16].copy_from_slice(&actor);
     own[16..24].copy_from_slice(&counter.to_be_bytes());
     let plain = Op::MapAssign {
@@ -1016,16 +1016,17 @@ fn a_token_held_across_a_restore_is_refused_as_stale() {
 }
 
 /// The 25 identity bytes of a decoded operation id, `actor:counter:ordinal`.
-fn identity(text: &str) -> [u8; 25] {
+fn identity(text: &str) -> [u8; 26] {
     let mut parts = text.split(':');
     let actor = parts.next().unwrap();
-    let mut out = [0; 25];
+    let mut out = [0; 26];
     for (at, byte) in out.iter_mut().take(16).enumerate() {
         *byte = u8::from_str_radix(&actor[at * 2..at * 2 + 2], 16).unwrap();
     }
     let counter: u64 = parts.next().unwrap().parse().unwrap();
     out[16..24].copy_from_slice(&counter.to_be_bytes());
-    out[24] = parts.next().unwrap().parse().unwrap();
+    let ordinal: u16 = parts.next().unwrap().parse().unwrap();
+    out[24..].copy_from_slice(&ordinal.to_be_bytes());
     out
 }
 
@@ -1039,7 +1040,7 @@ enum Poison {
 
 /// A group publishing a cell at `list-1`'s `child` and a set at its `members`, authored by
 /// `store` and not committed, and the two containers' identities.
-fn cell_and_set(store: &EmbeddedStore) -> (Vec<u8>, [u8; 25], [u8; 25]) {
+fn cell_and_set(store: &EmbeddedStore) -> (Vec<u8>, [u8; 26], [u8; 26]) {
     use merge::protocol::{ContainerKind, Operation};
     let mut setup = published("cell").as_array().unwrap().clone();
     setup.push(json!({"type": "containerCreate", "slot": 2, "kind": "set"}));
@@ -1070,7 +1071,7 @@ fn cell_and_set(store: &EmbeddedStore) -> (Vec<u8>, [u8; 25], [u8; 25]) {
 /// the cell's last value, and the members added and not retracted after.
 fn cell_and_set_writes(
     tc: &hegel::TestCase,
-    (cell, set): ([u8; 25], [u8; 25]),
+    (cell, set): ([u8; 26], [u8; 26]),
 ) -> (
     Vec<merge::AuthoredOperation>,
     Value,
@@ -1146,7 +1147,7 @@ fn a_refused_cell_and_set_group_lands_nothing() {
         let mut poisoned = operations;
         match poison {
             Poison::Dangling => poisoned.push(Op::CountAdd {
-                container: Some([0x33; 25]),
+                container: Some([0x33; 26]),
                 delta: "1".into(),
             }),
             Poison::Unpublished => poisoned.push(Op::ContainerCreate { kind: 0 }),

@@ -147,10 +147,7 @@ impl Regions {
     /// The engine's name for `scalar`.
     #[must_use]
     pub fn name(scalar: &ScalarId) -> String {
-        scalar_bytes(scalar)
-            .ok()
-            .and_then(|raw| scalar_text(&raw))
-            .expect("an authored scalar has a name")
+        scalar_text(&scalar_bytes(scalar)).expect("an authored scalar has a name")
     }
 
     /// Insert one scalar at the end of region `region`'s base run, after every frame so far: a

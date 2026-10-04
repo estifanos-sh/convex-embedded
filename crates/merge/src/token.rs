@@ -101,7 +101,7 @@ pub struct IdentityTokenValue {
     pub kind: IdentityKind,
     pub field_lineage_key: [u8; 32],
     pub epoch: u64,
-    pub raw_identity: [u8; 25],
+    pub raw_identity: [u8; 26],
 }
 
 impl IdentityTokenValue {
@@ -120,10 +120,10 @@ impl IdentityTokenValue {
         }
     }
 
-    pub fn encode(&self) -> Result<[u8; 66], String> {
+    pub fn encode(&self) -> Result<[u8; 67], String> {
         let identity =
             OperationId::decode(&self.raw_identity).map_err(|error| error.to_string())?;
-        let mut output = [0_u8; 66];
+        let mut output = [0_u8; 67];
         output[0] = self.kind.tag();
         output[1..33].copy_from_slice(&self.field_lineage_key);
         output[33..41].copy_from_slice(&self.epoch.to_be_bytes());
@@ -132,7 +132,7 @@ impl IdentityTokenValue {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() != 66 {
+        if bytes.len() != 67 {
             return Err("identity token has invalid width".to_owned());
         }
         let value = Self {
@@ -161,10 +161,9 @@ impl IdentityTokenValue {
             operation_id: OperationId::decode(&operation.raw_identity)
                 .map_err(|error| error.to_string())?,
             scalar_offset,
-        })
-        .map_err(|error| error.to_string())?;
+        });
         let mut bytes = operation_token.to_vec();
-        bytes.extend_from_slice(&scalar.as_bytes()[25..]);
+        bytes.extend_from_slice(&scalar.as_bytes()[26..]);
         Ok(bytes)
     }
 
@@ -222,7 +221,7 @@ impl IdentityTokenValue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PositionContainer {
     Root,
-    Dynamic([u8; 25]),
+    Dynamic([u8; 26]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,8 +241,8 @@ pub enum PositionAffinity {
 pub enum PositionAnchor {
     Start,
     End,
-    Position([u8; 25]),
-    Scalar([u8; 27]),
+    Position([u8; 26]),
+    Scalar([u8; 28]),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,7 +251,7 @@ pub struct PositionTokenValue {
     pub epoch: u64,
     pub container: PositionContainer,
     pub kind: PositionKind,
-    pub parent: Option<[u8; 25]>,
+    pub parent: Option<[u8; 26]>,
     pub affinity: PositionAffinity,
     pub anchor: PositionAnchor,
 }
@@ -359,7 +358,7 @@ impl PositionTokenValue {
         let epoch = u64::from_be_bytes(take(8)?.try_into().map_err(|_| "epoch")?);
         let container = match take(1)?[0] {
             0 => PositionContainer::Root,
-            1 => PositionContainer::Dynamic(take(25)?.try_into().map_err(|_| "container")?),
+            1 => PositionContainer::Dynamic(take(26)?.try_into().map_err(|_| "container")?),
             _ => return Err("position container tag is unknown".to_owned()),
         };
         let kind = match take(1)?[0] {
@@ -371,7 +370,7 @@ impl PositionTokenValue {
         let parent = if kind == PositionKind::Tree {
             match take(1)?[0] {
                 0 => None,
-                1 => Some(take(25)?.try_into().map_err(|_| "parent")?),
+                1 => Some(take(26)?.try_into().map_err(|_| "parent")?),
                 _ => return Err("position parent tag is unknown".to_owned()),
             }
         } else {
@@ -385,8 +384,8 @@ impl PositionTokenValue {
         let anchor = match take(1)?[0] {
             0 => PositionAnchor::Start,
             1 => PositionAnchor::End,
-            2 => PositionAnchor::Position(take(25)?.try_into().map_err(|_| "anchor")?),
-            3 => PositionAnchor::Scalar(take(27)?.try_into().map_err(|_| "anchor")?),
+            2 => PositionAnchor::Position(take(26)?.try_into().map_err(|_| "anchor")?),
+            3 => PositionAnchor::Scalar(take(28)?.try_into().map_err(|_| "anchor")?),
             _ => return Err("position anchor tag is unknown".to_owned()),
         };
         if offset != bytes.len() {

@@ -1,6 +1,6 @@
 import type { ContainerRef } from "./binding";
 import type { LocatedScalar } from "./editor";
-import { decodeScalarText, operationText, ROOT } from "./frame";
+import { decodeScalarText, itemId, operationText, ROOT } from "./frame";
 import type { Base, BaseElement, BaseNode } from "./nested";
 import type { ContainerKind } from "./operation";
 import { Token, type Scope } from "./token";
@@ -37,7 +37,7 @@ export class Structure implements Base {
       const placement = typeof id === "string" ? this.placements[id] : undefined;
       if (typeof id !== "string" || placement === undefined) continue;
       const item = this.#ref(entry["value"]);
-      found.set(id, {
+      found.set(itemId(id), {
         element: Token.identity("element", this.scope, raw(id)),
         position: Token.identity("position", this.scope, raw(placement)),
         item: item?.kind === "map" ? (item as Ref<"map">) : undefined,
@@ -59,13 +59,13 @@ export class Structure implements Base {
         const placement = typeof id === "string" ? this.placements[id] : undefined;
         if (typeof id !== "string" || placement === undefined) continue;
         const item = this.#ref(value);
-        found.set(id, {
+        found.set(itemId(id), {
           node: Token.identity("node", this.scope, raw(id)),
           parent: level.parent,
           position: Token.identity("position", this.scope, raw(placement)),
           item: item?.kind === "map" ? (item as Ref<"map">) : undefined,
         });
-        pending.push({ entries: children, parent: id });
+        pending.push({ entries: children, parent: itemId(id) });
       }
     }
     return Promise.resolve(found);
@@ -76,8 +76,8 @@ export class Structure implements Base {
     const text = Array.isArray(scalars) ? (scalars[index] as unknown) : undefined;
     const scalar = typeof text === "string" ? decodeScalarText(text) : undefined;
     if (scalar === undefined) return Promise.resolve(null);
-    const operationId = Token.identity("operation", this.scope, scalar.subarray(0, 25));
-    const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(25);
+    const operationId = Token.identity("operation", this.scope, scalar.subarray(0, 26));
+    const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
     const id = Token.scalar(operationId, scalarOffset);
     return Promise.resolve(
       Object.freeze({ id: Object.freeze({ ...id, operationId, scalarOffset }), value: "" }),
@@ -112,9 +112,9 @@ export class Structure implements Base {
   }
 }
 
-/** An operation's twenty-five bytes from its `actor:counter:ordinal` spelling. */
+/** An operation's twenty-six bytes from its `actor:counter:ordinal` spelling. */
 function raw(id: string): Uint8Array {
-  return (decodeScalarText(`${id}/0`) ?? new Uint8Array(27)).subarray(0, 25);
+  return (decodeScalarText(`${id}/0`) ?? new Uint8Array(28)).subarray(0, 26);
 }
 
 function text(token: { readonly bytes: ArrayBuffer; readonly key: string }): string {

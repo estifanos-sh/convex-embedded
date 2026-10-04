@@ -15,7 +15,7 @@ const CURSOR_SEAL_DOMAIN: &[u8] = b"convex-embedded/merge/change-cursor-seal\0";
 const MAX_CURSOR_BYTES: usize = 256;
 const MAX_VALUE_BYTES: usize = 196_608;
 const MAX_VALUE_DEPTH: usize = 16;
-const MAX_SCALAR_OFFSET: u64 = 32_767;
+const MAX_SCALAR_OFFSET: u64 = 65_535;
 const MAX_EXACT_COUNT_MAGNITUDE_BYTES: usize = 57;
 const MAX_INTEGER_MAGNITUDE_BYTES: usize = 32;
 
@@ -448,14 +448,18 @@ fn change_group_id(actors: &ChangeActors, spec: &str) -> Result<[u8; 24], String
     Ok(bytes)
 }
 
-fn change_operation_id(actors: &ChangeActors, spec: &str) -> Result<[u8; 25], String> {
+fn change_operation_id(actors: &ChangeActors, spec: &str) -> Result<[u8; 26], String> {
     let (group, ordinal) = spec
         .rsplit_once(':')
         .ok_or_else(|| format!("{spec} is not an operation id"))?;
     let ordinal = change_decimal_u64(ordinal)?;
-    let mut bytes = [0_u8; 25];
+    let mut bytes = [0_u8; 26];
     bytes[..24].copy_from_slice(&change_group_id(actors, group)?);
-    bytes[24] = u8::try_from(ordinal).map_err(|_| "operation ordinal exceeds u8".to_owned())?;
+    bytes[24..].copy_from_slice(
+        &u16::try_from(ordinal)
+            .map_err(|_| "operation ordinal exceeds u16".to_owned())?
+            .to_be_bytes(),
+    );
     Ok(bytes)
 }
 
@@ -506,7 +510,7 @@ fn change_text(
     Ok(())
 }
 
-fn change_scalar_id(actors: &ChangeActors, spec: &str) -> Result<[u8; 27], String> {
+fn change_scalar_id(actors: &ChangeActors, spec: &str) -> Result<[u8; 28], String> {
     let (operation, offset) = spec
         .rsplit_once('/')
         .ok_or_else(|| format!("{spec} is not a scalar id"))?;
@@ -514,9 +518,9 @@ fn change_scalar_id(actors: &ChangeActors, spec: &str) -> Result<[u8; 27], Strin
     if offset > MAX_SCALAR_OFFSET {
         return Err("scalar offset exceeds the scalar ceiling".to_owned());
     }
-    let mut bytes = [0_u8; 27];
-    bytes[..25].copy_from_slice(&change_operation_id(actors, operation)?);
-    bytes[25..].copy_from_slice(
+    let mut bytes = [0_u8; 28];
+    bytes[..26].copy_from_slice(&change_operation_id(actors, operation)?);
+    bytes[26..].copy_from_slice(
         &u16::try_from(offset)
             .map_err(|_| "scalar offset exceeds u16".to_owned())?
             .to_be_bytes(),

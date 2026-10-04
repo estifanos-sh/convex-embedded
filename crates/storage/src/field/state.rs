@@ -48,7 +48,7 @@ const ROOT: &str = "";
 
 /// A field's inert operations, each with why, in identity order.
 #[cfg(feature = "testkit")]
-pub(crate) type InertList = Arc<[([u8; 25], InertReason)]>;
+pub(crate) type InertList = Arc<[([u8; 26], InertReason)]>;
 
 #[derive(Clone)]
 pub(crate) struct MergeField {
@@ -1040,12 +1040,12 @@ impl MergeField {
     fn inert_derive(
         &self,
         kind: MergeFieldKind,
-    ) -> Result<Vec<([u8; 25], InertReason)>, StorageError> {
+    ) -> Result<Vec<([u8; 26], InertReason)>, StorageError> {
         if self.is_empty() {
             return Ok(Vec::new());
         }
         let engine = self.materialized(kind)?;
-        let mut inert: Vec<([u8; 25], InertReason)> = engine
+        let mut inert: Vec<([u8; 26], InertReason)> = engine
             .materialized()
             .dormant()
             .iter()
@@ -1258,7 +1258,7 @@ mod tests {
 
     /// A map created and published at the document root's `key` by `actor`'s next group, as the
     /// operation identity that creates it.
-    fn published_map(field: &mut MergeField, actor: [u8; 16], key: &str) -> [u8; 25] {
+    fn published_map(field: &mut MergeField, actor: [u8; 16], key: &str) -> [u8; 26] {
         let counter = field.next_counter(&super::hex(&actor));
         field
             .author(
@@ -1278,7 +1278,7 @@ mod tests {
                 ],
             )
             .expect("author the published map");
-        let mut create = [0; 25];
+        let mut create = [0; 26];
         create[..16].copy_from_slice(&actor);
         create[16..24].copy_from_slice(&counter.to_be_bytes());
         create
@@ -1385,7 +1385,7 @@ mod tests {
                 }],
             )
             .expect("author the text");
-        let mut scalar = [0; 27];
+        let mut scalar = [0; 28];
         scalar[..24].copy_from_slice(&text[4..28]);
         let stranger = encode_group(
             &GroupHeader {

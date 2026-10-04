@@ -6,9 +6,9 @@
 
 use crate::protocol::{CanonicalValue, MarkBoundaryAffinity, TextMarkAffinity};
 
-const OPERATION_ID_BYTES: usize = 25;
+const OPERATION_ID_BYTES: usize = crate::OPERATION_BYTES;
 /// The largest scalar offset one insertion may hold, so an insertion holds at most one more.
-const MAX_INSERTED_SCALARS_MINUS_ONE: u16 = 32_767;
+const MAX_INSERTED_SCALARS_MINUS_ONE: u16 = u16::MAX;
 
 /// One operation, in the order the wire writes it.
 ///
@@ -77,23 +77,23 @@ pub enum AuthoredOperation {
     },
     TextInsert {
         container: Option<[u8; OPERATION_ID_BYTES]>,
-        after: Option<[u8; 27]>,
+        after: Option<[u8; 28]>,
         text: String,
     },
     TextRetract {
         container: Option<[u8; OPERATION_ID_BYTES]>,
-        scalars: Vec<[u8; 27]>,
+        scalars: Vec<[u8; 28]>,
     },
     TextMarkAssign {
         container: Option<[u8; OPERATION_ID_BYTES]>,
-        scalars: Vec<[u8; 27]>,
+        scalars: Vec<[u8; 28]>,
         key: String,
         value: CanonicalValue,
         affinity: TextMarkAffinity,
     },
     TextMarkRetract {
         container: Option<[u8; OPERATION_ID_BYTES]>,
-        scalars: Vec<[u8; 27]>,
+        scalars: Vec<[u8; 28]>,
         key: String,
         affinity: TextMarkAffinity,
     },
@@ -119,7 +119,6 @@ pub enum EncodeError {
     InvalidOwnership,
     /// A container this group created that owns itself through the containers it publishes.
     OwnershipCycle,
-    ScalarOffsetOverflow,
     /// A move of a node under itself or under a descendant its author can see.
     TreeCycle,
 }
@@ -172,7 +171,7 @@ fn optional(present: Option<&[u8]>, out: &mut Vec<u8>) {
 
 /// Sorted scalars spelled as maximal runs, `operation || offset || count`, so a contiguous
 /// selection costs one run rather than one identity per scalar.
-fn scalar_ids(scalars: &[[u8; 27]], out: &mut Vec<u8>) -> Result<(), EncodeError> {
+fn scalar_ids(scalars: &[[u8; 28]], out: &mut Vec<u8>) -> Result<(), EncodeError> {
     if scalars.is_empty() {
         return Err(EncodeError::NonCanonicalScalars);
     }
@@ -184,7 +183,7 @@ fn scalar_ids(scalars: &[[u8; 27]], out: &mut Vec<u8>) -> Result<(), EncodeError
     }
     let mut runs: Vec<(&[u8], u16, u32)> = Vec::new();
     for scalar in &sorted {
-        let (operation, offset) = scalar.split_at(25);
+        let (operation, offset) = scalar.split_at(OPERATION_ID_BYTES);
         let offset = u16::from_be_bytes([offset[0], offset[1]]);
         match runs.last_mut() {
             Some((prior, start, count))
@@ -260,7 +259,7 @@ fn encode_value(value: &CanonicalValue, out: &mut Vec<u8>) {
     }
 }
 
-/// `actor:counter:ordinal` back to its twenty-five bytes.
+/// `actor:counter:ordinal` back to its twenty-six bytes.
 fn identity_bytes(text: &str) -> [u8; OPERATION_ID_BYTES] {
     let mut out = [0u8; OPERATION_ID_BYTES];
     let mut parts = text.split(':');
@@ -275,7 +274,8 @@ fn identity_bytes(text: &str) -> [u8; OPERATION_ID_BYTES] {
     }
     let counter: u64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
     out[16..24].copy_from_slice(&counter.to_be_bytes());
-    out[24] = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    let ordinal: u16 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    out[24..].copy_from_slice(&ordinal.to_be_bytes());
     out
 }
 
@@ -339,7 +339,7 @@ fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<
             }
             out.push(0x0a);
             address(container.as_ref(), out);
-            optional(after.as_ref().map(<[u8; 27]>::as_slice), out);
+            optional(after.as_ref().map(<[u8; 28]>::as_slice), out);
             framed(text.as_bytes(), out);
         }
         AuthoredOperation::TextRetract { container, scalars } => {

@@ -49,13 +49,13 @@ async function blocks(
         },
         [
           erase
-            ? { type: "textRetract", address: null, scalarIds: [erased ?? new Uint8Array(27)] }
+            ? { type: "textRetract", address: null, scalarIds: [erased ?? new Uint8Array(28)] }
             : { type: "textInsert", address: null, after, text: encoder.encode("l") },
         ],
       );
       const placed = clock.advance(frame.group, frame.root, frame.witness);
       if (placed === undefined || "refused" in placed) throw new Error("the group did not place");
-      const written = scalar(concat(id, Uint8Array.of(0)), 0);
+      const written = scalar(concat(id, Uint8Array.of(0, 0)), 0);
       if (erase) erased = null;
       else if (counter >= kept) erased = written;
       else after = written;

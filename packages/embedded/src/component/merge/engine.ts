@@ -142,7 +142,7 @@ const emptyValue = (kind: MergeKind): unknown =>
  * a group — a group with an identity and nothing to say would spend a counter to record that.
  */
 /** The scalars one insertion may hold: its last scalar's offset is a 16-bit value of at most 32,767. */
-const MAX_INSERTED_SCALARS = 32_768;
+const MAX_INSERTED_SCALARS = 65_536;
 
 /**
  * A text seed as consecutive insertions of the seed group, each anchored after the last scalar of
@@ -164,10 +164,10 @@ const textSeed = (text: string): AuthoredOperation[] => {
       after,
       text: encoder.encode(run.join("")),
     });
-    const last = new Uint8Array(27);
+    const last = new Uint8Array(28);
     last.set(SEED);
-    last[24] = ordinal;
-    new DataView(last.buffer).setUint16(25, run.length - 1);
+    new DataView(last.buffer).setUint16(24, ordinal);
+    new DataView(last.buffer).setUint16(26, run.length - 1);
     after = last;
   }
   return operations;

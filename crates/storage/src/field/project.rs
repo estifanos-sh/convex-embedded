@@ -445,7 +445,7 @@ impl Projector<'_> {
                 JsonValue::Object(object) => object,
                 other => {
                     let mut object = JsonMap::new();
-                    object.insert("_id".to_owned(), JsonValue::String(id.to_owned()));
+                    object.insert("_id".to_owned(), JsonValue::String(item_id(id)));
                     object.insert("value".to_owned(), other);
                     object
                 }
@@ -560,6 +560,12 @@ impl Projector<'_> {
     }
 }
 
+/// The opaque `_id` an item renders with; an engine name that is not an operation (a fixture's)
+/// renders as itself.
+fn item_id(id: &str) -> String {
+    merge::item_id(id).unwrap_or_else(|| id.to_owned())
+}
+
 /// A list item or tree node as it renders: an object value carries its engine identity under the
 /// reserved key `_id`, as a Convex document carries its own; any other value renders as itself.
 fn item(id: &str, value: JsonValue) -> JsonValue {
@@ -567,7 +573,7 @@ fn item(id: &str, value: JsonValue) -> JsonValue {
         return value;
     };
     let mut object = JsonMap::with_capacity(fields.len() + 1);
-    object.insert("_id".to_owned(), JsonValue::String(id.to_owned()));
+    object.insert("_id".to_owned(), JsonValue::String(item_id(id)));
     for (key, entry) in fields {
         if key != "_id" {
             object.insert(key, entry);
@@ -646,7 +652,7 @@ mod tests {
     /// `packages/embedded/tests/unit/native.ts`, which asserts these exact bytes before reading
     /// them through the TypeScript reader. Both sides then assert the projection below, so a
     /// divergence between the two readers fails one of them rather than passing quietly.
-    const NESTED_DOC_FRAME: &str = "00000135aabbccddeeff001122334455667788990000000000000000000000000000000081f09adef995908b160a9d707f944cc9b185b201fca1404b733ba3e003e0e9ff000000000000000000000000000000000000000000000000000000000000000000080003000500010500046d65746109010372656607aabbccddeeff00112233445566778899000000000000000000050004626f647907aabbccddeeff001122334455667788990000000000000000010501aabbccddeeff0011223344556677889900000000000000000005776f726473080207aabbccddeeff001122334455667788990000000000000000020301780a01aabbccddeeff00112233445566778899000000000000000001000568656c6c6f0201aabbccddeeff0011223344556677889900000000000000000201070000";
+    const NESTED_DOC_FRAME: &str = "0000013baabbccddeeff001122334455667788990000000000000000000000000000000081f09adef995908b160a9d707f944cc9b185b201fca1404b733ba3e003e0e9ff000000000000000000000000000000000000000000000000000000000000000000080003000500010500046d65746109010372656607aabbccddeeff0011223344556677889900000000000000000000050004626f647907aabbccddeeff00112233445566778899000000000000000000010501aabbccddeeff001122334455667788990000000000000000000005776f726473080207aabbccddeeff00112233445566778899000000000000000000020301780a01aabbccddeeff0011223344556677889900000000000000000001000568656c6c6f0201aabbccddeeff001122334455667788990000000000000000000201070000";
 
     fn bytes_of(text: &str) -> Vec<u8> {
         (0..text.len() / 2)
@@ -654,11 +660,11 @@ mod tests {
             .collect()
     }
 
-    fn operation_id(actor: [u8; 16], counter: u64, ordinal: u8) -> [u8; 25] {
-        let mut id = [0_u8; 25];
+    fn operation_id(actor: [u8; 16], counter: u64, ordinal: u16) -> [u8; 26] {
+        let mut id = [0_u8; 26];
         id[..16].copy_from_slice(&actor);
         id[16..24].copy_from_slice(&counter.to_be_bytes());
-        id[24] = ordinal;
+        id[24..].copy_from_slice(&ordinal.to_be_bytes());
         id
     }
 
@@ -697,7 +703,7 @@ mod tests {
                         value: inserted.to_string(),
                     },
                 });
-                parent = Some(operation_id(actor, counter, ordinal));
+                parent = Some(operation_id(actor, counter, u16::from(ordinal)));
                 inserted += 1;
             }
             field
