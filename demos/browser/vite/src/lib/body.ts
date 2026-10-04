@@ -49,8 +49,6 @@ export class Body {
   #pending = false;
   /** A write is running: the rows lag the editor until it lands. */
   #writing = false;
-  /** The rows held were read before the last write landed, so they show the editor's past. */
-  #stale = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #saving: Promise<void> = Promise.resolve();
   readonly #stops: (() => void)[] = [];
@@ -82,7 +80,6 @@ export class Body {
         const order = outline.localQueryResult();
         if (order === undefined) return;
         this.#order = order;
-        this.#stale = false;
         this.#remote();
       } catch (error) {
         this.#fail(error);
@@ -105,7 +102,6 @@ export class Body {
       }
       if (status === "Exhausted") {
         this.#blocks = [...results];
-        this.#stale = false;
         this.#remote();
       }
     };
@@ -176,21 +172,15 @@ export class Body {
       this.#fail(error);
     } finally {
       this.#writing = false;
-      // The rows read so far predate this write: the next watch answer is the first to hold it.
-      // A write that moved no watched row brings no answer, so the rows held are current again
-      // once the pause a write waits for has passed.
-      this.#stale = true;
-      setTimeout(() => {
-        this.#stale = false;
-        this.#remote();
-      }, PAUSE_MS);
+      // Every watch this write changed answered before it resolved, so the rows held are current.
+      this.#remote();
     }
   }
 
   /** The rows as the editor should show them, applied when no change of its own is waiting. */
   #remote(): void {
     if (this.#order === undefined || this.#blocks === undefined) return;
-    if (this.#pending || this.#writing || this.#stale || this.#timer !== undefined) return;
+    if (this.#pending || this.#writing || this.#timer !== undefined) return;
     const rows = new Map(this.#blocks.map((row) => [row._id, row]));
     const target = blocksOf(this.#order, rows);
     const current = this.#writes(this.editor.document);

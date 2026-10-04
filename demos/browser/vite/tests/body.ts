@@ -281,6 +281,8 @@ test("keys typed while another writer removes text keep every key and none of th
         };
         const removed = new Set<string>();
         let typed = "";
+        /** How many keys were typed when a block was last removed: every later key must land. */
+        let before = 0;
         let dropped = 0;
         for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 10 })); step > 0; step -= 1) {
           switch (tc.draw(gs.sampledFrom(["key", "remove", "drop", "turn", "flush"] as const))) {
@@ -326,6 +328,7 @@ test("keys typed while another writer removes text keep every key and none of th
               const rows = await stored();
               const [row] = rows.filter((candidate) => /[A-H]/.test(candidate.content.text));
               if (row === undefined) break;
+              before = Array.from(typed).length;
               for (const scalar of row.content.text) if (/[A-H]/.test(scalar)) removed.add(scalar);
               // Keys already saved into the block leave with it: the other writer removed them.
               dropped += [...row.content.text].filter((scalar) => !/[A-H]/.test(scalar)).length;
@@ -360,10 +363,20 @@ test("keys typed while another writer removes text keep every key and none of th
         await quiet();
         await settle(body);
         const text = (await stored()).map((row) => row.content.text).join("");
-        expect(
-          [...text].filter((scalar) => !/[A-H]/.test(scalar)).join(""),
-          `every key lands: ${JSON.stringify(text)}`,
-        ).toBe(Array.from(typed).slice(dropped).join(""));
+        // A removed block takes every key saved into it by the time it goes, which may be more
+        // than the remover read: those are always the earliest keys still held, so the keys left
+        // are the typed keys from some point on, in order, and at least those the remover saw.
+        const kept = [...text].filter((scalar) => !/[A-H]/.test(scalar));
+        const keys = Array.from(typed);
+        expect(kept.join(""), `every key lands: ${JSON.stringify(text)}`).toBe(
+          keys.slice(keys.length - kept.length).join(""),
+        );
+        expect(kept.length, `every key lands: ${JSON.stringify(text)}`).toBeLessThanOrEqual(
+          keys.length - dropped,
+        );
+        expect(kept.length, `every key lands: ${JSON.stringify(text)}`).toBeGreaterThanOrEqual(
+          keys.length - before,
+        );
         for (const gone of removed)
           expect(text, `${gone} stays removed: ${JSON.stringify(text)}`).not.toContain(gone);
       } finally {
