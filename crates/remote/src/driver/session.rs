@@ -348,7 +348,7 @@ impl Session {
         }
         let mut sent = 0;
         if !self.connected {
-            self.connect_transport().await?;
+            self.open().await?;
             sent += 1;
         }
         sent += self.flush_outbound().await?;
@@ -372,6 +372,36 @@ impl Session {
         };
         self.transport.connect(request).await?;
         self.connected = true;
+        self.connection_count = self.connection_count.saturating_add(1);
+        Ok(())
+    }
+
+    /// The one connect: a session that lost a connection re-sends its identity, its query set
+    /// and every unanswered mutation on the new socket ahead of anything queued for the old one,
+    /// since the deployment holds none of it there.
+    async fn open(&mut self) -> RemoteResult<()> {
+        // A first connection that nothing authenticated yet authenticates through the restart.
+        let restart = self.connection_count > 0 || !self.auth_configured;
+        self.connect_transport().await?;
+        if !restart {
+            return Ok(());
+        }
+        // Gating the resend on a fresh token keeps authenticated queries and mutations from
+        // replaying on an unauthenticated connection.
+        let token = match &self.config.auth {
+            RemoteAuth::None => None,
+            RemoteAuth::Fetcher(fetcher) => match (fetcher.as_ref())(true).await {
+                Ok(token) => Some(token),
+                Err(error) => {
+                    self.connected = false;
+                    return Err(RemoteError::Transport(format!(
+                        "no token to resume the session: {}",
+                        error.describe()
+                    )));
+                }
+            },
+        };
+        self.base.restart(token);
         Ok(())
     }
 
@@ -501,32 +531,16 @@ impl Session {
 
     pub async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {
         self.connected = false;
-        self.connection_count = self.connection_count.saturating_add(1);
         self.last_close_reason = reason;
         self.reconnect_at = self
             .clock
             .monotonic_ms()
             .saturating_add(u64::try_from(super::RECONNECT_RETRY_DELAY.as_millis()).unwrap_or(0));
-        if let Err(error) = self.connect_transport().await {
-            if error.is_transient() {
-                return Ok(false);
-            }
-            return Err(error);
+        match self.open().await {
+            Ok(()) => Ok(true),
+            Err(error) if error.is_transient() => Ok(false),
+            Err(error) => Err(error),
         }
-        // Gating the resend on a fresh token keeps authenticated queries and mutations from
-        // replaying on an unauthenticated connection.
-        let token = match &self.config.auth {
-            RemoteAuth::None => None,
-            RemoteAuth::Fetcher(fetcher) => {
-                let Ok(token) = (fetcher.as_ref())(true).await else {
-                    self.connected = false;
-                    return Ok(false);
-                };
-                Some(token)
-            }
-        };
-        self.base.restart(token);
-        Ok(true)
     }
 
     /// Pump the socket until the subscription holds a result; what arrived meanwhile rides on

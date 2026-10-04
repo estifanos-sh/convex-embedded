@@ -217,6 +217,8 @@ struct Network {
     /// ingress while the connect is in flight, as a real socket's open races the wake timer.
     latency: u64,
     timers: Vec<u64>,
+    /// What each connection that opened carried, in the order it was sent.
+    log: Vec<Vec<ClientMessage>>,
 }
 
 impl Network {
@@ -266,12 +268,18 @@ impl RemoteTransport for Partitioned {
             return future::ready(Err(RemoteError::Transport("connection refused".to_owned())))
                 .boxed();
         }
+        self.network().log.push(Vec::new());
         self.signals.reset();
         future::ready(Ok(())).boxed()
     }
 
-    fn send(&mut self, _message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
-        let open = self.network().open;
+    fn send(&mut self, message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
+        let mut network = self.network();
+        let open = network.open;
+        if let (true, Some(connection)) = (open, network.log.last_mut()) {
+            connection.push(message);
+        }
+        drop(network);
         future::ready(if open {
             Ok(())
         } else {
@@ -308,10 +316,28 @@ impl RemoteTransport for Partitioned {
 enum Cut {
     /// The host asks the actor for a turn, which connects if the socket is down.
     Pull,
+    /// The host asks for a turn after a local commit, which dispatches what the store queued.
+    Push,
     Down,
     Up,
     Wait(u64),
     Latency(u64),
+}
+
+impl Cut {
+    fn draw(tc: &hegel::TestCase) -> Vec<Self> {
+        let count = tc.draw(gs::integers::<usize>().max_value(16));
+        (0..count)
+            .map(|_| match tc.draw(gs::integers::<u8>().max_value(5)) {
+                0 => Self::Pull,
+                1 => Self::Push,
+                2 => Self::Down,
+                3 => Self::Up,
+                4 => Self::Wait(tc.draw(gs::integers::<u64>().max_value(2 * PACE))),
+                _ => Self::Latency(tc.draw(gs::integers::<u64>().max_value(LATENCY))),
+            })
+            .collect()
+    }
 }
 
 static STORES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -329,83 +355,91 @@ fn settle(actor: &mut BoxFuture<'_, RemoteResult<()>>, pulls: &mut Vec<BoxFuture
     }
 }
 
-/// An idle actor whose connection drops reconnects once the deployment is reachable again,
-/// within one retry pace and a connect, whatever the host did meanwhile: however the partition
-/// came and went, however long each connect took, and whichever host turns connected on the
-/// actor's behalf while one of its reconnect wakes was in flight.
-#[test]
-fn an_idle_actor_reconnects_once_the_deployment_is_reachable_again() {
-    hegel::Hegel::new(|tc: hegel::TestCase| {
-        let count = tc.draw(gs::integers::<usize>().max_value(16));
-        let cuts: Vec<Cut> = (0..count)
-            .map(|_| match tc.draw(gs::integers::<u8>().max_value(4)) {
-                0 => Cut::Pull,
-                1 => Cut::Down,
-                2 => Cut::Up,
-                3 => Cut::Wait(tc.draw(gs::integers::<u64>().max_value(2 * PACE))),
-                _ => Cut::Latency(tc.draw(gs::integers::<u64>().max_value(LATENCY))),
+/// Drives an actor through a drawn partition schedule over a deployment that never answers, then
+/// makes the deployment reachable for good: the actor reconnects within one retry pace and a
+/// connect, whatever the host did meanwhile, however the partition came and went, however long
+/// each connect took, and whichever host turns connected on the actor's behalf while one of its
+/// reconnect wakes was in flight. Returns the network, with every connection's traffic.
+fn partitioned(tc: &hegel::TestCase, held: bool) -> Arc<Mutex<Network>> {
+    let cuts = Cut::draw(tc);
+    let clock = StepClock::default();
+    let (host, signals) = HostIngress::new(64, 1 << 20);
+    let network = Arc::new(Mutex::new(Network {
+        clock: clock.clone(),
+        host,
+        reachable: true,
+        open: false,
+        connects: 0,
+        latency: 0,
+        timers: Vec::new(),
+        log: Vec::new(),
+    }));
+    let store = test_store(&format!(
+        "remote-reconnect-partition-{}.db",
+        STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if held {
+        for (seq, id) in ["first", "second"].into_iter().enumerate() {
+            let seq = i64::try_from(seq).unwrap() + 1;
+            storage::testkit::envelope_write(&store, id, seq, &replay_envelope_json(id, seq), seq)
+                .unwrap();
+        }
+    }
+    let mut config = test_config();
+    config.watch = true;
+    let driver = RemoteDriver::open(
+        config,
+        super::stepped::Stepped::new(store, super::stepped::Pace::default()),
+        Partitioned {
+            network: Arc::clone(&network),
+            signals,
+        },
+        clock.clone(),
+        remote::testkit::Unreachable,
+    );
+    let handle = driver.handle();
+    if held {
+        handle
+            .queue_scope_write(RemoteScope {
+                subscriptions: vec![deployment::subscription(0, 1)],
             })
-            .collect();
-        let clock = StepClock::default();
-        let (host, signals) = HostIngress::new(64, 1 << 20);
-        let network = Arc::new(Mutex::new(Network {
-            clock: clock.clone(),
-            host,
-            reachable: true,
-            open: false,
-            connects: 0,
-            latency: 0,
-            timers: Vec::new(),
-        }));
-        let driver = RemoteDriver::open(
-            test_config(),
-            super::stepped::Stepped::new(
-                test_store(&format!(
-                    "remote-reconnect-partition-{}.db",
-                    STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                )),
-                super::stepped::Pace::default(),
-            ),
-            Partitioned {
-                network: Arc::clone(&network),
-                signals,
-            },
-            clock.clone(),
-            remote::testkit::Unreachable,
-        );
-        let handle = driver.handle();
-        let mut actor = driver.run(|_| {}).boxed();
-        let mut pulls: Vec<BoxFuture<'_, bool>> = Vec::new();
-        let lock = || {
-            network
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
-        settle(&mut actor, &mut pulls);
-        for cut in cuts {
-            match cut {
-                Cut::Pull => {
-                    let handle = handle.clone();
-                    pulls.push(async move { handle.pull_ready(false).await.is_ok() }.boxed());
-                }
-                Cut::Down => lock().down(),
-                Cut::Up => lock().reachable = true,
-                Cut::Wait(ms) => lock().advance(ms),
-                Cut::Latency(ms) => lock().latency = ms,
+            .unwrap();
+    }
+    let mut actor = driver.run(|_| {}).boxed();
+    let mut pulls: Vec<BoxFuture<'_, bool>> = Vec::new();
+    let lock = || {
+        network
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    settle(&mut actor, &mut pulls);
+    for cut in cuts {
+        match cut {
+            Cut::Pull | Cut::Push => {
+                let handle = handle.clone();
+                let local = matches!(cut, Cut::Push);
+                pulls.push(async move { handle.pull_ready(local).await.is_ok() }.boxed());
             }
-            settle(&mut actor, &mut pulls);
+            Cut::Down => lock().down(),
+            Cut::Up => lock().reachable = true,
+            Cut::Wait(ms) => lock().advance(ms),
+            Cut::Latency(ms) => lock().latency = ms,
         }
+        settle(&mut actor, &mut pulls);
+    }
 
-        lock().reachable = true;
-        let (started, connects) = {
-            let network = lock();
-            (clock.monotonic_ms(), network.connects)
-        };
-        let bound = PACE + 2 * LATENCY;
-        while !lock().open && clock.monotonic_ms() - started <= bound {
-            lock().advance(10);
-            settle(&mut actor, &mut pulls);
-        }
+    lock().reachable = true;
+    let (started, connects) = {
+        let network = lock();
+        (clock.monotonic_ms(), network.connects)
+    };
+    let bound = PACE + 2 * LATENCY;
+    while !lock().open && clock.monotonic_ms() - started <= bound {
+        lock().advance(10);
+        settle(&mut actor, &mut pulls);
+    }
+    settle(&mut actor, &mut pulls);
+    {
         let network = lock();
         assert!(
             network.open,
@@ -419,12 +453,96 @@ fn an_idle_actor_reconnects_once_the_deployment_is_reachable_again() {
             "{} connects to reconnect",
             network.connects - connects
         );
+    }
+    drop(pulls);
+    drop(actor);
+    network
+}
+
+fn hegel_settings() -> hegel::Settings {
+    hegel::Settings::new()
+        .test_cases(200)
+        .derandomize(true)
+        .suppress_health_check([hegel::HealthCheck::TooSlow])
+}
+
+#[test]
+fn an_idle_actor_reconnects_once_the_deployment_is_reachable_again() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        partitioned(&tc, false);
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(200)
-            .derandomize(true)
-            .suppress_health_check([hegel::HealthCheck::TooSlow]),
-    )
+    .settings(hegel_settings())
+    .run();
+}
+
+/// Every connection after the first that carried anything opens by re-sending the session, ahead
+/// of anything else it carries: its identity, then the whole query set from version zero, then
+/// every mutation the deployment has not answered, in request order. That holds whichever path
+/// connected (the actor's wake, a host pull, a dispatch), and the connection open at the end
+/// carries it, so a reconnect never leaves the deployment holding no queries or no mutations
+/// until it happens to refuse a stale version.
+#[test]
+fn every_reconnect_re_sends_the_query_set_and_every_pending_mutation_first() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let network = partitioned(&tc, true);
+        let network = network
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = BTreeSet::new();
+        let mut carried = false;
+        let last = network.log.len().saturating_sub(1);
+        for (index, connection) in network.log.iter().enumerate() {
+            let mut messages = connection
+                .iter()
+                .filter(|message| !matches!(message, ClientMessage::Authenticate { .. }));
+            if carried && (index == last || !connection.is_empty()) {
+                assert!(
+                    matches!(
+                        messages.next(),
+                        Some(ClientMessage::ModifyQuerySet {
+                            base_version: 0,
+                            ..
+                        })
+                    ),
+                    "connection {index} did not open with the query set: {connection:?}"
+                );
+                let resent: Vec<u32> = messages
+                    .by_ref()
+                    .take(pending.len())
+                    .filter_map(|message| match message {
+                        ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    resent,
+                    pending.iter().copied().collect::<Vec<u32>>(),
+                    "connection {index} did not re-send every pending mutation first"
+                );
+            }
+            let mut version = 0;
+            for message in connection {
+                match message {
+                    ClientMessage::ModifyQuerySet {
+                        base_version,
+                        new_version,
+                        ..
+                    } => {
+                        assert_eq!(
+                            *base_version, version,
+                            "connection {index} names a query set it never sent"
+                        );
+                        version = *new_version;
+                    }
+                    ClientMessage::Mutation { request_id, .. } => {
+                        pending.insert(*request_id);
+                    }
+                    _ => {}
+                }
+                carried = true;
+            }
+        }
+    })
+    .settings(hegel_settings())
     .run();
 }

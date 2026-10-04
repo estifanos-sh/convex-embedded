@@ -779,6 +779,16 @@ impl Model {
             .clone()
     }
 
+    /// A new socket is a new session: the deployment holds none of the old one's queries, and
+    /// nothing queued for the old one arrives on it.
+    fn connected(&mut self) {
+        self.inbox = None;
+        self.delivered = None;
+        self.version = None;
+        self.watching.clear();
+        self.events.clear();
+    }
+
     fn receive(&mut self, message: &ClientMessage) {
         self.sent.push(message.clone());
         match message {
@@ -894,6 +904,7 @@ impl RemoteTransport for Deployment {
             )))
             .boxed();
         }
+        model.connected();
         future::ready(Ok(())).boxed()
     }
 
@@ -1081,12 +1092,7 @@ impl Device {
 
     /// Starts a fresh actor over `store`, as a host does once its actor exits.
     pub(crate) fn restart_on(&mut self, store: Arc<storage::EmbeddedStore>) {
-        let mut model = self.model();
-        model.inbox = None;
-        model.delivered = None;
-        model.version = None;
-        model.events.clear();
-        drop(model);
+        self.model().connected();
         self.start(store);
     }
 
