@@ -72,7 +72,7 @@ cleared, and each collaborative value is diffed against the field as it stands a
 field's one fresh group. Its replay carries the restored revision as a restore checkpoint, so the
 deployment replays the restore of a rejection it never held; an id the table types in the value
 names the restoring replica's row on the device and is mapped to the hosted row when the push is
-dispatched (Hegel `tests/remote/conflict.ts` "a refused write listed, restored and replayed
+dispatched (Hegel `tests/remote/refused.ts` "a refused write listed, restored and replayed
 converges on every device": a drawn rejection, restored online or offline, leaves the deployment
 and both devices on one row, the revision `active` on the device that held it). The refused bytes are never offered again. A savepoint
 restores exactly the fields it names, an empty one as empty, and an empty field has no checkpoint
