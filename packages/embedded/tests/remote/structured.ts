@@ -1,4 +1,5 @@
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
@@ -72,6 +73,12 @@ class Devices {
   readonly stops: Array<() => void> = [];
   /** Every replication event each device reported, in order. */
   readonly events: string[][] = [[], [], [], []];
+  /**
+   * Each device's whole trace, in order: every span it closed, its connection transitions, and
+   * the steps the case drew for it, each with the time it was taken. Written out only when the
+   * case fails.
+   */
+  readonly traces: unknown[][] = [[], [], [], []];
   hostedDocument: Id<"documents"> | undefined;
 
   constructor(count: number) {
@@ -108,8 +115,23 @@ class Devices {
     });
     await client.open();
     this.clients[device] = client;
+    const trace = this.traces[device];
+    trace?.push({ at: Date.now(), open: { online } });
+    this.stops.push(
+      client.connection.subscribe((state) => trace?.push({ at: Date.now(), connection: state })),
+    );
     this.stops.push(
       client.trace.subscribe((span) => {
+        if (span.end !== undefined)
+          trace?.push({
+            at: Date.now(),
+            span: span.name,
+            start: span.start,
+            end: span.end,
+            attributes: span.attributes,
+            events: span.events,
+            ...(span.error === undefined ? {} : { error: String(span.error) }),
+          });
         for (const event of span.events)
           if (["settled", "refused", "conflict"].includes(event.name))
             this.events[device]?.push(`${event.name} ${JSON.stringify(event.attributes)}`);
@@ -177,6 +199,18 @@ class Devices {
         document: this.document(device),
       });
     return snapshot as Snapshot;
+  }
+
+  /** Write every device's trace to a file of its own, for a case that failed. */
+  async dump(): Promise<string> {
+    const path = join(tmpdir(), `embedded-structured-${crypto.randomUUID()}.json`);
+    await writeFile(
+      path,
+      JSON.stringify(this.traces, (_, value: unknown) =>
+        typeof value === "bigint" ? `${value}n` : value,
+      ),
+    );
+    return path;
   }
 
   async close(): Promise<void> {
@@ -249,6 +283,7 @@ test("concurrent structured editing by devices offline and online converges on e
       for (let step = 0; step < steps; step += 1) {
         const device = tc.draw(gs.integers({ minValue: 0, maxValue: count - 1 }));
         const kind = tc.draw(gs.sampledFrom(KINDS));
+        devices.traces[device]?.push({ at: Date.now(), step, kind });
         tally.set(kind, (tally.get(kind) ?? 0) + 1);
         const client = devices.client(device);
         const document = devices.document(device);
@@ -415,7 +450,7 @@ test("concurrent structured editing by devices offline and online converges on e
       // Printed as it fails: a case that later passes is reported only as flaky.
       if (!(error instanceof Error && error.name === "StopTestError"))
         console.error(
-          `a drawn case failed: ${error instanceof Error ? error.stack : String(error)}`,
+          `a drawn case failed: ${error instanceof Error ? error.stack : String(error)}\ntrace: ${await devices.dump()}`,
         );
       throw error;
     } finally {

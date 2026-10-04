@@ -1067,6 +1067,9 @@ impl RowsLane {
             let leaving = self.plan();
             tick.merge(self.close_all(session, pushes, pulls, leaving).await?);
         }
+        // A page this turn opened or re-ran is written without holders, so only its watch keeps it
+        // current, and no wake may follow to start one.
+        tick.sent += self.subscribe(session).await?;
         self.settle(session, pulls)?;
         Ok(tick)
     }

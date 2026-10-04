@@ -387,6 +387,14 @@ impl Model {
         }
     }
 
+    /// The pages a replica's watch subscriptions name.
+    pub(crate) fn watched_pages(&self) -> BTreeSet<String> {
+        self.watching
+            .values()
+            .map(|(page, _)| page.clone())
+            .collect()
+    }
+
     /// Takes up a replica's watch of a page and answers it as the page reads now.
     fn watched(&mut self, query_id: QueryId, request: &JsonValue) -> StateModification {
         self.counters.watches += 1;

@@ -878,6 +878,20 @@ fn a_split_hands_its_rows_to_its_pieces() {
     assert_eq!(held.len(), 12);
 }
 
+/// A watching device watches every page it holds by the end of the turn that opened it: no wake
+/// may follow, and a page no watch names is written without holders, so no write would reach it.
+#[test]
+fn a_watching_device_watches_the_pages_a_turn_opened() {
+    let mut device = Device::watching("rows-opened-watched.db", seeded(1, 3));
+    device.scope.push(subscription(0, 2));
+    let scope = held(device.scope.clone());
+    device.driver().scope(scope).unwrap();
+    task::block_on(device.driver().pull(|| false)).unwrap();
+    let held = device.pages();
+    assert!(!held.is_empty(), "the turn opened the entry's page");
+    assert_eq!(device.model().watched_pages(), held);
+}
+
 /// A split entry's retained result spans every piece, in order: watchers see all of its rows.
 #[test]
 fn a_split_entry_s_retained_result_names_every_piece_s_rows() {
