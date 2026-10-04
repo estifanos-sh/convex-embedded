@@ -16,7 +16,6 @@ import type * as embedded from "../embedded.js";
 import type * as files from "../files.js";
 import type * as hosted from "../hosted.js";
 import type * as invalid from "../invalid.js";
-import type * as meta from "../meta.js";
 import type * as migrations from "../migrations.js";
 import type * as model from "../model.js";
 import type * as remote from "../remote.js";
@@ -43,7 +42,6 @@ declare const fullApi: ApiFromModules<{
   files: typeof files;
   hosted: typeof hosted;
   invalid: typeof invalid;
-  meta: typeof meta;
   migrations: typeof migrations;
   model: typeof model;
   remote: typeof remote;
