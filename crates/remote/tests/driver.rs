@@ -437,6 +437,7 @@ fn held_record(subscription: &str) -> storage::RemoteHeldPage {
         position: String::new(),
         result: None,
         epoch: 0,
+        result_key: String::new(),
     }
 }
 

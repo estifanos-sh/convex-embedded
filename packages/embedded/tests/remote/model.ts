@@ -859,15 +859,12 @@ class Machine {
  * - a device that removes a row its page chain holds keeps syncing;
  * - a closed page chain and another device's insert leave replication running
  *   (`crates/remote/src/driver/rows.rs` `rerun`).
- *
- * One is still red and runs in the long pass alone: a device whose store crashes while it holds a
- * page, and reopens, keeps a row another device then removes, its sync idle, every run; a
- * graceful restart in the crash's place converges.
+ * - a page whose watch closed in the instant its store crashed is released after the reopen with
+ *   its retained result, so a row another device then removes leaves the crashed device too.
  */
-const pinned: Array<{ name: string; run: Case; red?: true }> = [
+const pinned: Array<{ name: string; run: Case }> = [
   {
     name: "a row removed after a device crashed and reopened leaves that device too",
-    red: true,
     run: {
       devices: 2,
       latency: 5,
@@ -962,6 +959,6 @@ describe("the client state machine against the deployment", () => {
     LONG ? 86_400_000 : 900_000,
   );
 
-  for (const { name, run, red } of pinned)
-    if (LONG || red !== true) test(name, async () => void (await Machine.run(run)), 300_000);
+  for (const { name, run } of pinned)
+    test(name, async () => void (await Machine.run(run)), 300_000);
 });

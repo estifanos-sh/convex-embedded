@@ -85,6 +85,7 @@ fn a_held_page_keeps_its_record_and_epoch_until_its_subscription_is_deleted() {
         position: String::new(),
         result: Some("{}".into()),
         epoch: 7,
+        result_key: String::new(),
     };
     store
         .remote()

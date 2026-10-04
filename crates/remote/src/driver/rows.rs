@@ -68,6 +68,8 @@ pub struct HeldPage {
     pub position: String,
     /// The page's own retained result; the entry's result is every page's, in position order.
     pub result: Option<pull::PullResult>,
+    /// The retained result the page's query answers into.
+    pub result_key: String,
 }
 
 impl HeldPage {
@@ -604,6 +606,7 @@ impl RowsLane {
                     scope: page.scope,
                     position: page.position,
                     result,
+                    result_key: page.result_key,
                 },
             );
         }
@@ -1231,6 +1234,7 @@ impl RowsLane {
             scope: key.to_owned(),
             position: String::new(),
             result: None,
+            result_key: subscription.result_cache_key,
         };
         tick.merge(
             self.open(
@@ -1367,8 +1371,27 @@ impl RowsLane {
                 page_id: page_id.to_owned(),
             };
             let (_, tick) = self.request(session, pushes, request).await?;
+            // A query that left the scope, even while no driver ran (a crash before its host's
+            // scope write), takes its retained result with its last page: the result's rows
+            // would otherwise stay held by a result nothing reads.
+            let left = self
+                .pages
+                .get(page_id)
+                .filter(|held| !self.standings.contains_key(&held.scope))
+                .map(|held| (held.scope.clone(), held.result_key.clone()));
             if self.forget(page_id) {
                 Self::release(session, pulls, Self::key(page_id))?;
+            }
+            if let Some((scope, key)) = left {
+                let read = pulls
+                    .scope
+                    .values()
+                    .any(|subscription| subscription.result_cache_key == key);
+                if !key.is_empty() && !read && self.entry_pages(&scope).next().is_none() {
+                    session
+                        .store
+                        .write(move |store| Ok(store.result().delete(&key)?))?;
+                }
             }
             Ok(tick)
         })
@@ -1892,6 +1915,7 @@ impl RowsLane {
             position: held.position.clone(),
             result: held.result.as_ref().map(Self::encode),
             epoch: self.epoch,
+            result_key: held.result_key.clone(),
         };
         let (write, pull_changes) = PullLane::prepare_page(session, page, merge, &key, descriptor)?;
         let receipt = WriteQueue::receipt(&write)?;

@@ -294,7 +294,8 @@ impl Keys<'_> {
             .text(&page.args)
             .text(&page.position)
             .opt_text(page.result.as_deref())
-            .int(page.epoch);
+            .int(page.epoch)
+            .text(&page.result_key);
         self.write(key, record.into_bytes());
     }
 
@@ -325,6 +326,7 @@ impl Keys<'_> {
                     position: values.text()?,
                     result: values.opt_text()?,
                     epoch: values.int()?,
+                    result_key: values.text()?,
                 });
                 Ok(true)
             },

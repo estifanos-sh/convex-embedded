@@ -145,6 +145,9 @@ pub struct RemoteHeldPage {
     pub result: Option<String>,
     /// The row-sync epoch the deployment opened the page at.
     pub epoch: i64,
+    /// The retained result the page's query answers into, which leaves with the query's last
+    /// page when the query leaves the scope, even one it left while no driver ran.
+    pub result_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

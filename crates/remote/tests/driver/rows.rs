@@ -273,6 +273,20 @@ fn a_reconnect_re_runs_the_dirty_pages_once_however_long_it_was_offline() {
     assert_eq!(short, long);
 }
 
+/// The record a page opened for `entry` under `id` is known by.
+fn held_record(id: &str, entry: &RemoteSubscription) -> storage::RemoteHeldPage {
+    storage::RemoteHeldPage {
+        subscription: RowsLane::key(id),
+        scope: remote::driver::testkit::remote_subscription_key(entry).unwrap(),
+        function: FUNCTION.to_owned(),
+        args: entry.pull_args.to_string(),
+        position: String::new(),
+        result: None,
+        epoch: 0,
+        result_key: entry.result_cache_key.clone(),
+    }
+}
+
 /// A device whose store already holds `pages` pages, restored at open, beside a deployment that
 /// holds them clean.
 fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
@@ -322,19 +336,7 @@ fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
             .unwrap();
         remote
             .held()
-            .write(
-                &page,
-                &receipt,
-                &storage::RemoteHeldPage {
-                    subscription: RowsLane::key(&id),
-                    scope: remote::driver::testkit::remote_subscription_key(&entry).unwrap(),
-                    function: FUNCTION.to_owned(),
-                    args: entry.pull_args.to_string(),
-                    position: String::new(),
-                    result: None,
-                    epoch: 0,
-                },
-            )
+            .write(&page, &receipt, &held_record(&id, &entry))
             .unwrap();
         scope.push(entry);
     }
@@ -2045,4 +2047,85 @@ fn a_rebased_replay_waits_for_a_re_read_of_the_pages_holding_its_rows() {
             .database(None),
     )
     .run();
+}
+
+/// A query the app stopped watching in the instant its store crashed (its scope write never ran)
+/// is not watched by the reopened device: the restart's scope leaves its page out, so the page is
+/// released on the deployment and its rows leave the store, and a row a page still held keeps
+/// tracking the deployment, a removal included (AGENTS.md, "Pages": Catch-up and Converge).
+#[test]
+fn a_query_dropped_across_a_crash_is_released_after_the_reopen() {
+    let mut device = holding("rows-crash-scope.db", 2);
+    let dropped = device.page_of(1);
+    let kept = device.page_of(0);
+    // The crash: the app's watch closed, but its scope never reached the store.
+    device.scope.remove(1);
+    let driver = device.driver.take().unwrap();
+    let store = driver.db();
+    drop(driver);
+    store.close().unwrap();
+    drop(store);
+    device.model().counters = Counters::default();
+    device.restart_closed();
+    assert!(
+        !device.model().pages.contains_key(&dropped),
+        "the dropped query's page is released on the deployment"
+    );
+    assert_eq!(
+        device
+            .driver()
+            .db()
+            .remote()
+            .member()
+            .list(&RowsLane::key(&dropped))
+            .unwrap(),
+        [],
+        "the dropped query's rows leave the store"
+    );
+    let row = device.model().pages[&kept].members[0].0.clone();
+    device.model().write(&row, None);
+    device.settle();
+    assert!(
+        !device.held(&kept).contains_key(&row),
+        "a removal reaches the page still held"
+    );
+}
+
+/// Crashes the device's store: its next job panics and ends the instance, the driver goes with
+/// it, and the device reopens the same path, as an app relaunched after a crash does.
+fn crash(device: &mut Device) {
+    let driver = device.driver.take().unwrap();
+    let store = driver.db();
+    storage::testkit::panic(device.path.to_str().unwrap());
+    assert!(store.job(&mut |_| {}).is_err(), "the armed job panics");
+    drop(driver);
+    assert!(
+        store.close().is_err(),
+        "the ended instance answers its close"
+    );
+    drop(store);
+    device.restart_closed();
+}
+
+/// A page a device held when its store crashed is caught up once it reopens: whether the app
+/// still watches its query or stopped in the instant of the crash, a row the deployment then
+/// removes leaves the device (AGENTS.md, "Pages": Catch-up and Converge).
+#[test]
+fn a_page_held_at_a_crash_is_caught_up_after_the_reopen() {
+    for dropped in [false, true] {
+        let mut device = holding(&format!("rows-crash-{dropped}.db"), 2);
+        let page = device.page_of(1);
+        let row = device.model().pages[&page].members[0].0.clone();
+        if dropped {
+            device.scope.remove(1);
+        }
+        crash(&mut device);
+        device.model().write(&row, None);
+        device.settle();
+        let store = device.driver().db();
+        assert!(
+            Device::row(&store, &row).is_none(),
+            "dropped={dropped}: the removed row leaves the reopened device"
+        );
+    }
 }
