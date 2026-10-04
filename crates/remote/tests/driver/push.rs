@@ -316,6 +316,7 @@ fn an_advanced_consumed_sequence_is_reported_again() {
                 now_ms: 2,
                 outcome: storage::RemoteSettlementOutcome::Applied {
                     ids: Vec::new(),
+                    refused: Vec::new(),
                     dropped: Vec::new(),
                     schedules: Vec::new(),
                     committed_at: None,

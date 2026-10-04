@@ -114,6 +114,7 @@ fn child(dir: &Path, edge: Edge) -> ! {
                 committed.commit_seq,
                 RemoteSettlementOutcome::Applied {
                     ids: Vec::new(),
+                    refused: Vec::new(),
                     dropped: Vec::new(),
                     schedules: Vec::new(),
                     committed_at: None,
@@ -478,6 +479,7 @@ fn merge_child(dir: &Path, edge: MergeEdge) -> ! {
         } else {
             RemoteSettlementOutcome::Applied {
                 ids: Vec::new(),
+                refused: Vec::new(),
                 dropped: Vec::new(),
                 schedules: Vec::new(),
                 committed_at: None,

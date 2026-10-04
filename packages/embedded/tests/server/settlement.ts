@@ -3,7 +3,10 @@ import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { bytesHash } from "../../src/lib/hash";
 import { record } from "../../src/lib/record";
+import { hex } from "../../src/merge/identity";
+import { frame, OTHER } from "../testkit/merge/group";
 import { settings } from "../testkit/merge/history";
 import { Notes } from "../testkit/notes";
 
@@ -30,14 +33,19 @@ function local(table: Table, ordinal: number): string {
   return `${table}|${(ordinal + 1).toString(16).padStart(32, "0")}`;
 }
 
-function request(tables: readonly Table[], args: { notes: number; cards: number; title: string }) {
-  const mutationId = "ada:0";
+function request(
+  tables: readonly Table[],
+  args: { notes: number; cards: number; title: string },
+  index = 0,
+  merge: unknown[] = [],
+) {
+  const mutationId = `ada:${index}`;
   return {
     kind: "mutation" as const,
     functionName: "notes:file",
     args,
     replicaId: "1".padStart(32, "0"),
-    commitSeq: 1n,
+    commitSeq: BigInt(index + 1),
     consumedSeq: 0n,
     mutationId,
     replayId: mutationId,
@@ -54,9 +62,34 @@ function request(tables: readonly Table[], args: { notes: number; cards: number;
     reads: [],
     schedules: [],
     uploads: [],
-    merge: [],
+    merge,
     revisionCheckpoints: [],
     afterImages: [],
+  };
+}
+
+/**
+ * A device's group on `card`'s title, as a replay carries it. A run that does not write the title
+ * never admits it, so only its bytes and identity need to hold.
+ */
+async function carried(card: string) {
+  const payload = frame(
+    OTHER,
+    0n,
+    [],
+    [{ type: "countAdd", address: null, delta: 1n }],
+  ).bytes.slice().buffer;
+  const hash = await bytesHash(payload);
+  return {
+    effectId: `typed:${card}`,
+    actorId: hex(OTHER),
+    table: "cards",
+    rowId: card,
+    field: "title",
+    kind: "text",
+    payload,
+    hash,
+    intent: { op: "merge", updateHash: hash },
   };
 }
 
@@ -101,5 +134,20 @@ test("a replay's inserts take the deployment's run's rows table by table, in ord
     }
     const retried = await notes.run("notes:push", { request: request(tables, args) }, "ada");
     expect(verdict(retried)).toEqual(verdict(settled));
+
+    // A later replay carries a group on a card's title, and the run writes no title: the run
+    // wins, so the group is not admitted, and the settlement acknowledges no effect.
+    const [card] = held.cards;
+    if (card === undefined) return;
+    const skipped = await notes.run(
+      "notes:push",
+      {
+        request: request([], { notes: 0, cards: 0, title: "" }, 1, [await carried(card.id)]),
+      },
+      "ada",
+    );
+    expect(skipped).toMatchObject({ outcome: "applied", merge: [] });
+    const after = await notes.run<Held>("notes:held", {});
+    expect(after.cards.find(({ id }) => id === card.id)?.title).toBe(args.title);
   }, settings(40));
 });

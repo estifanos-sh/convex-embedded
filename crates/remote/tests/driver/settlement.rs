@@ -24,6 +24,9 @@ const ROWS: [&str; 2] = ["srv1", "srv2"];
 enum Verdict {
     Applied,
     Rejected,
+    /// The deployment's run applies the mutation and writes no field the group edits: the run
+    /// wins, so it admits no group and acknowledges none.
+    Skipped,
 }
 
 #[derive(Clone, Copy, Debug, hegel::PrettyPrintable)]
@@ -181,9 +184,10 @@ impl Hosted {
                     applied(&mutation_id, &effects)
                 }
                 Verdict::Rejected => rejected_push_result(&mutation_id, "EMBEDDED_REJECTED"),
+                Verdict::Skipped => applied(&mutation_id, &[]),
             }
         };
-        if direct && (!matches!(verdict, Verdict::Applied) || chained) {
+        if direct && (matches!(verdict, Verdict::Rejected) || chained) {
             return direct_failure("EMBEDDED_REJECTED");
         }
         if !matches!(verdict, Verdict::Applied) || chained {
@@ -688,7 +692,12 @@ fn draw_history(tc: &hegel::TestCase) -> History {
         .max_size(12),
     );
     let mut history = History::new(faults.into());
-    let verdicts = vec![Verdict::Applied, Verdict::Applied, Verdict::Rejected];
+    let verdicts = vec![
+        Verdict::Applied,
+        Verdict::Applied,
+        Verdict::Rejected,
+        Verdict::Skipped,
+    ];
     let restored = tc.draw(gs::integers::<usize>().max_value(4));
     for _ in 0..restored {
         let row = tc.draw(gs::integers::<usize>().max_value(ROWS.len() - 1));
@@ -838,7 +847,8 @@ fn every_write_settles_once_with_the_deployments_verdict() {
     .run();
 }
 
-/// A group settled without applying moves its field's writer to a fresh actor: no group the
+/// A group settled without applying, or one the deployment's run did not take, moves its field's
+/// writer to a fresh actor: no group the
 /// writer authors after that settlement names a refused writer's actor, and an actor writes one
 /// field.
 #[test]
@@ -854,8 +864,13 @@ fn a_refused_group_moves_its_field_to_a_fresh_actor() {
                 authored.actor
             );
         }
+        let hosted = history.hosted();
         for settled in &history.settlements {
-            if settled.outcome == RemoteMutationOutcome::Applied {
+            let skipped = matches!(
+                hosted.verdicts.get(&settled.mutation_id),
+                Some(Verdict::Skipped)
+            );
+            if settled.outcome == RemoteMutationOutcome::Applied && !skipped {
                 continue;
             }
             let refused = history

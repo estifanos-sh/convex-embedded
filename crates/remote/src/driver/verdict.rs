@@ -111,14 +111,18 @@ impl PushLane {
             ..RemoteTick::default()
         };
         let outcome = match response_outcome {
-            PushOutcome::Applied => storage::RemoteSettlementOutcome::Applied {
-                ids,
-                dropped,
-                schedules,
-                projections,
-                merge: applied_merge_writes(&queued, &envelope, &response)?,
-                committed_at,
-            },
+            PushOutcome::Applied => {
+                let (merge, refused) = applied_merge_writes(&queued, &envelope, &response)?;
+                storage::RemoteSettlementOutcome::Applied {
+                    ids,
+                    dropped,
+                    schedules,
+                    projections,
+                    merge,
+                    refused,
+                    committed_at,
+                }
+            }
             PushOutcome::Rejected => {
                 if !response.merge.is_empty() {
                     return Err(RemoteError::protocol(
@@ -481,50 +485,66 @@ fn after_image_local_id(
 
 /// The merge writes an applied settlement acknowledges, each checked against the envelope that
 /// was sent and the one that is queued.
+/// The groups an applied settlement admitted, and the effect id of each it did not. The run wins,
+/// so the acknowledgements are the envelope's effects in order with those the run did not take
+/// left out: each left out is a group the deployment never admitted, which the device keeps
+/// refused.
 fn applied_merge_writes(
     queued: &PushEnvelope,
     prepared: &PushEnvelope,
     response: &PushResponse,
-) -> RemoteResult<Vec<storage::MergeRemoteWrite>> {
-    if response.merge.len() != prepared.merge.len() || prepared.merge.len() != queued.merge.len() {
+) -> RemoteResult<(Vec<storage::MergeRemoteWrite>, Vec<String>)> {
+    if prepared.merge.len() != queued.merge.len() {
         return Err(RemoteError::protocol(
             "applied settlement merge acknowledgements do not match the envelope",
         ));
     }
-    response
-        .merge
-        .iter()
-        .zip(&prepared.merge)
-        .zip(&queued.merge)
-        .map(|((settled, prepared), local)| {
-            if prepared.table != local.table
-                || prepared.field != local.field
-                || prepared.kind != local.kind
-                || prepared.payload != local.payload
-                || prepared.effect_id != local.effect_id
-                || prepared.hash != local.hash
-                || settled.effect_id != prepared.effect_id
-                || settled.table != prepared.table
-                || settled.row_id != prepared.row_id
-                || settled.field != prepared.field
-                || settled.kind != prepared.kind
-                || settled.hash != prepared.hash
-            {
-                return Err(RemoteError::protocol(
-                    "applied settlement merge acknowledgement changed identity",
-                ));
-            }
-            Ok(storage::MergeRemoteWrite {
-                table: local.table.clone(),
-                id: local.row_id.clone(),
-                field: local.field.clone(),
-                kind: local.kind,
-                effect_id: local.effect_id.clone(),
-                payload: prepared.payload.clone(),
-                hash: prepared.hash.clone(),
-            })
-        })
-        .collect()
+    let mut acknowledged = response.merge.iter().peekable();
+    let mut admitted = Vec::with_capacity(response.merge.len());
+    let mut refused = Vec::new();
+    for (prepared, local) in prepared.merge.iter().zip(&queued.merge) {
+        if prepared.table != local.table
+            || prepared.field != local.field
+            || prepared.kind != local.kind
+            || prepared.payload != local.payload
+            || prepared.effect_id != local.effect_id
+            || prepared.hash != local.hash
+        {
+            return Err(RemoteError::protocol(
+                "applied settlement merge acknowledgement changed identity",
+            ));
+        }
+        let Some(settled) = acknowledged.next_if(|settled| settled.effect_id == prepared.effect_id)
+        else {
+            refused.push(local.effect_id.clone());
+            continue;
+        };
+        if settled.table != prepared.table
+            || settled.row_id != prepared.row_id
+            || settled.field != prepared.field
+            || settled.kind != prepared.kind
+            || settled.hash != prepared.hash
+        {
+            return Err(RemoteError::protocol(
+                "applied settlement merge acknowledgement changed identity",
+            ));
+        }
+        admitted.push(storage::MergeRemoteWrite {
+            table: local.table.clone(),
+            id: local.row_id.clone(),
+            field: local.field.clone(),
+            kind: local.kind,
+            effect_id: local.effect_id.clone(),
+            payload: prepared.payload.clone(),
+            hash: prepared.hash.clone(),
+        });
+    }
+    if acknowledged.next().is_some() {
+        return Err(RemoteError::protocol(
+            "applied settlement merge acknowledgements do not match the envelope",
+        ));
+    }
+    Ok((admitted, refused))
 }
 
 fn rejected_outcome(

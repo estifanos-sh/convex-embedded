@@ -36,6 +36,7 @@ pub(super) struct Applied<'a> {
     schedules: &'a [crate::types::RemoteScheduleMapping],
     projections: &'a [AuthoritativeRow],
     merge: &'a [crate::types::MergeRemoteWrite],
+    refused: &'a [String],
 }
 
 impl EmbeddedStore {
@@ -879,6 +880,7 @@ impl Txn<'_> {
                 schedules,
                 projections,
                 merge,
+                refused,
                 ..
             } => self.remote_push_apply(
                 settlement,
@@ -889,6 +891,7 @@ impl Txn<'_> {
                     schedules,
                     projections,
                     merge,
+                    refused,
                 },
             )?,
             RemoteSettlementOutcome::Rejected {
@@ -959,8 +962,10 @@ impl Txn<'_> {
             schedules,
             projections,
             merge,
+            refused,
         } = *applied;
         self.schedule_remote_complete(schedules, settlement.now_ms)?;
+        let retained = self.remote_push_refuse(settlement, refused)?;
         // A row this mutation inserted that the deployment's run did not make leaves the device
         // before the mutation settles, as a rejected write's row does.
         let mut dropped_rows = Vec::new();
@@ -995,8 +1000,60 @@ impl Txn<'_> {
         let mut projection =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         projection.committed.extend(dropped_rows);
+        projection.committed.extend(self.rev_list_retained(
+            &settlement.mutation_id,
+            &retained,
+            settlement.now_ms,
+        )?);
+        projection.reroots.extend(retained);
         self.remote_push_complete(&settlement.mutation_id, merge, commit_seq)?;
         Ok(projection)
+    }
+
+    /// Keeps each group the deployment's run did not take as a refused write is kept: its row's
+    /// after-image is archived first, while it still renders the group, and the group is then
+    /// held `Rejected` with its bytes.
+    fn remote_push_refuse(
+        &self,
+        settlement: &RemoteSettlementWrite,
+        refused: &[String],
+    ) -> Result<Vec<crate::types::RetainedRevision>, StorageError> {
+        if refused.is_empty() {
+            return Ok(Vec::new());
+        }
+        let only = refused.iter().map(String::as_str).collect::<FxHashSet<_>>();
+        let payload = self
+            .watermark_read(&format!(
+                "{REMOTE_PUSH_ENVELOPE_PREFIX}{}",
+                settlement.mutation_id
+            ))?
+            .and_then(|row| row.envelope)
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
+            })?;
+        let envelope = serde_json::from_str::<serde_json::Value>(&payload)
+            .map_err(|error| json_decode(&error.to_string()))?;
+        let mut rows = Vec::new();
+        for reference in json_array_values(&envelope, "merge")? {
+            if !only.contains(json_str(reference, "effectId")?) {
+                continue;
+            }
+            let row = (json_str(reference, "table")?, json_str(reference, "rowId")?);
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
+        let mut retained = Vec::new();
+        for (table, row_id) in rows {
+            retained.extend(self.archive_after_image(
+                &settlement.mutation_id,
+                table,
+                row_id,
+                settlement.now_ms,
+            )?);
+        }
+        self.merge_reject_envelope(&settlement.mutation_id, Some(&only))?;
+        Ok(retained)
     }
 
     #[inline(never)]
@@ -1028,7 +1085,7 @@ impl Txn<'_> {
             &reroots,
             settlement.now_ms,
         )?);
-        self.merge_reject_envelope(&settlement.mutation_id)?;
+        self.merge_reject_envelope(&settlement.mutation_id, None)?;
         let authoritative =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         committed.extend(authoritative.committed);
@@ -1316,7 +1373,12 @@ impl Txn<'_> {
         }))
     }
 
-    pub(super) fn merge_reject_envelope(&self, mutation_id: &str) -> Result<(), StorageError> {
+    /// Marks the envelope's groups `Rejected`: every one, or only those `only` names.
+    pub(super) fn merge_reject_envelope(
+        &self,
+        mutation_id: &str,
+        only: Option<&FxHashSet<&str>>,
+    ) -> Result<(), StorageError> {
         let payload = self
             .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
             .and_then(|row| row.envelope)
@@ -1336,6 +1398,9 @@ impl Txn<'_> {
             let row_id = json_str(reference, "rowId")?;
             let field = json_str(reference, "field")?;
             let effect_id = json_str(reference, "effectId")?;
+            if only.is_some_and(|only| !only.contains(effect_id)) {
+                continue;
+            }
             let hash = json_str(reference, "hash")?;
             let epoch = json_i64(reference, "epoch")?;
             let manifest = self

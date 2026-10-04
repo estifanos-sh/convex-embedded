@@ -46,7 +46,8 @@ const FIELDS: [&str; 2] = ["a", "b"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, hegel::PrettyPrintable)]
 enum Verdict {
     Applied,
-    /// Applied by a deployment run that decided, on what it holds, to leave the row as it is.
+    /// Applied by a deployment run that decided, on what it holds, to leave the row as it is. The
+    /// run wins, so it takes no group the write carried: the device keeps that group refused.
     Unchanged,
     Rejected,
 }
@@ -156,9 +157,6 @@ impl World {
                     && !self.settled.contains_key(&earlier.mutation_id)
             }) {
             Verdict::Rejected
-        } else if text && verdict == Verdict::Unchanged {
-            // A carried group is the handler's own edit, so a run that edits leaves no row as is.
-            Verdict::Applied
         } else {
             verdict
         };
@@ -489,6 +487,10 @@ fn every_device_write_is_applied_or_kept_in_a_revision_on_its_device() {
         while world.settle() {}
         for written in &world.written {
             let outcome = world.settled[&written.mutation_id];
+            // A group the deployment did not take is kept as a refused write is, whatever the
+            // mutation's outcome.
+            let refused = outcome != RemoteMutationOutcome::Applied
+                || (written.group.is_some() && written.verdict == Verdict::Unchanged);
             if let Some((effect_id, payload)) = &written.group {
                 let held = world
                     .store
@@ -507,14 +509,14 @@ fn every_device_write_is_applied_or_kept_in_a_revision_on_its_device() {
                 );
                 assert_eq!(
                     held.status == storage::MergeEffectStatus::Rejected,
-                    outcome != RemoteMutationOutcome::Applied,
+                    refused,
                     "{}'s group settled {:?} under {}",
                     written.mutation_id,
                     held.status,
                     outcome.as_str(),
                 );
             }
-            if outcome == RemoteMutationOutcome::Applied {
+            if !refused {
                 continue;
             }
             assert!(

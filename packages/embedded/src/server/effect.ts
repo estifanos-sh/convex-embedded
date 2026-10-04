@@ -49,7 +49,10 @@ export class EffectCursor {
   readonly #carried = new Map<string, Carried>();
   /** The editor a revision restore authored a carried group through, by the field it edits. */
   private readonly mergeFields: MergeFields;
-  /** The seeds of device rows the deployment's run did not make, which commit nothing. */
+  /**
+   * The carried effects the deployment's run does not take, which commit nothing: the seeds of
+   * device rows it did not make, and the groups of fields it does not write.
+   */
   readonly #dropped = new Set<MergeEffect>();
   /** The first carried effect found wrong: the replay fails on it, whatever the handler did. */
   #fault: ConvexError<{ code: string; message: string }> | undefined;
@@ -206,8 +209,12 @@ export class EffectCursor {
     );
     for (const [key, carried] of this.#carried) {
       const write = written.get(key);
-      if (write === undefined)
-        throw refused("Mutation did not consume every carried merge effect.");
+      // The run wins: a group whose field the run does not write is not admitted, and the
+      // settlement leaves it unacknowledged, so the device keeps it refused.
+      if (write === undefined) {
+        this.#dropped.add(carried.effect);
+        continue;
+      }
       const { effect, frame, kind } = carried;
       const at = { table: effect.table, rowId: effect.rowId, field: effect.field, kind };
       // A group whose cut predates the checkpoint is judged by its admission alone.
