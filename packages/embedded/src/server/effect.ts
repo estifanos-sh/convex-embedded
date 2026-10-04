@@ -144,6 +144,27 @@ export class EffectCursor {
     );
   }
 
+  /**
+   * Whether the run's row `id` holds every value the device seeded its insert `localId` with;
+   * `undefined` when the device seeded nothing there, so its insert takes the run's in order.
+   */
+  fits(
+    localId: string,
+    id: string,
+    values: ReadonlyArray<{ table: string; rowId: string; field: string; value: unknown }>,
+  ): boolean | undefined {
+    const seeds = this.initializerEffects.filter((effect) => effect.rowId === localId);
+    if (seeds.length === 0) return undefined;
+    return seeds.every((effect) => {
+      const held = values.find((value) => value.rowId === id && value.field === effect.field);
+      return (
+        held !== undefined &&
+        canonicalJson("value" in effect.intent ? effect.intent.value : undefined) ===
+          canonicalJson(held.value)
+      );
+    });
+  }
+
   /** Throws the carried effect found wrong, if any: a protocol fault, never a rejection. */
   faulted(): void {
     if (this.#fault !== undefined) throw this.#fault;

@@ -1110,7 +1110,7 @@ describe("server surface", () => {
     identity: { tokenIdentifier: string } | null = null,
     seedRows?: Array<Record<string, unknown>>,
     reads: unknown[] = [],
-    inserts: Array<{ mutationId: string; ordinal: number; table: string }> = [],
+    inserts: Array<{ mutationId: string; ordinal: number; table: string; localId?: string }> = [],
     schemaDefinition: EmbeddedSchema = schema,
     registered?: (embedded: ReturnType<typeof defineEmbedded>) => {
       readonly mutation: Parameters<typeof fn.invoke>[0];
@@ -1604,6 +1604,36 @@ describe("server surface", () => {
     const request = fields(at(commits, 0, "request"));
     expect(request.merge).toMatchObject([{ field: "members", rowId: expect.any(String) }]);
     expect(at(request, "settlement", "inserts")).toHaveLength(1);
+  });
+
+  /**
+   * A run can insert a row the device never did — a block another writer removed, made again —
+   * ahead of the device's own insert. The device's seed then binds to the run's row holding the
+   * value it seeds, never to whichever comes first, and the run's other row is the deployment's.
+   */
+  test("binds a seed to the run's row holding its value when the run inserts another first", async () => {
+    const local = "counters|cccc0000000000000000000000000000";
+    const { result, commits } = await replayHarness(
+      [await seedEffect("counters", local, "members", "set", ["mine"])],
+      async (ctx) => {
+        await ctx.db.insert("counters", { members: [], owner: "o", value: 0 });
+        await ctx.db.insert("counters", { members: ["mine"], owner: "o", value: 0 });
+        return null;
+      },
+      null,
+      [],
+      [],
+      [{ mutationId: "mutation-1", ordinal: 0, table: "counters", localId: local }],
+    );
+    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
+    const request = fields(at(commits, 0, "request"));
+    const inserted = at(request, "settlement", "inserts");
+    expect(inserted).toHaveLength(1);
+    // The run's second row, the one holding the value the device seeded.
+    expect(at(inserted, 0, "id")).toBe("counters:hosted-2");
+    const committed = at(request, "merge");
+    expect(committed).toHaveLength(1);
+    expect(at(committed, 0, "rowId")).toBe(at(inserted, 0, "id"));
   });
 
   test("binds each seed effect to its own row when one mutation inserts several", async () => {

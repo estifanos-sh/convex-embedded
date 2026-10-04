@@ -167,11 +167,17 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           error instanceof Error ? error.message : String(error),
         );
       }
-      const inserts = matchInserts(replay.mutationId, replay.inserts, capture.inserts());
+      const initial = capture.initializers();
+      const inserts = matchInserts(
+        replay.mutationId,
+        replay.inserts,
+        capture.inserts(),
+        (local, id) => effects.fits(local, id, initial),
+      );
       for (const { table, id, localId } of inserts.taken) {
         if (localId !== undefined) capture.lineages.inserted(table, id, localId);
       }
-      const seeds = await effects.initializers(capture.initializers(), inserts);
+      const seeds = await effects.initializers(initial, inserts);
       const verified = await effects.finish();
       schedules.finish();
       uploads.finish();

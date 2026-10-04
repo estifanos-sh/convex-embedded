@@ -196,13 +196,18 @@ export type InsertMatch = {
 
 /**
  * Matches the device's inserts to the run's: within each table the device's take the run's in
- * order. The run wins, so a device insert left over names a row the deployment never made, and a
- * run insert left over is the deployment's own row, which reaches every device by sync.
+ * order, except that where the run made more rows of a table than the device did, a device insert
+ * whose seeds `fits` a later run row takes that row: a run that inserts a row the device never did
+ * (a block another writer removed, made again) ahead of the device's own still gives the device's
+ * seed the row holding its value. The run wins, so a
+ * device insert left over names a row the deployment never made, and a run insert left over is
+ * the deployment's own row, which reaches every device by sync.
  */
 export function matchInserts(
   mutationId: string,
   expected: ReplayRequest["inserts"],
   actual: ReadonlyArray<{ table: string; id: string }>,
+  fits: (localId: string, id: string) => boolean | undefined = () => undefined,
 ): InsertMatch {
   if (
     expected.some((insert, index) => insert.mutationId !== mutationId || insert.ordinal !== index)
@@ -213,16 +218,22 @@ export function matchInserts(
     );
   const made = new Map<string, string[]>();
   for (const { table, id } of actual) made.set(table, [...(made.get(table) ?? []), id]);
-  const next = new Map<string, number>();
+  const counts = new Map<string, number>();
+  for (const { table } of expected) counts.set(table, (counts.get(table) ?? 0) + 1);
+  const used = new Set<string>();
   const taken: Array<{ ordinal: number; table: string; id: string; localId?: string }> = [];
   const dropped = new Set<string>();
   for (const { ordinal, table, localId } of expected) {
-    const index = next.get(table) ?? 0;
-    next.set(table, index + 1);
-    const id = made.get(table)?.[index];
-    if (id !== undefined)
+    const rows = (made.get(table) ?? []).filter((id) => !used.has(id));
+    // Only a run that made more rows of the table than the device did has one to skip.
+    const extra = (made.get(table)?.length ?? 0) > (counts.get(table) ?? 0);
+    const fitting =
+      localId === undefined || !extra ? undefined : rows.find((id) => fits(localId, id) === true);
+    const id = fitting ?? rows[0];
+    if (id !== undefined) {
+      used.add(id);
       taken.push({ ordinal, table, id, ...(localId === undefined ? {} : { localId }) });
-    else if (localId !== undefined) dropped.add(localId);
+    } else if (localId !== undefined) dropped.add(localId);
   }
   return { taken, dropped };
 }
