@@ -133,7 +133,7 @@ describe("ctx.db.insert of a row with collaborative fields from application serv
       return { ...values, tags: [...(values.tags as string[])].sort() };
     });
 
-  test("a job seeds each field of the row it inserts as the field epoch's hosted writer, in its own transaction, and a later job's patch builds on the seed", async () => {
+  test("a job seeds each field of the row it inserts as the field's hosted writer, in its own transaction, and a later job's patch builds on the seed", async () => {
     await hegel.testAsync(async (tc) => {
       const word = gs.text({ alphabet: "abc ", maxSize: 6 });
       const value = tc.draw(gs.integers({ minValue: -5, maxValue: 5 }));

@@ -94,7 +94,6 @@ fn group(actor: &str, dependencies: Vec<String>, operations: Vec<Operation>) -> 
         id: format!("{actor}:1"),
         actor_id: actor.to_owned(),
         counter: "1".to_owned(),
-        epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
         witness: merge::witness::Witness::default(),
@@ -193,7 +192,6 @@ fn scenario_for(program: &Program) -> Scenario {
     let scenario = Scenario {
         law: "sequence.stable-placement".to_owned(),
         name: "drawn operation content".to_owned(),
-        epoch: "1".to_owned(),
         containers: vec![Container {
             id: "sequence".to_owned(),
             kind: ContainerKind::Sequence,

@@ -5,7 +5,6 @@ import { Frame, decodePrelude } from "../../../src/merge/frame.js";
 describe("authoring one atomic group", () => {
   const header = {
     groupId: new Uint8Array(24).fill(0x11),
-    epoch: 3n,
     authorContextRoot: new Uint8Array(32).fill(0x22),
   };
 

@@ -75,8 +75,6 @@ fn origin(tc: &TestCase) -> ChangeOrigin {
         }),
         2 => ChangeOrigin::Restore(RestoreOrigin {
             tag: RestoreTag::Restore,
-            previous_epoch: text(tc),
-            epoch: text(tc),
         }),
         _ => ChangeOrigin::Baseline(BaselineOrigin {
             tag: BaselineTag::Baseline,

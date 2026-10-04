@@ -771,7 +771,6 @@ fn documents_merge_effect_pull(
             document_id: server_id.to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            epoch: 0,
             lineage: canonical(server_id),
             checkpoint: None,
             accepted_cursor: effects.last().map(|effect| effect.cursor.clone()),
@@ -939,13 +938,8 @@ fn sent_mutation_frames(trace: &Arc<Mutex<TransportTrace>>) -> usize {
         .count()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the fixture mirrors one complete causal checkpoint page"
-)]
 fn checkpoint_page(
     checkpoint_id: &str,
-    epoch: i64,
     checkpoint: &[u8],
     through_cursor: Option<&str>,
     chunks: &serde_json::Value,
@@ -956,7 +950,6 @@ fn checkpoint_page(
     Value::try_from(serde_json::json!({
             "checkpoint": {
                 "id": checkpoint_id,
-                "epoch": epoch,
                 "throughCursor": through_cursor,
                 "bytes": checkpoint.len(),
                 "hash": remote::codec::sha256_hex(checkpoint),
@@ -975,7 +968,6 @@ fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
     VecDeque::from([
         checkpoint_page(
             "checkpoint-a",
-            0,
             a,
             None,
             &serde_json::json!([{
@@ -989,7 +981,6 @@ fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
         ),
         checkpoint_page(
             "checkpoint-a",
-            0,
             a,
             None,
             &serde_json::json!([{
@@ -1004,7 +995,6 @@ fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
         Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap(),
         checkpoint_page(
             "checkpoint-c",
-            0,
             c,
             None,
             &serde_json::json!([{
@@ -1019,7 +1009,7 @@ fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
     ])
 }
 
-/// A store holding `srv1` with its `body` field accepted through `cursor-1` at epoch 0 — the
+/// A store holding `srv1` with its `body` field accepted through `cursor-1` — the
 /// warm, fully converged shape a reload opens onto.
 fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
     let store = documents_merge_store(name);
@@ -1058,7 +1048,6 @@ fn documents_many_merge_result(fields: usize) -> Value {
                 "field": "body",
                 "kind": "text",
                 "lineage": canonical_hex(&format!("srv{index}")),
-                "epoch": 0,
                 "latestCursor": format!("cursor-{index}"),
             }))
             .collect::<Vec<_>>(),
@@ -1086,7 +1075,6 @@ fn causal_manifest(server_id: &str, cursor: &str) -> serde_json::Value {
         "field": "body",
         "kind": "text",
         "lineage": canonical_hex(server_id),
-        "epoch": 0,
         "latestCursor": cursor,
     })
 }
@@ -1095,7 +1083,6 @@ fn causal_manifest(server_id: &str, cursor: &str) -> serde_json::Value {
 fn checkpoint_manifest(
     server_id: &str,
     checkpoint_id: &str,
-    epoch: i64,
     checkpoint: &[u8],
     through_cursor: Option<&str>,
 ) -> serde_json::Value {
@@ -1105,10 +1092,8 @@ fn checkpoint_manifest(
         "field": "body",
         "kind": "text",
         "lineage": canonical_hex(server_id),
-        "epoch": epoch,
         "checkpoint": {
             "id": checkpoint_id,
-            "epoch": epoch,
             "throughCursor": through_cursor,
             "bytes": checkpoint.len(),
             "hash": remote::codec::sha256_hex(checkpoint),

@@ -19,7 +19,7 @@ import { nativeModule } from "../testkit/native";
  * the same.
  */
 
-type Apply = (kind: string, epoch: string, frames: string[]) => string;
+type Apply = (kind: string, frames: string[]) => string;
 
 const ACTORS = [0xa1, 0xb2, 0xc3].map((byte) => new Uint8Array(16).fill(byte));
 
@@ -64,7 +64,7 @@ const framed = (specs: readonly Spec[]): Uint8Array[] => {
 const judged = (delivered: readonly Uint8Array[]) => {
   const apply = (nativeModule() as unknown as { testkitMergeApply?: Apply }).testkitMergeApply;
   if (apply === undefined) throw new Error("build the native artifact with testkit");
-  const engine = new FieldEngine(0n);
+  const engine = new FieldEngine();
   const refused = new Map<string, string>();
   for (const bytes of delivered) {
     try {
@@ -88,7 +88,6 @@ const judged = (delivered: readonly Uint8Array[]) => {
   const { observed, verdicts } = JSON.parse(
     apply(
       "doc",
-      "0",
       delivered.map((bytes) => hex(bytes)),
     ),
   ) as { observed: unknown; verdicts: string[] };

@@ -14,7 +14,7 @@ import { type Placed, placement } from "../testkit/merge/placement";
 import { nativeModule } from "../testkit/native";
 import { groupId } from "../testkit/typist";
 
-type Apply = (kind: string, epoch: string, frames: string[]) => string;
+type Apply = (kind: string, frames: string[]) => string;
 type Install = (kind: string, image: string, learned: string, frames: string[]) => string;
 type Field = (
   kind: string,
@@ -114,7 +114,6 @@ class Folded {
     const latest = this.latest.map((id) => this.#fact(id));
     const first = [...this.placed.values()][0]?.frame;
     return await Image.encode({
-      epoch: 0n,
       lineage: first?.lineage ?? new Uint8Array(32),
       root: this.root,
       read: this.#values.read,
@@ -170,7 +169,6 @@ test("a device installing the image at any fold cut agrees with replaying the wh
     const replayed = JSON.parse(
       apply(
         kind,
-        "0",
         raw.map((frame) => hex(frame)),
       ),
     );
@@ -238,7 +236,7 @@ async function overwritten(
   keys: number,
   rounds: number,
 ): Promise<Installed & { readonly stored: number }> {
-  const clock = new Clock(0n, new Uint8Array(32));
+  const clock = new Clock(new Uint8Array(32));
   const folded = new Folded();
   const counters = WRITERS.map(() => 0n);
   const frames: Frame[] = [];
@@ -255,7 +253,6 @@ async function overwritten(
       const frame = new Frame(
         {
           groupId: groupId(actor, counter),
-          epoch: 0n,
           authorContextRoot: unhex(clock.root),
           witness: clock.witness(hex(actor)),
         },
@@ -274,7 +271,7 @@ async function overwritten(
   const image = hex(await folded.image());
   const history = frames.map((frame) => hex(frame.bytes));
   const answer = parsed(install("doc", image, folded.learned([]), []));
-  const replayed = JSON.parse(apply("doc", "0", history));
+  const replayed = JSON.parse(apply("doc", history));
   expect(answer.observed).toEqual(replayed.observed);
   const device = JSON.parse(field("doc", image, folded.learned([]), [], history)) as {
     value: unknown;
@@ -416,7 +413,7 @@ test("a device holding groups rebases onto a later image and reads as its whole 
 
 /** Three writers each overwriting the same `keys` keys `rounds` times, as one group a round each. */
 function overwrites(keys: number, rounds: number): Frame[] {
-  const clock = new Clock(0n, new Uint8Array(32));
+  const clock = new Clock(new Uint8Array(32));
   const counters = WRITERS.map(() => 0n);
   const frames: Frame[] = [];
   for (let round = 0; round < rounds; round += 1) {
@@ -426,7 +423,6 @@ function overwrites(keys: number, rounds: number): Frame[] {
       const frame = new Frame(
         {
           groupId: groupId(actor, counter),
-          epoch: 0n,
           authorContextRoot: unhex(clock.root),
           witness: clock.witness(hex(actor)),
         },

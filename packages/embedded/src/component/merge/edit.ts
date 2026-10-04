@@ -35,7 +35,7 @@ const encoder = new TextEncoder();
 /**
  * A mutation's plan for one field, compiled into the operations a hosted group carries: the diff
  * of a value a hosted mutation patched, authored on the deployment when no device authored it.
- * Every identity the plan names is checked against the field and epoch it edits, and an
+ * Every identity the plan names is checked against the field it edits, and an
  * insertion's anchor resolves as the device engine resolves it: a container's end and the unit
  * before another are read from the field's order.
  */
@@ -68,7 +68,7 @@ export class Edit {
    */
   static async verify(plan: string, frame: Frame, root: ContainerKind): Promise<boolean> {
     const carried = frame.operations;
-    const scope = { lineage: frame.lineage, epoch: frame.epoch };
+    const scope = { lineage: frame.lineage };
     const unread: Anchors = {
       last: () =>
         Promise.reject(hostedError("EMBEDDED_INVARIANT", "A checked edit reads no order.")),
@@ -312,7 +312,7 @@ export class Edit {
     return produced;
   }
 
-  /** An identity token the plan names: of `kind`, in the field and epoch this edit writes. */
+  /** An identity token the plan names: of `kind`, in the field this edit writes. */
   #token(wire: unknown, kind: TokenKind): Uint8Array {
     const token = record(wire);
     const named = Token.decode({ bytes: this.#bytes(token?.bytes), key: this.#text(token?.key) });
@@ -327,8 +327,6 @@ export class Edit {
   #scoped(scope: Scope): void {
     if (compareBytes(scope.lineage, this.scope.lineage) !== 0)
       throw tokenRefused("scopeMismatch", "An edit names an identity of another field.");
-    if (scope.epoch !== this.scope.epoch)
-      throw tokenRefused("foreignEpoch", "An edit names an identity of another epoch.");
   }
 
   /** The container a command addresses: `null` for the root. */

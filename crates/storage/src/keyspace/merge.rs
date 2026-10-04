@@ -1,10 +1,10 @@
 //! A merge field's repository, each record under `[identity][table][row][field]…`:
 //!
-//! - manifest: `[MergeManifest]…` → the field's kind, epoch, version, frontiers and checkpoint;
-//! - checkpoint: `[MergeCheckpoint]…[epoch]` → its kind, hash, cursor and bytes;
-//! - effects: `[MergeEffects]…[epoch][created time][effect id]` → the effect, in append order,
-//!   and `[MergeEffectsById]…[epoch][effect id]` → its created time, so an effect is found by id;
-//!   `[MergeEffectsPending]…[epoch][created time][effect id]` → empty, for each pending effect, so
+//! - manifest: `[MergeManifest]…` → the field's kind, version, frontiers and checkpoint;
+//! - checkpoint: `[MergeCheckpoint]…` → its kind, hash, cursor and bytes;
+//! - effects: `[MergeEffects]…[created time][effect id]` → the effect, in append order,
+//!   and `[MergeEffectsById]…[effect id]` → its created time, so an effect is found by id;
+//!   `[MergeEffectsPending]…[created time][effect id]` → empty, for each pending effect, so
 //!   the pending ones are found without reading the settled history;
 //! - change versions: `[MergeChangeVersions]…[version]` → the version's items and image.
 
@@ -42,7 +42,6 @@ impl<'a> Place<'a> {
 /// A stored change version, as `store::change` reads it back.
 pub(crate) struct ChangeRecord {
     pub(crate) kind: MergeFieldKind,
-    pub(crate) epoch: i64,
     pub(crate) version: i64,
     pub(crate) after_image: Option<Vec<u8>>,
     pub(crate) items: Vec<u8>,
@@ -69,7 +68,6 @@ fn manifest_encode(manifest: &MergeFieldManifest, updated_ms: i64) -> Vec<u8> {
     let checkpoint = manifest.checkpoint.as_ref();
     Record::default()
         .text(manifest.kind.as_wire())
-        .int(manifest.epoch)
         .int(manifest.version)
         .bytes(&manifest.frontier)
         .bytes(&manifest.accepted_frontier)
@@ -89,7 +87,6 @@ fn manifest_decode(
 ) -> Result<MergeFieldManifest, StorageError> {
     let mut values = Values::new(bytes);
     let kind = kind(&mut values)?;
-    let epoch = values.int()?;
     let version = values.int()?;
     let frontier = values.bytes()?.to_vec();
     let accepted_frontier = values.bytes()?.to_vec();
@@ -108,7 +105,6 @@ fn manifest_decode(
         row_id,
         field,
         kind,
-        epoch,
         version,
         frontier,
         accepted_frontier,
@@ -120,7 +116,6 @@ fn manifest_decode(
 
 fn checkpoint_decode(
     place: (String, String, String),
-    epoch: i64,
     bytes: &[u8],
 ) -> Result<MergeCheckpoint, StorageError> {
     let mut values = Values::new(bytes);
@@ -129,7 +124,6 @@ fn checkpoint_decode(
         row_id: place.1,
         field: place.2,
         kind: kind(&mut values)?,
-        epoch,
         hash: values.text()?,
         through_cursor: values.opt_text()?,
         bytes: values.bytes()?.to_vec(),
@@ -158,7 +152,6 @@ fn effect_encode(effect: &MergeEffectRecord) -> Result<Vec<u8>, StorageError> {
 
 fn effect_decode(
     place: Place<'_>,
-    epoch: i64,
     created_time: i64,
     effect_id: String,
     bytes: &[u8],
@@ -186,7 +179,6 @@ fn effect_decode(
         row_id: place.row.to_owned(),
         field: place.field.to_owned(),
         kind,
-        epoch,
         hash,
         intent,
         status,
@@ -214,7 +206,6 @@ fn change_decode(version: i64, bytes: &[u8]) -> Result<ChangeRecord, StorageErro
     let mut values = Values::new(bytes);
     Ok(ChangeRecord {
         kind: kind(&mut values)?,
-        epoch: values.int()?,
         version,
         after_image: values.opt_bytes()?.map(<[u8]>::to_vec),
         items: values.bytes()?.to_vec(),
@@ -227,7 +218,6 @@ fn change_decode(version: i64, bytes: &[u8]) -> Result<ChangeRecord, StorageErro
 fn change_encode(change: &ChangeRecord) -> Vec<u8> {
     Record::default()
         .text(change.kind.as_wire())
-        .int(change.epoch)
         .opt_bytes(change.after_image.as_deref())
         .bytes(&change.items)
         .int(change.item_count)
@@ -370,7 +360,6 @@ impl Keys<'_> {
                     field: &checkpoint.field,
                 },
             )
-            .int(checkpoint.epoch)
             .into_bytes();
         let value = Record::default()
             .text(checkpoint.kind.as_wire())
@@ -386,9 +375,8 @@ impl Keys<'_> {
     pub(crate) fn checkpoint_read(
         &mut self,
         place: Place<'_>,
-        epoch: i64,
     ) -> Result<Option<MergeCheckpoint>, StorageError> {
-        let key = self.field_key(Table::MergeCheckpoint, place).int(epoch);
+        let key = self.field_key(Table::MergeCheckpoint, place);
         self.read(key.as_bytes())?
             .map(|bytes| {
                 checkpoint_decode(
@@ -397,7 +385,6 @@ impl Keys<'_> {
                         place.row.to_owned(),
                         place.field.to_owned(),
                     ),
-                    epoch,
                     &bytes,
                 )
             })
@@ -408,7 +395,7 @@ impl Keys<'_> {
     pub(crate) fn checkpoints_after(
         &mut self,
         identity: &str,
-        after: (&str, &str, &str, i64),
+        after: (&str, &str, &str),
         limit: usize,
     ) -> Result<Vec<MergeCheckpoint>, StorageError> {
         let prefix = self.key(Table::MergeCheckpoint, &[identity]);
@@ -417,7 +404,6 @@ impl Keys<'_> {
             .text(after.0)
             .text(after.1)
             .text(after.2)
-            .int(after.3)
             .into_bytes();
         let mut out = Vec::new();
         self.range(
@@ -427,36 +413,26 @@ impl Keys<'_> {
             limit,
             &mut |mut fields, value| {
                 let place = (fields.text()?, fields.text()?, fields.text()?);
-                let epoch = fields.int()?;
-                out.push(checkpoint_decode(place, epoch, value)?);
+                out.push(checkpoint_decode(place, value)?);
                 Ok(true)
             },
         )?;
         Ok(out)
     }
 
-    fn effect_id_key(&self, place: Place<'_>, epoch: i64, effect_id: &str) -> Key {
+    fn effect_id_key(&self, place: Place<'_>, effect_id: &str) -> Key {
         self.field_key(Table::MergeEffectsById, place)
-            .int(epoch)
             .text(effect_id)
     }
 
-    fn effect_key(&self, place: Place<'_>, epoch: i64, created_time: i64, effect_id: &str) -> Key {
+    fn effect_key(&self, place: Place<'_>, created_time: i64, effect_id: &str) -> Key {
         self.field_key(Table::MergeEffects, place)
-            .int(epoch)
             .int(created_time)
             .text(effect_id)
     }
 
-    fn effect_pending_key(
-        &self,
-        place: Place<'_>,
-        epoch: i64,
-        created_time: i64,
-        effect_id: &str,
-    ) -> Key {
+    fn effect_pending_key(&self, place: Place<'_>, created_time: i64, effect_id: &str) -> Key {
         self.field_key(Table::MergeEffectsPending, place)
-            .int(epoch)
             .int(created_time)
             .text(effect_id)
     }
@@ -464,10 +440,9 @@ impl Keys<'_> {
     fn effect_time(
         &mut self,
         place: Place<'_>,
-        epoch: i64,
         effect_id: &str,
     ) -> Result<Option<i64>, StorageError> {
-        let key = self.effect_id_key(place, epoch, effect_id);
+        let key = self.effect_id_key(place, effect_id);
         self.read(key.as_bytes())?
             .map(|bytes| Values::new(&bytes).int())
             .transpose()
@@ -485,26 +460,21 @@ impl Keys<'_> {
             row: &effect.row_id,
             field: &effect.field,
         };
-        if self
-            .effect_time(place, effect.epoch, &effect.effect_id)?
-            .is_some()
-        {
+        if self.effect_time(place, &effect.effect_id)?.is_some() {
             return Err(duplicate("merge effect"));
         }
-        let by_id = self
-            .effect_id_key(place, effect.epoch, &effect.effect_id)
-            .into_bytes();
+        let by_id = self.effect_id_key(place, &effect.effect_id).into_bytes();
         self.write(
             by_id,
             Record::default().int(effect.created_time).into_bytes(),
         );
         let key = self
-            .effect_key(place, effect.epoch, effect.created_time, &effect.effect_id)
+            .effect_key(place, effect.created_time, &effect.effect_id)
             .into_bytes();
         self.write(key, effect_encode(effect)?);
         if effect.status == MergeEffectStatus::Pending {
             let pending = self
-                .effect_pending_key(place, effect.epoch, effect.created_time, &effect.effect_id)
+                .effect_pending_key(place, effect.created_time, &effect.effect_id)
                 .into_bytes();
             self.write(pending, Vec::new());
         }
@@ -516,13 +486,12 @@ impl Keys<'_> {
     pub(crate) fn effect_settle(
         &mut self,
         place: Place<'_>,
-        epoch: i64,
         effect_id: &str,
         from: &[MergeEffectStatus],
         status: MergeEffectStatus,
         cursor: Option<&str>,
     ) -> Result<bool, StorageError> {
-        let Some(mut effect) = self.effect_read(place, epoch, effect_id)? else {
+        let Some(mut effect) = self.effect_read(place, effect_id)? else {
             return Ok(false);
         };
         if !from.contains(&effect.status) {
@@ -537,12 +506,12 @@ impl Keys<'_> {
             effect.append_cursor = Some(cursor.to_owned());
         }
         let key = self
-            .effect_key(place, epoch, effect.created_time, effect_id)
+            .effect_key(place, effect.created_time, effect_id)
             .into_bytes();
         self.write(key, effect_encode(&effect)?);
         if pending.0 != pending.1 {
             let key = self
-                .effect_pending_key(place, epoch, effect.created_time, effect_id)
+                .effect_pending_key(place, effect.created_time, effect_id)
                 .into_bytes();
             if pending.1 {
                 self.write(key, Vec::new());
@@ -556,27 +525,25 @@ impl Keys<'_> {
     pub(crate) fn effect_read(
         &mut self,
         place: Place<'_>,
-        epoch: i64,
         effect_id: &str,
     ) -> Result<Option<MergeEffectRecord>, StorageError> {
-        let Some(created_time) = self.effect_time(place, epoch, effect_id)? else {
+        let Some(created_time) = self.effect_time(place, effect_id)? else {
             return Ok(None);
         };
-        let key = self.effect_key(place, epoch, created_time, effect_id);
+        let key = self.effect_key(place, created_time, effect_id);
         self.read(key.as_bytes())?
-            .map(|bytes| effect_decode(place, epoch, created_time, effect_id.to_owned(), &bytes))
+            .map(|bytes| effect_decode(place, created_time, effect_id.to_owned(), &bytes))
             .transpose()
     }
 
-    /// Up to `limit` of the field's effects at `epoch` in append order, strictly after `after`.
+    /// Up to `limit` of the field's effects in append order, strictly after `after`.
     pub(crate) fn effects_page(
         &mut self,
         place: Place<'_>,
-        epoch: i64,
         after: Option<(i64, &str)>,
         limit: usize,
     ) -> Result<Vec<MergeEffectRecord>, StorageError> {
-        let prefix = self.field_key(Table::MergeEffects, place).int(epoch);
+        let prefix = self.field_key(Table::MergeEffects, place);
         let after = after.map(|(time, id)| prefix.clone().int(time).text(id).into_bytes());
         let mut out = Vec::new();
         self.range(
@@ -587,24 +554,23 @@ impl Keys<'_> {
             &mut |mut fields, value| {
                 let created_time = fields.int()?;
                 let effect_id = fields.text()?;
-                out.push(effect_decode(place, epoch, created_time, effect_id, value)?);
+                out.push(effect_decode(place, created_time, effect_id, value)?);
                 Ok(true)
             },
         )?;
         Ok(out)
     }
 
-    /// The payload of each of the field's pending effects at `epoch`, in append order, until
-    /// `visit` answers `false`.
+    /// The payload of each of the field's pending effects, in append order, until `visit`
+    /// answers `false`.
     pub(crate) fn effects_pending(
         &mut self,
         place: Place<'_>,
-        epoch: i64,
         visit: &mut dyn FnMut(&[u8]) -> Result<bool, StorageError>,
     ) -> Result<(), StorageError> {
         const BATCH: usize = 64;
-        let index = self.field_key(Table::MergeEffectsPending, place).int(epoch);
-        let effects = self.field_key(Table::MergeEffects, place).int(epoch);
+        let index = self.field_key(Table::MergeEffectsPending, place);
+        let effects = self.field_key(Table::MergeEffects, place);
         let mut after: Option<Vec<u8>> = None;
         let mut outcome = Ok(true);
         loop {
@@ -648,12 +614,12 @@ impl Keys<'_> {
         }
     }
 
-    /// Up to `limit` of `identity`'s effects in (table, row, field, epoch, id) order, strictly
+    /// Up to `limit` of `identity`'s effects in (table, row, field, id) order, strictly
     /// after `after`.
     pub(crate) fn effects_after(
         &mut self,
         identity: &str,
-        after: (&str, &str, &str, i64, &str),
+        after: (&str, &str, &str, &str),
         limit: usize,
     ) -> Result<Vec<MergeEffectRecord>, StorageError> {
         let prefix = self.key(Table::MergeEffectsById, &[identity]);
@@ -662,8 +628,7 @@ impl Keys<'_> {
             .text(after.0)
             .text(after.1)
             .text(after.2)
-            .int(after.3)
-            .text(after.4)
+            .text(after.3)
             .into_bytes();
         let mut found = Vec::new();
         self.range(
@@ -673,33 +638,39 @@ impl Keys<'_> {
             limit,
             &mut |mut fields, value| {
                 let place = (fields.text()?, fields.text()?, fields.text()?);
-                let epoch = fields.int()?;
                 let effect_id = fields.text()?;
-                found.push((place, epoch, effect_id, Values::new(value).int()?));
+                found.push((place, effect_id, Values::new(value).int()?));
                 Ok(true)
             },
         )?;
         let mut out = Vec::with_capacity(found.len());
-        for ((table, row, field), epoch, effect_id, created_time) in found {
+        for ((table, row, field), effect_id, created_time) in found {
             let place = Place {
                 identity,
                 table: &table,
                 row: &row,
                 field: &field,
             };
-            let key = self.effect_key(place, epoch, created_time, &effect_id);
+            let key = self.effect_key(place, created_time, &effect_id);
             let bytes = self
                 .read(key.as_bytes())?
                 .ok_or_else(|| invalid("merge effect by id"))?;
-            out.push(effect_decode(
-                place,
-                epoch,
-                created_time,
-                effect_id,
-                &bytes,
-            )?);
+            out.push(effect_decode(place, created_time, effect_id, &bytes)?);
         }
         Ok(out)
+    }
+
+    /// Drops the field's checkpoint and every effect it holds, leaving its change versions.
+    pub(crate) fn history_clear(&mut self, place: Place<'_>) {
+        for table in [
+            Table::MergeCheckpoint,
+            Table::MergeEffects,
+            Table::MergeEffectsById,
+            Table::MergeEffectsPending,
+        ] {
+            let prefix = self.field_key(table, place);
+            self.clear(&prefix);
+        }
     }
 
     pub(crate) fn change_insert(
@@ -749,7 +720,6 @@ impl Keys<'_> {
             &mut |_, value| {
                 let mut values = Values::new(value);
                 values.text_ref()?;
-                values.int()?;
                 held = values.opt_bytes()?.is_some();
                 Ok(!held)
             },

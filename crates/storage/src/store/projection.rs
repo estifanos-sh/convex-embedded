@@ -3,8 +3,7 @@
 //!
 //! The projection is written through in the transaction that stages the field at a new manifest
 //! version, so a rollback drops it together with the manifest. Its root names the scope it was
-//! derived for — epoch, manifest version and layout — and a read uses it only while all three
-//! still hold; anything else falls back to hydrating the history. Pages are content addressed
+//! derived for — manifest version and layout — and a read uses it only while both still hold; anything else falls back to hydrating the history. Pages are content addressed
 //! within their field: a version that changes one leaf writes that leaf, its interior page and a
 //! root, and the pages the superseded root named and the new one does not are deleted with it.
 
@@ -134,7 +133,7 @@ pub(super) const fn paged_reads() -> bool {
     true
 }
 
-type StoredRoot = (i64, i64, String, String);
+type StoredRoot = (i64, String, String);
 
 impl Txn<'_> {
     fn merge_projection_stored(
@@ -156,7 +155,7 @@ impl Txn<'_> {
         })
     }
 
-    /// The projection root of `manifest`'s text `text` at exactly its epoch, version and the
+    /// The projection root of `manifest`'s text `text` at exactly its version and the
     /// current layout, or `None` when there is none that still describes it.
     pub(super) fn merge_projection_root(
         &self,
@@ -171,12 +170,10 @@ impl Txn<'_> {
             return Ok(None);
         }
         Ok(self.merge_projection_stored(manifest, text)?.and_then(
-            |(epoch, version, stored_layout, root)| {
-                (epoch == manifest.epoch
-                    && version == manifest.version
-                    && stored_layout == layout())
-                .then(|| TextRoot::decode(&root))
-                .flatten()
+            |(version, stored_layout, root)| {
+                (version == manifest.version && stored_layout == layout())
+                    .then(|| TextRoot::decode(&root))
+                    .flatten()
             },
         ))
     }
@@ -218,14 +215,10 @@ impl Txn<'_> {
         let stored = self.merge_projection_stored(manifest, text)?;
         let superseded = stored
             .as_ref()
-            .and_then(|(_, _, _, root)| TextRoot::decode(root));
-        let current = stored
-            .as_ref()
-            .is_some_and(|(epoch, version, stored_layout, _)| {
-                *epoch == manifest.epoch
-                    && stored_layout == layout()
-                    && doc.projected_at() == Some(*version)
-            });
+            .and_then(|(_, _, root)| TextRoot::decode(root));
+        let current = stored.as_ref().is_some_and(|(version, stored_layout, _)| {
+            stored_layout == layout() && doc.projected_at() == Some(*version)
+        });
         let store = StoredPages::new(self, manifest, text);
         let mut pages = HashMap::default();
         let mut located = Located::default();
@@ -295,7 +288,7 @@ impl Txn<'_> {
                     field: &manifest.field,
                 },
                 &text.key(),
-                (manifest.epoch, manifest.version, layout(), &root),
+                (manifest.version, layout(), &root),
             );
             Ok(())
         })?;

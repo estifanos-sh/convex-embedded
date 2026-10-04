@@ -63,8 +63,8 @@ export interface Tail {
 }
 
 /**
- * The collaborative fields of the application's rows, one row per field and epoch, with the
- * folded checkpoint each epoch stands on and the lineage that names a field across its epochs.
+ * The collaborative fields of the application's rows, one row per field, with the folded
+ * checkpoint it stands on and the lineage that names it.
  */
 /** A replica-minted id: its table and random prefix, then a sixteen-digit hex counter. */
 const MINTED = /^([^|]+\|[0-9a-f]{16})([0-9a-f]{16})$/;
@@ -92,27 +92,23 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     return fields.length > MAX_MERGE_FIELDS_PER_ROW ? undefined : fields;
   }
 
-  /** Whether the field holds any causal state in its epoch: a checkpoint, or one placed group. */
+  /** Whether the field holds any causal state: a checkpoint, or one placed group. */
   async occupied(field: Field): Promise<boolean> {
     const [checkpoint, group] = await Promise.all([
       this.checkpoint(field),
       this.ctx.db
         .query("groups")
-        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", field.epoch),
-        )
+        .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", field._id))
         .first(),
     ]);
     return checkpoint !== undefined || group !== null;
   }
 
-  /** The checkpoint furthest along the field's epoch, or `undefined` before its first fold. */
+  /** The field's furthest checkpoint, or `undefined` before its first fold. */
   async checkpoint(field: Field): Promise<Checkpoint | undefined> {
     const [checkpoint] = await this.ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", field.epoch),
-      )
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
       .order("desc")
       .take(1);
     return checkpoint;
@@ -127,7 +123,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     if (image !== undefined && checkpoint.imageBlobId !== undefined) {
       return {
         id: checkpoint.imageBlobId,
-        epoch: checkpoint.epoch,
         bytes: image.bytes,
         hash: image.hash,
         ...(image.through === undefined ? {} : { throughCursor: Effects.encode(image.through) }),
@@ -135,7 +130,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     }
     return {
       id: checkpoint._id,
-      epoch: checkpoint.epoch,
       bytes: checkpoint.bytes,
       hash: checkpoint.hash,
       ...(checkpoint.throughCursor === undefined
@@ -165,7 +159,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       (checkpoint?.bytes ?? 0) + tail.reduce((total, effect) => total + effect.bytes.byteLength, 0);
     if (bytes > MAX_SOURCE_BYTES)
       throw hostedError("EMBEDDED_INVARIANT", "merge field bytes exceed its bounded source.");
-    const engine = new FieldEngine(BigInt(field.epoch), unhex(await this.canonical(field)));
+    const engine = new FieldEngine(unhex(await this.canonical(field)));
     if (checkpoint !== undefined) {
       try {
         engine.importCheckpoint(Blobs.join(source), checkpoint.clock);
@@ -217,12 +211,12 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   static #placed(
     frames: readonly Frame[],
     heights: ReadonlyMap<string, bigint>,
-  ): { readonly group: Frame["group"]; readonly epoch: bigint; readonly height: bigint }[] {
-    return frames.map(({ group, epoch }) => {
+  ): { readonly group: Frame["group"]; readonly height: bigint }[] {
+    return frames.map(({ group }) => {
       const height = heights.get(group.id);
       if (height === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "merge tail names a group with no placement.");
-      return { group, epoch, height };
+      return { group, height };
     });
   }
 
@@ -234,8 +228,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   async clock(field: Field, tail?: Tail): Promise<Clock> {
     const { checkpoint, frames, heights } = tail ?? (await this.tail(field));
     const lineage = unhex(await this.canonical(field));
-    if (checkpoint === undefined && frames.length === 0)
-      return new Clock(BigInt(field.epoch), lineage);
+    if (checkpoint === undefined && frames.length === 0) return new Clock(lineage);
     const stored = Clock.extend(checkpoint?.clock, lineage, Fields.#placed(frames, heights));
     const clock = Clock.decode(stored, lineage, []);
     if (!clock.usable)
@@ -255,9 +248,9 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
    * only the blob's last chunk. Its clock is the stored clock carried over those frames. `null`
    * when nothing is due to fold.
    */
-  async foldRead(fieldId: Id<"fields">, epoch: number) {
+  async foldRead(fieldId: Id<"fields">) {
     const field = await this.ctx.db.get("fields", fieldId);
-    if (!field || field.detached || field.epoch !== epoch) return null;
+    if (!field || field.detached) return null;
     const checkpoint = await this.checkpoint(field);
     const after = checkpoint?.throughCursor;
     const effects = new Effects(this.ctx);
@@ -382,8 +375,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const heights = new Map<string, bigint>();
     for await (const group of this.ctx.db
       .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
-        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
+      .withIndex("by_fieldid_and_appendcursor", (q) => {
+        const range = q.eq("fieldId", field._id);
         const from =
           after === undefined ? range.gte("appendCursor", 0n) : range.gt("appendCursor", after);
         return through === undefined ? from : from.lte("appendCursor", through);
@@ -415,9 +408,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     for (const id of again) {
       const row = await this.ctx.db
         .query("groups")
-        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("groupId", id),
-        )
+        .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", field._id).eq("groupId", id))
         .unique();
       const cursor = row?.appendCursor;
       if (!row || (typeof cursor === "bigint" && (after === undefined || cursor > after))) {
@@ -438,7 +429,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     this: Fields<MutationCtx>,
     args: {
       fieldId: Id<"fields">;
-      epoch: number;
       throughCursor: bigint;
       supersedes: Id<"checkpoints"> | null;
       from: number;
@@ -451,7 +441,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     },
   ): Promise<boolean> {
     const field = await this.ctx.db.get("fields", args.fieldId);
-    if (!field || field.detached || field.epoch !== args.epoch) return false;
+    if (!field || field.detached) return false;
     const current = await this.checkpoint(field);
     if ((current?._id ?? null) !== args.supersedes) return false;
     if (!Arena.same(current?.arena, args.stood ?? undefined)) return false;
@@ -550,10 +540,10 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     for (const leaf of leaves) {
       const group = await this.ctx.db
         .query("groups")
-        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+        .withIndex("by_fieldid_and_groupid", (q) =>
           q
             .eq("fieldId", field._id)
-            .eq("epoch", field.epoch)
+
             .eq("groupId", `${hex(leaf.actor)}:${leaf.counter}`),
         )
         .unique();
@@ -568,9 +558,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       if (contexts.some(([held]) => hex(held) === root)) continue;
       const row = await this.ctx.db
         .query("contexts")
-        .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
-        )
+        .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", field._id).eq("root", root))
         .unique();
       if (row === null)
         throw hostedError("EMBEDDED_INVARIANT", "A placed group's context is not stored.");
@@ -581,7 +569,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       for (const [key, body] of trie.bodies()) bodies.set(key, body);
     }
     const bytes = await Image.encode({
-      epoch: BigInt(field.epoch),
       lineage,
       root: arena.values,
       read: new Arena(this.ctx).read(field._id, arena.build, "values"),
@@ -614,7 +601,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     this: Fields<MutationCtx>,
     at: Address,
     kind: MergeKind,
-    epoch: number,
     { slots = false }: { readonly slots?: boolean } = {},
   ): Promise<Field> {
     const id = await this.ctx.db.insert("fields", {
@@ -622,9 +608,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       rowId: at.rowId,
       field: at.field,
       kind,
-      epoch,
       detached: false,
-      ...(slots ? { slotsEpoch: epoch } : {}),
+      ...(slots ? { slotted: true } : {}),
       createdAt: readTime(),
       updatedAt: readTime(),
     });
@@ -671,7 +656,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const now = readTime();
     return this.ctx.db.insert("checkpoints", {
       fieldId: field._id,
-      epoch: field.epoch,
       ...checkpoint,
       createdAt: now,
       updatedAt: now,
@@ -864,23 +848,16 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     return await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) });
   }
 
-  /** The epoch a field's lineage stands at, or `undefined` for a field never seen. */
-  async epoch(at: Address): Promise<number | undefined> {
-    return (await this.#lineage(at)).prior?.epoch;
+  /** Whether the field's lineage was ever recorded. */
+  async recorded(at: Address): Promise<boolean> {
+    return (await this.#lineage(at)).prior !== null;
   }
 
   /**
-   * Record the field's durable identity across its epochs: its final key, and the provisional key
-   * a replica named it by before the row it belongs to was inserted.
+   * Record the field's durable identity: its final key, and the provisional key a replica named
+   * it by before the row it belongs to was inserted.
    */
-  async lineage(
-    this: Fields<MutationCtx>,
-    at: Address,
-    epoch: number,
-    settlement?: Settlement,
-  ): Promise<void> {
-    if (!Number.isSafeInteger(epoch) || epoch < 0)
-      throw hostedError("EMBEDDED_INVARIANT", "merge lineage epoch is invalid.");
+  async lineage(this: Fields<MutationCtx>, at: Address, settlement?: Settlement): Promise<void> {
     const { table, rowId, field } = at;
     const { finalKey, prior } = await this.#lineage(at);
     const insert = settlement?.inserts.find((row) => row.table === table && row.id === rowId);
@@ -888,12 +865,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     if (prior) {
       if (insert !== undefined && prior.key !== key)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge field lineage cannot be rebound.");
-      if (epoch < prior.epoch)
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          "merge field lineage epoch cannot go backwards.",
-        );
-      if (epoch > prior.epoch) await this.ctx.db.patch("lineages", prior._id, { epoch });
       return;
     }
     const aliased = await this.ctx.db
@@ -905,6 +876,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         "EMBEDDED_INVALID_ARGUMENT",
         "merge provisional lineage already resolves to another field.",
       );
-    await this.ctx.db.insert("lineages", { key, finalKey, table, rowId, field, epoch });
+    await this.ctx.db.insert("lineages", { key, finalKey, table, rowId, field });
   }
 }

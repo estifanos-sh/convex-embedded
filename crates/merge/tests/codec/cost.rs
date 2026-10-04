@@ -89,7 +89,6 @@ fn spent(drawn: &Drawn, scale: usize) -> (Spent, Spent) {
         lineage: [7; 32],
         actor: [0x11; 16],
         counter: 9,
-        epoch: 1,
         context_root: [0x22; 32],
         witness: merge::witness::Witness::full(
             &(0..leaves)

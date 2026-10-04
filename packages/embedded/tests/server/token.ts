@@ -13,13 +13,13 @@ const unread: Anchors = {
 };
 
 /**
- * A hosted edit answers a token by the field and epoch it edits, as the device's store does
+ * A hosted edit answers a token by the field it edits, as the device's store does
  * (`crates/storage/tests/field/token.rs`): accepted where it was minted, `scopeMismatch` from
- * another lineage, `foreignEpoch` at another epoch, `wrongIdentityKind` for another kind, and
+ * another lineage, `wrongIdentityKind` for another kind, and
  * `unknownIdentity` when its key was forged, each a `ConvexError` whose data carries
  * `EMBEDDED_INVALID_ARGUMENT` and that refusal.
  */
-test("a hosted edit refuses a token outside its field and epoch with the device's typed refusal", async () => {
+test("a hosted edit refuses a token outside its field with the device's typed refusal", async () => {
   await hegel.testAsync(async (tc) => {
     const bytes = (count: number) =>
       Uint8Array.from(
@@ -32,12 +32,11 @@ test("a hosted edit refuses a token outside its field and epoch with the device'
       );
     const lineage = bytes(32);
     const other = bytes(32);
-    const epoch = tc.draw(gs.bigIntegers({ minValue: 0n, maxValue: 2n ** 64n - 2n }));
     const raw = bytes(26);
     raw[15] = (raw[15] ?? 0) | 1;
     const group = bytes(24);
     group[15] = (group[15] ?? 0) | 1;
-    const scope: Scope = { lineage, epoch };
+    const scope: Scope = { lineage };
 
     const answer = async (token: { readonly bytes: ArrayBuffer; readonly key: string }) => {
       const plan = JSON.stringify({
@@ -62,15 +61,17 @@ test("a hosted edit refuses a token outside its field and epoch with the device'
         return data.refusal;
       }
     };
-    const minted = (at: Scope, kind: TokenKind = "container") => Token.identity(kind, at, raw);
+    const minted = (at: Scope, kind: TokenKind = "container", identity = raw) =>
+      Token.identity(kind, at, identity);
 
     expect(await answer(minted(scope))).toBe("accepted");
     if (other.some((byte, at) => byte !== lineage[at]))
-      expect(await answer(minted({ lineage: other, epoch }))).toBe("scopeMismatch");
-    expect(await answer(minted({ lineage, epoch: epoch + 1n }))).toBe("foreignEpoch");
+      expect(await answer(minted({ lineage: other }))).toBe("scopeMismatch");
     const kind = tc.draw(gs.sampledFrom<TokenKind>(["operation", "element", "node", "position"]));
     expect(await answer(minted(scope, kind))).toBe("wrongIdentityKind");
-    const forged = { bytes: minted(scope).bytes, key: minted({ lineage, epoch: epoch + 1n }).key };
+    const moved = raw.slice();
+    moved[0] = (moved[0] ?? 0) ^ 1;
+    const forged = { bytes: minted(scope).bytes, key: minted(scope, "container", moved).key };
     expect(await answer(forged)).toBe("unknownIdentity");
   }, settings(100));
 });

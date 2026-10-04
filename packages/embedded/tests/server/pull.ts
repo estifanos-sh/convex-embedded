@@ -36,10 +36,26 @@ async function typed(host: Host, typist: Typist, shape: Shape, groups: number) {
   }
 }
 
-type Read = { cost: Cost; returned: number; effects: number };
+type Read = { cost: Cost; returned: number; effects: number; facts: number };
+
+/**
+ * What one learned fact a read ships costs beyond its group rows: its context row and that trie's
+ * one node, since one writer's clock is a single leaf. Where the state image's cut falls against a
+ * read's window moves with byte counts, so whether a read ships one is incidental to its scale.
+ */
+const FACT_READS = 2;
+
+const learned = (effect: object): ArrayBuffer | undefined =>
+  "learned" in effect && effect.learned instanceof ArrayBuffer ? effect.learned : undefined;
 
 const payloads = (effects: readonly { bytes: ArrayBuffer }[]) =>
-  effects.reduce((total, effect) => total + effect.bytes.byteLength, 0);
+  effects.reduce(
+    (total, effect) => total + effect.bytes.byteLength + (learned(effect)?.byteLength ?? 0),
+    0,
+  );
+
+const facts = (effects: readonly object[]) =>
+  effects.filter((effect) => learned(effect) !== undefined).length;
 
 /** Every read a replica makes to catch up on the field, each with what it returned. */
 async function reads(shape: Shape, groups: number, recent: number) {
@@ -69,13 +85,12 @@ async function reads(shape: Shape, groups: number, recent: number) {
   );
   if (checkpointId === null) throw new Error("the pulled checkpoint is no checkpoint id");
   const chunks = await host.measure((ctx) =>
-    ctx.runQuery(api.protocol.checkpointRead, { ...at, epoch: 0, checkpointId, cursor: null }),
+    ctx.runQuery(api.protocol.checkpointRead, { ...at, checkpointId, cursor: null }),
   );
   if ("kind" in chunks.result) throw new Error("the checkpoint read is stale");
   const past = await host.measure((ctx) =>
     ctx.runQuery(api.protocol.checkpointRead, {
       ...at,
-      epoch: 0,
       checkpointId,
       cursor: chunks.result.continueCursor ?? null,
     }),
@@ -87,9 +102,7 @@ async function reads(shape: Shape, groups: number, recent: number) {
     const fieldId = await host.fieldIdIn(ctx, at);
     const rows = await ctx.db
       .query("effects")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", 0),
-      )
+      .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", fieldId))
       .order("desc")
       .take((recent + 1) * shape.batch);
     const cursors = [...new Set(rows.map((row) => Effects.encode(Effects.cursor(row))))];
@@ -98,15 +111,16 @@ async function reads(shape: Shape, groups: number, recent: number) {
     return cursor;
   });
   const causal = await host.measure((ctx) =>
-    ctx.runQuery(api.protocol.causalRead, { ...at, epoch: 0, cursor: behind }),
+    ctx.runQuery(api.protocol.causalRead, { ...at, cursor: behind }),
   );
   if ("kind" in causal.result) throw new Error("the causal read is stale");
   expect(causal.result.effects.length).toBeGreaterThan(0);
   const tail = manifest.recent?.effects ?? [];
-  const read = (cost: Cost, returned: number, effects: number): Read => ({
+  const read = (cost: Cost, returned: number, effects: number, shipped = 0): Read => ({
     cost,
     returned,
     effects,
+    facts: shipped,
   });
   return {
     pull: read(pull.cost, payloads(tail), tail.length),
@@ -116,7 +130,12 @@ async function reads(shape: Shape, groups: number, recent: number) {
       0,
     ),
     past: read(past.cost, payloads(past.result.effects), past.result.effects.length),
-    causal: read(causal.cost, payloads(causal.result.effects), causal.result.effects.length),
+    causal: read(
+      causal.cost,
+      payloads(causal.result.effects),
+      causal.result.effects.length,
+      facts(causal.result.effects),
+    ),
   };
 }
 
@@ -137,10 +156,13 @@ test("pull, checkpointRead and causalRead read what they return, flat beside 1x 
     console.log(JSON.stringify({ shape, recent, small, large }));
     for (const name of ["pull", "chunks", "past", "causal"] as const) {
       const [one, ten] = [small[name], large[name]];
-      expect(ten.cost.queries, name).toBe(one.cost.queries);
-      expect(ten.cost.documentsRead - ten.effects, name).toBeLessThanOrEqual(
-        one.cost.documentsRead - one.effects,
+      expect(ten.cost.queries - FACT_READS * ten.facts, name).toBe(
+        one.cost.queries - FACT_READS * one.facts,
       );
+      expect(
+        ten.cost.documentsRead - ten.effects - FACT_READS * ten.facts,
+        name,
+      ).toBeLessThanOrEqual(one.cost.documentsRead - one.effects - FACT_READS * one.facts);
       expect(ten.cost.bytesRead - ten.returned, name).toBeLessThanOrEqual(
         2 * (one.cost.bytesRead - one.returned),
       );

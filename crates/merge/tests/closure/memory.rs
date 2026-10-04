@@ -25,18 +25,14 @@ fn actor(index: u64) -> [u8; 16] {
 fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
     let scope = CausalScope {
         lineage_key: [0; 32],
-        epoch: 1,
     };
     let actors: Vec<([u8; 16], String)> = (0..actors_count)
         .map(|index| (actor(index), merge::bytes::hex(&actor(index))))
         .collect();
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: String::new(),
-            kind: ContainerKind::Map,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: String::new(),
+        kind: ContainerKind::Map,
+    }])
     .expect("engine");
     let empty = live();
     let mut context: Vec<ActorClockLeaf> = Vec::new();
@@ -48,7 +44,6 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
                 id: format!("{id}:{round}"),
                 actor_id: id.clone(),
                 counter: round.to_string(),
-                epoch: "1".to_owned(),
                 dependency_group_ids: Vec::new(),
                 context_root: Some(root),
                 witness: merge::witness::Witness::full(&context),
@@ -121,7 +116,6 @@ fn offline_run(wide: u64) -> usize {
     const RUN: u64 = 1_000;
     let scope = CausalScope {
         lineage_key: [0; 32],
-        epoch: 1,
     };
     let actors: Vec<([u8; 16], String)> = (0..wide)
         .map(|index| (actor(index), merge::bytes::hex(&actor(index))))
@@ -131,7 +125,6 @@ fn offline_run(wide: u64) -> usize {
         id: format!("{id}:{counter}"),
         actor_id: id.to_owned(),
         counter: counter.to_string(),
-        epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: Some(context_digest(
             &scope,
@@ -145,13 +138,10 @@ fn offline_run(wide: u64) -> usize {
             value: CanonicalValue::Null,
         }],
     };
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: String::new(),
-            kind: ContainerKind::Map,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: String::new(),
+        kind: ContainerKind::Map,
+    }])
     .expect("engine");
     for (_, id) in &actors {
         engine.deliver(&group(id, 0, &[])).expect("delivers");

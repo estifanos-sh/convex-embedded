@@ -377,12 +377,11 @@ fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<
     Ok(())
 }
 
-/// The group's header: who authored it, into which generation, against which causal context.
+/// The group's header: who authored it, for which field, against which causal context.
 #[derive(Clone, Debug)]
 pub struct GroupHeader {
     pub actor: [u8; 16],
     pub counter: u64,
-    pub epoch: u64,
     /// The digest of the clock the author held — the empty clock's for a first group.
     pub context_root: [u8; 32],
     /// The canonical lineage key of the field the group is authored for.
@@ -398,7 +397,6 @@ pub struct GroupHeader {
 pub struct Prelude {
     pub declared_bytes: u32,
     pub group_id: [u8; 24],
-    pub epoch: u64,
     pub context_root: [u8; 32],
     pub field_lineage: [u8; 32],
     pub operation_count: u16,
@@ -407,10 +405,9 @@ pub struct Prelude {
 impl Prelude {
     pub const BYTES: usize = crate::wire::PRELUDE_BYTES;
     /// Each part's name and width, in wire order.
-    pub const SECTIONS: [(&'static str, usize); 6] = [
+    pub const SECTIONS: [(&'static str, usize); 5] = [
         ("declaredBytes", 4),
         ("groupId", 24),
-        ("epoch", 8),
         ("contextRoot", 32),
         ("fieldLineage", 32),
         ("operationCount", 2),
@@ -421,10 +418,9 @@ impl Prelude {
         let mut out = [0_u8; Self::BYTES];
         out[..4].copy_from_slice(&self.declared_bytes.to_be_bytes());
         out[4..28].copy_from_slice(&self.group_id);
-        out[28..36].copy_from_slice(&self.epoch.to_be_bytes());
-        out[36..68].copy_from_slice(&self.context_root);
-        out[68..100].copy_from_slice(&self.field_lineage);
-        out[100..].copy_from_slice(&self.operation_count.to_be_bytes());
+        out[28..60].copy_from_slice(&self.context_root);
+        out[60..92].copy_from_slice(&self.field_lineage);
+        out[92..].copy_from_slice(&self.operation_count.to_be_bytes());
         out
     }
 
@@ -477,7 +473,6 @@ pub fn encode_group(
             declared_bytes: u32::try_from(crate::wire::PRELUDE_BYTES + body.len() + leaves)
                 .expect("frame length"),
             group_id,
-            epoch: header.epoch,
             context_root: header.context_root,
             field_lineage: header.lineage,
             operation_count: u16::try_from(operations.len()).expect("operation count"),

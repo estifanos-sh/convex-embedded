@@ -84,11 +84,7 @@ pub(crate) enum MergeChangeOrigin {
         action: RefusalRemoveTag,
     },
     #[serde(rename = "restore")]
-    Restore {
-        tag: RestoreTag,
-        previous_epoch: String,
-        epoch: String,
-    },
+    Restore { tag: RestoreTag },
     #[serde(rename = "baseline")]
     Baseline { tag: merge::change::BaselineTag },
 }
@@ -231,7 +227,6 @@ pub(crate) fn update_groups(update: &[u8]) -> Result<Vec<merge::protocol::Group>
 
 #[derive(Clone, Debug)]
 pub(crate) struct MergeChangeVersion {
-    pub(crate) epoch: i64,
     pub(crate) version: i64,
     pub(crate) items: Vec<ChangeItem>,
     pub(crate) encoded_items: Vec<u8>,
@@ -239,14 +234,13 @@ pub(crate) struct MergeChangeVersion {
 }
 
 impl MergeChangeVersion {
-    pub(crate) fn deferred(epoch: i64, version: i64) -> Result<Self, StorageError> {
-        if epoch < 0 || version <= 0 {
+    pub(crate) fn deferred(version: i64) -> Result<Self, StorageError> {
+        if version <= 0 {
             return Err(StorageError::Unsatisfiable(
-                "merge change version has an invalid epoch or version".to_owned(),
+                "merge change version has an invalid version".to_owned(),
             ));
         }
         Ok(Self {
-            epoch,
             version,
             items: Vec::new(),
             encoded_items: Vec::new(),
@@ -258,13 +252,12 @@ impl MergeChangeVersion {
         before: &MergeField,
         after: &MergeField,
         kind: MergeFieldKind,
-        epoch: i64,
         version: i64,
         origin: ChangeOrigin,
     ) -> Result<Self, StorageError> {
-        if epoch < 0 || version <= 0 {
+        if version <= 0 {
             return Err(StorageError::Unsatisfiable(
-                "merge change version has an invalid epoch or version".to_owned(),
+                "merge change version has an invalid version".to_owned(),
             ));
         }
         let version_u64 = u64::try_from(version).map_err(|_| {
@@ -277,11 +270,10 @@ impl MergeChangeVersion {
                 .since(&before, origin, version_u64, None)
                 .map_err(StorageError::Unsatisfiable)
         })?;
-        Self::from_items(epoch, version, items)
+        Self::from_items(version, items)
     }
 
     fn from_items(
-        epoch: i64,
         version: i64,
         items: Vec<merge::change::ChangeItem>,
     ) -> Result<Self, StorageError> {
@@ -296,7 +288,6 @@ impl MergeChangeVersion {
         }
         let encoded_items = super::items::ChangeItems::encode(&items);
         Ok(Self {
-            epoch,
             version,
             items,
             encoded_items,
@@ -313,13 +304,12 @@ impl MergeChangeVersion {
         after: &MergeField,
         update: &[u8],
         kind: MergeFieldKind,
-        epoch: i64,
         version: i64,
         origin: ChangeOrigin,
     ) -> Result<Self, StorageError> {
-        if epoch < 0 || version <= 0 {
+        if version <= 0 {
             return Err(StorageError::Unsatisfiable(
-                "CRDT change version has an invalid epoch or version".to_owned(),
+                "CRDT change version has an invalid version".to_owned(),
             ));
         }
         let version_u64 = u64::try_from(version).map_err(|_| {
@@ -338,17 +328,16 @@ impl MergeChangeVersion {
                 .since(before, origin, version_u64, touched.as_ref())
                 .map_err(StorageError::Unsatisfiable)
         })?;
-        Self::from_items(epoch, version, items)
+        Self::from_items(version, items)
     }
 
     pub(crate) fn tombstone(
         before: &MergeField,
         kind: MergeFieldKind,
-        epoch: i64,
         version: i64,
         origin: ChangeOrigin,
     ) -> Result<Self, StorageError> {
-        Self::derive(before, &MergeField::default(), kind, epoch, version, origin)
+        Self::derive(before, &MergeField::default(), kind, version, origin)
     }
 
     pub(crate) fn is_reset(&self) -> bool {
@@ -384,7 +373,6 @@ mod tests {
             .author(
                 MergeFieldKind::Doc,
                 ACTOR,
-                0,
                 &[AuthoredOperation::MapAssign {
                     container: None,
                     key: "title".to_owned(),
@@ -395,9 +383,8 @@ mod tests {
             )
             .expect("author");
         let version =
-            MergeChangeVersion::derive(&before, &after, MergeFieldKind::Doc, 0, 2, ordinary(0))
+            MergeChangeVersion::derive(&before, &after, MergeFieldKind::Doc, 2, ordinary(0))
                 .expect("change version");
-        assert_eq!(version.epoch, 0);
         assert_eq!(version.version, 2);
         assert_eq!(version.items.len(), 1);
         assert!(matches!(version.items[0], ChangeItem::Map(_)));
@@ -420,12 +407,9 @@ mod tests {
             &before,
             &after,
             MergeFieldKind::Doc,
-            2,
             8,
             ChangeOrigin::Restore(RestoreOrigin {
                 tag: RestoreTag::Restore,
-                previous_epoch: "1".to_owned(),
-                epoch: "2".to_owned(),
             }),
         )
         .expect("restore change");

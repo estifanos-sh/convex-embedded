@@ -32,7 +32,7 @@ impl History {
             kind,
         });
         Self {
-            engine: Engine::new("1", &containers).expect("engine"),
+            engine: Engine::new(&containers).expect("engine"),
             counter: 0,
         }
     }
@@ -45,7 +45,6 @@ impl History {
             id: format!("{ACTOR}:{counter}"),
             actor_id: ACTOR.to_owned(),
             counter: counter.to_string(),
-            epoch: "1".to_owned(),
             dependency_group_ids: if counter > 1 {
                 vec![format!("{ACTOR}:{}", counter - 1)]
             } else {

@@ -155,10 +155,7 @@ impl ChangeItems {
                 .flag(origin.source == OriginSource::Import)
                 .text(&origin.group_id),
             ChangeOrigin::Recovery(origin) => record.int(2).text(&origin.group_id),
-            ChangeOrigin::Restore(origin) => record
-                .int(3)
-                .text(&origin.previous_epoch)
-                .text(&origin.epoch),
+            ChangeOrigin::Restore(_) => record.int(3),
             ChangeOrigin::Baseline(_) => record.int(4),
         }
     }
@@ -284,8 +281,6 @@ impl ChangeItems {
             }),
             3 => ChangeOrigin::Restore(RestoreOrigin {
                 tag: RestoreTag::Restore,
-                previous_epoch: values.text()?,
-                epoch: values.text()?,
             }),
             4 => ChangeOrigin::Baseline(BaselineOrigin {
                 tag: BaselineTag::Baseline,

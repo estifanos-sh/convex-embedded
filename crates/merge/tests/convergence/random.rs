@@ -191,7 +191,6 @@ impl Builder {
             scenario: Scenario {
                 law: "engine.random".to_owned(),
                 name: format!("random-{seed}"),
-                epoch: "1".to_owned(),
                 containers: root_containers(),
                 groups: Vec::new(),
                 deliveries: Vec::new(),
@@ -229,7 +228,6 @@ impl Builder {
             id: "alice:1".to_owned(),
             actor_id: "alice".to_owned(),
             counter: "1".to_owned(),
-            epoch: "1".to_owned(),
             dependency_group_ids: Vec::new(),
             context_root: None,
             witness: merge::witness::Witness::default(),
@@ -298,7 +296,6 @@ impl Builder {
             id,
             actor_id: actor,
             counter: counter.to_string(),
-            epoch: "1".to_owned(),
             dependency_group_ids: dependencies,
             context_root: None,
             witness: merge::witness::Witness::default(),
@@ -880,7 +877,7 @@ fn marked_text_pages_and_points_agree_with_the_whole_render() {
             builder.group();
         }
         let scenario = builder.scenario;
-        let mut engine = merge::Engine::new(&scenario.epoch, &scenario.containers).unwrap();
+        let mut engine = merge::Engine::new(&scenario.containers).unwrap();
         for group in &scenario.groups {
             engine.deliver(group).unwrap();
             let materialized = engine.materialized();

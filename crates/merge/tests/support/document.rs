@@ -19,13 +19,10 @@ pub(crate) struct Doc {
 impl Doc {
     pub(crate) fn new() -> Self {
         Self {
-            engine: Engine::new(
-                "1",
-                &[Container {
-                    id: "text".to_owned(),
-                    kind: ContainerKind::Text,
-                }],
-            )
+            engine: Engine::new(&[Container {
+                id: "text".to_owned(),
+                kind: ContainerKind::Text,
+            }])
             .expect("engine opens"),
             counter: 0,
             groups: Vec::new(),
@@ -42,7 +39,6 @@ impl Doc {
             id: id.clone(),
             actor_id: "actor".to_owned(),
             counter: self.counter.to_string(),
-            epoch: "1".to_owned(),
             dependency_group_ids: (self.counter > 1)
                 .then(|| format!("actor:{}", self.counter - 1))
                 .into_iter()
@@ -161,7 +157,6 @@ pub(crate) fn group(id: &str, dependencies: &[&str], operations: Vec<Operation>)
         id: id.to_owned(),
         actor_id: actor.to_owned(),
         counter: counter.to_owned(),
-        epoch: "1".to_owned(),
         dependency_group_ids: dependencies.iter().map(|id| (*id).to_owned()).collect(),
         context_root: None,
         witness: merge::witness::Witness::default(),

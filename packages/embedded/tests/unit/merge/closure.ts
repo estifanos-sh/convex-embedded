@@ -28,7 +28,6 @@ const frame = (
   counter: bigint,
   context: readonly Leaf[],
   root?: readonly Leaf[],
-  scope: { readonly epoch: bigint; readonly rootEpoch: bigint } = { epoch: 0n, rootEpoch: 0n },
 ) => {
   const leaves = (list: readonly Leaf[]) =>
     list.map((leaf) => ({
@@ -42,10 +41,7 @@ const frame = (
   const author = new GroupAuthor(
     {
       groupId,
-      epoch: scope.epoch,
-      authorContextRoot: unhex(
-        new Context(leaves(root ?? context)).root(scope.rootEpoch, UNSCOPED_LINEAGE),
-      ),
+      authorContextRoot: unhex(new Context(leaves(root ?? context)).root(UNSCOPED_LINEAGE)),
       authorContext: leaves(context),
     },
     "map",
@@ -58,7 +54,7 @@ const placed = (engine: FieldEngine) => engine.groupHeights().map(({ groupId }) 
 
 describe("a waiting group is judged again when its leaf arrives", () => {
   test("a wrong context digest stays unplaced", () => {
-    const engine = new FieldEngine(0n);
+    const engine = new FieldEngine();
     const forged = frame(
       BOB,
       0n,
@@ -75,7 +71,7 @@ describe("a waiting group is judged again when its leaf arrives", () => {
   });
 
   test("a wrong leaf height stays unplaced", () => {
-    const engine = new FieldEngine(0n);
+    const engine = new FieldEngine();
     const forged = frame(BOB, 0n, [{ actorId: ALICE, counter: 0n, height: 7n }]);
     engine.import(forged.slice().buffer, "doc");
     try {
@@ -87,7 +83,7 @@ describe("a waiting group is judged again when its leaf arrives", () => {
   });
 
   test("an honest waiting group is placed once its leaf arrives", () => {
-    const engine = new FieldEngine(0n);
+    const engine = new FieldEngine();
     engine.import(
       frame(BOB, 0n, [{ actorId: ALICE, counter: 0n, height: 1n }]).slice().buffer,
       "doc",
@@ -97,22 +93,12 @@ describe("a waiting group is judged again when its leaf arrives", () => {
   });
 });
 
-const refusal = (run: () => void): string | undefined => {
-  try {
-    run();
-    return undefined;
-  } catch (error) {
-    return error instanceof Error && "code" in error ? String(error.code) : String(error);
-  }
-};
-
 describe("a group row without a root", () => {
   test("is judged on the folded field, not refused", async () => {
     const ctx = forged<MutationCtx>(commitContext(database({})));
     const field = await new Fields<MutationCtx>(ctx).create(
       { table: "documents", rowId: "documents:1", field: "body" },
       "doc",
-      0,
     );
     const effects = new Effects<MutationCtx>(ctx);
     const a0 = Frame.decode(frame(ALICE, 0n, []));
@@ -133,8 +119,8 @@ describe("a group row without a root", () => {
     }
     const row = await ctx.db
       .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", 0).eq("groupId", b0.group.id),
+      .withIndex("by_fieldid_and_groupid", (q) =>
+        q.eq("fieldId", field._id).eq("groupId", b0.group.id),
       )
       .unique();
     if (row === null) throw new Error("the group row was written");
@@ -144,22 +130,6 @@ describe("a group row without a root", () => {
       "map",
     ).judge([c0], new Set());
     expect(judged).toEqual({ unknown: true });
-  });
-});
-
-describe("a group naming another epoch", () => {
-  test("is refused foreignEpoch on replay and import alike, typed", () => {
-    const foreign = frame(BOB, 0n, [], undefined, { epoch: 1n, rootEpoch: 1n });
-    for (const path of ["replay", "import"] as const) {
-      const engine = new FieldEngine(0n);
-      engine.import(frame(ALICE, 0n, []).slice().buffer, "doc");
-      const run = () =>
-        path === "replay"
-          ? engine.replay(foreign.slice().buffer)
-          : engine.import(foreign.slice().buffer, "doc");
-      expect(refusal(run), path).toBe("foreignEpoch");
-      expect(placed(engine), path).toEqual([`${ALICE}:0`]);
-    }
   });
 });
 
@@ -174,7 +144,7 @@ describe("a clock extended over a folded tail", () => {
     const DAVE = "000000000000000000000000000000d4";
     const a0 = Frame.decode(frame(ALICE, 0n, []));
     const b0 = Frame.decode(frame(BOB, 0n, [{ actorId: ALICE, counter: 0n, height: 1n }]));
-    const checkpointed = new FieldEngine(0n);
+    const checkpointed = new FieldEngine();
     for (const each of [a0, b0]) checkpointed.import(each.bytes.slice().buffer, "doc");
     const stored = checkpointed.exportClock();
     const tail = Frame.decode(
@@ -183,9 +153,7 @@ describe("a clock extended over a folded tail", () => {
         { actorId: BOB, counter: 0n, height: 2n },
       ]),
     );
-    const clock = Clock.extend(stored, UNSCOPED_LINEAGE, [
-      { group: tail.group, epoch: tail.epoch, height: 3n },
-    ]);
+    const clock = Clock.extend(stored, UNSCOPED_LINEAGE, [{ group: tail.group, height: 3n }]);
     if (clock === undefined) throw new Error("the stored clock withholds nothing");
     checkpointed.import(tail.bytes.slice().buffer, "doc");
     const folded = checkpointed.snapshot();
@@ -197,7 +165,7 @@ describe("a clock extended over a folded tail", () => {
       { actorId: CAROL, counter: 0n, height: 3n },
     ];
     const restored = () => {
-      const engine = new FieldEngine(0n);
+      const engine = new FieldEngine();
       engine.importCheckpoint(folded.slice().buffer, clock);
       return engine;
     };
@@ -216,7 +184,6 @@ describe("a re-offered group beside its successor", () => {
     const field = await new Fields<MutationCtx>(ctx).create(
       { table: "documents", rowId: "documents:1", field: "body" },
       "doc",
-      0,
     );
     const effects = new Effects<MutationCtx>(ctx);
     const a0 = Frame.decode(frame(ALICE, 0n, []));

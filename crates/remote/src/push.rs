@@ -261,15 +261,14 @@ pub struct MergeRead {
     pub merge: Vec<MergeReadWitness>,
 }
 
-/// What one declared merge field of a point-read row looked like to the optimistic run: the field
-/// epoch it observed and the settled cursor the device had accepted at that moment. `cursor` is
+/// What one declared merge field of a point-read row looked like to the optimistic run: the
+/// settled cursor the device had accepted at that moment. `cursor` is
 /// `None` until the device accepts its first settled effect for the field; the wire object omits
 /// the key entirely in that case.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MergeReadWitness {
     pub field: String,
-    pub epoch: i64,
     #[serde(
         default,
         deserialize_with = "Present::decode",

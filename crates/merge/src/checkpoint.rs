@@ -73,39 +73,6 @@ impl<'a> Checkpoint<'a> {
         }
         out
     }
-
-    /// The same checkpoint carried into `epoch`, encoded.
-    ///
-    /// A restore starts a new field generation on the history a revision kept. Every identity
-    /// in that history — actors, counters, operation ordinals — is epoch-independent, so the
-    /// frames travel as they are; only the epoch each prelude names and the context root it
-    /// digests over that epoch change. Rewriting them is what lets a group authored at the new
-    /// epoch stand on the restored groups: its leaves name the same actors at the same heights,
-    /// and the deployment and every replica derive the same root for them.
-    pub fn rekey(&self, epoch: u64) -> Result<Vec<u8>, CheckpointError> {
-        const EPOCH_AT: usize = 28;
-        const ROOT_END: usize = 68;
-        let groups = self
-            .frames
-            .iter()
-            .map(|frame| crate::wire::decode_group(frame))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| CheckpointError("checkpoint frame is not a canonical group"))?;
-        if groups.windows(2).any(|pair| pair[0].epoch != pair[1].epoch) {
-            return Err(CheckpointError("checkpoint frames name two epochs"));
-        }
-        let roots = crate::engine::context::rescoped_roots(&groups, None, epoch).map_err(|_| {
-            CheckpointError("checkpoint frame context root does not resolve from its witness")
-        })?;
-        let mut out = Vec::with_capacity(self.frames.iter().map(|frame| frame.len() + 4).sum());
-        for (frame, root) in self.frames.iter().zip(roots) {
-            let mut carried = frame.to_vec();
-            carried[EPOCH_AT..ROOT_END]
-                .copy_from_slice(&[&epoch.to_be_bytes()[..], &root].concat());
-            framed(&mut out, &carried);
-        }
-        Ok(out)
-    }
 }
 
 /// A frame's length prefix is the u32 a decode reads back; a frame can only be that long.
@@ -203,32 +170,26 @@ pub fn unauthenticated_identity_key() -> [u8; 32] {
     *derive_unauthenticated_identity_key().as_bytes()
 }
 
-/// The causal scope: one field lineage bound to one epoch.
+/// The causal scope: one field lineage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CausalScope {
     /// The 32-byte `FieldLineageKey`.
     pub lineage_key: [u8; 32],
-    /// The epoch generation.
-    pub epoch: u64,
 }
 
 impl CausalScope {
-    /// Binds a lineage to an epoch.
+    /// The scope of `lineage`.
     #[must_use]
-    pub fn new(lineage: &FieldLineage, epoch: u64) -> Self {
+    pub fn new(lineage: &FieldLineage) -> Self {
         Self {
             lineage_key: lineage.key(),
-            epoch,
         }
     }
 
-    /// The canonical 40-byte encoding: `FieldLineageKey[32] || epoch:u64_be`.
+    /// The canonical 32-byte encoding: the `FieldLineageKey`.
     #[must_use]
-    pub fn encode(&self) -> [u8; 40] {
-        let mut output = [0_u8; 40];
-        output[..32].copy_from_slice(&self.lineage_key);
-        output[32..].copy_from_slice(&self.epoch.to_be_bytes());
-        output
+    pub fn encode(&self) -> [u8; 32] {
+        self.lineage_key
     }
 }
 

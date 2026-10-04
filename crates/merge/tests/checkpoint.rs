@@ -4,5 +4,3 @@ mod history;
 
 #[path = "checkpoint/candidate.rs"]
 mod candidate;
-#[path = "checkpoint/rekey.rs"]
-mod rekey;

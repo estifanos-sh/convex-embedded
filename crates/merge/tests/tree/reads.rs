@@ -22,7 +22,6 @@ fn group(actor: u8, dependencies: &[String], operations: Vec<Operation>) -> Grou
         id: format!("{actor_id}:1"),
         actor_id,
         counter: "1".into(),
-        epoch: "1".into(),
         dependency_group_ids: dependencies.to_vec(),
         context_root: None,
         witness: merge::witness::Witness::default(),
@@ -31,13 +30,10 @@ fn group(actor: u8, dependencies: &[String], operations: Vec<Operation>) -> Grou
 }
 
 fn fixture() -> (Engine, String, String, String, String) {
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: "tree".into(),
-            kind: ContainerKind::Tree,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: "tree".into(),
+        kind: ContainerKind::Tree,
+    }])
     .unwrap();
     let seed_id = format!("{}:1", "01".repeat(16));
     let alice_id = format!("{}:1", "02".repeat(16));

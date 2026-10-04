@@ -31,7 +31,6 @@ impl Doc {
                 id: id.clone(),
                 actor_id: "actor".to_owned(),
                 counter: self.counter.to_string(),
-                epoch: "1".to_owned(),
                 dependency_group_ids: (self.counter > 1)
                     .then(|| format!("actor:{}", self.counter - 1))
                     .into_iter()
@@ -58,13 +57,10 @@ impl Doc {
 /// written before the interior, so each of them covers every interior scalar.
 fn document(size: usize, marks: usize, hidden: bool) -> Doc {
     let mut doc = Doc {
-        engine: Engine::new(
-            "1",
-            &[Container {
-                id: "text".to_owned(),
-                kind: ContainerKind::Text,
-            }],
-        )
+        engine: Engine::new(&[Container {
+            id: "text".to_owned(),
+            kind: ContainerKind::Text,
+        }])
         .unwrap(),
         counter: 0,
     };

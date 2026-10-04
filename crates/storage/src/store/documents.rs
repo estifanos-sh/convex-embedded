@@ -265,22 +265,6 @@ pub(super) fn doc_scan_run(
     })
 }
 
-// The epoch a cleared field ends on: the lineage's when one advanced, else the next after the
-// existing manifest's.
-fn ended_epoch(
-    lineage: Option<&merge::checkpoint::CausalScope>,
-    existing: i64,
-) -> Result<i64, StorageError> {
-    match lineage {
-        Some(scope) => i64::try_from(scope.epoch).map_err(|_| {
-            StorageError::Unsatisfiable("merge lineage epoch exceeds storage range".to_owned())
-        }),
-        None => existing
-            .checked_add(1)
-            .ok_or_else(|| StorageError::Unsatisfiable("merge epoch overflow".to_owned())),
-    }
-}
-
 impl Txn<'_> {
     pub(super) fn read_page(
         &self,
@@ -650,7 +634,7 @@ impl Txn<'_> {
     }
 
     /// Reclaim the fields of rows this store deleted, examining at most `limit` manifests after
-    /// `after`. A field whose row is gone and which holds no unsettled local group ends its epoch;
+    /// `after`. A field whose row is gone and which holds no unsettled local group is cleared;
     /// revisions keep their own values, so nothing a restore needs goes with it.
     pub(super) fn merge_manifests_clear(
         &self,
@@ -704,40 +688,35 @@ impl Txn<'_> {
         })
     }
 
-    // Clearing a field ends its epoch: the tombstone journals what readers held, the lineage
-    // advances, and the manifest goes with the field.
+    // Clearing a field drops its history and manifest; the tombstone journals what readers held,
+    // and the lineage stays, so the field names the same scope if its row comes back.
     fn merge_field_end(
         &self,
         at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
     ) -> Result<(), StorageError> {
         let existing = self.merge_manifest_read(at)?;
-        let before = existing
-            .as_ref()
-            .map(|manifest| {
-                self.merge_repository_hydrate(manifest)
-                    .map(|(field, _)| field)
-            })
-            .transpose()?;
-        let lineage = self.merge_lineage_advance(at, true)?;
-        if let (Some(existing), Some(before)) = (existing, before) {
-            let epoch = ended_epoch(lineage.as_ref(), existing.epoch)?;
+        if let Some(existing) = existing {
+            let (before, _) = self.merge_repository_hydrate(&existing)?;
             let version = existing.version.checked_add(1).ok_or_else(|| {
                 StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
             })?;
             let change = crate::field::MergeChangeVersion::tombstone(
                 &before,
                 kind,
-                epoch,
                 version,
                 merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
                     tag: merge::change::RestoreTag::Restore,
-                    previous_epoch: existing.epoch.to_string(),
-                    epoch: epoch.to_string(),
                 }),
             )?;
             self.merge_change_version_write(at, kind, &change)?;
         }
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.history_clear(crate::keyspace::merge::Place::new(&identity, at));
+            Ok(())
+        })?;
+        self.merge_lineage_clear(at)?;
         self.merge_manifest_delete(at)?;
         self.store().hydrated_field_cache.lock().clear();
         Ok(())

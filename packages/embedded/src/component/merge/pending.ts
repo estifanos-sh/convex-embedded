@@ -20,10 +20,6 @@ export class Pending implements History {
     return this.#base.lineage;
   }
 
-  get epoch(): string {
-    return this.#base.epoch;
-  }
-
   /** Hold one judged frame; `height` is `undefined` for a frame withheld until its context arrives. */
   place(
     frame: Frame,

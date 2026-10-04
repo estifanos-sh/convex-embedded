@@ -123,7 +123,7 @@ export class Materialize {
   async preview(field: Doc<"fields"> | null, kind: MergeKind, frame: Frame): Promise<unknown> {
     let value: unknown;
     if (field === null) {
-      const engine = new FieldEngine(frame.epoch, frame.lineage);
+      const engine = new FieldEngine(frame.lineage);
       engine.import(frame.bytes.slice().buffer, kind);
       value = engine.materialize(kind);
     } else value = (await this.#read(field, { frames: [frame] })).value;

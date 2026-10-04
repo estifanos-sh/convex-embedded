@@ -28,7 +28,6 @@ pub enum Refusal {
     DependencyCycle,
     DuplicateIdentity,
     EmptyGroup,
-    ForeignEpoch,
     /// A group authored for another field: an actor writes one field, so its groups belong there.
     ForeignField,
     IntentMismatch,
@@ -56,7 +55,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 32] = [
         Self::ActorChain,
         Self::ActorMismatch,
         Self::ContainerKindMismatch,
@@ -66,7 +65,6 @@ impl Refusal {
         Self::DependencyCycle,
         Self::DuplicateIdentity,
         Self::EmptyGroup,
-        Self::ForeignEpoch,
         Self::ForeignField,
         Self::IntentMismatch,
         Self::InvalidTextMarkRange,
@@ -111,7 +109,6 @@ impl Refusal {
             Self::DependencyCycle => "dependencyCycle",
             Self::DuplicateIdentity => "duplicateIdentity",
             Self::EmptyGroup => "emptyGroup",
-            Self::ForeignEpoch => "foreignEpoch",
             Self::ForeignField => "foreignField",
             Self::IntentMismatch => "intentMismatch",
             Self::InvalidTextMarkRange => "invalidTextMarkRange",

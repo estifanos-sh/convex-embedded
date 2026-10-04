@@ -81,13 +81,10 @@ pub struct History {
 }
 
 fn engine(root: ContainerKind) -> Engine {
-    Engine::new(
-        "0",
-        &[Container {
-            id: String::new(),
-            kind: root,
-        }],
-    )
+    Engine::new(&[Container {
+        id: String::new(),
+        kind: root,
+    }])
     .expect("an empty field")
 }
 
@@ -191,7 +188,6 @@ impl History {
             GroupHeader {
                 actor: ACTORS[who],
                 counter: writer.counter,
-                epoch: 0,
                 context_root: writer.engine.context_root()?,
                 lineage: writer.engine.lineage(),
                 witness: writer

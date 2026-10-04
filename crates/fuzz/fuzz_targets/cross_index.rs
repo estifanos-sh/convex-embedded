@@ -31,7 +31,7 @@ fn restore(published: &Published) -> Option<merge::Engine> {
         .map(|frame| merge::decode_group(frame).ok())
         .collect::<Option<_>>()?;
     let first = groups.first()?;
-    let mut engine = merge::Engine::new(&first.epoch, &ROOT)
+    let mut engine = merge::Engine::new(&ROOT)
         .ok()?
         .scoped(first.lineage);
     for group in &groups {
@@ -58,7 +58,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((_, first)) = groups.first() else {
         return;
     };
-    let Ok(canonical) = merge::Engine::new(&first.epoch, &ROOT) else {
+    let Ok(canonical) = merge::Engine::new(&ROOT) else {
         return;
     };
     let mut canonical = canonical.scoped(first.lineage);
@@ -71,7 +71,7 @@ fuzz_target!(|data: &[u8]| {
     if admitted.is_empty() {
         return;
     }
-    let mut canonical = merge::Engine::new(&first.epoch, &ROOT)
+    let mut canonical = merge::Engine::new(&ROOT)
         .expect("engine")
         .scoped(first.lineage);
     for frame in &admitted {

@@ -687,7 +687,7 @@ class FakeStorage implements RuntimeStorage {
         const group = new Uint8Array(24);
         group.fill(7, 0, 16);
         new DataView(group.buffer).setBigUint64(16, this.groups++);
-        return { group, lineage: new Uint8Array(32), epoch: 0 };
+        return { group, lineage: new Uint8Array(32) };
       },
     },
     // It holds no field history, so a field keeps the value its row stores.
@@ -710,7 +710,6 @@ class FakeStorage implements RuntimeStorage {
                 rowId,
                 field,
                 kind: "text" as const,
-                epoch: 0,
                 version: 1,
                 frontier: new Uint8Array(),
                 acceptedFrontier: new Uint8Array(),
@@ -1159,7 +1158,7 @@ describe("runtime", () => {
     expect(await push("blind", 1)).toEqual([]);
     expect(await push("body", 2)).toEqual([]);
     expect(await push("both", 3)).toEqual([]);
-    expect(await push("observed", 4)).toEqual([{ field: "title", epoch: 0, cursor: "title:1" }]);
+    expect(await push("observed", 4)).toEqual([{ field: "title", cursor: "title:1" }]);
   });
 
   test.each([
@@ -1221,7 +1220,7 @@ describe("runtime", () => {
     );
     const [read] = rows(at(store.pushEnvelopes.at(-1), "reads"));
     expect(read === undefined ? [] : at(read, "merge")).toEqual(
-      observed.map((field) => ({ field, epoch: 0, cursor: `${field}:1` })),
+      observed.map((field) => ({ field, cursor: `${field}:1` })),
     );
     expect(structuredClone(result)).toEqual(result);
     const channel = new MessageChannel();

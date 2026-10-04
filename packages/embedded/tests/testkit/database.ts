@@ -84,7 +84,7 @@ type DatabaseOptions = {
 const databaseTextEncoder = new TextEncoder();
 /** The clock a checkpoint folded from nothing carries, as a fake engine exports it. */
 export const EMPTY_CLOCK = databaseTextEncoder.encode(
-  JSON.stringify({ epoch: "0", usable: true, root: "", leaves: [], withheld: [] }),
+  JSON.stringify({ usable: true, root: "", leaves: [], withheld: [] }),
 ).buffer;
 
 function databaseRowBytes(row: Row): number {

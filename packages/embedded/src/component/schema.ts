@@ -134,7 +134,6 @@ export default defineSchema({
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
-    epoch: v.number(),
   })
     .index("by_key", ["key"])
     .index("by_finalkey", ["finalKey"]),
@@ -144,15 +143,14 @@ export default defineSchema({
     rowId: v.string(),
     field: v.string(),
     kind: mergeKindValidator,
-    epoch: v.number(),
     detached: v.boolean(),
     createdAt: v.number(),
     updatedAt: v.number(),
     /**
-     * The epoch whose every placed group is recorded in `slots`, so its projection is bounded from
-     * those rows; absent, or another epoch, and every append measures the projection exactly.
+     * Whether every placed group is recorded in `slots`, so its projection is bounded from those
+     * rows; absent, and every append measures the projection exactly.
      */
-    slotsEpoch: v.number().optional(),
+    slotted: v.boolean().optional(),
   }).index("by_table_and_rowid_and_field", ["table", "rowId", "field"]),
 
   /**
@@ -162,7 +160,6 @@ export default defineSchema({
    */
   slots: defineTable({
     fieldId: v.id("fields"),
-    epoch: v.number(),
     container: v.string(),
     key: v.string(),
     best: v
@@ -175,11 +172,10 @@ export default defineSchema({
       })
       .optional(),
     count: v.int64().optional(),
-  }).index("by_fieldid_and_epoch_and_container_and_key", ["fieldId", "epoch", "container", "key"]),
+  }).index("by_fieldid_and_container_and_key", ["fieldId", "container", "key"]),
 
   effects: defineTable({
     fieldId: v.id("fields"),
-    epoch: v.number(),
     effectId: v.string(),
     table: v.string(),
     rowId: v.string(),
@@ -199,14 +195,13 @@ export default defineSchema({
     hash: v.string(),
     createdAt: v.number(),
   })
-    .index("by_fieldid_and_epoch_and_effectid", ["fieldId", "epoch", "effectId"])
-    .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor", "ordinal"])
+    .index("by_fieldid_and_effectid", ["fieldId", "effectId"])
+    .index("by_fieldid_and_appendcursor", ["fieldId", "appendCursor", "ordinal"])
     .index("by_actorid", ["actorId"]),
 
   /** The field's causal clock, one row per applied group, written once and never changed. */
   groups: defineTable({
     fieldId: v.id("fields"),
-    epoch: v.number(),
     groupId: v.string(),
     effectId: v.string(),
     height: v.int64(),
@@ -239,8 +234,8 @@ export default defineSchema({
      */
     root: v.string().optional(),
   })
-    .index("by_fieldid_and_epoch_and_groupid", ["fieldId", "epoch", "groupId"])
-    .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor"]),
+    .index("by_fieldid_and_groupid", ["fieldId", "groupId"])
+    .index("by_fieldid_and_appendcursor", ["fieldId", "appendCursor"]),
 
   /**
    * Each distinct causal context a placed group was authored against, by the root it digests to:
@@ -250,28 +245,24 @@ export default defineSchema({
    */
   contexts: defineTable({
     fieldId: v.id("fields"),
-    epoch: v.number(),
     root: v.string(),
     /** The summary of the trie's root node; empty for the empty context. */
     trie: v.bytes(),
-  }).index("by_fieldid_and_epoch_and_root", ["fieldId", "epoch", "root"]),
+  }).index("by_fieldid_and_root", ["fieldId", "root"]),
 
   /**
-   * One branch of a field epoch's context tries, filed under its hash: its bit and its children's
+   * One branch of a field's context tries, filed under its hash: its bit and its children's
    * summaries. Content addressed, so contexts that share a subtree share its rows, and a context
    * one change past another adds only the branches on that change's path.
    */
   clockNodes: defineTable({
     fieldId: v.id("fields"),
-    epoch: v.number(),
     key: v.string(),
     body: v.bytes(),
-  }).index("by_fieldid_and_epoch_and_key", ["fieldId", "epoch", "key"]),
+  }).index("by_fieldid_and_key", ["fieldId", "key"]),
 
   checkpoints: defineTable({
     fieldId: v.id("fields"),
-    epoch: v.number(),
-    /** Absent on the checkpoint a restore opens an epoch with: it stands before every effect. */
     throughCursor: v.int64().optional(),
     blobId: v.id("blobs"),
     /** The blob's size and digest, carried here so a pull reads the checkpoint row alone. */
@@ -302,33 +293,23 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
-    .index("by_fieldid_and_epoch_and_throughcursor", ["fieldId", "epoch", "throughCursor"])
+    .index("by_fieldid_and_throughcursor", ["fieldId", "throughCursor"])
     .index("by_blobid", ["blobId"])
     .index("by_imageblobid", ["imageBlobId"]),
 
   /**
    * A retention hold: something in flight — a restore, an export, a reader paging a checkpoint —
-   * that still needs one field epoch's history, or one checkpoint of it. Collection never deletes
+   * that still needs one field's history, or one checkpoint of it. Collection never deletes
    * what an unexpired hold names; a hold lapses at `expiresAt`, so an abandoned one pins nothing.
    */
   holds: defineTable({
     fieldId: v.id("fields"),
-    epoch: v.number(),
     reason: retentionReasonValidator,
     checkpointId: v.id("checkpoints").optional(),
     expiresAt: v.number(),
   })
-    .index("by_fieldid_and_epoch_and_expiresat", ["fieldId", "epoch", "expiresAt"])
+    .index("by_fieldid_and_expiresat", ["fieldId", "expiresAt"])
     .index("by_checkpointid", ["checkpointId"]),
-
-  /**
-   * An epoch its field left whose rows collection may still take: entered when a restore closes
-   * it or a snapshot that kept its groups goes, and left once nothing more of it is collectable.
-   */
-  retired: defineTable({ fieldId: v.id("fields"), epoch: v.number() }).index(
-    "by_fieldid_and_epoch",
-    ["fieldId", "epoch"],
-  ),
 
   /** One field's collection pass in flight, so a second schedule starts no second pass. */
   passes: defineTable({ fieldId: v.id("fields"), limit: v.number() }).index("by_fieldid", [
@@ -348,12 +329,11 @@ export default defineSchema({
   }).index("by_fieldid_and_build_and_tree_and_position", ["fieldId", "build", "tree", "position"]),
 
   /**
-   * One field's arena rebuild in flight: its epoch, how far into the checkpoint's bytes it has
+   * One field's arena rebuild in flight: how far into the checkpoint's bytes it has
    * folded, and the roots of what it has built so far. Its id names the build.
    */
   builds: defineTable({
     fieldId: v.id("fields"),
-    epoch: v.number(),
     offset: v.number(),
     values: v.string().optional(),
     count: v.number(),

@@ -7,13 +7,10 @@ use merge::{
 };
 
 fn engine() -> Engine {
-    Engine::new(
-        "1",
-        &[Container {
-            id: String::new(),
-            kind: ContainerKind::Text,
-        }],
-    )
+    Engine::new(&[Container {
+        id: String::new(),
+        kind: ContainerKind::Text,
+    }])
     .unwrap()
 }
 
@@ -23,7 +20,6 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
             lineage: [0; 32],
             actor: [0x55; 16],
             counter,
-            epoch: 1,
             context_root: engine.context_root().unwrap(),
             witness: engine.context_witness(&[0x55; 16]).unwrap(),
         },
@@ -79,7 +75,6 @@ fn symbolic_fixture_names_keep_their_wire_identity_lookup() {
         id: "symbolic-group".to_owned(),
         actor_id: actor,
         counter: "0".to_owned(),
-        epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: None,
         witness: merge::witness::Witness::default(),
@@ -241,7 +236,6 @@ fn authored(engine: &Engine, actor: u8, counter: u64, operations: &[AuthoredOper
             lineage: [0; 32],
             actor: [actor; 16],
             counter,
-            epoch: 1,
             context_root: engine.context_root().unwrap(),
             witness: engine.context_witness(&[actor; 16]).unwrap(),
         },

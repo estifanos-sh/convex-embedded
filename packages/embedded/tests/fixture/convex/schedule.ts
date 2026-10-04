@@ -49,7 +49,7 @@ export const retitle = replicated.mutation({
   },
 });
 
-/** A scheduled run edits the title as the field epoch's hosted writer. */
+/** A scheduled run edits the title as the field's hosted writer. */
 export const scheduledRetitle = replicated.internalMutation({
   args: { id: v.id("documents") },
   returns: v.null(),

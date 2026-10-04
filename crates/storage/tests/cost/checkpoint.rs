@@ -116,7 +116,6 @@ fn page(checkpoint: RemoteMergeCheckpoint) -> RemotePageWrite {
             document_id: SERVER_ID.into(),
             field: "body".into(),
             kind: MergeFieldKind::Text,
-            epoch: 0,
             lineage: [0x1c; 32],
             checkpoint: Some(checkpoint),
             effects: Vec::new(),

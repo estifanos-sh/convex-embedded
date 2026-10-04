@@ -294,7 +294,6 @@ export interface Manifest {
   rowId: string;
   field: string;
   kind: MergeFieldKind;
-  epoch: number;
   version: number;
   frontier: Uint8Array;
   acceptedFrontier: Uint8Array;
@@ -328,7 +327,6 @@ export interface AuthorRequest {
 export interface FieldWriter {
   group: Uint8Array;
   lineage: Uint8Array;
-  epoch: number;
 }
 export interface LedgerDelete {
   commitsDeleted: number;
@@ -1911,7 +1909,6 @@ function writeManifest(out: Writer, value: Manifest): void {
   out.str(value.rowId);
   out.str(value.field);
   writeMergeFieldKind(out, value.kind);
-  out.i64(value.epoch);
   out.i64(value.version);
   out.bytes(value.frontier);
   out.bytes(value.acceptedFrontier);
@@ -1932,7 +1929,6 @@ function readManifest(input: Reader): Manifest {
   const $rowId = input.str();
   const $field = input.str();
   const $kind = readMergeFieldKind(input);
-  const $epoch = input.i64();
   const $version = input.i64();
   const $frontier = input.bytes();
   const $acceptedFrontier = input.bytes();
@@ -1944,7 +1940,6 @@ function readManifest(input: Reader): Manifest {
     rowId: $rowId,
     field: $field,
     kind: $kind,
-    epoch: $epoch,
     version: $version,
     frontier: $frontier,
     acceptedFrontier: $acceptedFrontier,
@@ -2043,13 +2038,11 @@ function readAuthorRequest(input: Reader): AuthorRequest {
 function writeFieldWriter(out: Writer, value: FieldWriter): void {
   out.bytes(value.group);
   out.bytes(value.lineage);
-  out.i64(value.epoch);
 }
 function readFieldWriter(input: Reader): FieldWriter {
   const $group = input.bytes();
   const $lineage = input.bytes();
-  const $epoch = input.i64();
-  const result: FieldWriter = { group: $group, lineage: $lineage, epoch: $epoch };
+  const result: FieldWriter = { group: $group, lineage: $lineage };
   return result;
 }
 function writeLedgerDelete(out: Writer, value: LedgerDelete): void {

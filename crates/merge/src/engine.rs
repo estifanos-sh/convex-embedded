@@ -406,7 +406,6 @@ struct CreateRecord {
 /// One field's materialized state, extended one group at a time.
 #[derive(Clone)]
 pub struct Engine {
-    epoch: String,
     lineage: [u8; 32],
     roots: Vec<Container>,
     root_kinds: PersistentMap<String, ContainerKind>,
@@ -464,9 +463,8 @@ pub struct Engine {
 
 impl Engine {
     /// A field with the declared root containers and no history.
-    pub fn new(epoch: &str, containers: &[Container]) -> Result<Self, EngineError> {
+    pub fn new(containers: &[Container]) -> Result<Self, EngineError> {
         let mut engine = Self {
-            epoch: epoch.to_owned(),
             lineage: [0; 32],
             roots: containers.to_vec(),
             root_kinds: containers
@@ -478,7 +476,7 @@ impl Engine {
             waiters: PersistentMap::default(),
             resolved: PersistentMap::default(),
             trusted: PersistentSet::default(),
-            context: ContextClock::new(epoch.parse().unwrap_or(0)),
+            context: ContextClock::new(),
             ready: Vec::new(),
             reachable: PersistentMap::default(),
             order: PersistentVector::new(),
@@ -520,7 +518,7 @@ impl Engine {
     /// image carries, never the history behind it.
     pub fn install(containers: &[Container], bytes: &[u8]) -> Result<Self, Refusal> {
         let image = crate::image::Image::decode(bytes).map_err(|error| error.refusal())?;
-        let mut engine = Self::new(&image.epoch.to_string(), containers)
+        let mut engine = Self::new(containers)
             .map_err(|_| Refusal::ContextMismatch)?
             .scoped(image.lineage);
         engine.learn_clock(&image.contexts, &image.nodes)?;
@@ -783,12 +781,10 @@ impl Engine {
         // A refusal claims no identity: the refused bytes may have forged this id, so every
         // delivery is judged on its own bytes and answers only for itself.
         self.refused.remove(&group.id);
-        let verdict = if group.epoch != self.epoch {
-            Err(Refusal::ForeignEpoch)
-        } else if group.lineage != self.lineage {
-            Err(Refusal::ForeignField)
-        } else {
+        let verdict = if group.lineage == self.lineage {
             self.judge_delivery(group, later)
+        } else {
+            Err(Refusal::ForeignField)
         };
         if let Err(refusal) = verdict {
             self.refuse(&group.id, refusal);

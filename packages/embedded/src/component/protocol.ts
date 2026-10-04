@@ -40,7 +40,6 @@ const fieldRequest = {
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
-  epoch: v.number(),
   cursor: v.union(v.string(), v.null()),
 };
 const effectPage = {
@@ -48,7 +47,7 @@ const effectPage = {
   continueCursor: v.union(v.string(), v.null()),
   isDone: v.boolean(),
 };
-const foldArgs = { fieldId: v.id("fields"), epoch: v.number() };
+const foldArgs = { fieldId: v.id("fields") };
 const arenaFold = v.union(
   v.object({
     root: v.object({
@@ -126,7 +125,6 @@ export const edit = mutation({
 export const hold = internalMutation({
   args: {
     fieldId: v.id("fields"),
-    epoch: v.number(),
     reason: retentionReasonValidator,
     checkpointId: v.id("checkpoints").optional(),
     ttlMs: v.number(),
@@ -295,7 +293,7 @@ export const foldRead = internalQuery({
       more: v.boolean(),
     }),
   ),
-  handler: (ctx, args) => new Fields(ctx).foldRead(args.fieldId, args.epoch),
+  handler: (ctx, args) => new Fields(ctx).foldRead(args.fieldId),
 });
 
 export const foldWrite = internalMutation({

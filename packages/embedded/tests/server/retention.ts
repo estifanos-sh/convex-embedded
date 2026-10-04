@@ -21,7 +21,7 @@ afterEach(() => {
 
 const views: Address = { table: "documents", rowId: "documents:retained", field: "views" };
 
-type Reason = "restore" | "export" | "read";
+type Reason = "export" | "read";
 
 async function add(host: Host) {
   await host.edit(views, "count", (editor) => editor.add({ delta: 1n }));
@@ -33,73 +33,42 @@ async function folded(host: Host) {
   await host.folds();
 }
 
-async function checkpoints(host: Host, epoch?: number) {
+async function checkpoints(host: Host) {
   return await host.convex.run(async (ctx) => {
     const fieldId = await host.fieldIdIn(ctx, views);
     const rows = await ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        epoch === undefined
-          ? q.eq("fieldId", fieldId)
-          : q.eq("fieldId", fieldId).eq("epoch", epoch),
-      )
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
       .collect();
-    return rows.map((row) => ({ id: row._id, epoch: row.epoch, through: row.throughCursor }));
+    return rows.map((row) => ({ id: row._id, through: row.throughCursor }));
   });
 }
 
-/** Bump the field to a new epoch as a restore does, leaving the epoch's history behind it. */
-async function rotate(host: Host) {
-  await host.convex.run(async (ctx) => {
-    const fieldId = await host.fieldIdIn(ctx, views);
-    const field = await ctx.db.get(fieldId);
-    if (field === null) throw new Error("field missing");
-    await ctx.db.patch(fieldId, { epoch: field.epoch + 1 });
-    await new Retention(ctx).retire(fieldId, field.epoch);
-  });
-}
-
-async function rows(host: Host, table: "effects" | "groups", epoch: number) {
+async function rows(host: Host, table: "effects" | "groups") {
   return await host.convex.run(async (ctx) => {
     const fieldId = await host.fieldIdIn(ctx, views);
     const found =
       table === "effects"
         ? await ctx.db
             .query("effects")
-            .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-              q.eq("fieldId", fieldId).eq("epoch", epoch),
-            )
+            .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", fieldId))
             .collect()
         : await ctx.db
             .query("groups")
-            .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-              q.eq("fieldId", fieldId).eq("epoch", epoch),
-            )
+            .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", fieldId))
             .collect();
     return found.length;
   });
 }
 
-async function hold(
-  host: Host,
-  reason: Reason,
-  epoch: number,
-  checkpointId?: Id<"checkpoints">,
-  ttlMs = 60_000,
-) {
+async function hold(host: Host, reason: Reason, checkpointId?: Id<"checkpoints">, ttlMs = 60_000) {
   const fieldId = await host.fieldId(views);
   return await host.convex.mutation(internal.protocol.hold, {
     fieldId,
-    epoch,
     reason,
     ...(checkpointId === undefined ? {} : { checkpointId }),
     ttlMs,
   });
-}
-
-async function collect(host: Host, limit = 1024) {
-  const fieldId = await host.fieldId(views);
-  return await host.convex.mutation(internal.protocol.collect, { fieldId, limit });
 }
 
 describe("history retention", () => {
@@ -107,14 +76,13 @@ describe("history retention", () => {
     const host = new Host();
     for (let run = 0; run < 32; run += 1) await add(host);
     await host.folds();
-    const [first] = await checkpoints(host, 0);
+    const [first] = await checkpoints(host);
     if (first === undefined) throw new Error("no first checkpoint");
     for (let run = 32; run < 64; run += 1) await add(host);
     await host.folds();
     const read = () =>
       host.convex.query(api.protocol.checkpointRead, {
         ...views,
-        epoch: 0,
         checkpointId: first.id,
         cursor: null,
       });
@@ -142,48 +110,48 @@ async function blobs(host: Host) {
 }
 
 describe("scheduled collection and orphan blobs", () => {
-  test("a scheduled pass empties an old epoch across reschedules and leaves no marker", async () => {
+  test("a scheduled pass takes every superseded checkpoint across reschedules, keeps the log, and leaves no marker", async () => {
     const host = new Host();
     await folded(host);
-    await rotate(host);
-    const fieldId = await host.fieldId(views);
-    await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
-    expect(await passes(host)).toBe(1);
+    const held = await hold(host, "export");
+    await add(host);
     await host.folds();
-    expect(await rows(host, "effects", 0)).toBe(0);
-    expect(await rows(host, "groups", 0)).toBe(0);
-    expect(await checkpoints(host, 0)).toHaveLength(0);
+    await host.convex.mutation(internal.protocol.release, { holdId: held });
+    const fieldId = await host.fieldId(views);
+    await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 1 });
+    await host.folds();
+    expect(await checkpoints(host)).toHaveLength(1);
+    expect(await rows(host, "effects")).toBe(65);
+    expect(await rows(host, "groups")).toBe(65);
     expect(await passes(host)).toBe(0);
   });
 
   test("scheduling a field already being collected starts no second pass", async () => {
     const host = new Host();
     await folded(host);
-    await rotate(host);
     const fieldId = await host.fieldId(views);
     const before = await scheduled(host);
     await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
     await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
     expect((await scheduled(host)) - before).toBe(1);
     await host.folds();
-    expect(await rows(host, "effects", 0)).toBe(0);
     expect(await passes(host)).toBe(0);
   });
 
   test("releasing the last hold on a field schedules its collection", async () => {
     const host = new Host();
     await folded(host);
-    await rotate(host);
-    const held = await hold(host, "export", 0);
+    const held = await hold(host, "export");
+    await add(host);
+    await host.folds();
     await host.convex.mutation(internal.protocol.release, { holdId: held });
     await host.folds();
-    expect(await rows(host, "effects", 0)).toBe(0);
+    expect(await checkpoints(host)).toHaveLength(1);
   });
 
   test("a finished collection pass sweeps orphan blobs itself, slice by slice", async () => {
     const host = new Host();
     await folded(host);
-    await rotate(host);
     const orphaned = COLLECT_SLICE + 8;
     await host.convex.run(async (ctx) => {
       for (let at = 0; at < orphaned; at += 1) {
@@ -253,7 +221,7 @@ describe("scheduled collection and orphan blobs", () => {
     expect(after.blobs).toBe(before.blobs - 1);
     expect(after.chunks).toBe(before.chunks - 4);
     expect(await host.convex.run(async (ctx) => await ctx.db.get(orphan))).toBeNull();
-    const [kept] = await checkpoints(host, 0);
+    const [kept] = await checkpoints(host);
     if (kept === undefined) throw new Error("no checkpoint");
     const blobId = await host.convex.run(async (ctx) => (await ctx.db.get(kept.id))?.blobId);
     expect(
@@ -266,20 +234,18 @@ describe("scheduled collection and orphan blobs", () => {
       const host = new Host();
       await folded(host);
       const fieldId = await host.fieldId(views);
-      const [latest] = await checkpoints(host, 0);
+      const [latest] = await checkpoints(host);
       if (latest === undefined) throw new Error("no checkpoint");
       await host.convex.run(async (ctx) => {
         for (let at = 0; at < count; at += 1) {
-          await ctx.db.insert("holds", { fieldId, epoch: 0, reason: "read", expiresAt: at });
+          await ctx.db.insert("holds", { fieldId, reason: "read", expiresAt: at });
         }
       });
-      await hold(host, "read", 0, latest.id);
+      await hold(host, "read", latest.id);
       const collected = await host.measure((ctx) =>
         ctx.runMutation(internal.protocol.collect, { fieldId, limit: 1024 }),
       );
-      expect(collected.result.held).toEqual([
-        { epoch: 0, reason: "read", checkpointId: latest.id },
-      ]);
+      expect(collected.result.held).toEqual([{ reason: "read", checkpointId: latest.id }]);
       const protects = await host.measure(async (ctx) => {
         const checkpoint = await ctx.db.get(latest.id);
         if (checkpoint === null) throw new Error("checkpoint missing");
@@ -292,31 +258,6 @@ describe("scheduled collection and orphan blobs", () => {
     const large = await expired(200);
     expect(large.collect).toBe(small.collect);
     expect(large.protects).toBe(small.protects);
-  });
-
-  test("a collection pass reads what is left to collect, not every epoch the field ever opened", async () => {
-    const opened = async (epochs: number) => {
-      const host = new Host();
-      await folded(host);
-      for (let epoch = 0; epoch < epochs; epoch += 1) {
-        await rotate(host);
-        let collected = await collect(host);
-        while (!collected.isDone) collected = await collect(host);
-      }
-      await add(host);
-      await rotate(host);
-      const fieldId = await host.fieldId(views);
-      const pass = await host.measure((ctx) =>
-        ctx.runMutation(internal.protocol.collect, { fieldId, limit: 1024 }),
-      );
-      expect(pass.result.isDone).toBe(true);
-      expect(await rows(host, "effects", epochs)).toBe(0);
-      return pass.cost;
-    };
-    const small = await opened(4);
-    const large = await opened(40);
-    expect(large.queries).toBe(small.queries);
-    expect(large.documentsRead).toBe(small.documentsRead);
   });
 });
 
@@ -340,7 +281,6 @@ describe("collection passes and orphan sweeps at 1x and 10x", () => {
           if (run % 64 === 63) await host.folds();
         }
         await host.folds();
-        await rotate(host);
         const fieldId = await host.fieldId(views);
         // The pass's own reschedules stay queued, so each step is measured as it runs here.
         vi.useFakeTimers();
@@ -355,8 +295,8 @@ describe("collection passes and orphan sweeps at 1x and 10x", () => {
           steps.push(step.cost);
         }
         vi.useFakeTimers({ toFake: ["Date"] });
-        expect(await rows(host, "effects", 0)).toBe(0);
-        expect(await rows(host, "groups", 0)).toBe(0);
+        expect(await checkpoints(host)).toHaveLength(1);
+        expect(await rows(host, "effects")).toBe(adds);
         return steps;
       };
       const small = await passes(64);

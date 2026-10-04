@@ -109,10 +109,9 @@ impl MergeField {
         &mut self,
         kind: MergeFieldKind,
         actor: [u8; 16],
-        epoch: u64,
         operations: &[AuthoredOperation],
     ) -> Result<Vec<u8>, StorageError> {
-        self.0.author(kind, actor, epoch, operations)
+        self.0.author(kind, actor, operations)
     }
 
     pub fn author_reserved(
@@ -120,11 +119,9 @@ impl MergeField {
         kind: MergeFieldKind,
         actor: [u8; 16],
         counter: u64,
-        epoch: u64,
         operations: &[AuthoredOperation],
     ) -> Result<Vec<u8>, StorageError> {
-        self.0
-            .author_reserved(kind, actor, counter, epoch, operations)
+        self.0.author_reserved(kind, actor, counter, operations)
     }
 
     #[must_use]

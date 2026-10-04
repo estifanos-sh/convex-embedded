@@ -56,7 +56,7 @@ export class HostedField {
     const writer = await this.ctx.runQuery(this.installation.component.protocol.writer, this.at);
     return {
       group: new Uint8Array(writer.group),
-      scope: { lineage: new Uint8Array(writer.lineage), epoch: BigInt(writer.epoch) },
+      scope: { lineage: new Uint8Array(writer.lineage) },
     };
   }
 
@@ -96,7 +96,7 @@ export class HostedField {
 /**
  * The collaborative fields a mutation no device ran writes. When the handler returns, each written
  * field's value is diffed against the field as the transaction read it and compiled into a plan
- * the component authors as one group under the field epoch's hosted writer, in the mutation's own
+ * the component authors as one group under the field's hosted writer, in the mutation's own
  * transaction: it commits or rolls back with the mutation's row writes, and a mutation that throws
  * authors nothing.
  */
@@ -202,10 +202,7 @@ export class Edits {
     const editor = this.#edits.get(key)?.editor ?? this.#editor(at);
     this.#edits.set(key, { at, editor });
     const structure = cut.structure;
-    const scope = {
-      lineage: new Uint8Array(structure?.lineage ?? new ArrayBuffer(0)),
-      epoch: BigInt(structure?.epoch ?? 0),
-    };
+    const scope = { lineage: new Uint8Array(structure?.lineage ?? new ArrayBuffer(0)) };
     const shape = documentShape(
       { mergeFields: [...(this.installation.mergeFields.get(at.table)?.values() ?? [])] },
       at.field,

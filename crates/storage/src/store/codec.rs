@@ -510,17 +510,14 @@ pub(super) fn json_optional_i64(
     }
 }
 
-/// The queued references to a commit's effects, each with the epoch it was authored at. The epoch
-/// is the store's own: a pulled restore can replace the field's epoch before the effect settles,
-/// and the push's hydration takes it out before the envelope goes on the wire.
+/// The queued references to a commit's effects.
 pub(super) fn merge_effect_reference_encode(
-    ops: &[(&crate::types::MergeWireOp, i64)],
+    ops: &[crate::types::MergeWireOp],
 ) -> serde_json::Value {
     serde_json::Value::Array(
         ops.iter()
-            .map(|(op, epoch)| {
+            .map(|op| {
                 serde_json::json!({
-                    "epoch": epoch,
                     "effectId": op.effect_id,
                     "actorId": op.actor_id,
                     "table": op.table,

@@ -30,13 +30,10 @@ const ROOTS: [ContainerKind; 5] = [
 ];
 
 fn engine(root: ContainerKind, groups: &[Group], order: &[usize]) -> Engine {
-    let mut engine = Engine::new(
-        "0",
-        &[Container {
-            id: String::new(),
-            kind: root,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: String::new(),
+        kind: root,
+    }])
     .expect("an empty field");
     for index in order {
         engine.deliver(&groups[*index]).expect("a group delivers");

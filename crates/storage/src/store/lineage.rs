@@ -40,36 +40,32 @@ impl InsertProvenance {
     }
 }
 
+/// The lineage a field's groups name, and whether its field was cleared since: a cleared field
+/// names no scope until it is written or pulled again.
 struct LineageRecord {
     scope: CausalScope,
     cleared: bool,
 }
 
 impl LineageRecord {
-    fn encode(&self) -> [u8; 41] {
-        let mut bytes = [0; 41];
+    fn encode(&self) -> [u8; 33] {
+        let mut bytes = [0; 33];
         bytes[..32].copy_from_slice(&self.scope.lineage_key);
-        bytes[32..40].copy_from_slice(&self.scope.epoch.to_be_bytes());
-        bytes[40] = u8::from(self.cleared);
+        bytes[32] = u8::from(self.cleared);
         bytes
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
-        if bytes.len() != 41 || bytes[40] > 1 {
+        if bytes.len() != 33 || bytes[32] > 1 {
             return Err(StorageError::Unsatisfiable(
                 "invalid durable merge lineage record".into(),
             ));
         }
         let mut lineage_key = [0; 32];
         lineage_key.copy_from_slice(&bytes[..32]);
-        let mut epoch = [0; 8];
-        epoch.copy_from_slice(&bytes[32..40]);
         Ok(Self {
-            scope: CausalScope {
-                lineage_key,
-                epoch: u64::from_be_bytes(epoch),
-            },
-            cleared: bytes[40] == 1,
+            scope: CausalScope { lineage_key },
+            cleared: bytes[32] == 1,
         })
     }
 }
@@ -271,19 +267,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(super) fn merge_lineage_epoch(
-        &self,
-        at: &FieldAt<'_>,
-    ) -> Result<Option<i64>, StorageError> {
-        self.lineage_record_read(at)?
-            .map(|record| {
-                i64::try_from(record.scope.epoch).map_err(|_| {
-                    StorageError::Unsatisfiable("merge lineage epoch exceeds storage range".into())
-                })
-            })
-            .transpose()
-    }
-
     fn lineage_record_read(&self, at: &FieldAt<'_>) -> Result<Option<LineageRecord>, StorageError> {
         self.bootstrap_read(&self.lineage_resolved_key("merge_lineage:", at)?)?
             .map(|bytes| LineageRecord::decode(&bytes))
@@ -338,12 +321,8 @@ impl Txn<'_> {
             return Ok(record.scope);
         }
         let lineage = self.lineage_derive(at)?;
-        let epoch = self.merge_manifest_read(at)?.map_or(Ok(0), |manifest| {
-            u64::try_from(manifest.epoch)
-                .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))
-        })?;
         let record = LineageRecord {
-            scope: CausalScope::new(&lineage, epoch),
+            scope: CausalScope::new(&lineage),
             cleared: false,
         };
         self.lineage_record_write(at, &record)?;
@@ -408,15 +387,14 @@ impl Txn<'_> {
     }
 
     /// Adopt the canonical lineage a pull disclosed for the field, replacing a key this replica
-    /// derived itself. The epoch stays the record's; epoch changes arrive through
-    /// [`Self::merge_lineage_transition`].
+    /// derived itself.
     pub(super) fn merge_lineage_adopt(
         &self,
         change: &crate::types::RemoteMergeChange,
         local_id: &str,
     ) -> Result<(), StorageError> {
         let at = &FieldAt::new(&change.table, local_id, &change.field);
-        let (lineage_key, epoch) = (change.lineage, change.epoch);
+        let lineage_key = change.lineage;
         let existing = self.lineage_record_read(at)?;
         if existing
             .as_ref()
@@ -424,63 +402,23 @@ impl Txn<'_> {
         {
             return Ok(());
         }
-        let epoch = match &existing {
-            Some(record) => record.scope.epoch,
-            None => u64::try_from(epoch)
-                .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))?,
-        };
         self.lineage_record_write(
             at,
             &LineageRecord {
-                scope: CausalScope { lineage_key, epoch },
+                scope: CausalScope { lineage_key },
                 cleared: existing.is_some_and(|record| record.cleared),
             },
         )
     }
 
-    pub(super) fn merge_lineage_transition(
-        &self,
-        at: &FieldAt<'_>,
-        previous_epoch: i64,
-        epoch: i64,
-    ) -> Result<CausalScope, StorageError> {
-        let previous_epoch = u64::try_from(previous_epoch)
-            .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))?;
-        let epoch = u64::try_from(epoch)
-            .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))?;
-        let mut record = self.lineage_record_read(at)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("remote merge epoch change requires durable lineage".into())
-        })?;
-        if record.scope.epoch != previous_epoch {
-            return Err(StorageError::Unsatisfiable(
-                "remote merge lineage epoch does not match its manifest".into(),
-            ));
-        }
-        record.scope.epoch = epoch;
-        record.cleared = false;
-        self.lineage_record_write(at, &record)?;
-        Ok(record.scope)
-    }
-
-    pub(super) fn merge_lineage_advance(
-        &self,
-        at: &FieldAt<'_>,
-        cleared: bool,
-    ) -> Result<Option<CausalScope>, StorageError> {
-        let mut record = match self.lineage_record_read(at)? {
-            Some(record) => record,
-            None => LineageRecord {
-                scope: self.merge_lineage_ensure(at)?,
-                cleared: false,
-            },
+    /// Mark the field cleared: it names no scope until it is written or pulled again, and then
+    /// under the same lineage.
+    pub(super) fn merge_lineage_clear(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
+        let Some(mut record) = self.lineage_record_read(at)? else {
+            return Ok(());
         };
-        record.scope.epoch =
-            record.scope.epoch.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("merge lineage epoch exhausted".into())
-            })?;
-        record.cleared = cleared;
-        self.lineage_record_write(at, &record)?;
-        Ok(Some(record.scope))
+        record.cleared = true;
+        self.lineage_record_write(at, &record)
     }
 
     pub(super) fn merge_provenance_write(

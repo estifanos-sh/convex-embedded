@@ -103,7 +103,6 @@ function mergeFields(def: TableDef): string[] {
 
 interface MergeReadWitness {
   field: string;
-  epoch: number;
   cursor?: string;
 }
 
@@ -356,7 +355,6 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
           });
           return {
             field,
-            epoch: manifest?.epoch ?? 0,
             ...(manifest?.acceptedCursor === undefined ? {} : { cursor: manifest.acceptedCursor }),
           };
         }),
@@ -689,7 +687,7 @@ export class Writer<DM extends GenericDataModel>
         const writer = await store.merge.writer.read(at, kind);
         return {
           group: writer.group,
-          scope: { lineage: writer.lineage, epoch: BigInt(writer.epoch) },
+          scope: { lineage: writer.lineage },
         };
       },
       read: (request) => this.fieldRead(def.name, id, field, request),
@@ -859,10 +857,7 @@ export class Writer<DM extends GenericDataModel>
       const empty = record(value) === undefined || Object.keys(record(value) ?? {}).length === 0;
       const plan = empty
         ? undefined
-        : await Seed.plan(documentShape(def, merge.field), value, {
-            lineage: new Uint8Array(32),
-            epoch: 0n,
-          });
+        : await Seed.plan(documentShape(def, merge.field), value, { lineage: new Uint8Array(32) });
       this.writes.seed(def.name, id, merge.field, plan);
     }
   }

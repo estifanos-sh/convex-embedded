@@ -37,7 +37,7 @@ test("the engine hashes each applied group's leaf path once, whatever the histor
   hegel.test((tc) => {
     const size = tc.draw(gs.sampledFrom([20, 200]));
     const { kind, frames } = history(tc, size);
-    const engine = new FieldEngine(0n);
+    const engine = new FieldEngine();
     counted.blocks = 0;
     for (const frame of frames) {
       try {

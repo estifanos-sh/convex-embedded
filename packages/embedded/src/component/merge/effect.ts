@@ -78,8 +78,8 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
 
   /** The field's log past `after`, oldest first. */
   log(field: Field, after: bigint | undefined) {
-    return this.ctx.db.query("effects").withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
-      const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
+    return this.ctx.db.query("effects").withIndex("by_fieldid_and_appendcursor", (q) => {
+      const range = q.eq("fieldId", field._id);
       return after === undefined ? range : range.gt("appendCursor", after);
     });
   }
@@ -88,8 +88,8 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   read(field: Field, effectId: string): Promise<Effect | null> {
     return this.ctx.db
       .query("effects")
-      .withIndex("by_fieldid_and_epoch_and_effectid", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("effectId", effectId),
+      .withIndex("by_fieldid_and_effectid", (q) =>
+        q.eq("fieldId", field._id).eq("effectId", effectId),
       )
       .unique();
   }
@@ -133,10 +133,10 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     if (Effects.cursor(next) === cursor) {
       const rest = await this.ctx.db
         .query("effects")
-        .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+        .withIndex("by_fieldid_and_appendcursor", (q) =>
           q
             .eq("fieldId", field._id)
-            .eq("epoch", field.epoch)
+
             .eq("appendCursor", cursor)
             .gt("ordinal", last.ordinal),
         )
@@ -275,9 +275,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   async #image(field: Field): Promise<Standing> {
     const [newest] = await this.ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", field.epoch),
-      )
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
       .order("desc")
       .take(1);
     return newest?.image ?? null;
@@ -297,9 +295,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   ): Promise<Known | null> {
     const group = await this.ctx.db
       .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("groupId", id),
-      )
+      .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", field._id).eq("groupId", id))
       .unique();
     const [actor = "", counter = ""] = id.split(":");
     const root = group?.root;
@@ -309,19 +305,17 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     // image a replica could stand on, or that replica placed it from the frames past its cut.
     const next = await this.ctx.db
       .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+      .withIndex("by_fieldid_and_groupid", (q) =>
         q
           .eq("fieldId", field._id)
-          .eq("epoch", field.epoch)
+
           .eq("groupId", `${actor}:${BigInt(counter) + 1n}`),
       )
       .unique();
     if (next === null || !Effects.#below(next.appendCursor, through)) return null;
     const row = await this.ctx.db
       .query("contexts")
-      .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
-      )
+      .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", field._id).eq("root", root))
       .unique();
     if (row === null)
       throw hostedError("EMBEDDED_INVARIANT", "A placed group's context is not stored.");
@@ -373,7 +367,6 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       hash: effect.hash,
       createdAt: readTime(),
       fieldId: field._id,
-      epoch: field.epoch,
       appendCursor: this.ctx.db.vars.commitTs,
       ordinal,
     });
@@ -393,7 +386,6 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     for (const { groupId, height, known, root, context } of groups) {
       await this.ctx.db.insert("groups", {
         fieldId: field._id,
-        epoch: field.epoch,
         groupId,
         effectId,
         height,
@@ -406,9 +398,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       written.add(root);
       const held = await this.ctx.db
         .query("contexts")
-        .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
-        )
+        .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", field._id).eq("root", root))
         .first();
       if (held === null) {
         // The trie's branches first, so a row naming the context always reads back whole.
@@ -416,7 +406,6 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
         await new Nodes(this.ctx, field, new Paths()).write(trie);
         await this.ctx.db.insert("contexts", {
           fieldId: field._id,
-          epoch: field.epoch,
           root,
           trie: trie.summary.slice().buffer,
         });
@@ -435,37 +424,15 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   ): Promise<ReadonlySet<string> | undefined> {
     const effects = new Set<string>();
     const actors = new Set<string>();
-    const groups = this.ctx.db
-      .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
-        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
-        return after === undefined
-          ? range.gte("appendCursor", 0n)
-          : range.gt("appendCursor", after);
-      });
+    const groups = this.ctx.db.query("groups").withIndex("by_fieldid_and_appendcursor", (q) => {
+      const range = q.eq("fieldId", field._id);
+      return after === undefined ? range.gte("appendCursor", 0n) : range.gt("appendCursor", after);
+    });
     for await (const group of groups) {
       effects.add(group.effectId);
       if (effects.size > limit) return undefined;
       actors.add(group.groupId.slice(0, group.groupId.indexOf(":")));
     }
     return actors;
-  }
-
-  /** Delete up to `limit` effects of one epoch; `isDone` once the epoch's log is empty. */
-  async remove(
-    this: Effects<MutationCtx>,
-    fieldId: Id<"fields">,
-    epoch: number,
-    limit: number,
-  ): Promise<{ deleted: number; isDone: boolean }> {
-    const effects = await this.ctx.db
-      .query("effects")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", epoch),
-      )
-      .take(limit + 1);
-    const page = effects.slice(0, limit);
-    for (const effect of page) await this.ctx.db.delete("effects", effect._id);
-    return { deleted: page.length, isDone: effects.length <= limit };
   }
 }

@@ -5,7 +5,6 @@ import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
 import { Blobs } from "../../src/component/blob";
-import { Retention } from "../../src/component/retention";
 import { bytesHash } from "../../src/lib/hash";
 import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
@@ -19,34 +18,16 @@ vi.mock("../../src/contract/generated", async (actual) => ({
 
 const views: Address = { table: "documents", rowId: "documents:retained", field: "views" };
 
-type Reason = "restore" | "export" | "read";
+type Reason = "export" | "read";
 
 async function add(host: Host) {
   await host.edit(views, "count", (editor) => editor.add({ delta: 1n }));
 }
 
-/** Bump the field to a new epoch as a restore does, leaving the epoch's history behind it. */
-async function rotate(host: Host) {
-  await host.convex.run(async (ctx) => {
-    const fieldId = await host.fieldIdIn(ctx, views);
-    const field = await ctx.db.get(fieldId);
-    if (field === null) throw new Error("field missing");
-    await ctx.db.patch(fieldId, { epoch: field.epoch + 1 });
-    await new Retention(ctx).retire(fieldId, field.epoch);
-  });
-}
-
-async function hold(
-  host: Host,
-  reason: Reason,
-  epoch: number,
-  checkpointId?: Id<"checkpoints">,
-  ttlMs = 60_000,
-) {
+async function hold(host: Host, reason: Reason, checkpointId?: Id<"checkpoints">, ttlMs = 60_000) {
   const fieldId = await host.fieldId(views);
   return await host.convex.mutation(internal.protocol.hold, {
     fieldId,
-    epoch,
     reason,
     ...(checkpointId === undefined ? {} : { checkpointId }),
     ttlMs,
@@ -60,52 +41,42 @@ async function collect(host: Host, limit = 1024) {
 
 const LIMITS = [1, 2, 3, 5, 8, 64] as const;
 
-type Snapshot = Map<number, { effects: string[]; groups: string[]; checkpoints: string[] }>;
+type Snapshot = { effects: string[]; groups: string[]; checkpoints: string[] };
 
 type Held = {
   id: Id<"holds">;
-  epoch: number;
   checkpointId?: Id<"checkpoints">;
   live: boolean;
   kept: Snapshot;
 };
 
 /**
- * Drawn growth, folds, epoch rotations, holds live and expired, releases, scheduled passes and
- * collection slices of drawn limits on one field; a fold over a held checkpoint spanning several
- * chunks stands its blob on the held one as a base.
+ * Drawn growth, folds, holds live and expired, releases, scheduled passes and collection slices of
+ * drawn limits on one field; a fold over a held checkpoint spanning several chunks stands its blob
+ * on the held one as a base.
  */
 class Retained {
   readonly host = new Host();
-  epoch = 0;
-  readonly adds = new Map<number, number>();
+  adds = 0;
   readonly holds: Held[] = [];
-  readonly chunks = new Map<Id<"checkpoints">, { epoch: number; bytes: string[] }>();
+  readonly chunks = new Map<Id<"checkpoints">, { bytes: string[] }>();
   latest: Id<"checkpoints"> | undefined;
 
   constructor(readonly tc: hegel.TestCase) {}
 
   async snapshot(): Promise<Snapshot> {
-    const entries = await this.host.convex.run(async (ctx) => {
+    return await this.host.convex.run(async (ctx) => {
       const fieldId = await this.host.fieldIdIn(ctx, views);
-      const out: [number, { effects: string[]; groups: string[]; checkpoints: string[] }][] = [];
-      for (let epoch = 0; epoch <= this.epoch; epoch += 1) {
-        const ids = async (table: "effects" | "groups" | "checkpoints") =>
-          (await ctx.db.query(table).collect())
-            .filter((row) => row.fieldId === fieldId && row.epoch === epoch)
-            .map((row) => String(row._id));
-        out.push([
-          epoch,
-          {
-            effects: await ids("effects"),
-            groups: await ids("groups"),
-            checkpoints: await ids("checkpoints"),
-          },
-        ]);
-      }
-      return out;
+      const ids = async (table: "effects" | "groups" | "checkpoints") =>
+        (await ctx.db.query(table).collect())
+          .filter((row) => row.fieldId === fieldId)
+          .map((row) => String(row._id));
+      return {
+        effects: await ids("effects"),
+        groups: await ids("groups"),
+        checkpoints: await ids("checkpoints"),
+      };
     });
-    return new Map(entries);
   }
 
   async grow(fold = false, counts: readonly number[] = [1, 7, 32]) {
@@ -113,17 +84,15 @@ class Retained {
     for (let each = 0; each < count; each += 1) {
       await add(this.host);
     }
-    this.adds.set(this.epoch, (this.adds.get(this.epoch) ?? 0) + count);
+    this.adds += count;
     await this.host.folds();
     // A fold is due only every few groups; one run off that cadence folds whatever tail is left.
-    if (fold || this.tc.draw(gs.booleans())) await this.host.fold(views, this.epoch);
+    if (fold || this.tc.draw(gs.booleans())) await this.host.fold(views);
     const known = await this.host.convex.run(async (ctx) => {
       const fieldId = await this.host.fieldIdIn(ctx, views);
       const rows = await ctx.db
         .query("checkpoints")
-        .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-          q.eq("fieldId", fieldId).eq("epoch", this.epoch),
-        )
+        .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
         .collect();
       return await Promise.all(
         rows.map(async (row) => ({
@@ -137,36 +106,25 @@ class Retained {
       );
     });
     for (const { id, bytes } of known) {
-      if (!this.chunks.has(id)) this.chunks.set(id, { epoch: this.epoch, bytes });
+      if (!this.chunks.has(id)) this.chunks.set(id, { bytes });
     }
     this.latest = known.at(-1)?.id ?? this.latest;
   }
 
-  async rotate() {
-    if (!this.adds.has(this.epoch)) return;
-    await rotate(this.host);
-    this.epoch += 1;
-    this.latest = undefined;
-  }
-
   async hold(reader = false) {
-    if (this.adds.size === 0) return;
-    const epoch = reader
-      ? this.epoch
-      : this.tc.draw(gs.integers({ minValue: 0, maxValue: this.epoch }));
-    const named = [...this.chunks].filter(([, known]) => known.epoch === epoch).map(([id]) => id);
+    if (this.adds === 0) return;
+    const named = [...this.chunks.keys()];
     const kept = await this.snapshot();
     const checkpointId =
       !reader && named.length > 0 && this.tc.draw(gs.booleans())
         ? this.tc.draw(gs.sampledFrom(named))
         : undefined;
-    if (checkpointId !== undefined && !kept.get(epoch)?.checkpoints.includes(checkpointId)) return;
+    if (checkpointId !== undefined && !kept.checkpoints.includes(checkpointId)) return;
     const live = reader || this.tc.draw(gs.booleans());
-    const reason = this.tc.draw(gs.sampledFrom(["restore", "export", "read"] as const));
-    const id = await hold(this.host, reason, epoch, checkpointId, live ? 3_600_000 : -1);
+    const reason = this.tc.draw(gs.sampledFrom(["export", "read"] as const));
+    const id = await hold(this.host, reason, checkpointId, live ? 3_600_000 : -1);
     this.holds.push({
       id,
-      epoch,
       ...(checkpointId === undefined ? {} : { checkpointId }),
       live,
       kept,
@@ -174,8 +132,8 @@ class Retained {
   }
 
   /**
-   * A reader holds the current epoch while folds run under it, so each fold stands its blob on the
-   * held one; once released, collection takes a superseded blob another fold stepped past, in slices.
+   * A reader holds the field while folds run under it, so each fold stands its blob on the held
+   * one; once released, collection takes a superseded blob another fold stepped past, in slices.
    */
   async read() {
     await this.hold(true);
@@ -193,7 +151,7 @@ class Retained {
   }
 
   async collect() {
-    if (this.adds.size === 0) return;
+    if (this.adds === 0) return;
     const limit = this.tc.draw(gs.sampledFrom(LIMITS));
     const collected = await collect(this.host, limit);
     expect(collected.deleted).toBeLessThanOrEqual(limit);
@@ -204,7 +162,6 @@ class Retained {
     for (const [id, known] of this.chunks) {
       const read = await this.host.convex.query(api.protocol.checkpointRead, {
         ...views,
-        epoch: known.epoch,
         checkpointId: id,
         cursor: null,
       });
@@ -216,29 +173,24 @@ class Retained {
   }
 
   async check() {
-    if (this.adds.size === 0) return;
+    if (this.adds === 0) return;
     const now = await this.snapshot();
-    const current = now.get(this.epoch);
-    expect(current?.effects).toHaveLength(this.adds.get(this.epoch) ?? 0);
-    expect(current?.groups).toHaveLength(this.adds.get(this.epoch) ?? 0);
-    if (this.latest !== undefined) expect(current?.checkpoints).toContain(this.latest);
+    expect(now.effects).toHaveLength(this.adds);
+    expect(now.groups).toHaveLength(this.adds);
+    if (this.latest !== undefined) expect(now.checkpoints).toContain(this.latest);
     for (const held of this.holds.filter((each) => each.live)) {
-      const at = now.get(held.epoch);
-      const then = held.kept.get(held.epoch);
       if (held.checkpointId !== undefined) {
-        expect(at?.checkpoints).toContain(held.checkpointId);
+        expect(now.checkpoints).toContain(held.checkpointId);
         continue;
       }
-      for (const table of ["effects", "groups", "checkpoints"] as const) {
-        expect(at?.[table]).toEqual(expect.arrayContaining(then?.[table] ?? []));
-      }
+      expect(now.checkpoints).toEqual(expect.arrayContaining(held.kept.checkpoints));
     }
     await this.reads();
   }
 
-  /** Once every hold is released and collection runs to its end, only the current epoch's log and newest checkpoint are left. */
+  /** Once every hold is released and collection runs to its end, only the log and newest checkpoint are left. */
   async drain() {
-    if (this.adds.size === 0) return;
+    if (this.adds === 0) return;
     for (const held of this.holds) {
       if (!held.live) continue;
       await this.host.convex.mutation(internal.protocol.release, { holdId: held.id });
@@ -259,44 +211,25 @@ class Retained {
       invalidated: [],
     });
     const now = await this.snapshot();
-    for (const [epoch, held] of now) {
-      if (epoch === this.epoch) {
-        expect(held.effects).toHaveLength(this.adds.get(epoch) ?? 0);
-        expect(held.groups).toHaveLength(this.adds.get(epoch) ?? 0);
-        expect(held.checkpoints).toEqual(this.latest === undefined ? [] : [this.latest]);
-      } else {
-        expect(held).toEqual({ effects: [], groups: [], checkpoints: [] });
-      }
-    }
+    expect(now.effects).toHaveLength(this.adds);
+    expect(now.groups).toHaveLength(this.adds);
+    expect(now.checkpoints).toEqual(this.latest === undefined ? [] : [this.latest]);
     await this.reads();
   }
 }
 
 describe("history retention under holds", () => {
-  test("under drawn growth, folds, rotations, holds, folds under a reader, releases, passes and collection slices, nothing an unexpired hold names and nothing of the current epoch but superseded checkpoints is collected, every checkpoint reads whole or stale, and slices of any limit reach one end state", async () => {
+  test("under drawn growth, folds, holds, folds under a reader, releases, passes and collection slices, nothing an unexpired hold names and nothing but superseded checkpoints is collected, every checkpoint reads whole or stale, and slices of any limit reach one end state", async () => {
     await hegel.testAsync(async (tc) => {
       const run = new Retained(tc);
       await run.grow();
       const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 10 }));
       for (let step = 0; step < steps; step += 1) {
         switch (
-          tc.draw(
-            gs.sampledFrom([
-              "grow",
-              "rotate",
-              "hold",
-              "read",
-              "release",
-              "pass",
-              "collect",
-            ] as const),
-          )
+          tc.draw(gs.sampledFrom(["grow", "hold", "read", "release", "pass", "collect"] as const))
         ) {
           case "grow":
             await run.grow();
-            break;
-          case "rotate":
-            await run.rotate();
             break;
           case "hold":
             await run.hold();

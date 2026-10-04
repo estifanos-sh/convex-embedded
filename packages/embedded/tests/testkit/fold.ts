@@ -33,7 +33,7 @@ export type Kind = (typeof KINDS)[number];
 /** One device writing a field: groups of operations, each standing on everything it wrote. */
 export class Writer {
   readonly #actor: Uint8Array;
-  readonly #clock = new Clock(0n, UNSCOPED_LINEAGE);
+  readonly #clock = new Clock(UNSCOPED_LINEAGE);
   #counter = 0n;
 
   constructor(
@@ -57,7 +57,6 @@ export class Writer {
     const frame = new Frame(
       {
         groupId: this.id(0).subarray(0, 24),
-        epoch: 0n,
         authorContextRoot: unhex(this.#clock.root),
         authorContext: this.#clock.context.leaves,
       },
@@ -318,15 +317,13 @@ export async function unfolded(host: Host, at: Address): Promise<number> {
   return await host.convex.run(async (ctx) => {
     const [checkpoint] = await ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", 0),
-      )
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
       .order("desc")
       .take(1);
     const tail = await ctx.db
       .query("effects")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
-        const range = q.eq("fieldId", fieldId).eq("epoch", 0);
+      .withIndex("by_fieldid_and_appendcursor", (q) => {
+        const range = q.eq("fieldId", fieldId);
         const after = checkpoint?.throughCursor;
         return after === undefined ? range : range.gt("appendCursor", after);
       })
@@ -353,9 +350,7 @@ export async function equivalent(host: Host, at: Address, kind: MergeKind = "doc
   const effects = await host.convex.run(async (ctx) => {
     const [checkpoint] = await ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", 0),
-      )
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
       .order("desc")
       .take(1);
     const through = checkpoint?.throughCursor;
@@ -363,8 +358,8 @@ export async function equivalent(host: Host, at: Address, kind: MergeKind = "doc
     return (
       await ctx.db
         .query("effects")
-        .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-          q.eq("fieldId", fieldId).eq("epoch", 0).lte("appendCursor", through),
+        .withIndex("by_fieldid_and_appendcursor", (q) =>
+          q.eq("fieldId", fieldId).lte("appendCursor", through),
         )
         .collect()
     ).map((effect) => effect.bytes);
@@ -395,9 +390,7 @@ export async function drop(host: Host, at: Address): Promise<void> {
   await host.convex.run(async (ctx) => {
     const [checkpoint] = await ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", 0),
-      )
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
       .order("desc")
       .take(1);
     const field = await ctx.db.get("fields", fieldId);

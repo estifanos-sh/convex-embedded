@@ -53,9 +53,7 @@ export class GroupAuthor {
     if (
       header.groupId.length !== 24 ||
       header.groupId.subarray(0, 16).every((byte) => byte === 0) ||
-      header.authorContextRoot.length !== 32 ||
-      header.epoch < 0n ||
-      header.epoch > 0xffffffffffffffffn
+      header.authorContextRoot.length !== 32
     )
       refuse("invalidReference");
     this.header = structuredClone(header);

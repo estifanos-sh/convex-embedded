@@ -369,7 +369,6 @@ export interface MergeManifest {
   rowId: string;
   field: string;
   kind: MergeFieldKind;
-  epoch: number;
   version: number;
   frontier: Uint8Array;
   acceptedFrontier: Uint8Array;
@@ -389,7 +388,6 @@ export interface MergeReads {
 export interface MergeWriter {
   group: Uint8Array;
   lineage: Uint8Array;
-  epoch: number;
 }
 
 /** The merge slice a field handle authors and reads through. */

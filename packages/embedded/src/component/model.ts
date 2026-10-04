@@ -54,7 +54,6 @@ export const effectWireValidator = v.object({
 
 export const mergeCheckpointManifestValidator = v.object({
   id: v.string(),
-  epoch: v.number(),
   bytes: v.number(),
   hash: v.string(),
   throughCursor: v.string().optional(),
@@ -63,7 +62,7 @@ export const mergeCheckpointManifestValidator = v.object({
 /**
  * A field's manifest as a pull carries it. `lineage` is the field's canonical lineage key: the
  * key the deployment recorded first, which every replica scopes the field's identities by. A
- * `lazy` entry is a field the query did not disclose: epoch, kind, and lineage alone, so a
+ * `lazy` entry is a field the query did not disclose: kind and lineage alone, so a
  * replica can hold the field. `recent` is the newest applied effects,
  * so a replica only that far behind needs no history round trip; `after` is the cursor it follows.
  */
@@ -72,7 +71,6 @@ export const pullMergeValidator = v.object({
   rowId: v.string(),
   field: v.string(),
   kind: mergeKindValidator,
-  epoch: v.number(),
   lineage: v.string(),
   lazy: v.literal(true).optional(),
   checkpoint: mergeCheckpointManifestValidator.optional(),
@@ -111,7 +109,6 @@ export const writerRequestValidator = v.object({
 export const writerValidator = v.object({
   group: v.bytes(),
   lineage: v.bytes(),
-  epoch: v.number(),
 });
 
 /**
@@ -158,9 +155,7 @@ export const cutRequestValidator = v.object({
 export const cutValidator = v.object({
   value: v.any(),
   scalars: v.array(v.union(v.bytes(), v.null())),
-  structure: v.optional(
-    v.object({ table: v.any(), placements: v.any(), epoch: v.number(), lineage: v.bytes() }),
-  ),
+  structure: v.optional(v.object({ table: v.any(), placements: v.any(), lineage: v.bytes() })),
   /** The group's context predates the checkpoint: `value` is the field as it stands. */
   stale: v.optional(v.boolean()),
 });
@@ -179,21 +174,16 @@ export const arenaValidator = v.union(
   v.object({ finding: v.string() }),
 );
 
-export const retentionReasonValidator = v.union(
-  v.literal("restore"),
-  v.literal("export"),
-  v.literal("read"),
-);
+export const retentionReasonValidator = v.union(v.literal("export"), v.literal("read"));
 
 /** What one collection pass deleted, whether the field has more to collect, and what held it back. */
 export const collectedValidator = v.object({
   deleted: v.number(),
   isDone: v.boolean(),
-  /** The checkpoints this call deleted: the read tokens it invalidated, in epoch then cursor order. */
+  /** The checkpoints this call deleted: the read tokens it invalidated, in cursor order. */
   invalidated: v.array(v.id("checkpoints")),
   held: v.array(
     v.object({
-      epoch: v.number(),
       reason: retentionReasonValidator,
       checkpointId: v.id("checkpoints").optional(),
     }),
@@ -291,7 +281,6 @@ export const commitRequestValidator = v.union(
         table: v.string(),
         rowId: v.string(),
         field: v.string(),
-        epoch: v.number(),
         cursor: v.string().optional(),
         genesis: v.boolean(),
       }),

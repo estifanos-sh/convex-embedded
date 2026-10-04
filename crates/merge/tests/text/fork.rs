@@ -16,7 +16,6 @@ fn group(
         id: format!("{actor}:{counter}"),
         actor_id: actor.to_owned(),
         counter: counter.to_string(),
-        epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
         witness: merge::witness::Witness::default(),
@@ -50,13 +49,10 @@ fn scalar(offset: usize) -> String {
 }
 
 fn engine() -> Engine {
-    Engine::new(
-        "1",
-        &[Container {
-            id: "text".to_owned(),
-            kind: ContainerKind::Text,
-        }],
-    )
+    Engine::new(&[Container {
+        id: "text".to_owned(),
+        kind: ContainerKind::Text,
+    }])
     .expect("engine opens")
 }
 

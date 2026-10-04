@@ -153,9 +153,9 @@ class Run {
 
   static async open(tc: hegel.TestCase) {
     return new Run(tc, {
-      count: await hostedWriter(fields.count, 0),
-      set: await hostedWriter(fields.set, 0),
-      text: await hostedWriter(fields.text, 0),
+      count: await hostedWriter(fields.count),
+      set: await hostedWriter(fields.set),
+      text: await hostedWriter(fields.text),
     });
   }
 
@@ -210,7 +210,6 @@ class Run {
     const latest = await this.host.convex.run((ctx) => this.#latest(ctx, step.kind));
     if (latest === undefined) throw new Error("a job's write authored no group");
     const authored = Frame.decode(new Uint8Array(latest));
-    expect(authored.epoch).toBe(0n);
     expect(hex(authored.groupId)).toBe(
       hex(groupId(unhex(hosted), BigInt(this.model.counters[step.kind]))),
     );
@@ -319,9 +318,7 @@ class Run {
         if (found === null) continue;
         const groups = await ctx.db
           .query("groups")
-          .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-            q.eq("fieldId", found._id).eq("epoch", 0),
-          )
+          .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", found._id))
           .collect();
         out[kind] = {
           value: (await new Fields(ctx).fold(found)).engine.materialize(kind),
@@ -349,7 +346,7 @@ class Run {
 }
 
 describe("a mutation no device ran edits as the field's hosted writer", () => {
-  test("under drawn jobs, refusals, stale snapshots and device pushes, a job's patch authors only as its epoch's hosted writer, one group per changed field at the writer's next counter, lands with its row writes or not at all, spends no counter on a refusal or an unchanged value, never forks its chain, and converges with device groups", async () => {
+  test("under drawn jobs, refusals, stale snapshots and device pushes, a job's patch authors only as its field's hosted writer, one group per changed field at the writer's next counter, lands with its row writes or not at all, spends no counter on a refusal or an unchanged value, never forks its chain, and converges with device groups", async () => {
     await hegel.testAsync(async (tc) => {
       const run = await Run.open(tc);
       const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 12 }));

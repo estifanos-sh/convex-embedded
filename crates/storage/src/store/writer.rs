@@ -16,9 +16,8 @@ impl Txn<'_> {
     pub(super) fn merge_writer_state_read(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
     ) -> Result<Option<MergeWriterState>, StorageError> {
-        let key = MergeWriterState::key(&self.identity_key.read(), at, epoch);
+        let key = MergeWriterState::key(&self.identity_key.read(), at);
         if let Some(reserved) = self.store().merge_writer_reserved.lock().get(&key) {
             return Ok(Some(reserved.clone()));
         }
@@ -34,12 +33,11 @@ impl Txn<'_> {
     pub(super) fn merge_writer_state_persist(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         payload: &[u8],
     ) -> Result<(), StorageError> {
         let identity_key = self.identity_key.read();
-        let key = MergeWriterState::key(&identity_key, at, epoch);
-        let Some(mut state) = self.merge_writer_state_read(at, epoch)? else {
+        let key = MergeWriterState::key(&identity_key, at);
+        let Some(mut state) = self.merge_writer_state_read(at)? else {
             return Ok(());
         };
         let Ok(group) = merge::decode_group(payload) else {
@@ -68,11 +66,10 @@ impl Txn<'_> {
     pub(super) fn merge_writer_state_write(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         state: &MergeWriterState,
     ) -> Result<(), StorageError> {
         let identity_key = self.identity_key.read();
-        let key = MergeWriterState::key(&identity_key, at, epoch);
+        let key = MergeWriterState::key(&identity_key, at);
         self.write_bootstrap(&key, &state.encode())?;
         self.write_bootstrap(
             &MergeWriterState::binding(&identity_key, &state.actor),
@@ -95,14 +92,9 @@ impl Txn<'_> {
             .push((key, previous));
     }
 
-    pub(super) fn merge_writer_rotate(
-        &self,
-        at: &FieldAt<'_>,
-        epoch: i64,
-    ) -> Result<(), StorageError> {
+    pub(super) fn merge_writer_rotate(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
         self.merge_writer_state_write(
             at,
-            epoch,
             &MergeWriterState {
                 actor: MergeWriterState::actor()?,
                 next_counter: Some(0),
@@ -110,16 +102,14 @@ impl Txn<'_> {
         )
     }
 
-    /// Whether the active identity partition bound `actor_id` to a field other than `at` at
-    /// `epoch`. An actor writes exactly one field, so its groups belong to that field alone.
+    /// Whether the active identity partition bound `actor_id` to a field other than `at`. An actor writes exactly one field, so its groups belong to that field alone.
     pub(super) fn merge_actor_bound_elsewhere(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         actor_id: &str,
     ) -> Result<bool, StorageError> {
         let identity_key = self.identity_key.read();
-        let key = MergeWriterState::key(&identity_key, at, epoch);
+        let key = MergeWriterState::key(&identity_key, at);
         if self
             .store()
             .merge_writer_reserved
@@ -143,10 +133,9 @@ impl Txn<'_> {
     pub(super) fn merge_actor_bind(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         actor_id: &str,
     ) -> Result<(), StorageError> {
-        if self.merge_actor_bound_elsewhere(at, epoch, actor_id)? {
+        if self.merge_actor_bound_elsewhere(at, actor_id)? {
             return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
         }
         let Some(actor) = crate::field::actor_id_bytes(actor_id) else {
@@ -155,7 +144,7 @@ impl Txn<'_> {
         let identity_key = self.identity_key.read();
         let binding = MergeWriterState::binding(&identity_key, &actor);
         if self.bootstrap_read(&binding)?.is_none() {
-            let key = MergeWriterState::key(&identity_key, at, epoch);
+            let key = MergeWriterState::key(&identity_key, at);
             self.write_bootstrap(&binding, key.as_bytes())?;
         }
         Ok(())
@@ -174,18 +163,17 @@ impl Txn<'_> {
         at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
     ) -> Result<MergeWriterReservation, StorageError> {
-        let manifest = self.ensure_merge_manifest_for(at, kind)?;
-        self.merge_writer_reserve_at(at, manifest.epoch)
+        self.ensure_merge_manifest_for(at, kind)?;
+        self.merge_writer_reserve_at(at)
     }
 
-    /// The writer's next group at `epoch`, without writing the field's manifest: a field whose
+    /// The writer's next group, without writing the field's manifest: a field whose
     /// row holds a plain value keeps it unseeded until its first edit commits.
     pub(super) fn merge_writer_reserve_at(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
     ) -> Result<MergeWriterReservation, StorageError> {
-        let state = if let Some(state) = self.merge_writer_state_read(at, epoch)? {
+        let state = if let Some(state) = self.merge_writer_state_read(at)? {
             state
         } else {
             let state = MergeWriterState {
@@ -193,7 +181,7 @@ impl Txn<'_> {
                 next_counter: Some(0),
             };
             self.merge_writer_state_stage(
-                MergeWriterState::key(&self.identity_key.read(), at, epoch),
+                MergeWriterState::key(&self.identity_key.read(), at),
                 state.clone(),
             );
             state
@@ -202,11 +190,7 @@ impl Txn<'_> {
             StorageError::Unsatisfiable("merge actor counter exhausted".to_owned())
         })?;
         let actor_id = hex(&state.actor);
-        Ok(MergeWriterReservation {
-            actor_id,
-            counter,
-            epoch,
-        })
+        Ok(MergeWriterReservation { actor_id, counter })
     }
 
     pub(super) fn read_replica_for_identity(

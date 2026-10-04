@@ -22,7 +22,7 @@ import { Scratch } from "../testkit/scratch";
 /**
  * Long-offline divergence against a real deployment, the two clauses the storage workload
  * (`crates/storage/tests/field/divergence.rs`) cannot reach without one: a branch the
- * application's handler refuses partway, and a field restored offline into a new epoch.
+ * application's handler refuses partway, and a field restored offline beside concurrent edits.
  */
 
 const remoteUrl = fixtureRemoteUrl();
@@ -381,16 +381,15 @@ function spliced(title: string, splices: readonly Splice[]): string {
 }
 
 /**
- * The Epoch and Restore laws over a real deployment: device 0 saves the row (`rev:create`), then
- * goes offline, edits its title, restores the savepoint there (a new epoch of the title on the
- * device) and edits it again. Device 1 edits the title online meanwhile, and device 2 edits it
- * offline at the old epoch. Device 0 reconnects: its replay restores the savepoint on the
- * deployment, a new epoch there too, and its later edits stand on it, so the deployment, device 0
- * and device 1 converge on the savepoint with device 0's later edits. Device 2 reconnects behind
- * that epoch: each of its old-epoch edits is refused `foreignEpoch` and kept as its own `rejected`
- * revision on device 2 alone, and device 2 installs the new epoch and converges with the rest.
+ * The Restore law over a real deployment: device 0 saves the row (`rev:create`), then goes
+ * offline, edits its title, restores the savepoint there (a patch of the saved title over the
+ * field as it stands) and edits it again. Device 1 edits the title online meanwhile, and device 2
+ * edits it offline. Once both reconnect, the restore is a write like any other: it merges with
+ * every concurrent edit, so the deployment and every device converge on one title holding device
+ * 0's restored title with its later edits, and every edit of devices 1 and 2, and nothing is
+ * refused or archived.
  */
-test("a field restored offline reconnects into one epoch on the deployment and every device", async () => {
+test("a field restored offline merges with every concurrent edit on the deployment and every device", async () => {
   await hegel.testAsync(async (tc) => {
     const edit = gs.composite((tc) => {
       const index = tc.draw(gs.integers({ minValue: 0, maxValue: 4 }));
@@ -423,7 +422,7 @@ async function restored({
   behind: readonly string[];
 }): Promise<void> {
   const saved = "seed";
-  const slug = `epoch-${crypto.randomUUID()}`;
+  const slug = `restore-${crypto.randomUUID()}`;
   const fleet = new Fleet(3);
   try {
     await fleet.seed(slug, 1, saved);
@@ -478,53 +477,27 @@ async function restored({
     );
 
     await fleet.open(0, true);
-    const restored = title;
-    for (const device of ["hosted", 0, 1] as const)
-      await waitUntil(
-        () => fleet.read(device, 0),
-        (found) => found?.title === restored,
-        `the restored title with device 0's later edits on ${String(device)}`,
-        SETTLE,
-      );
-
     await fleet.open(2, true);
-    await fleet.converged(0, (found) => found?.title === restored, "the restored title");
-    const refused = await waitUntil(
-      async () =>
-        fleet.settled[2]?.filter((settled) => settled["function"] === "documents:retitle"),
-      (found) => found?.length === behind.length,
-      "device 2's settlements",
-      SETTLE,
-    );
-    expect(refused?.map(({ outcome, code, refusal }) => ({ outcome, code, refusal }))).toEqual(
-      behind.map(() => ({
-        outcome: "rejected",
-        code: "EMBEDDED_INADMISSIBLE",
-        refusal: "foreignEpoch",
-      })),
-    );
-    // Each refused edit is kept on its device as the row it wrote, and nowhere else.
-    const images = behind.map(
-      (_, edit) =>
-        behind
-          .slice(0, edit + 1)
-          .reverse()
-          .join("") + saved,
-    );
-    const kept = await waitUntil(
-      async () =>
-        (await fleet.revisions(2, 0)).filter((revision) => revision.origin === "rejected"),
-      (found) => found.length >= behind.length,
-      "device 2's rejected revisions",
+    // Each writer's scalars keep their order among themselves wherever the others' land.
+    const only = (text: string, alphabet: string) =>
+      Array.from(text)
+        .filter((char) => alphabet.includes(char))
+        .join("");
+    const merged = (found: Summary | undefined) =>
+      found !== undefined &&
+      only(found.title, "abseed") === only(title, "abseed") &&
+      only(found.title, "xy") === online.toReversed().join("") &&
+      only(found.title, "pq") === behind.toReversed().join("");
+    const hosted = await waitUntil(
+      () => fleet.read("hosted", 0),
+      merged,
+      "every edit merged on the deployment",
       SETTLE,
     ).catch(async (error: unknown) => {
       throw new Error(`${String(error)} ${await fleet.describe(0)}`);
     });
-    expect(
-      new Set(kept.map((revision) => Reflect.get(Object(Reflect.get(revision, "value")), "title"))),
-    ).toEqual(new Set(images));
-    expect(kept).toHaveLength(images.length);
-    for (const device of ["hosted", 0, 1] as const)
+    await fleet.converged(0, (found) => found?.title === hosted?.title, "the merged title");
+    for (const device of ["hosted", 0, 1, 2] as const)
       expect(
         (await fleet.revisions(device, 0)).filter((revision) => revision.origin === "rejected"),
         `rejected revisions on ${String(device)}`,

@@ -143,13 +143,7 @@ fn author(store: &EmbeddedStore, row: &str, commands: &Value) -> Vec<MergeWireOp
 }
 
 fn carried(bytes: &[u8]) -> RemoteMergeCheckpoint {
-    let bytes = storage::testkit::relineage(
-        &merge::checkpoint::Checkpoint::decode(bytes)
-            .unwrap()
-            .rekey(1)
-            .unwrap(),
-        [0x1c; 32],
-    );
+    let bytes = storage::testkit::relineage(bytes, [0x1c; 32]);
     RemoteMergeCheckpoint {
         hash: merge::bytes::hex(&Sha256::digest(&bytes)),
         bytes,
@@ -157,7 +151,7 @@ fn carried(bytes: &[u8]) -> RemoteMergeCheckpoint {
     }
 }
 
-/// The shared starting point, a deployment's fold at epoch 1: a body of "base", and a document
+/// The shared starting point, a deployment's fold: a body of "base", and a document
 /// whose `list` is an empty sequence and whose `tree` holds `SHARED` nodes at its top.
 fn base() -> (RemoteMergeCheckpoint, RemoteMergeCheckpoint) {
     let origin = store("divergence_origin.db");
@@ -247,7 +241,6 @@ fn change(
         document_id: SERVER.into(),
         field: field.into(),
         kind,
-        epoch: 1,
         lineage: [0x1c; 32],
         checkpoint: Some(checkpoint.clone()),
         effects: effects.to_vec(),
@@ -412,7 +405,7 @@ fn effects(ops: &[&MergeWireOp]) -> Vec<RemoteMergeEffect> {
 }
 
 /// One field as a device holds it: the value it renders, the checkpoint bytes its current state
-/// folds to, and every group it holds at its epoch.
+/// folds to, and every group it holds.
 struct Held {
     value: String,
     state: Vec<u8>,
@@ -422,7 +415,6 @@ struct Held {
 impl Held {
     fn read(store: &EmbeddedStore, row: &str, field: &str) -> Self {
         let at = FieldAt::new("issues", row, field);
-        let epoch = store.merge().manifest().read(&at).unwrap().unwrap().epoch;
         let value = store
             .merge()
             .value()
@@ -442,7 +434,7 @@ impl Held {
             let page = store
                 .merge()
                 .effect()
-                .list_after(&at, epoch, after.as_ref(), 256)
+                .list_after(&at, after.as_ref(), 256)
                 .unwrap();
             groups.extend(page.entries);
             if page.is_done {

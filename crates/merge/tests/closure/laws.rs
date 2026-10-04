@@ -16,11 +16,11 @@ use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader};
 const ACTORS: [[u8; 16]; 3] = [[0xa1; 16], [0xb2; 16], [0xc3; 16]];
 
 /// A group's actor, its cut as (actor, through counter, height) leaves, and whether its root is
-/// digested at another epoch.
+/// digested for another lineage.
 type Spec = (u8, Vec<(u8, u64, u64)>, bool);
 
 /// Each group is an actor's next counter over a drawn cut; a leaf names an actor, the counter it
-/// holds through, and that group's height, and a drawn epoch may bind the root elsewhere.
+/// holds through, and that group's height, and a drawn lineage may bind the root elsewhere.
 fn groups(tc: &TestCase) -> Vec<Group> {
     let specs: Vec<Spec> = tc.draw(
         gs::vecs(tuples!(
@@ -57,14 +57,12 @@ fn groups(tc: &TestCase) -> Vec<Group> {
                 .collect();
             let context: Vec<ActorClockLeaf> = context.into_values().collect();
             let scope = CausalScope {
-                lineage_key: [0; 32],
-                epoch: u64::from(foreign),
+                lineage_key: [u8::from(foreign); 32],
             };
             let header = GroupHeader {
                 lineage: [0; 32],
                 actor: ACTORS[who],
                 counter: counters[who],
-                epoch: 0,
                 context_root: context_digest(&scope, &actor_clock_root(&context).expect("clock")),
                 witness: merge::witness::Witness::full(&context),
             };
@@ -80,13 +78,10 @@ fn groups(tc: &TestCase) -> Vec<Group> {
 }
 
 fn engine() -> Engine {
-    Engine::new(
-        "0",
-        &[Container {
-            id: String::new(),
-            kind: ContainerKind::Map,
-        }],
-    )
+    Engine::new(&[Container {
+        id: String::new(),
+        kind: ContainerKind::Map,
+    }])
     .expect("engine")
 }
 

@@ -14,7 +14,6 @@ fn group(id: &str, dependencies: &[String], operation: Operation) -> Group {
         id: id.to_owned(),
         actor_id: actor.to_owned(),
         counter: counter.to_owned(),
-        epoch: "1".to_owned(),
         dependency_group_ids: dependencies.to_vec(),
         context_root: None,
         witness: merge::witness::Witness::default(),
@@ -25,13 +24,10 @@ fn group(id: &str, dependencies: &[String], operation: Operation) -> Group {
 /// Bytes one concurrent write allocates on a fork of an engine whose root container of `kind`
 /// holds `keys` entries.
 fn fork_write_bytes(kind: ContainerKind, keys: usize, write: &dyn Fn(&str) -> Operation) -> u64 {
-    let mut engine = merge::Engine::new(
-        "1",
-        &[Container {
-            id: "root".to_owned(),
-            kind,
-        }],
-    )
+    let mut engine = merge::Engine::new(&[Container {
+        id: "root".to_owned(),
+        kind,
+    }])
     .expect("engine");
     for index in 1..=keys {
         let dependencies = if index == 1 {

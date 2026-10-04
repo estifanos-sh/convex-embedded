@@ -121,24 +121,22 @@ export const SEED_ACTOR = "73656564000000000000000000000001";
 const HOSTED_ACTOR_PREFIX = "686f7374";
 
 /**
- * The hosted writer of one field epoch: the actor a job or bot authors under, since it has no
- * device. It is derived from the field address and epoch, so every job on a field shares one
- * actor and one context leaf. Its first four bytes spell `host` and its UUID version nibble is
- * zero, so no UUIDv4 a device draws is ever a hosted writer.
+ * The hosted writer of one field: the actor a job or bot authors under, since it has no device.
+ * It is derived from the field address, so every job on a field shares one actor and one context
+ * leaf. Its first four bytes spell `host` and its UUID version nibble is zero, so no UUIDv4 a
+ * device draws is ever a hosted writer.
  */
-export async function hostedWriter(
-  at: { table: string; rowId: string; field: string },
-  epoch: number,
-): Promise<string> {
-  const epochBytes = new Uint8Array(8);
-  new DataView(epochBytes.buffer).setBigUint64(0, BigInt(epoch));
+export async function hostedWriter(at: {
+  table: string;
+  rowId: string;
+  field: string;
+}): Promise<string> {
   const digest = await sha256(
     concat(
       domain.HOSTED_WRITER,
       framedText(at.table, 128),
       framedText(at.rowId, 128),
       framedText(at.field, 1024),
-      epochBytes,
     ),
   );
   const actor = concat(unhex(HOSTED_ACTOR_PREFIX), digest.subarray(0, ACTOR_BYTES - 4));

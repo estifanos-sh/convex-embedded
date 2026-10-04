@@ -91,7 +91,6 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
     const common = { runtime, functionName: "documents:list", args: { owner } };
     const row = `documents:${tc.draw(word())}`;
     const cursor = tc.draw(gs.oneOf(gs.just(null), word()));
-    const epoch = tc.draw(safe());
     const entry = (count: number) =>
       Array.from({ length: count }, (_, index) => ({
         effectId: `effect:${index}`,
@@ -101,7 +100,6 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       }));
     const checkpoint = {
       id: tc.draw(word()),
-      epoch,
       throughCursor: tc.draw(word()),
       bytes: tc.draw(safe()),
       hash: tc.draw(word()),
@@ -168,7 +166,7 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       }),
       "another contract",
     ).toBe(true);
-    const place = { table: "documents", rowId: row, field: "body", epoch, cursor };
+    const place = { table: "documents", rowId: row, field: "body", cursor };
     await answered(
       "checkpoint",
       pull(
@@ -243,7 +241,6 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
               field: "body",
               kind: "text",
               paged: false,
-              epoch,
               payload: { $bytes: Buffer.from(payload).toString("base64") },
               hash: sha256Bytes(payload),
               intent: { op: "splice", index: 0, delete: 0, insert: tc.draw(word()) },

@@ -788,7 +788,6 @@ export function drawManifest(tc: TestCase): Manifest {
   const $rowId = tc.draw(TEXT);
   const $field = tc.draw(TEXT);
   const $kind = drawMergeFieldKind(tc);
-  const $epoch = tc.draw(SAFE);
   const $version = tc.draw(SAFE);
   const $frontier = Uint8Array.from(tc.draw(BYTES));
   const $acceptedFrontier = Uint8Array.from(tc.draw(BYTES));
@@ -800,7 +799,6 @@ export function drawManifest(tc: TestCase): Manifest {
     rowId: $rowId,
     field: $field,
     kind: $kind,
-    epoch: $epoch,
     version: $version,
     frontier: $frontier,
     acceptedFrontier: $acceptedFrontier,
@@ -858,8 +856,7 @@ export function drawAuthorRequest(tc: TestCase): AuthorRequest {
 export function drawFieldWriter(tc: TestCase): FieldWriter {
   const $group = Uint8Array.from(tc.draw(BYTES));
   const $lineage = Uint8Array.from(tc.draw(BYTES));
-  const $epoch = tc.draw(SAFE);
-  const result: FieldWriter = { group: $group, lineage: $lineage, epoch: $epoch };
+  const result: FieldWriter = { group: $group, lineage: $lineage };
   return result;
 }
 export function drawLedgerDelete(tc: TestCase): LedgerDelete {

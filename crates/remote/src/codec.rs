@@ -25,7 +25,7 @@ impl Number {
     /// A count as the double the wire carries; every count here is far below 2^53.
     #[expect(
         clippy::cast_precision_loss,
-        reason = "ordinals, epochs, byte sizes, and milliseconds all sit far below 2^53"
+        reason = "ordinals, byte sizes, and milliseconds all sit far below 2^53"
     )]
     #[must_use]
     pub fn encode(value: i64) -> f64 {
@@ -173,7 +173,7 @@ impl Text {
     }
 }
 
-/// A field-epoch actor identity: 32 lowercase hex digits, nonzero.
+/// A field writer's actor identity: 32 lowercase hex digits, nonzero.
 pub(crate) struct ActorId;
 
 impl ActorId {

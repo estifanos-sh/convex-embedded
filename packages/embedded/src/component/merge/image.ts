@@ -1,4 +1,4 @@
-import { u64be, vu32, vu64 } from "../../merge/bytes";
+import { vu32, vu64 } from "../../merge/bytes";
 import { decodeScalarText, ROOT } from "../../merge/frame";
 import { compareBytes, concat, unhex } from "../../merge/identity";
 import { Held } from "./held";
@@ -101,7 +101,6 @@ export class Image {
    * every context those facts stand on and those tries' nodes.
    */
   static async encode(args: {
-    readonly epoch: bigint;
     readonly lineage: Uint8Array;
     readonly root: string;
     readonly read: TreeRead;
@@ -157,7 +156,6 @@ export class Image {
     const facts = args.facts.toSorted((left, right) => compareBytes(left.actor, right.actor));
     return concat(
       Uint8Array.of(IMAGE_TAG),
-      u64be(args.epoch),
       args.lineage,
       Image.#facts(facts),
       Image.#contexts(args.contexts),

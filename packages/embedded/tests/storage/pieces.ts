@@ -18,10 +18,10 @@ const WRITERS = [unhex("ab".repeat(16)), unhex("cd".repeat(16)), unhex("ef".repe
  * placed, and the same groups replayed by the engine.
  */
 class Field {
-  readonly #clock = new Clock(0n, new Uint8Array(32));
+  readonly #clock = new Clock(new Uint8Array(32));
   readonly #pages = new Map<string, ArrayBuffer>();
   readonly #order = new Map<string, ArrayBuffer>();
-  readonly #engine = new FieldEngine(0n);
+  readonly #engine = new FieldEngine();
   readonly #counters = WRITERS.map(() => 0n);
   #root = Tree.empty;
   #folded = 0;
@@ -56,7 +56,6 @@ class Field {
     const frame = new Frame(
       {
         groupId: groupId(actor, counter),
-        epoch: 0n,
         authorContextRoot: unhex(this.#clock.root),
         witness: this.#clock.witness(hex(actor)),
       },

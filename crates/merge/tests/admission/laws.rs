@@ -48,13 +48,11 @@ fn group(
     let context: Vec<ActorClockLeaf> = by_actor.into_values().collect();
     let scope = CausalScope {
         lineage_key: [0; 32],
-        epoch: 1,
     };
     let header = GroupHeader {
         lineage: [0; 32],
         actor,
         counter,
-        epoch: 1,
         context_root: context_digest(&scope, &actor_clock_root(&context).expect("clock")),
         witness: merge::witness::Witness::full(&context),
     };
@@ -62,13 +60,10 @@ fn group(
 }
 
 fn engine(kind: ContainerKind) -> Engine {
-    Engine::new(
-        "1",
-        &[Container {
-            id: String::new(),
-            kind,
-        }],
-    )
+    Engine::new(&[Container {
+        id: String::new(),
+        kind,
+    }])
     .expect("engine")
 }
 
@@ -241,7 +236,7 @@ fn a_self_leaf_is_self_dependency_whatever_else_the_context_names() {
 
 /// A refusal claims no identity: a forgery of a group id refused on arrival leaves the genuine
 /// group with that id to be judged on its own bytes (the shrunk parity history: one group, a copy
-/// of it at another epoch delivered first).
+/// of it for another field delivered first).
 #[test]
 fn a_refused_forgery_claims_no_identity() {
     let operations = [AuthoredOperation::MapAssign {
@@ -251,9 +246,9 @@ fn a_refused_forgery_claims_no_identity() {
     }];
     let genuine = group(A, 0, &[], &operations);
     let mut forged = genuine.clone();
-    forged.epoch = "2".to_owned();
+    forged.lineage = forged.lineage.map(|byte| !byte);
     let mut engine = engine(ContainerKind::Map);
-    assert_eq!(verdict(&mut engine, &forged), Some(Refusal::ForeignEpoch));
+    assert_eq!(verdict(&mut engine, &forged), Some(Refusal::ForeignField));
     assert_eq!(verdict(&mut engine, &genuine), None);
     assert!(engine.applied(&genuine.id));
 }

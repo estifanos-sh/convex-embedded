@@ -35,13 +35,12 @@ export class Writer {
     this.#fields = new Fields(ctx);
   }
 
-  /** The group the writer authors next, and the field and epoch its identities name. */
-  async scope(at: At): Promise<{ group: ArrayBuffer; lineage: ArrayBuffer; epoch: number }> {
+  /** The group the writer authors next, and the field its identities name. */
+  async scope(at: At): Promise<{ group: ArrayBuffer; lineage: ArrayBuffer }> {
     const next = await this.next(at);
     return {
       group: groupId(next.actor, next.counter).slice().buffer,
       lineage: next.lineage.slice().buffer,
-      epoch: next.epoch,
     };
   }
 
@@ -56,9 +55,7 @@ export class Writer {
     const named = container === null ? undefined : Token.decode(container);
     if (
       container !== null &&
-      (named?.kind !== "container" ||
-        compareBytes(named.scope.lineage, next.lineage) !== 0 ||
-        named.scope.epoch !== BigInt(next.epoch))
+      (named?.kind !== "container" || compareBytes(named.scope.lineage, next.lineage) !== 0)
     ) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A located container is not the field's.");
     }
@@ -86,7 +83,7 @@ export class Writer {
       plan,
       group,
       rootKind(at.kind),
-      { lineage: next.lineage, epoch: BigInt(next.epoch) },
+      { lineage: next.lineage },
       new Walk(this.ctx, next.found, next.tail),
     );
     const frame = FieldEngine.frame(
@@ -127,7 +124,6 @@ export class Writer {
     const partial = new Frame(
       {
         groupId: carried.groupId,
-        epoch: carried.epoch,
         authorContextRoot: unhex(carried.root),
         lineage: carried.lineage,
         witness: carried.witness,
@@ -153,15 +149,9 @@ export class Writer {
   ): Promise<Infer<typeof cutValidator>> {
     const frame = update === undefined ? undefined : Frame.decode(new Uint8Array(update));
     const found = await this.#fields.read(at);
-    // A group authored before a restore names the epoch the restore replaced.
-    if (found !== null && frame !== undefined && frame.epoch !== BigInt(found.epoch))
-      throw inadmissible("foreignEpoch");
     const structured = at.kind === "doc" || rich(shape);
     if (found === null) {
-      const engine = new FieldEngine(
-        frame?.epoch ?? 0n,
-        frame?.lineage ?? unhex(await this.#fields.canonical(at)),
-      );
+      const engine = new FieldEngine(frame?.lineage ?? unhex(await this.#fields.canonical(at)));
       return {
         value: engine.materialize(at.kind, shape),
         scalars: indexes.map(() => null),
@@ -170,7 +160,6 @@ export class Writer {
               structure: {
                 table: {},
                 placements: {},
-                epoch: Number(engine.epoch),
                 lineage: unhex(engine.lineage).slice().buffer,
               },
             }
@@ -217,7 +206,6 @@ export class Writer {
             structure: {
               table: structure.table,
               placements: structure.placements,
-              epoch: found.epoch,
               lineage: unhex(await this.#fields.canonical(found)).slice().buffer,
             },
           }
@@ -251,7 +239,6 @@ export class Writer {
             structure: {
               table: cut.table,
               placements: cut.placements,
-              epoch: Number(engine.epoch),
               lineage: unhex(engine.lineage).slice().buffer,
             },
           }
@@ -269,14 +256,12 @@ export class Writer {
       );
     }
     if (found?.detached) throw inadmissible("targetNotLive");
-    const epoch = found?.epoch ?? (await this.#fields.epoch(at)) ?? 0;
-    const actor = unhex(await hostedWriter(at, epoch));
+    const actor = unhex(await hostedWriter(at));
     const lineage = unhex(await this.#fields.canonical(found ?? at));
     const tail = found === null ? undefined : await this.#fields.tail(found);
-    const clock =
-      found === null ? new Clock(BigInt(epoch), lineage) : await this.#fields.clock(found, tail);
+    const clock = found === null ? new Clock(lineage) : await this.#fields.clock(found, tail);
     const held = clock.context.trie().get(actor);
     const counter = held === undefined ? 0n : held.counter + 1n;
-    return { found, epoch, actor, lineage, tail, clock, counter };
+    return { found, actor, lineage, tail, clock, counter };
   }
 }

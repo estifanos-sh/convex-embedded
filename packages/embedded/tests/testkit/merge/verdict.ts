@@ -147,10 +147,9 @@ async function pushed(
 }
 
 /**
- * The frames carried to epoch zero, where a fresh hosted or device field opens, as a restore
- * would carry them, and from the unscoped field they were drawn in to `lineage`, the field the
- * path delivers them to; a frame too short to name an epoch travels as it is, and a frame
- * authored for another field keeps naming it.
+ * The frames carried from the unscoped field they were drawn in to `lineage`, the field the path
+ * delivers them to; a frame authored for another field keeps naming it, and bytes that are not a
+ * frame travel as they are.
  */
 export function carried(
   { accepted, attempt }: Production,
@@ -159,12 +158,9 @@ export function carried(
   accepted: Uint8Array[];
   attempt: Uint8Array[];
 } {
-  const epoch = (frame: Uint8Array) =>
-    new DataView(frame.buffer, frame.byteOffset).getBigUint64(28);
-  const base = accepted.length > 0 ? epoch(unhex(first(accepted))) : 1n;
   // One carrier reads the accepted frames before the attempt, so each root resolves against them.
-  const carrier = new Carrier((each) => each - base);
-  const shift = (frame: Uint8Array) => (frame.length >= 36 ? carrier.frame(frame, lineage) : frame);
+  const carrier = new Carrier();
+  const shift = (frame: Uint8Array) => carrier.frame(frame, lineage);
   return { accepted: bytes(accepted).map(shift), attempt: bytes(attempt).map(shift) };
 }
 
@@ -179,12 +175,6 @@ export type Path = {
   readonly run: (production: Production) => Promise<Outcome | string>;
 };
 
-/** The epoch a field holding these frames is at: its first frame's. */
-const fieldEpoch = ({ accepted, attempt }: Production): bigint => {
-  const frame = unhex(first([...accepted, ...attempt]));
-  return frame.length >= 36 ? new DataView(frame.buffer, frame.byteOffset).getBigUint64(28) : 0n;
-};
-
 export const hostedPaths: readonly Path[] = [
   {
     name: "structural",
@@ -197,7 +187,7 @@ export const hostedPaths: readonly Path[] = [
     name: "import",
     async run(production) {
       const { field, accepted, attempt } = production;
-      const engine = new FieldEngine(fieldEpoch(production));
+      const engine = new FieldEngine();
       if (accepted.length > 0) engine.import(update(bytes(accepted)), field);
       const before = readable(() => engine.materialize(field));
       if ("error" in before) return `accepted prefix unreadable: ${before.error}`;
@@ -217,7 +207,7 @@ export const hostedPaths: readonly Path[] = [
     name: "checkpoint",
     async run(production) {
       const { field, accepted, attempt } = production;
-      const engine = new FieldEngine(fieldEpoch(production));
+      const engine = new FieldEngine();
       if (accepted.length > 0)
         engine.importCheckpoint(container(bytes(accepted)).buffer, undefined);
       const before = readable(() => engine.materialize(field));

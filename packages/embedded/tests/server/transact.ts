@@ -50,9 +50,7 @@ async function groups(host: Host, at: Address): Promise<number> {
     if (field === null) return 0;
     const rows = await ctx.db
       .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", field.epoch),
-      )
+      .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", field._id))
       .collect();
     return rows.length;
   });

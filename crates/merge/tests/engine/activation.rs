@@ -18,7 +18,6 @@ impl Writer {
             id: id.clone(),
             actor_id: merge::bytes::hex(&self.actor),
             counter: (self.counter - 1).to_string(),
-            epoch: "1".to_owned(),
             dependency_group_ids: Vec::new(),
             context_root: engine.context_root(),
             witness: engine.context_witness(&self.actor).unwrap_or_default(),
@@ -30,13 +29,10 @@ impl Writer {
 /// Children examined when `b`, which saw only the first paragraph, retracts a root key of a
 /// document of `blocks` paragraphs published under the root map.
 fn visits(blocks: usize) -> usize {
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: "root".to_owned(),
-            kind: ContainerKind::Map,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: "root".to_owned(),
+        kind: ContainerKind::Map,
+    }])
     .expect("engine");
     let mut a = Writer {
         actor: [0xaa; 16],

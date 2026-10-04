@@ -112,7 +112,6 @@ fn request(kind: &str, input: &JsonValue) -> Result<JsonValue, String> {
                 text(input, "rowId")?,
                 text(input, "field")?,
                 text(input, "checkpointId")?,
-                integer(input, "epoch")?,
                 cursor(),
             )
             .map_err(error)?,
@@ -125,7 +124,6 @@ fn request(kind: &str, input: &JsonValue) -> Result<JsonValue, String> {
                 text(input, "table")?,
                 text(input, "rowId")?,
                 text(input, "field")?,
-                integer(input, "epoch")?,
                 cursor(),
             )
             .map_err(error)?,

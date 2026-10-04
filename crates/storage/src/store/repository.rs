@@ -24,13 +24,9 @@ impl Txn<'_> {
         let Some(reference) = &manifest.checkpoint else {
             return Ok(None);
         };
-        let checkpoint = self
-            .merge_checkpoint_read(&manifest.at(), manifest.epoch)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "merge manifest references a missing checkpoint".to_owned(),
-                )
-            })?;
+        let checkpoint = self.merge_checkpoint_read(&manifest.at())?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge manifest references a missing checkpoint".to_owned())
+        })?;
         if checkpoint.kind != manifest.kind
             || checkpoint.hash != reference.hash
             || checkpoint.through_cursor != reference.through_cursor
@@ -61,9 +57,7 @@ impl Txn<'_> {
         // The stored reference was checked against its checkpoint when it was written; reading
         // the checkpoint again for every tail group made each import cost the field's history.
         if !existing.is_some_and(|existing| {
-            existing.checkpoint == manifest.checkpoint
-                && existing.epoch == manifest.epoch
-                && existing.kind == manifest.kind
+            existing.checkpoint == manifest.checkpoint && existing.kind == manifest.kind
         }) {
             self.merge_manifest_checkpoint(manifest)?;
         }
@@ -137,13 +131,13 @@ impl Txn<'_> {
         checkpoint: &crate::types::MergeCheckpoint,
     ) -> Result<bool, StorageError> {
         crate::types::MergeCheckpoint::decode(checkpoint)?;
-        if let Some(existing) = self.merge_checkpoint_read(&checkpoint.at(), checkpoint.epoch)? {
+        if let Some(existing) = self.merge_checkpoint_read(&checkpoint.at())? {
             if existing.matches(checkpoint) {
                 return Ok(false);
             }
             if existing.kind != checkpoint.kind {
                 return Err(StorageError::Unsatisfiable(
-                    "merge checkpoint kind is immutable within one epoch".to_owned(),
+                    "merge checkpoint kind is immutable".to_owned(),
                 ));
             }
             if !fold_advances(
@@ -151,29 +145,27 @@ impl Txn<'_> {
                 checkpoint.through_cursor.as_deref(),
             ) {
                 return Err(StorageError::Unsatisfiable(
-                    "merge checkpoint epoch is immutable unless its fold advances".to_owned(),
+                    "merge checkpoint is immutable unless its fold advances".to_owned(),
                 ));
             }
         }
         if let Some(manifest) = self.merge_manifest_read(&checkpoint.at())? {
-            if manifest.epoch == checkpoint.epoch {
-                if manifest.kind != checkpoint.kind {
+            if manifest.kind != checkpoint.kind {
+                return Err(StorageError::Unsatisfiable(
+                    "merge checkpoint kind does not match its manifest".to_owned(),
+                ));
+            }
+            if let Some(reference) = manifest.checkpoint {
+                if (reference.hash != checkpoint.hash
+                    || reference.through_cursor != checkpoint.through_cursor)
+                    && !fold_advances(
+                        reference.through_cursor.as_deref(),
+                        checkpoint.through_cursor.as_deref(),
+                    )
+                {
                     return Err(StorageError::Unsatisfiable(
-                        "merge checkpoint kind does not match its manifest epoch".to_owned(),
+                        "merge checkpoint would invalidate its manifest reference".to_owned(),
                     ));
-                }
-                if let Some(reference) = manifest.checkpoint {
-                    if (reference.hash != checkpoint.hash
-                        || reference.through_cursor != checkpoint.through_cursor)
-                        && !fold_advances(
-                            reference.through_cursor.as_deref(),
-                            checkpoint.through_cursor.as_deref(),
-                        )
-                    {
-                        return Err(StorageError::Unsatisfiable(
-                            "merge checkpoint would invalidate its manifest reference".to_owned(),
-                        ));
-                    }
                 }
             }
         }
@@ -185,19 +177,18 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// Keep beside the checkpoint stored at `at` and `epoch` what `field`, which stands on it, has
+    /// Keep beside the checkpoint stored at `at` what `field`, which stands on it, has
     /// learned since: a hydration installs the checkpoint and learns it again. Nothing when the
     /// field stands on no image or no checkpoint is stored.
     pub(super) fn merge_checkpoint_learn(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         field: &crate::field::MergeField,
     ) -> Result<(), StorageError> {
         let Some(learned) = field.learned() else {
             return Ok(());
         };
-        let Some(mut checkpoint) = self.merge_checkpoint_read(at, epoch)? else {
+        let Some(mut checkpoint) = self.merge_checkpoint_read(at)? else {
             return Ok(());
         };
         if checkpoint.learned == learned {
@@ -214,17 +205,11 @@ impl Txn<'_> {
     pub(super) fn merge_checkpoint_read(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
     ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
-        if epoch < 0 {
-            return Err(StorageError::Unsatisfiable(
-                "merge checkpoint epoch cannot be negative".to_owned(),
-            ));
-        }
         let identity = self.identity_key.read();
         let checkpoint = self
             .driver
-            .keys(&mut |keys| keys.checkpoint_read(Place::new(&identity, at), epoch))?;
+            .keys(&mut |keys| keys.checkpoint_read(Place::new(&identity, at)))?;
         if let Some(checkpoint) = &checkpoint {
             crate::types::MergeCheckpoint::decode(checkpoint)?;
         }
@@ -265,7 +250,6 @@ impl Txn<'_> {
             &mut doc,
             kind,
             crate::field::SEED_ACTOR_ID,
-            scope.epoch,
             None,
             &crate::types::MergeRepositoryIntentKind::Initializer {
                 value: seed,
@@ -343,14 +327,7 @@ impl Txn<'_> {
                 _ => (replica_id.to_owned(), None),
             };
             let _ = crate::field::apply_repository_intent(
-                &mut doc,
-                field.kind,
-                &actor,
-                u64::try_from(manifest.as_ref().map_or(0, |value| value.epoch)).map_err(|_| {
-                    StorageError::Unsatisfiable("merge manifest epoch is negative".to_owned())
-                })?,
-                counter,
-                &intent,
+                &mut doc, field.kind, &actor, counter, &intent,
             )?;
             wrote = true;
         }
@@ -380,18 +357,12 @@ impl Txn<'_> {
             // A pull discloses no lineage for a field without history whose canonical key is its
             // final key, so the first write records the key its groups name: a settlement that
             // rejects one reads it back.
-            let epoch = if let Some(epoch) = self.merge_lineage_epoch(at)? {
-                epoch
-            } else {
-                self.merge_lineage_ensure(at)?;
-                0
-            };
+            self.merge_lineage_ensure(at)?;
             let manifest = crate::types::MergeFieldManifest {
                 table: at.table.to_owned(),
                 row_id: at.row_id.to_owned(),
                 field: at.field.to_owned(),
                 kind,
-                epoch,
                 version: 1,
                 frontier: Vec::new(),
                 accepted_frontier: Vec::new(),
@@ -408,7 +379,7 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
-        let page = self.merge_effect_page_read(&manifest.at(), manifest.epoch, None, READ_CAP)?;
+        let page = self.merge_effect_page_read(&manifest.at(), None, READ_CAP)?;
         if !page.is_done {
             return Err(StorageError::Unsatisfiable(
                 "merge repository hydration exceeds its effect bound".to_owned(),
@@ -484,19 +455,15 @@ impl Txn<'_> {
         let mut ids = merge::hash::HashSet::default();
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.effects_pending(
-                Place::new(&identity, &manifest.at()),
-                manifest.epoch,
-                &mut |payload| {
-                    let group = merge::decode_group(payload).map_err(|error| {
-                        StorageError::Unsatisfiable(format!(
-                            "pending CRDT effect is not a canonical group: {error:?}"
-                        ))
-                    })?;
-                    ids.insert(group.id);
-                    Ok(true)
-                },
-            )
+            keys.effects_pending(Place::new(&identity, &manifest.at()), &mut |payload| {
+                let group = merge::decode_group(payload).map_err(|error| {
+                    StorageError::Unsatisfiable(format!(
+                        "pending CRDT effect is not a canonical group: {error:?}"
+                    ))
+                })?;
+                ids.insert(group.id);
+                Ok(true)
+            })
         })?;
         Ok(ids)
     }
@@ -557,14 +524,10 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let mut pending = false;
         self.driver.keys(&mut |keys| {
-            keys.effects_pending(
-                Place::new(&identity, &manifest.at()),
-                manifest.epoch,
-                &mut |_| {
-                    pending = true;
-                    Ok(false)
-                },
-            )
+            keys.effects_pending(Place::new(&identity, &manifest.at()), &mut |_| {
+                pending = true;
+                Ok(false)
+            })
         })?;
         Ok(pending)
     }

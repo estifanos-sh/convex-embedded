@@ -12,7 +12,6 @@ use storage::MergeFieldKind;
 use crate::HEAP;
 
 const ACTOR: [u8; 16] = [1; 16];
-const EPOCH: u64 = 7;
 
 #[derive(Debug, Clone, Copy)]
 struct Cost {
@@ -44,7 +43,7 @@ fn history(groups: u64) -> MergeField {
     let mut field = MergeField::default();
     for counter in 0..groups {
         field
-            .author_reserved(MergeFieldKind::Text, ACTOR, counter, EPOCH, &insert("x"))
+            .author_reserved(MergeFieldKind::Text, ACTOR, counter, &insert("x"))
             .expect("author committed history");
     }
     let _ = field.author_source();
@@ -55,7 +54,7 @@ fn history(groups: u64) -> MergeField {
 fn edit(field: &MergeField) -> (Cost, MergeField) {
     counted(|| {
         let mut fork = field.fork();
-        fork.author(MergeFieldKind::Text, ACTOR, EPOCH, &insert("z"))
+        fork.author(MergeFieldKind::Text, ACTOR, &insert("z"))
             .expect("author the speculative edit");
         fork
     })
@@ -116,7 +115,7 @@ fn a_fork_and_its_base_diverge_without_seeing_each_other() {
 
     let mut fork = base.fork();
     let edit = fork
-        .author(MergeFieldKind::Text, ACTOR, EPOCH, &insert("f"))
+        .author(MergeFieldKind::Text, ACTOR, &insert("f"))
         .expect("author into the fork");
     assert_eq!(base.checkpoint_bytes().unwrap(), held);
     assert_eq!(base.frontier(), frontier);
@@ -128,7 +127,7 @@ fn a_fork_and_its_base_diverge_without_seeing_each_other() {
 
     let mut sibling = base.fork();
     let other = sibling
-        .author(MergeFieldKind::Text, [2; 16], EPOCH, &insert("s"))
+        .author(MergeFieldKind::Text, [2; 16], &insert("s"))
         .expect("author into a sibling fork");
     assert!(!fork.holds(&other).expect("probe the fork"));
     assert_eq!(
@@ -139,7 +138,7 @@ fn a_fork_and_its_base_diverge_without_seeing_each_other() {
     let conflicting = {
         let mut rival = base.fork();
         rival
-            .author(MergeFieldKind::Text, ACTOR, EPOCH, &insert("r"))
+            .author(MergeFieldKind::Text, ACTOR, &insert("r"))
             .expect("author the rival edit under the same identity")
     };
     assert_ne!(conflicting, edit);
@@ -162,16 +161,16 @@ fn a_refused_update_on_a_fork_rolls_back_and_a_retry_commits() {
     let good = {
         let mut ahead = base.fork();
         ahead
-            .author(MergeFieldKind::Text, [2; 16], EPOCH, &insert("g"))
+            .author(MergeFieldKind::Text, [2; 16], &insert("g"))
             .expect("author the good edit")
     };
     let bad = {
         let mut ahead = base.fork();
         ahead
-            .author(MergeFieldKind::Text, ACTOR, EPOCH, &insert("b"))
+            .author(MergeFieldKind::Text, ACTOR, &insert("b"))
             .expect("author the edit whose identity the fork will hold")
     };
-    fork.author(MergeFieldKind::Text, ACTOR, EPOCH, &insert("c"))
+    fork.author(MergeFieldKind::Text, ACTOR, &insert("c"))
         .expect("author the edit that claims the identity first");
     let before = fork.checkpoint_bytes().unwrap();
     let frontier = fork.frontier();

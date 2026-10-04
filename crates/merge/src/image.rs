@@ -10,7 +10,7 @@
 //! coverage is settled) is not carried, so an image costs what the field holds and its writers,
 //! never its history. `packages/embedded/tests/testkit/merge/image.ts` writes it.
 //!
-//! `0x03 ‖ epoch u64 ‖ lineage 32 ‖ clock ‖ contexts ‖ nodes ‖ groups ‖ counts ‖ learned`, each
+//! `0x03 ‖ lineage 32 ‖ clock ‖ contexts ‖ nodes ‖ groups ‖ counts ‖ learned`, each
 //! list a minimal LEB128 count of its items:
 //!
 //! - clock: `actor 16 ‖ counter vu64 ‖ height vu64 ‖ (0x00 | 0x01 ‖ cut root 32)`, ascending actor;
@@ -84,7 +84,6 @@ pub struct Kept {
 /// A decoded image.
 #[derive(Clone, Debug)]
 pub struct Image<'a> {
-    pub epoch: u64,
     pub lineage: [u8; 32],
     pub clock: Vec<Fact>,
     pub contexts: Vec<([u8; 32], &'a [u8])>,
@@ -195,7 +194,6 @@ impl<'a> Image<'a> {
         if cursor.byte()? != IMAGE_TAG {
             return Err(WireError::UnknownTag);
         }
-        let epoch = u64::from_be_bytes(cursor.array()?);
         let lineage = cursor.array()?;
         let mut clock: Vec<Fact> = Vec::new();
         for _ in 0..cursor.count()? {
@@ -227,7 +225,7 @@ impl<'a> Image<'a> {
                 }
                 kept.push((ordinal, operation));
             }
-            let group = decode_kept(&id, epoch, lineage, &kept)?;
+            let group = decode_kept(&id, lineage, &kept)?;
             let windows = windows
                 .into_iter()
                 .map(|(ordinal, window)| (format!("{}:{ordinal}", group.id), window))
@@ -254,7 +252,6 @@ impl<'a> Image<'a> {
             return Err(WireError::TrailingBytes);
         }
         Ok(Self {
-            epoch,
             lineage,
             clock,
             contexts,
@@ -294,7 +291,6 @@ impl<'a> Image<'a> {
             }
         }
         let mut out = vec![IMAGE_TAG];
-        out.extend_from_slice(&self.epoch.to_be_bytes());
         out.extend_from_slice(&self.lineage);
         write_facts(&mut out, &self.clock);
         write_contexts(&mut out, &held_contexts);

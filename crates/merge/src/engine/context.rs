@@ -10,8 +10,8 @@
 //! A leaf's height is this engine's own placement of the group it names, so an author can only
 //! name work that exists, at the height every replica agrees on.
 //!
-//! The scope binds the epoch and the lineage the group's frame names, so a context proven for one
-//! field never resolves for another.
+//! The scope binds the lineage the group's frame names, so a context proven for one field never
+//! resolves for another.
 //!
 //! A context is also downward closed: every leaf's own context is below it, so one counter per
 //! actor names the author's whole causal past. The base is closed by construction (an interned
@@ -60,7 +60,6 @@ pub(super) enum Unresolved {
 #[derive(Clone)]
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct ContextClock {
-    epoch: u64,
     leaves: OrdMap<[u8; 16], ActorClockLeaf>,
     /// The height every applied group was placed at, by actor and counter.
     heights: HashMap<([u8; 16], u64), u64>,
@@ -94,12 +93,17 @@ pub(super) type Exported = (
     Option<([u8; 32], Vec<u8>, Vec<Vec<u8>>)>,
 );
 
+impl Default for ContextClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ContextClock {
     #[must_use]
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    pub(super) fn new(epoch: u64) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            epoch,
             leaves: OrdMap::new(),
             heights: HashMap::default(),
             cuts: HashMap::default(),
@@ -202,7 +206,6 @@ impl ContextClock {
     pub(super) const fn scope(&self, lineage: &[u8; 32]) -> CausalScope {
         CausalScope {
             lineage_key: *lineage,
-            epoch: self.epoch,
         }
     }
 
@@ -454,29 +457,20 @@ pub(super) struct Work {
 /// The root a group authored against an empty clock commits to: what a field's first group, and
 /// any group written before the author has applied anything, carries.
 #[must_use]
-pub fn empty_context_root(epoch: u64, lineage: &[u8; 32]) -> [u8; 32] {
-    ContextClock::new(epoch).current_root(lineage)
+pub fn empty_context_root(lineage: &[u8; 32]) -> [u8; 32] {
+    ContextClock::new().current_root(lineage)
 }
 
-/// Each group's context root digested for `lineage` (or the group's own) at `epoch` instead, for
-/// groups of one field and epoch in the order they were placed: what carrying a history into a
-/// restored epoch rewrites. A group's context is rebuilt from its witness against the groups
+/// Each group's context root digested for `lineage` (or the group's own) instead, for groups of
+/// one field in the order they were placed: what carrying a history into another lineage
+/// rewrites. A group's context is rebuilt from its witness against the groups
 /// before it, and must resolve to the root it carries, so a root its witness does not reproduce is
 /// refused, not laundered into one that resolves.
 pub fn rescoped_roots(
     groups: &[crate::protocol::Group],
     lineage: Option<[u8; 32]>,
-    epoch: u64,
 ) -> Result<Vec<[u8; 32]>, super::Refusal> {
-    let Some(first) = groups.first() else {
-        return Ok(Vec::new());
-    };
-    let mut clock = ContextClock::new(
-        first
-            .epoch
-            .parse()
-            .map_err(|_| super::Refusal::ForeignEpoch)?,
-    );
+    let mut clock = ContextClock::new();
     groups
         .iter()
         .map(|group| {
@@ -496,7 +490,6 @@ pub fn rescoped_roots(
             Ok(context_digest(
                 &CausalScope {
                     lineage_key: lineage.unwrap_or(group.lineage),
-                    epoch,
                 },
                 &context.tree.root(),
             ))

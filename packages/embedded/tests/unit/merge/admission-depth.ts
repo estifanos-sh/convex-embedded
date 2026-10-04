@@ -19,11 +19,11 @@ describe("a field value stays within a Convex value's nesting", () => {
     [16, "limitExceeded"],
     [63, "limitExceeded"],
   ] as const)("a group nesting %i maps below the root is %s", (levels, expected) => {
-    expect(verdict(new FieldEngine(0n), [ladder(levels)])).toBe(expected);
+    expect(verdict(new FieldEngine(), [ladder(levels)])).toBe(expected);
   });
 
   test("an object assigned into the deepest map may not nest past the bound", () => {
-    const engine = new FieldEngine(0n);
+    const engine = new FieldEngine();
     const chain = ladder(15);
     engine.import(chain.bytes.slice().buffer, "doc");
     const deepest = operationId(ACTOR, 0n, 28);
@@ -39,7 +39,7 @@ describe("a field value stays within a Convex value's nesting", () => {
   });
 
   test("a later group learns a container's depth from the group that created it", () => {
-    const engine = new FieldEngine(0n);
+    const engine = new FieldEngine();
     engine.import(ladder(15).bytes.slice().buffer, "doc");
     const deepest = operationId(ACTOR, 0n, 28);
     const nested = frame(

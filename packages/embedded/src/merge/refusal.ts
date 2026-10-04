@@ -46,7 +46,6 @@ export const ADMISSION_CODES = [
   "dependencyCycle",
   "duplicateIdentity",
   "emptyGroup",
-  "foreignEpoch",
   "foreignField",
   "intentMismatch",
   "invalidTextMarkRange",
@@ -81,13 +80,11 @@ export const ADMISSION_CODES = [
 export type AdmissionCode = (typeof ADMISSION_CODES)[number];
 
 /**
- * Why a token names nothing in the field and epoch it was spent in, as `crates/merge/src/token.rs`
- * spells it. A token is the caller's input, so it is refused as `EMBEDDED_INVALID_ARGUMENT`, never
- * as an admission verdict; `foreignEpoch` shares its spelling with the admission code for a group
- * of another epoch.
+ * Why a token names nothing in the field it was spent in, as `crates/merge/src/token.rs` spells
+ * it. A token is the caller's input, so it is refused as `EMBEDDED_INVALID_ARGUMENT`, never as an
+ * admission verdict.
  */
 export const TOKEN_CODES = [
-  "foreignEpoch",
   "scopeMismatch",
   "unknownGroup",
   "unknownIdentity",

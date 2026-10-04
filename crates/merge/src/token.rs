@@ -7,7 +7,7 @@ use crate::{
 
 const MAX_POSITION_TOKEN_BYTES: usize = 160;
 const GROUP_TOKEN_MAGIC: &[u8; 4] = b"CCGI";
-const GROUP_TOKEN_BYTES: usize = 68;
+const GROUP_TOKEN_BYTES: usize = 60;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,8 +44,7 @@ impl IdentityKind {
 
 /// Why a token does not name an identity, group or position of the scope it is spent in. A
 /// token is the caller's input, so its refusal is an invalid argument, never an admission
-/// verdict; `foreignEpoch` shares its spelling with the admission code for a group of another
-/// epoch.
+/// verdict.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TokenRefusal {
     /// Its key does not seal its bytes, or its bytes name no identity or position.
@@ -54,8 +53,6 @@ pub enum TokenRefusal {
     UnknownGroup,
     /// It was minted for another field's lineage, or a position for another container.
     ScopeMismatch,
-    /// It was minted at another epoch of this field.
-    ForeignEpoch,
     /// It names an identity or position of another kind.
     WrongIdentityKind,
 }
@@ -67,7 +64,6 @@ impl TokenRefusal {
             Self::UnknownIdentity => "unknownIdentity",
             Self::UnknownGroup => "unknownGroup",
             Self::ScopeMismatch => "scopeMismatch",
-            Self::ForeignEpoch => "foreignEpoch",
             Self::WrongIdentityKind => "wrongIdentityKind",
         }
     }
@@ -76,16 +72,14 @@ impl TokenRefusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupTokenValue {
     pub field_lineage_key: [u8; 32],
-    pub epoch: u64,
     pub raw_group_id: [u8; 24],
 }
 
 impl GroupTokenValue {
     #[must_use]
-    pub const fn new(field_lineage_key: [u8; 32], epoch: u64, group_id: &GroupId) -> Self {
+    pub const fn new(field_lineage_key: [u8; 32], group_id: &GroupId) -> Self {
         Self {
             field_lineage_key,
-            epoch,
             raw_group_id: *group_id.as_bytes(),
         }
     }
@@ -99,8 +93,7 @@ impl GroupTokenValue {
         let mut output = [0_u8; GROUP_TOKEN_BYTES];
         output[..4].copy_from_slice(GROUP_TOKEN_MAGIC);
         output[4..36].copy_from_slice(&self.field_lineage_key);
-        output[36..44].copy_from_slice(&self.epoch.to_be_bytes());
-        output[44..].copy_from_slice(group.as_bytes());
+        output[36..].copy_from_slice(group.as_bytes());
         Ok(output)
     }
 
@@ -113,8 +106,7 @@ impl GroupTokenValue {
         }
         let value = Self {
             field_lineage_key: bytes[4..36].try_into().map_err(|_| "lineage key")?,
-            epoch: u64::from_be_bytes(bytes[36..44].try_into().map_err(|_| "epoch")?),
-            raw_group_id: bytes[44..].try_into().map_err(|_| "group id")?,
+            raw_group_id: bytes[36..].try_into().map_err(|_| "group id")?,
         };
         value.encode()?;
         Ok(value)
@@ -131,7 +123,6 @@ impl GroupTokenValue {
 pub struct IdentityTokenValue {
     pub kind: IdentityKind,
     pub field_lineage_key: [u8; 32],
-    pub epoch: u64,
     pub raw_identity: [u8; 26],
 }
 
@@ -139,38 +130,34 @@ impl IdentityTokenValue {
     #[must_use]
     pub const fn new(
         field_lineage_key: [u8; 32],
-        epoch: u64,
         kind: IdentityKind,
         operation: &OperationId,
     ) -> Self {
         Self {
             kind,
             field_lineage_key,
-            epoch,
             raw_identity: *operation.as_bytes(),
         }
     }
 
-    pub fn encode(&self) -> Result<[u8; 67], String> {
+    pub fn encode(&self) -> Result<[u8; 59], String> {
         let identity =
             OperationId::decode(&self.raw_identity).map_err(|error| error.to_string())?;
-        let mut output = [0_u8; 67];
+        let mut output = [0_u8; 59];
         output[0] = self.kind.tag();
         output[1..33].copy_from_slice(&self.field_lineage_key);
-        output[33..41].copy_from_slice(&self.epoch.to_be_bytes());
-        output[41..].copy_from_slice(identity.as_bytes());
+        output[33..].copy_from_slice(identity.as_bytes());
         Ok(output)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() != 67 {
+        if bytes.len() != 59 {
             return Err("identity token has invalid width".to_owned());
         }
         let value = Self {
             kind: IdentityKind::decode(bytes[0])?,
             field_lineage_key: bytes[1..33].try_into().map_err(|_| "lineage key")?,
-            epoch: u64::from_be_bytes(bytes[33..41].try_into().map_err(|_| "epoch")?),
-            raw_identity: bytes[41..].try_into().map_err(|_| "raw identity")?,
+            raw_identity: bytes[33..].try_into().map_err(|_| "raw identity")?,
         };
         value.encode()?;
         Ok(value)
@@ -279,7 +266,6 @@ pub enum PositionAnchor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PositionTokenValue {
     pub field_lineage_key: [u8; 32],
-    pub epoch: u64,
     pub container: PositionContainer,
     pub kind: PositionKind,
     pub parent: Option<[u8; 26]>,
@@ -327,7 +313,6 @@ impl PositionTokenValue {
         self.check()?;
         let mut output = Vec::with_capacity(MAX_POSITION_TOKEN_BYTES);
         output.extend_from_slice(&self.field_lineage_key);
-        output.extend_from_slice(&self.epoch.to_be_bytes());
         match self.container {
             PositionContainer::Root => output.push(0),
             PositionContainer::Dynamic(identity) => {
@@ -386,7 +371,6 @@ impl PositionTokenValue {
             Ok::<_, String>(result)
         };
         let field_lineage_key = take(32)?.try_into().map_err(|_| "lineage key")?;
-        let epoch = u64::from_be_bytes(take(8)?.try_into().map_err(|_| "epoch")?);
         let container = match take(1)?[0] {
             0 => PositionContainer::Root,
             1 => PositionContainer::Dynamic(take(26)?.try_into().map_err(|_| "container")?),
@@ -424,7 +408,6 @@ impl PositionTokenValue {
         }
         let value = Self {
             field_lineage_key,
-            epoch,
             container,
             kind,
             parent,
@@ -445,15 +428,11 @@ impl PositionTokenValue {
     pub fn verify(
         &self,
         lineage_key: &[u8; 32],
-        epoch: u64,
         container: &PositionContainer,
         kind: PositionKind,
     ) -> Result<(), TokenRefusal> {
         if &self.field_lineage_key != lineage_key || &self.container != container {
             return Err(TokenRefusal::ScopeMismatch);
-        }
-        if self.epoch != epoch {
-            return Err(TokenRefusal::ForeignEpoch);
         }
         if self.kind != kind {
             return Err(TokenRefusal::WrongIdentityKind);

@@ -27,13 +27,10 @@ struct Forest {
 impl Forest {
     fn new() -> Self {
         Self {
-            engine: Engine::new(
-                "1",
-                &[Container {
-                    id: "tree".into(),
-                    kind: ContainerKind::Tree,
-                }],
-            )
+            engine: Engine::new(&[Container {
+                id: "tree".into(),
+                kind: ContainerKind::Tree,
+            }])
             .unwrap(),
             counter: 0,
             nodes: Vec::new(),
@@ -51,7 +48,6 @@ impl Forest {
                 id: id.clone(),
                 actor_id: ACTOR.into(),
                 counter: self.counter.to_string(),
-                epoch: "1".into(),
                 dependency_group_ids: previous.into_iter().collect(),
                 context_root: None,
                 witness: merge::witness::Witness::default(),

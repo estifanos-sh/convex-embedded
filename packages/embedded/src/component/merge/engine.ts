@@ -247,7 +247,6 @@ export class FieldEngine implements History {
    * rendered only once that work arrives.
    */
   #held = new Map<string, Entry>();
-  readonly #epoch: bigint;
   readonly #lineage: Uint8Array;
   #clock: Clock;
   #placed: Placed | undefined;
@@ -264,17 +263,12 @@ export class FieldEngine implements History {
   }
 
   /**
-   * A field is one epoch's history of one lineage: every group it holds names that epoch and the
-   * field's canonical lineage key, or is refused.
+   * A field is the history of one lineage: every group it holds names the field's canonical
+   * lineage key, or is refused.
    */
-  constructor(epoch: bigint, lineage: Uint8Array = UNSCOPED_LINEAGE) {
-    this.#epoch = epoch;
+  constructor(lineage: Uint8Array = UNSCOPED_LINEAGE) {
     this.#lineage = lineage;
-    this.#clock = new Clock(epoch, lineage);
-  }
-
-  get epoch(): string {
-    return this.#epoch.toString();
+    this.#clock = new Clock(lineage);
   }
 
   get lineage(): string {
@@ -327,7 +321,6 @@ export class FieldEngine implements History {
   replay(bytes: ArrayBuffer): void {
     const frames = Update.decode(FieldEngine.#source(bytes)).frames;
     for (const { group, lineage, bytes: carried } of frames) {
-      if (group.epoch !== this.epoch) refuse("foreignEpoch");
       if (!sameBytes(lineage, this.#lineage)) refuse("foreignField");
       const existing = this.#held.get(group.id);
       if (existing !== undefined && !sameBytes(existing.frame.bytes, carried)) {
@@ -385,9 +378,6 @@ export class FieldEngine implements History {
       this.#lineage,
       frames.map(({ group, root, witness }) => ({ id: group.id, root, witness })),
     );
-    if (restored.epoch !== this.#epoch) {
-      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint clock belongs to another epoch.");
-    }
     const working = this.#fork();
     for (const frame of frames) working.#admit(frame, restored);
     working.#clock = restored;
@@ -433,7 +423,6 @@ export class FieldEngine implements History {
   inert(kind: MergeKind): readonly Inert[] {
     const ids = this.#groups.map((group) => group.id);
     const state = new State({
-      epoch: this.epoch,
       containers: [{ id: ROOT, kind: rootKind(kind) }],
       groups: this.#groups,
     });
@@ -453,7 +442,6 @@ export class FieldEngine implements History {
 
   materialized(kind: MergeKind): Materialized {
     return new State({
-      epoch: this.epoch,
       containers: [{ id: ROOT, kind: rootKind(kind) }],
       groups: this.#groups,
     }).materialize(this.#groups.map((group) => group.id));
@@ -481,7 +469,7 @@ export class FieldEngine implements History {
    *   inside one.
    * - Its identity is unspent. A group whose `(actor, counter)` the field already holds would claim
    *   an identity that names different bytes everywhere else.
-   * - It belongs to this epoch, and the causal context it commits to is one this field has stood
+   * - The causal context it commits to is one this field has stood
    *   in. A root is proven rather than trusted: it is the digest of the clock over what its author
    *   had applied, so only a set this field has actually held can produce it, and a client cannot
    *   claim a context it never had. The one exception is `op: "merge"`, noted where it is taken.
@@ -518,7 +506,6 @@ export class FieldEngine implements History {
     } catch {
       return false;
     }
-    if (frame.group.epoch !== this.epoch) return false;
     if (!sameBytes(frame.lineage, this.#lineage)) return false;
     if (this.#held.has(frame.group.id)) return false;
 
@@ -542,7 +529,7 @@ export class FieldEngine implements History {
    */
   async #documentSeed(value: unknown, shape: unknown): Promise<AuthoredOperation[] | null> {
     if (record(value) === undefined) return null;
-    const scope = { lineage: this.#lineage, epoch: this.#epoch };
+    const scope = { lineage: this.#lineage };
     const plan = await Seed.plan(decodeShape(shape) ?? EMPTY_SHAPE, value, scope);
     const unread: Anchors = {
       last: () => Promise.reject(hostedError("EMBEDDED_INVARIANT", "A seed reads no order.")),
@@ -563,7 +550,6 @@ export class FieldEngine implements History {
    */
   #admit(frame: Frame, restored?: Clock): void {
     const { group } = frame;
-    if (group.epoch !== this.epoch) refuse("foreignEpoch");
     if (!sameBytes(frame.lineage, this.#lineage)) refuse("foreignField");
     const existing = this.#held.get(group.id);
     if (existing !== undefined) {
@@ -622,7 +608,7 @@ export class FieldEngine implements History {
   }
 
   #fork(): FieldEngine {
-    const copy = new FieldEngine(this.#epoch, this.#lineage);
+    const copy = new FieldEngine(this.#lineage);
     copy.#held = new Map(this.#held);
     copy.#clock = this.#clock.copy();
     copy.#withheld = new Set(this.#withheld);
@@ -670,7 +656,6 @@ export class FieldEngine implements History {
     return new Frame(
       {
         groupId: groupId(actor, counter),
-        epoch: clock.epoch,
         authorContextRoot: unhex(clock.root),
         lineage,
         witness,
@@ -699,7 +684,6 @@ export class FieldEngine implements History {
    */
   at(kind: MergeKind, frame?: Frame, shape?: unknown): Cut | undefined {
     const state = new State({
-      epoch: this.epoch,
       containers: [{ id: ROOT, kind: rootKind(kind) }],
       groups: this.#groups,
     });

@@ -85,7 +85,7 @@ test.each(KINDS)(
       };
       while (await survives("fold")) {
         await equivalent(host, at, workload.writer.kind);
-        await host.fold(at, 0, 1);
+        await host.fold(at, 1);
       }
       expect(whole(await host.arena(at))).toEqual(uninterrupted);
       await equivalent(host, at, workload.writer.kind);

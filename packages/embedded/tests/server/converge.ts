@@ -62,7 +62,7 @@ function anchors(
 async function patch(field: FieldEngine, actor: Uint8Array, before: unknown, after: unknown) {
   const cut = field.at("doc", undefined, shape);
   if (cut === undefined) throw new Error("the field holds no cut");
-  const scope = { lineage: LINEAGE, epoch: 0n };
+  const scope = { lineage: LINEAGE };
   const group = groupId(actor, field.counter(actor));
   const editor = new Editor("doc", {
     open: () => Promise.resolve({ group, scope }),
@@ -120,7 +120,7 @@ function draw(tc: hegel.TestCase, held: Doc, tag: string): Doc {
 
 test("two writers patching one document from the same cut converge in either order and keep each other's rows", async () => {
   await hegel.testAsync(async (tc) => {
-    const seed = new FieldEngine(0n, LINEAGE);
+    const seed = new FieldEngine(LINEAGE);
     const base: Doc = {
       title: tc.draw(word),
       content: { text: tc.draw(word), marks: [] },
@@ -143,7 +143,7 @@ test("two writers patching one document from the same cut converge in either ord
       [one, two],
       [two, one],
     ].map((order) => {
-      const field = new FieldEngine(0n, LINEAGE);
+      const field = new FieldEngine(LINEAGE);
       field.import(seeded, "doc");
       for (const bytes of order) if (bytes !== undefined) field.import(bytes, "doc");
       return field.materialize("doc", shape) as Doc;
@@ -180,7 +180,7 @@ test("a nested write's operations stay flat and its base reads linear at 1x and 
   await hegel.testAsync(async (tc) => {
     const unit = tc.draw(gs.integers({ minValue: 8, maxValue: 16 }));
     const cost = async (size: number) => {
-      const field = new FieldEngine(0n, LINEAGE);
+      const field = new FieldEngine(LINEAGE);
       const base: Doc = {
         content: { text: "x".repeat(size), marks: [] },
         order: Array.from({ length: size }, (_, index) => `r${index}`),
@@ -212,7 +212,7 @@ test("a nested write's operations stay flat and its base reads linear at 1x and 
       };
       const cut = field.at("doc", undefined, shape);
       if (cut === undefined) throw new Error("the field holds no cut");
-      const scope = { lineage: LINEAGE, epoch: 0n };
+      const scope = { lineage: LINEAGE };
       const structure = new Structure(cut.table, cut.placements, scope);
       let reads = 0;
       const counted = {

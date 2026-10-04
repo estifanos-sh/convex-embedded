@@ -302,7 +302,6 @@ export const BINDING_DECLARATION = {
         rowId: "str",
         field: "str",
         kind: "MergeFieldKind",
-        epoch: "i64",
         version: "i64",
         frontier: "bytes",
         acceptedFrontier: "bytes",
@@ -320,7 +319,7 @@ export const BINDING_DECLARATION = {
     AuthorRequest: {
       fields: { table: "str", rowId: "str", field: "str", kind: "MergeFieldKind" },
     },
-    FieldWriter: { fields: { group: "bytes", lineage: "bytes", epoch: "i64" } },
+    FieldWriter: { fields: { group: "bytes", lineage: "bytes" } },
     LedgerDelete: { fields: { commitsDeleted: "i64", mutationsDeleted: "i64" } },
     MaintenanceWake: { values: ["commit", "idle"] },
     MaintenanceStep: { fields: { frames: "u32", remaining: "u32", next: "u32" } },

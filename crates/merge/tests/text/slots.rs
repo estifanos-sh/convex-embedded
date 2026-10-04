@@ -16,9 +16,7 @@ const FIXED: TextMarkAffinity = TextMarkAffinity {
 };
 
 fn engine() -> Engine {
-    Engine::new(
-        "1",
-        &[Container {
+    Engine::new(&[Container {
             id: String::new(),
             kind: ContainerKind::Text,
         }],
@@ -48,7 +46,6 @@ impl Replica {
                 lineage: [0; 32],
                 actor: [self.actor; 16],
                 counter: self.counter,
-                epoch: 1,
                 context_root: self.engine.context_root().unwrap(),
                 witness: self.engine.context_witness(&[self.actor; 16]).unwrap(),
             },

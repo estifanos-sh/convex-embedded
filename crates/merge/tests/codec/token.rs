@@ -38,21 +38,16 @@ fn every_group_token_round_trips_in_its_one_layout() {
     Hegel::new(|tc: TestCase| {
         let value = GroupTokenValue {
             field_lineage_key: fixed(&tc),
-            epoch: tc.draw(gs::integers::<u64>()),
             raw_group_id: fixed(&tc),
         };
         let Ok(bytes) = value.encode() else {
             return;
         };
         encoded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(bytes.len(), 68);
+        assert_eq!(bytes.len(), 60);
         assert_eq!(&bytes[..4], b"CCGI");
         assert_eq!(bytes[4..36], value.field_lineage_key);
-        assert_eq!(
-            u64::from_be_bytes(bytes[36..44].try_into().expect("epoch")),
-            value.epoch
-        );
-        assert_eq!(bytes[44..], value.raw_group_id);
+        assert_eq!(bytes[36..], value.raw_group_id);
         assert_eq!(GroupTokenValue::decode(&bytes), Ok(value));
         let changed = mutated(&tc, &bytes);
         if let Ok(read) = GroupTokenValue::decode(&changed) {
@@ -84,7 +79,6 @@ fn every_identity_token_round_trips_and_reads_only_canonical_bytes() {
         let value = IdentityTokenValue {
             kind,
             field_lineage_key: fixed(&tc),
-            epoch: tc.draw(gs::integers::<u64>()),
             raw_identity: fixed(&tc),
         };
         let Ok(bytes) = value.encode() else {
@@ -125,7 +119,6 @@ fn every_position_token_round_trips_and_reads_only_canonical_bytes() {
         };
         let value = PositionTokenValue {
             field_lineage_key: fixed(&tc),
-            epoch: tc.draw(gs::integers::<u64>()),
             container: if tc.draw(gs::booleans()) {
                 PositionContainer::Root
             } else {

@@ -97,10 +97,10 @@ export class Slots {
   #row(container: string, key: string): Promise<SlotRow | null> {
     return this.ctx.db
       .query("slots")
-      .withIndex("by_fieldid_and_epoch_and_container_and_key", (q) =>
+      .withIndex("by_fieldid_and_container_and_key", (q) =>
         q
           .eq("fieldId", this.field._id)
-          .eq("epoch", this.field.epoch)
+
           .eq("container", container)
           .eq("key", key),
       )
@@ -197,7 +197,7 @@ export class Slots {
 
   /**
    * The slot rows `frames`, placed at the heights in `placed`, leave behind, not yet written;
-   * `undefined` when the epoch is not recorded in slot rows, and `"unrecorded"` when these frames
+   * `undefined` when the field is not recorded in slot rows, and `"unrecorded"` when these frames
    * do not decode, which ends that.
    */
   static async plan(
@@ -206,7 +206,7 @@ export class Slots {
     payload: ArrayBuffer,
     placed: readonly Placed[],
   ): Promise<Slots | "unrecorded" | undefined> {
-    if (field.slotsEpoch !== field.epoch) return undefined;
+    if (field.slotted !== true) return undefined;
     let frames: readonly Frame[];
     try {
       frames = Update.decode(new Uint8Array(payload)).frames;
@@ -236,7 +236,7 @@ export class Slots {
         ...(slot.best === undefined ? {} : { best: slot.best }),
         ...(slot.count === undefined ? {} : { count: slot.count }),
       };
-      const document = { fieldId: field._id, epoch: field.epoch, container, key: name, ...value };
+      const document = { fieldId: field._id, container, key: name, ...value };
       if (row === null) {
         if (slot.best === undefined && slot.count === undefined) continue;
         await ctx.db.insert("slots", document);

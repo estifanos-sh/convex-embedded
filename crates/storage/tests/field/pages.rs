@@ -144,13 +144,10 @@ fn every_drawn_text_reads_the_same_through_its_pages() {
 
 /// One text of `size` scalars written by `size / 64` insertions, each of 64.
 fn long_text(size: usize) -> Engine {
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: "text".to_owned(),
-            kind: ContainerKind::Text,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: "text".to_owned(),
+        kind: ContainerKind::Text,
+    }])
     .expect("engine opens");
     let mut after: Option<String> = None;
     for counter in 1..=size / 64 {
@@ -161,7 +158,6 @@ fn long_text(size: usize) -> Engine {
                 id: id.clone(),
                 actor_id: "actor".to_owned(),
                 counter: counter.to_string(),
-                epoch: "1".to_owned(),
                 dependency_group_ids: (counter > 1)
                     .then(|| format!("actor:{}", counter - 1))
                     .into_iter()

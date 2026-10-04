@@ -32,7 +32,6 @@ pub struct MergeEffectRecord {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub epoch: i64,
     pub payload: Vec<u8>,
     pub hash: String,
     /// Local outbound metadata. It is not invented for an effect pulled from the server.
@@ -64,13 +63,12 @@ pub struct MergeFieldManifest {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub epoch: i64,
     pub version: i64,
     pub frontier: Vec<u8>,
     pub accepted_frontier: Vec<u8>,
     pub accepted_cursor: Option<String>,
     pub checkpoint: Option<MergeCheckpointRef>,
-    /// Whether this replica holds the field's history at this epoch — its own groups, or the
+    /// Whether this replica holds the field's history — its own groups, or the
     /// hosted checkpoint and tail — rather than a manifest a pull disclosed without it. A field
     /// not held cannot be authored into: its groups would stand on a lineage the replica has
     /// never seen.
@@ -94,7 +92,6 @@ impl MergeFieldManifest {
 
 pub struct MergeObservation {
     pub kind: MergeFieldKind,
-    pub epoch: i64,
     pub version: i64,
     pub observation: JsonValue,
 }
@@ -104,7 +101,6 @@ impl std::fmt::Debug for MergeObservation {
         formatter
             .debug_struct("MergeObservation")
             .field("kind", &self.kind)
-            .field("epoch", &self.epoch)
             .field("version", &self.version)
             .finish_non_exhaustive()
     }
@@ -113,7 +109,6 @@ impl std::fmt::Debug for MergeObservation {
 impl PartialEq for MergeObservation {
     fn eq(&self, other: &Self) -> bool {
         self.kind == other.kind
-            && self.epoch == other.epoch
             && self.version == other.version
             && crate::field::json_equal_iteratively(&self.observation, &other.observation)
     }
@@ -127,7 +122,6 @@ impl MergeObservation {
             "kind".to_owned(),
             JsonValue::String(self.kind.as_wire().to_owned()),
         );
-        envelope.insert("epoch".to_owned(), JsonValue::from(self.epoch));
         envelope.insert("version".to_owned(), JsonValue::from(self.version));
         envelope.insert(
             "observation".to_owned(),
@@ -183,14 +177,13 @@ impl Drop for MergeProjectedValue {
     }
 }
 
-/// One immutable checkpoint payload belonging to a manifest epoch.
+/// One immutable checkpoint payload of a field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeCheckpoint {
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub epoch: i64,
     pub hash: String,
     pub through_cursor: Option<String>,
     pub bytes: Vec<u8>,
@@ -322,7 +315,6 @@ pub struct RemoteMergeChange {
     pub document_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub epoch: i64,
     /// The field's canonical lineage key: the one the deployment recorded first. The replica
     /// adopts it as the scope of every identity it names in this field.
     pub lineage: [u8; 32],
@@ -721,13 +713,13 @@ impl<'a> Sha256Hex<'a> {
 }
 
 impl MergeFieldManifest {
-    /// Refuses a manifest whose key, epoch, version, accepted cursor, or checkpoint reference is
+    /// Refuses a manifest whose key, version, accepted cursor, or checkpoint reference is
     /// malformed.
     pub(crate) fn decode(manifest: &Self) -> Result<&Self, StorageError> {
         FieldAt::decode(&manifest.at())?;
-        if manifest.epoch < 0 || manifest.version < 1 {
+        if manifest.version < 1 {
             return Err(StorageError::Unsatisfiable(
-                "merge manifest epoch must be nonnegative and version must be positive".to_owned(),
+                "merge manifest version must be positive".to_owned(),
             ));
         }
         if manifest
@@ -788,11 +780,10 @@ impl MergeRepositoryIntent {
 }
 
 impl MergeCheckpoint {
-    /// Refuses a checkpoint whose key, epoch, cursor, or content hash is invalid.
+    /// Refuses a checkpoint whose key, cursor, or content hash is invalid.
     pub(crate) fn decode(checkpoint: &Self) -> Result<&Self, StorageError> {
         FieldAt::decode(&checkpoint.at())?;
-        if checkpoint.epoch < 0
-            || checkpoint.created_time < 0
+        if checkpoint.created_time < 0
             || Sha256Hex::decode(&checkpoint.hash).is_none()
             || checkpoint
                 .through_cursor
@@ -807,7 +798,7 @@ impl MergeCheckpoint {
         Ok(checkpoint)
     }
 
-    /// Whether two checkpoints of one epoch carry the same fold.
+    /// Whether two checkpoints carry the same fold.
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.kind == other.kind
             && self.through_cursor == other.through_cursor
@@ -820,8 +811,7 @@ impl MergeEffectRecord {
     /// Refuses an effect whose key, payload hash, cursor, or metadata does not fit its status.
     pub(crate) fn decode(effect: &Self) -> Result<&Self, StorageError> {
         FieldAt::decode(&effect.at())?;
-        if effect.epoch < 0
-            || effect.effect_id.is_empty()
+        if effect.effect_id.is_empty()
             || effect.created_time < 0
             || effect.payload.is_empty()
             || Sha256Hex::decode(&effect.hash).is_none()

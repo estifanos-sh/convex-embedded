@@ -324,7 +324,7 @@ impl Txn<'_> {
     }
 
     /// The authority a draft was opened with, still valid: this store generation, and a manifest
-    /// whose kind and epoch are the ones the draft saw.
+    /// whose kind is the one the draft saw.
     pub(super) fn merge_draft_authority(
         &self,
         authority: Option<MergeDraftAuthority>,
@@ -345,9 +345,9 @@ impl Txn<'_> {
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!("merge group {step} has no manifest"))
             })?;
-        if manifest.kind != authority.field.kind || manifest.epoch != authority.epoch {
+        if manifest.kind != authority.field.kind {
             return Err(StorageError::Unsatisfiable(format!(
-                "merge group {step} no longer matches its field epoch"
+                "merge group {step} no longer matches its field"
             )));
         }
         Ok(authority)
@@ -362,25 +362,15 @@ impl Txn<'_> {
             StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
         })?;
         require_held(&manifest)?;
-        if manifest.epoch != reservation.epoch {
-            return Err(StorageError::Unsatisfiable(
-                "merge writer reservation epoch changed before authoring".to_owned(),
-            ));
-        }
-        let reservation_epoch = u64::try_from(reservation.epoch).map_err(|_| {
-            StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
-        })?;
         let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
         })?;
-        let (source, epoch, lineage, (context_root, witness)) =
+        let (source, lineage, (context_root, witness)) =
             self.merge_field_current_read(&manifest, |doc| {
-                let epoch = doc.authoring_epoch(reservation_epoch)?;
                 Ok((
                     doc.author_source(),
-                    epoch,
                     doc.lineage(),
-                    doc.author_context(field.kind, epoch, &actor)?,
+                    doc.author_context(field.kind, &actor)?,
                 ))
             })?;
         let author = merge::Author::new(
@@ -388,7 +378,6 @@ impl Txn<'_> {
                 lineage,
                 actor,
                 counter: reservation.counter,
-                epoch,
                 context_root,
                 witness,
             },
@@ -399,7 +388,6 @@ impl Txn<'_> {
         Ok(MergeGroupDraft {
             authority: Some(MergeDraftAuthority {
                 field,
-                epoch: reservation.epoch,
                 store_instance: self.store().instance,
                 generation: self.driver.generation(),
             }),
@@ -438,7 +426,7 @@ impl Txn<'_> {
         ),
         StorageError,
     > {
-        let manifest = self.merge_intent_manifest(request, reservation)?;
+        let manifest = self.merge_intent_manifest(request)?;
         let change_baseline_active = self.merge_change_baseline_active(&request.at())?;
         let cache_key = merge_hydrated_field_key(&manifest);
         let (doc, prior_bytes) = self
@@ -452,15 +440,12 @@ impl Txn<'_> {
             .transpose()?;
         let author_actor_id =
             reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
-        let effect_actor_id = self.merge_effect_actor(request, manifest.epoch)?;
+        let effect_actor_id = self.merge_effect_actor(request)?;
         let mut doc = doc;
         let payload = crate::field::apply_repository_intent(
             &mut doc,
             request.kind,
             author_actor_id,
-            u64::try_from(manifest.epoch).map_err(|_| {
-                StorageError::Unsatisfiable("merge manifest epoch is invalid".to_owned())
-            })?,
             reservation.map(|value| value.counter),
             &request.intent,
         )?;
@@ -488,7 +473,6 @@ impl Txn<'_> {
             row_id: request.row_id.clone(),
             field: request.field.clone(),
             kind: request.kind,
-            epoch: manifest.epoch,
             hash,
             payload,
             intent: Some(intent),
@@ -505,7 +489,6 @@ impl Txn<'_> {
     fn merge_intent_manifest(
         &self,
         request: &crate::types::MergeRepositoryIntent,
-        reservation: Option<&MergeWriterReservation>,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
         crate::types::MergeRepositoryIntent::decode(request)?;
         if let crate::types::MergeRepositoryIntentKind::Operation(
@@ -516,18 +499,12 @@ impl Txn<'_> {
         }
         let manifest = self.ensure_merge_manifest(request)?;
         require_held(&manifest)?;
-        if reservation.is_some_and(|reservation| reservation.epoch != manifest.epoch) {
-            return Err(StorageError::Unsatisfiable(
-                "merge writer reservation epoch changed before publication".to_owned(),
-            ));
-        }
         Ok(manifest)
     }
 
     fn merge_effect_actor(
         &self,
         request: &crate::types::MergeRepositoryIntent,
-        epoch: i64,
     ) -> Result<String, StorageError> {
         let crate::types::MergeRepositoryIntentKind::Operation(
             crate::types::MergeOperation::FieldMerge { update },
@@ -536,10 +513,10 @@ impl Txn<'_> {
             return Ok(request.actor_id.clone());
         };
         let actor_id = crate::field::update_actor(update)?;
-        // An actor writes exactly one field at one epoch, and a group's bytes name its actor but
+        // An actor writes exactly one field, and a group's bytes name its actor but
         // not its field: a group whose actor this store minted for another field was authored
         // there.
-        self.merge_actor_bind(&request.at(), epoch, &actor_id)?;
+        self.merge_actor_bind(&request.at(), &actor_id)?;
         Ok(actor_id)
     }
 
@@ -557,19 +534,13 @@ impl Txn<'_> {
         next_manifest.frontier = doc.frontier();
         self.merge_manifest_write(&next_manifest)?;
         let change = before.map_or_else(
-            || {
-                crate::field::MergeChangeVersion::deferred(
-                    next_manifest.epoch,
-                    next_manifest.version,
-                )
-            },
+            || crate::field::MergeChangeVersion::deferred(next_manifest.version),
             |before| {
                 crate::field::MergeChangeVersion::derive_delivery(
                     before,
                     doc,
                     &effect.payload,
                     request.kind,
-                    next_manifest.epoch,
                     next_manifest.version,
                     crate::field::update_change_origin(
                         &effect.payload,

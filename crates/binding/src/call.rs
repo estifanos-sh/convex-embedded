@@ -2436,7 +2436,6 @@ pub struct Manifest {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub epoch: i64,
     pub version: i64,
     pub frontier: Vec<u8>,
     pub accepted_frontier: Vec<u8>,
@@ -2451,7 +2450,6 @@ impl Manifest {
         out.str(&self.row_id);
         out.str(&self.field);
         self.kind.encode(out);
-        out.i64(self.epoch);
         out.i64(self.version);
         out.bytes(&self.frontier);
         out.bytes(&self.accepted_frontier);
@@ -2470,7 +2468,6 @@ impl Manifest {
             row_id: input.str()?,
             field: input.str()?,
             kind: MergeFieldKind::decode(input)?,
-            epoch: input.i64()?,
             version: input.i64()?,
             frontier: input.bytes()?,
             accepted_frontier: input.bytes()?,
@@ -2487,7 +2484,6 @@ impl Manifest {
             row_id: tc.draw(gs::text().max_size(12)),
             field: tc.draw(gs::text().max_size(12)),
             kind: MergeFieldKind::draw(tc),
-            epoch: tc.draw(gs::integers::<i64>()),
             version: tc.draw(gs::integers::<i64>()),
             frontier: tc.draw(gs::binary().max_size(12)),
             accepted_frontier: tc.draw(gs::binary().max_size(12)),
@@ -2692,21 +2688,18 @@ impl AuthorRequest {
 pub struct FieldWriter {
     pub group: Vec<u8>,
     pub lineage: Vec<u8>,
-    pub epoch: i64,
 }
 
 impl FieldWriter {
     pub fn encode(&self, out: &mut Writer) {
         out.bytes(&self.group);
         out.bytes(&self.lineage);
-        out.i64(self.epoch);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             group: input.bytes()?,
             lineage: input.bytes()?,
-            epoch: input.i64()?,
         })
     }
 
@@ -2715,7 +2708,6 @@ impl FieldWriter {
         Self {
             group: tc.draw(gs::binary().max_size(12)),
             lineage: tc.draw(gs::binary().max_size(12)),
-            epoch: tc.draw(gs::integers::<i64>()),
         }
     }
 }

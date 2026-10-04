@@ -60,7 +60,6 @@ pub struct Group {
     pub id: String,
     pub actor_id: String,
     pub counter: String,
-    pub epoch: String,
     pub dependency_group_ids: Vec<String>,
     /// The canonical causal-context root a production group commits to, when it has one.
     ///

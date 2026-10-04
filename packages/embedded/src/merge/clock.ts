@@ -604,14 +604,14 @@ export class ClockTrie {
   }
 
   /**
-   * The published root: the clock bound to the one field lineage and epoch it belongs to.
+   * The published root: the clock bound to the one field lineage it belongs to.
    *
    * Scoping it here is what stops a context proven for one field being replayed against another.
    */
-  root(lineageKey: Uint8Array, epoch: bigint): string {
+  root(lineageKey: Uint8Array): string {
     const hash = this.#root?.hash ?? EMPTY;
     const root = sha256Sync(
-      concat(Uint8Array.of(3), domain.CONTEXT, lineageKey, u64be(epoch), hash, u64be(this.max)),
+      concat(Uint8Array.of(3), domain.CONTEXT, lineageKey, hash, u64be(this.max)),
     );
     return `cc_${hex(root)}`;
   }
@@ -775,8 +775,8 @@ export class Context {
   }
 
   /** The published root is `cc_` plus the digest; the wire carries the digest alone. */
-  root(epoch: bigint, lineage: Uint8Array, paths = new Paths()): string {
-    return this.trie(paths).root(lineage, epoch).slice(3);
+  root(lineage: Uint8Array, paths = new Paths()): string {
+    return this.trie(paths).root(lineage).slice(3);
   }
 }
 
@@ -806,7 +806,7 @@ export interface ClosureWork {
  */
 export function resolveWitness(
   witness: Witness,
-  scope: { readonly epoch: bigint; readonly lineage: Uint8Array },
+  scope: { readonly lineage: Uint8Array },
   rootHex: string,
   heightOf: (groupId: string) => bigint | undefined,
   cutOf: (groupId: string) => Context | undefined,
@@ -855,7 +855,7 @@ export function resolveWitness(
     if (work !== undefined) work.heads += 1;
     if (!cut.trie(paths).within(trie, work)) return mismatch;
   }
-  if (trie.root(scope.lineage, scope.epoch).slice(3) !== rootHex) return mismatch;
+  if (trie.root(scope.lineage).slice(3) !== rootHex) return mismatch;
   return { height: height + 1n, dependencies: witness.named, context: Context.of(trie) };
 }
 
@@ -878,7 +878,6 @@ const actorBytes = (actor: string): Uint8Array | null =>
  * root.
  */
 export class Clock {
-  readonly #epoch: bigint;
   readonly #lineage: Uint8Array;
   #leaves = new Map<string, ContextLeaf>();
   #heights = new Map<string, bigint>();
@@ -895,10 +894,9 @@ export class Clock {
   readonly work: ClosureWork = { heads: 0, compared: 0 };
 
   /** Every root this clock digests is bound to `lineage`, the field it is the clock of. */
-  constructor(epoch: bigint, lineage: Uint8Array) {
-    this.#epoch = epoch;
+  constructor(lineage: Uint8Array) {
     this.#lineage = lineage;
-    this.#root = this.#trie.root(lineage, epoch).slice(3);
+    this.#root = this.#trie.root(lineage).slice(3);
   }
 
   /**
@@ -942,29 +940,19 @@ export class Clock {
     lineage: Uint8Array,
     groups: readonly {
       readonly group: ClockGroup;
-      readonly epoch: bigint;
       readonly height: bigint;
     }[],
   ): ArrayBuffer {
-    const clock =
-      stored === undefined
-        ? new Clock(groups[0]?.epoch ?? 0n, lineage)
-        : Clock.#stored(stored, lineage);
+    const clock = stored === undefined ? new Clock(lineage) : Clock.#stored(stored, lineage);
     for (const { group, height } of groups) clock.#place(group, height);
     return clock.encode();
   }
 
   static #stored(bytes: ArrayBuffer, lineage: Uint8Array): Clock {
-    const { epoch, usable, root, leaves } =
-      record(JSON.parse(new TextDecoder().decode(bytes))) ?? {};
-    if (
-      typeof epoch !== "string" ||
-      typeof usable !== "boolean" ||
-      typeof root !== "string" ||
-      !Array.isArray(leaves)
-    )
+    const { usable, root, leaves } = record(JSON.parse(new TextDecoder().decode(bytes))) ?? {};
+    if (typeof usable !== "boolean" || typeof root !== "string" || !Array.isArray(leaves))
       return malformed();
-    const clock = new Clock(BigInt(epoch), lineage);
+    const clock = new Clock(lineage);
     const held: ContextLeaf[] = [];
     for (const entry of leaves) {
       const [actorId, counter, height] = Array.isArray(entry) ? entry : [];
@@ -979,15 +967,11 @@ export class Clock {
     }
     clock.#trie = ClockTrie.of(held, clock.#paths);
     // The stored root is digested for no field, so one stored clock checks wherever its field is
-    // read; a stored clock whose leaves or epoch were altered no longer digests to it.
-    if (usable && clock.#trie.root(UNSCOPED, clock.#epoch).slice(3) !== root) return malformed();
-    clock.#root = clock.#trie.root(clock.#lineage, clock.#epoch).slice(3);
+    // read; a stored clock whose leaves were altered no longer digests to it.
+    if (usable && clock.#trie.root(UNSCOPED).slice(3) !== root) return malformed();
+    clock.#root = clock.#trie.root(clock.#lineage).slice(3);
     clock.#usable = usable;
     return clock;
-  }
-
-  get epoch(): bigint {
-    return this.#epoch;
   }
 
   /** Fold the leaves applied since the trie was last read into it. */
@@ -1000,7 +984,7 @@ export class Clock {
   get root(): string {
     if (this.#root !== undefined) return this.#root;
     this.#settle();
-    const root = this.#trie.root(this.#lineage, this.#epoch).slice(3);
+    const root = this.#trie.root(this.#lineage).slice(3);
     this.#root = root;
     return root;
   }
@@ -1071,7 +1055,7 @@ export class Clock {
     if (!this.#usable || this.missing(witness)) return undefined;
     return resolveWitness(
       witness,
-      { epoch: this.#epoch, lineage: this.#lineage },
+      { lineage: this.#lineage },
       rootHex,
       (id) => this.#heights.get(id),
       (id) => this.#cuts.get(id),
@@ -1132,7 +1116,7 @@ export class Clock {
     // Folded here rather than in the copy, so the leaves applied since are hashed once whichever
     // copy reads a root, not again by every fork.
     this.#settle();
-    const copy = new Clock(this.#epoch, this.#lineage);
+    const copy = new Clock(this.#lineage);
     copy.#leaves = new Map(this.#leaves);
     copy.#heights = new Map(this.#heights);
     copy.#cuts = new Map(this.#cuts);
@@ -1148,14 +1132,13 @@ export class Clock {
   /** This clock's root digested for no field, after folding in the leaves applied since. */
   #unscoped(): string {
     this.#settle();
-    return this.#trie.root(UNSCOPED, this.#epoch).slice(3);
+    return this.#trie.root(UNSCOPED).slice(3);
   }
 
   /** The clock at rest, as JSON bytes stored beside a checkpoint. */
   encode(): ArrayBuffer {
     return new TextEncoder().encode(
       JSON.stringify({
-        epoch: this.#epoch.toString(),
         usable: this.#usable,
         root: this.#unscoped(),
         leaves: [...this.#leaves.entries()].map(([actorId, leaf]) => [

@@ -10,7 +10,6 @@ struct CandidateMergeCursor {
     table: String,
     row_id: String,
     field: String,
-    epoch: i64,
     effect_id: String,
 }
 
@@ -21,7 +20,6 @@ impl CandidateMergeCursor {
             .text(&self.table)
             .text(&self.row_id)
             .text(&self.field)
-            .int(self.epoch)
             .text(&self.effect_id)
             .into_bytes()
     }
@@ -33,7 +31,6 @@ impl CandidateMergeCursor {
             table: values.text()?,
             row_id: values.text()?,
             field: values.text()?,
-            epoch: values.int()?,
             effect_id: values.text()?,
         })
     }
@@ -52,7 +49,6 @@ fn candidate_merge_checkpoint_cursor(
         table: checkpoint.table.clone(),
         row_id: checkpoint.row_id.clone(),
         field: checkpoint.field.clone(),
-        epoch: checkpoint.epoch,
         effect_id: String::new(),
     }
 }
@@ -65,7 +61,6 @@ fn candidate_merge_manifest_cursor(
         table: manifest.table.clone(),
         row_id: manifest.row_id.clone(),
         field: manifest.field.clone(),
-        epoch: -1,
         effect_id: String::new(),
     }
 }
@@ -111,7 +106,6 @@ fn candidate_merge_effect_cursor(effect: &crate::types::MergeEffectRecord) -> Ca
         table: effect.table.clone(),
         row_id: effect.row_id.clone(),
         field: effect.field.clone(),
-        epoch: effect.epoch,
         effect_id: effect.effect_id.clone(),
     }
 }
@@ -372,7 +366,7 @@ impl Txn<'_> {
         let page = self.driver.keys(&mut |keys| {
             keys.checkpoints_after(
                 &identity,
-                (&cursor.table, &cursor.row_id, &cursor.field, cursor.epoch),
+                (&cursor.table, &cursor.row_id, &cursor.field),
                 256,
             )
         })?;
@@ -412,7 +406,6 @@ impl Txn<'_> {
                     &cursor.table,
                     &cursor.row_id,
                     &cursor.field,
-                    cursor.epoch,
                     &cursor.effect_id,
                 ),
                 256,

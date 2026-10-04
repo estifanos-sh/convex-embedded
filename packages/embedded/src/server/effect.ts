@@ -225,7 +225,7 @@ export class EffectCursor {
       }
       // The handler wrote hosted ids; the device's group holds lineage ids.
       const value = await this.capture.lineages.lineage(effect.table, effect.field, write.value);
-      const scope = { lineage: frame.lineage, epoch: frame.epoch };
+      const scope = { lineage: frame.lineage };
       const opened = { group: frame.groupId, scope };
       let editor: Editor;
       const declared = this.mergeFields.get(effect.table)?.get(effect.field);
@@ -351,7 +351,7 @@ export class EffectCursor {
         indexes: asked,
       }),
     );
-    const scope = { lineage: frame.lineage, epoch: frame.epoch };
+    const scope = { lineage: frame.lineage };
     asked.forEach((index, at) => {
       const bytes = scalars[at];
       if (bytes === null || bytes === undefined) return;

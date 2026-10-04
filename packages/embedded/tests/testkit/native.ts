@@ -139,7 +139,6 @@ export interface PulledField {
   readonly row: string;
   readonly field: string;
   readonly kind: Kind;
-  readonly epoch: number;
   readonly lineage: string;
   readonly checkpoint: { bytes: string; hash: string; throughCursor?: string } | null;
   readonly effects: readonly {

@@ -242,7 +242,7 @@ class History {
           const first = updates[0];
           if (first === undefined) return [field, undefined];
           const frame = Frame.decode(new Uint8Array(first));
-          const engine = new FieldEngine(frame.epoch, frame.lineage);
+          const engine = new FieldEngine(frame.lineage);
           for (const bytes of updates) engine.import(bytes, kind);
           return [field, engine.materialize(kind, shapes?.[field])];
         }),
@@ -258,7 +258,7 @@ class History {
     shape?: unknown,
   ) {
     const frame = Frame.decode(new Uint8Array(update));
-    const engine = new FieldEngine(frame.epoch, frame.lineage);
+    const engine = new FieldEngine(frame.lineage);
     for (const bytes of this.#updates.get(field) ?? []) engine.import(bytes, kind);
     const at = engine.at(kind, frame, shape);
     if (at === undefined) throw new Error("the cut names work the history does not hold");
@@ -268,7 +268,6 @@ class History {
             structure: {
               table: at.table,
               placements: at.placements,
-              epoch: Number(frame.epoch),
               lineage: frame.lineage.slice().buffer,
             },
           }
@@ -591,7 +590,6 @@ test("a replay racing a concurrent group reads the cut its own group was authore
     const rival = new Frame(
       {
         groupId: groupId(unhex("0f".repeat(16)), 0n),
-        epoch: own.epoch,
         authorContextRoot: unhex(own.root),
         lineage: own.lineage,
         witness: own.witness,
@@ -979,7 +977,7 @@ test("a row inserted with a document of every nested kind seeds it whole, alike 
     expect(seeds).toHaveLength(1);
     const payload = unbase64(seed.payload);
     const frame = Frame.decode(payload);
-    const engine = new FieldEngine(frame.epoch, frame.lineage);
+    const engine = new FieldEngine(frame.lineage);
     const shape = documentShape(
       {
         mergeFields: schema.analysis.storeSchema.tables.find(({ name }) => name === "docs")
@@ -1007,7 +1005,7 @@ test("a row inserted with a document of every nested kind seeds it whole, alike 
     if (hosted === undefined) throw new Error("the replay committed no seed");
     expect(new Uint8Array(hosted.payload)).toEqual(payload);
     expect(
-      await new FieldEngine(frame.epoch, frame.lineage).verify(
+      await new FieldEngine(frame.lineage).verify(
         { kind: "doc", actorId: hosted.actorId, intent: forged<Intent>(hosted.intent) },
         hosted.payload,
       ),

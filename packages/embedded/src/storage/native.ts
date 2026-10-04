@@ -224,7 +224,6 @@ export class NativeStore implements StoreBinding {
           return {
             group: Uint8Array.from(writer.group),
             lineage: Uint8Array.from(writer.lineage),
-            epoch: writer.epoch,
           };
         },
       },

@@ -11,13 +11,10 @@ const ACTOR: &str = "a11ce00000000000000000000000000a";
 const OTHER: &str = "b0b0000000000000000000000000000b";
 
 fn engine(kind: ContainerKind) -> Engine {
-    Engine::new(
-        "1",
-        &[Container {
-            id: "field".to_owned(),
-            kind,
-        }],
-    )
+    Engine::new(&[Container {
+        id: "field".to_owned(),
+        kind,
+    }])
     .expect("engine")
 }
 
@@ -32,7 +29,6 @@ fn group(
         id: format!("{actor}:{counter}"),
         actor_id: actor.to_owned(),
         counter: counter.to_string(),
-        epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
         witness: merge::witness::Witness::default(),

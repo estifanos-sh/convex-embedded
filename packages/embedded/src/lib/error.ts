@@ -284,8 +284,8 @@ export function hostedError(
 }
 
 /**
- * The `ConvexError` deployment code throws for a token that names nothing in the field and epoch
- * it was spent in, as the device's store refuses it.
+ * The `ConvexError` deployment code throws for a token that names nothing in the field it was
+ * spent in, as the device's store refuses it.
  *
  * @internal
  */

@@ -43,7 +43,7 @@ pub enum StorageError {
     LineagePending(String),
 
     /// Input the caller passed that the API does not accept: a plan naming an identity outside
-    /// the field and epoch it edits.
+    /// the field it edits.
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 

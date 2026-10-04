@@ -180,9 +180,8 @@ async function seeded({ kind, history }: Case) {
   const field = await fields.create(
     { table: "documents", rowId: "documents:1", field: "body" },
     kind,
-    0,
   );
-  const engine = new FieldEngine(0n, LINEAGE);
+  const engine = new FieldEngine(LINEAGE);
   const carrier = new Carrier();
   for (const [index, group] of history.entries()) {
     const carried = await effect(carrier, group.bytes, kind, `seed:${index}`);
@@ -268,15 +267,11 @@ async function pushed(shape: Shape, groups: number, runs: number) {
  */
 function examined(shape: Shape, groups: number): number {
   const { kind, history, push } = shaped(shape, groups);
-  const engine = new FieldEngine(0n);
+  const engine = new FieldEngine();
   for (const group of history) engine.replay(group.bytes.slice().buffer);
   let reads = 0;
   const counting: History = {
     lineage: engine.lineage,
-    get epoch() {
-      reads += 1;
-      return engine.epoch;
-    },
     held: (groupId) => {
       reads += 1;
       return engine.held(groupId);

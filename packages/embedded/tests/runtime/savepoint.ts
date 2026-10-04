@@ -3,6 +3,7 @@ import * as gs from "@hegeldev/hegel/generators";
 import { v } from "convex/values";
 import { expect, test, vi } from "vitest";
 
+import { hex } from "../../src/merge/identity";
 import { LocalRunner } from "../../src/runtime/runner";
 import type { CommitResult } from "../../src/storage/types";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
@@ -306,9 +307,9 @@ test("a savepoint taken in a mutation holds that mutation's own collaborative wr
 /**
  * A savepoint holds its row's values, collaborative ones included, and its restore writes them back
  * with a patch: each collaborative value is diffed against the field as it stands, so the field
- * keeps its epoch and only a field whose value moved authors a group.
+ * keeps its history and only a field whose value moved authors a group.
  */
-test("a savepoint restore patches its values over the row, each field keeping its epoch", async () => {
+test("a savepoint restore patches its values over the row, each field keeping its history", async () => {
   let run = 0;
   await hegel.testAsync(async (tc) => {
     run += 1;
@@ -322,18 +323,26 @@ test("a savepoint restore patches its values over the row, each field keeping it
       for (let count = tc.draw(gs.integers({ minValue: 0, maxValue: 3 })); count > 0; count -= 1)
         await runner.mutation("cards:write", { id, ...drawCard(tc) });
       const before = forged<Card>(await runner.query("cards:get", { id }));
-      const epochs = async () =>
+      // A restore is a write on the field as it stands: each keeps its lineage and moves forward
+      // from the version it held, never back to a history of its own.
+      const held = async () =>
         await Promise.all(
-          (["body", "votes"] as const).map(
-            async (field) =>
-              (await store.merge.manifest.read({ table: "cards", rowId: id, field }))?.epoch ?? 0,
-          ),
+          (["body", "votes"] as const).map(async (field) => {
+            const at = { table: "cards", rowId: id, field };
+            const manifest = await store.merge.manifest.read(at);
+            const writer = await store.merge.writer.read(at, field === "body" ? "text" : "count");
+            return { version: manifest?.version ?? 0, lineage: hex(writer.lineage) };
+          }),
         );
-      const held = await epochs();
+      const prior = await held();
       commits.length = 0;
       await runner.mutation("saves:restore", { id, revId });
       expect(forged<Card>(await runner.query("cards:get", { id }))).toEqual(saved);
-      expect(await epochs()).toEqual(held);
+      const after = await held();
+      for (const [index, field] of after.entries()) {
+        expect(field.lineage).toBe(prior[index]?.lineage);
+        expect(field.version).toBeGreaterThanOrEqual(prior[index]?.version ?? 0);
+      }
       const moved = (["body", "votes"] as const).filter((field) => before[field] !== saved[field]);
       expect(
         [

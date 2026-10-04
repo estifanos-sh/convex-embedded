@@ -261,7 +261,6 @@ fn text_journal_neighbour_allocations_do_not_materialize_history() {
         id: format!("{actor}:{counter}"),
         actor_id: actor.clone(),
         counter: counter.to_string(),
-        epoch: "1".to_owned(),
         dependency_group_ids: counter
             .checked_sub(1)
             .map(|previous| format!("{actor}:{previous}"))
@@ -279,13 +278,10 @@ fn text_journal_neighbour_allocations_do_not_materialize_history() {
         }],
     };
     for groups in [4_000, 100_000] {
-        let mut engine = Engine::new(
-            "1",
-            &[Container {
-                id: "text".to_owned(),
-                kind: ContainerKind::Text,
-            }],
-        )
+        let mut engine = Engine::new(&[Container {
+            id: "text".to_owned(),
+            kind: ContainerKind::Text,
+        }])
         .expect("open engine");
         for counter in 0..groups {
             engine.deliver(&edit(counter)).expect("seed history");

@@ -35,12 +35,11 @@ async function crowded(others: number, settled: number, deleted: number) {
         rowId: `documents:other${other}`,
         field: "views",
         kind: "count",
-        epoch: 0,
         detached: false,
         createdAt: 0,
         updatedAt: 0,
       });
-      await ctx.db.insert("holds", { fieldId, epoch: 0, reason: "read", expiresAt: 0 });
+      await ctx.db.insert("holds", { fieldId, reason: "read", expiresAt: 0 });
       await ctx.db.insert("passes", { fieldId, limit: 64 });
       const replicaId = `other${other}`;
       await ctx.db.insert("replicas", { replicaId, seenSeq: 4n, consumedSeq: 0n });
@@ -54,7 +53,6 @@ async function crowded(others: number, settled: number, deleted: number) {
           rowId: `documents:deleted${row}`,
           field: `f${field}`,
           kind: "count",
-          epoch: 0,
           detached: false,
           createdAt: 0,
           updatedAt: 0,
@@ -68,13 +66,13 @@ test("hold, release, schedule, progress and detach cost the same beside 1x and 1
     const settled = tc.draw(gs.integers({ minValue: 1, maxValue: 8 }));
     const consumed = tc.draw(gs.integers({ minValue: 1, maxValue: settled }));
     const deleted = tc.draw(gs.integers({ minValue: 1, maxValue: 8 }));
-    const reason = tc.draw(gs.sampledFrom(["restore", "export", "read"] as const));
+    const reason = tc.draw(gs.sampledFrom(["export", "read"] as const));
     const controls = async (others: number) => {
       const host = await crowded(others, settled, deleted);
       const fieldId = await host.fieldId(views);
       const costs: Record<string, Cost> = {};
       const held = await host.measure((ctx) =>
-        ctx.runMutation(internal.protocol.hold, { fieldId, epoch: 0, reason, ttlMs: 60_000 }),
+        ctx.runMutation(internal.protocol.hold, { fieldId, reason, ttlMs: 60_000 }),
       );
       costs.hold = held.cost;
       costs.release = (

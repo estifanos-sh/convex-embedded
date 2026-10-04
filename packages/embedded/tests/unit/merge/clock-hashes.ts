@@ -35,9 +35,9 @@ const actor = (index: number): Uint8Array => {
  */
 describe("root verification", () => {
   test("hashes a context's moved leaf, not its cut", () => {
-    const clock = new Clock(1n, UNSCOPED_LINEAGE);
+    const clock = new Clock(UNSCOPED_LINEAGE);
     const actors = Array.from({ length: WIDE }, (_, index) => actor(index));
-    const root = (leaves: readonly ContextLeaf[]) => new Context(leaves).root(1n, UNSCOPED_LINEAGE);
+    const root = (leaves: readonly ContextLeaf[]) => new Context(leaves).root(UNSCOPED_LINEAGE);
     for (const each of actors) {
       const id = hex(each);
       const placed = clock.advance(
@@ -89,7 +89,7 @@ describe("the trie is path-compressed", () => {
         height: 8n,
       }));
       counted.hashes = 0;
-      new Context(leaves).root(1n, UNSCOPED_LINEAGE);
+      new Context(leaves).root(UNSCOPED_LINEAGE);
       expect(counted.hashes, `${width} actors`).toBe(2 * width);
     }
   });
@@ -97,9 +97,7 @@ describe("the trie is path-compressed", () => {
   test("a root binds the field: the same leaves digest differently for another lineage", () => {
     const leaves: ContextLeaf[] = [{ actor: actor(0), counter: 0n, height: 1n }];
     const field = new Uint8Array(32).fill(0x5a);
-    expect(new Context(leaves).root(1n, field)).not.toBe(
-      new Context(leaves).root(1n, UNSCOPED_LINEAGE),
-    );
-    expect(new Clock(1n, field).root).not.toBe(new Clock(1n, UNSCOPED_LINEAGE).root);
+    expect(new Context(leaves).root(field)).not.toBe(new Context(leaves).root(UNSCOPED_LINEAGE));
+    expect(new Clock(field).root).not.toBe(new Clock(UNSCOPED_LINEAGE).root);
   });
 });

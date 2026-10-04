@@ -10,20 +10,16 @@ use merge::{
 
 /// A root of `kind` holding one group of `operation`, and that operation's engine name.
 fn one(kind: ContainerKind, operation: AuthoredOperation) -> (Engine, String) {
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: String::new(),
-            kind,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: String::new(),
+        kind,
+    }])
     .unwrap();
     let frame = encode_group(
         &GroupHeader {
             lineage: [0; 32],
             actor: [0x55; 16],
             counter: 0,
-            epoch: 1,
             context_root: engine.context_root().unwrap(),
             witness: engine.context_witness(&[0x55; 16]).unwrap(),
         },

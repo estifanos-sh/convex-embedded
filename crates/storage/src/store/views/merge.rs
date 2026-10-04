@@ -58,9 +58,8 @@ impl Checkpoint<'_> {
     pub fn read(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
     ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
-        self.store.read(|txn| txn.merge_checkpoint_read(at, epoch))
+        self.store.read(|txn| txn.merge_checkpoint_read(at))
     }
 }
 
@@ -76,12 +75,11 @@ impl Effect<'_> {
     pub fn list_after(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         after: Option<&crate::types::MergeEffectCursor>,
         limit: usize,
     ) -> Result<crate::types::MergeEffectPage, StorageError> {
         self.store
-            .read(|txn| txn.merge_effect_page_read(at, epoch, after, limit))
+            .read(|txn| txn.merge_effect_page_read(at, after, limit))
     }
 }
 
@@ -142,13 +140,6 @@ impl Author<'_> {
                 let kind = field.kind;
                 let held = txn.merge_manifest_read(&field.at())?;
                 let inner = txn.merge_field_author_open_reserved(field, &reservation)?;
-                if i64::try_from(scope.epoch).ok()
-                    != inner.authority.as_ref().map(|authority| authority.epoch)
-                {
-                    return Err(StorageError::Unsatisfiable(
-                        "merge field lineage epoch changed during reservation".to_owned(),
-                    ));
-                }
                 let mut draft = crate::field::MergeFieldDraft::new(scope, inner);
                 let result = draft.execute_plan(plan)?;
                 let (scope, inner) = draft.into_parts();
@@ -182,7 +173,6 @@ impl Author<'_> {
 pub struct MergeWriter {
     pub group: Vec<u8>,
     pub lineage: [u8; 32],
-    pub epoch: i64,
 }
 
 impl Author<'_> {
@@ -199,17 +189,10 @@ impl Author<'_> {
                     return Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive));
                 }
                 let scope = txn.merge_lineage_ensure(&field.at())?;
-                let epoch = match txn.merge_manifest_read(&field.at())? {
-                    Some(manifest) => manifest.epoch,
-                    None => i64::try_from(scope.epoch).map_err(|_| {
-                        StorageError::Unsatisfiable("merge lineage epoch is invalid".to_owned())
-                    })?,
-                };
-                let reservation = txn.merge_writer_reserve_at(&field.at(), epoch)?;
+                let reservation = txn.merge_writer_reserve_at(&field.at())?;
                 Ok(MergeWriter {
                     group: reservation.group()?,
                     lineage: scope.lineage_key,
-                    epoch: reservation.epoch,
                 })
             })
         })
@@ -274,7 +257,6 @@ impl Observation<'_> {
                 .map(|doc| {
                     Ok(crate::types::MergeObservation {
                         kind: definition.kind,
-                        epoch: manifest.as_ref().map_or(0, |value| value.epoch),
                         version: manifest.as_ref().map_or(0, |value| value.version),
                         observation: doc.observation(definition.kind)?,
                     })
@@ -349,11 +331,6 @@ impl Materialized<'_> {
                     ));
                 }
                 let scope = txn.merge_lineage_ensure(at)?;
-                if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
-                    return Err(StorageError::Unsatisfiable(
-                        "merge lineage epoch does not match its manifest".to_owned(),
-                    ));
-                }
                 let cursor_key = txn.merge_materialized_cursor_key()?;
                 // A text listed from its start, or read by scalar, is answered from its paged
                 // projection when one describes this exact version; any refusal — a stale, missing

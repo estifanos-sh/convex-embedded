@@ -134,7 +134,7 @@ export class Host {
       const editor = new Editor(kind, {
         open: async () => ({
           group: new Uint8Array(writer.group),
-          scope: { lineage: new Uint8Array(writer.lineage), epoch: BigInt(writer.epoch) },
+          scope: { lineage: new Uint8Array(writer.lineage) },
         }),
         read: () => Promise.reject(new Error("this edit reads nothing")),
       });
@@ -157,9 +157,7 @@ export class Host {
       const id = await this.fieldIdIn(ctx, at);
       const effect = await ctx.db
         .query("effects")
-        .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-          q.eq("fieldId", id).eq("epoch", 0),
-        )
+        .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", id))
         .first();
       if (effect === null) throw new Error("effect missing");
       return Effects.encode(Effects.cursor(effect));
@@ -172,18 +170,17 @@ export class Host {
    */
   async fold(
     at: Address,
-    epoch = 0,
     limit = Number.POSITIVE_INFINITY,
   ): Promise<{ read: Cost; write: Cost }[]> {
     const fieldId = await this.fieldId(at);
     const executions: { read: Cost; write: Cost }[] = [];
     while (executions.length < limit) {
       const read = await this.measure((ctx) =>
-        ctx.runQuery(internal.protocol.foldRead, { fieldId, epoch }),
+        ctx.runQuery(internal.protocol.foldRead, { fieldId }),
       );
       const folded = read.result;
       if (folded === null) return executions;
-      const args = await this.#folded(fieldId, epoch, folded);
+      const args = await this.#folded(fieldId, folded);
       const write = await this.measure(async (ctx) =>
         ctx.runMutation(internal.protocol.foldWrite, args),
       );
@@ -195,13 +192,11 @@ export class Host {
 
   async #folded(
     fieldId: Id<"fields">,
-    epoch: number,
     folded: NonNullable<FunctionReturnType<typeof internal.protocol.foldRead>>,
   ) {
     if ("finding" in folded.arena) throw new Error(folded.arena.finding);
     return {
       fieldId,
-      epoch,
       throughCursor: folded.through,
       supersedes: folded.supersedes,
       from: folded.base?.from ?? 0,
@@ -222,10 +217,10 @@ export class Host {
     let run: ((ctx: GenericMutationCtx<DataModel>) => Promise<unknown>) | undefined;
     if (execution === "fold") {
       const folded = await this.convex.run((ctx) =>
-        ctx.runQuery(internal.protocol.foldRead, { fieldId, epoch: 0 }),
+        ctx.runQuery(internal.protocol.foldRead, { fieldId }),
       );
       if (folded !== null) {
-        const args = await this.#folded(fieldId, 0, folded);
+        const args = await this.#folded(fieldId, folded);
         run = (ctx) => ctx.runMutation(internal.protocol.foldWrite, args);
       }
     } else {
@@ -254,9 +249,9 @@ export class Host {
   async next(at: Address): Promise<FoldWrite | undefined> {
     const fieldId = await this.fieldId(at);
     const folded = await this.convex.run((ctx) =>
-      ctx.runQuery(internal.protocol.foldRead, { fieldId, epoch: 0 }),
+      ctx.runQuery(internal.protocol.foldRead, { fieldId }),
     );
-    return folded === null ? undefined : await this.#folded(fieldId, 0, folded);
+    return folded === null ? undefined : await this.#folded(fieldId, folded);
   }
 
   /** Delivers one fold write; whether it wrote. */
@@ -330,14 +325,12 @@ export class Host {
    * every page the field holds; `undefined` for a checkpoint without one. Each tree and each slice
    * of the count is read in its own transaction, as a field past one transaction's reads needs.
    */
-  async arena(at: Address, epoch = 0) {
+  async arena(at: Address) {
     const fieldId = await this.fieldId(at);
     const { root, named, kind } = await this.convex.run(async (ctx) => {
       const [checkpoint] = await ctx.db
         .query("checkpoints")
-        .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-          q.eq("fieldId", fieldId).eq("epoch", epoch),
-        )
+        .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
         .order("desc")
         .take(1);
       const stood = checkpoint?.arena;

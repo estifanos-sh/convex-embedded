@@ -229,7 +229,7 @@ fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing(
     let source_effects = store
         .merge()
         .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
         .map(|page| page.entries)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
@@ -289,7 +289,7 @@ fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing(
     let copied = store
         .merge()
         .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
         .map(|page| page.entries)
         .expect("read replayed effects");
     store.migration().unbind().expect("unbind candidate");
@@ -383,7 +383,7 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
     let source_effects = store
         .merge()
         .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
         .map(|page| page.entries)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
@@ -395,7 +395,7 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
         store
             .merge()
             .effect()
-            .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+            .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
             .map(|page| page.entries)
             .expect("read migrated effects"),
         source_effects
@@ -419,7 +419,7 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
     let source_effects = store
         .merge()
         .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
         .map(|page| page.entries)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
@@ -484,7 +484,7 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
         store
             .merge()
             .effect()
-            .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+            .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
             .map(|page| page.entries)
             .expect("read dormant effects"),
         source_effects
@@ -568,7 +568,7 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
 
 const PULLED: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
 
-/// A page disclosing the pulled row and `effects` on its body, the source's history at epoch 0.
+/// A page disclosing the pulled row and `effects` on its body, the source's history.
 fn pulled_page(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageWrite {
     storage::RemotePageWrite {
         subscription: "issues:merge:{}".to_owned(),
@@ -595,7 +595,6 @@ fn pulled_page(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageW
             document_id: PULLED.to_owned(),
             field: "body".to_owned(),
             kind: MergeFieldKind::Text,
-            epoch: 0,
             lineage: [0x1c; 32],
             checkpoint: None,
             effects,

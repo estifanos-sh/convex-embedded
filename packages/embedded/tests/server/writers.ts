@@ -29,7 +29,7 @@ class Devices {
 
   constructor(lineage: Uint8Array) {
     this.#lineage = lineage;
-    this.#clock = new Clock(0n, lineage);
+    this.#clock = new Clock(lineage);
   }
 
   /** Learn a group another device pushed. */
@@ -42,7 +42,6 @@ class Devices {
     const frame = new Frame(
       {
         groupId: groupId(who, counter),
-        epoch: 0n,
         authorContextRoot: unhex(this.#clock.root),
         lineage: this.#lineage,
         witness: this.#clock.witness(hex(who)),

@@ -116,7 +116,6 @@ export interface Held {
  */
 export interface History {
   /** The field generation every group it holds names. */
-  readonly epoch: string;
   /** The canonical lineage key every group of the field names, as hex. */
   readonly lineage: string;
   /** A group this history holds, withheld or placed. */

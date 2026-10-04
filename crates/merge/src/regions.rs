@@ -109,13 +109,10 @@ impl Regions {
     /// An empty field's engine, as a reader holds it.
     #[must_use]
     pub fn engine(root: ContainerKind, lineage: [u8; 32]) -> Engine {
-        Engine::new(
-            "0",
-            &[Container {
-                id: String::new(),
-                kind: root,
-            }],
-        )
+        Engine::new(&[Container {
+            id: String::new(),
+            kind: root,
+        }])
         .expect("an empty field")
         .scoped(lineage)
     }
@@ -293,7 +290,6 @@ impl Regions {
         Some(GroupHeader {
             actor: ACTORS[who],
             counter: writer.counter,
-            epoch: 0,
             context_root: writer.engine.context_root()?,
             lineage: self.lineage,
             witness: writer

@@ -15,7 +15,7 @@ fn replay(frames: &[&[u8]]) -> Option<(Vec<Option<String>>, merge::Engine)> {
         id: String::new(),
         kind: ContainerKind::Map,
     }];
-    let mut engine = merge::Engine::new(&first.epoch, &root)
+    let mut engine = merge::Engine::new(&root)
         .ok()?
         .scoped(first.lineage);
     let verdicts = groups

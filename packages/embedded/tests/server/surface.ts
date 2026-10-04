@@ -278,7 +278,6 @@ describe("server surface", () => {
             table: "documents",
             rowId: "documents:1",
             field: "body",
-            epoch: 2,
             cursor: "cursor:1",
           },
         },
@@ -289,7 +288,6 @@ describe("server surface", () => {
         table: "documents",
         rowId: "documents:1",
         field: "body",
-        epoch: 2,
         cursor: "cursor:1",
       },
     ]);
@@ -320,7 +318,6 @@ describe("server surface", () => {
       rowId: document._id,
       field: "body",
       kind: "text" as const,
-      epoch: 0,
       latestCursor: "000000000000007",
     };
     const componentQueries: string[] = [];
@@ -427,7 +424,6 @@ describe("server surface", () => {
           table: "documents",
           rowId: "documents:1",
           field: "body",
-          epoch: 2,
           cursor: null,
         },
       }),
@@ -461,7 +457,6 @@ describe("server surface", () => {
           table: "documents",
           rowId: "documents:1",
           field: "title",
-          epoch: 2,
           cursor: null,
         },
       }),
@@ -1231,7 +1226,7 @@ describe("server surface", () => {
             indexes: number[];
           }>(args);
           const carried = Frame.decode(new Uint8Array(update));
-          const base = new FieldEngine(carried.epoch, carried.lineage).at(kind, carried);
+          const base = new FieldEngine(carried.lineage).at(kind, carried);
           return {
             value: base?.value,
             scalars: indexes.map(() => null),
@@ -1700,10 +1695,7 @@ describe("server surface", () => {
       {
         table: "counters",
         rowId: "counters:1",
-        merge: [
-          { field: "value", epoch: 0 },
-          { field: "members", epoch: 0 },
-        ],
+        merge: [{ field: "value" }, { field: "members" }],
       },
     ];
     const { commits } = await replayHarness([], async () => null, null, undefined, reads);
@@ -1717,10 +1709,7 @@ describe("server surface", () => {
     const reads = Array.from({ length: 129 }, (_unused, row) => ({
       table: "documents",
       rowId: `documents:${row + 1}`,
-      merge: Array.from({ length: 64 }, (_ignored, field) => ({
-        field: "body",
-        epoch: field,
-      })),
+      merge: Array.from({ length: 64 }, () => ({ field: "body" })),
     }));
     await expect(replayHarness([], async () => null, null, [], reads)).rejects.toThrow(
       /at most 8192 merge read witnesses; this one carries 8256/,
@@ -2513,7 +2502,6 @@ describe("server surface", () => {
           table: "documents",
           rowId: "documents:1",
           field: "body",
-          epoch: 0,
           cursor: null,
         },
       }),

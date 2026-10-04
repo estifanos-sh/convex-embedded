@@ -439,12 +439,7 @@ fn rendered(projected: &serde_json::Value, kind: &str) -> bool {
 }
 
 fn effects(store: &EmbeddedStore) -> Vec<MergeEffectRecord> {
-    let epoch = store.merge().manifest().read(&AT).unwrap().unwrap().epoch;
-    let page = store
-        .merge()
-        .effect()
-        .list_after(&AT, epoch, None, 64)
-        .unwrap();
+    let page = store.merge().effect().list_after(&AT, None, 64).unwrap();
     assert!(page.is_done);
     page.entries
 }

@@ -110,7 +110,7 @@ const identity = (id: string) => {
 const BUILD_BYTES = 2 * 1024 * 1024;
 
 /**
- * The materialized-state index of one field epoch (C2), derived from the history checkpoint that
+ * The materialized-state index of one field (C2), derived from the history checkpoint that
  * names it, never read to serve and never authoritative. Each tree is a {@link Tree}: pages keyed by
  * position whose shape is a function of the set of entries alone, so every delivery order, fold
  * cadence and rebuild of one history publishes the same root. Pages are rows keyed by position, so
@@ -132,7 +132,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       const resolved = await rows.nodes.run(() =>
         resolveWitness(
           frame.witness,
-          { epoch: frame.epoch, lineage: frame.lineage },
+          { lineage: frame.lineage },
           frame.root,
           (id) => rows.height(id),
           (id) => rows.cut(id),
@@ -165,7 +165,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       return await rows.nodes.run(() => {
         const resolved = resolveWitness(
           frame.witness,
-          { epoch: frame.epoch, lineage: frame.lineage },
+          { lineage: frame.lineage },
           frame.root,
           (id) => rows.height(id),
           (id) => rows.cut(id),
@@ -209,8 +209,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
       const row = await this.ctx.db
         .query("groups")
-        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("groupId", frame.group.id),
+        .withIndex("by_fieldid_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("groupId", frame.group.id),
         )
         .unique();
       if (row === null) throw new Finding(`arena frame ${frame.group.id} has no group row`);
@@ -218,8 +218,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       if (context === undefined) {
         const stored = await this.ctx.db
           .query("contexts")
-          .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-            q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", frame.root),
+          .withIndex("by_fieldid_and_root", (q) =>
+            q.eq("fieldId", field._id).eq("root", frame.root),
           )
           .unique();
         if (stored === null) throw new Finding(`arena frame ${frame.group.id} has no context`);
@@ -653,7 +653,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
       const advanced = await this.#advance(
         field._id,
-        stood?.build ?? `${field.epoch}`,
+        stood?.build ?? "0",
         stood,
         placements,
         clock,
@@ -715,7 +715,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     if (running !== null) return;
     await this.ctx.db.insert("builds", {
       fieldId: field._id,
-      epoch: field.epoch,
       offset: 0,
       count: 0,
     });
@@ -726,8 +725,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
    * One bounded step of a field's rebuild: fold up to `budget` of its checkpoint's frames past the
    * marker's offset into the build the marker names, then reschedule; once the build has caught up
    * with the checkpoint, publish it there. A checkpoint's bytes are its frames in delivery order
-   * and only ever grow within an epoch, so the build chases a checkpoint that folds keep extending.
-   * A build whose field left the marker's epoch, or whose checkpoint has an arena, is abandoned
+   * and only ever grow, so the build chases a checkpoint that folds keep extending. A build whose
+   * field was detached, or whose checkpoint has an arena, is abandoned
    * to collection. Whether collection has pages to take: a published build leaves the old ones
    * dead, and a step where the values index stops leaves its pages.
    */
@@ -744,12 +743,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       .first();
     if (marker === null) return false;
     const stood = checkpoint?.arena;
-    if (
-      field.detached ||
-      field.epoch !== marker.epoch ||
-      checkpoint === undefined ||
-      (stood !== undefined && "build" in stood)
-    ) {
+    if (field.detached || checkpoint === undefined || (stood !== undefined && "build" in stood)) {
       await this.ctx.db.delete("builds", marker._id);
       return false;
     }
@@ -852,7 +846,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const live = new Set<string>([
       ...(stood !== undefined && "build" in stood ? [stood.build] : []),
       ...(marker === null ? [] : [marker._id]),
-      ...(current === undefined ? [`${field.epoch}`] : []),
+      ...(current === undefined ? ["0"] : []),
     ]);
     const stopped = [
       ...(stood !== undefined && "build" in stood && stood.values === undefined

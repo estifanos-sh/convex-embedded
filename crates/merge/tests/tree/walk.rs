@@ -54,13 +54,10 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
     use merge::testkit::History;
     hegel::Hegel::new(|tc: TestCase| {
         let steps = drawn(&tc);
-        let mut engine = Engine::new(
-            "0",
-            &[Container {
-                id: String::new(),
-                kind: ContainerKind::Tree,
-            }],
-        )
+        let mut engine = Engine::new(&[Container {
+            id: String::new(),
+            kind: ContainerKind::Tree,
+        }])
         .unwrap();
         for frame in History::new(ContainerKind::Tree)
             .author(&steps)
@@ -258,13 +255,10 @@ fn cold_disjoint_cycles_and_fallbacks_have_bounded_work_in_release() {
 #[test]
 fn warm_tree_reads_visit_only_the_requested_entries_at_4k_and_100k() {
     for size in [4_000, 100_000] {
-        let mut engine = Engine::new(
-            "1",
-            &[Container {
-                id: "tree".into(),
-                kind: ContainerKind::Tree,
-            }],
-        )
+        let mut engine = Engine::new(&[Container {
+            id: "tree".into(),
+            kind: ContainerKind::Tree,
+        }])
         .unwrap();
         let actor = "01".repeat(16);
         let mut previous = None;
@@ -287,7 +281,6 @@ fn warm_tree_reads_visit_only_the_requested_entries_at_4k_and_100k() {
                     id: id.clone(),
                     actor_id: actor.clone(),
                     counter: counter.to_string(),
-                    epoch: "1".into(),
                     dependency_group_ids: previous.iter().cloned().collect(),
                     context_root: None,
                     witness: merge::witness::Witness::default(),

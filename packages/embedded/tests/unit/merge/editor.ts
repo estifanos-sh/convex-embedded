@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import { Editor, type EditorPort } from "../../../src/merge/editor";
 import { Token } from "../../../src/merge/token";
 
-const scope = { lineage: new Uint8Array(32).fill(7), epoch: 3n };
+const scope = { lineage: new Uint8Array(32).fill(7) };
 const group = new Uint8Array(24).fill(5);
 
 function editor(kind: "doc" | "text" = "doc") {

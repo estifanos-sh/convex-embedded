@@ -87,12 +87,10 @@ async function state(host: Host, id: string) {
     if (field === null) throw new Error("field missing");
     const groups = await ctx.db
       .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", field.epoch),
-      )
+      .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", field._id))
       .collect();
     const value = (await new Fields(ctx).fold(field)).engine.materialize("doc");
-    return { detached: field.detached, epoch: field.epoch, groups: groups.length, value };
+    return { detached: field.detached, groups: groups.length, value };
   });
 }
 
@@ -140,7 +138,7 @@ describe("row deletion against live references", () => {
     await host.folds();
     expect(await state(host, "n1")).toEqual(deleted);
     const fieldId = await host.fieldId(links("n1"));
-    expect(await host.convex.query(internal.protocol.foldRead, { fieldId, epoch: 0 })).toBeNull();
+    expect(await host.convex.query(internal.protocol.foldRead, { fieldId })).toBeNull();
   });
 
   test("rows that name a deleted row keep their links as written", async () => {

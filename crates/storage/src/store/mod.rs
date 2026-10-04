@@ -92,7 +92,6 @@ const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
 struct MergeWriterReservation {
     actor_id: String,
     counter: u64,
-    epoch: i64,
 }
 
 impl MergeWriterReservation {
@@ -137,7 +136,6 @@ impl MergeGroupDraft {
 
 struct MergeDraftAuthority {
     field: MergeAuthorField,
-    epoch: i64,
     store_instance: u64,
     generation: i64,
 }
@@ -270,7 +268,6 @@ struct ChangeBaselineKey {
     row_id: String,
     field: String,
     kind: crate::types::MergeFieldKind,
-    epoch: i64,
     version: i64,
 }
 

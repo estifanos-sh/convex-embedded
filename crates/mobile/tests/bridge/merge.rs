@@ -58,7 +58,6 @@ fn a_manifest_read_returns_its_frontiers_as_bytes_and_refuses_trailing_arguments
             row_id: "document-1".to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Doc,
-            epoch: 1,
             version: 1,
             frontier: vec![1, 2],
             accepted_frontier: vec![3, 4],

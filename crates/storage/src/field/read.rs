@@ -361,7 +361,6 @@ impl<'a> MergeMaterializedReader<'a> {
                         let bytes = IdentityTokenValue {
                             kind: IdentityKind::Operation,
                             field_lineage_key: self.scope.lineage_key,
-                            epoch: self.scope.epoch,
                             raw_identity: *raw_identity,
                         }
                         .encode()
@@ -1169,7 +1168,6 @@ impl<'a> MergeMaterializedReader<'a> {
         let container = self.position_container(address)?;
         let bytes = PositionTokenValue {
             field_lineage_key: self.scope.lineage_key,
-            epoch: self.scope.epoch,
             container,
             kind: position_kind,
             parent,
@@ -2196,7 +2194,6 @@ mod tests {
     fn scope() -> CausalScope {
         CausalScope {
             lineage_key: [0xed; 32],
-            epoch: 7,
         }
     }
 
@@ -2247,7 +2244,7 @@ mod tests {
             },
         }));
         field
-            .author(MergeFieldKind::Doc, actor, 7, &operations)
+            .author(MergeFieldKind::Doc, actor, &operations)
             .unwrap();
         let reader =
             MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 11, [0x55; 32]);
@@ -2277,7 +2274,6 @@ mod tests {
             .author(
                 MergeFieldKind::Doc,
                 actor,
-                7,
                 &[AuthoredOperation::TreeRetract {
                     container: Some(tree),
                     node: operation(actor, 0, 7),
@@ -2365,7 +2361,6 @@ mod tests {
             .author(
                 MergeFieldKind::Text,
                 [1; 16],
-                7,
                 &[AuthoredOperation::TextInsert {
                     container: None,
                     after: None,
@@ -2444,7 +2439,6 @@ mod tests {
             .author(
                 MergeFieldKind::Text,
                 actor,
-                7,
                 &[
                     AuthoredOperation::TextInsert {
                         container: None,
@@ -2500,7 +2494,6 @@ mod tests {
             .author(
                 MergeFieldKind::Text,
                 actor,
-                7,
                 &[AuthoredOperation::TextRetract {
                     container: None,
                     scalars: vec![retracted],
@@ -2587,7 +2580,6 @@ mod tests {
             .author(
                 MergeFieldKind::Text,
                 [4; 16],
-                7,
                 &[AuthoredOperation::TextInsert {
                     container: None,
                     after: None,
@@ -2602,7 +2594,6 @@ mod tests {
                 .author(
                     MergeFieldKind::Text,
                     [4; 16],
-                    7,
                     &[AuthoredOperation::TextInsert {
                         container: None,
                         after: None,

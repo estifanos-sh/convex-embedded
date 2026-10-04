@@ -37,7 +37,6 @@ fn author() -> Author {
             lineage: [0; 32],
             actor: [0x31; 16],
             counter: 9,
-            epoch: 4,
             context_root: [0x41; 32],
             witness: merge::witness::Witness::default(),
         },

@@ -22,7 +22,6 @@ fn actor_id(actor: [u8; 16]) -> String {
 fn root(leaves: &[ActorClockLeaf]) -> [u8; 32] {
     let scope = CausalScope {
         lineage_key: [0u8; 32],
-        epoch: 1,
     };
     let mut by_actor = BTreeMap::new();
     for leaf in leaves {
@@ -82,7 +81,6 @@ fn authored(actor: [u8; 16], counter: u64, seen: &[ActorClockLeaf], operation: O
         id,
         actor_id: actor_id(actor),
         counter: counter.to_string(),
-        epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: Some(root(seen)),
         witness: merge::witness::Witness::full(seen),
@@ -91,13 +89,10 @@ fn authored(actor: [u8; 16], counter: u64, seen: &[ActorClockLeaf], operation: O
 }
 
 fn materialize(order: &[&Group]) -> String {
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: "text".to_owned(),
-            kind: ContainerKind::Text,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: "text".to_owned(),
+        kind: ContainerKind::Text,
+    }])
     .unwrap();
     for group in order {
         engine.deliver(group).unwrap();
@@ -233,13 +228,10 @@ fn siblings_released_together_do_not_know_each_other() {
     let b = authored(B, 0, &[leaf(A, 0, 1)], operation(B, true));
     let c = authored(c, 0, &[leaf(A, 0, 1)], operation(c, false));
     let observe = |groups: [&Group; 3]| {
-        let mut engine = Engine::new(
-            "1",
-            &[Container {
-                id: "set".to_owned(),
-                kind: ContainerKind::Set,
-            }],
-        )
+        let mut engine = Engine::new(&[Container {
+            id: "set".to_owned(),
+            kind: ContainerKind::Set,
+        }])
         .unwrap();
         for group in groups {
             engine.deliver(group).unwrap();
@@ -253,13 +245,10 @@ fn siblings_released_together_do_not_know_each_other() {
 #[cfg(feature = "testkit")]
 fn admitting_work_does_not_revisit_irreparable_contexts() {
     let measure = |rejected: u64| {
-        let mut engine = Engine::new(
-            "1",
-            &[Container {
-                id: "text".to_owned(),
-                kind: ContainerKind::Text,
-            }],
-        )
+        let mut engine = Engine::new(&[Container {
+            id: "text".to_owned(),
+            kind: ContainerKind::Text,
+        }])
         .unwrap();
         let mut invalid = group(A, 0, None, "?", &[]);
         invalid.context_root.as_mut().unwrap()[0] ^= 1;

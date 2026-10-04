@@ -1,5 +1,5 @@
-import { ByteReader, u16be, u32be, u64be } from "./bytes.js";
-import { Clock, type ContextLeaf, Witness } from "./clock.js";
+import { ByteReader, u16be, u32be } from "./bytes.js";
+import { type ContextLeaf, Witness } from "./clock.js";
 import { concat, hex, unhex } from "./identity.js";
 import type { ContainerKind, Group, MergeScalar, Operation, OwnerPath } from "./model.js";
 import {
@@ -19,11 +19,10 @@ const ACTOR_BYTES = 16;
 const GROUP_ID_BYTES = 24;
 const OPERATION_ID_BYTES = 26;
 const SCALAR_ID_BYTES = 28;
-/** declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || fieldLineage 32 || count 2 */
-export const GROUP_PRELUDE_BYTES = 102;
+/** declaredBytes 4 || groupId 24 || contextRoot 32 || fieldLineage 32 || count 2 */
+export const GROUP_PRELUDE_BYTES = 94;
 const GROUP_ID_AT = 4;
-const EPOCH_AT = GROUP_ID_AT + GROUP_ID_BYTES;
-const ROOT_AT = EPOCH_AT + 8;
+const ROOT_AT = GROUP_ID_AT + GROUP_ID_BYTES;
 const LINEAGE_AT = ROOT_AT + 32;
 const COUNT_AT = LINEAGE_AT + 32;
 /** The lineage key of an unscoped field, which no field derives. */
@@ -35,7 +34,7 @@ const MAX_OPERATIONS = 256;
 export const ROOT = "";
 
 /**
- * The group prelude: the first 102 bytes of an authored group.
+ * The group prelude: the first 94 bytes of an authored group.
  *
  * Reading it is how a group is classified before its body is allocated, which is why
  * `declaredBytes` keeps its whole structural `u32` domain here. The 262,144-byte ceiling is
@@ -53,7 +52,6 @@ export type PreludeRejection =
 export type Prelude = {
   readonly declaredBytes: number;
   readonly groupIdHex: string;
-  readonly epoch: string;
   readonly authorContextRootHex: string;
   readonly fieldLineageHex: string;
   readonly operationCount: number;
@@ -69,7 +67,6 @@ const rejected = (code: PreludeRejection): PreludeResult => ({ status: "rejected
 export type PreludeParts = {
   readonly declaredBytes: number;
   readonly groupId: Uint8Array;
-  readonly epoch: bigint;
   readonly authorContextRoot: Uint8Array;
   readonly fieldLineage: Uint8Array;
   readonly operationCount: number;
@@ -80,7 +77,6 @@ export function encodePrelude(parts: PreludeParts): Uint8Array {
   return concat(
     u32be(parts.declaredBytes),
     parts.groupId,
-    u64be(parts.epoch),
     parts.authorContextRoot,
     parts.fieldLineage,
     u16be(parts.operationCount),
@@ -89,7 +85,7 @@ export function encodePrelude(parts: PreludeParts): Uint8Array {
 
 /**
  * The order of the checks is itself the contract, not an implementation detail: the corpus pins
- * a zero actor ahead of both a truncated epoch and a declared-length mismatch, and that mismatch
+ * a zero actor ahead of both a truncated prelude and a declared-length mismatch, and that mismatch
  * ahead of an out-of-range operation count. Reordering them reports a different fault for the
  * same bytes.
  *
@@ -97,11 +93,11 @@ export function encodePrelude(parts: PreludeParts): Uint8Array {
  * trusted, so a group cannot declare one length and be framed at another.
  */
 export function decodePrelude(bytes: Uint8Array, enclosingFrameBytes: number): PreludeResult {
-  if (bytes.length < EPOCH_AT) return rejected("truncated");
+  if (bytes.length < ROOT_AT) return rejected("truncated");
 
   // The actor is judged as soon as its bytes are complete, ahead of the rest of the prelude: the
-  // corpus puts a zero actor before both a truncated epoch and a declared-length mismatch.
-  const groupId = bytes.subarray(GROUP_ID_AT, EPOCH_AT);
+  // corpus puts a zero actor before both a truncated prelude and a declared-length mismatch.
+  const groupId = bytes.subarray(GROUP_ID_AT, ROOT_AT);
   if (groupId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) return rejected("zeroActor");
 
   if (bytes.length < GROUP_PRELUDE_BYTES) return rejected("truncated");
@@ -122,7 +118,6 @@ export function decodePrelude(bytes: Uint8Array, enclosingFrameBytes: number): P
     status: "valid",
     declaredBytes,
     groupIdHex: hex(groupId),
-    epoch: view.getBigUint64(EPOCH_AT).toString(10),
     authorContextRootHex: hex(bytes.subarray(ROOT_AT, LINEAGE_AT)),
     fieldLineageHex: hex(bytes.subarray(LINEAGE_AT, COUNT_AT)),
     operationCount,
@@ -487,7 +482,6 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
 
 export type GroupHeader = {
   readonly groupId: Uint8Array;
-  readonly epoch: bigint;
   readonly authorContextRoot: Uint8Array;
   /** The canonical lineage key of the field the group is authored for; unscoped when absent. */
   readonly lineage?: Uint8Array;
@@ -520,7 +514,6 @@ export class Frame {
   readonly groupId: Uint8Array;
   readonly actor: Uint8Array;
   readonly counter: bigint;
-  readonly epoch: bigint;
   /** The context root digest, as the prelude carries it. */
   readonly root: string;
   /** The canonical lineage key of the field the group was authored for. */
@@ -539,7 +532,6 @@ export class Frame {
     this.groupId = header.groupId;
     this.actor = header.groupId.slice(0, ACTOR_BYTES);
     this.counter = u64(header.groupId.subarray(ACTOR_BYTES));
-    this.epoch = header.epoch;
     this.root = hex(header.authorContextRoot);
     this.lineage = header.lineage ?? UNSCOPED_LINEAGE;
     this.operations = operations;
@@ -548,7 +540,6 @@ export class Frame {
       id,
       actorId: hex(this.actor),
       counter: this.counter.toString(10),
-      epoch: header.epoch.toString(10),
       dependencyGroupIds: [],
       operations: Frame.readable(
         id,
@@ -587,7 +578,6 @@ export class Frame {
     return new Frame(
       {
         groupId: bytes.subarray(GROUP_ID_AT, GROUP_ID_AT + GROUP_ID_BYTES),
-        epoch: BigInt(prelude.epoch),
         authorContextRoot: bytes.subarray(ROOT_AT, ROOT_AT + 32),
         lineage: bytes.subarray(LINEAGE_AT, LINEAGE_AT + 32),
         witness,
@@ -609,7 +599,6 @@ export class Frame {
       encodePrelude({
         declaredBytes: GROUP_PRELUDE_BYTES + body.length + leaves.length,
         groupId: header.groupId,
-        epoch: header.epoch,
         authorContextRoot: header.authorContextRoot,
         fieldLineage: header.lineage ?? UNSCOPED_LINEAGE,
         operationCount: operations.length,
@@ -626,48 +615,6 @@ export class Frame {
    */
   get identity(): Uint8Array {
     return this.bytes.subarray(4, this.bytes.length - this.witness.encode().length);
-  }
-
-  /** The same frame with its epoch and context root replaced, its witness kept. */
-  #carried(epoch: bigint, root: Uint8Array): Frame {
-    const out = new Uint8Array(new ArrayBuffer(this.bytes.length));
-    out.set(this.bytes);
-    new DataView(out.buffer).setBigUint64(EPOCH_AT, epoch, false);
-    out.set(root, ROOT_AT);
-    return new Frame(
-      {
-        groupId: this.groupId,
-        epoch,
-        authorContextRoot: root,
-        lineage: this.lineage,
-        witness: this.witness,
-      },
-      this.operations,
-      out,
-    );
-  }
-
-  /**
-   * `frames` of one field and epoch, in the order they were placed, carried into `epoch`; the pair
-   * of `crates/merge/src/checkpoint.rs` `rekey`. A restore starts a new field generation on the
-   * history a revision kept. Every identity in it is epoch-independent, so each frame travels as
-   * it is; only the epoch the prelude names and the root digested over that epoch change. Each
-   * frame's context is rebuilt from its witness against the frames before it and must resolve to
-   * the root it carries, so a root its witness does not reproduce is refused, not laundered.
-   */
-  static rekey(frames: readonly Frame[], epoch: bigint): Frame[] {
-    const [first] = frames;
-    if (first === undefined) return [];
-    if (frames.some((frame) => frame.epoch !== first.epoch)) refuse("foreignEpoch");
-    const clock = new Clock(first.epoch, first.lineage);
-    return frames.map((frame) => {
-      // A witness naming a group the history does not carry before it is not a consistent cut.
-      if (clock.missing(frame.witness)) return refuse("unknownDependency");
-      const resolved = clock.advance(frame.group, frame.root, frame.witness);
-      if (resolved === undefined) return refuse("contextMismatch");
-      if ("refused" in resolved) return refuse(resolved.refused);
-      return frame.#carried(epoch, unhex(resolved.context.root(epoch, frame.lineage)));
-    });
   }
 }
 
@@ -711,11 +658,6 @@ export class Checkpoint {
     }
     return out;
   }
-
-  /** A checkpoint is one field generation's history; frames of two generations rekey as none. */
-  rekey(epoch: bigint): Checkpoint {
-    return new Checkpoint(Frame.rekey(this.frames, epoch));
-  }
 }
 
 /**
@@ -752,16 +694,5 @@ export class Update {
 
   get frames(): readonly Frame[] {
     return this.#update instanceof Frame ? [this.#update] : this.#update.frames;
-  }
-
-  /** The same update in another epoch, framed as it arrived. */
-  rekey(epoch: bigint): Uint8Array<ArrayBuffer> {
-    if (this.#update instanceof Frame) {
-      const out = new Uint8Array(new ArrayBuffer(this.bytes.length));
-      const [carried] = Frame.rekey([this.#update], epoch);
-      if (carried !== undefined) out.set(carried.bytes);
-      return out;
-    }
-    return this.#update.rekey(epoch).encode();
   }
 }

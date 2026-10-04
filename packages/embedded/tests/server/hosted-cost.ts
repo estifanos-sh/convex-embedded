@@ -25,7 +25,7 @@ class Adder {
   readonly actorId = "11223344556677889900aabbccddeeff";
   readonly #actor = unhex(this.actorId);
   #counter = 0n;
-  readonly #clock = new Clock(0n, UNSCOPED_LINEAGE);
+  readonly #clock = new Clock(UNSCOPED_LINEAGE);
   #effects = 0;
 
   constructor(
@@ -42,7 +42,6 @@ class Adder {
     const frame = new Frame(
       {
         groupId: groupId(this.#actor, this.#counter),
-        epoch: 0n,
         authorContextRoot: unhex(this.#clock.root),
         authorContext: this.#clock.context.leaves,
       },
@@ -81,7 +80,7 @@ test("hosted cost by retained history", async () => {
     const id = await host.fieldId(at);
 
     const skipped = await host.measure((ctx) =>
-      ctx.runQuery(internal.protocol.foldRead, { fieldId: id, epoch: 0 }),
+      ctx.runQuery(internal.protocol.foldRead, { fieldId: id }),
     );
     record("fold.read.skipped", height, skipped);
 
@@ -99,18 +98,16 @@ test("hosted cost by retained history", async () => {
     record("materialize", height, materialized);
 
     const causal = await host.measure((ctx) =>
-      ctx.runQuery(api.protocol.causalRead, { ...at, epoch: 0, cursor: null }),
+      ctx.runQuery(api.protocol.causalRead, { ...at, cursor: null }),
     );
     record("pull.causal.first", height, causal);
 
     let due = await host.measure((ctx) =>
-      ctx.runQuery(internal.protocol.foldRead, { fieldId: id, epoch: 0 }),
+      ctx.runQuery(internal.protocol.foldRead, { fieldId: id }),
     );
     for (let extra = 0; due.result === null && extra < 4096; extra += 16) {
       await grow(host, typist, 16);
-      due = await host.measure((ctx) =>
-        ctx.runQuery(internal.protocol.foldRead, { fieldId: id, epoch: 0 }),
-      );
+      due = await host.measure((ctx) => ctx.runQuery(internal.protocol.foldRead, { fieldId: id }));
     }
     record("fold.read.due", height, due);
   }
@@ -125,7 +122,7 @@ test("a fold that is not due reads the checkpoint row, never its bytes", async (
     await grow(host, typist, height);
     const id = await host.fieldId(at);
     const read = await host.measure((ctx) =>
-      ctx.runQuery(internal.protocol.foldRead, { fieldId: id, epoch: 0 }),
+      ctx.runQuery(internal.protocol.foldRead, { fieldId: id }),
     );
     expect(read.result).toBeNull();
     skipped.push(read.cost);
@@ -150,7 +147,7 @@ test("a merge witness reads what the log names, never its payloads", async () =>
       step.commit();
     }
     const step = await typist.splice(typist.length, 0, "x");
-    const witnessed = await host.push([step.effect], [{ ...at, epoch: 0, cursor, genesis: false }]);
+    const witnessed = await host.push([step.effect], [{ ...at, cursor, genesis: false }]);
     expect(witnessed.result.outcome).toBe("applied");
     reads.push(witnessed.cost.bytesRead);
   }

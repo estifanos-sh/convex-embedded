@@ -80,8 +80,6 @@ pub struct RecoveryOrigin {
 pub struct RestoreOrigin {
     #[serde(rename = "type")]
     pub tag: RestoreTag,
-    pub previous_epoch: String,
-    pub epoch: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -573,11 +571,7 @@ fn change_origin(
             output.push(0x04);
             output.extend_from_slice(&change_group_id(actors, &origin.group_id)?);
         }
-        ChangeOrigin::Restore(origin) => {
-            output.push(0x05);
-            output.extend_from_slice(&change_decimal_u64(&origin.previous_epoch)?.to_be_bytes());
-            output.extend_from_slice(&change_decimal_u64(&origin.epoch)?.to_be_bytes());
-        }
+        ChangeOrigin::Restore(_) => output.push(0x05),
         ChangeOrigin::Baseline(_) => output.push(0x06),
     }
     Ok(())

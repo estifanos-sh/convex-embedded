@@ -1070,7 +1070,6 @@ impl Handler for EmbeddedStore {
                 row_id: manifest.row_id,
                 field: manifest.field,
                 kind: named(manifest.kind),
-                epoch: manifest.epoch,
                 version: manifest.version,
                 frontier: manifest.frontier,
                 accepted_frontier: manifest.accepted_frontier,
@@ -1155,7 +1154,6 @@ impl Handler for EmbeddedStore {
         Ok(FieldWriter {
             group: writer.group,
             lineage: writer.lineage.to_vec(),
-            epoch: writer.epoch,
         })
     }
 

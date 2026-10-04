@@ -64,9 +64,6 @@ impl MergeToken {
         if value.field_lineage_key != scope.lineage_key {
             return Err(TokenRefusal::ScopeMismatch);
         }
-        if value.epoch != scope.epoch {
-            return Err(TokenRefusal::ForeignEpoch);
-        }
         if value.kind != kind {
             return Err(TokenRefusal::WrongIdentityKind);
         }
@@ -83,9 +80,6 @@ impl MergeToken {
         if value.field_lineage_key != scope.lineage_key {
             return Err(TokenRefusal::ScopeMismatch);
         }
-        if value.epoch != scope.epoch {
-            return Err(TokenRefusal::ForeignEpoch);
-        }
         Ok(value)
     }
 
@@ -101,7 +95,7 @@ impl MergeToken {
         }
         let value =
             PositionTokenValue::decode(&self.bytes).map_err(|_| TokenRefusal::UnknownIdentity)?;
-        value.verify(&scope.lineage_key, scope.epoch, container, kind)?;
+        value.verify(&scope.lineage_key, container, kind)?;
         Ok(value)
     }
 
@@ -893,7 +887,7 @@ impl MergeFieldDraft {
         position: merge::GroupPosition,
     ) -> Result<MergeToken, StorageError> {
         let bytes = position
-            .encode_token(self.scope.lineage_key, self.scope.epoch)
+            .encode_token(self.scope.lineage_key)
             .map_err(author_error)?;
         self.positions.insert(bytes.clone(), position);
         Ok(MergeToken {
@@ -1912,7 +1906,7 @@ pub(crate) fn group_token(
     scope: CausalScope,
     group: &merge::GroupId,
 ) -> Result<MergeToken, StorageError> {
-    let bytes = GroupTokenValue::new(scope.lineage_key, scope.epoch, group)
+    let bytes = GroupTokenValue::new(scope.lineage_key, group)
         .encode()
         .map_err(author_error)?
         .to_vec();
@@ -1927,7 +1921,7 @@ pub(crate) fn identity_token(
     kind: IdentityKind,
     operation: &merge::OperationId,
 ) -> Result<MergeToken, StorageError> {
-    let bytes = IdentityTokenValue::new(scope.lineage_key, scope.epoch, kind, operation)
+    let bytes = IdentityTokenValue::new(scope.lineage_key, kind, operation)
         .encode()
         .map_err(author_error)?
         .to_vec();

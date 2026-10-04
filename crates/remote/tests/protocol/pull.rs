@@ -44,14 +44,14 @@ fn decode_reads_snapshot_page() {
 fn decode_reads_a_lazy_manifest_and_refuses_one_carrying_history() {
     let lazy = merge(&json!({
         "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
-        "epoch": 2, "lazy": true,
+        "lazy": true,
     }))
     .unwrap();
     assert!(lazy.lazy);
     assert!(lazy.latest_cursor.is_none());
     assert!(merge(&json!({
         "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
-        "epoch": 2, "lazy": true, "latestCursor": "cursor-9",
+        "lazy": true, "latestCursor": "cursor-9",
     }))
     .is_err());
 }
@@ -62,7 +62,7 @@ fn decode_reads_the_recent_window_up_to_the_latest_cursor() {
     let entry = |after: JsonValue, effects: Vec<JsonValue>| {
         json!({
             "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
-            "epoch": 2, "latestCursor": "cursor-9",
+            "latestCursor": "cursor-9",
             "recent": { "after": after, "effects": effects },
         })
     };
@@ -97,8 +97,8 @@ fn decode_reads_the_recent_window_up_to_the_latest_cursor() {
 fn decode_reads_a_merge_change_and_its_checkpoint_manifest() {
     let merge = merge(&json!({
         "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
-        "epoch": 2, "latestCursor": "cursor-9",
-        "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" },
+        "latestCursor": "cursor-9",
+        "checkpoint": { "id": "ready-1", "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" },
     }))
     .unwrap();
     assert_eq!(
@@ -106,12 +106,10 @@ fn decode_reads_a_merge_change_and_its_checkpoint_manifest() {
         ("documents", "d1")
     );
     assert_eq!(merge.kind, MergeFieldKind::Text);
-    assert_eq!(merge.epoch, 2);
     assert_eq!(
         merge.checkpoint,
         Some(PullCheckpoint {
             id: "ready-1".to_owned(),
-            epoch: 2,
             through_cursor: Some("cursor-8".to_owned()),
             bytes: 2,
             hash: "checkpoint-hash".to_owned(),
@@ -125,15 +123,12 @@ fn decode_rejects_a_malformed_checkpoint_manifest_or_cursor() {
     let entry = |checkpoint: JsonValue, cursor: JsonValue| {
         json!({
             "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
-            "epoch": 2, "latestCursor": cursor, "checkpoint": checkpoint,
+            "latestCursor": cursor, "checkpoint": checkpoint,
         })
     };
-    let manifest = json!({ "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 2, "hash": "h" });
+    let manifest = json!({ "id": "ready-1", "throughCursor": "cursor-8", "bytes": 2, "hash": "h" });
     assert!(merge(&entry(manifest.clone(), json!("cursor-9"))).is_ok());
     assert!(merge(&entry(manifest.clone(), json!(""))).is_err());
-    let mut no_epoch = manifest.clone();
-    no_epoch.as_object_mut().unwrap().remove("epoch");
-    assert!(merge(&entry(no_epoch, json!("cursor-9"))).is_err());
     let mut fractional = manifest;
     fractional["bytes"] = json!(1.5);
     assert!(merge(&entry(fractional, json!("cursor-9"))).is_err());
@@ -142,7 +137,7 @@ fn decode_rejects_a_malformed_checkpoint_manifest_or_cursor() {
 #[test]
 fn decode_reads_a_bounded_checkpoint_page_and_a_stale_outcome() {
     let value = Value::try_from(json!({
-        "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 3, "hash": "whole" },
+        "checkpoint": { "id": "ready-1", "throughCursor": "cursor-8", "bytes": 3, "hash": "whole" },
         "chunks": [{ "ordinal": 0, "bytes": { "$bytes": "AQI=" }, "hash": "chunk" }],
         "effects": [],
         "continueCursor": "cursor:8",
@@ -213,7 +208,7 @@ fn decode_rejects_a_result_without_membership() {
 fn decode_allows_a_merge_cursor_without_a_checkpoint() {
     let merge = merge(&json!({
         "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
-        "epoch": 0, "latestCursor": "cursor-1",
+        "latestCursor": "cursor-1",
     }))
     .unwrap();
     assert_eq!(merge.latest_cursor.as_deref(), Some("cursor-1"));

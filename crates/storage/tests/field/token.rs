@@ -5,12 +5,11 @@ use storage::MergeToken;
 
 const LINEAGE: [u8; 32] = [7; 32];
 
-fn token(lineage: [u8; 32], epoch: u64, kind: IdentityKind) -> MergeToken {
+fn token(lineage: [u8; 32], raw: [u8; 26], kind: IdentityKind) -> MergeToken {
     let bytes = IdentityTokenValue {
         kind,
         field_lineage_key: lineage,
-        epoch,
-        raw_identity: [0x0b; 26],
+        raw_identity: raw,
     }
     .encode()
     .expect("encodes")
@@ -22,10 +21,9 @@ fn token(lineage: [u8; 32], epoch: u64, kind: IdentityKind) -> MergeToken {
 }
 
 #[test]
-fn a_token_names_exactly_this_field_epoch_and_kind() {
+fn a_token_names_exactly_this_field_and_kind() {
     let scope = CausalScope {
         lineage_key: LINEAGE,
-        epoch: 3,
     };
     let refusal = |token: MergeToken| {
         token
@@ -33,31 +31,25 @@ fn a_token_names_exactly_this_field_epoch_and_kind() {
             .err()
             .map(TokenRefusal::code)
     };
-    assert_eq!(refusal(token(LINEAGE, 3, IdentityKind::Operation)), None);
     assert_eq!(
-        refusal(token(LINEAGE, 2, IdentityKind::Operation)),
-        Some("foreignEpoch")
+        refusal(token(LINEAGE, [0x0b; 26], IdentityKind::Operation)),
+        None
     );
     assert_eq!(
-        refusal(token(LINEAGE, 4, IdentityKind::Operation)),
-        Some("foreignEpoch")
-    );
-    assert_eq!(
-        refusal(token([8; 32], 3, IdentityKind::Operation)),
+        refusal(token([8; 32], [0x0b; 26], IdentityKind::Operation)),
         Some("scopeMismatch")
     );
     assert_eq!(
-        refusal(token(LINEAGE, 3, IdentityKind::Node)),
+        refusal(token(LINEAGE, [0x0b; 26], IdentityKind::Node)),
         Some("wrongIdentityKind")
     );
-    let mut forged = token(LINEAGE, 2, IdentityKind::Operation);
-    forged.key = token(LINEAGE, 3, IdentityKind::Operation).key;
+    let mut forged = token(LINEAGE, [0x0b; 26], IdentityKind::Operation);
+    forged.key = token(LINEAGE, [0x0c; 26], IdentityKind::Operation).key;
     assert_eq!(refusal(forged), Some("unknownIdentity"));
 }
 
-/// A token answers the device by scope for any drawn lineage, epochs and identity: accepted
-/// in its own scope and after a fresh read at a restored epoch, `scopeMismatch` from another
-/// lineage, `foreignEpoch` after a restore, `wrongIdentityKind` for another kind, and
+/// A token answers the device by scope for any drawn lineage and identity: accepted in its own
+/// scope, `scopeMismatch` from another lineage, `wrongIdentityKind` for another kind, and
 /// `unknownIdentity` or `unknownGroup` when its key was forged.
 #[test]
 fn identity_and_group_tokens_answer_by_scope() {
@@ -72,18 +64,17 @@ fn identity_and_group_tokens_answer_by_scope() {
         };
         let lineage: [u8; 32] = bytes(32).try_into().expect("32 bytes");
         let other: [u8; 32] = bytes(32).try_into().expect("32 bytes");
-        let source = tc.draw(gs::integers::<u64>().max_value(u64::MAX - 1));
-        let restored = source + 1;
         let mut raw: [u8; 26] = bytes(26).try_into().expect("26 bytes");
         raw[0] |= 1;
+        let mut moved = raw;
+        moved[1] ^= 1;
         let group = tc.draw(gs::booleans());
-        let token = |lineage: [u8; 32], epoch: u64, kind: IdentityKind| -> MergeToken {
+        let token = |lineage: [u8; 32], raw: [u8; 26], kind: IdentityKind| -> MergeToken {
             let bytes = if group {
                 let mut raw_group = [0; 24];
                 raw_group.copy_from_slice(&raw[..24]);
                 merge::token::GroupTokenValue {
                     field_lineage_key: lineage,
-                    epoch,
                     raw_group_id: raw_group,
                 }
                 .encode()
@@ -93,7 +84,6 @@ fn identity_and_group_tokens_answer_by_scope() {
                 IdentityTokenValue {
                     kind,
                     field_lineage_key: lineage,
-                    epoch,
                     raw_identity: raw,
                 }
                 .encode()
@@ -109,10 +99,9 @@ fn identity_and_group_tokens_answer_by_scope() {
                 bytes,
             }
         };
-        let answer = |token: &MergeToken, epoch: u64| {
+        let answer = |token: &MergeToken| {
             let scope = CausalScope {
                 lineage_key: lineage,
-                epoch,
             };
             let verdict = if group {
                 token.group_at(scope).map(|_| ())
@@ -123,32 +112,27 @@ fn identity_and_group_tokens_answer_by_scope() {
             };
             verdict.map_or_else(TokenRefusal::code, |()| "accepted")
         };
-        let own = token(lineage, source, IdentityKind::Operation);
-        assert_eq!(answer(&own, source), "accepted");
+        let own = token(lineage, raw, IdentityKind::Operation);
+        assert_eq!(answer(&own), "accepted");
         if other != lineage {
             assert_eq!(
-                answer(&token(other, source, IdentityKind::Operation), source),
+                answer(&token(other, raw, IdentityKind::Operation)),
                 "scopeMismatch"
             );
         }
-        let mut forged = token(lineage, source, IdentityKind::Operation);
-        forged.key = token(lineage, restored, IdentityKind::Operation).key;
+        let mut forged = token(lineage, raw, IdentityKind::Operation);
+        forged.key = token(lineage, moved, IdentityKind::Operation).key;
         assert_eq!(
-            answer(&forged, source),
+            answer(&forged),
             if group {
                 "unknownGroup"
             } else {
                 "unknownIdentity"
             }
         );
-        assert_eq!(answer(&own, restored), "foreignEpoch");
-        assert_eq!(
-            answer(&token(lineage, restored, IdentityKind::Operation), restored),
-            "accepted"
-        );
         if !group {
             assert_eq!(
-                answer(&token(lineage, source, IdentityKind::Node), source),
+                answer(&token(lineage, raw, IdentityKind::Node)),
                 "wrongIdentityKind"
             );
         }
@@ -162,10 +146,10 @@ fn identity_and_group_tokens_answer_by_scope() {
     .run();
 }
 
-/// A position token answers by the scope it was captured in, for any drawn lineage, epoch,
-/// container and kind: accepted where it was captured, `scopeMismatch` from another lineage or
-/// container, `foreignEpoch` at another epoch, `wrongIdentityKind` for another kind, and
-/// `unknownIdentity` when its key was forged. Each is a typed invalid argument.
+/// A position token answers by the scope it was captured in, for any drawn lineage, container
+/// and kind: accepted where it was captured, `scopeMismatch` from another lineage or container,
+/// `wrongIdentityKind` for another kind, and `unknownIdentity` when its key was forged. Each is a
+/// typed invalid argument.
 #[test]
 fn a_position_token_answers_by_scope() {
     use hegel::{generators as gs, TestCase};
@@ -181,7 +165,6 @@ fn a_position_token_answers_by_scope() {
         };
         let lineage: [u8; 32] = bytes(32).try_into().expect("32 bytes");
         let other: [u8; 32] = bytes(32).try_into().expect("32 bytes");
-        let epoch = tc.draw(gs::integers::<u64>().max_value(u64::MAX - 1));
         let kinds = [
             PositionKind::Sequence,
             PositionKind::Text,
@@ -200,10 +183,9 @@ fn a_position_token_answers_by_scope() {
             PositionContainer::Root => PositionContainer::Dynamic(raw),
             PositionContainer::Dynamic(_) => PositionContainer::Root,
         };
-        let token = |lineage: [u8; 32], epoch: u64, kind: PositionKind| -> MergeToken {
+        let token = |lineage: [u8; 32], kind: PositionKind| -> MergeToken {
             let bytes = merge::token::PositionTokenValue {
                 field_lineage_key: lineage,
-                epoch,
                 container,
                 kind,
                 parent: None,
@@ -217,10 +199,9 @@ fn a_position_token_answers_by_scope() {
                 bytes,
             }
         };
-        let answer = |token: &MergeToken, epoch: u64, container: &PositionContainer| {
+        let answer = |token: &MergeToken, container: &PositionContainer| {
             let scope = CausalScope {
                 lineage_key: lineage,
-                epoch,
             };
             token
                 .position_at(scope, container, kind)
@@ -235,23 +216,19 @@ fn a_position_token_answers_by_scope() {
                 })
                 .map_or_else(|code| code, |()| "accepted")
         };
-        let own = token(lineage, epoch, kind);
-        assert_eq!(answer(&own, epoch, &container), "accepted");
+        let own = token(lineage, kind);
+        assert_eq!(answer(&own, &container), "accepted");
         if other != lineage {
-            assert_eq!(
-                answer(&token(other, epoch, kind), epoch, &container),
-                "scopeMismatch"
-            );
+            assert_eq!(answer(&token(other, kind), &container), "scopeMismatch");
         }
-        assert_eq!(answer(&own, epoch, &elsewhere), "scopeMismatch");
-        assert_eq!(answer(&own, epoch + 1, &container), "foreignEpoch");
+        assert_eq!(answer(&own, &elsewhere), "scopeMismatch");
         assert_eq!(
-            answer(&token(lineage, epoch, another), epoch, &container),
+            answer(&token(lineage, another), &container),
             "wrongIdentityKind"
         );
-        let mut forged = token(lineage, epoch, kind);
-        forged.key = token(lineage, epoch + 1, kind).key;
-        assert_eq!(answer(&forged, epoch, &container), "unknownIdentity");
+        let mut forged = token(lineage, kind);
+        forged.key = token(lineage, another).key;
+        assert_eq!(answer(&forged, &container), "unknownIdentity");
     })
     .settings(
         hegel::Settings::new()

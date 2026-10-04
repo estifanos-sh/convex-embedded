@@ -180,8 +180,8 @@ fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_wire() 
             &merge_witness_envelope_json(
                 &local_id,
                 &serde_json::json!([
-                    { "field": "body", "epoch": 4, "cursor": "cursor-7" },
-                    { "field": "title", "epoch": 0 },
+                    { "field": "body", "cursor": "cursor-7" },
+                    { "field": "title"},
                 ]),
             ),
             1,
@@ -199,12 +199,10 @@ fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_wire() 
             &[
                 remote::push::MergeReadWitness {
                     field: "body".to_owned(),
-                    epoch: 4,
                     cursor: Some("cursor-7".to_owned()),
                 },
                 remote::push::MergeReadWitness {
                     field: "title".to_owned(),
-                    epoch: 0,
                     cursor: None,
                 },
             ]
@@ -227,13 +225,12 @@ fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_wire() 
             Value::Array(vec![
                 Value::Object(BTreeMap::from([
                     ("field".to_owned(), Value::String("body".to_owned())),
-                    ("epoch".to_owned(), Value::Float64(4.0)),
                     ("cursor".to_owned(), Value::String("cursor-7".to_owned())),
                 ])),
-                Value::Object(BTreeMap::from([
-                    ("field".to_owned(), Value::String("title".to_owned())),
-                    ("epoch".to_owned(), Value::Float64(0.0)),
-                ])),
+                Value::Object(BTreeMap::from([(
+                    "field".to_owned(),
+                    Value::String("title".to_owned())
+                ),])),
             ])
         );
     });
@@ -272,8 +269,8 @@ fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
             &merge_witness_envelope_json(
                 &local_id,
                 &serde_json::json!([
-                    { "field": "body", "epoch": 4, "cursor": "cursor-7" },
-                    { "field": "title", "epoch": 0 },
+                    { "field": "body", "cursor": "cursor-7" },
+                    { "field": "title"},
                 ]),
             ),
             1,
@@ -287,7 +284,6 @@ fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
                 row_id: local_id.clone(),
                 field: "body".to_owned(),
                 kind: storage::MergeFieldKind::Text,
-                epoch: 4,
                 version: 1,
                 frontier: Vec::new(),
                 accepted_frontier: Vec::new(),
@@ -308,12 +304,10 @@ fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
         &[
             remote::push::MergeReadWitness {
                 field: "body".to_owned(),
-                epoch: 4,
                 cursor: Some("cursor-9".to_owned()),
             },
             remote::push::MergeReadWitness {
                 field: "title".to_owned(),
-                epoch: 0,
                 cursor: None,
             },
         ],
@@ -456,7 +450,6 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
         .unwrap();
         envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
         envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
-        envelope["merge"][0]["epoch"] = pending.epoch.into();
         storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
 
         let mut driver = test_driver(Arc::clone(&store), transport);
@@ -660,7 +653,6 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
         .unwrap();
         envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
         envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
-        envelope["merge"][0]["epoch"] = pending.epoch.into();
         storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
         store
             .remote()

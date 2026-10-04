@@ -158,7 +158,6 @@ class Deployment {
     for (let next = cursor; ;) {
       const page = await this.host.convex.query(api.protocol.causalRead, {
         ...this.at,
-        epoch: 0,
         cursor: next,
       });
       if ("kind" in page) throw new Error("a causal read went stale");
@@ -188,7 +187,6 @@ class Deployment {
       row: JSON.stringify({ _id: ROW, _creationTime: 1 }),
       field: this.kind,
       kind: this.kind,
-      epoch: manifest.epoch,
       lineage: manifest.lineage,
     };
     const checkpoint = manifest.checkpoint;
@@ -209,7 +207,6 @@ class Deployment {
       const read: FunctionReturnType<typeof api.protocol.checkpointRead> =
         await this.host.convex.query(api.protocol.checkpointRead, {
           ...this.at,
-          epoch: 0,
           checkpointId,
           cursor,
         });
@@ -313,7 +310,7 @@ const VALUE = "v".repeat(1024);
 
 /** Three writers each overwriting the same keys `rounds` times from round `from`, a group each. */
 class Overwrites {
-  readonly #clock = new Clock(0n, new Uint8Array(32));
+  readonly #clock = new Clock(new Uint8Array(32));
   readonly #counters = WRITERS.map(() => 0n);
   #round = 0;
 
@@ -326,7 +323,6 @@ class Overwrites {
         const frame = new Frame(
           {
             groupId: groupId(actor, counter),
-            epoch: 0n,
             authorContextRoot: unhex(this.#clock.root),
             witness: this.#clock.witness(hex(actor)),
           },
@@ -449,7 +445,6 @@ test("a stale author's group pulls with what its witness names below the image",
     const frame = new Frame(
       {
         groupId: groupId(actor, counter),
-        epoch: 0n,
         authorContextRoot: unhex(clock.root),
         witness: clock.witness(hex(actor)),
       },
@@ -466,11 +461,11 @@ test("a stale author's group pulls with what its witness names below the image",
       throw new Error("the group did not place");
     return frame;
   };
-  const writer = new Clock(0n, new Uint8Array(32));
+  const writer = new Clock(new Uint8Array(32));
   const groups = Array.from({ length: 8 }, (_, counter) =>
     write(writer, early, BigInt(counter), "early"),
   );
-  const behind = new Clock(0n, new Uint8Array(32));
+  const behind = new Clock(new Uint8Array(32));
   const [first] = groups;
   if (first === undefined || behind.advance(first.group, first.root, first.witness) === undefined)
     throw new Error("the first group did not place");

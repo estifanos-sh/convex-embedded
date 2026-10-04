@@ -20,12 +20,8 @@ impl Txn<'_> {
         let kind = crate::types::MergeFieldKind::decode(json_map_str(effect, "kind", "kind")?)
             .ok_or_else(|| json_decode("kind"))?;
         let intent = effect.get("intent").ok_or_else(|| json_decode("intent"))?;
-        let epoch = effect
-            .get("epoch")
-            .and_then(serde_json::Value::as_i64)
-            .ok_or_else(|| json_decode("epoch"))?;
         let record = self
-            .merge_effect_row_read(&FieldAt::new(table, row_id, field), epoch, effect_id)?
+            .merge_effect_row_read(&FieldAt::new(table, row_id, field), effect_id)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
                     "queued merge effect id is absent from the effect repository: {table}.{field}:{row_id}"
@@ -54,13 +50,13 @@ impl Txn<'_> {
         let manifest = self.merge_manifest_read(&effect.at())?.ok_or_else(|| {
             StorageError::Unsatisfiable("merge effect has no field manifest".to_owned())
         })?;
-        if manifest.kind != effect.kind || manifest.epoch != effect.epoch {
+        if manifest.kind != effect.kind {
             return Err(StorageError::Unsatisfiable(
-                "merge effect kind or epoch does not match its manifest".to_owned(),
+                "merge effect kind does not match its manifest".to_owned(),
             ));
         }
         if effect.status == crate::types::MergeEffectStatus::Pending {
-            self.merge_writer_state_persist(&effect.at(), effect.epoch, &effect.payload)?;
+            self.merge_writer_state_persist(&effect.at(), &effect.payload)?;
         }
         let identity = self.identity_key.read();
         self.driver
@@ -71,9 +67,7 @@ impl Txn<'_> {
         &self,
         effect: &crate::types::MergeEffectRecord,
     ) -> Result<(), StorageError> {
-        if let Some(existing) =
-            self.merge_effect_row_read(&effect.at(), effect.epoch, &effect.effect_id)?
-        {
+        if let Some(existing) = self.merge_effect_row_read(&effect.at(), &effect.effect_id)? {
             if existing == *effect {
                 return Ok(());
             }
@@ -92,7 +86,7 @@ impl Txn<'_> {
         let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
             StorageError::Unsatisfiable("merge effect read has no field manifest".to_owned())
         })?;
-        let effect = self.merge_effect_row_read(at, manifest.epoch, effect_id)?;
+        let effect = self.merge_effect_row_read(at, effect_id)?;
         if effect
             .as_ref()
             .is_some_and(|effect| effect.kind != manifest.kind)
@@ -107,24 +101,22 @@ impl Txn<'_> {
     pub(super) fn merge_effect_row_read(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         effect_id: &str,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
         let identity = self.identity_key.read();
         let effect = self
             .driver
-            .keys(&mut |keys| keys.effect_read(Place::new(&identity, at), epoch, effect_id))?;
+            .keys(&mut |keys| keys.effect_read(Place::new(&identity, at), effect_id))?;
         if let Some(effect) = &effect {
             crate::types::MergeEffectRecord::decode(effect)?;
         }
         Ok(effect)
     }
 
-    /// The field's effects at `epoch` in append order, `limit` per page after `after`.
+    /// The field's effects in append order, `limit` per page after `after`.
     pub(super) fn merge_effect_page_read(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         after: Option<&crate::types::MergeEffectCursor>,
         limit: usize,
     ) -> Result<crate::types::MergeEffectPage, StorageError> {
@@ -133,28 +125,17 @@ impl Txn<'_> {
                 "merge effect page size {limit} outside 1..={READ_CAP}"
             )));
         }
-        if epoch < 0 {
-            return Err(StorageError::Unsatisfiable(
-                "merge effect epoch cannot be negative".to_owned(),
-            ));
-        }
         let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
             StorageError::Unsatisfiable("merge effect page has no manifest".to_owned())
         })?;
-        if manifest.epoch != epoch {
-            return Err(StorageError::Unsatisfiable(
-                "merge effect page epoch does not match its manifest".to_owned(),
-            ));
-        }
-        self.merge_effect_epoch_page_read(at, epoch, manifest.kind, after, limit)
+        self.merge_effect_scan(at, manifest.kind, after, limit)
     }
 
-    /// The field's effects at `epoch`, current or ended, in append order, `limit` per page after
-    /// `after`; every one must be of `kind`.
-    pub(super) fn merge_effect_epoch_page_read(
+    /// The field's effects in append order, `limit` per page after `after`; every one must be of
+    /// `kind`.
+    fn merge_effect_scan(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         kind: crate::types::MergeFieldKind,
         after: Option<&crate::types::MergeEffectCursor>,
         limit: usize,
@@ -163,7 +144,6 @@ impl Txn<'_> {
         let mut entries = self.driver.keys(&mut |keys| {
             keys.effects_page(
                 Place::new(&identity, at),
-                epoch,
                 after.map(|cursor| (cursor.created_time, cursor.effect_id.as_str())),
                 limit.saturating_add(1),
             )
@@ -202,16 +182,13 @@ impl Txn<'_> {
     pub(super) fn merge_effect_accept(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         effect_id: &str,
         hash: &str,
     ) -> Result<(), StorageError> {
-        let existing = self
-            .merge_effect_row_read(at, epoch, effect_id)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("accepted merge effect is not held locally".to_owned())
-            })?;
-        if existing.epoch != epoch || existing.hash != hash {
+        let existing = self.merge_effect_row_read(at, effect_id)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("accepted merge effect is not held locally".to_owned())
+        })?;
+        if existing.hash != hash {
             return Err(StorageError::Unsatisfiable(
                 "accepted merge effect does not match the effect held locally".to_owned(),
             ));
@@ -220,7 +197,6 @@ impl Txn<'_> {
             crate::types::MergeEffectStatus::Pending => self
                 .merge_effect_status_write(
                     at,
-                    epoch,
                     effect_id,
                     crate::types::MergeEffectStatus::Accepted,
                     None,
@@ -242,7 +218,7 @@ impl Txn<'_> {
         incoming: &crate::types::RemoteMergeEffect,
         now_ms: i64,
     ) -> Result<bool, StorageError> {
-        let (table, field, kind, epoch) = (&change.table, &change.field, change.kind, change.epoch);
+        let (table, field, kind) = (&change.table, &change.field, change.kind);
         let record = crate::types::MergeEffectRecord {
             effect_id: incoming.effect_id.clone(),
             actor_id: None,
@@ -250,7 +226,6 @@ impl Txn<'_> {
             row_id: row_id.to_owned(),
             field: field.to_owned(),
             kind,
-            epoch,
             payload: incoming.payload.clone(),
             hash: incoming.hash.clone(),
             intent: None,
@@ -268,7 +243,6 @@ impl Txn<'_> {
             None => self.merge_effect_append(&record)?,
             Some(existing)
                 if existing.kind != kind
-                    || existing.epoch != epoch
                     || existing.hash != incoming.hash
                     || existing.payload != incoming.payload =>
             {
@@ -293,7 +267,6 @@ impl Txn<'_> {
             {
                 self.merge_effect_status_write(
                     &FieldAt::new(table, row_id, field),
-                    epoch,
                     &existing.effect_id,
                     crate::types::MergeEffectStatus::Applied,
                     Some(&incoming.cursor),
@@ -313,7 +286,6 @@ impl Txn<'_> {
     pub(super) fn merge_effect_status_write(
         &self,
         at: &FieldAt<'_>,
-        epoch: i64,
         effect_id: &str,
         status: crate::types::MergeEffectStatus,
         cursor: Option<&str>,
@@ -326,14 +298,7 @@ impl Txn<'_> {
         };
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.effect_settle(
-                Place::new(&identity, at),
-                epoch,
-                effect_id,
-                from,
-                status,
-                cursor,
-            )
+            keys.effect_settle(Place::new(&identity, at), effect_id, from, status, cursor)
         })
     }
 }

@@ -30,12 +30,10 @@ fn node_serializes_a_deep_projected_tree_without_recursive_serde() {
     table.insert("generated".to_owned(), deep_tree(2048));
     let observation = storage::MergeObservation {
         kind: storage::MergeFieldKind::Doc,
-        epoch: 7,
         version: 11,
         observation: serde_json::Value::Object(table),
     }
     .into_json();
     assert_eq!(observation.matches("\"id\":").count(), 2048);
-    assert!(observation.contains("\"epoch\":7"));
     assert!(observation.contains("\"version\":11"));
 }

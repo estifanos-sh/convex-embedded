@@ -135,7 +135,7 @@ const seen = (author: Author, group: Named): boolean =>
 
 /**
  * The laws one update must meet, each answered by looking up the groups and operations it names:
- * identity, context, epoch, root kind, the kind and container of every reference, causality, and
+ * identity, context, root kind, the kind and container of every reference, causality, and
  * publication, and each actor's unbroken chain of counters. None renders history, so a judgement
  * costs what the update names. What depends on rendered history — whether a target, node, or span
  * is still live — is left to rendering, which holds such an operation inert (Z14).
@@ -219,9 +219,6 @@ export class Admission {
   #frame(pending: Pending, frame: Frame, later: ReadonlySet<string>): Verdict {
     const { group } = frame;
     const history = this.#history;
-    if (group.epoch !== history.epoch) {
-      return { refused: "foreignEpoch" };
-    }
     if (hex(frame.lineage) !== history.lineage) return { refused: "foreignField" };
     const existing = history.held(group.id);
     if (existing !== undefined) {
@@ -235,7 +232,7 @@ export class Admission {
     }
     const context = resolveWitness(
       frame.witness,
-      { epoch: frame.epoch, lineage: frame.lineage },
+      { lineage: frame.lineage },
       frame.root,
       (id) => history.height(id),
       (id) => history.cut(id),

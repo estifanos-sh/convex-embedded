@@ -15,7 +15,7 @@ pub(crate) struct MergeWriterState {
 }
 
 impl MergeWriterState {
-    pub(super) fn key(identity_key: &str, at: &FieldAt<'_>, epoch: i64) -> String {
+    pub(super) fn key(identity_key: &str, at: &FieldAt<'_>) -> String {
         let mut hasher = Sha256::new();
         for part in [
             identity_key.as_bytes(),
@@ -26,7 +26,6 @@ impl MergeWriterState {
             hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
             hasher.update(part);
         }
-        hasher.update(epoch.to_be_bytes());
         format!("{KEY_PREFIX}{}", hex(&hasher.finalize()))
     }
 

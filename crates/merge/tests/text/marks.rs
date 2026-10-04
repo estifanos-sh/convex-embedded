@@ -18,7 +18,6 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
             lineage: [0; 32],
             actor: [0x55; 16],
             counter,
-            epoch: 1,
             context_root: engine.context_root().unwrap(),
             witness: engine.context_witness(&[0x55; 16]).unwrap(),
         },
@@ -32,13 +31,10 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
 
 /// One insert of `size` scalars and `marks` marks each covering all of them.
 fn marked(size: usize, marks: usize) -> (Engine, Vec<[u8; 28]>) {
-    let mut text = Engine::new(
-        "1",
-        &[Container {
-            id: String::new(),
-            kind: ContainerKind::Text,
-        }],
-    )
+    let mut text = Engine::new(&[Container {
+        id: String::new(),
+        kind: ContainerKind::Text,
+    }])
     .unwrap();
     let insert = push(
         &mut text,

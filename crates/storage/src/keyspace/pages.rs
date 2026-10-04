@@ -1,6 +1,6 @@
 //! A text's paged projection, under `[identity][table][row][field]…`:
 //!
-//! - roots: `[ProjectionRoots]…[container]` → the epoch, version and layout it was derived for,
+//! - roots: `[ProjectionRoots]…[container]` → the manifest version and layout it was derived for,
 //!   and the root;
 //! - pages: `[ProjectionPages]…[digest]` → the page's bytes;
 //! - insertion index: `[ProjectionIndex]…[insert][start]` → the leaf's label and position, with
@@ -17,8 +17,8 @@ use crate::error::StorageError;
 #[cfg(feature = "testkit")]
 type Rewrite<'r> = dyn FnMut(&[u8]) -> Result<Vec<u8>, StorageError> + 'r;
 
-/// A projection root as stored: epoch, version, layout and root.
-pub(crate) type Root = (i64, i64, String, String);
+/// A projection root as stored: version, layout and root.
+pub(crate) type Root = (i64, String, String);
 
 impl Keys<'_> {
     fn place_key(&self, table: Table, place: Place<'_>) -> Key {
@@ -41,7 +41,7 @@ impl Keys<'_> {
             return Ok(None);
         };
         let mut values = Values::new(&bytes);
-        let root = (values.int()?, values.int()?, values.text()?, values.text()?);
+        let root = (values.int()?, values.text()?, values.text()?);
         Ok(Some(root))
     }
 
@@ -49,17 +49,13 @@ impl Keys<'_> {
         &mut self,
         place: Place<'_>,
         container: &str,
-        root: (i64, i64, &str, &str),
+        root: (i64, &str, &str),
     ) {
         let key = self
             .place_key(Table::ProjectionRoots, place)
             .text(container)
             .into_bytes();
-        let record = Record::default()
-            .int(root.0)
-            .int(root.1)
-            .text(root.2)
-            .text(root.3);
+        let record = Record::default().int(root.0).text(root.1).text(root.2);
         self.write(key, record.into_bytes());
     }
 
@@ -189,11 +185,9 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         self.table_rewrite(Table::ProjectionRoots, &mut |bytes| {
             let mut values = Values::new(bytes);
-            let epoch = values.int()?;
             let (version, layout) = rewrite(values.int()?, values.text_ref()?);
             let root = values.text_ref()?;
             Ok(Record::default()
-                .int(epoch)
                 .int(version)
                 .text(&layout)
                 .text(root)

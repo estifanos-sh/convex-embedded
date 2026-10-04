@@ -1128,13 +1128,10 @@ mod tests {
 
     #[test]
     fn run_payloads_are_shared_across_engine_forks() {
-        let mut engine = Engine::new(
-            "1",
-            &[Container {
-                id: "text".to_owned(),
-                kind: ContainerKind::Text,
-            }],
-        )
+        let mut engine = Engine::new(&[Container {
+            id: "text".to_owned(),
+            kind: ContainerKind::Text,
+        }])
         .expect("engine opens");
         let mut previous = None;
         let mut anchor = None;
@@ -1146,7 +1143,6 @@ mod tests {
                 id: id.clone(),
                 actor_id: "actor".to_owned(),
                 counter: counter.to_string(),
-                epoch: "1".to_owned(),
                 dependency_group_ids: previous.iter().cloned().collect(),
                 context_root: None,
                 witness: crate::witness::Witness::default(),
@@ -1189,13 +1185,10 @@ mod tests {
     /// Scalars a 64-scalar marked page steps over from the middle of one `size`-scalar insertion
     /// under four marks each naming every scalar.
     fn page_steps(size: usize) -> usize {
-        let mut engine = Engine::new(
-            "1",
-            &[Container {
-                id: "text".to_owned(),
-                kind: ContainerKind::Text,
-            }],
-        )
+        let mut engine = Engine::new(&[Container {
+            id: "text".to_owned(),
+            kind: ContainerKind::Text,
+        }])
         .expect("engine opens");
         // One insertion, so a page entered at its middle has to reach its start inside it.
         engine
@@ -1204,7 +1197,6 @@ mod tests {
                 id: "actor:1".to_owned(),
                 actor_id: "actor".to_owned(),
                 counter: "1".to_owned(),
-                epoch: "1".to_owned(),
                 dependency_group_ids: Vec::new(),
                 context_root: None,
                 witness: crate::witness::Witness::default(),
@@ -1229,7 +1221,6 @@ mod tests {
                     id: id.clone(),
                     actor_id: "actor".to_owned(),
                     counter: counter.to_string(),
-                    epoch: "1".to_owned(),
                     dependency_group_ids: vec![previous.clone()],
                     context_root: None,
                     witness: crate::witness::Witness::default(),
@@ -1268,13 +1259,10 @@ mod tests {
     }
 
     fn text_engine() -> Engine {
-        Engine::new(
-            "1",
-            &[Container {
-                id: "text".to_owned(),
-                kind: ContainerKind::Text,
-            }],
-        )
+        Engine::new(&[Container {
+            id: "text".to_owned(),
+            kind: ContainerKind::Text,
+        }])
         .expect("engine opens")
     }
 
@@ -1285,7 +1273,6 @@ mod tests {
             id: id.to_owned(),
             actor_id: actor.to_owned(),
             counter: counter.to_owned(),
-            epoch: "1".to_owned(),
             dependency_group_ids: dependencies.iter().map(|id| (*id).to_owned()).collect(),
             context_root: None,
             witness: crate::witness::Witness::default(),

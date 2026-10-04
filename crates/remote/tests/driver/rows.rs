@@ -1947,7 +1947,7 @@ fn witnessing(mutation_id: &str, row: &str) -> String {
     envelope["reads"] = serde_json::json!([{
         "table": "t",
         "rowId": row,
-        "merge": [{ "field": "title", "epoch": 0 }],
+        "merge": [{ "field": "title" }],
     }]);
     envelope.to_string()
 }

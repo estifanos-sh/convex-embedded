@@ -29,13 +29,10 @@ fn delivered(
     groups: &[Group],
     order: &[usize],
 ) -> (serde_json::Value, Vec<String>) {
-    let mut engine = Engine::new(
-        "0",
-        &[Container {
-            id: String::new(),
-            kind: root,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: String::new(),
+        kind: root,
+    }])
     .expect("an empty field");
     for index in order {
         engine.deliver(&groups[*index]).expect("a group delivers");

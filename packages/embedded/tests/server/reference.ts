@@ -27,11 +27,10 @@ async function first(at: Address, effectId: string, lineage?: Uint8Array): Promi
   const group = new Uint8Array(24);
   group.set(unhex(ACTOR));
   const scoped = lineage ?? unhex(await lineageKey({ kind: "final", ...at }));
-  const clock = new Clock(0n, scoped);
+  const clock = new Clock(scoped);
   const frame = new Frame(
     {
       groupId: group,
-      epoch: 0n,
       authorContextRoot: unhex(clock.root),
       lineage: scoped,
       authorContext: [],
@@ -184,7 +183,6 @@ test("a pull discloses a replica-inserted row's canonical key for a field with n
     {
       ...created,
       kind: "text",
-      epoch: 0,
       lineage: await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
     },
   ]);

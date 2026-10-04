@@ -376,7 +376,6 @@ fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
                 lineage: [0; 32],
                 actor: [actor; 16],
                 counter: 0,
-                epoch: 0,
                 context_root: engine.context_root().expect("root"),
                 witness: engine.context_witness(&[actor; 16]).expect("leaves"),
             },
@@ -390,13 +389,10 @@ fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
         let mut create = [0xaa; 26];
         create[16..24].copy_from_slice(&0u64.to_be_bytes());
         create[24..].copy_from_slice(&0_u16.to_be_bytes());
-        let mut seen = Engine::new(
-            "0",
-            &[Container {
-                id: String::new(),
-                kind: ContainerKind::Map,
-            }],
-        )
+        let mut seen = Engine::new(&[Container {
+            id: String::new(),
+            kind: ContainerKind::Map,
+        }])
         .expect("engine");
         let first = author(
             &seen,

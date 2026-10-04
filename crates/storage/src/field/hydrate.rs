@@ -55,10 +55,7 @@ pub(crate) fn hydrate_field(
     let mut imported_pending = false;
     let mut prior_applied_cursor = checkpoint.and_then(|value| value.through_cursor.as_deref());
     for effect in effects {
-        if effect.kind != manifest.kind
-            || effect.epoch != manifest.epoch
-            || hex(&Sha256::digest(&effect.payload)) != effect.hash
-        {
+        if effect.kind != manifest.kind || hex(&Sha256::digest(&effect.payload)) != effect.hash {
             return Err(StorageError::Unsatisfiable(
                 "merge hydration effect metadata is invalid".to_owned(),
             ));
@@ -245,18 +242,12 @@ fn authored_operation(
     kind: MergeFieldKind,
     actor: [u8; 16],
     counter: Option<u64>,
-    epoch: u64,
     operation: &MergeOperation,
 ) -> Result<Vec<u8>, StorageError> {
     match operation {
         MergeOperation::Plan { plan, .. } => {
-            let frame = field.author_plan(
-                kind,
-                actor,
-                counter,
-                epoch,
-                MergeAuthorPlan::from_json(plan)?,
-            )?;
+            let frame =
+                field.author_plan(kind, actor, counter, MergeAuthorPlan::from_json(plan)?)?;
             // A count that cannot be read back as a number is a field the application can no
             // longer see, so the sum an edit reaches must stay inside i64.
             if kind == MergeFieldKind::Count && i64::try_from(field.count()?).is_err() {
@@ -279,7 +270,6 @@ pub(crate) fn apply_repository_intent(
     field: &mut MergeField,
     kind: MergeFieldKind,
     actor_id: &str,
-    epoch: u64,
     reserved_counter: Option<u64>,
     intent: &MergeRepositoryIntentKind,
 ) -> Result<Option<Vec<u8>>, StorageError> {
@@ -298,20 +288,14 @@ pub(crate) fn apply_repository_intent(
             }
             if let Some(plan) = plan {
                 return field
-                    .author_plan(
-                        kind,
-                        SEED_ACTOR,
-                        None,
-                        epoch,
-                        MergeAuthorPlan::from_json(plan)?,
-                    )
+                    .author_plan(kind, SEED_ACTOR, None, MergeAuthorPlan::from_json(plan)?)
                     .map(Some);
             }
             let operations = seed_operations(kind, value)?;
             if operations.is_empty() {
                 return Ok(None);
             }
-            field.author(kind, SEED_ACTOR, epoch, &operations).map(Some)
+            field.author(kind, SEED_ACTOR, &operations).map(Some)
         }
         MergeRepositoryIntentKind::Operation(operation) => {
             if actor == SEED_ACTOR {
@@ -319,7 +303,7 @@ pub(crate) fn apply_repository_intent(
                     "merge operation cannot use the reserved seed actor".to_owned(),
                 ));
             }
-            authored_operation(field, kind, actor, reserved_counter, epoch, operation).map(Some)
+            authored_operation(field, kind, actor, reserved_counter, operation).map(Some)
         }
         MergeRepositoryIntentKind::SeededOperation { operation, seed } => {
             if actor == SEED_ACTOR {
@@ -338,9 +322,9 @@ pub(crate) fn apply_repository_intent(
             let seed_frame = if seeded.is_empty() {
                 None
             } else {
-                Some(field.author(kind, SEED_ACTOR, epoch, &seeded)?)
+                Some(field.author(kind, SEED_ACTOR, &seeded)?)
             };
-            let frame = authored_operation(field, kind, actor, reserved_counter, epoch, operation)?;
+            let frame = authored_operation(field, kind, actor, reserved_counter, operation)?;
             // Both groups travel, seed first. The operation anchors to a scalar the seed created,
             // so a peer handed only the second frame cannot place it and reads the field as empty.
             Ok(Some(match seed_frame {
@@ -512,7 +496,6 @@ mod field_tests {
             field,
             kind,
             actor_id,
-            0,
             None,
             &MergeRepositoryIntentKind::Operation(operation),
         )?
@@ -531,7 +514,6 @@ mod field_tests {
             &mut field,
             MergeFieldKind::Text,
             &hex(&SEED_ACTOR),
-            0,
             None,
             &MergeRepositoryIntentKind::Initializer {
                 value: JsonValue::from(text.clone()),
@@ -573,7 +555,6 @@ mod field_tests {
             &mut field,
             MergeFieldKind::Text,
             crate::field::SEED_ACTOR_ID,
-            0,
             None,
             &MergeRepositoryIntentKind::Initializer {
                 value: JsonValue::from("history"),
@@ -630,7 +611,6 @@ mod field_tests {
                 &mut field,
                 MergeFieldKind::Text,
                 crate::field::SEED_ACTOR_ID,
-                0,
                 None,
                 &MergeRepositoryIntentKind::Initializer {
                     value: JsonValue::from("history"),
@@ -665,7 +645,6 @@ mod field_tests {
             &mut authored,
             MergeFieldKind::Text,
             ACTOR_A,
-            0,
             None,
             &MergeRepositoryIntentKind::Operation(insert("start", "title")),
         )
@@ -676,7 +655,6 @@ mod field_tests {
             &mut follower,
             MergeFieldKind::Text,
             ACTOR_B,
-            0,
             None,
             &MergeRepositoryIntentKind::SeededOperation {
                 operation: MergeOperation::FieldMerge {
@@ -699,7 +677,7 @@ mod field_tests {
     #[test]
     fn a_seeded_operation_anchors_on_its_seed() {
         let mut bytes = vec![1];
-        bytes.extend_from_slice(&[0; 40]);
+        bytes.extend_from_slice(&[0; 32]);
         bytes.extend_from_slice(&SEED_ACTOR);
         bytes.extend_from_slice(&[0; 10]);
         let token = crate::field::MergeToken {
@@ -718,7 +696,6 @@ mod field_tests {
             &mut authored,
             MergeFieldKind::Text,
             ACTOR_A,
-            0,
             Some(0),
             &MergeRepositoryIntentKind::SeededOperation {
                 operation,
@@ -746,7 +723,6 @@ mod field_tests {
             &mut authored,
             MergeFieldKind::Text,
             ACTOR_A,
-            0,
             None,
             &MergeRepositoryIntentKind::SeededOperation {
                 operation: insert("end", "!"),
@@ -830,36 +806,6 @@ mod field_tests {
     }
 
     #[test]
-    fn a_field_rejects_a_group_from_a_different_wire_epoch() {
-        let mut field = MergeField::default();
-        apply(
-            &mut field,
-            MergeFieldKind::Text,
-            ACTOR_A,
-            insert("start", "local"),
-        )
-        .expect("author local group");
-
-        let mut foreign = MergeField::default();
-        let frame = apply_repository_intent(
-            &mut foreign,
-            MergeFieldKind::Text,
-            ACTOR_B,
-            1,
-            None,
-            &MergeRepositoryIntentKind::Operation(insert("start", "foreign")),
-        )
-        .expect("author foreign group")
-        .expect("foreign operation writes a group");
-
-        assert!(field.admit(MergeFieldKind::Text, &frame).is_err());
-        assert_eq!(
-            value(&field, MergeFieldKind::Text),
-            JsonValue::from("local")
-        );
-    }
-
-    #[test]
     fn concurrent_text_edits_converge_by_merge() {
         let mut left = MergeField::default();
         let mut right = MergeField::default();
@@ -929,7 +875,6 @@ mod field_tests {
             &mut field,
             MergeFieldKind::Count,
             ACTOR_A,
-            0,
             None,
             &MergeRepositoryIntentKind::SeededOperation {
                 operation: plan(&serde_json::json!([{

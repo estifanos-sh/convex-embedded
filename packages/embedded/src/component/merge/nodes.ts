@@ -18,7 +18,7 @@ type Field = Doc<"fields">;
 const ROUNDS = 256;
 
 /**
- * A field epoch's stored clock nodes: every branch of every context a placed group stood on, filed
+ * A field's stored clock nodes: every branch of every context a placed group stood on, filed
  * under its hash, so a context is read back by its root's summary and opened as far as a walk goes.
  * A walk costs the branches it opens, never the clock's width.
  */
@@ -38,9 +38,7 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
   async #row(key: string) {
     return await this.#ctx.db
       .query("clockNodes")
-      .withIndex("by_fieldid_and_epoch_and_key", (q) =>
-        q.eq("fieldId", this.#field._id).eq("epoch", this.#field.epoch).eq("key", key),
-      )
+      .withIndex("by_fieldid_and_key", (q) => q.eq("fieldId", this.#field._id).eq("key", key))
       .first();
   }
 
@@ -146,17 +144,15 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
     const id = `${hex(leaf.actor)}:${leaf.counter}`;
     const group = await this.#ctx.db
       .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-        q.eq("fieldId", this.#field._id).eq("epoch", this.#field.epoch).eq("groupId", id),
+      .withIndex("by_fieldid_and_groupid", (q) =>
+        q.eq("fieldId", this.#field._id).eq("groupId", id),
       )
       .unique();
     const root = group?.root;
     if (root === undefined) return undefined;
     const row = await this.#ctx.db
       .query("contexts")
-      .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-        q.eq("fieldId", this.#field._id).eq("epoch", this.#field.epoch).eq("root", root),
-      )
+      .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", this.#field._id).eq("root", root))
       .unique();
     if (row === null) return undefined;
     const cut = ClockTrie.stored(new Uint8Array(row.trie), this.paths);
@@ -176,7 +172,6 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
       if ((await this.#row(key)) !== null) continue;
       await this.#ctx.db.insert("clockNodes", {
         fieldId: this.#field._id,
-        epoch: this.#field.epoch,
         key,
         body: body.slice().buffer,
       });

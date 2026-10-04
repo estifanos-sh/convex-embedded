@@ -13,7 +13,7 @@ import { MAX_MERGE_FIELDS_PER_ROW, MAX_ROWS } from "./bounds";
 type Runtime = Parameters<typeof currentRuntime>[0];
 type Row = Infer<typeof rowInputValidator>;
 type Manifest = Infer<typeof pullMergeValidator>;
-type FieldRequest = { table: string; rowId: string; field: string; epoch: number };
+type FieldRequest = { table: string; rowId: string; field: string };
 
 const MAX_PULL_MERGE_PAYLOADS = 512;
 const MAX_PULL_CHECKPOINT_CHUNKS = 16;
@@ -60,11 +60,10 @@ export class Pull {
     return { members, changes, merge: await this.#merge(rows) };
   }
 
-  /** One page of a field's log past `cursor`, or `stale` when the field is not at `epoch`. */
+  /** One page of a field's log past `cursor`, or `stale` when the field is gone. */
   async causal(request: FieldRequest & { cursor: string | null }) {
     const field = await this.#fields.read(request);
-    if (!field || field.detached || field.epoch !== request.epoch)
-      return { kind: "stale" as const };
+    if (!field || field.detached) return { kind: "stale" as const };
     return await this.#effects.page(field, this.#cursor(request.cursor), MAX_PULL_MERGE_PAYLOADS);
   }
 
@@ -80,8 +79,7 @@ export class Pull {
     },
   ) {
     const field = await this.#fields.read(request);
-    if (!field || field.detached || field.epoch !== request.epoch)
-      return { kind: "stale" as const };
+    if (!field || field.detached) return { kind: "stale" as const };
     const image = this.ctx.db.normalizeId("blobs", request.checkpointId);
     const row = this.ctx.db.normalizeId("checkpoints", request.checkpointId);
     const checkpoint =
@@ -96,7 +94,6 @@ export class Pull {
     if (
       !checkpoint ||
       field._id !== checkpoint.fieldId ||
-      checkpoint.epoch !== request.epoch ||
       (image === null && checkpoint.image !== undefined)
     )
       return { kind: "stale" as const };
@@ -159,7 +156,7 @@ export class Pull {
 
   /**
    * Each row's field manifests. A field the query did not disclose is `lazy`: it names the
-   * field's epoch and kind so a replica can hold the field, and carries neither its checkpoint,
+   * field's kind so a replica can hold the field, and carries neither its checkpoint,
    * its live cursor, nor its recent effects.
    */
   async #merge(rows: readonly Row[]): Promise<Manifest[]> {
@@ -186,18 +183,16 @@ export class Pull {
             // the final key a puller would otherwise derive.
             const at = { table: row.table, rowId: row.rowId, field: fieldName };
             const kind = row.mergeKinds[index];
-            const epoch = await this.#fields.epoch(at);
-            if (kind === undefined || epoch !== undefined) return undefined;
+            if (kind === undefined || (await this.#fields.recorded(at))) return undefined;
             const lineage = await this.#fields.canonical(at);
             const final = await this.#fields.final(at);
-            return lineage === final ? undefined : { ...at, kind, epoch: 0, lineage };
+            return lineage === final ? undefined : { ...at, kind, lineage };
           }
           const address = {
             table: field.table,
             rowId: field.rowId,
             field: field.field,
             kind: field.kind,
-            epoch: field.epoch,
             lineage: await this.#fields.canonical(field),
           };
           if (row.disclosedFields !== undefined && !row.disclosedFields.includes(fieldName)) {

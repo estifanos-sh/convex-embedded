@@ -1052,22 +1052,16 @@ const deviceField = async (name: string, kind: FieldKind) => {
 
 /**
  * Every production frame into the hosted component and the device, with the refusal code each side
- * gave each frame it refused. Frames of `epoch` move to the device row's generation; a frame of
- * another epoch keeps its own, so it stays foreign on both sides.
+ * gave each frame it refused.
  */
-const deliverEverywhere = async (
-  kind: FieldKind,
-  groups: readonly string[],
-  name: string,
-  epoch?: bigint,
-) => {
+const deliverEverywhere = async (kind: FieldKind, groups: readonly string[], name: string) => {
   const device = await deviceField(name, kind);
   const lineage = await deviceLineage(name, kind);
-  const hosted = new FieldEngine(0n, lineage);
+  const hosted = new FieldEngine(lineage);
   const refused: { device: string[]; hosted: string[] } = { device: [], hosted: [] };
   const code = (error: unknown) => /(\w+)$/.exec(String(error))?.[1] ?? String(error);
   // One carrier reads the frames in delivery order, so each root resolves against those before it.
-  const carrier = new Carrier((each) => (epoch === undefined || each === epoch ? 0n : each));
+  const carrier = new Carrier();
   for (const hex of groups) {
     const update = carrier.update(Uint8Array.from(Buffer.from(hex, "hex")), lineage).buffer;
     await device.merge(update.slice(0)).catch((error) => refused.device.push(code(error)));
@@ -1142,7 +1136,7 @@ const devicePaths: readonly Path[] = (["pull", "checkpoint", "hydrate"] as const
 
 /**
  * Any drawn history's authored prefix, then the next authored group or a forgery of it (another
- * field, epoch, counter or actor, a context no clock digests to, a reference no group holds, a replay, a
+ * field, counter or actor, a context no clock digests to, a reference no group holds, a replay, a
  * truncation) through every ingest path — the hosted component's structural commit, fold import,
  * checkpoint import and restore, and the device's merge, pull, checkpoint and hydrate. Every path
  * keeps the field readable, a refusal changes nothing and names an admission code, every path
@@ -1304,8 +1298,7 @@ describe("object keys are data", () => {
     const group = new Frame(
       {
         groupId: new Uint8Array(24).fill(0xaa, 0, 16),
-        epoch: 0n,
-        authorContextRoot: unhex(ClockTrie.EMPTY.root(new Uint8Array(32), 0n).slice(3)),
+        authorContextRoot: unhex(ClockTrie.EMPTY.root(new Uint8Array(32)).slice(3)),
       },
       [
         {

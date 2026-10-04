@@ -1,4 +1,4 @@
-//! The causal-context root a clock digests to, over drawn clocks, lineages and epochs.
+//! The causal-context root a clock digests to, over drawn clocks and lineages.
 #![cfg(feature = "testkit")]
 
 use crate::history;
@@ -8,17 +8,17 @@ use merge::checkpoint::{
     actor_clock_root, context_digest, ActorClockLeaf, CausalScope, FieldLineage,
 };
 
-fn root(leaves: &[ActorClockLeaf], lineage: &FieldLineage, epoch: u64) -> [u8; 32] {
+fn root(leaves: &[ActorClockLeaf], lineage: &FieldLineage) -> [u8; 32] {
     context_digest(
-        &CausalScope::new(lineage, epoch),
+        &CausalScope::new(lineage),
         &actor_clock_root(leaves).expect("distinct actors"),
     )
 }
 
-/// A root binds every leaf's counter and height, the lineage and the epoch, and is independent of
+/// A root binds every leaf's counter and height and the lineage, and is independent of
 /// the order the leaves are listed in; heights and counters keep all 64 bits.
 #[test]
-fn a_context_root_binds_every_leaf_its_lineage_and_its_epoch() {
+fn a_context_root_binds_every_leaf_and_its_lineage() {
     Hegel::new(|tc: TestCase| {
         let drawn: std::collections::BTreeMap<u128, (u64, u64)> = tc
             .draw(
@@ -52,32 +52,30 @@ fn a_context_root_binds_every_leaf_its_lineage_and_its_epoch() {
             hosted_row_id: row,
             field,
         };
-        let epoch = tc.draw(gs::integers::<u64>().max_value(u64::MAX - 1));
-        let expected = root(&leaves, &lineage, epoch);
+        let expected = root(&leaves, &lineage);
         let mut reversed = leaves.clone();
         reversed.reverse();
         if actor_clock_root(&reversed).is_ok() {
-            assert_eq!(root(&reversed, &lineage, epoch), expected);
+            assert_eq!(root(&reversed, &lineage), expected);
         }
-        assert_ne!(root(&leaves, &lineage, epoch + 1), expected);
         let moved = FieldLineage::Final {
             table: format!("{table}x"),
             hosted_row_id: String::new(),
             field: String::new(),
         };
         if moved != lineage {
-            assert_ne!(root(&leaves, &moved, epoch), expected);
+            assert_ne!(root(&leaves, &moved), expected);
         }
         if !leaves.is_empty() {
             let at = tc.draw(gs::integers::<usize>().max_value(leaves.len() - 1));
             let mut raised = leaves.clone();
             raised[at].terminal_height = raised[at].terminal_height.wrapping_add(1).max(1);
             if raised[at] != leaves[at] {
-                assert_ne!(root(&raised, &lineage, epoch), expected);
+                assert_ne!(root(&raised, &lineage), expected);
             }
             let mut advanced = leaves;
             advanced[at].through_counter = advanced[at].through_counter.wrapping_add(1);
-            assert_ne!(root(&advanced, &lineage, epoch), expected);
+            assert_ne!(root(&advanced, &lineage), expected);
         }
     })
     .settings(history::settings(300))

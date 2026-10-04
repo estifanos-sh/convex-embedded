@@ -543,9 +543,8 @@ export class State {
   /**
    * The groups a delivery actually admits.
    *
-   * A group joins only when it belongs to this epoch and every dependency has already joined, so a
-   * group whose cause has not arrived contributes nothing until it does — and one belonging to
-   * another epoch contributes nothing ever.
+   * A group joins only when every dependency has already joined, so a group whose cause has not
+   * arrived contributes nothing until it does.
    */
   reachable(delivery: readonly string[]): Map<string, Group> {
     const delivered = new Set(delivery);
@@ -555,7 +554,7 @@ export class State {
       changed = false;
       for (const group of this.scenario.groups) {
         if (reachable.has(group.id)) continue;
-        if (!delivered.has(group.id) || group.epoch !== this.scenario.epoch) continue;
+        if (!delivered.has(group.id)) continue;
         if (!group.dependencyGroupIds.every((id) => reachable.has(id))) continue;
         reachable.set(group.id, group);
         changed = true;

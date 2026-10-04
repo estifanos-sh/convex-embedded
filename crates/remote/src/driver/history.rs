@@ -45,7 +45,6 @@ pub struct MergeRequestKey {
     table: String,
     row_id: String,
     field: String,
-    epoch: i64,
     checkpoint_id: Option<String>,
     cursor: Option<String>,
 }
@@ -257,7 +256,6 @@ fn merge_history_args(
             &merge.id,
             &merge.field,
             &checkpoint.id,
-            merge.epoch,
             fetch.cursor.as_deref(),
         ),
         None => pull::causal_args(
@@ -267,7 +265,6 @@ fn merge_history_args(
             &merge.table,
             &merge.id,
             &merge.field,
-            merge.epoch,
             fetch.cursor.as_deref(),
         ),
     }
@@ -313,13 +310,10 @@ pub fn plan(
         if local.kind != merge.kind {
             return Err(RemoteError::protocol("remote merge field changed kind"));
         }
-        if local.epoch > merge.epoch {
-            return Ok(MergePlan::Converged);
-        }
     }
     // A lazy manifest only lets a replica hold a field it has never seen; a field it holds is
-    // left to the subscription that discloses it, including across an epoch it has not yet
-    // followed, so a list of rows never fetches the history of every field on them.
+    // left to the subscription that discloses it, so a list of rows never fetches the history of
+    // every field on them.
     // A field with no hosted history is disclosed only for its canonical lineage; there is
     // nothing to fetch, and a causal read of it would answer `stale`.
     let history_less =
@@ -328,27 +322,25 @@ pub fn plan(
         return Ok(manifest_only_plan(merge, local.is_some()));
     }
     // A hosted checkpoint is history, not a better spelling of history this replica already
-    // holds. A replica with any base at this epoch — a checkpoint or an observed tail — is
-    // brought up to date by the tail it lacks: the window on the result, or a causal fetch
-    // from its cursor. Only a field it has never held, or one whose epoch moved on, starts
-    // from the fold. Installing a fold over a held field would download and re-materialize
+    // holds. A replica with any base — a checkpoint or an observed tail — is brought up to date
+    // by the tail it lacks: the window on the result, or a causal fetch from its cursor. Only a
+    // field it has never held starts from the fold. Installing a fold over a held field would download and re-materialize
     // the whole history on every hosted fold, during exactly the bursts that fold most. A
     // causal fetch that turns out to run past one page switches to the fold instead, so a
     // replica far behind still pays for one checkpoint rather than the entire tail.
     let install_checkpoint = merge.checkpoint.as_ref().filter(|_| {
-        local.as_ref().is_none_or(|local| {
-            local.epoch != merge.epoch
-                || (local.checkpoint.is_none() && local.accepted_cursor.is_none())
-        })
+        local
+            .as_ref()
+            .is_none_or(|local| local.checkpoint.is_none() && local.accepted_cursor.is_none())
     });
     // Acceptance must never be derived from `last_result`: Convex delivers subscription
     // *transitions*, so a fresh driver holds none and would re-pull the causal history of every
     // already converged field. The manifest read above is the durable statement the law wants,
     // and it settles convergence before any round trip.
     if install_checkpoint.is_none()
-        && local.as_ref().is_some_and(|local| {
-            local.held && local.epoch == merge.epoch && local.accepted_cursor == merge.latest_cursor
-        })
+        && local
+            .as_ref()
+            .is_some_and(|local| local.held && local.accepted_cursor == merge.latest_cursor)
     {
         return Ok(MergePlan::Converged);
     }
@@ -392,11 +384,7 @@ pub fn plan(
             )));
         }
     }
-    let start = if install_checkpoint.is_some()
-        || local
-            .as_ref()
-            .is_some_and(|local| local.epoch != merge.epoch)
-    {
+    let start = if install_checkpoint.is_some() {
         None
     } else {
         local
@@ -431,7 +419,7 @@ fn window_covers_from<'a>(
 ) -> Option<WindowFrom<'a>> {
     let recent = merge.recent.as_ref()?;
     match local {
-        Some(local) if local.epoch == merge.epoch && local.accepted_cursor >= recent.after => {
+        Some(local) if local.accepted_cursor >= recent.after => {
             Some(WindowFrom::Accepted(local.accepted_cursor.as_ref()))
         }
         None if recent.after.is_none() && merge.checkpoint.is_none() => Some(WindowFrom::Beginning),
@@ -444,7 +432,6 @@ fn merge_request_key(merge: &pull::PullMerge, fetch: &MergeFetch) -> MergeReques
         table: merge.table.clone(),
         row_id: merge.id.clone(),
         field: merge.field.clone(),
-        epoch: merge.epoch,
         checkpoint_id: fetch
             .checkpoint
             .as_ref()
@@ -587,7 +574,6 @@ fn change(
         document_id: merge.id.clone(),
         field: merge.field.clone(),
         kind: merge.kind,
-        epoch: merge.epoch,
         lineage: merge.lineage,
         checkpoint,
         effects,

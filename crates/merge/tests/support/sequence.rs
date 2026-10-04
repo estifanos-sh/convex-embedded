@@ -26,13 +26,10 @@ pub(crate) struct Sequence {
 impl Sequence {
     pub(crate) fn new() -> Self {
         Self {
-            engine: Engine::new(
-                "1",
-                &[Container {
-                    id: String::new(),
-                    kind: ContainerKind::Sequence,
-                }],
-            )
+            engine: Engine::new(&[Container {
+                id: String::new(),
+                kind: ContainerKind::Sequence,
+            }])
             .unwrap(),
             counter: 0,
             placements: Vec::new(),
@@ -44,7 +41,6 @@ impl Sequence {
             lineage: [0; 32],
             actor: [0x55; 16],
             counter: self.counter,
-            epoch: 1,
             context_root: self.engine.context_root().unwrap(),
             witness: self.engine.context_witness(&[0x55; 16]).unwrap(),
         };
@@ -220,7 +216,6 @@ pub(crate) fn fork(size: usize) -> Sequence {
                     lineage: [0; 32],
                     actor,
                     counter: u64::try_from(round).unwrap(),
-                    epoch: 1,
                     context_root,
                     witness,
                 },

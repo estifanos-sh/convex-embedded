@@ -10,7 +10,7 @@ const encoder = new TextEncoder();
 /** One actor's groups, each standing on everything this author has seen. */
 class Author {
   readonly #actor: Uint8Array;
-  readonly clock = new Clock(0n, UNSCOPED_LINEAGE);
+  readonly clock = new Clock(UNSCOPED_LINEAGE);
   #counter = 0n;
 
   constructor(actorId: string) {
@@ -24,7 +24,6 @@ class Author {
     const frame = new Frame(
       {
         groupId,
-        epoch: 0n,
         authorContextRoot: unhex(this.clock.root),
         authorContext: this.clock.context.leaves,
       },
@@ -61,7 +60,7 @@ function delivery() {
 
 describe("withheld dependency bytes across publication cuts", () => {
   const { frames, pending, late } = delivery();
-  const whole = new FieldEngine(0n);
+  const whole = new FieldEngine();
   for (const frame of frames) whole.import(buffer(frame));
 
   /**
@@ -73,7 +72,7 @@ describe("withheld dependency bytes across publication cuts", () => {
   test.each(frames.map((_, cut) => cut + 1))(
     "a checkpoint published after %i deliveries restores and resumes to the whole field, or is refused while one withholds",
     (cut) => {
-      const source = new FieldEngine(0n);
+      const source = new FieldEngine();
       for (const frame of frames.slice(0, cut)) source.import(buffer(frame));
       const bytes = source.snapshot();
       if (bytes === null) throw new Error("snapshot missing");
@@ -82,7 +81,7 @@ describe("withheld dependency bytes across publication cuts", () => {
         expect(() => source.exportClock()).toThrow(/withhold/);
         return;
       }
-      const restored = new FieldEngine(0n);
+      const restored = new FieldEngine();
       restored.importCheckpoint(bytes.buffer, source.exportClock());
       expect(restored.snapshot()).toEqual(bytes);
       for (const frame of frames.slice(cut)) restored.import(buffer(frame));
@@ -94,9 +93,9 @@ describe("withheld dependency bytes across publication cuts", () => {
   );
 
   test("a carried clock equals the clock of replaying the frames it was carried over", () => {
-    const source = new FieldEngine(0n);
+    const source = new FieldEngine();
     source.import(buffer(frames[0] ?? pending));
-    const replayed = new FieldEngine(0n);
+    const replayed = new FieldEngine();
     for (const frame of [frames[0] ?? pending, late, pending, frames[2] ?? late, frames[4] ?? late])
       replayed.import(buffer(frame));
     const carried = Clock.extend(
@@ -104,7 +103,6 @@ describe("withheld dependency bytes across publication cuts", () => {
       UNSCOPED_LINEAGE,
       [late, pending, frames[2] ?? late, frames[4] ?? late].map((frame) => ({
         group: frame.group,
-        epoch: frame.epoch,
         height: replayed.height(frame.group.id) ?? 0n,
       })),
     );

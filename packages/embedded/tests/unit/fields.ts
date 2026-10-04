@@ -19,10 +19,7 @@ const engines = vi.hoisted(() => {
    * admission: bytes a plumbing test invents never decode, and only real frames reach it.
    */
   const real: {
-    engine?: new (
-      epoch: bigint,
-      lineage?: Uint8Array,
-    ) => {
+    engine?: new (lineage?: Uint8Array) => {
       admit: Function;
       replay: Function;
       import: Function;
@@ -30,11 +27,11 @@ const engines = vi.hoisted(() => {
       snapshot: () => Uint8Array | null;
     };
   } = {};
-  function FieldEngine(epoch: bigint, lineage?: Uint8Array) {
+  function FieldEngine(lineage?: Uint8Array) {
     created.push("field");
     let sources = 0;
     let bytes = 0;
-    const inner = real.engine === undefined ? undefined : new real.engine(epoch, lineage);
+    const inner = real.engine === undefined ? undefined : new real.engine(lineage);
     const shadow = (feed: () => void) => {
       try {
         feed();
@@ -98,14 +95,12 @@ vi.mock("../../src/component/merge/engine", async (importOriginal) => {
   };
 });
 
-import { Fields } from "../../src/component/merge/field";
 import {
   create as revisionCreate,
   get as revisionGet,
   remove as revisionRemove,
   restore as revisionRestore,
 } from "../../src/component/rev";
-import type { MutationCtx } from "../../src/component/server";
 import {
   causalRead,
   commit,
@@ -127,7 +122,7 @@ import {
 } from "../testkit/commit";
 import { path } from "../testkit/component";
 import * as fn from "../testkit/registered";
-import { at, first, forged, pluck, text } from "../testkit/value";
+import { at, first, pluck, text } from "../testkit/value";
 import { Context } from "../../src/merge/clock";
 import {
   SEED_ACTOR,
@@ -166,7 +161,6 @@ const lineageExample = async () => {
     rowId,
     conflictingRowId: "row-2",
     field,
-    restoredEpoch: 7,
     invalidSettlements: [
       {
         name: "duplicate inserted row",
@@ -382,7 +376,6 @@ describe("merge maintenance", () => {
           rowId: "documents:1",
           field: "body",
           kind: "text",
-          epoch: 0,
           detached: false,
         },
       ],
@@ -418,7 +411,6 @@ describe("merge maintenance", () => {
             rowId: "documents:1",
             field: "body",
             kind: "text",
-            epoch: 1,
             detached: true,
           },
           {
@@ -427,7 +419,6 @@ describe("merge maintenance", () => {
             rowId: "documents:2",
             field: "body",
             kind: "text",
-            epoch: 1,
             detached: true,
           },
         ],
@@ -473,7 +464,6 @@ describe("merge maintenance", () => {
             rowId: "documents:1",
             field: "body",
             kind: "text",
-            epoch: 1,
             detached: false,
           },
           {
@@ -482,7 +472,6 @@ describe("merge maintenance", () => {
             rowId: "documents:1",
             field: "title",
             kind: "text",
-            epoch: 1,
             detached: false,
           },
         ],
@@ -490,7 +479,6 @@ describe("merge maintenance", () => {
           {
             _id: "effect:1",
             fieldId: "field:1",
-            epoch: 1,
             state: "applied",
             appendCursor: 1n,
             bytes: new Uint8Array([1]).buffer,
@@ -498,7 +486,6 @@ describe("merge maintenance", () => {
           {
             _id: "effect:2",
             fieldId: "field:2",
-            epoch: 1,
             state: "applied",
             appendCursor: 2n,
             bytes: new Uint8Array([2, 3]).buffer,
@@ -535,7 +522,6 @@ describe("merge maintenance", () => {
           rowId: "documents:1",
           field: "body",
           kind: "text",
-          epoch: 1,
           detached: false,
         },
       ],
@@ -543,7 +529,6 @@ describe("merge maintenance", () => {
         {
           _id: "checkpoint:1",
           fieldId: "field:1",
-          epoch: 1,
           state: "ready",
           blobId: "blob:1",
         },
@@ -554,7 +539,6 @@ describe("merge maintenance", () => {
         {
           _id: "effect:1",
           fieldId: "field:1",
-          epoch: 1,
           state: "applied",
           appendCursor: 1n,
           bytes: new Uint8Array([1]).buffer,
@@ -562,7 +546,6 @@ describe("merge maintenance", () => {
         {
           _id: "effect:3",
           fieldId: "field:1",
-          epoch: 1,
           state: "applied",
           appendCursor: 3n,
           bytes: new Uint8Array([2, 3]).buffer,
@@ -610,7 +593,6 @@ describe("merge maintenance", () => {
       rowId: "documents:1",
       field: "body",
       kind: "text",
-      epoch: 1,
       detached: false,
     };
     const effect = (
@@ -621,7 +603,6 @@ describe("merge maintenance", () => {
     ) => ({
       _id: `effect:${fieldId}:${index}`,
       fieldId,
-      epoch: 1,
       state: "applied",
       appendCursor: BigInt(index),
       bytes,
@@ -707,7 +688,6 @@ describe("merge maintenance", () => {
       _id: `payload:${index}`,
       state: "applied",
       fieldId: "field:1",
-      epoch: 1,
       table: "documents",
       rowId: "documents:1",
       field: "body",
@@ -720,7 +700,6 @@ describe("merge maintenance", () => {
       checkpoint: {
         _id: "checkpoint:1",
         fieldId: "field:1",
-        epoch: 1,
         state: "ready",
         throughCursor: payloads[lifetime - 4].appendCursor,
         blobId: "blob:1",
@@ -740,7 +719,6 @@ describe("merge maintenance", () => {
       _id: `payload:${index}`,
       state: "applied",
       fieldId: "field:1",
-      epoch: 1,
       table: "documents",
       rowId: "documents:1",
       field: "body",
@@ -775,7 +753,6 @@ describe("merge maintenance", () => {
       rowId: "documents:1",
       field: "body",
       kind: "text",
-      epoch: 1,
       detached: false,
     };
     const manifest = async (effects: Row[]) =>
@@ -798,7 +775,6 @@ describe("merge maintenance", () => {
       rowId: "documents:1",
       field: "body",
       kind: "text",
-      epoch: 1,
       lineage,
       latestCursor: "00000000000000000002",
     });
@@ -808,7 +784,6 @@ describe("merge maintenance", () => {
       rowId: "documents:1",
       field: "body",
       kind: "text",
-      epoch: 1,
       lineage,
       latestCursor: "00000000000000000002",
     });
@@ -830,7 +805,6 @@ function materializeStore(input: { checkpoint: Row; effects: Row[]; chunks: Row[
         rowId: "documents:1",
         field: "body",
         kind: "text",
-        epoch: 1,
         detached: false,
       },
     ],
@@ -882,11 +856,9 @@ async function structuralEffect(input: {
   effectId: string;
   actorId: string;
   counter: bigint;
-  epoch?: bigint;
   context?: Array<{ actorId: string; counter: bigint; height: bigint }>;
   field?: string;
 }): Promise<CommitEffect> {
-  const epoch = input.epoch ?? 0n;
   const context = (input.context ?? []).map((leaf) => ({
     actor: unhex(leaf.actorId),
     counter: leaf.counter,
@@ -899,8 +871,7 @@ async function structuralEffect(input: {
   const author = new GroupAuthor(
     {
       groupId,
-      epoch,
-      authorContextRoot: unhex(new Context(context).root(epoch, lineage)),
+      authorContextRoot: unhex(new Context(context).root(lineage)),
       lineage,
       authorContext: context,
     },
@@ -976,20 +947,7 @@ describe("merge verification engine", () => {
         field: fixture.field,
         key: inserted ? fixture.expected.provisionalKey : fixture.expected.finalKey,
         finalKey: fixture.expected.finalKey,
-        epoch: 0,
       });
-      const saved = structuredClone(lineage);
-      const field = first(store.table("fields"));
-      await store.db.patch("fields", field._id, { epoch: fixture.restoredEpoch });
-      await store.db.patch("lineages", text(at(lineage, "_id")), { epoch: fixture.restoredEpoch });
-      const next = {
-        ...request,
-        replayId: "lineage:retry",
-        settlement: { ...request.settlement, mutationId: "lineage:next", inserts: [] },
-        merge: [{ ...effect, effectId: "lineage:next" }],
-      };
-      await store.transaction(() => fn.invoke(commit, ctx, { request: next }));
-      expect(store.table("lineages")).toEqual([{ ...saved, epoch: fixture.restoredEpoch }]);
       if (inserted) {
         const before = structuredClone([
           store.table("lineages"),
@@ -1064,32 +1022,6 @@ describe("merge verification engine", () => {
         [],
       ]);
     }
-  });
-  test("rejects lineage epoch rollback and overflow without patching", async () => {
-    const fixture = await lineageExample();
-    const lineage = {
-      _id: "lineage:1",
-      _creationTime: 1,
-      table: fixture.table,
-      rowId: fixture.rowId,
-      field: fixture.field,
-      key: fixture.expected.provisionalKey,
-      finalKey: fixture.expected.finalKey,
-      epoch: fixture.restoredEpoch,
-    };
-    const store = database({ lineages: [lineage] });
-    const address = { table: fixture.table, rowId: fixture.rowId, field: fixture.field };
-    await expect(
-      new Fields(forged<MutationCtx>({ db: store.db })).lineage(address, fixture.restoredEpoch - 1),
-    ).rejects.toThrow("cannot go backwards");
-    await expect(
-      new Fields(forged<MutationCtx>({ db: store.db })).lineage(
-        address,
-        Number.MAX_SAFE_INTEGER + 1,
-      ),
-    ).rejects.toThrow("epoch is invalid");
-    expect(store.table("lineages")).toEqual([lineage]);
-    expect(store.patched).toEqual([]);
   });
   test.each(["7", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "00000000000000000000000000000000"])(
     "rejects noncanonical merge actor ID %s",
@@ -1307,7 +1239,6 @@ describe("merge verification engine", () => {
       table: "documents",
       rowId: "documents:1",
       field: "body",
-      epoch: 0,
       cursor: first.toString().padStart(20, "0"),
     });
     expect(page).toMatchObject({ effects: [{ effectId: "effect:2" }], isDone: true });
@@ -1343,7 +1274,6 @@ describe("merge verification engine", () => {
         table: "documents",
         rowId: "documents:1",
         field: "body",
-        epoch: 0,
         cursor: null,
       }),
     ).resolves.toMatchObject({
@@ -1443,9 +1373,7 @@ describe("merge verification engine", () => {
           },
         },
       });
-    const genesis = [
-      { table: "documents", rowId: "documents:1", field: "body", epoch: 0, genesis: true },
-    ];
+    const genesis = [{ table: "documents", rowId: "documents:1", field: "body", genesis: true }];
     await commitOne(
       "00000000000000000000000000000001",
       "replay:1",
@@ -1533,7 +1461,6 @@ describe("merge fold", () => {
           rowId: "documents:1",
           field: "body",
           kind: "doc",
-          epoch: 1,
           detached: false,
         },
       ],
@@ -1541,7 +1468,6 @@ describe("merge fold", () => {
         {
           _id: "checkpoint:1",
           fieldId: FIELD_ID,
-          epoch: 1,
           state: "ready",
           throughCursor: 100n,
           blobId: "blob:1",
@@ -1555,7 +1481,6 @@ describe("merge fold", () => {
         hash: `hash:effect:${index}`,
         state: "applied",
         fieldId: FIELD_ID,
-        epoch: 1,
         table: "documents",
         rowId: "documents:1",
         field: "body",
@@ -1592,7 +1517,7 @@ describe("merge fold", () => {
     await fn.invoke(
       foldAction,
       { runQuery: dispatch, runMutation: dispatch },
-      { fieldId: FIELD_ID, epoch: 1 },
+      { fieldId: FIELD_ID },
     );
     return store;
   }
@@ -1636,7 +1561,7 @@ describe("merge fold", () => {
       context = [{ actorId: actor, counter, height: counter + 1n }];
     }
     const fieldId = first(store.table("fields"))._id;
-    expect(scheduled).toEqual([[0, "protocol:fold", { fieldId, epoch: 0 }]]);
+    expect(scheduled).toEqual([[0, "protocol:fold", { fieldId }]]);
   });
 
   test("leaves a tail below the minimum effect count unfolded", async () => {
@@ -1652,7 +1577,6 @@ describe("merge fold", () => {
     };
     await fn.invoke(foldWrite, inner, {
       fieldId: FIELD_ID,
-      epoch: 1,
       throughCursor: 104n,
       supersedes: "checkpoint:stale",
       from: 0,

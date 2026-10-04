@@ -1296,7 +1296,7 @@ pub struct MergeManifestCursor {
 /// One bounded slice of reclaiming deleted rows' fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeManifestClear {
-    /// Fields whose epoch this slice ended and whose manifest it dropped.
+    /// Fields this slice cleared and whose manifest it dropped.
     pub cleared: usize,
     /// The cursor the next slice resumes from; `None` when the sweep is done.
     pub next: Option<MergeManifestCursor>,

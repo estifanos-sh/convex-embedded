@@ -91,8 +91,7 @@ test("lineage keys and context roots derive alike in both languages", async () =
         drawn.map(([actor, counter, height]) => [hex(actor), { actor, counter, height }]),
       ).values(),
     ].sort((left, right) => compareBytes(left.actor, right.actor));
-    const epoch = tc.draw(gs.bigIntegers({ minValue: 0n, maxValue: 2n ** 64n - 1n }));
-    const root = ClockTrie.of(leaves).root(unhex(lineage), epoch);
+    const root = ClockTrie.of(leaves).root(unhex(lineage));
     expect(root).toBe(
       rust(
         JSON.stringify({
@@ -100,7 +99,6 @@ test("lineage keys and context roots derive alike in both languages", async () =
           table,
           rowId,
           field,
-          epoch: `${epoch}`,
           leaves: leaves.map(({ actor, counter, height }) => [
             hex(actor),
             `${counter}`,
@@ -114,7 +112,7 @@ test("lineage keys and context roots derive alike in both languages", async () =
     let trie = ClockTrie.EMPTY;
     for (const leaf of [...leaves].reverse()) trie = trie.with({ ...leaf, height: 0n });
     for (const leaf of leaves) trie = trie.with(leaf);
-    expect(trie.root(unhex(lineage), epoch)).toBe(root);
+    expect(trie.root(unhex(lineage))).toBe(root);
   }, settings(200));
 }, 600_000);
 

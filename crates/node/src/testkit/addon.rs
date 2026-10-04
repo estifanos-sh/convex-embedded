@@ -111,16 +111,12 @@ pub fn testkit_semantic_attempt(
     )
 }
 
-/// Deliver frames (hex) in order to one Rust merge engine of `kind` at `epoch`, answered as JSON
+/// Deliver frames (hex) in order to one Rust merge engine of `kind`, answered as JSON
 /// `{ observed, verdicts }`: the engine's observation table, and per frame `applied`, `withheld`,
 /// or the refusal code its decoder or admission gave it. A frame refused on arrival answers for
 /// itself, since a refusal claims no identity; any other answers as its group ends up.
 #[napi(js_name = "testkitMergeApply")]
-pub fn testkit_merge_apply(
-    kind: String,
-    epoch: String,
-    frames: Vec<String>,
-) -> napi::Result<String> {
+pub fn testkit_merge_apply(kind: String, frames: Vec<String>) -> napi::Result<String> {
     use merge::protocol::{Container, ContainerKind};
     let kind = match kind.as_str() {
         "text" => ContainerKind::Text,
@@ -129,13 +125,10 @@ pub fn testkit_merge_apply(
         "doc" => ContainerKind::Map,
         _ => return Err(napi::Error::from_reason("unknown field kind")),
     };
-    let mut engine = merge::Engine::new(
-        &epoch,
-        &[Container {
-            id: String::new(),
-            kind,
-        }],
-    )
+    let mut engine = merge::Engine::new(&[Container {
+        id: String::new(),
+        kind,
+    }])
     .map_err(|error| napi::Error::from_reason(error.to_string()))?;
     let mut judged = Vec::with_capacity(frames.len());
     for frame in &frames {
@@ -266,7 +259,7 @@ pub fn testkit_merge_install(
     .to_string())
 }
 
-/// Deliver frames (hex) in order to one Rust merge engine of `kind` at epoch 0, answered as the
+/// Deliver frames (hex) in order to one Rust merge engine of `kind`, answered as the
 /// JSON `merge::Engine::listings` reads: every slot's contributions with their dispositions and
 /// its conflict. A frame the decoder refuses is skipped.
 #[napi(js_name = "testkitMergeList")]
@@ -279,13 +272,10 @@ pub fn testkit_merge_list(kind: String, frames: Vec<String>) -> napi::Result<Str
         "doc" => ContainerKind::Map,
         _ => return Err(napi::Error::from_reason("unknown field kind")),
     };
-    let mut engine = merge::Engine::new(
-        "0",
-        &[Container {
-            id: String::new(),
-            kind,
-        }],
-    )
+    let mut engine = merge::Engine::new(&[Container {
+        id: String::new(),
+        kind,
+    }])
     .map_err(|error| napi::Error::from_reason(error.to_string()))?;
     for frame in &frames {
         let bytes = merge::bytes::decode_hex(frame)
@@ -299,7 +289,7 @@ pub fn testkit_merge_list(kind: String, frames: Vec<String>) -> napi::Result<Str
     Ok(engine.listings().to_string())
 }
 
-/// Deliver frames (hex) in order to one Rust merge engine of `kind` at epoch 0, then answer the
+/// Deliver frames (hex) in order to one Rust merge engine of `kind`, then answer the
 /// rank reads `queries` names (JSON `merge::testkit::RankQuery`s) as `merge::Engine::ranks` does.
 /// A frame the decoder refuses is skipped.
 #[napi(js_name = "testkitMergeRanks")]
@@ -318,13 +308,10 @@ pub fn testkit_merge_ranks(
     };
     let queries: Vec<merge::testkit::RankQuery> = serde_json::from_str(&queries)
         .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-    let mut engine = merge::Engine::new(
-        "0",
-        &[Container {
-            id: String::new(),
-            kind,
-        }],
-    )
+    let mut engine = merge::Engine::new(&[Container {
+        id: String::new(),
+        kind,
+    }])
     .map_err(|error| napi::Error::from_reason(error.to_string()))?;
     for frame in &frames {
         let bytes = merge::bytes::decode_hex(frame)
@@ -338,7 +325,7 @@ pub fn testkit_merge_ranks(
     Ok(engine.ranks(&queries).to_string())
 }
 
-/// Author a drawn history (`merge::testkit::Step`s as JSON) into a field of `kind` at epoch 0,
+/// Author a drawn history (`merge::testkit::Step`s as JSON) into a field of `kind`,
 /// answered per step as its frame (hex), or `None` for a step that authored nothing.
 #[napi(js_name = "testkitMergeAuthor")]
 pub fn testkit_merge_author(kind: String, steps: String) -> napi::Result<Vec<Option<String>>> {
@@ -375,9 +362,8 @@ pub fn testkit_envelope(family: String, input: String) -> napi::Result<String> {
 /// property. `request` is JSON tagged by `kind`: `identityKey { tokenIdentifier }`,
 /// `unauthenticated`, `provisionalKey { identityKey (hex), mutationId, insertOrdinal, table, field }`,
 /// `lineageKey { table, rowId, field }`, `canonicalHash { value }` (the hash both languages take
-/// of a Convex JSON value), or `contextRoot { table, rowId, field, epoch,
-/// leaves: [[actor (hex), counter, height]] }` with counters, heights and the epoch as decimal
-/// strings. Answers the derived value as the TypeScript side spells it, or `null` when refused.
+/// of a Convex JSON value), or `contextRoot { table, rowId, field,
+/// leaves: [[actor (hex), counter, height]] }` with counters and heights as decimal strings. Answers the derived value as the TypeScript side spells it, or `null` when refused.
 #[napi(js_name = "testkitMergeDerive")]
 pub fn testkit_merge_derive(request: String) -> napi::Result<Option<String>> {
     use merge::bytes::{decode_hex, hex};
@@ -457,7 +443,7 @@ pub fn testkit_merge_derive(request: String) -> napi::Result<Option<String>> {
                     })
                 })
                 .collect::<napi::Result<Vec<_>>>()?;
-            let scope = CausalScope::new(&final_lineage()?, number(&request["epoch"])?);
+            let scope = CausalScope::new(&final_lineage()?);
             actor_clock_root(&leaves)
                 .ok()
                 .map(|clock| format!("cc_{}", hex(&context_digest(&scope, &clock))))
@@ -518,7 +504,7 @@ impl Store {
 
     /// Applies one pulled page carrying a single row and one of its fields, through the store's own
     /// page write: what the driver writes once it has paged a field's history from the deployment.
-    /// `page` is JSON `{ table, serverId, row, field, kind, epoch, lineage, checkpoint?: { bytes,
+    /// `page` is JSON `{ table, serverId, row, field, kind, lineage, checkpoint?: { bytes,
     /// hash, throughCursor? }, effects: [{ effectId, cursor, payload, hash, learned? }],
     /// acceptedCursor? }`, bytes as hex; answered with the local ids of the rows the page wrote.
     #[napi(js_name = "testkitPageWrite")]
@@ -569,7 +555,6 @@ impl Store {
                 })
             })
             .collect::<napi::Result<Vec<_>>>()?;
-        let epoch = page["epoch"].as_i64().ok_or_else(|| fail("epoch"))?;
         let write = storage::RemotePageWrite {
             subscription: format!("{table}:testkit"),
             members: vec![storage::RemoteMember {
@@ -593,7 +578,6 @@ impl Store {
                 document_id: server,
                 field: text(&page, "field")?,
                 kind: field_kind(&text(&page, "kind")?)?,
-                epoch,
                 lineage,
                 checkpoint,
                 effects,
@@ -708,7 +692,7 @@ pub fn testkit_field_install(
         },
     };
     let authored = field
-        .author(kind, [0x77; 16], 0, &[operation])
+        .author(kind, [0x77; 16], &[operation])
         .map_err(storage_error)?;
     let mut replayed = storage::testkit::field::MergeField::default().scoped(lineage);
     for frame in &history {

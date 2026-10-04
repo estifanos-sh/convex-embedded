@@ -98,7 +98,7 @@ fn unknown_missing_and_duplicated_fields_are_rejected() {
         stored(|value| {
             value["reads"] = json!([{
                 "table": "documents", "rowId": "documents|1",
-                "merge": [{ "field": "body", "epoch": 1, "cursor": null }],
+                "merge": [{ "field": "body", "cursor": null }],
             }]);
         }),
         stored(|value| value["merge"] = json!([])).replacen(
@@ -233,8 +233,8 @@ fn a_read_carries_its_collaborative_fields_and_omits_an_unknown_cursor() {
             "table": "documents",
             "rowId": "documents|1",
             "merge": [
-                { "field": "body", "epoch": 3, "cursor": "cursor:9" },
-                { "field": "votes", "epoch": 0 },
+                { "field": "body", "cursor": "cursor:9" },
+                { "field": "votes"},
             ],
         }]);
     });
@@ -247,12 +247,10 @@ fn a_read_carries_its_collaborative_fields_and_omits_an_unknown_cursor() {
         &[
             MergeReadWitness {
                 field: "body".to_owned(),
-                epoch: 3,
                 cursor: Some("cursor:9".to_owned()),
             },
             MergeReadWitness {
                 field: "votes".to_owned(),
-                epoch: 0,
                 cursor: None,
             },
         ]
@@ -260,8 +258,8 @@ fn a_read_carries_its_collaborative_fields_and_omits_an_unknown_cursor() {
     assert_eq!(
         request(&json)["reads"][0]["merge"],
         json!([
-            { "field": "body", "epoch": 3.0, "cursor": "cursor:9" },
-            { "field": "votes", "epoch": 0.0 },
+            { "field": "body", "cursor": "cursor:9" },
+            { "field": "votes"},
         ])
     );
 }

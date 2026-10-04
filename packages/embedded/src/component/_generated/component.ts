@@ -27,13 +27,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       causalRead: FunctionReference<
         "query",
         "internal",
-        {
-          cursor: string | null;
-          epoch: number;
-          field: string;
-          rowId: string;
-          table: string;
-        },
+        { cursor: string | null; field: string; rowId: string; table: string },
         | { kind: "stale" }
         | {
             continueCursor: string | null;
@@ -54,7 +48,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           checkpointId: string | string;
           cursor: string | null;
-          epoch: number;
           field: string;
           rowId: string;
           table: string;
@@ -63,7 +56,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         | {
             checkpoint: {
               bytes: number;
-              epoch: number;
               hash: string;
               id: string;
               throughCursor?: string;
@@ -130,7 +122,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:91dd86df224937b525d862918c1f58e922df4787e559f840632b1111dcd6e229";
+                  contractId: "sha256:8bd70c77feb00059df829a4ef7731fd95ff616253eb4d3d6b119eb14d31cea3a";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -149,7 +141,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 tokenHash: string;
                 witnesses: Array<{
                   cursor?: string;
-                  epoch: number;
                   field: string;
                   genesis: boolean;
                   rowId: string;
@@ -182,7 +173,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:91dd86df224937b525d862918c1f58e922df4787e559f840632b1111dcd6e229";
+                  contractId: "sha256:8bd70c77feb00059df829a4ef7731fd95ff616253eb4d3d6b119eb14d31cea3a";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -202,7 +193,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                               | "dependencyCycle"
                               | "duplicateIdentity"
                               | "emptyGroup"
-                              | "foreignEpoch"
                               | "foreignField"
                               | "intentMismatch"
                               | "invalidTextMarkRange"
@@ -305,7 +295,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "dependencyCycle"
                     | "duplicateIdentity"
                     | "emptyGroup"
-                    | "foreignEpoch"
                     | "foreignField"
                     | "intentMismatch"
                     | "invalidTextMarkRange"
@@ -388,12 +377,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           scalars: Array<ArrayBuffer | null>;
           stale?: boolean;
-          structure?: {
-            epoch: number;
-            lineage: ArrayBuffer;
-            placements: any;
-            table: any;
-          };
+          structure?: { lineage: ArrayBuffer; placements: any; table: any };
           value: any;
         },
         Name
@@ -496,7 +480,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:91dd86df224937b525d862918c1f58e922df4787e559f840632b1111dcd6e229";
+            contractId: "sha256:8bd70c77feb00059df829a4ef7731fd95ff616253eb4d3d6b119eb14d31cea3a";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -517,12 +501,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           merge: Array<{
             checkpoint?: {
               bytes: number;
-              epoch: number;
               hash: string;
               id: string;
               throughCursor?: string;
             };
-            epoch: number;
             field: string;
             kind: "text" | "count" | "doc" | "set";
             latestCursor?: string;
@@ -553,7 +535,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rowId: string;
           table: string;
         },
-        { epoch: number; group: ArrayBuffer; lineage: ArrayBuffer },
+        { group: ArrayBuffer; lineage: ArrayBuffer },
         Name
       >;
     };

@@ -36,7 +36,6 @@ const known = (row: Doc<"groups">): Held | undefined => {
  * on the folded field, which holds every frame and answers everything.
  */
 export class Rows implements History {
-  readonly epoch: string;
   readonly lineage: string;
   readonly #heights: ReadonlyMap<string, bigint | undefined>;
   readonly #held: ReadonlyMap<string, Held | undefined | Unanswerable>;
@@ -45,14 +44,12 @@ export class Rows implements History {
   readonly nodes: Nodes;
 
   private constructor(
-    epoch: string,
     lineage: string,
     heights: ReadonlyMap<string, bigint | undefined>,
     held: ReadonlyMap<string, Held | undefined | Unanswerable>,
     cuts: ReadonlyMap<string, Context | Unanswerable>,
     nodes: Nodes,
   ) {
-    this.epoch = epoch;
     this.lineage = lineage;
     this.#heights = heights;
     this.#held = held;
@@ -81,8 +78,8 @@ export class Rows implements History {
     const row = (groupId: string) =>
       ctx.db
         .query("groups")
-        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("groupId", groupId),
+        .withIndex("by_fieldid_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("groupId", groupId),
         )
         .unique();
     const heights = new Map<string, bigint | undefined>();
@@ -107,7 +104,7 @@ export class Rows implements History {
     ]);
     const nodes = new Nodes(ctx, field, new Paths());
     const cuts = await Rows.#heads(ctx, field, frames, heights, roots, nodes);
-    return new Rows(String(field.epoch), lineage, heights, held, cuts, nodes);
+    return new Rows(lineage, heights, held, cuts, nodes);
   }
 
   /**
@@ -138,9 +135,7 @@ export class Rows implements History {
         if (root !== undefined && !byRoot.has(root)) {
           const row = await ctx.db
             .query("contexts")
-            .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-              q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
-            )
+            .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", field._id).eq("root", root))
             .unique();
           byRoot.set(
             root,

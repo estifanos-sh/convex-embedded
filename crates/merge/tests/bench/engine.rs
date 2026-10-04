@@ -38,7 +38,6 @@ impl Writer {
             id: id.clone(),
             actor_id: merge::bytes::hex(&self.actor),
             counter: self.counter.to_string(),
-            epoch: "1".to_owned(),
             dependency_group_ids: Vec::new(),
             context_root: engine.context_root(),
             witness: engine.context_witness(&self.actor).unwrap_or_default(),
@@ -109,13 +108,10 @@ fn with_id(operation: Operation, id: &str) -> Operation {
 }
 
 fn engine() -> Engine {
-    Engine::new(
-        "1",
-        &[Container {
-            id: "root".to_owned(),
-            kind: ContainerKind::Map,
-        }],
-    )
+    Engine::new(&[Container {
+        id: "root".to_owned(),
+        kind: ContainerKind::Map,
+    }])
     .expect("engine")
 }
 
@@ -434,7 +430,6 @@ fn editor_history(blocks: usize, per_group: usize) -> Vec<Group> {
                 id: group_id.clone(),
                 actor_id: actor.clone(),
                 counter: a.counter.to_string(),
-                epoch: "1".to_owned(),
                 dependency_group_ids: Vec::new(),
                 context_root: engine.context_root(),
                 witness: engine

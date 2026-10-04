@@ -11,7 +11,6 @@ fn group(counter: usize, after: Option<String>, text: String) -> Group {
         id: format!("scale:{counter}"),
         actor_id: "scale".to_owned(),
         counter: counter.to_string(),
-        epoch: "1".to_owned(),
         dependency_group_ids: (counter > 1)
             .then(|| format!("scale:{}", counter - 1))
             .into_iter()
@@ -28,13 +27,10 @@ fn group(counter: usize, after: Option<String>, text: String) -> Group {
 }
 
 fn seeded(scalars: usize) -> (Engine, usize) {
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: "text".to_owned(),
-            kind: ContainerKind::Text,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: "text".to_owned(),
+        kind: ContainerKind::Text,
+    }])
     .expect("text root");
     let mut remaining = scalars;
     let mut counter = 1;
@@ -52,13 +48,10 @@ fn seeded(scalars: usize) -> (Engine, usize) {
 }
 
 fn seeded_groups(groups: usize) -> (Engine, usize) {
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: "text".to_owned(),
-            kind: ContainerKind::Text,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: "text".to_owned(),
+        kind: ContainerKind::Text,
+    }])
     .expect("text root");
     for counter in 1..=groups {
         let after = (counter > 1).then(|| format!("scale:{}:0/0", counter - 1));
@@ -85,7 +78,6 @@ fn text_fork_and_one_edit_scale() {
                 id: format!("edit-{scalars}-{run}:1"),
                 actor_id: format!("edit-{scalars}-{run}"),
                 counter: "1".to_owned(),
-                epoch: "1".to_owned(),
                 dependency_group_ids: vec![format!("scale:{}", counter - 1)],
                 context_root: None,
                 witness: merge::witness::Witness::default(),

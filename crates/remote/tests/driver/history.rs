@@ -16,7 +16,7 @@ fn a_stale_checkpoint_restarts_from_the_page_s_current_history() {
     model.merge.insert(
         "srv1".to_owned(),
         VecDeque::from([
-            checkpoint_manifest("srv1", "checkpoint-a", 0, &a, None),
+            checkpoint_manifest("srv1", "checkpoint-a", &a, None),
             causal_manifest("srv1", "cursor-1"),
         ]),
     );
@@ -52,7 +52,6 @@ fn a_stale_checkpoint_restarts_from_the_page_s_current_history() {
     );
     drop(model);
     let manifest = body_manifest(&device.driver().db(), "srv1");
-    assert_eq!(manifest.epoch, 0);
     assert_eq!(manifest.accepted_cursor.as_deref(), Some("cursor-1"));
 }
 
@@ -71,7 +70,6 @@ fn an_unsatisfiable_page_history_is_reported_once_and_not_re_attempted() {
         VecDeque::from([checkpoint_manifest(
             "srv1",
             "checkpoint-wiped",
-            0,
             &checkpoint,
             None,
         )]),
@@ -129,7 +127,7 @@ fn a_manifest_that_moves_under_every_restart_is_held_after_its_restarts() {
         "srv1".to_owned(),
         (0..=restarts + 1)
             .map(|index| {
-                checkpoint_manifest("srv1", &format!("checkpoint-{index}"), 0, &checkpoint, None)
+                checkpoint_manifest("srv1", &format!("checkpoint-{index}"), &checkpoint, None)
             })
             .collect(),
     );
@@ -214,7 +212,6 @@ fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
     let name = "remote-converged-merge-fresh-driver.db";
     let store = converged_documents_store(name);
     let before = body_manifest(&store, "srv1");
-    assert_eq!(before.epoch, 0);
     assert_eq!(before.accepted_cursor, Some("cursor-1".to_owned()));
     let mut model = documents_model(&["srv1"]);
     model.merge.insert(
@@ -562,7 +559,6 @@ fn a_checkpoint_transfer_completes_exactly_when_every_page_and_chunk_is_whole() 
         let flawed_page = tc.draw(gs::integers::<usize>().min_value(1).max_value(pages - 2));
         let manifest = serde_json::json!({
             "id": "checkpoint",
-            "epoch": 0,
             "throughCursor": null,
             "bytes": bytes.len() + usize::from(flaw == TransferFlaw::ManifestLength),
             "hash": if flaw == TransferFlaw::ManifestHash {
@@ -646,13 +642,11 @@ fn a_checkpoint_past_the_compaction_maximum_is_refused_and_any_other_is_planned(
             id: "srv1".to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            epoch: 0,
             lineage: canonical("srv1"),
             lazy: false,
             checkpoint: Some(
                 serde_json::from_value(serde_json::json!({
                     "id": "checkpoint",
-                    "epoch": 0,
                     "throughCursor": "cursor-1",
                     "bytes": bytes,
                     "hash": remote::codec::sha256_hex(b"checkpoint"),

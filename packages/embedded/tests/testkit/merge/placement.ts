@@ -13,7 +13,7 @@ export type Placed = Placement;
 export function placement(frames: readonly Frame[]): Placed[] {
   const [first] = frames;
   if (first === undefined) return [];
-  const clock = new Clock(first.epoch, first.lineage);
+  const clock = new Clock(first.lineage);
   const out: Placed[] = [];
   let pending = [...frames];
   for (let progressed = true; progressed && pending.length > 0;) {

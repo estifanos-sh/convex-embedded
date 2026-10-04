@@ -5,7 +5,6 @@ import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
 import { Blobs } from "./blob";
 import { Arena } from "./merge/arena";
-import { Effects } from "./merge/effect";
 import { Fields } from "./merge/field";
 import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
 import type { Doc, Id, MutationCtx } from "./server";
@@ -25,24 +24,20 @@ type Swept = Infer<typeof sweptValidator>;
 export const COLLECT_SLICE = 256;
 
 /**
- * The retention floor of hosted merge history. A field's current epoch and its latest checkpoint
- * are canonical and never collected; an earlier epoch, or a checkpoint a later fold superseded, is
- * collected only once no unexpired hold names it. Collection deletes at most `limit` rows a call
- * and derives its next step from what is left, so a pass that stops anywhere resumes by running
- * again.
+ * The retention floor of hosted merge history. A field's log and its latest checkpoint are
+ * canonical and never collected; a checkpoint a later fold superseded is collected only once no
+ * unexpired hold names it or the whole field. Collection deletes at most `limit` rows a call and
+ * derives its next step from what is left, so a pass that stops anywhere resumes by running again.
  */
 export class Retention {
   readonly #fields: Fields<MutationCtx>;
-  readonly #effects: Effects<MutationCtx>;
 
   constructor(private readonly ctx: MutationCtx) {
     this.#fields = new Fields(ctx);
-    this.#effects = new Effects(ctx);
   }
 
   async hold(args: {
     fieldId: Id<"fields">;
-    epoch: number;
     reason: Reason;
     checkpointId?: Id<"checkpoints">;
     ttlMs: number;
@@ -193,37 +188,21 @@ export class Retention {
     return [phase, after];
   }
 
-  /** The unexpired holds on one field epoch, whole-epoch holds and checkpoint holds alike. */
-  async holds(fieldId: Id<"fields">, epoch: number): Promise<Hold[]> {
+  /** The unexpired holds on one field, whole-field holds and checkpoint holds alike. */
+  async holds(fieldId: Id<"fields">): Promise<Hold[]> {
     const now = readTime();
     return await this.ctx.db
       .query("holds")
-      .withIndex("by_fieldid_and_epoch_and_expiresat", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", epoch).gte("expiresAt", now),
-      )
+      .withIndex("by_fieldid_and_expiresat", (q) => q.eq("fieldId", fieldId).gte("expiresAt", now))
       .collect();
   }
 
-  /** Whether an unexpired hold names this checkpoint or its whole epoch. */
+  /** Whether an unexpired hold names this checkpoint or its whole field. */
   async protects(checkpoint: Doc<"checkpoints">): Promise<boolean> {
-    const holds = await this.holds(checkpoint.fieldId, checkpoint.epoch);
+    const holds = await this.holds(checkpoint.fieldId);
     return holds.some(
       (hold) => hold.checkpointId === undefined || hold.checkpointId === checkpoint._id,
     );
-  }
-
-  /**
-   * Record that the field left `epoch`, or that what kept its history has gone: the field's
-   * collection reads the epochs it holds a row for, never every epoch the field ever opened.
-   */
-  async retire(fieldId: Id<"fields">, epoch: number): Promise<void> {
-    const field = await this.ctx.db.get("fields", fieldId);
-    if (field === null || epoch >= field.epoch) return;
-    const held = await this.ctx.db
-      .query("retired")
-      .withIndex("by_fieldid_and_epoch", (q) => q.eq("fieldId", fieldId).eq("epoch", epoch))
-      .first();
-    if (held === null) await this.ctx.db.insert("retired", { fieldId, epoch });
   }
 
   async collect(fieldId: Id<"fields">, limit: number): Promise<Collected> {
@@ -240,21 +219,7 @@ export class Retention {
       held: [] as Collected["held"],
       invalidated: [] as Collected["invalidated"],
     };
-    // An epoch stays retired while something still keeps rows of it that collection may take.
-    for (let after = -1; ;) {
-      const entry = await this.ctx.db
-        .query("retired")
-        .withIndex("by_fieldid_and_epoch", (q) =>
-          q.eq("fieldId", fieldId).gt("epoch", after).lt("epoch", field.epoch),
-        )
-        .first();
-      if (entry === null) break;
-      after = entry.epoch;
-      const step = await this.#epoch(field, entry.epoch, spent);
-      if (step === "starved") return this.#result(limit, spent, false);
-      if (step === "done") await this.ctx.db.delete("retired", entry._id);
-    }
-    if ((await this.#epoch(field, field.epoch, spent)) === "starved") {
+    if ((await this.#checkpoints(field, spent)) === "starved") {
       return this.#result(limit, spent, false);
     }
     if (spent.budget <= 0) return this.#result(limit, spent, false);
@@ -268,32 +233,26 @@ export class Retention {
   }
 
   /**
-   * Collect what one epoch holds that nothing keeps: every checkpoint but the current epoch's
-   * latest and those a hold names, and for an earlier epoch nothing holds, its log and clock too.
-   * `held` when something keeps rows collection may take later, `starved` when the budget ran out.
+   * Collect every checkpoint but the field's latest and those a hold names; a hold on the whole
+   * field keeps them all. `starved` when the budget ran out.
    */
-  async #epoch(
+  async #checkpoints(
     field: Doc<"fields">,
-    epoch: number,
     spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
   ): Promise<"done" | "held" | "starved"> {
-    const holds = await this.holds(field._id, epoch);
+    const holds = await this.holds(field._id);
     const pinned = new Set(holds.flatMap((hold) => hold.checkpointId ?? []));
     for (const hold of holds) {
       spent.held.push({
-        epoch,
         reason: hold.reason,
         ...(hold.checkpointId === undefined ? {} : { checkpointId: hold.checkpointId }),
       });
     }
     if (holds.some((hold) => hold.checkpointId === undefined)) return "held";
-    const current = epoch === field.epoch;
-    const latest = current ? await this.#fields.checkpoint(field) : undefined;
+    const latest = await this.#fields.checkpoint(field);
     const checkpoints = await this.ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", epoch),
-      )
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
       .take(pinned.size + spent.budget + 2);
     for (const checkpoint of checkpoints) {
       if (checkpoint._id === latest?._id || pinned.has(checkpoint._id)) continue;
@@ -302,18 +261,6 @@ export class Retention {
       spent.budget -= removed.deleted;
       if (!removed.isDone) return "starved";
       spent.invalidated.push(checkpoint._id);
-    }
-    // The current epoch's log and clock are canonical: a pull, a replay, and admission read them.
-    if (current) return "done";
-    if (pinned.size > 0) return "held";
-    for (const table of ["effects", "groups", "contexts", "clockNodes"] as const) {
-      if (spent.budget <= 0) return "starved";
-      const removed =
-        table === "effects"
-          ? await this.#effects.remove(field._id, epoch, spent.budget)
-          : await this.#rows(table, field._id, epoch, spent.budget);
-      spent.budget -= removed.deleted;
-      if (!removed.isDone) return "starved";
     }
     return "done";
   }
@@ -329,38 +276,5 @@ export class Retention {
       held: spent.held,
       invalidated: spent.invalidated,
     };
-  }
-
-  /** A bounded slice of a retired epoch's rows of `table`, all keyed by field and epoch first. */
-  async #rows(
-    table: "groups" | "contexts" | "clockNodes",
-    fieldId: Id<"fields">,
-    epoch: number,
-    limit: number,
-  ): Promise<{ deleted: number; isDone: boolean }> {
-    const rows =
-      table === "groups"
-        ? await this.ctx.db
-            .query("groups")
-            .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-              q.eq("fieldId", fieldId).eq("epoch", epoch),
-            )
-            .take(limit + 1)
-        : table === "contexts"
-          ? await this.ctx.db
-              .query("contexts")
-              .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-                q.eq("fieldId", fieldId).eq("epoch", epoch),
-              )
-              .take(limit + 1)
-          : await this.ctx.db
-              .query("clockNodes")
-              .withIndex("by_fieldid_and_epoch_and_key", (q) =>
-                q.eq("fieldId", fieldId).eq("epoch", epoch),
-              )
-              .take(limit + 1);
-    const page = rows.slice(0, limit);
-    for (const row of page) await this.ctx.db.delete(row._id);
-    return { deleted: page.length, isDone: rows.length <= limit };
   }
 }

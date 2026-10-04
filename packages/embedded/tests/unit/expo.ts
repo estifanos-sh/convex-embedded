@@ -70,7 +70,6 @@ describe("Expo native bridge", () => {
           ...Codec.encode("Manifest", {
             ...address,
             kind: "text",
-            epoch: 7,
             version: 9,
             frontier: new Uint8Array([1]),
             acceptedFrontier: new Uint8Array([2]),
@@ -84,7 +83,6 @@ describe("Expo native bridge", () => {
     const requestJson = '{"address":{"kind":"text","ref":null},"method":"get","args":{}}';
 
     await expect(opened.merge.manifest.read(address)).resolves.toMatchObject({
-      epoch: 7,
       version: 9,
       held: true,
       frontier: new Uint8Array([1]),
@@ -102,12 +100,11 @@ describe("Expo native bridge", () => {
     const group = new Uint8Array(24).fill(3);
     const lineage = new Uint8Array(32).fill(7);
     const { native, calls } = bridge({
-      "merge.fieldWriter": () => reply("FieldWriter", { group, lineage, epoch: 2 }),
+      "merge.fieldWriter": () => reply("FieldWriter", { group, lineage }),
     });
     await expect(store(native).merge.writer.read(address, "doc")).resolves.toEqual({
       group,
       lineage,
-      epoch: 2,
     });
     expect(calls).toEqual([Codec.call("merge.fieldWriter", [{ ...address, kind: "doc" }])]);
   });

@@ -79,7 +79,7 @@ describe("merge edit validation", () => {
       open: () =>
         Promise.resolve({
           group: new Uint8Array(24),
-          scope: { lineage: new Uint8Array(32), epoch: 0n },
+          scope: { lineage: new Uint8Array(32) },
         }),
       read: () => Promise.resolve(null as never),
     };

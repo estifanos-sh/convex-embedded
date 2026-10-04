@@ -135,7 +135,7 @@ export class Commit {
         targets,
       );
       await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
-      const folds = new Map<Id<"fields">, { fieldId: Id<"fields">; epoch: number }>();
+      const folds = new Map<Id<"fields">, { fieldId: Id<"fields"> }>();
       const ordinals = new Map<string, number>();
       const carried = request.merge.map(({ payload }) => groupIds(payload));
       for (const [index, effect] of request.merge.entries()) {
@@ -161,8 +161,7 @@ export class Commit {
           following,
         );
         fields.set(key, Promise.resolve(written.field));
-        if (written.fold)
-          folds.set(written.field._id, { fieldId: written.field._id, epoch: written.field.epoch });
+        if (written.fold) folds.set(written.field._id, { fieldId: written.field._id });
       }
       for (const fold of folds.values()) {
         await this.ctx.scheduler.runAfter(0, internal.protocol.fold, fold);
@@ -189,7 +188,7 @@ export class Commit {
   }
 
   /**
-   * Author the edits a mutation no device ran made to one field, as the field epoch's hosted
+   * Author the edits a mutation no device ran made to one field, as the field's hosted
    * writer, standing on everything the field holds, and place the group through the same admission
    * as a device's, all in the mutation's transaction. The group is the one `writer` named.
    */
@@ -222,7 +221,6 @@ export class Commit {
     if (written.fold) {
       await this.ctx.scheduler.runAfter(0, internal.protocol.fold, {
         fieldId: written.field._id,
-        epoch: written.field.epoch,
       });
     }
     return { update: payload };
@@ -309,7 +307,7 @@ export class Commit {
 
   /**
    * Refuse a commit whose witnesses no longer hold: a field advanced past what the replica read
-   * by an author other than the commit's own, or changed epoch, or appeared where the replica
+   * by an author other than the commit's own, or appeared where the replica
    * saw none.
    */
   async #witness(
@@ -335,9 +333,7 @@ export class Commit {
       seen.add(key);
       const current = await this.#fields.read(witness);
       const active = current && !current.detached ? current : null;
-      const holds = active
-        ? active.epoch === witness.epoch && (await this.#holds(active, witness.cursor, authors))
-        : witness.genesis;
+      const holds = active ? await this.#holds(active, witness.cursor, authors) : witness.genesis;
       stale ||= !holds;
     }
     if (stale) {
@@ -406,22 +402,18 @@ export class Commit {
     if (found && found.kind !== effect.kind) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        "merge field kind, storage, or epoch does not match the active field.",
+        "merge field kind or storage does not match the active field.",
       );
     }
     // A deleted row's field is detached: its root is no longer live, so an append is refused in
     // the one refusal vocabulary rather than failing untyped, and its history stays as it was.
     if (found?.detached) throw inadmissible("targetNotLive");
-    const field =
-      found ??
-      (await this.#fields.create(effect, effect.kind, (await this.#fields.epoch(effect)) ?? 0, {
-        slots: true,
-      }));
+    const field = found ?? (await this.#fields.create(effect, effect.kind, { slots: true }));
     // The lineage, the prior effect, and the placement are independent reads of one field. A
     // replayed effect is settled from `prior` alone: its placement against a clock that already
     // holds it is not consulted, so that outcome is held, not thrown.
     const [, prior, placement] = await Promise.all([
-      this.#fields.lineage(effect, field.epoch, settlement),
+      this.#fields.lineage(effect, settlement),
       this.#effects.read(field, effect.effectId),
       this.#place(field, effect, targets, following).then(
         (groups) => ({ groups }),
@@ -453,7 +445,7 @@ export class Commit {
     }
     await this.#effects.write(field, effect, ordinal, placement.groups);
     if (slots === "unrecorded")
-      await this.ctx.db.patch("fields", field._id, { slotsEpoch: undefined });
+      await this.ctx.db.patch("fields", field._id, { slotted: undefined });
     else await slots?.write(this.ctx);
     const work = new Map(
       groupFrames(effect.payload).map((frame) => [frame.group.id, Arena.work(frame)]),
@@ -482,10 +474,7 @@ export class Commit {
     if (effect.intent.op !== "merge") {
       // An initializer stands only on an empty field, which one row answers.
       if (await this.#fields.occupied(field)) throw inadmissible("intentMismatch");
-      const engine = new FieldEngine(
-        BigInt(field.epoch),
-        unhex(await this.#fields.canonical(field)),
-      );
+      const engine = new FieldEngine(unhex(await this.#fields.canonical(field)));
       const verdict = await engine.verify(
         { kind: effect.kind, actorId: effect.actorId, intent: effect.intent },
         effect.payload,
@@ -527,8 +516,8 @@ export class Commit {
     targets: readonly Target[],
     following: ReadonlySet<string>,
   ): Promise<readonly Placed[]> {
-    // An update is judged from the group rows it names and never reads history, a restored
-    // epoch's included. What rows cannot answer (a clock node or group row that is not there) is
+    // An update is judged from the group rows it names and never reads history. What rows cannot
+    // answer (a clock node or group row that is not there) is
     // judged on the folded field.
     const quick = await this.#quick(field, kind, frames, following);
     const admitted =

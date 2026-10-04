@@ -8,7 +8,6 @@ fn counter(id: &str, delta: &str) -> Group {
         id: id.to_owned(),
         actor_id: "alice".to_owned(),
         counter: "1".to_owned(),
-        epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: None,
         witness: merge::witness::Witness::default(),
@@ -37,34 +36,12 @@ fn redelivering_a_group_changes_nothing() {
         kind: ContainerKind::Count,
     }];
     let group = counter("alice:1", "5");
-    let mut engine = Engine::new("1", &containers).expect("engine opens");
+    let mut engine = Engine::new(&containers).expect("engine opens");
     engine.deliver(&group).expect("first delivery");
     engine.deliver(&group).expect("second delivery");
     assert_eq!(
         engine.observe(),
         json!({ "cnt": { "kind": "count", "value": "5" } })
-    );
-}
-
-/// A group authored against another epoch is not this field's history at all: it is refused
-/// `foreignEpoch`, never dropped silently.
-#[test]
-fn a_foreign_epoch_group_is_refused_and_contributes_nothing() {
-    let containers = vec![Container {
-        id: "cnt".to_owned(),
-        kind: ContainerKind::Count,
-    }];
-    let mut group = counter("alice:1", "5");
-    group.epoch = "2".to_owned();
-    let mut engine = Engine::new("1", &containers).expect("engine opens");
-    engine.deliver(&group).expect("delivery is accepted");
-    assert_eq!(
-        engine.refusal(&group.id),
-        Some(merge::Refusal::ForeignEpoch)
-    );
-    assert_eq!(
-        engine.observe(),
-        json!({ "cnt": { "kind": "count", "value": "0" } })
     );
 }
 
@@ -81,7 +58,7 @@ fn an_untouched_root_still_reads_as_its_empty_value() {
             kind: ContainerKind::Set,
         },
     ];
-    let engine = Engine::new("1", &containers).expect("engine opens");
+    let engine = Engine::new(&containers).expect("engine opens");
     assert_eq!(
         engine.observe(),
         json!({
@@ -104,7 +81,6 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
         id: id.to_owned(),
         actor_id: "alice".to_owned(),
         counter: counter.to_owned(),
-        epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
         witness: merge::witness::Witness::default(),
@@ -118,7 +94,7 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
     };
     let first = assign("alice:1", "1", "first", Vec::new());
     let second = assign("alice:2", "2", "second", vec!["alice:1".to_owned()]);
-    let mut engine = Engine::new("1", &containers).expect("engine opens");
+    let mut engine = Engine::new(&containers).expect("engine opens");
     engine.deliver(&second).expect("held");
     assert_eq!(
         engine.observe(),
@@ -144,7 +120,6 @@ fn group(id: &str, counter: &str, dependencies: Vec<String>, operations: Vec<Ope
         id: id.to_owned(),
         actor_id: "alice".to_owned(),
         counter: counter.to_owned(),
-        epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
         witness: merge::witness::Witness::default(),
@@ -210,7 +185,7 @@ fn retracting_a_container_valued_node_keeps_the_sibling_placed_after_it() {
             node_id: "alice:2:node".to_owned(),
         }],
     );
-    let mut engine = Engine::new("1", &roots).expect("engine opens");
+    let mut engine = Engine::new(&roots).expect("engine opens");
     for group in [&one, &two, &three] {
         engine.deliver(group).expect("group delivers");
     }
@@ -274,7 +249,7 @@ fn retracting_a_container_valued_element_keeps_the_element_placed_after_it() {
             element_id: "alice:2:element".to_owned(),
         }],
     );
-    let mut engine = Engine::new("1", &roots).expect("engine opens");
+    let mut engine = Engine::new(&roots).expect("engine opens");
     for group in [&one, &two, &three] {
         engine.deliver(group).expect("group delivers");
     }
@@ -330,7 +305,7 @@ fn activation_agrees_with_the_rendered_tree_under_random_editing() {
         kind: ContainerKind::Tree,
     }];
     for round in 0..60 {
-        let mut engine = Engine::new("1", &roots).expect("engine opens");
+        let mut engine = Engine::new(&roots).expect("engine opens");
         let mut groups: Vec<Group> = Vec::new();
         let mut nodes: Vec<(String, String)> = Vec::new();
         let mut placements: Vec<(String, Option<String>)> = Vec::new();

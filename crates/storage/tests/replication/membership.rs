@@ -548,15 +548,9 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
         .into_iter()
         .find(|value| value.field == "body")
         .expect("the source row holds the body field");
-    // The pulls below install it at epoch 1, and a checkpoint stands only on the epoch its groups
-    // name, so it is carried into that epoch as a deployment's fold at epoch 1 would be.
-    let bytes = storage::testkit::relineage(
-        &merge::checkpoint::Checkpoint::decode(&materialized.bytes)
-            .unwrap()
-            .rekey(1)
-            .unwrap(),
-        [0x1c; 32],
-    );
+    // A checkpoint stands only on the lineage its groups name, so it is carried into the pulled
+    // field's lineage as a deployment's fold would be.
+    let bytes = storage::testkit::relineage(&materialized.bytes, [0x1c; 32]);
     RemoteMergeCheckpoint {
         hash: merge::bytes::hex(&sha2::Sha256::digest(&bytes)),
         bytes,
@@ -587,7 +581,6 @@ fn merge_pull(server_id: &str, checkpoint: &RemoteMergeCheckpoint, clock: f64) -
             document_id: server_id.into(),
             field: "body".into(),
             kind: MergeFieldKind::Text,
-            epoch: 1,
             lineage: [0x1c; 32],
             checkpoint: Some(checkpoint.clone()),
             effects: Vec::new(),
@@ -920,7 +913,6 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         document_id: SERVER_ID.into(),
         field: "body".into(),
         kind: MergeFieldKind::Text,
-        epoch: 1,
         lineage: [0x1c; 32],
         checkpoint: None,
         effects: Vec::new(),
@@ -935,7 +927,6 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         .read(&FieldAt::new("issues", &local_id, "body"))
         .unwrap()
         .expect("the lazy manifest is held");
-    assert_eq!(manifest.epoch, 1);
     assert!(manifest.accepted_cursor.is_none() && manifest.checkpoint.is_none());
     assert!(
         !manifest.held,
@@ -967,7 +958,6 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         document_id: SERVER_ID.into(),
         field: "body".into(),
         kind: MergeFieldKind::Text,
-        epoch: 1,
         lineage: [0x1c; 32],
         checkpoint: Some(checkpoint),
         effects: vec![update],
@@ -1206,7 +1196,6 @@ fn a_non_creator_writes_a_history_less_field_first_under_its_disclosed_canonical
         document_id: SERVER_ID.into(),
         field: "body".into(),
         kind: MergeFieldKind::Text,
-        epoch: 0,
         lineage: [0x2d; 32],
         checkpoint: None,
         effects: Vec::new(),

@@ -414,7 +414,6 @@ fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
             document_id: "srv1".to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            epoch: 0,
             lineage: canonical("srv1"),
             checkpoint: None,
             effects: Vec::new(),

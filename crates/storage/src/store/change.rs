@@ -14,7 +14,6 @@ const CHANGE_TRIM_BYTES: usize = 65_536;
 #[derive(Clone, Debug)]
 pub(super) struct StoredMergeChangeVersion {
     pub(super) kind: crate::types::MergeFieldKind,
-    pub(super) epoch: i64,
     pub(super) version: i64,
     pub(super) after_image: Option<Vec<u8>>,
     pub(super) encoded_items: Vec<u8>,
@@ -28,7 +27,6 @@ pub(super) struct MergeChangeField<'a> {
     pub(super) row_id: &'a str,
     pub(super) field: &'a str,
     pub(super) kind: crate::types::MergeFieldKind,
-    pub(super) epoch: i64,
 }
 
 impl MergeChangeField<'_> {
@@ -455,11 +453,9 @@ fn native_change_origin(
             group_id: native_group_token(scope, &value.group_id)?,
             action: value.action,
         },
-        merge::change::ChangeOrigin::Restore(value) => crate::field::MergeChangeOrigin::Restore {
-            tag: value.tag,
-            previous_epoch: value.previous_epoch.clone(),
-            epoch: value.epoch.clone(),
-        },
+        merge::change::ChangeOrigin::Restore(value) => {
+            crate::field::MergeChangeOrigin::Restore { tag: value.tag }
+        }
         merge::change::ChangeOrigin::Baseline(value) => {
             crate::field::MergeChangeOrigin::Baseline { tag: value.tag }
         }
@@ -572,7 +568,6 @@ fn native_group_token(
     raw_group_id[16..].copy_from_slice(&counter.to_be_bytes());
     let bytes = merge::token::GroupTokenValue {
         field_lineage_key: scope.lineage_key,
-        epoch: scope.epoch,
         raw_group_id,
     }
     .encode()
@@ -593,7 +588,6 @@ fn native_identity_token(
     let bytes = merge::token::IdentityTokenValue {
         kind,
         field_lineage_key: scope.lineage_key,
-        epoch: scope.epoch,
         raw_identity,
     }
     .encode()
@@ -710,11 +704,6 @@ impl Txn<'_> {
             StorageError::Unsatisfiable("CRDT change cursor has no field manifest".to_owned())
         })?;
         let scope = self.merge_lineage_ensure(at)?;
-        if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
-            return Err(StorageError::Unsatisfiable(
-                "CRDT change lineage epoch does not match its manifest".to_owned(),
-            ));
-        }
         let lineage = merge::bytes::hex(&scope.lineage_key);
         let identity_hash = Sha256::digest(self.identity_key.read().as_bytes());
         let mut replica_id = [0; 16];
@@ -754,11 +743,6 @@ impl Txn<'_> {
         let scope = self.merge_lineage_scope(at)?.ok_or_else(|| {
             StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
         })?;
-        if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
-            return Err(StorageError::Unsatisfiable(
-                "merge change lineage epoch does not match its manifest".to_owned(),
-            ));
-        }
         let lineage = merge::bytes::hex(&scope.lineage_key);
         let identity_hash = Sha256::digest(self.identity_key.read().as_bytes());
         let mut replica_id = [0; 16];
@@ -887,7 +871,7 @@ impl Txn<'_> {
         let mut page = Vec::new();
         let mut selected = false;
         for row in rows {
-            if row.version < version || row.epoch != manifest.epoch || row.kind != manifest.kind {
+            if row.version < version || row.kind != manifest.kind {
                 continue;
             }
             let items = stored_change_items(&row)?;
@@ -955,7 +939,6 @@ impl Txn<'_> {
             row_id: at.row_id.to_owned(),
             field: at.field.to_owned(),
             kind: manifest.kind,
-            epoch: manifest.epoch,
             version,
         };
         if let Some((_, items)) = self
@@ -981,9 +964,7 @@ impl Txn<'_> {
         let rows = self.merge_change_versions_read(at, version, 1)?;
         let image = rows
             .iter()
-            .find(|row| {
-                row.version == version && row.epoch == manifest.epoch && row.kind == manifest.kind
-            })
+            .find(|row| row.version == version && row.kind == manifest.kind)
             .and_then(|row| row.after_image.as_deref());
         let after = if let Some(image) = image {
             let mut after = crate::field::MergeField::default().scoped(self.merge_lineage_key(at)?);
@@ -1012,7 +993,6 @@ impl Txn<'_> {
             &crate::field::MergeField::default(),
             &after,
             manifest.kind,
-            manifest.epoch,
             version,
             merge::change::ChangeOrigin::Baseline(merge::change::BaselineOrigin {
                 tag: merge::change::BaselineTag::Baseline,
@@ -1049,7 +1029,6 @@ impl Txn<'_> {
                 materialized,
                 frame,
                 target.kind,
-                target.epoch,
                 manifest.version,
                 crate::field::update_change_origin(frame, merge::change::OriginSource::Import)?,
             )?;
@@ -1069,7 +1048,6 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let record = ChangeRecord {
             kind,
-            epoch: change.epoch,
             version: change.version,
             after_image: None,
             items: change.encoded_items.clone(),
@@ -1140,7 +1118,6 @@ impl Txn<'_> {
             .map(|change| {
                 Ok(StoredMergeChangeVersion {
                     kind: change.kind,
-                    epoch: change.epoch,
                     version: change.version,
                     after_image: change.after_image,
                     encoded_items: change.items,
@@ -1270,7 +1247,6 @@ mod tests {
             .author(
                 MergeFieldKind::Doc,
                 ACTOR,
-                0,
                 &[AuthoredOperation::MapAssign {
                     container: None,
                     key: "title".to_owned(),
@@ -1284,7 +1260,6 @@ mod tests {
             &before,
             &after,
             MergeFieldKind::Doc,
-            0,
             version,
             ChangeOrigin::Ordinary(OrdinaryOrigin {
                 source: OriginSource::Authoring,
@@ -1309,8 +1284,7 @@ mod tests {
                 lineage,
                 actor,
                 counter: 0,
-                epoch: 0,
-                context_root: merge::engine::empty_context_root(0, &lineage),
+                context_root: merge::engine::empty_context_root(&lineage),
                 witness: merge::witness::Witness::default(),
             },
             &[AuthoredOperation::MapAssign {
@@ -1357,7 +1331,6 @@ mod tests {
             .expect("read journal versions");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].kind, MergeFieldKind::Doc);
-        assert_eq!(rows[0].epoch, 0);
         assert_eq!(rows[0].version, 7);
         assert_eq!(rows[0].after_image, None);
         assert_eq!(rows[0].encoded_items, change.encoded_items);
@@ -1465,7 +1438,6 @@ mod tests {
             row_id: "one".to_owned(),
             field: "body".to_owned(),
             kind: MergeFieldKind::Doc,
-            epoch: 0,
             version: 1,
             frontier: Vec::new(),
             accepted_frontier: Vec::new(),
@@ -1489,7 +1461,6 @@ mod tests {
                         row_id: "one",
                         field: "body",
                         kind: MergeFieldKind::Doc,
-                        epoch: 0,
                     },
                     &mut manifest,
                     &mut materialized,
@@ -1544,7 +1515,6 @@ mod tests {
                         row_id: "one",
                         field: "body",
                         kind: MergeFieldKind::Doc,
-                        epoch: 0,
                     },
                     &mut manifest,
                     &mut materialized,
@@ -1653,7 +1623,6 @@ mod tests {
             .author(
                 MergeFieldKind::Doc,
                 ACTOR,
-                0,
                 &[AuthoredOperation::MapAssign {
                     container: None,
                     key: "title".to_owned(),
@@ -1668,7 +1637,6 @@ mod tests {
             .author(
                 MergeFieldKind::Doc,
                 ACTOR,
-                0,
                 &[AuthoredOperation::MapAssign {
                     container: None,
                     key: "title".to_owned(),
@@ -1684,10 +1652,10 @@ mod tests {
             })
         };
         let first_change =
-            MergeChangeVersion::derive(&before, &first, MergeFieldKind::Doc, 0, 1, origin(0))
+            MergeChangeVersion::derive(&before, &first, MergeFieldKind::Doc, 1, origin(0))
                 .expect("derive first change");
         let second_change =
-            MergeChangeVersion::derive(&first, &second, MergeFieldKind::Doc, 0, 2, origin(1))
+            MergeChangeVersion::derive(&first, &second, MergeFieldKind::Doc, 2, origin(1))
                 .expect("derive second change");
         store
             .read(|txn| {
@@ -1712,7 +1680,6 @@ mod tests {
             row_id: "one".to_owned(),
             field: "body".to_owned(),
             kind: MergeFieldKind::Doc,
-            epoch: 0,
             version: 2,
             frontier: second.frontier(),
             accepted_frontier: second.frontier(),
@@ -1815,7 +1782,6 @@ mod tests {
         let encoded = native_change_page(
             merge::checkpoint::CausalScope {
                 lineage_key: [0x77; 32],
-                epoch: 3,
             },
             page,
         )
@@ -1827,17 +1793,17 @@ mod tests {
                 .expect("identity bytes decode")
                 .len()
         };
-        assert_eq!(width(&item["page"][0]["origin"]["groupId"]["bytes"]), 68);
+        assert_eq!(width(&item["page"][0]["origin"]["groupId"]["bytes"]), 60);
         assert_eq!(
             width(&item["page"][0]["owners"][0]["ref"]["id"]["bytes"]),
-            67
+            59
         );
         assert_eq!(item["page"][0]["owners"][0]["ref"]["kind"], "map");
-        assert_eq!(width(&item["page"][0]["left"]["bytes"]), 69);
+        assert_eq!(width(&item["page"][0]["left"]["bytes"]), 61);
         assert_eq!(item["page"][0]["removed"][0]["count"], 1);
         let run = &item["page"][0]["values"][0]["scalars"];
         assert_eq!(run.as_array().expect("runs").len(), 1);
-        assert_eq!(width(&run[0]["operationId"]["bytes"]), 67);
+        assert_eq!(width(&run[0]["operationId"]["bytes"]), 59);
         assert_eq!(run[0]["scalarOffset"], 0);
         assert_eq!(
             run[0]["count"], 3,

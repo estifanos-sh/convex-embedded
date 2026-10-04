@@ -402,13 +402,10 @@ fn change_origin(group_id: &str) -> merge::change::ChangeOrigin {
 
 /// A tree of `size` roots, delivered 128 inserts to a group, and the id of its last group.
 fn rooted_tree(size: usize, actor: &str) -> (Engine, Option<String>) {
-    let mut engine = Engine::new(
-        "1",
-        &[Container {
-            id: "tree".into(),
-            kind: ContainerKind::Tree,
-        }],
-    )
+    let mut engine = Engine::new(&[Container {
+        id: "tree".into(),
+        kind: ContainerKind::Tree,
+    }])
     .unwrap();
     let mut previous = None;
     for base in (0..size).step_by(128) {
@@ -430,7 +427,6 @@ fn rooted_tree(size: usize, actor: &str) -> (Engine, Option<String>) {
                 id: id.clone(),
                 actor_id: actor.to_owned(),
                 counter: counter.to_string(),
-                epoch: "1".into(),
                 dependency_group_ids: previous.iter().cloned().collect(),
                 context_root: None,
                 witness: merge::witness::Witness::default(),
@@ -453,7 +449,6 @@ fn change_work(size: usize) -> (usize, usize) {
         id: format!("{actor}:{counter}"),
         actor_id: actor.clone(),
         counter: counter.to_string(),
-        epoch: "1".into(),
         dependency_group_ids: previous.iter().cloned().collect(),
         context_root: None,
         witness: merge::witness::Witness::default(),

@@ -28,7 +28,7 @@ fn envelope(tc: &hegel::TestCase) -> JsonValue {
         "inserts": [{ "mutationId": mutation, "ordinal": 0, "table": word(tc) }],
         "reads": [
             { "table": word(tc), "rowId": word(tc),
-              "merge": [{ "field": word(tc), "epoch": tc.draw(gs::integers::<u32>()), "cursor": word(tc) }] },
+              "merge": [{ "field": word(tc), "cursor": word(tc) }] },
         ],
         "schedules": [{ "mutationId": mutation, "ordinal": 0 }],
         "uploads": [{ "mutationId": mutation, "ordinal": 0 }],
@@ -41,7 +41,6 @@ fn envelope(tc: &hegel::TestCase) -> JsonValue {
             "rowId": word(tc),
             "field": word(tc),
             "kind": "text",
-            "epoch": tc.draw(gs::integers::<u32>()),
             "payload": { "$bytes": base64::engine::general_purpose::STANDARD.encode(&payload) },
             "hash": remote::codec::sha256_hex(&payload),
             "intent": { "op": "splice", "index": 0, "delete": 0, "insert": word(tc) },

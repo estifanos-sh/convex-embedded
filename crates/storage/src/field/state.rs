@@ -98,7 +98,6 @@ struct Base {
     facts: Vec<merge::image::Fact>,
     contexts: Vec<([u8; 32], Vec<u8>)>,
     nodes: Vec<Vec<u8>>,
-    epoch: String,
     /// Its groups, each operation it does not carry elided: what an author reads of the cut.
     groups: Vec<Arc<Group>>,
     /// Each actor's counter at the cut: every group of that actor through it is placed.
@@ -108,7 +107,6 @@ struct Base {
 impl Base {
     fn decode(bytes: Vec<u8>) -> Result<Self, StorageError> {
         let image = merge::image::Image::decode(&bytes).map_err(|error| codec(&error))?;
-        let epoch = image.epoch.to_string();
         let groups = image
             .groups
             .into_iter()
@@ -124,7 +122,6 @@ impl Base {
             facts: Vec::new(),
             contexts: Vec::new(),
             nodes: Vec::new(),
-            epoch,
             groups,
             through,
         })
@@ -322,22 +319,6 @@ impl MergeField {
         Ok(())
     }
 
-    fn established_epoch(&self) -> Option<&str> {
-        self.base
-            .as_deref()
-            .map(|base| base.epoch.as_str())
-            .or_else(|| self.groups.front().map(|group| group.epoch.as_str()))
-    }
-
-    fn validate_epoch(&self, group: &Group) -> Result<(), StorageError> {
-        if let Some(epoch) = self.established_epoch() {
-            if group.epoch != epoch {
-                return Err(StorageError::Inadmissible(Refusal::ForeignEpoch));
-            }
-        }
-        Ok(())
-    }
-
     fn held_frame_matches(&self, id: &str, frame: &[u8]) -> Result<bool, StorageError> {
         // A group below the image's cut is placed; its bytes are not held to compare.
         if self.base.as_deref().is_some_and(|base| base.covers(id)) {
@@ -360,14 +341,6 @@ impl MergeField {
         Err(StorageError::Inadmissible(Refusal::DuplicateIdentity))
     }
 
-    pub(crate) fn authoring_epoch(&self, fallback: u64) -> Result<u64, StorageError> {
-        self.established_epoch().map_or(Ok(fallback), |epoch| {
-            epoch.parse::<u64>().map_err(|_| {
-                StorageError::Unsatisfiable("CRDT field wire epoch is invalid".to_owned())
-            })
-        })
-    }
-
     /// One update, all of it or none: a later frame refused leaves no earlier frame of the same
     /// update held.
     fn admit_update(
@@ -382,9 +355,6 @@ impl MergeField {
             .iter()
             .map(|frame| decode_group(frame).map_err(|error| codec(&error)))
             .collect::<Result<Vec<_>, _>>()?;
-        if groups.windows(2).any(|pair| pair[0].epoch != pair[1].epoch) {
-            return Err(StorageError::Inadmissible(Refusal::ForeignEpoch));
-        }
         if let [group] = groups.as_slice() {
             return self.admit_frame(
                 kind,
@@ -446,7 +416,6 @@ impl MergeField {
         trusted: bool,
         later: merge::engine::Later<'_>,
     ) -> Result<(), StorageError> {
-        self.validate_epoch(group)?;
         if group.lineage != self.lineage {
             return Err(StorageError::Inadmissible(Refusal::ForeignField));
         }
@@ -454,7 +423,7 @@ impl MergeField {
             return Ok(());
         }
         if self.is_empty() {
-            let engine = Engine::new(&group.epoch, &[root_container(kind)])
+            let engine = Engine::new(&[root_container(kind)])
                 .map_err(|error| engine_error(&error))?
                 .scoped(self.lineage);
             *self.engine.get_mut() = Some((kind, Materialized::new(engine)));
@@ -538,7 +507,7 @@ impl MergeField {
     }
 
     /// The causal context this field would author against: the clock over what it has applied,
-    /// which for an empty field is the empty clock of `epoch`.
+    /// which for an empty field is the empty clock.
     ///
     /// Read off the merge engine rather than kept beside it, because the engine is what resolves
     /// the root again on the receiving side, and a second derivation could disagree with it —
@@ -548,12 +517,11 @@ impl MergeField {
     pub(crate) fn author_context(
         &self,
         kind: MergeFieldKind,
-        epoch: u64,
         actor: &[u8; 16],
     ) -> Result<([u8; 32], merge::witness::Witness), StorageError> {
         if self.is_empty() {
             return Ok((
-                merge::engine::empty_context_root(epoch, &self.lineage),
+                merge::engine::empty_context_root(&self.lineage),
                 merge::witness::Witness::empty(),
             ));
         }
@@ -575,16 +543,9 @@ impl MergeField {
         &mut self,
         kind: MergeFieldKind,
         actor: [u8; 16],
-        epoch: u64,
         operations: &[AuthoredOperation],
     ) -> Result<Vec<u8>, StorageError> {
-        self.author_reserved(
-            kind,
-            actor,
-            self.next_counter(&hex(&actor)),
-            epoch,
-            operations,
-        )
+        self.author_reserved(kind, actor, self.next_counter(&hex(&actor)), operations)
     }
 
     pub(crate) fn author_reserved(
@@ -592,16 +553,13 @@ impl MergeField {
         kind: MergeFieldKind,
         actor: [u8; 16],
         counter: u64,
-        epoch: u64,
         operations: &[AuthoredOperation],
     ) -> Result<Vec<u8>, StorageError> {
-        let epoch = self.authoring_epoch(epoch)?;
-        let (context_root, witness) = self.author_context(kind, epoch, &actor)?;
+        let (context_root, witness) = self.author_context(kind, &actor)?;
         let header = GroupHeader {
             lineage: self.lineage,
             actor,
             counter,
-            epoch,
             // The author's view crosses the wire as the clock it held, described against a base
             // the receiver holds: delivery order is a property of one transport, and a receiver
             // replaying the same groups in another order has to reach the same text.
@@ -623,22 +581,18 @@ impl MergeField {
         kind: MergeFieldKind,
         actor: [u8; 16],
         counter: Option<u64>,
-        epoch: u64,
         plan: crate::field::MergeAuthorPlan,
     ) -> Result<Vec<u8>, StorageError> {
-        let epoch = self.authoring_epoch(epoch)?;
-        let (context_root, witness) = self.author_context(kind, epoch, &actor)?;
+        let (context_root, witness) = self.author_context(kind, &actor)?;
         let counter = counter.unwrap_or_else(|| self.next_counter(&hex(&actor)));
         let scope = merge::checkpoint::CausalScope {
             lineage_key: self.lineage,
-            epoch,
         };
         let author = merge::Author::new(
             GroupHeader {
                 lineage: self.lineage,
                 actor,
                 counter,
-                epoch,
                 context_root,
                 witness,
             },
@@ -968,12 +922,8 @@ impl MergeField {
             .map(|frame| decode_group(frame).map_err(|error| codec(&error)))
             .collect::<Result<Vec<_>, _>>()?;
         // The root is judged where `admit_frame` would reach it, so every path agrees on the code:
-        // epoch, then field, then a held identity, and only then the context.
-        if groups.windows(2).any(|pair| pair[0].epoch != pair[1].epoch) {
-            return Err(StorageError::Inadmissible(Refusal::ForeignEpoch));
-        }
+        // field, then a held identity, and only then the context.
         for (group, frame) in groups.iter().zip(checkpoint.frames()) {
-            self.validate_epoch(group)?;
             if group.lineage != self.lineage {
                 return Err(StorageError::Inadmissible(Refusal::ForeignField));
             }
@@ -1013,11 +963,7 @@ impl MergeField {
         let mut engine = if let Some(base) = self.base.as_deref() {
             base.engine(kind)?
         } else {
-            let epoch = self
-                .groups
-                .front()
-                .map_or("0", |group| group.epoch.as_str());
-            Engine::new(epoch, &[root_container(kind)])
+            Engine::new(&[root_container(kind)])
                 .map_err(|error| engine_error(&error))?
                 .scoped(self.lineage)
         };
@@ -1127,7 +1073,6 @@ impl MergeField {
         let group = decode_group(frame).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
         })?;
-        self.validate_epoch(&group)?;
         if group.lineage != self.lineage {
             return Err(StorageError::Inadmissible(Refusal::ForeignField));
         }
@@ -1145,7 +1090,7 @@ impl MergeField {
         };
         if self.is_empty() {
             return judge(
-                Engine::new(&group.epoch, &[root_container(kind)])
+                Engine::new(&[root_container(kind)])
                     .map_err(|error| engine_error(&error))?
                     .scoped(self.lineage),
             );
@@ -1390,7 +1335,6 @@ mod tests {
             .author(
                 MergeFieldKind::Doc,
                 actor,
-                1,
                 &[
                     AuthoredOperation::ContainerCreate { kind: 3 },
                     AuthoredOperation::MapAssign {
@@ -1419,8 +1363,7 @@ mod tests {
                 lineage: [0; 32],
                 actor: [2; 16],
                 counter: 0,
-                epoch: 1,
-                context_root: merge::engine::empty_context_root(1, &[0; 32]),
+                context_root: merge::engine::empty_context_root(&[0; 32]),
                 witness: merge::witness::Witness::default(),
             },
             &[AuthoredOperation::MapAssign {
@@ -1448,7 +1391,6 @@ mod tests {
             .author(
                 MergeFieldKind::Doc,
                 [1; 16],
-                1,
                 &[AuthoredOperation::MapAssign {
                     container: None,
                     key: "page".to_owned(),
@@ -1464,7 +1406,7 @@ mod tests {
             value: merge::protocol::CanonicalValue::Null,
         }];
         let error = field
-            .author(MergeFieldKind::Doc, [2; 16], 1, &edit)
+            .author(MergeFieldKind::Doc, [2; 16], &edit)
             .expect_err("an author cannot write into a map it saw replaced");
         assert!(
             error.to_string().contains("refused targetNotLive"),
@@ -1472,14 +1414,13 @@ mod tests {
         );
 
         let (context_root, witness) = field
-            .author_context(MergeFieldKind::Doc, 1, &[2; 16])
+            .author_context(MergeFieldKind::Doc, &[2; 16])
             .expect("the field's clock");
         let received = encode_group(
             &GroupHeader {
                 lineage: [0; 32],
                 actor: [2; 16],
                 counter: 0,
-                epoch: 1,
                 context_root,
                 witness,
             },
@@ -1503,7 +1444,6 @@ mod tests {
             .author(
                 MergeFieldKind::Text,
                 [1; 16],
-                1,
                 &[AuthoredOperation::TextInsert {
                     container: None,
                     after: None,
@@ -1518,8 +1458,7 @@ mod tests {
                 lineage: [0; 32],
                 actor: [2; 16],
                 counter: 0,
-                epoch: 1,
-                context_root: merge::engine::empty_context_root(1, &[0; 32]),
+                context_root: merge::engine::empty_context_root(&[0; 32]),
                 witness: merge::witness::Witness::default(),
             },
             &[AuthoredOperation::TextMarkAssign {
@@ -1550,7 +1489,6 @@ mod tests {
             .author(
                 MergeFieldKind::Text,
                 [1; 16],
-                1,
                 &[AuthoredOperation::TextInsert {
                     container: None,
                     after: None,
@@ -1559,14 +1497,13 @@ mod tests {
             )
             .expect("author the text");
         let (_, witness) = field
-            .author_context(MergeFieldKind::Text, 1, &[2; 16])
+            .author_context(MergeFieldKind::Text, &[2; 16])
             .expect("the field's clock");
         let forged = encode_group(
             &GroupHeader {
                 lineage: [0; 32],
                 actor: [2; 16],
                 counter: 0,
-                epoch: 1,
                 context_root: [9; 32],
                 witness,
             },
@@ -1592,7 +1529,6 @@ mod tests {
             lineage: [0; 32],
             actor: [7; 16],
             counter: 0,
-            epoch: 0,
             context_root: [0; 32],
             witness: merge::witness::Witness::default(),
         };
@@ -1626,40 +1562,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mixed_epoch_checkpoint_is_rejected_without_admitting_its_prefix() {
-        let operation = AuthoredOperation::TextInsert {
-            container: None,
-            after: None,
-            text: "x".to_owned(),
-        };
-        let mut first = MergeField::default();
-        first
-            .author(
-                MergeFieldKind::Text,
-                [1; 16],
-                7,
-                std::slice::from_ref(&operation),
-            )
-            .expect("author first frame");
-        let mut foreign = MergeField::default();
-        foreign
-            .author(MergeFieldKind::Text, [2; 16], 8, &[operation])
-            .expect("author foreign frame");
-        let mut checkpoint = first.checkpoint_bytes().unwrap();
-        checkpoint.extend(foreign.checkpoint_bytes().unwrap());
-
-        let mut target = MergeField::default();
-        let error = target
-            .admit_checkpoint(MergeFieldKind::Text, &checkpoint)
-            .expect_err("a mixed-epoch checkpoint is refused");
-        assert!(
-            error.to_string().contains("refused foreignEpoch"),
-            "{error}"
-        );
-        assert!(target.is_empty());
-    }
-
     /// A checkpoint's placement is trusted, not its roots: a frame whose root its leaves do not
     /// digest to is refused `contextMismatch` and lands nothing, as on every other ingest path
     /// (the shrunk ingest history: one authored group, its root overwritten, as a checkpoint).
@@ -1670,7 +1572,6 @@ mod tests {
             .author(
                 MergeFieldKind::Text,
                 [1; 16],
-                7,
                 &[AuthoredOperation::TextInsert {
                     container: None,
                     after: None,
@@ -1680,7 +1581,7 @@ mod tests {
             .expect("author a frame");
         let mut checkpoint = source.checkpoint_bytes().unwrap();
         // The root is the 32 bytes before the prelude's end, behind the checkpoint's length.
-        checkpoint[4 + 36..4 + 68].fill(0);
+        checkpoint[4 + 28..4 + 60].fill(0);
         let mut target = MergeField::default();
         let error = target
             .admit_checkpoint(MergeFieldKind::Text, &checkpoint)
@@ -1696,7 +1597,7 @@ mod tests {
     }
 
     #[test]
-    fn first_nonzero_epoch_group_validates_after_an_empty_read() {
+    fn a_first_group_validates_after_an_empty_read() {
         let operation = AuthoredOperation::TextInsert {
             container: None,
             after: None,
@@ -1704,7 +1605,7 @@ mod tests {
         };
         let mut source = MergeField::default();
         let frame = source
-            .author(MergeFieldKind::Text, [1; 16], 7, &[operation])
+            .author(MergeFieldKind::Text, [1; 16], &[operation])
             .expect("author source frame");
 
         let mut target = MergeField::default();
@@ -1731,8 +1632,7 @@ mod tests {
             lineage: [0; 32],
             actor: [1; 16],
             counter: 0,
-            epoch: 7,
-            context_root: merge::engine::empty_context_root(7, &[0; 32]),
+            context_root: merge::engine::empty_context_root(&[0; 32]),
             witness: merge::witness::Witness::default(),
         };
         let first = group(&header, "x");
@@ -1766,8 +1666,7 @@ mod tests {
             lineage: [0; 32],
             actor: [1; 16],
             counter: 0,
-            epoch: 7,
-            context_root: merge::engine::empty_context_root(7, &[0; 32]),
+            context_root: merge::engine::empty_context_root(&[0; 32]),
             witness: merge::witness::Witness::default(),
         };
         let first = group(&header, "x");
@@ -1796,8 +1695,7 @@ mod tests {
                 lineage: [0; 32],
                 actor: [1; 16],
                 counter: 0,
-                epoch: 7,
-                context_root: merge::engine::empty_context_root(7, &[0; 32]),
+                context_root: merge::engine::empty_context_root(&[0; 32]),
                 witness: merge::witness::Witness::default(),
             },
             "x",

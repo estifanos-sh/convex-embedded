@@ -27,7 +27,7 @@ const scalarId = (group: Uint8Array, ordinal: number, offset: number): Uint8Arra
 export class Typist {
   readonly #actor: Uint8Array;
   #counter = 0n;
-  readonly #clock = new Clock(0n, UNSCOPED_LINEAGE);
+  readonly #clock = new Clock(UNSCOPED_LINEAGE);
   readonly #scalars: Uint8Array[] = [];
   #effects = 0;
 
@@ -58,7 +58,6 @@ export class Typist {
     const frame = new Frame(
       {
         groupId: group,
-        epoch: 0n,
         authorContextRoot: unhex(this.#clock.root),
         authorContext: this.#clock.context.leaves,
       },

@@ -39,7 +39,7 @@ export class Projection {
     const stood = arena !== undefined && "build" in arena ? arena : undefined;
     if (tail.checkpoint !== undefined && stood?.values === undefined) return undefined;
     const arenas = new Arena(ctx);
-    const build = stood?.build ?? `${field.epoch}`;
+    const build = stood?.build ?? "0";
     const order = arenas.order(
       field._id,
       build,

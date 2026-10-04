@@ -17,7 +17,6 @@ mod authoring {
             lineage: [0; 32],
             actor: [0x11; 16],
             counter: 7,
-            epoch: 3,
             context_root: [0x22; 32],
             witness: merge::witness::Witness::default(),
         }
@@ -71,7 +70,6 @@ mod authoring {
         let frame = encode_group(&header(), &operations).expect("encodes");
         let decoded = decode_group(&frame).expect("decodes");
         assert_eq!(decoded.operations.len(), operations.len());
-        assert_eq!(decoded.epoch, "3");
         assert_eq!(decoded.counter, "7");
     }
 
@@ -343,13 +341,10 @@ mod authoring {
         let decoded = decode_group(&frame).expect("decodes");
         // The header's context root is a placeholder no clock resolves; the round trip is about
         // ownership, so the root is taken as already verified.
-        let mut engine = merge::Engine::new(
-            "3",
-            &[Container {
-                id: String::new(),
-                kind: ContainerKind::Map,
-            }],
-        )
+        let mut engine = merge::Engine::new(&[Container {
+            id: String::new(),
+            kind: ContainerKind::Map,
+        }])
         .expect("one root");
         engine.deliver_trusted(&decoded).expect("delivers");
         let observed = engine.observe();

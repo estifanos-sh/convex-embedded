@@ -18,7 +18,7 @@ export const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
 export const operationId = (actor: Uint8Array, counter: bigint, ordinal: number): Uint8Array =>
   concat(groupId(actor, counter), Uint8Array.of(ordinal >> 8, ordinal & 0xff));
 
-/** One group at epoch zero, committing to the clock `seen` digests. */
+/** One group committing to the clock `seen` digests. */
 export const frame = (
   actor: Uint8Array,
   counter: bigint,
@@ -29,8 +29,7 @@ export const frame = (
   return new Frame(
     {
       groupId: groupId(actor, counter),
-      epoch: 0n,
-      authorContextRoot: unhex(ClockTrie.of(leaves).root(new Uint8Array(32), 0n).slice(3)),
+      authorContextRoot: unhex(ClockTrie.of(leaves).root(new Uint8Array(32)).slice(3)),
       authorContext: leaves,
     },
     operations,
@@ -39,7 +38,7 @@ export const frame = (
 
 /** An engine holding `frames` as durable history: placed, never judged again. */
 export const engineOf = (...frames: readonly Frame[]): FieldEngine => {
-  const engine = new FieldEngine(0n);
+  const engine = new FieldEngine();
   for (const each of frames) engine.replay(each.bytes.slice().buffer);
   return engine;
 };

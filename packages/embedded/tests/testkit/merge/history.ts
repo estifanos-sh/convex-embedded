@@ -164,7 +164,6 @@ function authored(
  */
 export const FORGERIES = [
   "none",
-  "epoch",
   "counter",
   "actor",
   "context",
@@ -209,7 +208,6 @@ export function forge(
   const decoded = Frame.decode(frame);
   const header = {
     groupId: decoded.groupId,
-    epoch: decoded.epoch,
     authorContextRoot: unhex(decoded.root),
     lineage: decoded.lineage,
     witness: decoded.witness,
@@ -223,11 +221,6 @@ export function forge(
   switch (forgery) {
     case "none":
       return frame;
-    case "epoch":
-      return new Frame(
-        { ...header, epoch: decoded.epoch + 1n + BigInt(byte % 3) },
-        decoded.operations,
-      ).bytes;
     case "counter": {
       const counter = decoded.counter + BigInt((byte % 4) + 1) * (byte % 2 === 0 ? 1n : -1n);
       return new Frame(
@@ -277,8 +270,8 @@ export function forge(
     case "replay":
       return accepted[byte % accepted.length] ?? frame;
     case "truncate":
-      // A push names the frame's actor and epoch beside it, so a cut keeps the prelude through the
-      // epoch, or nothing at all; other short bytes are the decoders' fuzz targets.
-      return byte % 8 === 0 ? new Uint8Array(0) : frame.slice(0, 36 + (byte % (frame.length - 36)));
+      // A push names the frame's actor beside it, so a cut keeps the prelude through the group id,
+      // or nothing at all; other short bytes are the decoders' fuzz targets.
+      return byte % 8 === 0 ? new Uint8Array(0) : frame.slice(0, 28 + (byte % (frame.length - 28)));
   }
 }

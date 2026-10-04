@@ -33,7 +33,7 @@ type Work = {
 
 /** What materializing a text field and listing its inert operations costs, in counted units. */
 function work(frames: readonly Uint8Array[]): Work {
-  const engine = new FieldEngine(0n);
+  const engine = new FieldEngine();
   for (const frame of frames) engine.import(frame.slice().buffer, "text");
   const encoder = vi.spyOn(TextEncoder.prototype, "encode");
   const layout = vi.spyOn(State, "topology");

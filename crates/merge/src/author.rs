@@ -58,10 +58,9 @@ pub struct GroupPosition {
 }
 
 impl GroupPosition {
-    pub fn encode_token(&self, field_lineage_key: [u8; 32], epoch: u64) -> Result<Vec<u8>, String> {
+    pub fn encode_token(&self, field_lineage_key: [u8; 32]) -> Result<Vec<u8>, String> {
         PositionTokenValue {
             field_lineage_key,
-            epoch,
             container: self.container,
             kind: self.kind,
             parent: self.parent,

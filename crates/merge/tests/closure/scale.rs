@@ -21,13 +21,10 @@ fn actor(index: u64) -> [u8; 16] {
 }
 
 fn engine() -> Engine {
-    Engine::new(
-        "1",
-        &[Container {
-            id: String::new(),
-            kind: ContainerKind::Map,
-        }],
-    )
+    Engine::new(&[Container {
+        id: String::new(),
+        kind: ContainerKind::Map,
+    }])
     .expect("engine")
     .scoped(LINEAGE)
 }
@@ -47,14 +44,12 @@ fn group(index: u64, round: u64, witness: Witness) -> merge::protocol::Group {
     };
     let scope = CausalScope {
         lineage_key: LINEAGE,
-        epoch: 1,
     };
     let frame = encode_group(
         &GroupHeader {
             lineage: LINEAGE,
             actor: actor(index),
             counter: round,
-            epoch: 1,
             context_root: context_digest(&scope, &actor_clock_root(&leaves).expect("clock")),
             witness,
         },

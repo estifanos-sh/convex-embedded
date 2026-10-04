@@ -48,7 +48,7 @@ describe("a hosted field keeps working after a poison group lands", () => {
     expect(engine.materialize("doc")).toEqual({ list: [null] });
     const snapshot = engine.snapshot();
     if (snapshot === null) throw new Error("a field holding groups has a snapshot");
-    const restored = new FieldEngine(0n);
+    const restored = new FieldEngine();
     restored.importCheckpoint(snapshot.slice().buffer, engine.exportClock());
     expect(restored.materialize("doc")).toEqual({ list: [null] });
     restored.import(later.bytes.slice().buffer);

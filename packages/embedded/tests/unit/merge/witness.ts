@@ -24,7 +24,7 @@ const buffer = (bytes: Uint8Array) => bytes.slice().buffer;
 
 /** `frames` delivered one at a time: the code each refusal names, and the field they leave. */
 function delivered(kind: Kind, frames: readonly Uint8Array[]) {
-  const engine = new FieldEngine(0n);
+  const engine = new FieldEngine();
   const refused: string[] = [];
   for (const frame of frames) {
     try {
@@ -55,7 +55,6 @@ test("re-basing every witness changes no verdict, value or identity", () => {
       return new Frame(
         {
           groupId: frame.groupId,
-          epoch: frame.epoch,
           authorContextRoot: Uint8Array.from(Buffer.from(frame.root, "hex")),
           lineage: frame.lineage,
           witness: Witness.full(context.leaves),
@@ -90,8 +89,8 @@ const actor = (index: number): Uint8Array => {
  * it spend.
  */
 function churn(writers: number, run: number) {
-  const device = new FieldEngine(0n);
-  const receiver = new FieldEngine(0n);
+  const device = new FieldEngine();
+  const receiver = new FieldEngine();
   const write = (who: Uint8Array) => {
     const frame = device.authored(who, [
       {

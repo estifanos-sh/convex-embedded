@@ -22,13 +22,10 @@ fn actor(index: u64) -> [u8; 16] {
 }
 
 fn engine() -> Engine {
-    Engine::new(
-        "1",
-        &[Container {
-            id: String::new(),
-            kind: ContainerKind::Map,
-        }],
-    )
+    Engine::new(&[Container {
+        id: String::new(),
+        kind: ContainerKind::Map,
+    }])
     .expect("engine")
     .scoped(LINEAGE)
 }
@@ -40,7 +37,6 @@ fn author(engine: &Engine, actor: [u8; 16], counter: u64) -> Vec<u8> {
             lineage: LINEAGE,
             actor,
             counter,
-            epoch: 1,
             context_root: engine.context_root().expect("a root"),
             witness: engine.context_witness(&actor).expect("a witness"),
         },
@@ -179,7 +175,6 @@ fn a_whole_context_hashes_each_node_once() {
         let digest = context_digest(
             &CausalScope {
                 lineage_key: LINEAGE,
-                epoch: 1,
             },
             &root,
         );
@@ -203,7 +198,6 @@ fn a_witness_past_its_change_bound_is_not_a_frame() {
         lineage: LINEAGE,
         actor: [0x11; 16],
         counter: 0,
-        epoch: 1,
         context_root: [0; 32],
         witness: Witness {
             base: Base::Empty,
@@ -237,7 +231,6 @@ fn authored(engine: &Engine, actor: [u8; 16]) -> Result<Vec<u8>, merge::EncodeEr
             lineage: LINEAGE,
             actor,
             counter: 0,
-            epoch: 1,
             context_root: engine.context_root().expect("a root"),
             witness: engine.context_witness(&actor).expect("a witness"),
         },

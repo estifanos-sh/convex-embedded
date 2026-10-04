@@ -103,7 +103,7 @@ test("device listings agree with the component's holders, coverage and discards"
   hegel.test((tc) => {
     const { kind, frames } = tc.draw(gs.booleans()) ? delivery(tc) : nested(tc);
     if (kind !== "doc") return;
-    const engine = new FieldEngine(0n);
+    const engine = new FieldEngine();
     const decoded = frames.map((frame) => Frame.decode(frame));
     for (const frame of frames) {
       try {
@@ -120,7 +120,7 @@ test("device listings agree with the component's holders, coverage and discards"
       ...group,
       dependencyGroupIds: witness.named,
     }));
-    const state = new State({ epoch: "0", containers: [{ id: ROOT, kind: "map" }], groups });
+    const state = new State({ containers: [{ id: ROOT, kind: "map" }], groups });
     const delivered = groups.map(({ id }) => id);
     const kinds = new Map<string, ContainerKind>([[ROOT, "map"]]);
     for (const operation of groups.flatMap((group) => group.operations)) {

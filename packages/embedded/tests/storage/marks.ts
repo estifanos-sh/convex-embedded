@@ -40,7 +40,7 @@ class Pages {
 
 /** One writer's root text, each group folded into the arena as it is authored. */
 class Text {
-  readonly #clock = new Clock(0n, new Uint8Array(32));
+  readonly #clock = new Clock(new Uint8Array(32));
   readonly #values = new Pages();
   readonly #order = new Pages();
   #root = Tree.empty;
@@ -59,7 +59,6 @@ class Text {
     const frame = new Frame(
       {
         groupId: id,
-        epoch: 0n,
         authorContextRoot: unhex(this.#clock.root),
         witness: this.#clock.witness(hex(ACTOR)),
       },

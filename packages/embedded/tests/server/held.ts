@@ -33,7 +33,7 @@ async function blocks(
     const address = { table: "blocks", rowId: `blocks:${index}`, field: "content" };
     // An actor writes one field: each block's writer is its own.
     const actor = unhex(`ab${index.toString(16).padStart(30, "0")}`);
-    const clock = new Clock(0n, new Uint8Array(32));
+    const clock = new Clock(new Uint8Array(32));
     let after: Uint8Array | null = null;
     let erased: Uint8Array | null = null;
     for (let counter = 0; counter < typed; counter += 1) {
@@ -43,7 +43,6 @@ async function blocks(
       const frame = new Frame(
         {
           groupId: id,
-          epoch: 0n,
           authorContextRoot: unhex(clock.root),
           witness: clock.witness(hex(actor)),
         },

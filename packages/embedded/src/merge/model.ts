@@ -108,7 +108,6 @@ export type Group = {
   readonly id: string;
   readonly actorId: string;
   readonly counter: string;
-  readonly epoch: string;
   readonly dependencyGroupIds: readonly string[];
   readonly operations: readonly Operation[];
 };
@@ -116,7 +115,6 @@ export type Group = {
 export type Container = { readonly id: string; readonly kind: ContainerKind };
 
 export type Scenario = {
-  readonly epoch: string;
   readonly containers: readonly Container[];
   readonly groups: readonly Group[];
 };

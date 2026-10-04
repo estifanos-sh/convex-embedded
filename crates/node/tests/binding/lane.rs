@@ -75,7 +75,6 @@ fn native_remote_store_reads_a_merge_manifest_from_storage() {
                         row_id: "row-1".to_owned(),
                         field: "body".to_owned(),
                         kind: storage::MergeFieldKind::Text,
-                        epoch: 0,
                         version: 1,
                         frontier: Vec::new(),
                         accepted_frontier: Vec::new(),

@@ -15,13 +15,10 @@ fn allocated(run: impl FnOnce()) -> usize {
 }
 
 fn engine(kind: ContainerKind) -> Engine {
-    Engine::new(
-        "1",
-        &[Container {
-            id: String::new(),
-            kind,
-        }],
-    )
+    Engine::new(&[Container {
+        id: String::new(),
+        kind,
+    }])
     .unwrap()
 }
 
@@ -31,7 +28,6 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
             lineage: [0; 32],
             actor: [0x55; 16],
             counter,
-            epoch: 1,
             context_root: engine.context_root().unwrap(),
             witness: engine.context_witness(&[0x55; 16]).unwrap(),
         },
@@ -345,7 +341,6 @@ fn cell_of(history: usize, concurrent: usize, values: &[String]) -> Engine {
                 lineage: [0; 32],
                 actor: [0x60 + u8::try_from(writer).unwrap(); 16],
                 counter: 0,
-                epoch: 1,
                 context_root,
                 witness: context.clone(),
             },

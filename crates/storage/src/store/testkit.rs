@@ -412,10 +412,7 @@ pub fn relineage(update: &[u8], lineage: [u8; 32]) -> Vec<u8> {
         .map(|frame| merge::decode_group(frame))
         .collect::<Result<Vec<_>, _>>()
         .ok()
-        .and_then(|groups| {
-            let epoch = groups.first()?.epoch.parse().ok()?;
-            merge::engine::rescoped_roots(&groups, Some(lineage), epoch).ok()
-        });
+        .and_then(|groups| merge::engine::rescoped_roots(&groups, Some(lineage)).ok());
     let scoped: Vec<Vec<u8>> = frames
         .iter()
         .enumerate()

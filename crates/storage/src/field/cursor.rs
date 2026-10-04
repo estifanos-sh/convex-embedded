@@ -2,7 +2,7 @@ use base64::Engine as _;
 use merge::checkpoint::CausalScope;
 use sha2::{Digest, Sha256};
 
-const PAYLOAD_BYTES: usize = 88;
+const PAYLOAD_BYTES: usize = 80;
 const ENCODED_BYTES: usize = PAYLOAD_BYTES + 32;
 
 pub(crate) struct ScopedCursor<'a> {
@@ -17,7 +17,6 @@ impl ScopedCursor<'_> {
     pub(crate) fn encode(&self, selector: &[u8], offset: u64) -> Result<String, String> {
         let mut payload = Vec::with_capacity(PAYLOAD_BYTES);
         payload.extend_from_slice(&self.scope.lineage_key);
-        payload.extend_from_slice(&self.scope.epoch.to_be_bytes());
         payload.extend_from_slice(&self.version.to_be_bytes());
         payload.extend_from_slice(&selector_digest(self.domain, selector));
         payload.extend_from_slice(&offset.to_be_bytes());
@@ -46,14 +45,13 @@ impl ScopedCursor<'_> {
             return Err("cursor seal is invalid".to_owned());
         }
         if payload[..32] != self.scope.lineage_key
-            || payload[32..40] != self.scope.epoch.to_be_bytes()
-            || payload[40..48] != self.version.to_be_bytes()
-            || payload[48..80] != selector_digest(self.domain, selector)
+            || payload[32..40] != self.version.to_be_bytes()
+            || payload[40..72] != selector_digest(self.domain, selector)
         {
             return Err("cursor scope or materialized cut mismatch".to_owned());
         }
         let mut offset = [0; 8];
-        offset.copy_from_slice(&payload[80..88]);
+        offset.copy_from_slice(&payload[72..80]);
         Ok(u64::from_be_bytes(offset))
     }
 }

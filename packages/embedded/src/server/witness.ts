@@ -13,7 +13,7 @@ function refused(message: string): ConvexError<{ code: string; message: string }
 export const readWitnessValidator = v.object({
   table: v.string(),
   rowId: v.string(),
-  merge: v.array(v.object({ field: v.string(), epoch: v.number(), cursor: v.string().optional() })),
+  merge: v.array(v.object({ field: v.string(), cursor: v.string().optional() })),
 });
 
 export type ReadWitness = Infer<typeof readWitnessValidator>;
@@ -22,7 +22,6 @@ export type MergeWitness = {
   table: string;
   rowId: string;
   field: string;
-  epoch: number;
   cursor?: string;
   genesis: boolean;
 };
@@ -49,7 +48,7 @@ export function mergeWitnesses(
         table: witness.table,
         rowId: witness.rowId,
         ...field,
-        genesis: field.epoch === 0 && field.cursor === undefined,
+        genesis: field.cursor === undefined,
       });
     }
   }

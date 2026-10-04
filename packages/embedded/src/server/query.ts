@@ -106,7 +106,7 @@ const trackedRowValidator = v.object({
   mergeKinds: v.array(mergeKindValidator),
   /**
    * The merge fields the query's handler read, when narrower than `mergeFields`. A field outside
-   * it is replicated as a manifest only: its epoch and kind travel, its history and its live
+   * it is replicated as a manifest only: its kind travels, its history and its live
    * cursor do not, so a keystroke in it never re-executes this query.
    */
   disclosedFields: v.array(v.string()).optional(),

@@ -22,8 +22,8 @@ fuzz_target!(|data: &[u8]| {
         kind: ContainerKind::Map,
     }];
     let (Ok(left), Ok(right)) = (
-        merge::Engine::new(&first.epoch, &root),
-        merge::Engine::new(&first.epoch, &root),
+        merge::Engine::new(&root),
+        merge::Engine::new(&root),
     ) else {
         return;
     };

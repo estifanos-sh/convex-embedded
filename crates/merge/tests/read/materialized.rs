@@ -52,13 +52,10 @@ fn every_prefix_of_a_drawn_history_reads_text_plain_as_rich_and_trees_at_real_pl
         );
         let groups = history::groups(&tc, root);
         let order = history::order(&tc, groups.len());
-        let mut engine = Engine::new(
-            "0",
-            &[Container {
-                id: String::new(),
-                kind: root,
-            }],
-        )
+        let mut engine = Engine::new(&[Container {
+            id: String::new(),
+            kind: root,
+        }])
         .expect("an empty field");
         for index in order {
             engine.deliver(&groups[index]).expect("a group delivers");

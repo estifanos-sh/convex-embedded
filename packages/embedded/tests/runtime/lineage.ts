@@ -128,7 +128,7 @@ class Deployment {
     const first = this.updates[0];
     if (first === undefined) return {};
     const frame = Frame.decode(new Uint8Array(first));
-    const engine = new FieldEngine(frame.epoch, frame.lineage);
+    const engine = new FieldEngine(frame.lineage);
     for (const bytes of this.updates) engine.import(bytes, "doc");
     return forged<Board>(engine.materialize("doc", undefined));
   }
@@ -171,7 +171,7 @@ class Deployment {
         const named = path(reference);
         if (named === path(cut)) {
           const frame = Frame.decode(new Uint8Array(forged<ArrayBuffer>(request.update)));
-          const engine = new FieldEngine(frame.epoch, frame.lineage);
+          const engine = new FieldEngine(frame.lineage);
           for (const bytes of this.updates) engine.import(bytes, "doc");
           const at = engine.at("doc", frame, undefined);
           if (at === undefined) throw new Error("the cut names work the history does not hold");
@@ -179,7 +179,6 @@ class Deployment {
             structure: {
               table: at.table,
               placements: at.placements,
-              epoch: Number(frame.epoch),
               lineage: frame.lineage.slice().buffer,
             },
             value: at.value,
@@ -390,7 +389,7 @@ test("a row the deployment created is named by its hosted id in a group, and by 
       const first = updates[0];
       if (first === undefined) throw new Error("the board's field holds no group");
       const frame = Frame.decode(unbase64(first.payload));
-      const engine = new FieldEngine(frame.epoch, frame.lineage);
+      const engine = new FieldEngine(frame.lineage);
       for (const op of updates) engine.import(unbase64(op.payload).slice().buffer, "doc");
       expect(forged<Board>(engine.materialize("doc", undefined)).list).toEqual([hostedId]);
       // ... and the device renders it as the id it holds the row under, which resolves.

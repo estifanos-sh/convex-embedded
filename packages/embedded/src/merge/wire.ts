@@ -116,7 +116,7 @@ const fields = (input: unknown, what: string): Record<string, unknown> =>
   record(input) ?? invalid(what);
 
 // Application input toward the wire: each encoder is the runtime check behind the TypeScript
-// brand, so a value from another field, epoch, or kind is refused before it reaches the reader.
+// brand, so a value from another field or kind is refused before it reaches the reader.
 
 const string = (input: unknown, what = "string"): string =>
   typeof input === "string" ? input : invalid(what);
@@ -416,7 +416,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
 
 /**
  * One read argument toward the reader, encoded by what the argument is: each is the runtime check
- * behind its TypeScript brand, so a value from another field, epoch, or kind is refused here.
+ * behind its TypeScript brand, so a value from another field or kind is refused here.
  */
 const argument = (name: string, value: unknown): Json => {
   switch (name) {

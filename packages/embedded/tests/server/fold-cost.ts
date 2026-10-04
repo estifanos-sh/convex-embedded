@@ -37,7 +37,6 @@ class Author {
     readonly at: Address,
     readonly actorId = "07070707070707070707070707070707",
     readonly value = "v",
-    readonly epoch = 0n,
     /** How many keys it writes in turn: a field projects into its row, at most 1024 keys. */
     readonly keys = 1_000n,
   ) {
@@ -49,11 +48,10 @@ class Author {
     groupId.set(this.#actor);
     new DataView(groupId.buffer).setBigUint64(16, this.#counter, false);
     const lineage = await finalLineage(this.at.table, this.at.rowId, this.at.field);
-    const clock = (this.#clock ??= new Clock(this.epoch, lineage));
+    const clock = (this.#clock ??= new Clock(lineage));
     const frame = new Frame(
       {
         groupId,
-        epoch: this.epoch,
         authorContextRoot: unhex(clock.root),
         lineage,
         authorContext: clock.context.leaves,
@@ -107,7 +105,7 @@ test.each(sizes)(
       const fieldId = await host.fieldId(at);
       decode.mockClear();
       const read = await host.measure((ctx) =>
-        ctx.runQuery(internal.protocol.foldRead, { fieldId, epoch: 0 }),
+        ctx.runQuery(internal.protocol.foldRead, { fieldId }),
       );
       folds += 1;
       bytesRead += read.cost.bytesRead;
@@ -142,15 +140,13 @@ test.each(sizes)(
 );
 
 /** The field's newest checkpoint as stored, and the canonical replay of its whole log. */
-async function stored(host: Host, at: Address, epoch = 0) {
+async function stored(host: Host, at: Address) {
   const fieldId = await host.fieldId(at);
-  const arena = await host.arena(at, epoch);
+  const arena = await host.arena(at);
   const held = await host.convex.run(async (ctx) => {
     const [checkpoint] = await ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", epoch),
-      )
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
       .order("desc")
       .take(1);
     if (checkpoint === undefined) throw new Error("checkpoint missing");
@@ -168,14 +164,9 @@ async function stored(host: Host, at: Address, epoch = 0) {
     }
     const effects = await ctx.db
       .query("effects")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", epoch),
-      )
+      .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", fieldId))
       .collect();
-    const canonical = hostedOf(
-      effects.map((effect) => effect.bytes),
-      BigInt(epoch),
-    );
+    const canonical = hostedOf(effects.map((effect) => effect.bytes));
     for (const effect of effects) canonical.replay(effect.bytes);
     return {
       checkpoint,
@@ -200,9 +191,7 @@ async function blobOf(host: Host, at: Address): Promise<string> {
   return await host.convex.run(async (ctx) => {
     const [checkpoint] = await ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", 0),
-      )
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
       .order("desc")
       .take(1);
     return checkpoint?.blobId ?? "";
@@ -268,7 +257,7 @@ test.each([1, 2, 3])(
     for (let index = 0; index < 8; index += 1) {
       expect((await host.push([await last.next()])).result.outcome).toBe("applied");
     }
-    await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch: 0 });
+    await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
     const folded = await stored(host, at);
     expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
     expect(folded.chunks).toBeGreaterThan(1);
@@ -361,7 +350,7 @@ test("a group pushed before its dependency is deferred across a fold, then folds
     expect((await host.push([await other.next()])).result.outcome).toBe("applied");
   }
   await host.folds();
-  await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch: 0 });
+  await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
   const cut = await stored(host, at);
   expect(new Uint8Array(cut.bytes)).toEqual(
     new Uint8Array(cut.canonical.bytes ?? new ArrayBuffer(0)),
@@ -371,7 +360,7 @@ test("a group pushed before its dependency is deferred across a fold, then folds
   for (let index = 0; index < 4; index += 1) {
     expect((await host.push([await other.next()])).result.outcome).toBe("applied");
   }
-  await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch: 0 });
+  await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
   const folded = await stored(host, at);
   expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
   expect(new Uint8Array(folded.bytes)).toEqual(
@@ -404,7 +393,7 @@ test("a fold refuses a corrupt page or index; one it cannot see fails the publis
   const fieldId = await host.fieldId(at);
   const base = await stored(host, at);
   expect(base.chunks).toBeGreaterThan(1);
-  const fold = () => host.convex.action(internal.protocol.fold, { fieldId, epoch: 0 });
+  const fold = () => host.convex.action(internal.protocol.fold, { fieldId });
   const flip = (bytes: ArrayBuffer, at = 0) => {
     const out = new Uint8Array(bytes.slice(0));
     out[at] = (out[at] ?? 0) ^ 1;
@@ -426,10 +415,10 @@ test("a fold refuses a corrupt page or index; one it cannot see fails the publis
   const group = await host.convex.run(async (ctx) => {
     const row = await ctx.db
       .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+      .withIndex("by_fieldid_and_appendcursor", (q) =>
         q
           .eq("fieldId", fieldId)
-          .eq("epoch", 0)
+
           .gt("appendCursor", base.checkpoint.throughCursor ?? 0n),
       )
       .first();
@@ -533,7 +522,7 @@ test("a blob stored without its digest state has it derived once by the fold tha
   const fieldId = await host.fieldId(at);
   const base = await stored(host, at);
   expect(base.chunks).toBeGreaterThan(1);
-  const fold = () => host.convex.action(internal.protocol.fold, { fieldId, epoch: 0 });
+  const fold = () => host.convex.action(internal.protocol.fold, { fieldId });
   const early = await host.convex.run(async (ctx) => {
     await ctx.db.patch("blobs", base.checkpoint.blobId, { state: undefined });
     const row = await ctx.db
@@ -579,7 +568,7 @@ test("an arena is rebuilt where it is missing, and a corrupt page is a finding t
     }
   };
   const fold = async () =>
-    await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch: 0 });
+    await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
   const canonical = () => ({
     count: placement(authors.flatMap((author) => author.frames)).length,
   });
@@ -677,8 +666,8 @@ test("a folded arena keeps the state, flat at 1x and 10x the history behind it",
     const at: Address = { table: "documents", rowId: "documents:kept", field: "body" };
     const host = new Host();
     const authors = [
-      new Author(at, "07070707070707070707070707070707", "v", 0n, 8n),
-      new Author(at, "08080808080808080808080808080808", "w", 0n, 8n),
+      new Author(at, "07070707070707070707070707070707", "v", 8n),
+      new Author(at, "08080808080808080808080808080808", "w", 8n),
     ];
     for (let group = 0; group < groups; group += 1) {
       const author = authors[group % 2];

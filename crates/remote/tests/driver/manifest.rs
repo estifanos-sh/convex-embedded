@@ -1,7 +1,7 @@
 use super::*;
 
 /// A hosted fold is history, not a better spelling of history already held: a replica holding
-/// the field at this epoch is brought up to date by its tail, whatever the fold covers, while a
+/// the field is brought up to date by its tail, whatever the fold covers, while a
 /// field it has never held starts from the fold.
 #[test]
 fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held() {
@@ -29,7 +29,6 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         row_id: local_id.clone(),
         field: "body".to_owned(),
         kind: storage::MergeFieldKind::Text,
-        epoch: 4,
         version,
         frontier: Vec::new(),
         accepted_frontier: Vec::new(),
@@ -42,12 +41,10 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         id: "srv1".to_owned(),
         field: "body".to_owned(),
         kind: storage::MergeFieldKind::Text,
-        epoch: 4,
         lineage: canonical("srv1"),
         lazy: false,
         checkpoint: Some(pull::PullCheckpoint {
             id: "blob".to_owned(),
-            epoch: 4,
             through_cursor: Some("cursor-7".to_owned()),
             bytes: 512,
             hash: "b".repeat(64),
@@ -88,7 +85,7 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
 }
 
 /// A lazy manifest lets a replica hold a field it has never seen and never fetches history: a
-/// field already held, at whatever epoch, is left to the subscription that discloses it.
+/// field already held is left to the subscription that discloses it.
 #[test]
 fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
     let store = documents_merge_store("remote-merge-lazy-manifest.db");
@@ -115,7 +112,6 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
         id: "srv1".to_owned(),
         field: "body".to_owned(),
         kind: storage::MergeFieldKind::Text,
-        epoch: 4,
         lineage: canonical("srv1"),
         lazy: true,
         checkpoint: None,
@@ -133,7 +129,6 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
         panic!("a field never held takes the lazy manifest inline");
     };
     let change = unheld;
-    assert_eq!(change.epoch, 4);
     assert!(change.checkpoint.is_none());
     assert_eq!(change.effects, []);
     assert!(change.accepted_cursor.is_none());
@@ -145,7 +140,6 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
             row_id: local_id,
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            epoch: 3,
             version: 1,
             frontier: Vec::new(),
             accepted_frontier: Vec::new(),
@@ -157,12 +151,12 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
     .unwrap();
     assert!(
         matches!(plan(&driver, &hosted).unwrap(), MergePlan::Converged),
-        "a held field, even behind the hosted epoch, is left to the disclosing subscription"
+        "a held field, even behind the hosted history, is left to the disclosing subscription"
     );
 }
 
-/// A field with no hosted history is disclosed only for its canonical lineage: epoch zero and no
-/// checkpoint, cursor, or window. There is nothing to fetch, and a causal read of it answers
+/// A field with no hosted history is disclosed only for its canonical lineage: no checkpoint,
+/// cursor, or window. There is nothing to fetch, and a causal read of it answers
 /// `stale`, so the replica takes the manifest inline, or leaves a field it already holds.
 #[test]
 fn a_history_less_manifest_is_taken_inline_and_never_fetched() {
@@ -177,7 +171,6 @@ fn a_history_less_manifest_is_taken_inline_and_never_fetched() {
         id: "srv1".to_owned(),
         field: "body".to_owned(),
         kind: storage::MergeFieldKind::Text,
-        epoch: 0,
         lineage: [0x2d; 32],
         lazy: false,
         checkpoint: None,
@@ -194,7 +187,6 @@ fn a_history_less_manifest_is_taken_inline_and_never_fetched() {
     let MergePlan::Inline(change) = plan(&driver, &hosted).unwrap() else {
         panic!("a history-less field is taken inline, never fetched");
     };
-    assert_eq!(change.epoch, 0);
     assert_eq!(change.lineage, [0x2d; 32]);
     assert!(!change.lazy);
     assert!(change.checkpoint.is_none());
@@ -233,7 +225,6 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
             row_id: local_id,
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            epoch: 4,
             version: 1,
             frontier: Vec::new(),
             accepted_frontier: Vec::new(),
@@ -255,7 +246,6 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
         id: "srv1".to_owned(),
         field: "body".to_owned(),
         kind: storage::MergeFieldKind::Text,
-        epoch: 4,
         lineage: canonical("srv1"),
         lazy: false,
         checkpoint: None,
@@ -291,7 +281,6 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
 fn a_causal_fetch_that_overruns_a_page_switches_to_the_offered_fold() {
     let offered = Some(pull::PullCheckpoint {
         id: "blob".to_owned(),
-        epoch: 4,
         through_cursor: Some("cursor-900".to_owned()),
         bytes: 4096,
         hash: "b".repeat(64),
@@ -350,7 +339,6 @@ fn a_never_held_field_whose_window_starts_at_the_beginning_is_admitted_inline() 
         id: "srv1".to_owned(),
         field: "body".to_owned(),
         kind: storage::MergeFieldKind::Text,
-        epoch: 0,
         lineage: canonical("srv1"),
         lazy: false,
         checkpoint: None,
@@ -411,7 +399,6 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         row_id: local_id.clone(),
         field: "body".to_owned(),
         kind: storage::MergeFieldKind::Text,
-        epoch: 4,
         version,
         frontier: Vec::new(),
         accepted_frontier: Vec::new(),
@@ -431,7 +418,6 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         id: "srv1".to_owned(),
         field: "body".to_owned(),
         kind: storage::MergeFieldKind::Text,
-        epoch: 4,
         lineage: canonical("srv1"),
         lazy: false,
         checkpoint: None,

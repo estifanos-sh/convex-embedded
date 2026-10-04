@@ -650,13 +650,9 @@ fn refresh_merge_witnesses(
         else {
             continue;
         };
-        if manifest.epoch < witness.epoch {
+        if manifest.accepted_cursor.is_none() {
             continue;
         }
-        if manifest.epoch == witness.epoch && manifest.accepted_cursor.is_none() {
-            continue;
-        }
-        witness.epoch = manifest.epoch;
         witness.cursor = manifest.accepted_cursor;
     }
     Ok(())

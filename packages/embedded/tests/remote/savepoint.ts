@@ -43,7 +43,7 @@ async function openClient(directory: string, online = true): Promise<ConvexEmbed
  * restores the savepoint offline while another device appends to the title online. The restore
  * diffs the saved title against the title as the restoring device holds it, retracting the prefix,
  * and merges with the concurrent append: every device and the deployment converge on the saved
- * title with the append, and nothing either device wrote is dropped by an epoch change.
+ * title with the append, and nothing either device wrote is dropped.
  */
 test("a savepoint restore converges with concurrent edits on every device", async () => {
   const hosted = new ConvexHttpClient(remoteUrl);

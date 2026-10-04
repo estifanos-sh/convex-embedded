@@ -875,7 +875,6 @@ fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
         .unwrap()
         .expect("required empty field lineage");
     assert_eq!(manifest.kind, MergeFieldKind::Doc);
-    assert_eq!(manifest.epoch, 0);
 }
 
 #[test]

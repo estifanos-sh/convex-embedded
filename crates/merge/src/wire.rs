@@ -19,10 +19,10 @@ use crate::protocol::{
     ValuePathSegment,
 };
 
-/// `declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || fieldLineage 32 || count 2`,
+/// `declaredBytes 4 || groupId 24 || contextRoot 32 || fieldLineage 32 || count 2`,
 /// then `count` operations, then the witness of the context the root digests, which runs to the
 /// end of the frame.
-pub(crate) const PRELUDE_BYTES: usize = 102;
+pub(crate) const PRELUDE_BYTES: usize = 94;
 const ACTOR_BYTES: usize = 16;
 const GROUP_ID_BYTES: usize = 24;
 const OPERATION_ID_BYTES: usize = crate::OPERATION_BYTES;
@@ -543,15 +543,12 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
     let group_id = group_text(group_bytes);
     let actor_id = hex(&group_bytes[..ACTOR_BYTES]);
     let counter = u64_be(&group_bytes[ACTOR_BYTES..]).to_string();
-    let epoch = u64_be(&bytes[28..36]).to_string();
     // Every frame commits to the clock its author held, the empty clock included. The codec reads
     // the digest structurally; whether any clock digests to it is the engine's question, and the
     // all-zero bytes are simply a root no clock produces.
-    let context_root = Some(bytes[36..68].try_into().map_err(|_| WireError::Truncated)?);
-    let lineage = bytes[68..100]
-        .try_into()
-        .map_err(|_| WireError::Truncated)?;
-    let operation_count = usize::from(u16::from_be_bytes([bytes[100], bytes[101]]));
+    let context_root = Some(bytes[28..60].try_into().map_err(|_| WireError::Truncated)?);
+    let lineage = bytes[60..92].try_into().map_err(|_| WireError::Truncated)?;
+    let operation_count = usize::from(u16::from_be_bytes([bytes[92], bytes[93]]));
     if operation_count == 0 {
         return Err(WireError::EmptyGroup);
     }
@@ -582,7 +579,6 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
             id: group_id,
             actor_id,
             counter,
-            epoch,
             // The wire commits to a causal-context root rather than a dependency array. The readable
             // model's dependency labels are the oracle's notation, so a decoded group has none; its
             // reachability is the root below, which the engine resolves against its own actor clock.
@@ -808,7 +804,6 @@ fn boundary(expands: bool) -> crate::protocol::MarkBoundaryAffinity {
 /// keeps the identity and the place in its group that its frame gave it.
 pub(crate) fn decode_kept(
     group: &[u8; GROUP_ID_BYTES],
-    epoch: u64,
     lineage: [u8; 32],
     kept: &[(usize, &[u8])],
 ) -> Result<Group, WireError> {
@@ -841,7 +836,6 @@ pub(crate) fn decode_kept(
         id: group_id,
         actor_id: hex(&group[..ACTOR_BYTES]),
         counter: u64_be(&group[ACTOR_BYTES..]).to_string(),
-        epoch: epoch.to_string(),
         dependency_group_ids: Vec::new(),
         context_root: None,
         lineage,

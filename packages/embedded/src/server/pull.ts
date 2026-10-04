@@ -48,7 +48,6 @@ const pullRequestValidator = v.union(
     rowId: v.string(),
     field: v.string(),
     checkpointId: v.string(),
-    epoch: v.number(),
     cursor: v.union(v.string(), v.null()),
   }),
   v.object({
@@ -59,7 +58,6 @@ const pullRequestValidator = v.union(
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
-    epoch: v.number(),
     cursor: v.union(v.string(), v.null()),
   }),
   watchRequestValidator,
@@ -161,8 +159,8 @@ export class Pull {
     assertReplicated(manifest, args.functionName, "query");
     const { rows } = await invokeQueryCapture(ctx, component, args.functionName, args.args);
     if (!replicatedMergeRow(rows, args)) return { kind: "stale" as const };
-    const { table, rowId, field, epoch, cursor } = args;
-    const read = { table, rowId, field, epoch, cursor };
+    const { table, rowId, field, cursor } = args;
+    const read = { table, rowId, field, cursor };
     return args.kind === "checkpoint"
       ? await ctx.runQuery(component.protocol.checkpointRead, {
           ...read,

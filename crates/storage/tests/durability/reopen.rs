@@ -36,7 +36,6 @@ fn pull(frames: &[Vec<u8>]) -> RemotePageWrite {
             document_id: hosted.clone(),
             field: "body".into(),
             kind: MergeFieldKind::Doc,
-            epoch: 0,
             lineage: storage::testkit::final_lineage("lists", &hosted, "body"),
             checkpoint: None,
             effects: frames

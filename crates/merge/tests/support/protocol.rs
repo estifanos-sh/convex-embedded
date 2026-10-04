@@ -36,7 +36,6 @@ impl std::error::Error for FixtureError {}
 pub(crate) struct Scenario {
     pub law: String,
     pub name: String,
-    pub epoch: String,
     pub containers: Vec<Container>,
     pub groups: Vec<Group>,
     pub deliveries: Vec<Vec<String>>,
@@ -54,7 +53,7 @@ impl Scenario {
     }
 
     pub(crate) fn validate(&self) -> Result<(), FixtureError> {
-        if self.law.is_empty() || self.name.is_empty() || !is_unsigned_decimal(&self.epoch) {
+        if self.law.is_empty() || self.name.is_empty() {
             return Err(FixtureError::new("scenario metadata is not canonical"));
         }
         if self.containers.len() != 1 {
@@ -188,24 +187,17 @@ pub(crate) fn evaluate(
     scenario: &Scenario,
     delivery: &[String],
 ) -> Result<Value, merge::EngineError> {
-    Ok(engine(
-        &scenario.epoch,
-        &scenario.containers,
-        &scenario.groups,
-        delivery,
-    )?
-    .observe())
+    Ok(engine(&scenario.containers, &scenario.groups, delivery)?.observe())
 }
 
 /// The engine that delivers `delivery`, named from `groups`, in order: the one scenario loop every
 /// Rust fixture runner shares.
 pub(crate) fn engine(
-    epoch: &str,
     containers: &[Container],
     groups: &[Group],
     delivery: &[String],
 ) -> Result<merge::Engine, merge::EngineError> {
-    let mut engine = merge::Engine::new(epoch, containers)?;
+    let mut engine = merge::Engine::new(containers)?;
     let definitions: HashMap<&str, &Group> = groups
         .iter()
         .map(|group| (group.id.as_str(), group))

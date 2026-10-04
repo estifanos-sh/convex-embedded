@@ -10,10 +10,10 @@ import { View } from "../../src/component/merge/view";
 import { State } from "../../src/merge/state";
 import { FieldEngine, rootKind } from "../../src/component/merge/engine";
 import { record } from "../../src/lib/record";
-import { Checkpoint, Frame, ROOT, Update } from "../../src/merge/frame";
+import { Frame, ROOT, Update } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
 import { Refusal } from "../../src/merge/refusal";
-import { delivery, history, settings, type Kind } from "../testkit/merge/history";
+import { delivery, settings, type Kind } from "../testkit/merge/history";
 import * as gs from "@hegeldev/hegel/generators";
 import { nativeModule } from "../testkit/native";
 import { type Placed, placement } from "../testkit/merge/placement";
@@ -27,7 +27,7 @@ import type { Context } from "../../src/merge/clock";
  * accepts byte for byte. Doc fields reach all seven container kinds nested under their root map.
  */
 
-type Apply = (kind: string, epoch: string, frames: string[]) => string;
+type Apply = (kind: string, frames: string[]) => string;
 type Author = (kind: string, steps: string) => (string | null)[];
 type Result = { readonly observed: unknown; readonly verdicts: readonly string[] };
 
@@ -38,7 +38,7 @@ const plain = (value: unknown): unknown =>
   );
 
 const typescript = (kind: Kind, frames: readonly Uint8Array[]): Result => {
-  const engine = new FieldEngine(0n);
+  const engine = new FieldEngine();
   const judged = frames.map((frame): { refused: string } | { id: string } => {
     let decoded: Frame;
     try {
@@ -50,8 +50,8 @@ const typescript = (kind: Kind, frames: readonly Uint8Array[]): Result => {
     const encoded = new Frame(
       {
         groupId: decoded.groupId,
-        epoch: decoded.epoch,
         authorContextRoot: unhex(decoded.root),
+        lineage: decoded.lineage,
         witness: decoded.witness,
       },
       decoded.operations,
@@ -110,17 +110,19 @@ const damaged = (tc: hegel.TestCase, frames: readonly Uint8Array[]): Uint8Array[
   return out;
 };
 
+/** Where a frame's field lineage key starts in its prelude. */
+const LINEAGE_AT = 60;
+
 /**
- * The frames with, on a drawn one, a copy claiming its group id at another epoch delivered just
+ * The frames with, on a drawn one, a copy claiming its group id in another field delivered just
  * before it. A refusal claims no identity, so the genuine frame is judged on its own bytes.
  */
 const forgedAhead = (tc: hegel.TestCase, frames: readonly Uint8Array[]): Uint8Array[] => {
   const at = tc.draw(gs.integers({ minValue: -1, maxValue: frames.length - 1 }));
   const frame = frames[at];
-  if (frame === undefined || frame.length < 36) return [...frames];
+  if (frame === undefined || frame.length < LINEAGE_AT + 32) return [...frames];
   const copy = frame.slice();
-  const view = new DataView(copy.buffer);
-  view.setBigUint64(28, view.getBigUint64(28, false) + 1n, false);
+  copy[LINEAGE_AT] = (copy[LINEAGE_AT] ?? 0) ^ 1;
   return [...frames.slice(0, at), copy, ...frames.slice(at)];
 };
 
@@ -128,7 +130,6 @@ const rust = (apply: Apply, kind: Kind, frames: readonly Uint8Array[]): Result =
   const { observed, verdicts } = JSON.parse(
     apply(
       kind,
-      "0",
       frames.map((frame) => hex(frame)),
     ),
   ) as { observed: unknown; verdicts: string[] };
@@ -185,8 +186,8 @@ test("a refused forgery of a group id claims no identity in either engine", () =
   if (frame === null || frame === undefined) throw new Error("the step authors a group");
   const genuine = unhex(frame);
   const forged = genuine.slice();
-  new DataView(forged.buffer).setBigUint64(28, 1n, false);
-  expect(example("doc", [forged, genuine])).toEqual(["foreignEpoch", "applied"]);
+  forged[LINEAGE_AT] = (forged[LINEAGE_AT] ?? 0) ^ 1;
+  expect(example("doc", [forged, genuine])).toEqual(["foreignField", "applied"]);
 });
 
 test("an empty update is truncated before its first frame", () => {
@@ -200,7 +201,7 @@ test("an empty update is truncated before its first frame", () => {
     return "admitted";
   };
   expect(code(() => Update.decode(new Uint8Array(0)))).toBe("truncated");
-  expect(code(() => new FieldEngine(0n).import(new ArrayBuffer(0), "doc"))).toBe("truncated");
+  expect(code(() => new FieldEngine().import(new ArrayBuffer(0), "doc"))).toBe("truncated");
 });
 
 /** One arena tree's pages in memory. */
@@ -258,7 +259,6 @@ class Index {
   async ordered(kind: Kind, frames: readonly Frame[]) {
     const state = new State(
       {
-        epoch: "0",
         containers: [{ id: ROOT, kind: rootKind(kind) }],
         groups: frames.map(({ group }) => group),
       },
@@ -328,7 +328,7 @@ class Index {
 
 /** What the engine materializes from `frames`. */
 const materialized = (kind: Kind, frames: readonly Frame[]): unknown => {
-  const engine = new FieldEngine(0n);
+  const engine = new FieldEngine();
   for (const frame of frames) engine.import(frame.bytes.slice().buffer, kind);
   return plain(engine.materialized(kind).table);
 };
@@ -641,26 +641,3 @@ test.each([
     expect((await certify("doc", folded, cuts))?.checked).toBeGreaterThan(0);
   }
 });
-
-/**
- * A carried checkpoint refuses a frame whose context root its leaves do not digest to, whatever
- * epoch it is carried into, and carrying the honest frames before it into their own epoch changes
- * nothing: a rekey never launders a root.
- */
-test("a carried checkpoint refuses any root its leaves do not digest to", () => {
-  hegel.test((tc) => {
-    const { frames } = history(tc);
-    if (frames.length === 0) return;
-    const at = tc.draw(gs.integers({ minValue: 0, maxValue: frames.length - 1 }));
-    const fill = tc.draw(gs.integers({ minValue: 0, maxValue: 255 }));
-    const forged = frames.map((frame) => frame.slice());
-    forged[at]!.fill(fill, 36, 68);
-    if (hex(forged[at]!) === hex(frames[at]!)) return;
-    const checkpoint = new Checkpoint(forged.map((frame) => Frame.decode(frame)));
-    for (const epoch of [0n, 1n, 2n]) {
-      expect(() => Checkpoint.decode(checkpoint.encode()).rekey(epoch)).toThrow(/contextMismatch/);
-    }
-    const honest = new Checkpoint(frames.slice(0, at).map((frame) => Frame.decode(frame)));
-    expect(honest.rekey(0n).encode()).toEqual(honest.encode());
-  }, settings(100));
-}, 600_000);

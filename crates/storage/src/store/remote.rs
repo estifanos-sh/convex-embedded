@@ -1,9 +1,9 @@
 use super::{
-    hex, json_array_values, json_array_values_mut, json_decode, json_i64, json_str,
+    hex, json_array_values, json_array_values_mut, json_decode, json_str,
     merge_effect_reference_encode, merge_hydrated_field_key, origin_key, result_disclosed_rows,
     result_paths_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, CommitOptions,
-    CommitResult, CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap,
-    FxHashSet, IdMapping, IdMappingContent, Ident, MergeChangeField, MutationStatus, OriginKind,
+    CommitResult, CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet,
+    IdMapping, IdMappingContent, Ident, MergeChangeField, MutationStatus, OriginKind,
     ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
     RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionState, TableDef, Txn,
@@ -236,11 +236,6 @@ pub(super) fn adopt_batch(
 fn validate_pull_merge_change(
     change: &crate::types::RemoteMergeChange,
 ) -> Result<(), StorageError> {
-    if change.epoch < 0 {
-        return Err(StorageError::Unsatisfiable(
-            "remote pull merge epoch must be nonnegative".to_owned(),
-        ));
-    }
     if let Some(checkpoint) = &change.checkpoint {
         if checkpoint.bytes.is_empty()
             || Sha256Hex::decode(&checkpoint.hash).is_none()
@@ -291,20 +286,15 @@ fn validate_pull_merge_change(
     pull_groups_in_scope(change)
 }
 
-/// Every group a pulled checkpoint or tail carries names the change's epoch and lineage; one
-/// naming another epoch would stand on a generation this manifest is not, and one naming another
+/// Every group a pulled checkpoint or tail carries names the change's lineage; one naming another
 /// lineage was authored for another field.
 fn pull_groups_in_scope(change: &crate::types::RemoteMergeChange) -> Result<(), StorageError> {
-    let epoch = change.epoch.to_string();
     let malformed =
         || StorageError::Unsatisfiable("remote pull carries a malformed group".to_owned());
     let checkpoint = match change.checkpoint.as_ref() {
-        // A state image names its epoch and lineage once, for every group it carries.
+        // A state image names its lineage once, for every group it carries.
         Some(image) if image.bytes.first() == Some(&merge::image::IMAGE_TAG) => {
             let image = merge::image::Image::decode(&image.bytes).map_err(|_| malformed())?;
-            if image.epoch.to_string() != epoch {
-                return Err(StorageError::Inadmissible(merge::Refusal::ForeignEpoch));
-            }
             if image.lineage != change.lineage {
                 return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
             }
@@ -327,9 +317,6 @@ fn pull_groups_in_scope(change: &crate::types::RemoteMergeChange) -> Result<(), 
         .chain(effects.iter().flat_map(merge::Update::frames));
     for frame in frames {
         let group = merge::decode_group(frame).map_err(|_| malformed())?;
-        if group.epoch != epoch {
-            return Err(StorageError::Inadmissible(merge::Refusal::ForeignEpoch));
-        }
         if group.lineage != change.lineage {
             return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
         }
@@ -337,11 +324,11 @@ fn pull_groups_in_scope(change: &crate::types::RemoteMergeChange) -> Result<(), 
     Ok(())
 }
 
+/// What a pull page found of the field it lands on: whether this replica had no manifest for it,
+/// and whether the page moved it from a lazy manifest to holding its history.
 #[derive(Clone, Copy)]
-struct PullEpoch {
+struct PullState {
     new: bool,
-    previous: i64,
-    replaced: bool,
     held_changed: bool,
 }
 
@@ -439,20 +426,17 @@ impl Txn<'_> {
     }
 
     // The manifest a pull page lands on: the existing one carried forward, or a fresh one for a
-    // field this replica has never seen. A page older than the local epoch is ignored. A newer
-    // one replaces the epoch even under local effects still waiting to settle: the deployment
-    // never admits a group of a replaced epoch again, so they keep their own epoch and settle
-    // there, and the field renders and authors on the new one at once.
+    // field this replica has never seen.
     fn pull_manifest(
         &self,
         change: &crate::types::RemoteMergeChange,
         local_id: &str,
     ) -> Result<
-        Option<(
+        (
             crate::types::MergeFieldManifest,
             crate::field::MergeField,
-            PullEpoch,
-        )>,
+            PullState,
+        ),
         StorageError,
     > {
         let existing =
@@ -463,21 +447,10 @@ impl Txn<'_> {
                     "remote pull changed merge manifest kind".to_owned(),
                 ));
             }
-            if existing.epoch > change.epoch {
-                return Ok(None);
-            }
         }
-        let epoch = PullEpoch {
-            new: existing.is_none(),
-            previous: existing.as_ref().map_or(change.epoch, |value| value.epoch),
-            replaced: existing
-                .as_ref()
-                .is_some_and(|value| value.epoch != change.epoch),
-            held_changed: false,
-        };
+        let new = existing.is_none();
         let materialized = existing
             .as_ref()
-            .filter(|value| value.epoch == change.epoch)
             .map(|value| self.merge_field_current(value).map(|(field, _)| field))
             .transpose()?
             .unwrap_or_else(|| crate::field::MergeField::default().scoped(change.lineage));
@@ -486,7 +459,6 @@ impl Txn<'_> {
             row_id: local_id.to_owned(),
             field: change.field.clone(),
             kind: change.kind,
-            epoch: change.epoch,
             version: 1,
             frontier: Vec::new(),
             accepted_frontier: Vec::new(),
@@ -494,45 +466,19 @@ impl Txn<'_> {
             checkpoint: None,
             held: !change.lazy,
         });
-        // A disclosed page carries the field's history at its epoch, however short: from here on
+        // A disclosed page carries the field's history, however short: from here on
         // this replica holds the field. A lazy page never changes what a replica holds.
         let held_changed = !change.lazy && !manifest.held;
         manifest.held |= !change.lazy;
-        let epoch = PullEpoch {
-            held_changed,
-            ..epoch
-        };
-        if epoch.replaced {
-            manifest.epoch = change.epoch;
-            manifest.frontier.clear();
-            manifest.accepted_frontier.clear();
-            manifest.accepted_cursor = None;
-            manifest.checkpoint = None;
-        }
-        Ok(Some((manifest, materialized, epoch)))
+        Ok((manifest, materialized, PullState { new, held_changed }))
     }
 
     fn pull_lineage(
         &self,
         change: &crate::types::RemoteMergeChange,
         local_id: &str,
-        epoch: PullEpoch,
-        manifest_epoch: i64,
     ) -> Result<(), StorageError> {
-        let scope = if epoch.new {
-            self.merge_lineage_ensure(&FieldAt::new(&change.table, local_id, &change.field))?
-        } else {
-            self.merge_lineage_transition(
-                &FieldAt::new(&change.table, local_id, &change.field),
-                epoch.previous,
-                manifest_epoch,
-            )?
-        };
-        if i64::try_from(scope.epoch).ok() != Some(manifest_epoch) {
-            return Err(StorageError::Unsatisfiable(
-                "remote merge lineage epoch does not match its manifest".to_owned(),
-            ));
-        }
+        self.merge_lineage_ensure(&FieldAt::new(&change.table, local_id, &change.field))?;
         Ok(())
     }
 
@@ -542,10 +488,10 @@ impl Txn<'_> {
         &self,
         change: &crate::types::RemoteMergeChange,
         local_id: &str,
+        state: PullState,
         now_ms: i64,
         manifest: &mut crate::types::MergeFieldManifest,
         materialized: &mut crate::field::MergeField,
-        epoch: PullEpoch,
     ) -> Result<bool, StorageError> {
         let Some(checkpoint) = &change.checkpoint else {
             return Ok(false);
@@ -555,7 +501,6 @@ impl Txn<'_> {
             row_id: local_id.to_owned(),
             field: change.field.clone(),
             kind: change.kind,
-            epoch: change.epoch,
             hash: checkpoint.hash.clone(),
             through_cursor: checkpoint.through_cursor.clone(),
             bytes: checkpoint.bytes.clone(),
@@ -572,31 +517,28 @@ impl Txn<'_> {
         }
         let before = materialized.fork();
         materialized.admit_checkpoint(manifest.kind, &checkpoint.bytes)?;
-        self.merge_checkpoint_learn(&checkpoint.at(), change.epoch, materialized)?;
+        self.merge_checkpoint_learn(&checkpoint.at(), materialized)?;
         manifest.checkpoint = Some(reference);
-        if !epoch.new {
+        if !state.new {
             manifest.advance()?;
         }
         manifest.frontier = materialized.frontier();
         manifest.accepted_frontier =
             materialized.frontier_without(&self.merge_pending_group_ids(manifest)?);
         self.merge_manifest_write(manifest)?;
-        let origin = if epoch.new {
+        let origin = if state.new {
             merge::change::ChangeOrigin::Baseline(merge::change::BaselineOrigin {
                 tag: merge::change::BaselineTag::Baseline,
             })
         } else {
             merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
                 tag: merge::change::RestoreTag::Restore,
-                previous_epoch: epoch.previous.to_string(),
-                epoch: change.epoch.to_string(),
             })
         };
         let journal = crate::field::MergeChangeVersion::derive(
             &before,
             materialized,
             change.kind,
-            change.epoch,
             manifest.version,
             origin,
         )?;
@@ -636,7 +578,7 @@ impl Txn<'_> {
                 self.merge_import_update_changes(field, manifest, materialized, &effect.payload)?;
         }
         if learned {
-            self.merge_checkpoint_learn(&manifest.at(), manifest.epoch, materialized)?;
+            self.merge_checkpoint_learn(&manifest.at(), materialized)?;
         }
         if wrote_import_group {
             manifest.accepted_frontier = materialized.frontier_without(pending);
@@ -666,7 +608,7 @@ impl Txn<'_> {
             }
             let at = FieldAt::new(&change.table, local_id, &change.field);
             for actor_id in crate::field::update_actors(&effect.payload)? {
-                self.merge_actor_bind(&at, change.epoch, &actor_id)?;
+                self.merge_actor_bind(&at, &actor_id)?;
             }
             let already_applied =
                 self.merge_remote_effect_write(change, local_id, effect, now_ms)?;
@@ -760,7 +702,7 @@ impl Txn<'_> {
         )
     }
 
-    /// The queued references to `ops`, each naming the epoch its field held when it was authored.
+    /// The queued references to `ops`, each to a field this replica holds.
     #[inline(never)]
     fn merge_effect_references(
         &self,
@@ -768,12 +710,13 @@ impl Txn<'_> {
     ) -> Result<serde_json::Value, StorageError> {
         let mut references = Vec::with_capacity(ops.len());
         for op in ops {
-            let Some(manifest) =
-                self.merge_manifest_read(&FieldAt::new(&op.table, &op.row_id, &op.field))?
-            else {
+            if self
+                .merge_manifest_read(&FieldAt::new(&op.table, &op.row_id, &op.field))?
+                .is_none()
+            {
                 return Err(unmanifested_effect());
-            };
-            references.push((op, manifest.epoch));
+            }
+            references.push(op.clone());
         }
         Ok(merge_effect_reference_encode(&references))
     }
@@ -797,7 +740,6 @@ impl Txn<'_> {
                 got: "non-object effect".to_owned(),
             })?;
             let payload = self.merge_effect_payload_read(effect)?;
-            effect.remove("epoch");
             effect.insert(
                 "payload".to_owned(),
                 serde_json::json!({ "$bytes": base64::engine::general_purpose::STANDARD.encode(payload) }),
@@ -1052,20 +994,17 @@ impl Txn<'_> {
             })?;
             let envelope: serde_json::Value =
                 serde_json::from_str(envelope).map_err(|error| json_decode(&error.to_string()))?;
-            let mut epochs = FxHashMap::default();
-            for reference in json_array_values(&envelope, "merge")? {
-                epochs.insert(
-                    json_str(reference, "effectId")?,
-                    json_i64(reference, "epoch")?,
-                );
-            }
+            let referenced: FxHashSet<&str> = json_array_values(&envelope, "merge")?
+                .iter()
+                .map(|reference| json_str(reference, "effectId"))
+                .collect::<Result<_, _>>()?;
             for write in merge {
-                let epoch = epochs.get(write.effect_id.as_str()).ok_or_else(|| {
-                    StorageError::Unsatisfiable(
+                if !referenced.contains(write.effect_id.as_str()) {
+                    return Err(StorageError::Unsatisfiable(
                         "settled merge effect is not in its push envelope".to_owned(),
-                    )
-                })?;
-                self.merge_effect_settle(write, *epoch)?;
+                    ));
+                }
+                self.merge_effect_settle(write)?;
             }
         }
         self.watermark_delete(&push_watermark)?;
@@ -1093,7 +1032,6 @@ impl Txn<'_> {
     fn merge_effect_settle(
         &self,
         write: &crate::types::MergeRemoteWrite,
-        epoch: i64,
     ) -> Result<(), StorageError> {
         let mut manifest = self
             .merge_manifest_read(&FieldAt::new(&write.table, &write.id, &write.field))?
@@ -1110,14 +1048,9 @@ impl Txn<'_> {
         }
         self.merge_effect_accept(
             &FieldAt::new(&write.table, &write.id, &write.field),
-            epoch,
             &write.effect_id,
             &write.hash,
         )?;
-        // A group of an epoch a pulled restore replaced is history the field no longer renders.
-        if epoch < manifest.epoch {
-            return Ok(());
-        }
         let (hydrated, bytes) = self.merge_field_current(&manifest)?;
         manifest.advance()?;
         manifest.accepted_frontier =
@@ -1335,14 +1268,16 @@ impl Txn<'_> {
                 continue;
             }
             let hash = json_str(reference, "hash")?;
-            let epoch = json_i64(reference, "epoch")?;
-            let manifest = self
+            if self
                 .merge_manifest_read(&FieldAt::new(table, row_id, field))?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable("rejected merge field is missing".to_owned())
-                })?;
+                .is_none()
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "rejected merge field is missing".to_owned(),
+                ));
+            }
             let effect = self
-                .merge_effect_row_read(&FieldAt::new(table, row_id, field), epoch, effect_id)?
+                .merge_effect_row_read(&FieldAt::new(table, row_id, field), effect_id)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("rejected merge effect is missing".to_owned())
                 })?;
@@ -1351,18 +1286,6 @@ impl Txn<'_> {
                     "rejected merge effect hash does not match its queued reference".to_owned(),
                 ));
             }
-            if epoch < manifest.epoch {
-                // A pulled restore replaced the epoch this group stands on: nothing renders it
-                // and no writer of the current epoch named it, so it is only marked refused.
-                self.merge_effect_status_write(
-                    &FieldAt::new(table, row_id, field),
-                    epoch,
-                    effect_id,
-                    crate::types::MergeEffectStatus::Rejected,
-                    None,
-                )?;
-                continue;
-            }
             self.merge_reject_descendants(&FieldAt::new(table, row_id, field), effect_id)?;
             changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
             match effect.status {
@@ -1370,10 +1293,9 @@ impl Txn<'_> {
                     // The rejected counter can never be held, so a group naming it as its
                     // predecessor would break the actor chain; the field's writer starts a
                     // fresh actor instead of reusing a counter the deployment has seen.
-                    self.merge_writer_rotate(&FieldAt::new(table, row_id, field), manifest.epoch)?;
+                    self.merge_writer_rotate(&FieldAt::new(table, row_id, field))?;
                     self.merge_effect_status_write(
                         &FieldAt::new(table, row_id, field),
-                        manifest.epoch,
                         effect_id,
                         crate::types::MergeEffectStatus::Rejected,
                         None,
@@ -2059,32 +1981,20 @@ impl Txn<'_> {
             return Ok(None);
         };
         self.merge_lineage_adopt(change, &local_id)?;
-        let Some((mut manifest, mut materialized, epoch)) =
-            self.pull_manifest(change, &local_id)?
-        else {
-            return Ok(None);
-        };
-        let PullEpoch {
+        let (mut manifest, mut materialized, state) = self.pull_manifest(change, &local_id)?;
+        let PullState {
             new: is_new_manifest,
-            replaced: replaces_epoch,
             held_changed,
-            ..
-        } = epoch;
+        } = state;
         let checkpoint_wrote_manifest = self.admit_pull_checkpoint(
             change,
             &local_id,
+            state,
             now_ms,
             &mut manifest,
             &mut materialized,
-            epoch,
         )?;
-        if !checkpoint_wrote_manifest
-            && !change.effects.is_empty()
-            && (is_new_manifest || replaces_epoch)
-        {
-            if replaces_epoch && !is_new_manifest {
-                manifest.advance()?;
-            }
+        if !checkpoint_wrote_manifest && !change.effects.is_empty() && is_new_manifest {
             self.merge_manifest_write(&manifest)?;
         }
         let checkpoint_cursor = manifest
@@ -2107,7 +2017,6 @@ impl Txn<'_> {
             row_id: &local_id,
             field: &change.field,
             kind: change.kind,
-            epoch: change.epoch,
         };
         let wrote_import_group = self.import_pull_effects(
             field,
@@ -2118,7 +2027,7 @@ impl Txn<'_> {
             &pending,
         )?;
         if !wrote_import_group
-            && ((!checkpoint_wrote_manifest && (is_new_manifest || replaces_epoch))
+            && ((!checkpoint_wrote_manifest && is_new_manifest)
                 || accepted_cursor_changed
                 || held_changed)
         {
@@ -2136,8 +2045,8 @@ impl Txn<'_> {
         {
             self.merge_manifest_write(&manifest)?;
         }
-        if is_new_manifest || replaces_epoch {
-            self.pull_lineage(change, &local_id, epoch, manifest.epoch)?;
+        if is_new_manifest {
+            self.pull_lineage(change, &local_id)?;
         }
         let bytes = materialized.frame_bytes();
         self.hydrated_field_stage(&manifest, materialized, bytes)?;
@@ -2147,8 +2056,7 @@ impl Txn<'_> {
         // A page that only placed this replica's own effects at their server cursors, or moved
         // the observed tail, changed nothing a reader can see; reporting it would have every
         // open editor re-read a field that reads the same.
-        if !wrote_import_group && !checkpoint_wrote_manifest && !is_new_manifest && !replaces_epoch
-        {
+        if !wrote_import_group && !checkpoint_wrote_manifest && !is_new_manifest {
             return Ok(None);
         }
         Ok(self

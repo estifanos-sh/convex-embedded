@@ -12,7 +12,6 @@ fn author(counter: u64, observed: author::Observed) -> Author {
             lineage: [0; 32],
             actor: [0x11; 16],
             counter,
-            epoch: 1,
             context_root: [0x22; 32],
             witness: merge::witness::Witness::default(),
         },
@@ -50,9 +49,7 @@ fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
     let position = first
         .position_capture(Some(&sequence), None, 0, PositionAffinity::Left)
         .expect("position");
-    let encoded = position
-        .encode_token([0x55; 32], 7)
-        .expect("position token");
+    let encoded = position.encode_token([0x55; 32]).expect("position token");
     let decoded = PositionTokenValue::decode(&encoded).expect("encoded position token");
     assert_eq!(decoded.affinity, PositionAffinity::Left);
     assert_eq!(decoded.anchor, PositionAnchor::Start);

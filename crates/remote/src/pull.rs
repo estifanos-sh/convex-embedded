@@ -3,7 +3,7 @@ use serde_json::{json, Value as JsonValue};
 use storage::{MergeFieldKind, RowChange, RowChangeOp};
 
 use crate::{
-    codec::{self, Bytes, Cursor, Index, Integral, Present, Text},
+    codec::{self, Bytes, Cursor, Index, Present, Text},
     push::RuntimeWireIdentity,
     sync::Value,
     ConvexArgs, RemoteError, RemoteResult,
@@ -94,7 +94,7 @@ impl TryFrom<PullChangeWire> for PullChange {
 }
 
 /// One field's manifest as a pull carries it. A `lazy` entry is a field the query did not
-/// disclose: epoch and kind alone, so a replica can hold the field, with no checkpoint, cursor,
+/// disclose: its kind alone, so a replica can hold the field, with no checkpoint, cursor,
 /// or recent effects.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "PullMergeWire")]
@@ -103,7 +103,6 @@ pub struct PullMerge {
     pub id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub epoch: i64,
     pub lineage: [u8; 32],
     pub lazy: bool,
     pub checkpoint: Option<PullCheckpoint>,
@@ -118,8 +117,6 @@ struct PullMergeWire {
     row_id: String,
     field: String,
     kind: MergeFieldKind,
-    #[serde(deserialize_with = "Integral::decode")]
-    epoch: i64,
     lineage: String,
     #[serde(default)]
     lazy: Option<bool>,
@@ -186,7 +183,6 @@ impl TryFrom<PullMergeWire> for PullMerge {
             id: wire.row_id,
             field: wire.field,
             kind: wire.kind,
-            epoch: wire.epoch,
             lineage,
             lazy,
             checkpoint: wire.checkpoint,
@@ -226,8 +222,6 @@ pub struct PullEffect {
 #[serde(rename_all = "camelCase")]
 pub struct PullCheckpoint {
     pub id: String,
-    #[serde(deserialize_with = "Integral::decode")]
-    pub epoch: i64,
     #[serde(default, deserialize_with = "Cursor::decode")]
     pub through_cursor: Option<String>,
     #[serde(deserialize_with = "Index::decode")]
@@ -394,7 +388,6 @@ pub fn checkpoint_args(
     row_id: &str,
     field: &str,
     checkpoint_id: &str,
-    epoch: i64,
     cursor: Option<&str>,
 ) -> RemoteResult<ConvexArgs> {
     request(
@@ -407,16 +400,11 @@ pub fn checkpoint_args(
             ("rowId", json!(row_id)),
             ("field", json!(field)),
             ("checkpointId", json!(checkpoint_id)),
-            ("epoch", json!(epoch)),
             ("cursor", json!(cursor)),
         ],
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one argument per field of the flat record the caller passes"
-)]
 pub fn causal_args(
     runtime: &RuntimeWireIdentity,
     pull_fn: &str,
@@ -424,7 +412,6 @@ pub fn causal_args(
     table: &str,
     row_id: &str,
     field: &str,
-    epoch: i64,
     cursor: Option<&str>,
 ) -> RemoteResult<ConvexArgs> {
     request(
@@ -436,7 +423,6 @@ pub fn causal_args(
             ("table", json!(table)),
             ("rowId", json!(row_id)),
             ("field", json!(field)),
-            ("epoch", json!(epoch)),
             ("cursor", json!(cursor)),
         ],
     )
