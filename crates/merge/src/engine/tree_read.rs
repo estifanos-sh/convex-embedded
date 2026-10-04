@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 use super::MaterializedTreeEntry;
 use crate::token::PositionAffinity;
@@ -21,10 +21,10 @@ impl TreeRead {
         entries: Vec<MaterializedTreeEntry>,
         order: HashMap<Option<&str>, Vec<(&str, bool)>>,
     ) -> Self {
-        let mut nodes = HashMap::new();
+        let mut nodes = HashMap::default();
         let rendered = entries.iter().map(|entry| entry.node_id.clone()).collect();
         let mut roots = Vec::new();
-        let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut children: HashMap<String, Vec<usize>> = HashMap::default();
         for (index, entry) in entries.iter().enumerate() {
             if let Some(node) = entry.production_node_id {
                 nodes.insert(node, index);
@@ -34,11 +34,11 @@ impl TreeRead {
                 None => roots.push(index),
             }
         }
-        let mut root_positions = HashMap::new();
-        let mut positions = HashMap::new();
+        let mut root_positions = HashMap::default();
+        let mut positions = HashMap::default();
         for (parent, placements) in order {
             let mut before = 0;
-            let mut indexed = HashMap::new();
+            let mut indexed = HashMap::default();
             for (id, visible) in placements {
                 indexed.entry(id.to_owned()).or_insert((before, visible));
                 before += usize::from(visible);

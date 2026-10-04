@@ -12,8 +12,8 @@
 //! walk repeats until no loop remains. Every operation and position is kept, so a losing move
 //! stays addressable by later operations instead of the last arrival winning.
 
+use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value};
@@ -55,9 +55,9 @@ pub(super) struct TreeState {
     rendered: OnceLock<Arc<TreeRead>>,
     pub membership: Membership,
     /// Each node's placements, and how many inserts introduce and retractions take out each node.
-    nodes: imbl::HashMap<Arc<str>, super::contributions::Contributions>,
-    introduced: imbl::HashMap<Arc<str>, usize>,
-    retracted: imbl::HashMap<Arc<str>, usize>,
+    nodes: crate::hash::PersistentMap<Arc<str>, super::contributions::Contributions>,
+    introduced: crate::hash::PersistentMap<Arc<str>, usize>,
+    retracted: crate::hash::PersistentMap<Arc<str>, usize>,
     /// Placements and nodes a read walked, so cost gates count work rather than time.
     #[cfg(any(test, feature = "testkit"))]
     pub work: Arc<std::sync::atomic::AtomicUsize>,
@@ -189,7 +189,7 @@ impl TreeState {
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn remove(&mut self, op: &OpRef) {
         if self.operations.remove(&op.priority()).is_some() {
-            let count = |counts: &mut imbl::HashMap<Arc<str>, usize>, node: &str| {
+            let count = |counts: &mut crate::hash::PersistentMap<Arc<str>, usize>, node: &str| {
                 if let Some(count) = counts.get_mut(node) {
                     *count = count.saturating_sub(1);
                     if *count == 0 {
@@ -273,7 +273,7 @@ impl TreeState {
 
     pub(super) fn observe(&self) -> Value {
         let topology = self.topology();
-        let mut built = HashMap::<&str, Value>::new();
+        let mut built = HashMap::<&str, Value>::default();
         let mut pending: Vec<_> = topology
             .roots
             .iter()
@@ -324,7 +324,7 @@ impl TreeState {
     /// topology per question would cost the tree its square.
     fn materialized(&self) -> HashSet<Arc<str>> {
         let topology = self.topology();
-        let mut ids = HashSet::new();
+        let mut ids = HashSet::default();
         let mut pending = topology.roots;
         while let Some(node) = pending.pop() {
             if let Some(op) = topology.inserts.get(node) {
@@ -386,8 +386,8 @@ impl TreeState {
     /// and a placement the cycle law refused. Read off membership while it stands, else off the
     /// derived topology, so the two agree with the component's layout either way.
     pub(super) fn discarded(&self) -> Vec<(&OpRef, Discard)> {
-        let mut inserts = HashSet::<&str>::new();
-        let mut removed = HashSet::<&str>::new();
+        let mut inserts = HashSet::<&str>::default();
+        let mut removed = HashSet::<&str>::default();
         for op in self.operations.values() {
             match op.operation() {
                 Operation::TreeInsert { node_id, .. } => {
@@ -510,8 +510,8 @@ impl TreeState {
 
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     fn topology_counted(&self, visits: &mut usize) -> Topology<'_> {
-        let mut inserts = HashMap::<&str, &OpRef>::new();
-        let mut removed = HashSet::<&str>::new();
+        let mut inserts = HashMap::<&str, &OpRef>::default();
+        let mut removed = HashSet::<&str>::default();
         for op in self.operations.values() {
             match op.operation() {
                 Operation::TreeInsert { node_id, .. } => {
@@ -528,8 +528,8 @@ impl TreeState {
         // A placement for a node no insert introduced is not a candidate and anchors nothing: a
         // tree gap is identified by its parent as well as its anchor, so an unknown parent takes
         // its placements out of every rendered gap with it.
-        let mut candidates = HashMap::<&str, Vec<&OpRef>>::new();
-        let mut by_gap = HashMap::<(Option<&str>, Option<&str>), Vec<&OpRef>>::new();
+        let mut candidates = HashMap::<&str, Vec<&OpRef>>::default();
+        let mut by_gap = HashMap::<(Option<&str>, Option<&str>), Vec<&OpRef>>::default();
         for op in self.operations.values() {
             let node_id = match op.operation() {
                 Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
@@ -561,7 +561,7 @@ impl TreeState {
                 .and_then(|items| items.get(*indexes.get(node).unwrap_or(&0)))
                 .copied()
         };
-        let mut hidden_nodes = HashMap::<&str, bool>::new();
+        let mut hidden_nodes = HashMap::<&str, bool>::default();
         for node in &nodes {
             let mut path = Vec::new();
             let mut cursor = Some(*node);
@@ -581,7 +581,7 @@ impl TreeState {
         }
         let hidden = |node: &str| hidden_nodes.get(node).copied().unwrap_or(false);
 
-        let mut children = HashMap::new();
+        let mut children = HashMap::default();
         for parent in &nodes {
             let mut ordered = Vec::new();
             order(Some(parent), &by_gap, &selected, &hidden, &mut ordered);
@@ -590,7 +590,7 @@ impl TreeState {
         let mut roots = Vec::new();
         order(None, &by_gap, &selected, &hidden, &mut roots);
 
-        let mut placement_order = HashMap::new();
+        let mut placement_order = HashMap::default();
         for parent in nodes.iter().copied().map(Some).chain([None]) {
             let mut ordered = Vec::new();
             order_all(parent, &by_gap, &selected, &hidden, &mut ordered);
@@ -666,8 +666,8 @@ fn resolve_cycles<'a>(
         .map(|(index, node)| (*node, index))
         .collect();
     let mut forest = CycleForest::new(nodes.len());
-    let mut indexes = HashMap::new();
-    let mut rejected = HashMap::<&str, usize>::new();
+    let mut indexes = HashMap::default();
+    let mut rejected = HashMap::<&str, usize>::default();
     for op in operations.values().rev() {
         let node = match op.operation() {
             Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
@@ -716,7 +716,7 @@ fn order<'a>(
         /// This placement's chain is finished, so it stops being on the path.
         Leave(&'a str),
     }
-    let mut visiting = HashSet::<&str>::new();
+    let mut visiting = HashSet::<&str>::default();
     let mut pending = vec![Step::Children(None, 0)];
     while let Some(step) = pending.pop() {
         match step {
@@ -758,7 +758,7 @@ fn order_all<'a>(
         Children(Option<&'a str>, usize),
         Leave(&'a str),
     }
-    let mut visiting = HashSet::<&str>::new();
+    let mut visiting = HashSet::<&str>::default();
     let mut pending = vec![Step::Children(None, 0)];
     while let Some(step) = pending.pop() {
         match step {

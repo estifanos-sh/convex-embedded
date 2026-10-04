@@ -18,8 +18,9 @@
 //! move before its node's insert — falls back to the derived topology until the next activity
 //! change rebuilds this.
 
+use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use super::super::order::{Chunk, Item, Order};
@@ -127,7 +128,7 @@ impl Journal {
             return None;
         }
         let from = usize::try_from(mark.at - self.start).ok()?;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         Some(
             self.notes[from..]
                 .iter()
@@ -211,7 +212,7 @@ pub(super) enum Parent {
 #[derive(Clone, Default)]
 pub(super) struct Siblings {
     pub(super) order: Order<Placed>,
-    locations: imbl::HashMap<Arc<str>, u128>,
+    locations: crate::hash::PersistentMap<Arc<str>, u128>,
 }
 
 #[derive(Clone)]
@@ -385,7 +386,7 @@ impl Membership {
         if !self.fallen {
             self.fallen = true;
             self.derived = OnceLock::from(std::mem::take(&mut self.visible));
-            self.siblings = HashMap::new();
+            self.siblings = HashMap::default();
             self.journal.restart();
         }
     }
@@ -941,7 +942,7 @@ impl Membership {
                 .collect();
             edges.sort_by(|left, right| right.0.cmp(&left.0));
             let mut forest = CycleForest::new(nodes.len());
-            let mut selection = HashMap::<usize, Priority>::new();
+            let mut selection = HashMap::<usize, Priority>::default();
             let mut joined = BTreeSet::new();
             let mut visits = 0;
             for (priority, node, parent) in edges {
@@ -978,7 +979,7 @@ impl Membership {
     fn trees(&self, roots: &BTreeSet<usize>) -> Vec<usize> {
         let mut nodes = Vec::new();
         let mut pending: Vec<usize> = roots.iter().copied().collect();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(node) = pending.pop() {
             if !seen.insert(node) {
                 continue;

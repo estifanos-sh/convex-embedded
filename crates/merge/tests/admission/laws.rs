@@ -346,7 +346,7 @@ fn a_tree_anchor_sits_under_the_parent_its_placement_names() {
 fn a_leaf_naming_a_later_frame_of_the_update_is_a_cycle_before_a_self_leaf() {
     use hegel::{generators as gs, Hegel, TestCase};
     use merge::engine::Later;
-    use std::collections::HashMap;
+    use merge::hash::HashMap;
     Hegel::new(|tc: TestCase| {
         let count = tc.draw(gs::integers::<u8>().min_value(2).max_value(6));
         let actors: Vec<[u8; 16]> = (1..=count).map(|at| [at; 16]).collect();

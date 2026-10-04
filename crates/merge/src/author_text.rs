@@ -1,7 +1,7 @@
 //! A text container as an author sees it: every scalar ever placed, in order, retracted ones
 //! included, and which of them are retracted.
 
-use imbl::HashSet as PersistentSet;
+use crate::hash::PersistentSet;
 
 use crate::author::RawScalar;
 use crate::author_order::AuthorOrder;

@@ -333,8 +333,16 @@ fn every_authoring_verb_costs_its_edit_not_ten_times_the_field() {
         let values = tc.draw(gs::vecs(gs::text().max_size(24)).min_size(1).max_size(8));
         let again = tc.draw(gs::integers::<u8>());
         case += 1;
+        // Each store draws its actors from one seed and hashes under the fixed key, so the shape
+        // its maps take, and the allocations counted here, are the same on every run but for one
+        // allocation of about 700 bytes that can land in either of two adjacent edits.
+        merge::hash::fix(true);
+        storage::testkit::actors(Some(u64::try_from(case).expect("case")));
         let small = authored(&filled(case, 1_000, &values, again), 1_000);
+        storage::testkit::actors(Some(u64::try_from(case).expect("case")));
         let large = authored(&filled(case, 10_000, &values, again), 10_000);
+        storage::testkit::actors(None);
+        merge::hash::fix(false);
         for ((name, one), (_, ten)) in small.iter().zip(&large) {
             eprintln!("AUTHOR {name} x1={one:?} x10={ten:?}");
             assert!(

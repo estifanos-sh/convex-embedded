@@ -13,7 +13,7 @@
 
 use crate::protocol;
 
-use std::collections::{HashMap, HashSet};
+use merge::hash::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -93,7 +93,7 @@ fn closure(scenario: &Scenario, dependencies: &[String]) -> Vec<String> {
         .iter()
         .map(|group| (group.id.as_str(), group))
         .collect();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::default();
     let mut pending: Vec<String> = dependencies.to_vec();
     while let Some(id) = pending.pop() {
         if !seen.insert(id.clone()) {
@@ -198,7 +198,7 @@ impl Builder {
                 prefixes: Vec::new(),
                 expected: Value::Null,
             },
-            counters: HashMap::new(),
+            counters: HashMap::default(),
             dynamics: 0,
             rng: Rng(seed | 1),
             text_only: false,
@@ -370,7 +370,7 @@ impl Builder {
         let mut run: Vec<String> = Vec::new();
         // A retraction earlier in the same group is already in the author's view, so a later mark
         // in that group cannot name what it removed.
-        let mut spent: HashSet<String> = HashSet::new();
+        let mut spent: HashSet<String> = HashSet::default();
         for ordinal in 0..count {
             let op_id = format!("{id}:{ordinal}");
             operations.push(self.operation(op_id, view, &mut run, &mut spent));

@@ -8,7 +8,7 @@
 //! within their field: a version that changes one leaf writes that leaf, its interior page and a
 //! root, and the pages the superseded root named and the new one does not are deleted with it.
 
-use std::collections::HashMap;
+use merge::hash::HashMap;
 
 use super::{StorageError, Txn};
 use crate::field::{changes, Located, MergeField, PageStore, TextRoot};
@@ -227,7 +227,7 @@ impl Txn<'_> {
                     && doc.projected_at() == Some(*version)
             });
         let store = StoredPages::new(self, manifest, text);
-        let mut pages = HashMap::new();
+        let mut pages = HashMap::default();
         let mut located = Located::default();
         let mut full = true;
         let mut changed = None;

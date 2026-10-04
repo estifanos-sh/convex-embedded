@@ -3,9 +3,10 @@
 //! Each one answers three questions in time proportional to the change rather than the history —
 //! what does one more operation do, what does taking one back do, and what does the container hold
 //! now.
+use crate::hash::HashSet;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
@@ -154,12 +155,12 @@ fn parse_delta(delta: &str) -> BigInt {
 /// map's are, so a write on a forked engine copies what it touches.
 #[derive(Default, Clone)]
 pub(super) struct SetState {
-    adds: imbl::HashMap<String, OpRef>,
-    retracts: imbl::HashMap<String, Vec<String>>,
-    covered: imbl::HashMap<String, usize>,
+    adds: crate::hash::PersistentMap<String, OpRef>,
+    retracts: crate::hash::PersistentMap<String, Vec<String>>,
+    covered: crate::hash::PersistentMap<String, usize>,
     /// The retractions covering each contribution, so a concurrent author's view of one is
     /// answered by asking which of them it had seen.
-    coverers: imbl::HashMap<String, Vec<OpRef>>,
+    coverers: crate::hash::PersistentMap<String, Vec<OpRef>>,
     live: imbl::OrdMap<String, BTreeSet<String>>,
     /// Every contribution by value, covered or not.
     held: imbl::OrdMap<String, BTreeSet<String>>,
@@ -377,11 +378,11 @@ fn edit(entry: &mut KeyEntry, moved: &mut HashSet<Arc<str>>, edit: impl FnOnce(&
 /// copies the path to what it touches rather than every key the map has ever held.
 #[derive(Default, Clone)]
 pub(super) struct MapState {
-    assigns: imbl::HashMap<String, (String, Priority)>,
+    assigns: crate::hash::PersistentMap<String, (String, Priority)>,
     keys: imbl::OrdMap<String, KeyEntry>,
-    retracts: imbl::HashMap<String, Vec<String>>,
-    covered: imbl::HashMap<String, usize>,
-    coverers: imbl::HashMap<String, Vec<OpRef>>,
+    retracts: crate::hash::PersistentMap<String, Vec<String>>,
+    covered: crate::hash::PersistentMap<String, usize>,
+    coverers: crate::hash::PersistentMap<String, Vec<OpRef>>,
     /// Assignments whose winning flipped since activation last asked.
     moved: HashSet<Arc<str>>,
 }

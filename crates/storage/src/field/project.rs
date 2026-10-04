@@ -11,9 +11,9 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use merge::hash::HashSet;
 use rustc_hash::FxHashSet;
 use serde_json::{json, Map as JsonMap, Number as JsonNumber, Value as JsonValue};
-use std::collections::HashSet;
 
 use crate::error::StorageError;
 
@@ -119,7 +119,7 @@ pub(crate) fn project_container(
 /// Every text container the shape declares rich, found by walking the table from `root` beside
 /// the shape: a map's keys, a list's elements and a tree's nodes each carry their own.
 fn rich_texts(table: &JsonValue, root: &str, shape: &JsonValue) -> HashSet<String> {
-    let mut rich = HashSet::new();
+    let mut rich = HashSet::default();
     let mut pending = vec![(root.to_owned(), shape)];
     while let Some((id, shape)) = pending.pop() {
         let Some(observed) = table.get(id.as_str()) else {
@@ -463,7 +463,7 @@ impl Projector<'_> {
     /// A rich text's marks as `{ from, to, key, value }` runs over character offsets: the
     /// scalars one key holds one value on, consecutively, in order of `from` then `key`.
     fn marks(&mut self, observed: &JsonValue, depth: usize) -> Result<JsonValue, StorageError> {
-        let at: std::collections::HashMap<&str, usize> = observed
+        let at: merge::hash::HashMap<&str, usize> = observed
             .get("scalars")
             .and_then(JsonValue::as_array)
             .map_or_default(Vec::as_slice)

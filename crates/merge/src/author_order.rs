@@ -4,7 +4,9 @@
 
 use std::hash::Hash;
 
-use imbl::{HashMap as PersistentMap, OrdMap as PersistentOrdMap};
+use imbl::OrdMap as PersistentOrdMap;
+
+use crate::hash::PersistentMap;
 
 use crate::author::visit;
 use crate::engine::order::{Chunk, Item, Order, CHUNK_MAX};
@@ -126,7 +128,7 @@ impl<K: Located> Default for AuthorOrder<K> {
     fn default() -> Self {
         Self {
             order: Order::default(),
-            locations: PersistentMap::new(),
+            locations: PersistentMap::default(),
         }
     }
 }

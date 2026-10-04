@@ -75,7 +75,7 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
                 let read = state.read();
                 for (parent, order) in &topology.placement_order {
                     let mut before = 0;
-                    let mut checked = std::collections::HashSet::new();
+                    let mut checked = merge::hash::HashSet::default();
                     for (anchor, visible) in order {
                         if checked.insert(anchor) {
                             assert_eq!(

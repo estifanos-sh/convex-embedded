@@ -9,7 +9,7 @@
 //! engine sees one vocabulary whichever side fed it. The actor is the raw 16 bytes as hex, which is
 //! what makes the two spellings the same string for the same identity.
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 use base64::Engine as _;
 
@@ -381,7 +381,7 @@ fn derive_container_owners(operations: &mut [Operation]) {
     {
         return;
     }
-    let mut published: HashMap<String, (usize, ContainerOwner)> = HashMap::new();
+    let mut published: HashMap<String, (usize, ContainerOwner)> = HashMap::default();
     for operation in operations.iter() {
         if let Some(value) = operation_value(operation) {
             publications_in(value, operation.id(), None, &mut published);

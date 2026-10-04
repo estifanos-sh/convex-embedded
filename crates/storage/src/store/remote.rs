@@ -606,7 +606,7 @@ impl Txn<'_> {
         admit_effect: &[bool],
         manifest: &mut crate::types::MergeFieldManifest,
         materialized: &mut crate::field::MergeField,
-        pending: &std::collections::HashSet<String>,
+        pending: &merge::hash::HashSet<String>,
     ) -> Result<bool, StorageError> {
         let mut wrote_import_group = false;
         for effect in change

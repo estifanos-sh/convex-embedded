@@ -12,7 +12,7 @@ doctest = false
 
 [features]
 # Seeding hooks for the binding crates' tests; enabled only by their dev-dependencies.
-testkit = ["lsm/testkit"]
+testkit = ["lsm/testkit", "merge/testkit"]
 
 [dependencies]
 base64 = { workspace = true }

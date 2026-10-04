@@ -454,8 +454,8 @@ impl Txn<'_> {
     pub(super) fn merge_pending_group_ids(
         &self,
         manifest: &crate::types::MergeFieldManifest,
-    ) -> Result<std::collections::HashSet<String>, StorageError> {
-        let mut ids = std::collections::HashSet::new();
+    ) -> Result<merge::hash::HashSet<String>, StorageError> {
+        let mut ids = merge::hash::HashSet::default();
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.effects_pending(

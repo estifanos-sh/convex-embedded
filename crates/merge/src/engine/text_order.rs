@@ -1,6 +1,9 @@
-use std::{collections::HashSet, sync::Arc};
+use crate::hash::HashSet;
+use std::sync::Arc;
 
-use imbl::{HashMap as PersistentMap, HashSet as PersistentSet, OrdMap as PersistentOrdMap};
+use imbl::OrdMap as PersistentOrdMap;
+
+use crate::hash::{PersistentMap, PersistentSet};
 
 use super::{
     order::{Chunk, Cursor, Item, Order},
@@ -61,7 +64,7 @@ impl TextOrder {
                 segment,
             })
             .collect::<Vec<_>>();
-        let mut locations = PersistentMap::new();
+        let mut locations = PersistentMap::default();
         let written = &mut self.written;
         self.order.replace(&entries, &mut |chunk| {
             Self::index(&mut locations, written, chunk);
@@ -487,7 +490,7 @@ impl TextSegment {
 mod tests {
     use std::{sync::Arc, time::Instant};
 
-    use imbl::{HashMap, HashSet};
+    use crate::hash::{PersistentMap as HashMap, PersistentSet as HashSet};
 
     use super::{Item as _, ScalarKey, TextOrder, TextSegment, CHUNK_MAX};
 
@@ -506,7 +509,7 @@ mod tests {
                 .into_iter()
                 .collect();
             let mut order = TextOrder::default();
-            order.replace(&segments, &visible, &HashMap::new());
+            order.replace(&segments, &visible, &HashMap::default());
             let mut position = order.position(0);
             assert_eq!(
                 order.next(&mut position).unwrap().insert.as_ref(),
@@ -568,7 +571,7 @@ mod tests {
             },
         ]);
         let mut order = TextOrder::default();
-        order.replace(&segments, &HashSet::new(), &HashMap::new());
+        order.replace(&segments, &HashSet::default(), &HashMap::default());
         for index in 0..CHUNK_MAX * 3 {
             let key = ScalarKey {
                 insert: Arc::from(format!("chain:{index}")),
@@ -677,7 +680,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut order = TextOrder::default();
-        order.replace(&segments, &HashSet::new(), &HashMap::new());
+        order.replace(&segments, &HashSet::default(), &HashMap::default());
         let predecessor = middle.then(|| ScalarKey {
             insert: Arc::clone(&segments[base / 2].insert),
             offset: 0,
@@ -693,8 +696,8 @@ mod tests {
                     last: 0,
                     depth: 0,
                 },
-                &HashSet::new(),
-                &HashMap::new(),
+                &HashSet::default(),
+                &HashMap::default(),
             );
         }
         (started.elapsed().as_micros(), relabeled)
@@ -710,7 +713,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut order = TextOrder::default();
-        order.replace(&segments, &HashSet::new(), &HashMap::new());
+        order.replace(&segments, &HashSet::default(), &HashMap::default());
         let mut predecessor = ScalarKey {
             insert: Arc::clone(&segments[base / 2].insert),
             offset: 0,
@@ -727,8 +730,8 @@ mod tests {
                     last: 0,
                     depth: 0,
                 },
-                &HashSet::new(),
-                &HashMap::new(),
+                &HashSet::default(),
+                &HashMap::default(),
             );
             total += spread;
             widest = widest.max(spread);
@@ -785,7 +788,7 @@ mod tests {
     #[test]
     fn heavy_runs_split_by_weight_and_walk_across_chunks() {
         let mut order = TextOrder::default();
-        let mut visible = HashSet::new();
+        let mut visible = HashSet::default();
         let mut previous: Option<ScalarKey> = None;
         let runs = 12;
         for index in 0..runs {
@@ -800,7 +803,7 @@ mod tests {
                     depth: index,
                 },
                 &visible,
-                &HashMap::new(),
+                &HashMap::default(),
             );
             previous = Some(ScalarKey {
                 insert,

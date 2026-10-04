@@ -1,6 +1,6 @@
 //! An author source held in memory: what a test says the field holds, container by container.
 
-use std::collections::HashMap;
+use merge::hash::HashMap;
 
 use merge::{
     protocol::ContainerKind, AuthorSequence, AuthorSource, AuthorText, AuthorTree, RawPosition,

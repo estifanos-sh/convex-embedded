@@ -11,7 +11,7 @@
 //! the grouping of every other chunk stays where it was. A read from rank `start` walks root →
 //! interior → leaf, skipping whole interiors, chunks and leaves by their counts.
 
-use std::collections::{HashMap, HashSet};
+use merge::hash::{HashMap, HashSet};
 
 use merge::engine::{MaterializedTextMark, MaterializedTextScalar};
 use merge::protocol::CanonicalValue;
@@ -492,8 +492,8 @@ impl TextRoot {
             .collect::<Vec<_>>();
         Self::assemble(
             &chunks,
-            &HashMap::new(),
-            &HashMap::<PageDigest, Vec<u8>>::new(),
+            &HashMap::default(),
+            &HashMap::<PageDigest, Vec<u8>>::default(),
             scalars,
             &mut Pages { written: pages },
             located,
@@ -511,7 +511,7 @@ impl TextRoot {
         pages: &mut HashMap<PageDigest, Vec<u8>>,
         located: &mut Located,
     ) -> Result<Self, StorageError> {
-        let mut held = HashMap::new();
+        let mut held = HashMap::default();
         for interior in &previous.interiors {
             for entry in fetch::<Entry>(store, &interior.digest)? {
                 located
@@ -531,7 +531,7 @@ impl TextRoot {
         let current = chunks
             .iter()
             .map(|(label, _, _)| format!("{label:032x}"))
-            .collect::<std::collections::HashSet<_>>();
+            .collect::<merge::hash::HashSet<_>>();
         located
             .dropped
             .extend(held.into_keys().filter(|label| !current.contains(label)));
@@ -758,8 +758,8 @@ impl TextRoot {
                 .map(|child| child.digest.clone())
                 .collect()
         };
-        let mut entries = HashSet::new();
-        let mut leaves = HashSet::new();
+        let mut entries = HashSet::default();
+        let mut leaves = HashSet::default();
         for interior in changed(self, previous) {
             for entry in fetch::<Entry>(new, &interior)? {
                 for leaf in fetch::<Child>(new, &entry.digest)? {

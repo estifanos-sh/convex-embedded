@@ -5,7 +5,6 @@
 //! production copy and a reviewed copy that could drift apart.
 
 #![forbid(unsafe_code)]
-
 mod author;
 mod author_history;
 mod author_order;
@@ -17,6 +16,7 @@ pub mod change;
 pub mod checkpoint;
 mod encode;
 pub mod engine;
+pub mod hash;
 pub mod hashing;
 mod identity;
 pub mod image;

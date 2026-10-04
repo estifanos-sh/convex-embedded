@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use imbl::{HashMap as PersistentMap, OrdMap as PersistentOrdMap, Vector as PersistentVector};
+use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
+
+use crate::hash::PersistentMap;
 
 use super::{
     text::{MarkWindow, ScalarKey},

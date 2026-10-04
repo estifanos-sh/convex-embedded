@@ -5,8 +5,9 @@
 //! renders only the operations whose container references all resolve. Collapsing them would make
 //! activation depend on itself.
 
-use imbl::{HashMap as PersistentMap, HashSet as PersistentSet};
-use std::{collections::HashSet, sync::Arc};
+use crate::hash::HashSet;
+use crate::hash::{PersistentMap, PersistentSet};
+use std::sync::Arc;
 
 use super::{
     referenced_containers, CreateRecord, Engine, KindState, MarkWindow, OpKey, OpRef, Operation,
@@ -123,7 +124,7 @@ impl Engine {
             .map(|container| (container, false))
             .collect();
         self.activity_dirty.clear();
-        let mut evaluated: HashSet<String> = HashSet::new();
+        let mut evaluated: HashSet<String> = HashSet::default();
         let mut changed: Vec<String> = Vec::new();
         while let Some((container, flipped_below)) = pending.pop() {
             if evaluated.contains(&container) {

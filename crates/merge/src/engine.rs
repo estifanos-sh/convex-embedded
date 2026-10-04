@@ -10,12 +10,12 @@
 //! to one answer under every delivery order of a drawn history, and the package's
 //! `tests/storage/hegel-parity.ts` to the TypeScript engine's answer.
 
-use std::{cmp::Ordering, collections::HashSet, fmt, sync::Arc};
+use crate::hash::HashSet;
+use std::{cmp::Ordering, fmt, sync::Arc};
 
-use imbl::{
-    HashMap as PersistentMap, HashSet as PersistentSet, OrdSet as PersistentOrdSet,
-    Vector as PersistentVector,
-};
+use imbl::{OrdSet as PersistentOrdSet, Vector as PersistentVector};
+
+use crate::hash::{PersistentMap, PersistentSet};
 use serde_json::Value;
 
 use crate::protocol::{
@@ -473,37 +473,37 @@ impl Engine {
                 .iter()
                 .map(|container| (container.id.clone(), container.kind))
                 .collect(),
-            withheld: PersistentMap::new(),
-            blocked: PersistentMap::new(),
-            waiters: PersistentMap::new(),
-            resolved: PersistentMap::new(),
-            trusted: PersistentSet::new(),
+            withheld: PersistentMap::default(),
+            blocked: PersistentMap::default(),
+            waiters: PersistentMap::default(),
+            resolved: PersistentMap::default(),
+            trusted: PersistentSet::default(),
             context: ContextClock::new(epoch.parse().unwrap_or(0)),
             ready: Vec::new(),
-            reachable: PersistentMap::new(),
+            reachable: PersistentMap::default(),
             order: PersistentVector::new(),
             symbolic_names: false,
-            coverage: PersistentMap::new(),
-            windows: PersistentMap::new(),
-            skipped: PersistentMap::new(),
-            slots: PersistentMap::new(),
-            creates: PersistentMap::new(),
-            container_names: PersistentMap::new(),
-            op_container: PersistentMap::new(),
-            references: PersistentMap::new(),
-            active: PersistentSet::new(),
-            owned: PersistentMap::new(),
-            created_by: PersistentMap::new(),
-            uncreated: PersistentMap::new(),
+            coverage: PersistentMap::default(),
+            windows: PersistentMap::default(),
+            skipped: PersistentMap::default(),
+            slots: PersistentMap::default(),
+            creates: PersistentMap::default(),
+            container_names: PersistentMap::default(),
+            op_container: PersistentMap::default(),
+            references: PersistentMap::default(),
+            active: PersistentSet::default(),
+            owned: PersistentMap::default(),
+            created_by: PersistentMap::default(),
+            uncreated: PersistentMap::default(),
             #[cfg(feature = "testkit")]
             activation_visits: Arc::default(),
-            activity_dirty: PersistentSet::new(),
-            admitted: PersistentSet::new(),
-            rendered: PersistentSet::new(),
+            activity_dirty: PersistentSet::default(),
+            admitted: PersistentSet::default(),
+            rendered: PersistentSet::default(),
             chain_intact: true,
             chain_last: None,
             actors: PersistentOrdSet::new(),
-            refused: PersistentMap::new(),
+            refused: PersistentMap::default(),
             #[cfg(any(test, feature = "testkit"))]
             examined: std::cell::Cell::new(0),
         };

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use merge::hash::HashMap;
 
 use merge::checkpoint::CausalScope;
 use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry, TextMarkAffinity};
@@ -788,7 +788,7 @@ impl MergeFieldDraft {
         Self {
             scope,
             inner,
-            positions: HashMap::new(),
+            positions: HashMap::default(),
         }
     }
 

@@ -1,7 +1,7 @@
 //! A tree container as an author sees it: its nodes, the order of placements under each parent,
 //! superseded ones included, the node each placement stands for, and each node's current one.
 
-use imbl::{HashMap as PersistentMap, HashSet as PersistentSet};
+use crate::hash::{PersistentMap, PersistentSet};
 
 use crate::author::RawPosition;
 use crate::author_order::AuthorOrder;

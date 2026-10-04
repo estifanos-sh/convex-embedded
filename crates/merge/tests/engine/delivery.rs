@@ -407,7 +407,7 @@ fn activation_agrees_with_the_rendered_tree_under_random_editing() {
             group.actor_id = actors[actor].to_owned();
             engine.deliver(&group).expect("group delivers");
             groups.push(group);
-            let rendered: std::collections::HashSet<String> = engine
+            let rendered: merge::hash::HashSet<String> = engine
                 .materialized()
                 .tree("tree")
                 .unwrap_or_default()

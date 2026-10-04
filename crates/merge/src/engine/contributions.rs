@@ -8,10 +8,9 @@
 
 use std::sync::Arc;
 
-use imbl::{
-    HashMap as PersistentMap, HashSet as PersistentSet, OrdMap as PersistentOrdMap,
-    Vector as PersistentVector,
-};
+use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
+
+use crate::hash::{PersistentMap, PersistentSet};
 
 use super::order::{Chunk, Item, Order};
 use super::{OpKey, OpRef, Priority};
@@ -380,7 +379,8 @@ fn remove(order: &mut Order<Contribution>, priority: &Priority) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, sync::Arc};
+    use crate::hash::HashSet;
+    use std::sync::Arc;
 
     use super::super::{
         state::{CellState, MapState},
@@ -438,7 +438,7 @@ mod tests {
             operations: Vec::new(),
             closure: Closure::Explicit(match &op.group.closure {
                 Closure::Explicit(seen) => seen.clone(),
-                _ => HashSet::new(),
+                _ => HashSet::default(),
             }),
         };
         record.operations.push(Operation::MapAssign {
@@ -584,7 +584,7 @@ mod tests {
                     container_id: String::new(),
                     key: "title".to_owned(),
                 }],
-                closure: Closure::Explicit(HashSet::new()),
+                closure: Closure::Explicit(HashSet::default()),
             }),
             ordinal: 0,
         };

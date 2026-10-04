@@ -1,7 +1,7 @@
 //! A sequence container as an author sees it: every placement in order, superseded ones
 //! included, the element each one places, and the placement that currently holds each element.
 
-use imbl::{HashMap as PersistentMap, HashSet as PersistentSet};
+use crate::hash::{PersistentMap, PersistentSet};
 
 use crate::author::RawPosition;
 use crate::author_order::AuthorOrder;

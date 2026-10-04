@@ -419,8 +419,8 @@ impl ClockTree {
 /// at each depth, so tries that share a stored subtree share its nodes here too.
 #[derive(Default)]
 pub(super) struct Stored<'a> {
-    bodies: std::collections::HashMap<[u8; 32], &'a [u8]>,
-    opened: std::collections::HashMap<([u8; 32], usize), Arc<Node>>,
+    bodies: crate::hash::HashMap<[u8; 32], &'a [u8]>,
+    opened: crate::hash::HashMap<([u8; 32], usize), Arc<Node>>,
     /// Stored nodes opened: the work an install spends on the clock.
     pub(super) visits: usize,
 }

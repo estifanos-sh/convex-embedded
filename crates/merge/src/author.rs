@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::author_order::AuthorOrder;
@@ -225,9 +225,9 @@ impl Author {
             root_kind,
             operations: Vec::new(),
             operation_ids: Vec::new(),
-            containers: HashMap::new(),
-            publications: HashMap::new(),
-            owners: HashMap::new(),
+            containers: HashMap::default(),
+            publications: HashMap::default(),
+            owners: HashMap::default(),
             source,
         })
     }
@@ -721,7 +721,7 @@ impl Author {
         }
         for container in self.publications.keys() {
             let mut at = Some(container);
-            let mut path = HashSet::new();
+            let mut path = HashSet::default();
             while let Some(current) = at {
                 if !path.insert(current) {
                     return Err(EncodeError::OwnershipCycle);

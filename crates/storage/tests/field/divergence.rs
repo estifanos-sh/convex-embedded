@@ -985,7 +985,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
             }
         }
         if device != 1 {
-            let applied: std::collections::HashSet<&str> = body
+            let applied: merge::hash::HashSet<&str> = body
                 .canonical()
                 .map(|group| group.effect_id.as_str())
                 .collect();

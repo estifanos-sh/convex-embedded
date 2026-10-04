@@ -1,5 +1,6 @@
+use crate::hash::{HashMap, HashSet};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
@@ -297,16 +298,16 @@ impl Changes<'_> {
             touched.extend(touched_containers(group));
         }
         let mut kept = ChangeBaseline {
-            activity: HashMap::new(),
-            addresses: HashMap::new(),
-            values: HashMap::new(),
+            activity: HashMap::default(),
+            addresses: HashMap::default(),
+            values: HashMap::default(),
             whole,
             delivery: if whole { Vec::new() } else { groups.to_vec() },
         };
         let mut valued: Vec<String> = touched.iter().cloned().collect();
         if whole {
             kept.keep_containers(engine)?;
-            let mut owned: HashMap<&str, Vec<&str>> = HashMap::new();
+            let mut owned: HashMap<&str, Vec<&str>> = HashMap::default();
             for (id, record) in &engine.creates {
                 if let Some(owner) = engine.op_container.get(&record.owner) {
                     owned.entry(owner).or_default().push(id);
@@ -336,9 +337,9 @@ impl Changes<'_> {
     pub fn whole(&self) -> Result<ChangeBaseline, String> {
         let engine = self.engine;
         let mut kept = ChangeBaseline {
-            activity: HashMap::new(),
-            addresses: HashMap::new(),
-            values: HashMap::new(),
+            activity: HashMap::default(),
+            addresses: HashMap::default(),
+            values: HashMap::default(),
             whole: true,
             delivery: Vec::new(),
         };

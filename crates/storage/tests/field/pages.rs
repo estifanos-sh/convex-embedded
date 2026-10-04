@@ -1,5 +1,5 @@
+use merge::hash::HashMap;
 use std::cell::Cell;
-use std::collections::HashMap;
 
 use merge::engine::MaterializedTextScalar;
 use merge::protocol::{Container, ContainerKind, Group, Operation};
@@ -49,7 +49,7 @@ fn agree(engine: &Engine, container: &str) {
         .text_scalars(container, 0)
         .expect("text is active")
         .collect::<Vec<_>>();
-    let mut pages = HashMap::new();
+    let mut pages = HashMap::default();
     let root = project(engine, container, &mut pages);
     assert_eq!(root.length(), whole.len());
     for start in 0..=whole.len() {
@@ -189,7 +189,7 @@ fn opening_a_paged_text_and_reading_a_page_costs_the_page() {
     let mut rows = Vec::new();
     for size in [4_096, 102_400] {
         let engine = long_text(size);
-        let mut pages = HashMap::new();
+        let mut pages = HashMap::default();
         let root = project(&engine, "text", &mut pages);
         for start in [0, size / 2] {
             let store = Counted {
@@ -236,7 +236,7 @@ fn opening_a_paged_text_and_reading_a_page_costs_the_page() {
 #[test]
 fn a_corrupt_page_is_refused_not_served() {
     let engine = long_text(1_024);
-    let mut pages = HashMap::new();
+    let mut pages = HashMap::default();
     let root = project(&engine, "text", &mut pages);
     let leaf = pages
         .iter()

@@ -1,7 +1,7 @@
 //! A merge field and its paged text projection as the crate's own tests drive them: thin views
 //! over the device types, compiled only under the `testkit` feature.
 
-use std::collections::HashMap;
+use merge::hash::HashMap;
 use std::sync::Arc;
 
 use merge::checkpoint::CausalScope;

@@ -120,7 +120,7 @@ fn across(size: usize, remove: fn(&mut Forest, usize), middle: usize) -> (usize,
     let identities = read
         .list(None, 0)
         .map(|entry| (entry.node_id.clone(), entry.production_node_id.unwrap()))
-        .collect::<std::collections::HashMap<_, _>>();
+        .collect::<merge::hash::HashMap<_, _>>();
     read.work().store(0, std::sync::atomic::Ordering::Relaxed);
     let usage = HEAP
         .measure(|| {

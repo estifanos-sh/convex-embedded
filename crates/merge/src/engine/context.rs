@@ -21,7 +21,9 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 
-use imbl::{HashMap, OrdMap};
+use imbl::OrdMap;
+
+use crate::hash::PersistentMap as HashMap;
 
 use super::clock_tree::ClockTree;
 use crate::checkpoint::{context_digest, ActorClockLeaf, CausalScope, ClockRoot};
@@ -92,9 +94,9 @@ impl ContextClock {
         Self {
             epoch,
             leaves: OrdMap::new(),
-            heights: HashMap::new(),
-            cuts: HashMap::new(),
-            contexts: HashMap::new(),
+            heights: HashMap::default(),
+            cuts: HashMap::default(),
+            contexts: HashMap::default(),
             work: Cell::new(Work::default()),
             tree: RefCell::new((ClockTree::default(), Vec::new())),
             root: OnceCell::new(),
@@ -265,7 +267,7 @@ impl ContextClock {
             .filter_map(|change| self.leaf(change.actor, change.counter))
             .collect();
         heads.sort_by_key(|leaf| std::cmp::Reverse(leaf.terminal_height));
-        let mut joined = std::collections::HashSet::new();
+        let mut joined = crate::hash::HashSet::default();
         for head in &heads {
             let Some(cut) = self.cuts.get(&(head.actor, head.through_counter)) else {
                 return Err(self.missing(head.actor, head.through_counter));

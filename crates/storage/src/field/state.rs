@@ -8,8 +8,8 @@
 //! their own lengths, so a checkpoint is exactly the groups it folds rather than a second encoding
 //! that could disagree with them.
 
+use merge::hash::{HashMap, HashSet};
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -646,12 +646,12 @@ impl MergeField {
     ///
     /// Runs preserve gaps that a highest-counter-per-actor vector would hide.
     pub(crate) fn frontier(&self) -> Vec<u8> {
-        self.frontier_without(&std::collections::HashSet::new())
+        self.frontier_without(&merge::hash::HashSet::default())
     }
 
     /// The frontier over every held group except `excluded` — the accepted frontier, when the
     /// excluded groups are the ones still pending hosted acceptance.
-    pub(crate) fn frontier_without(&self, excluded: &std::collections::HashSet<String>) -> Vec<u8> {
+    pub(crate) fn frontier_without(&self, excluded: &merge::hash::HashSet<String>) -> Vec<u8> {
         let Some(held) = &self.counters else {
             return self.frontier_by_id(excluded);
         };
@@ -696,7 +696,7 @@ impl MergeField {
     }
 
     /// The frontier a non-numeric counter forces: every id, sorted. Exact but not compact.
-    fn frontier_by_id(&self, excluded: &std::collections::HashSet<String>) -> Vec<u8> {
+    fn frontier_by_id(&self, excluded: &merge::hash::HashSet<String>) -> Vec<u8> {
         let mut ids: Vec<&str> = self
             .groups
             .iter()

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 /// The groups an update carries after the one being delivered: a context naming one of them is a
 /// cycle. Held as each group id's last position in the update beside the delivered group's own,

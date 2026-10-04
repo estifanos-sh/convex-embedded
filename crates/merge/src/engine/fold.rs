@@ -5,7 +5,8 @@
 //! a mark are both frozen against the view their author had — which is everything already folded
 //! and nothing after it.
 
-use std::{collections::HashSet, sync::Arc};
+use crate::hash::HashSet;
+use std::sync::Arc;
 
 use super::context::{ContextClock, Unresolved};
 use super::{Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
@@ -206,7 +207,7 @@ impl Engine {
             sequence: self.order.len(),
             dependencies: Vec::new(),
             operations: group.operations,
-            closure: Closure::Explicit(HashSet::new()),
+            closure: Closure::Explicit(HashSet::default()),
         });
         self.reachable.insert(group.id, Arc::clone(&record));
         self.actors.insert(Arc::clone(&record.actor));
@@ -319,7 +320,7 @@ impl Engine {
     }
 
     fn closure_of(&self, dependencies: &[String]) -> HashSet<Arc<str>> {
-        let mut ids = HashSet::new();
+        let mut ids = HashSet::default();
         let mut pending: Vec<&str> = dependencies.iter().map(String::as_str).collect();
         while let Some(id) = pending.pop() {
             let Some(record) = self.reachable.get(id) else {

@@ -5,11 +5,9 @@
 //! immediately before that operation folds, so a later ordinal sees what the group already wrote.
 //! A verdict is a function of the group and its causal past only, which is what makes every
 //! replica refuse the same groups whatever order they arrive in.
+use crate::hash::{HashMap, HashSet};
 
-use std::{
-    collections::{HashMap, HashSet},
-    fmt,
-};
+use std::fmt;
 
 use super::{
     collect_value_containers, implied_kind, ContainerKind, Engine, Group, OpRef, Operation,
@@ -238,7 +236,7 @@ impl Engine {
             .iter()
             .map(|operation| (operation.id(), operation))
             .collect();
-        let mut publications: HashMap<&str, (&Operation, usize)> = HashMap::new();
+        let mut publications: HashMap<&str, (&Operation, usize)> = HashMap::default();
         for operation in operations {
             if let Some(value) = published_value(operation) {
                 reference_offsets(value, 0, &mut |container, offset| {
@@ -254,7 +252,7 @@ impl Engine {
                     &own,
                     &publications,
                     &mut nesting.creates,
-                    &mut HashSet::new(),
+                    &mut HashSet::default(),
                 );
             }
         }
@@ -286,7 +284,13 @@ impl Engine {
             return Some(1);
         }
         if matches!(own.get(container), Some(Operation::ContainerCreate { .. })) {
-            return self.create_depth(container, own, publications, creates, &mut HashSet::new());
+            return self.create_depth(
+                container,
+                own,
+                publications,
+                creates,
+                &mut HashSet::default(),
+            );
         }
         self.creates.get(container).and_then(|record| record.depth)
     }
@@ -694,7 +698,7 @@ fn owners(operations: &[Operation]) -> Result<(), Refusal> {
             return Err(Refusal::OwnerNotUnique);
         }
         let mut cursor = *create;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(owner) = creates.get(cursor) {
             if !seen.insert(cursor) {
                 return Err(Refusal::OwnershipCycle);

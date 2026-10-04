@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use merge::hash::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use merge::change::*;
 use merge::change::{OrdinaryKindTag, OrdinaryOrigin, OriginSource};

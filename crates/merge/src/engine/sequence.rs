@@ -12,10 +12,12 @@
 //! and joins when that anchor does; a placement taken back takes its subtree out with it and
 //! strands the rest of that subtree under their anchors, so a placement brought back restores it.
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::sync::Arc;
 
-use imbl::{HashMap as PersistentMap, OrdMap as PersistentOrdMap, Vector as PersistentVector};
+use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
+
+use crate::hash::PersistentMap;
 use serde_json::{json, Value};
 
 use crate::token::PositionAffinity;
@@ -73,7 +75,7 @@ pub(super) struct SequenceState {
     /// Placements waiting for an anchor that is not in the walk.
     stranded: PersistentMap<Arc<str>, PersistentVector<Arc<str>>>,
     /// The inserts of the rendered elements.
-    visible: imbl::HashSet<Arc<str>>,
+    visible: crate::hash::PersistentSet<Arc<str>>,
     /// Inserts whose element's rendering flipped since activation last asked.
     moved: HashSet<Arc<str>>,
 }

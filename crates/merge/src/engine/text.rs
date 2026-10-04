@@ -1,12 +1,12 @@
+use crate::hash::HashSet;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     sync::{Arc, OnceLock},
 };
 
-use imbl::{
-    HashMap as PersistentMap, HashSet as PersistentSet, OrdMap as PersistentOrdMap,
-    Vector as PersistentVector,
-};
+use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
+
+use crate::hash::{PersistentMap, PersistentSet};
 use serde_json::{json, Value};
 
 use crate::protocol::TextMarkAffinity;
