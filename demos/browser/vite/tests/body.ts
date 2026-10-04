@@ -95,6 +95,19 @@ async function drained<T>(pending: Promise<T>): Promise<T> {
   return await settled;
 }
 
+/**
+ * Lets every write the body already started land, firing no timer: a step that follows reads
+ * the store as those writes left it, so a draw's outcome never depends on how fast they ran.
+ */
+async function landed(body: Body): Promise<void> {
+  let done = false;
+  void body.idle.finally(() => {
+    done = true;
+  });
+  // A hang guard only: the loop ends when the writes land.
+  for (let guard = 0; guard < 100_000 && !done; guard += 1) await tick();
+}
+
 /** Fires timers and lets the store work until `done` holds and no timer is left to fire. */
 async function quiet(done: () => boolean = () => true): Promise<void> {
   // A hang guard only: the loop ends on the condition, never on a count of turns.
@@ -281,10 +294,11 @@ test("keys typed while another writer removes text keep every key and none of th
         };
         const removed = new Set<string>();
         let typed = "";
-        /** How many keys were typed when a block was last removed: every later key must land. */
-        let before = 0;
         let dropped = 0;
         for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 10 })); step > 0; step -= 1) {
+          // The other writer reads the rows and removes in one step, as one transaction would:
+          // every write the body started has landed first, so what it removes is what it read.
+          await landed(body);
           switch (tc.draw(gs.sampledFrom(["key", "remove", "drop", "turn", "flush"] as const))) {
             case "key": {
               const key = tc.draw(gs.sampledFrom(["a", "b", " "]));
@@ -314,7 +328,8 @@ test("keys typed while another writer removes text keep every key and none of th
                   {
                     id: row._id,
                     key: row._id,
-                    base: { content: true, children: [] },
+                    // The remover names the text it read, so its write retracts only `gone`.
+                    base: { content: true, text: row.content.text, children: [] },
                     type: row.type,
                     props: row.props,
                     content: { text: row.content.text.replace(gone, ""), marks: [] },
@@ -328,7 +343,6 @@ test("keys typed while another writer removes text keep every key and none of th
               const rows = await stored();
               const [row] = rows.filter((candidate) => /[A-H]/.test(candidate.content.text));
               if (row === undefined) break;
-              before = Array.from(typed).length;
               for (const scalar of row.content.text) if (/[A-H]/.test(scalar)) removed.add(scalar);
               // Keys already saved into the block leave with it: the other writer removed them.
               dropped += [...row.content.text].filter((scalar) => !/[A-H]/.test(scalar)).length;
@@ -363,20 +377,10 @@ test("keys typed while another writer removes text keep every key and none of th
         await quiet();
         await settle(body);
         const text = (await stored()).map((row) => row.content.text).join("");
-        // A removed block takes every key saved into it by the time it goes, which may be more
-        // than the remover read: those are always the earliest keys still held, so the keys left
-        // are the typed keys from some point on, in order, and at least those the remover saw.
-        const kept = [...text].filter((scalar) => !/[A-H]/.test(scalar));
-        const keys = Array.from(typed);
-        expect(kept.join(""), `every key lands: ${JSON.stringify(text)}`).toBe(
-          keys.slice(keys.length - kept.length).join(""),
-        );
-        expect(kept.length, `every key lands: ${JSON.stringify(text)}`).toBeLessThanOrEqual(
-          keys.length - dropped,
-        );
-        expect(kept.length, `every key lands: ${JSON.stringify(text)}`).toBeGreaterThanOrEqual(
-          keys.length - before,
-        );
+        expect(
+          [...text].filter((scalar) => !/[A-H]/.test(scalar)).join(""),
+          `every key lands: ${JSON.stringify(text)}`,
+        ).toBe(Array.from(typed).slice(dropped).join(""));
         for (const gone of removed)
           expect(text, `${gone} stays removed: ${JSON.stringify(text)}`).not.toContain(gone);
       } finally {

@@ -109,6 +109,11 @@ export class Body {
     this.#stops.push(this.editor.onChange(() => this.#changed()));
   }
 
+  /** Settles once every write already started has landed; a write still waiting starts none. */
+  get idle(): Promise<void> {
+    return this.#saving;
+  }
+
   /** Waits for every change the editor made to be written. */
   async flush(): Promise<void> {
     if (this.#timer !== undefined) {
