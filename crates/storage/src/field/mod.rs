@@ -51,4 +51,6 @@ pub(crate) use project::{drop_json_iteratively, encode_json_iteratively, json_eq
 pub(crate) use read::MergeMaterializedReader;
 pub use read::{MergeMaterializedReadRequest, MergeMaterializedReadResult};
 pub(crate) use read::{MergeObjectEntry, MergeValue};
-pub(crate) use row::{archive_rev_id, extract_cols, projection_to_state, rev_doc_read};
+pub(crate) use row::{
+    archive_rev_id, extract_cols, projection_to_state, refused_rev_id, rev_doc_read,
+};

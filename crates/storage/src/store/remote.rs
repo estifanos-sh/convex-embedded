@@ -1236,6 +1236,7 @@ impl Txn<'_> {
             self.archive_current_rev(
                 table,
                 local_id,
+                Some(mutation_id),
                 ArchivedRev {
                     base_root_id,
                     base_node_id,
@@ -1351,7 +1352,7 @@ impl Txn<'_> {
         let def = self.store().def(table)?;
         let state =
             crate::field::projection_to_state(&key, Some(def.as_ref()), row.as_deref(), now_ms)?;
-        let archived_rev_id = crate::field::archive_rev_id(&state.frontier);
+        let archived_rev_id = crate::field::refused_rev_id(mutation_id, table, local_id);
         self.rev_checkpoint_write(
             &crate::types::RevState {
                 key: crate::types::RevKey {
@@ -1761,6 +1762,7 @@ impl Txn<'_> {
             if let Some(archived_rev_id) = self.archive_current_rev(
                 &member.table,
                 &local_id,
+                None,
                 ArchivedRev {
                     base_root_id: dirty.root_id,
                     base_node_id: dirty.node_id,

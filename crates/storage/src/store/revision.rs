@@ -294,10 +294,13 @@ impl Txn<'_> {
         })
     }
 
+    /// Archives the row's current version: under the refused `write`'s own id when one is named,
+    /// else under its content.
     pub(super) fn archive_current_rev(
         &self,
         table: &str,
         local_id: &str,
+        write: Option<&str>,
         archived: ArchivedRev,
         now_ms: i64,
     ) -> Result<Option<String>, StorageError> {
@@ -311,7 +314,10 @@ impl Txn<'_> {
         let Some(current) = self.read_rev(&current_key)? else {
             return Ok(None);
         };
-        let archive_id = crate::field::archive_rev_id(&current.frontier);
+        let archive_id = write.map_or_else(
+            || crate::field::archive_rev_id(&current.frontier),
+            |write| crate::field::refused_rev_id(write, table, local_id),
+        );
         self.rev_checkpoint_write(
             &RevState {
                 key: RevKey {
@@ -345,6 +351,7 @@ impl Txn<'_> {
             if let Some(archived_rev_id) = self.archive_current_rev(
                 &record.table,
                 stale_id,
+                None,
                 ArchivedRev::default(),
                 record.received_time,
             )? {

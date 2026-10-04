@@ -224,6 +224,14 @@ pub(crate) fn archive_rev_id(frontier: &[u8]) -> String {
     content_rev_id("archive", frontier)
 }
 
+/// Rev id for the version a refused write kept of one row: named by the write and the row, never
+/// by the content, since two refused writes can leave rows that differ only in a collaborative
+/// field, which a row's frontier does not cover.
+pub(crate) fn refused_rev_id(mutation_id: &str, table: &str, document_id: &str) -> String {
+    let key = [mutation_id, table, document_id].join("\u{0}");
+    content_rev_id("archive", key.as_bytes())
+}
+
 fn parse_json_object(value: &str) -> Result<JsonMap<String, JsonValue>, StorageError> {
     match serde_json::from_str::<JsonValue>(value).map_err(|e| json_error(&e))? {
         JsonValue::Object(map) => Ok(map),
