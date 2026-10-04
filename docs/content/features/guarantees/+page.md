@@ -58,31 +58,34 @@ the truth, and no optimistic write outlives it" (two devices holding drawn subse
 deployment jobs that lock rows and set fields, drawn replay order).
 
 Each such revision holds the row's after-image, collaborative values included, as the device
-rendered it after the write. The device lists its copy in the
-transaction that settles the write, so `revisions(table).list` and `get`, which are replicated,
-read it offline and reactively. A revision the deployment holds replicates like any row: a page of
-the application's query that reads a row's revisions discloses each one it returns, and any revision of the row written, restored or removed re-runs that page, so every
-replica that reads the row's history pulls it and holds one row per `revId` (Hegel
+rendered it after the write. The device lists its copy in the transaction that settles the write, so
+`revisions(table).list` and `get`, which are replicated, read it offline and reactively. A revision
+the deployment holds replicates like any row: a page of the application's query that reads a row's
+revisions discloses each one it returns, and any revision of the row written, restored or removed
+re-runs that page, so every replica that reads the row's history pulls it and holds one row per
+`revId` (Hegel
 `crates/storage/tests/replication/mutation.rs::a_disclosed_revision_is_one_row_with_the_replicas_own_copy`;
 `tests/remote/remote.ts` "watches a server-only query through the hosted Convex subscription";
-`tests/browser/protocol.ts`). `restore` of any revision is an ordinary replicated mutation: it
-marks the revision `active` on the device and wherever the deployment keeps it, and writes the
-revision's value over the row with `ctx.db.patch`: plain fields it leaves out are cleared, and each
-collaborative value is diffed against the field as it stands and lands as the field's one fresh
-group, so what other writers changed since stays wherever the value does not touch it. A savepoint
-holds its row's values, collaborative ones as a read renders them, and restores exactly as a
-refused write does: no field changes epoch, and a concurrent edit merges with the restore (Hegel
-`tests/runtime/savepoint.ts` "a savepoint restore patches its values over the row, each field
-keeping its epoch"; Hegel `tests/remote/savepoint.ts` "a savepoint restore converges with
+`tests/browser/protocol.ts`). `restore` of any revision is an ordinary replicated mutation: it marks
+the revision `active` on the device and wherever the deployment keeps it, and writes the revision's
+value over the row with `ctx.db.patch`, first keeping the row it overwrites as a `displaced`
+revision when the two differ, so a restore is itself undoable (`tests/remote/remote.ts` "exposes
+canonical rev facade paging, restore, active protection, and removal"): plain fields it leaves out
+are cleared, and each collaborative value is diffed against the field as it stands and lands as the
+field's one fresh group, so what other writers changed since stays wherever the value does not touch
+it. A savepoint holds its row's values, collaborative ones as a read renders them, and restores
+exactly as a refused write does: no field changes epoch, and a concurrent edit merges with the
+restore (Hegel `tests/runtime/savepoint.ts` "a savepoint restore patches its values over the row,
+each field keeping its epoch"; Hegel `tests/remote/savepoint.ts` "a savepoint restore converges with
 concurrent edits on every device"). A field the savepoint holds empty, or one never written, is
-written back empty (Hegel `tests/runtime/savepoint.ts` "a savepoint of fields never written
-restores them empty, and they edit after it"). A restore of a refused write carries the restored
-revision as a restore checkpoint, so the deployment replays the restore of a rejection it never
-held; an id the table types in the value names the restoring replica's row on the device and is
-mapped to the hosted row when the push is dispatched (Hegel `tests/remote/refused.ts` "a refused
-write listed, restored and replayed converges on every device": a drawn rejection, restored online
-or offline, leaves the deployment and both devices on one row, the revision `active` on the device
-that held it). The refused bytes are never offered again. Proof:
+written back empty (Hegel `tests/runtime/savepoint.ts` "a savepoint of fields never written restores
+them empty, and they edit after it"). A restore of a refused write carries the restored revision as
+a restore checkpoint, so the deployment replays the restore of a rejection it never held; an id the
+table types in the value names the restoring replica's row on the device and is mapped to the hosted
+row when the push is dispatched (Hegel `tests/remote/refused.ts` "a refused write listed, restored
+and replayed converges on every device": a drawn rejection, restored online or offline, leaves the
+deployment and both devices on one row, the revision `active` on the device that held it). The
+refused bytes are never offered again. Proof:
 `crates/storage/tests/replication/mutation.rs::a_refused_write_is_listed_among_its_rows_revisions_as_it_settles`,
 and `tests/runtime/recover.ts` (the device lists each refusal reactively and offline; a restore
 writes the value back with a patch).

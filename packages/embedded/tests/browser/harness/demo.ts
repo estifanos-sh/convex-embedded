@@ -118,8 +118,8 @@ export class DemoDeployment {
   }
 
   /**
-   * Revisions the deployment archived for one document. Every origin here is a user edit that was
-   * displaced rather than applied, so a non-empty list is the durable shape of data loss.
+   * Revisions the deployment archived for one document: a write it refused, or (`displaced`) the
+   * row a restore overwrote, kept so the restore can be undone.
    */
   async listRetainedRevs(id: string): Promise<Array<{ origin: string; revId: string }>> {
     const result = await this.call<{

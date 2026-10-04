@@ -464,7 +464,11 @@ function expectSettled(probe: DemoProbe): void {
  */
 async function expectNoLoss(target: Page, id: string): Promise<void> {
   const probe = await readDemoProbe(target);
-  const retained = await deployment.listRetainedRevs(id);
+  // A restore keeps the row it overwrote as a `displaced` revision, so it can be undone: that is
+  // the restore's own record, not a write the deployment refused.
+  const retained = (await deployment.listRetainedRevs(id)).filter(
+    (revision) => revision.origin !== "displaced",
+  );
   witness({ kind: "probe", ...probe, failures: pageFailures(target) });
   witness({ kind: "retained", id, retained });
   expectSettled(probe);
