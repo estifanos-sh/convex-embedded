@@ -185,3 +185,99 @@ fn clearing_an_identity_sweeps_only_the_payloads_no_other_identity_references() 
     store.identity().write("identity:b", None).unwrap();
     assert!(store.file().read("b-0").unwrap().is_some());
 }
+
+/// A local delete never erases the hosted id a settlement mapped its row to. The runtime reads a
+/// row's mapping when the deleting mutation runs, and a settlement can map the row before that
+/// mutation commits; the delete then carries no hosted id, and the store keeps the one it holds,
+/// so a later replay naming the row still binds to it.
+#[test]
+fn a_local_delete_keeps_the_hosted_id_a_settlement_mapped_its_row_to() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let rows = tc.draw(
+            hegel::generators::integers::<usize>()
+                .min_value(1)
+                .max_value(4),
+        );
+        let stale = tc.draw(hegel::generators::booleans());
+        let path = storage::testkit::Scratch::path("embedded_delete_keeps_hosted.db");
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "identity:a").unwrap();
+        store.setup(&schema()).unwrap();
+        let ids = (1..=rows)
+            .map(|row| format!("issues|{row:032}"))
+            .collect::<Vec<_>>();
+        let mapping = |id: &str, mapping: IdMappingContent| IdMapping {
+            table: "issues".into(),
+            local_id: id.into(),
+            mapping,
+            created_time: 1,
+            updated_time: 1,
+        };
+        let mut inserted = doc_writes(
+            ids.iter()
+                .map(|id| issue(&store, id, "t", "open"))
+                .collect(),
+        );
+        inserted.id_mappings = ids
+            .iter()
+            .map(|id| mapping(id, IdMappingContent::Local))
+            .collect();
+        store
+            .doc()
+            .commit(inserted, &envelope_options("mutation:insert", "a", 1))
+            .unwrap();
+        let hosted = |id: &str| format!("hosted-{}", &id[id.len() - 4..]);
+        let mut settled = doc_writes(Vec::new());
+        settled.id_mappings = ids
+            .iter()
+            .map(|id| {
+                mapping(
+                    id,
+                    IdMappingContent::Mapped {
+                        convex_id: hosted(id),
+                    },
+                )
+            })
+            .collect();
+        store.doc().commit(settled, &remote_options()).unwrap();
+        let mut deleted = doc_writes(Vec::new());
+        deleted.deletes = ids
+            .iter()
+            .map(|id| DeleteIn {
+                id: id.clone(),
+                table: "issues".into(),
+            })
+            .collect();
+        deleted.id_mappings = ids
+            .iter()
+            .map(|id| {
+                mapping(
+                    id,
+                    IdMappingContent::Deleted {
+                        convex_id: (!stale).then(|| hosted(id)),
+                    },
+                )
+            })
+            .collect();
+        store
+            .doc()
+            .commit(deleted, &envelope_options("mutation:delete", "a", 2))
+            .unwrap();
+        for id in &ids {
+            assert_eq!(
+                store
+                    .id()
+                    .read("issues", id)
+                    .unwrap()
+                    .map(|kept| kept.mapping),
+                Some(IdMappingContent::Deleted {
+                    convex_id: Some(hosted(id))
+                }),
+                "stale={stale}: {id} keeps its hosted id"
+            );
+        }
+        drop(store);
+        EmbeddedStore::delete(path.to_str().unwrap()).unwrap();
+    })
+    .settings(support::settings(20))
+    .run();
+}

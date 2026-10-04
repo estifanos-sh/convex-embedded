@@ -9,7 +9,7 @@ use super::{
 };
 use crate::data::Data;
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
-use crate::types::Bound;
+use crate::types::{Bound, IdMapping, IdMappingContent};
 
 pub(super) struct TableRuntime {
     pub(super) column_positions: FxHashMap<String, usize>,
@@ -722,6 +722,22 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// `mapping` as a batch writes it, keeping the hosted id the store holds for its row: a
+    /// deletion's writer read the mapping before its commit, and a settlement may have mapped the
+    /// row since, so a deletion naming no hosted id never erases one.
+    fn id_mapping_kept(&self, mapping: &IdMapping) -> Result<IdMapping, StorageError> {
+        if mapping.mapping != (IdMappingContent::Deleted { convex_id: None }) {
+            return Ok(mapping.clone());
+        }
+        let held = self
+            .id_read(&mapping.table, &mapping.local_id)?
+            .and_then(|held| held.convex_id().map(str::to_owned));
+        Ok(IdMapping {
+            mapping: IdMappingContent::Deleted { convex_id: held },
+            ..mapping.clone()
+        })
+    }
+
     pub(super) fn commit(
         &self,
         batch: &WriteBatch,
@@ -754,8 +770,9 @@ impl Txn<'_> {
 
         self.write_rows(batch, &rows)?;
         for mapping in &batch.id_mappings {
-            self.id_write(mapping)?;
-            self.origin_id_mapping_write(mapping)?;
+            let mapping = self.id_mapping_kept(mapping)?;
+            self.id_write(&mapping)?;
+            self.origin_id_mapping_write(&mapping)?;
         }
         for job in &batch.schedules {
             self.schedule_write(job)?;

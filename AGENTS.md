@@ -495,7 +495,10 @@ checked at runtime as well as by brand; one from another field, container, or ki
   alias, recorded as that hosted id's mapping, and the row adopts it when it arrives. A push names
   hosted ids: a replay's arguments, after-images and merge read witnesses are bound at dispatch,
   each local id mapped to its hosted id.
-  Localizing a row costs the references it holds, never the size of a table.
+  Localizing a row costs the references it holds, never the size of a table. A device's delete
+  never erases the hosted id its row maps to: a settlement that maps the row while the deleting
+  mutation runs is kept, so a later replay naming the row still binds to it
+  (`tests/runtime/mapping.ts`).
 - Bounds: an inline field's projection holds at most 1024 fields per object, 8192 items per
   array, and 1 MiB of JSON (`fits`, measured alike in both languages); an update that would cross
   one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
