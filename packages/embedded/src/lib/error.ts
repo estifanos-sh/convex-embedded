@@ -35,7 +35,7 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_STORAGE: "local durable storage could not open or commit",
   EMBEDDED_COMMIT_INDETERMINATE: "local commit outcome requires reopening and mutation-id recovery",
   EMBEDDED_STORE_ENDED:
-    "the local store instance ended after a durable sync failed and must reopen",
+    "the local store instance ended after a durable sync failed or a store job panicked, and must reopen",
   EMBEDDED_STORE_INCOMPATIBLE:
     "the local store was written by another layout; it was preserved and opens only after a reset",
   EMBEDDED_RUNTIME: "the device-local runtime could not start, or has since failed",
