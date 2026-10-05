@@ -170,7 +170,7 @@ class Test(Command):
         ] = 15,
         steps: Annotated[
             int,
-            typer.Option(help="Steps in every soak case.", rich_help_panel="Remote model soak"),
+            typer.Option(help="Most steps a soak case draws.", rich_help_panel="Remote model soak"),
         ] = 40,
         latency: Annotated[
             int | None,

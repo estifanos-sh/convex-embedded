@@ -52,11 +52,11 @@ const LONG = process.env["HEGEL_SOAK"] !== undefined;
 const STEPS = LONG ? 40 : 12;
 /**
  * The soak's settings (`tool test remote --soak`), each unset in the default pass, which draws
- * them: `MODEL_STEPS` steps in every case rather than up to `STEPS`, `MODEL_LATENCY` milliseconds
+ * them: `MODEL_STEPS` caps the steps a case draws in place of `STEPS`, `MODEL_LATENCY` milliseconds
  * on every link, `MODEL_DEVICES` devices, `MODEL_PAGES` times the weight of `page` and `more`,
  * and `MODEL_TALLY`, a file the steps drawn per kind are written to as JSON.
  */
-const [fixedSteps, fixedLatency, fixedDevices, pageWeight] = [
+const [stepCap, fixedLatency, fixedDevices, pageWeight] = [
   "STEPS",
   "LATENCY",
   "DEVICES",
@@ -66,7 +66,7 @@ const [fixedSteps, fixedLatency, fixedDevices, pageWeight] = [
   return value === undefined ? undefined : Number(value);
 });
 const SOAK = {
-  steps: fixedSteps,
+  steps: stepCap ?? STEPS,
   latency: fixedLatency,
   devices: fixedDevices,
   pages: pageWeight ?? 1,
@@ -854,7 +854,7 @@ class Machine {
         await machine.step(step);
       }
       if (draw === undefined) return taken;
-      const steps = SOAK.steps ?? draw.draw(gs.integers({ minValue: 1, maxValue: STEPS }));
+      const steps = draw.draw(gs.integers({ minValue: 1, maxValue: SOAK.steps }));
       for (let index = 0; index < steps; index += 1) {
         const step = machine.draw(draw);
         draw.note(JSON.stringify(step));

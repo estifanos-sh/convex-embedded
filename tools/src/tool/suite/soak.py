@@ -14,8 +14,8 @@ if TYPE_CHECKING:
 class Soak:
     """A long pass of the remote model machine (`tests/remote/model.ts`) at one Hegel seed.
 
-    Every case draws exactly `steps` steps; `latency`, `devices` and the weight of `page` and
-    `more` (`pages`) are fixed when given and drawn as in the default pass otherwise.
+    Every case draws up to `steps` steps, so a failing case shrinks; `latency`, `devices` and the
+    weight of `page` and `more` (`pages`) are fixed when given and drawn otherwise.
     """
 
     seed: int
