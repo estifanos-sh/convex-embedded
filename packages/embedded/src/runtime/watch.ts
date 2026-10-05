@@ -749,7 +749,11 @@ export class Watch {
     }
     const changed = [...keys, ...refusals.map((refusal) => refusal.resultCacheKey)];
     if (!changed.length || !this.scoped.size) return;
-    await this.settle(await this.identityKey());
+    // A store that ended under the tick answers the reruns below with its end, each watch's own
+    // error, so the end reaches every watch it reaches and none is left unhandled.
+    await this.identityKey()
+      .then(async (identity) => await this.settle(identity))
+      .catch((error: unknown) => this.remoteError(error));
     for (const key of new Set(changed)) {
       for (const watcher of this.scope.holders(key)) {
         if (this.watchers.has(watcher.key)) this.rerun(watcher);
