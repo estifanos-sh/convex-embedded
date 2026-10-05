@@ -439,10 +439,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             fields: Array<string>;
             rowId: string;
             shapes?: any;
+            structured?: Array<string>;
             table: string;
           }>;
         },
-        Array<{ rowId: string; table: string; values: any }>,
+        Array<{ rowId: string; structures?: any; table: string; values: any }>,
         Name
       >;
       preview: FunctionReference<

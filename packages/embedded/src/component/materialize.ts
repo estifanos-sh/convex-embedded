@@ -8,6 +8,9 @@ import { FieldEngine, rootKind, type MergeKind } from "./merge/engine";
 import { rich } from "../merge/shape";
 import { Projection } from "./merge/projection";
 import { View } from "./merge/view";
+import { Materialized } from "../merge/materialize";
+import { ROOT } from "../merge/frame";
+import { unhex } from "../merge/identity";
 import type { Placed } from "./merge/admission";
 import type { Doc, QueryCtx } from "./server";
 import {
@@ -40,10 +43,10 @@ export class Materialize {
    * projection, and every field its arena's view, each with the unfolded tail, so it costs what
    * renders; neither ever folds the field's history.
    */
-  async #read(field: Doc<"fields">, extra?: Extra, shape?: unknown) {
+  async #read(field: Doc<"fields">, extra?: Extra, shape?: unknown, structured = false) {
     const tail = extra === undefined ? undefined : await this.#extended(field, extra);
     // A projection renders a text's characters; its marks are the view's.
-    if (field.kind === "text" && !rich(shape)) {
+    if (field.kind === "text" && !rich(shape) && !structured) {
       const projection = await Projection.open(this.ctx, field, tail);
       const value = await projection?.value();
       if (projection !== undefined && value !== undefined) {
@@ -51,10 +54,27 @@ export class Materialize {
       }
     }
     const view = await View.open(this.ctx, field, tail);
-    const value = await view?.value(rootKind(field.kind), shape);
+    // A mutation that writes a document diffs it against this same structure, so it is built once.
+    const structure = structured ? await view?.structured(rootKind(field.kind)) : undefined;
+    const value =
+      structure === undefined
+        ? await view?.value(rootKind(field.kind), shape)
+        : new Materialized(structure.table).project(ROOT, shape);
     if (view === undefined || value === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A field's arena cannot render its value.");
-    return { value, tail: view.tail.effects, bytes: view.tail.bytes };
+    return {
+      value,
+      tail: view.tail.effects,
+      bytes: view.tail.bytes,
+      ...(structure === undefined
+        ? {}
+        : {
+            structure: {
+              ...structure,
+              lineage: unhex(await this.#fields.canonical(field)).slice().buffer,
+            },
+          }),
+    };
   }
 
   /**
@@ -111,6 +131,7 @@ export class Materialize {
       rowId: string;
       fields: readonly string[];
       shapes?: Readonly<Record<string, unknown>>;
+      structured?: readonly string[];
     }[],
   ) {
     const requests = new Map<
@@ -120,6 +141,7 @@ export class Materialize {
         rowId: string;
         fields: Set<string>;
         shapes: Readonly<Record<string, unknown>> | undefined;
+        structured: Set<string>;
       }
     >();
     for (const row of rows) {
@@ -129,8 +151,10 @@ export class Materialize {
         rowId: row.rowId,
         fields: new Set(),
         shapes: row.shapes,
+        structured: new Set<string>(),
       };
       for (const field of row.fields) request.fields.add(field);
+      for (const field of row.structured ?? []) request.structured.add(field);
       requests.set(key, request);
     }
     if (requests.size > MAX_MATERIALIZE_ROWS)
@@ -157,7 +181,14 @@ export class Materialize {
           throw hostedError("EMBEDDED_INVARIANT", "merge materialization row has too many fields.");
         const fields = held.filter((field) => !field.detached && request.fields.has(field.field));
         const folded = await Promise.all(
-          fields.map((field) => this.#read(field, undefined, request.shapes?.[field.field])),
+          fields.map((field) =>
+            this.#read(
+              field,
+              undefined,
+              request.shapes?.[field.field],
+              request.structured.has(field.field),
+            ),
+          ),
         );
         return { request, fields, folded };
       }),
@@ -166,6 +197,7 @@ export class Materialize {
     let bytes = MAX_SOURCE_BYTES;
     return materialized.map(({ request, fields, folded }) => {
       const values: Record<string, unknown> = {};
+      const structures: Record<string, unknown> = {};
       for (const [index, field] of fields.entries()) {
         const entry = folded[index];
         if (entry === undefined) continue;
@@ -179,8 +211,14 @@ export class Materialize {
         }
         if (!fits(entry.value)) throw inadmissible("limitExceeded");
         values[field.field] = entry.value;
+        if (entry.structure !== undefined) structures[field.field] = entry.structure;
       }
-      return { table: request.table, rowId: request.rowId, values };
+      return {
+        table: request.table,
+        rowId: request.rowId,
+        values,
+        ...(Object.keys(structures).length === 0 ? {} : { structures }),
+      };
     });
   }
 }

@@ -53,6 +53,11 @@ export class Capture implements HostedWriter {
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
   private readonly initialMerge = new Map<string, Map<string, unknown>>();
   private readonly overlays = new Map<string, GenericDocument>();
+  /**
+   * Each document field a mutation's read materialized, with the structure a write of it diffs
+   * against: the field's arena is built once a mutation, for the read and the write alike.
+   */
+  readonly #cuts = new Map<string, { readonly value: unknown; readonly structure: unknown }>();
   /** Each field this mutation edited, by row: its value with the edits made so far. */
   readonly #previews = new Map<string, Map<string, () => Promise<Value>>>();
   readonly #merged = new Map<string, { table: string; id: string; field: string; value: Value }>();
@@ -254,9 +259,22 @@ export class Capture implements HostedWriter {
       ),
     );
     const shaped = Object.keys(shapes).length > 0 ? { shapes } : {};
+    // A mutation may write what it reads: a document it reads comes with the structure its diff
+    // stands on.
+    const documents =
+      this.writes === undefined
+        ? []
+        : fields.filter((field) => {
+            const definition = merge.get(field);
+            return (
+              definition?.kind === "doc" ||
+              (definition?.kind === "text" && definition.marks === true)
+            );
+          });
+    const structured = documents.length > 0 ? { structured: documents } : {};
     const missing = rows.flatMap((row) =>
       typeof row._id === "string" && !this.overlays.has(memberKey(table, row._id))
-        ? [{ table, rowId: row._id, fields, ...shaped }]
+        ? [{ table, rowId: row._id, fields, ...shaped, ...structured }]
         : [],
     );
     // The component materializes a bounded number of rows and fields per read; a wider page is
@@ -279,6 +297,14 @@ export class Capture implements HostedWriter {
         rows,
       });
       const byId = new Map(hydrated.map((overlay) => [overlay.rowId, overlay.values]));
+      for (const overlay of hydrated) {
+        for (const [field, structure] of Object.entries(record(overlay.structures) ?? {})) {
+          this.#cuts.set(JSON.stringify([table, overlay.rowId, field]), {
+            value: record(overlay.values)?.[field],
+            structure,
+          });
+        }
+      }
       for (const { rowId } of rows) {
         const values = fillMergeValues(required, byId.get(rowId) ?? {});
         for (const [field, value] of Object.entries(values))
@@ -378,6 +404,19 @@ export class Capture implements HostedWriter {
   /** A nested mutation may have moved a collaborative field; its materialized value is re-read. */
   clearMaterialized(): void {
     this.overlays.clear();
+    this.#cuts.clear();
+  }
+
+  /**
+   * The document field as a read in this transaction materialized it, its value and the structure
+   * a write's diff stands on, as the component's `cut` answers them; `undefined` when none did.
+   */
+  cut(
+    table: string,
+    rowId: string,
+    field: string,
+  ): { readonly value: unknown; readonly structure: unknown } | undefined {
+    return this.#cuts.get(JSON.stringify([table, rowId, field]));
   }
 
   async changes(): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {

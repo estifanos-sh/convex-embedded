@@ -207,10 +207,18 @@ export const materialize = query({
         rowId: v.string(),
         fields: v.array(v.string()),
         shapes: v.optional(v.any()),
+        structured: v.optional(v.array(v.string())),
       }),
     ),
   },
-  returns: v.array(v.object({ table: v.string(), rowId: v.string(), values: v.any() })),
+  returns: v.array(
+    v.object({
+      table: v.string(),
+      rowId: v.string(),
+      values: v.any(),
+      structures: v.optional(v.any()),
+    }),
+  ),
   handler: (ctx, args) => new Materialize(ctx).read(args.rows),
 });
 

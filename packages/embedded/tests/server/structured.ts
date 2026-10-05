@@ -10,9 +10,9 @@ import { Structured, minted } from "../testkit/structured";
  * The structured editor's edits on the deployment: a document of 100 and of 1,000 blocks, each a
  * row with its own text, ordered by a list of their ids on the document, takes the same hosted
  * type, move, split, merge and retitle near its middle. Typing reads and writes the same at both
- * sizes. An order edit, and any mutation that reads the document row, builds the order: it reads
- * the arena's order pages, about 32 items a page, and maps the ids a replica minted a range per
- * minting replica, never a read per block.
+ * sizes. An order edit, and any mutation that reads the document row, builds the order once for
+ * its read and its write: it reads the arena's order pages, about 32 items a page, and maps the ids
+ * a replica minted a range per minting replica, never a read per block.
  */
 
 type Edit = (app: Structured, id: string, order: readonly string[]) => Promise<Cost>;
@@ -34,13 +34,22 @@ const EDITS: Record<string, Edit> = {
   retitle: async (app, id) => await app.measure("retitle", { id, text: "title" }),
 };
 
+/** UTF-8 bytes of each order's ids, by document size: what an order edit's reads are judged by. */
+const identities = new Map<number, number>();
+
 async function costs(blocks: number, minted: boolean): Promise<Record<string, Cost>> {
-  const app = new Structured();
-  const id = await app.document(blocks, minted);
   const measured: Record<string, Cost> = {};
+  // Each edit stands on a document no earlier edit has left an unfolded tail on, so what it reads
+  // is the order it edits and not the order work of another's.
   for (const [name, edit] of Object.entries(EDITS)) {
+    const app = new Structured();
+    const id = await app.document(blocks, minted);
     await app.settle();
     const order = await app.query<string[]>("order", { id });
+    identities.set(
+      blocks,
+      order.reduce((total, block) => total + new TextEncoder().encode(block).length, 0),
+    );
     expect(order.length).toBeGreaterThanOrEqual(blocks - 1);
     measured[name] = await edit(app, id, order).catch((error: unknown) => {
       throw new Error(`${name} at ${blocks} blocks: ${String(error)}`);
@@ -73,12 +82,14 @@ test("typing into a block costs the same reads and writes at 100 and 1,000 block
 }, 600_000);
 
 /**
- * Order pages hold about 32 items: 900 more blocks are about 29 more pages to read. Bytes read are
- * not gated yet: they still grow about 370 a block, since a page encodes about 130 bytes an item
- * and one edit reads the order in more than one component call; a compact page encoding or one
- * build per mutation waits on the component work in flight.
+ * Order pages hold about 32 items: 900 more blocks are about 29 more pages to read, and the bytes
+ * those 900 blocks add to an edit's reads stay within a few times the bytes of their own ids. A
+ * page keeps an item's id, height and value with its actor named once a page, the mutation builds
+ * the order once for its read and its write, and a replica's minted ids are mapped back to their
+ * rows beside it (measured: about 3x the ids, and 5.7x minted).
  */
 const PAGES = Math.ceil(900 / 32);
+const IDS = { hosted: 4, minted: 6 };
 
 test("an order edit or a retitle reads the order a page at a time, never a read per block", async () => {
   const all = await measured;
@@ -99,6 +110,11 @@ test("an order edit or a retitle reads the order a page at a time, never a read 
       );
       for (const measure of ["documentsWritten", "bytesWritten"] as const)
         expect(at1000[measure], `${label} ${measure}`).toBeLessThanOrEqual(2 * at100[measure] + 8);
+      const ids = (identities.get(1_000) ?? 0) - (identities.get(100) ?? 0);
+      expect(
+        at1000.bytesRead - at100.bytesRead,
+        `${label} bytes read 100=${at100.bytesRead} 1000=${at1000.bytesRead}, ids ${ids}`,
+      ).toBeLessThanOrEqual((minted ? IDS.minted : IDS.hosted) * ids);
     }
   }
 }, 600_000);

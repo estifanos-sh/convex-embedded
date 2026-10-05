@@ -32,6 +32,8 @@ const CHUNK = 256;
  * values entry instead.
  */
 const INLINE = 512;
+/** Hex characters of the actor an operation id opens with, before its `:counter:ordinal`. */
+const ACTOR_HEX = 32;
 
 /** A priority as the order keeps it: the height its group was placed at, and its operation. */
 type Stamp = readonly [string, string];
@@ -381,35 +383,64 @@ export class Order {
     return named;
   }
 
+  /**
+   * A page as JSON: `[up, actors, entries, marks?, marked?]`. An operation id an entry names (an
+   * item, an element, a mark) spells its 32-hex actor as its index in the page's `actors`, and a
+   * string value is the string itself: the ids and values an order holds, and little beside them.
+   */
   static #encode(page: Page): Uint8Array {
+    const actors: string[] = [];
+    const named = new Map<string, number>();
+    const id = (operation: string) => {
+      const colon = operation.indexOf(":");
+      const actor = operation.slice(0, colon);
+      if (colon !== ACTOR_HEX) return operation;
+      let index = named.get(actor);
+      if (index === undefined) {
+        index = actors.length;
+        named.set(actor, index);
+        actors.push(actor);
+      }
+      return `${index}${operation.slice(colon)}`;
+    };
+    const scalar = (value: MergeScalar) => (value.type === "string" ? value.value : value);
     const entries =
       page.level === 0
         ? page.items.map((item) =>
             item.run === undefined
               ? item.value !== undefined
-                ? [item.id, item.height, item.shown, item.element ?? null, item.value]
+                ? [
+                    id(item.id),
+                    item.height,
+                    item.shown,
+                    item.element === undefined ? null : id(item.element),
+                    scalar(item.value),
+                  ]
                 : item.element === undefined
-                  ? [item.id, item.height, item.shown]
-                  : [item.id, item.height, item.shown, item.element]
+                  ? [id(item.id), item.height, item.shown]
+                  : [id(item.id), item.height, item.shown, id(item.element)]
               : [
-                  item.id,
+                  id(item.id),
                   item.height,
                   item.run.end,
-                  item.run.hidden.map(([from, to, by]) => [from, to, ...by]),
+                  item.run.hidden.map(([from, to, by]) => [from, to, ...by.map(id)]),
                   item.run.text,
                 ],
           )
         : page.children.map(({ key, digest, total, shown, lowest: least }) =>
             least === null ? [key, digest, total, shown] : [key, digest, total, shown, ...least],
           );
-    const items = page.items.flatMap((item) =>
-      item.marks === undefined || item.marks.length === 0 ? [] : [[item.id, ...item.marks]],
+    const marked = page.items.flatMap((item) =>
+      item.marks === undefined || item.marks.length === 0
+        ? []
+        : [[id(item.id), ...item.marks.map(id)]],
     );
+    const marks = page.marks.map(id);
     return encoder.encode(
       JSON.stringify(
-        page.marks.length === 0 && items.length === 0
-          ? [page.up, entries]
-          : [page.up, entries, page.marks, items],
+        marks.length === 0 && marked.length === 0
+          ? [page.up, actors, entries]
+          : [page.up, actors, entries, marks, marked],
       ),
     );
   }
@@ -486,16 +517,26 @@ export class Order {
   static #decode(container: string, level: number, key: string, bytes: ArrayBuffer): Page {
     const malformed = () => new Finding(`order page ${Order.#position(container, level, key)}`);
     const parsed: unknown = JSON.parse(decoder.decode(bytes));
-    if (!Array.isArray(parsed) || (parsed.length !== 2 && parsed.length !== 4)) throw malformed();
-    const [up, entries, marks = [], marked = []]: unknown[] = parsed;
+    if (!Array.isArray(parsed) || (parsed.length !== 3 && parsed.length !== 5)) throw malformed();
+    const [up, actors, entries, marks = [], marked = []]: unknown[] = parsed;
     if (
       (up !== null && typeof up !== "string") ||
+      !Array.isArray(actors) ||
       !Array.isArray(entries) ||
       !Array.isArray(marks) ||
       !Array.isArray(marked)
     ) {
       throw malformed();
     }
+    const id = (value: unknown) => {
+      if (typeof value !== "string") throw malformed();
+      const colon = value.indexOf(":");
+      if (colon < 0 || colon === ACTOR_HEX) return value;
+      const actor: unknown = actors[Number(value.slice(0, colon))];
+      if (!/^(0|[1-9][0-9]*)$/.test(value.slice(0, colon)) || typeof actor !== "string")
+        throw malformed();
+      return `${actor}${value.slice(colon)}`;
+    };
     const count = (value: unknown) => {
       if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw malformed();
       return value;
@@ -511,7 +552,7 @@ export class Order {
       up,
       items: [],
       children: [],
-      marks: marks.map(text),
+      marks: marks.map(id),
       stored: Tree.digest(new Uint8Array(bytes)),
     };
     for (const entry of entries) {
@@ -529,19 +570,24 @@ export class Order {
         });
         continue;
       }
-      const [id, height, third, fourth, fifth, ...rest] = fields;
+      const [named, height, third, fourth, fifth, ...rest] = fields;
       if (rest.length > 0) throw malformed();
-      const name = text(id);
+      const name = id(named);
       if (!name.includes("/")) {
         const shown = count(third);
-        const value = fifth === undefined ? undefined : Order.#decodeScalar(fifth);
+        const value =
+          fifth === undefined
+            ? undefined
+            : typeof fifth === "string"
+              ? ({ type: "string", value: fifth } as const)
+              : Order.#decodeScalar(fifth);
         if (shown > 1 || (fifth !== undefined && value === undefined)) throw malformed();
         page.items.push({
           id: name,
           height: text(height),
           items: 1,
           shown,
-          ...(fourth === undefined || fourth === null ? {} : { element: text(fourth) }),
+          ...(fourth === undefined || fourth === null ? {} : { element: id(fourth) }),
           ...(value === undefined ? {} : { value }),
         });
         continue;
@@ -551,7 +597,7 @@ export class Order {
       const hidden = fourth.map((span: unknown): Span => {
         if (!Array.isArray(span) || span.length < 3) throw malformed();
         const [from, to, ...by]: unknown[] = span;
-        return [count(from), count(to), by.map(text)];
+        return [count(from), count(to), by.map(id)];
       });
       const item = runItem(op, text(height), start, count(third), hidden, text(fifth));
       if (item.items <= 0 || Array.from(item.run?.text ?? "").length !== item.shown) {
@@ -561,10 +607,10 @@ export class Order {
     }
     for (const entry of marked) {
       if (!Array.isArray(entry)) throw malformed();
-      const [id, ...held]: unknown[] = entry;
-      const item = page.items.find((each) => each.id === text(id));
+      const [named, ...held]: unknown[] = entry;
+      const item = page.items.find((each) => each.id === id(named));
       if (item === undefined || held.length === 0) throw malformed();
-      item.marks = held.map(text);
+      item.marks = held.map(id);
     }
     return page;
   }

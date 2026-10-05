@@ -37,8 +37,11 @@ const hosted = defineSchema(schema.tables);
 const embedded = defineEmbedded({ component: component(componentsGeneric()["embedded"]), schema });
 const { mutation } = embedded.replicated;
 
-/** The most ids one write adds to the order: a group holds at most 256 commands. */
-const FILL = 200;
+/**
+ * The ids one write adds to the order, under a group's 256 commands: a divisor of every document
+ * size measured, so each ends on an append of the same size, whose group row an edit reads back.
+ */
+const FILL = 100;
 
 type Block = GenericId<"blocks">;
 

@@ -431,7 +431,7 @@ export class Host {
         const bytes = trees.order.get(`${container}/${level}/${at}`);
         if (bytes === undefined) throw new Error(`order page ${container}/${level}/${at} missing`);
         order += 1;
-        const [, entries]: unknown[] = JSON.parse(new TextDecoder().decode(bytes));
+        const [, , entries]: unknown[] = JSON.parse(new TextDecoder().decode(bytes));
         if (level === 0 || !Array.isArray(entries)) continue;
         for (const entry of entries) {
           if (Array.isArray(entry)) pending.push([level - 1, String(entry[0])]);

@@ -188,28 +188,39 @@ export class Edits {
   /** A document's write diffed against the field as the transaction reads it. */
   async #document(at: At, value: unknown): Promise<void> {
     const declared = this.installation.mergeFields.get(at.table)?.get(at.field);
-    const cut = await this.ctx.runQuery(this.installation.component.protocol.cut, {
-      ...at,
-      indexes: [],
-      ...(declared?.kind === "doc" && declared.shape !== undefined
-        ? { shape: declared.shape }
-        : {}),
-      ...(declared?.kind === "text" && declared.marks === true
-        ? { shape: { kind: "text", marks: true } }
-        : {}),
-    });
+    // The field holds what the mutation's read of it found until its group commits, so a read's
+    // structure is the cut a write diffs against.
+    const cut =
+      this.capture.cut(at.table, at.rowId, at.field) ??
+      (await this.ctx.runQuery(this.installation.component.protocol.cut, {
+        ...at,
+        indexes: [],
+        ...(declared?.kind === "doc" && declared.shape !== undefined
+          ? { shape: declared.shape }
+          : {}),
+        ...(declared?.kind === "text" && declared.marks === true
+          ? { shape: { kind: "text", marks: true } }
+          : {}),
+      }));
     const key = JSON.stringify([at.table, at.rowId, at.field]);
     const editor = this.#edits.get(key)?.editor ?? this.#editor(at);
     this.#edits.set(key, { at, editor });
-    const structure = cut.structure;
-    const scope = { lineage: new Uint8Array(structure?.lineage ?? new ArrayBuffer(0)) };
+    const structure = record(cut.structure);
+    const lineage = structure?.["lineage"];
+    const scope = {
+      lineage: new Uint8Array(lineage instanceof ArrayBuffer ? lineage : new ArrayBuffer(0)),
+    };
     const shape = documentShape(
       { mergeFields: [...(this.installation.mergeFields.get(at.table)?.values() ?? [])] },
       at.field,
     );
     const nested = new Nested(
       editor,
-      new Structure(record(structure?.table) ?? {}, placements(structure?.placements), scope),
+      new Structure(
+        record(structure?.["table"]) ?? {},
+        placements(structure?.["placements"]),
+        scope,
+      ),
     );
     await hostedWrite(() =>
       declared?.kind === "text"
