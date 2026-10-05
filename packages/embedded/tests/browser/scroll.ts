@@ -157,6 +157,9 @@ async function scroll(count: number, held: number, place: number): Promise<void>
   const prefix = `${runId}c${run} `;
   const base = readWallTime() - (count + 1) * 1_000;
   const context = await browser.newContext();
+  console.log(`scroll case ${JSON.stringify({ count, held, place })}`);
+  let phase = "write";
+  let listed: string[] = [];
   try {
     const list = new Scroll(prefix, await openDemoPage(context, host), context);
     for (let index = 0; index < count; index += 1) {
@@ -169,33 +172,41 @@ async function scroll(count: number, held: number, place: number): Promise<void>
     const expected = list.expected;
 
     // The list opened before the documents were written, so it waits for the newest to reach it.
+    phase = "before";
     const before = await list.until(
-      (listed) => listed.length >= held && listed[0] === expected[0],
+      (rows) => rows.length >= held && rows[0] === expected[0],
       180_000,
     );
+    listed = before;
     expect(before).toEqual(expected.slice(0, before.length));
+    phase = "offline";
     await list.offline(true);
-    const kept = await list.until(
-      (listed) => listed.length === count,
-      held === count ? 60_000 : 5_000,
-    );
+    const kept = await list.until((rows) => rows.length === count, held === count ? 60_000 : 5_000);
+    listed = kept;
     expect(kept.slice(0, before.length)).toEqual(before);
     expect(kept).toEqual(expected.slice(0, kept.length));
+    phase = "online";
     await list.offline(false);
-    expect(
-      await list.until((listed) => listed.length === count, 180_000),
-      await list.state(),
-    ).toEqual(expected);
+    listed = await list.until((rows) => rows.length === count, 180_000);
+    expect(listed, await list.state()).toEqual(expected);
 
     const inserted = {
       title: `${prefix}entry inserted`,
       at: place === count ? readWallTime() : base + place * 1_000 - 500,
     };
     list.rows.push(inserted);
+    phase = "insert";
     await write([inserted]);
-    expect(await list.until((listed) => listed.length === list.rows.length, 180_000)).toEqual(
-      list.expected,
+    listed = await list.until((rows) => rows.length === list.rows.length, 180_000);
+    expect(listed).toEqual(list.expected);
+  } catch (error) {
+    // The draw and what the list showed, so a failure that does not repeat on replay is kept.
+    console.error(
+      `scroll case failed: ${JSON.stringify({ count, held, place, phase, listed: listed.length })}`,
+      listed.map((title) => title.slice(prefix.length)).join(","),
+      error,
     );
+    throw error;
   } finally {
     await context.close();
   }
