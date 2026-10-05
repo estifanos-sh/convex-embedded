@@ -25,6 +25,8 @@ pub(crate) const OPEN: usize = 32;
 pub(crate) const FUNCTION: &str = "t:list";
 /// Turns in a row that move nothing before a device short of settled is stuck.
 const IDLE_TURNS: usize = 3;
+/// Turns a device may keep moving for before it counts as looping rather than settling.
+const BUSY_TURNS: usize = 2_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Row {
@@ -1155,7 +1157,12 @@ impl Device {
     pub(crate) fn settle(&mut self) -> RemoteTick {
         let mut settled = RemoteTick::default();
         let mut idle = 0;
-        loop {
+        for turn in 0.. {
+            // A device that keeps moving without ever settling is stuck in a loop.
+            assert!(
+                turn < BUSY_TURNS,
+                "the device kept moving without settling: {settled:?}"
+            );
             let before = self.progress();
             let tick = task::block_on(self.driver().pull(|| false)).unwrap();
             settled.rows_applied += tick.rows_applied;
@@ -1178,6 +1185,7 @@ impl Device {
                 "the device stopped moving short of settled"
             );
         }
+        unreachable!("the turn bound ends the loop")
     }
 
     /// What a turn moves: messages the replica sent, events it took off the socket, and the page

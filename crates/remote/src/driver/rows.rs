@@ -227,6 +227,8 @@ pub struct RowsLane {
     lasts: BTreeSet<(String, String)>,
     /// The manifest each entry's page last went stale on, and how many times it restarted.
     stale: BTreeMap<String, (usize, Vec<pull::PullMerge>)>,
+    /// Entries whose page the store refused, read whole again since and not yet landed.
+    rereading: BTreeSet<String>,
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
     /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
@@ -391,6 +393,7 @@ impl RowsLane {
             self.opening.remove(&key);
             self.orphans.remove(&key);
             self.stale.remove(&key);
+            self.rereading.remove(&key);
             self.pins.remove(&key);
             self.repinning.remove(&key);
         }
@@ -651,6 +654,38 @@ impl RowsLane {
         Self::release(session, pulls, Self::key(page_id))
     }
 
+    /// The store refused a page's rows. The deployment believes this replica holds what it
+    /// answered, so the page is dropped and its entry reads its pages whole again, every row
+    /// carried; an entry whose page the store refuses again after that read is a contradiction no
+    /// read resolves, held as failed and reported once, never opened again on every turn.
+    pub fn refuse(
+        &mut self,
+        session: &Session,
+        pulls: &mut PullLane,
+        page_id: &str,
+        error: &RemoteError,
+    ) -> RemoteResult<()> {
+        let scope = self.pages.get(page_id).map(|page| page.scope.clone());
+        self.discard(session, pulls, page_id)?;
+        let Some(scope) = scope else {
+            return Ok(());
+        };
+        if self.rereading.insert(scope.clone()) {
+            return Ok(());
+        }
+        let pages = self
+            .entry_pages(&scope)
+            .map(|(_, page_id)| page_id.clone())
+            .collect::<Vec<_>>();
+        for page_id in pages {
+            self.discard(session, pulls, &page_id)?;
+        }
+        if self.mark(&scope, Mark::Failed, true) {
+            self.refusals.insert(scope, Some(error.describe()));
+        }
+        Ok(())
+    }
+
     /// A page write committed.
     pub fn landed(&mut self, key: &str) {
         let Some(page_id) = Self::page_id(key) else {
@@ -659,6 +694,7 @@ impl RowsLane {
         let Some(page) = self.pages.get(page_id) else {
             return;
         };
+        self.rereading.remove(&page.scope);
         let scope = page.primary().then(|| page.scope.clone());
         self.landed.insert(page_id.to_owned());
         if let Some(scope) = scope {
@@ -761,6 +797,7 @@ impl RowsLane {
         self.landed.clear();
         self.orphans.clear();
         self.stale.clear();
+        self.rereading.clear();
         self.closing.clear();
         self.opening.clear();
         self.rereads.clear();

@@ -2129,3 +2129,115 @@ fn a_page_held_at_a_crash_is_caught_up_after_the_reopen() {
         );
     }
 }
+
+/// A row whose id mapping the device lost (dropped, read back as never mapped, or deleted without
+/// its hosted id) is a row to adopt, never a desync: whichever page next discloses it (an edit,
+/// another query over it, a restart, the query dropped and held again) carries its projection,
+/// and the device lands it under a mapping again and converges on the deployment (AGENTS.md,
+/// "References").
+#[test]
+fn a_row_whose_mapping_was_lost_is_adopted_again_and_converges() {
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let loss = tc.draw(gs::integers::<u8>().max_value(2));
+        let trigger = tc.draw(gs::integers::<u8>().max_value(3));
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut device = holding(&format!("rows-lost-mapping-{case}.db"), 2);
+        let page = device.page_of(0);
+        let row = device.model().pages[&page].members[0].0.clone();
+        let store = device.driver().db();
+        let local = store.id().local().read("t", &row).unwrap().unwrap();
+        let mapping = match loss {
+            0 => None,
+            1 => Some(storage::IdMappingContent::Local),
+            _ => Some(storage::IdMappingContent::Deleted { convex_id: None }),
+        };
+        storage::testkit::id_mapping_set(&store, "t", &local, mapping.as_ref()).unwrap();
+        let mut ticks = Vec::new();
+        match trigger {
+            0 => {}
+            1 => ticks.push(device.hold(0, B + 1)),
+            2 => device.restart(),
+            _ => {
+                ticks.push(device.drop_query(0));
+                ticks.push(device.hold(0, B));
+            }
+        }
+        device.model().write(
+            &row,
+            Some(Row {
+                group: 0,
+                title: "after".to_owned(),
+            }),
+        );
+        ticks.push(device.settle());
+        for tick in &ticks {
+            assert_eq!(
+                (&tick.pull_error, &tick.refusals),
+                (&None, &Vec::new()),
+                "loss={loss} trigger={trigger}: every page lands"
+            );
+        }
+        let store = device.driver().db();
+        assert_eq!(
+            Device::row(&store, &row).map(|held| held.title),
+            Some("after".to_owned()),
+            "loss={loss} trigger={trigger}: the row converges"
+        );
+        for page in device.pages() {
+            let holds = device.model().pages[&page]
+                .members
+                .iter()
+                .any(|(id, _)| *id == row);
+            if holds {
+                assert_eq!(
+                    device.held(&page).get(&row).map(|held| held.title.clone()),
+                    Some("after".to_owned()),
+                    "loss={loss} trigger={trigger}: {page} holds the row"
+                );
+            }
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(24).derandomize(true))
+    .run();
+}
+
+/// A page the store refuses whatever the deployment answers is a contradiction re-reading cannot
+/// resolve: the device reads it whole once more, then holds its query as refused, reported once
+/// as a typed refusal, and settles; it never reopens the page on every turn.
+#[test]
+fn a_page_the_store_refuses_on_every_read_settles_refused_once() {
+    let mut device = holding("rows-refused-every-read.db", 2);
+    let page = device.page_of(0);
+    let row = device.model().pages[&page].members[0].0.clone();
+    device.model().table = "unknown".to_owned();
+    device.model().write(
+        &row,
+        Some(Row {
+            group: 0,
+            title: "after".to_owned(),
+        }),
+    );
+    let tick = device.settle();
+    assert!(tick.pull_error.is_some(), "the refused page is reported");
+    assert_eq!(
+        tick.refusals
+            .iter()
+            .filter(|refusal| refusal.message.is_some())
+            .count(),
+        1,
+        "its query is refused once: {:?}",
+        tick.refusals
+    );
+    let opens = device.model().counters.opens;
+    device.model().write(
+        &row,
+        Some(Row {
+            group: 0,
+            title: "again".to_owned(),
+        }),
+    );
+    let again = device.settle();
+    assert_eq!(again.pull_error, None, "a refused query is not read again");
+    assert_eq!(device.model().counters.opens, opens);
+}

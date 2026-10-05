@@ -1791,7 +1791,10 @@ impl Txn<'_> {
             pull.received_time,
             &mut projection,
         )?;
-        self.remote_page_disclosure_verify(pull, &entered)?;
+        let unmapped = self.remote_page_disclosure_verify(pull, &entered)?;
+        if !unmapped.is_empty() {
+            self.remote_page_adopt(pull, &unmapped, &mut projection)?;
+        }
         let merge = self.remote_pull_merge(&pull.merge, pull.received_time)?;
 
         for blob in &pull.blobs {
@@ -1815,16 +1818,53 @@ impl Txn<'_> {
         })
     }
 
+    /// Adopts again each disclosed row the store holds under a mapping it lost, from the row the
+    /// page carries, as one the device does not hold yet; one the page does not carry stays a
+    /// desync.
+    fn remote_page_adopt(
+        &self,
+        pull: &RemotePageWrite,
+        unmapped: &[RemoteMember],
+        projection: &mut AuthoritativeApplyResult,
+    ) -> Result<(), StorageError> {
+        let carried = pull
+            .projections
+            .iter()
+            .filter(|record| {
+                unmapped.iter().any(|member| {
+                    member.table == record.table
+                        && member.server_document_id == record.server_document_id
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let adopted = self.remote_doc_page_write(&carried)?;
+        projection.committed.extend(adopted.committed);
+        projection.reroots.extend(adopted.reroots);
+        match self
+            .remote_page_disclosure_verify(pull, unmapped)?
+            .into_iter()
+            .next()
+        {
+            Some(member) => Err(StorageError::Desync {
+                table: member.table,
+                row_id: member.server_document_id,
+                lacks: "id mapping",
+            }),
+            None => Ok(()),
+        }
+    }
+
     // Every row the page discloses anew must have a live mapping, a projection head, and either a
     // document or a pending local edit: the members that entered and the rows the page carries. A
     // member that stayed was checked when it entered, and a row a membership names keeps its
     // projection, so a page costs what it changed. One prepared point seek per check, not an `IN`
-    // list per page.
+    // list per page. The disclosed rows with no live mapping are returned for the caller to adopt.
     pub(super) fn remote_page_disclosure_verify(
         &self,
         pull: &RemotePageWrite,
         entered: &[RemoteMember],
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<RemoteMember>, StorageError> {
         let disclosed = entered
             .iter()
             .map(|member| (&member.table, &member.server_document_id))
@@ -1834,6 +1874,7 @@ impl Txn<'_> {
                     .map(|record| (&record.table, &record.server_document_id)),
             );
         let mut verified = FxHashSet::default();
+        let mut unmapped = Vec::new();
         for (table, server_document_id) in disclosed {
             if !verified.insert((table, server_document_id)) {
                 continue;
@@ -1844,7 +1885,11 @@ impl Txn<'_> {
                 lacks,
             };
             let Some(local_id) = self.local_id_for_server(table, server_document_id)? else {
-                return Err(desync("id mapping"));
+                unmapped.push(RemoteMember {
+                    table: table.clone(),
+                    server_document_id: server_document_id.clone(),
+                });
+                continue;
             };
             if !self.remote_doc_has(table, &local_id)? {
                 return Err(desync("projection head"));
@@ -1853,7 +1898,7 @@ impl Txn<'_> {
                 return Err(desync("document or pending edit"));
             }
         }
-        Ok(())
+        Ok(unmapped)
     }
 
     pub(super) fn remote_settle_applied(

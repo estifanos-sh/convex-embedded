@@ -635,3 +635,30 @@ pub fn export(
         Ok(values)
     })
 }
+
+/// Sets a row's id mapping to `mapping`, or drops it for `None`, standing in for a write that
+/// lost the mapping the product keeps beside the row.
+pub fn id_mapping_set(
+    store: &EmbeddedStore,
+    table: &str,
+    local_id: &str,
+    mapping: Option<&crate::IdMappingContent>,
+) -> Result<(), StorageError> {
+    store.read(|txn| {
+        txn.atomic(|| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.id_mapping_delete(&identity, table, local_id))?;
+            match mapping.cloned() {
+                Some(mapping) => txn.id_write(&crate::IdMapping {
+                    table: table.to_owned(),
+                    local_id: local_id.to_owned(),
+                    mapping,
+                    created_time: 1,
+                    updated_time: 1,
+                }),
+                None => Ok(()),
+            }
+        })
+    })
+}

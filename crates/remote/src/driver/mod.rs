@@ -952,12 +952,12 @@ impl RemoteDriver {
                 if !matches!(error, storage::StorageError::CommitIndeterminate(_))
                     && !error.is_transient() =>
             {
-                // The store refused a page's rows: the page is dropped and its scope entry opens
-                // a fresh one, since the deployment believes this replica holds what it answered.
+                // The store refused a page's rows: the page is dropped and its entry reads it
+                // whole once more, then holds as failed (`RowsLane::refuse`).
                 let error = RemoteError::from(error);
                 self.subscriptions.writes.active = None;
                 self.rows
-                    .discard(&self.session, &mut self.subscriptions, page_id)?;
+                    .refuse(&self.session, &mut self.subscriptions, page_id, &error)?;
                 self.pushes.replay = self.pushes.replay.release_remote_write_wait();
                 return Ok(RemoteTick {
                     pull_diagnostics: 1,
