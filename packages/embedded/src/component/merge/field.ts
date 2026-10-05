@@ -377,6 +377,12 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     // A superseded checkpoint someone still reads stays, with the image it names.
     const kept = current !== undefined && (await retention.protects(current));
     const arena = await new Arena(this.ctx).write(field, args.arena);
+    await this.ctx.db.insert("roots", {
+      fieldId: field._id,
+      cursor: this.ctx.db.vars.commitTs,
+      through: args.throughCursor,
+      root: arena,
+    });
     const { bytes } = args;
     // A newer checkpoint stands on the same state image until the next one is written.
     const image =

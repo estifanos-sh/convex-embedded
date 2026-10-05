@@ -214,8 +214,58 @@ export class Retention {
     const checkpoints = await this.#checkpoints(field, spent);
     if (checkpoints === "starved") return this.#result(limit, spent, false);
     if (checkpoints === "held") return this.#result(limit, spent, spent.budget > 0);
-    if ((await this.#log(field, spent)) === "starved") return this.#result(limit, spent, false);
+    const floor = await this.#log(field, spent);
+    if (floor === "starved") return this.#result(limit, spent, false);
+    if (floor !== undefined && (await this.#arena(field, floor, spent)) === "starved")
+      return this.#result(limit, spent, false);
     return this.#result(limit, spent, spent.budget > 0);
+  }
+
+  /**
+   * Collect the arena roots below the newest one at or below the image floor, and the page versions
+   * no root still kept reads: a version superseded at or before the oldest kept root was live only
+   * at roots older than it. What it reads is what it deletes, plus the one root it keeps.
+   */
+  async #arena(
+    field: Doc<"fields">,
+    floor: bigint,
+    spent: { budget: number },
+  ): Promise<"done" | "starved"> {
+    const kept = await this.ctx.db
+      .query("roots")
+      .withIndex("by_fieldid_and_through", (q) => q.eq("fieldId", field._id).lte("through", floor))
+      .order("desc")
+      .first();
+    if (kept === null) return "done";
+    const through = Retention.#committed(kept.through);
+    const doomed = await this.ctx.db
+      .query("roots")
+      .withIndex("by_fieldid_and_through", (q) => q.eq("fieldId", field._id).lt("through", through))
+      .take(spent.budget + 1);
+    for (const root of doomed.slice(0, spent.budget)) await this.ctx.db.delete("roots", root._id);
+    spent.budget -= Math.min(doomed.length, spent.budget);
+    if (doomed.length > 0 && spent.budget <= 0) return "starved";
+    const oldest = Retention.#committed(kept.cursor);
+    for (const tree of ["values", "order", "root"] as const) {
+      const versions = await this.ctx.db
+        .query("arenaPages")
+        .withIndex("by_fieldid_and_tree_and_until_and_position", (q) =>
+          q.eq("fieldId", field._id).eq("tree", tree).gte("until", 0n).lte("until", oldest),
+        )
+        .take(spent.budget + 1);
+      for (const page of versions.slice(0, spent.budget)) {
+        await this.ctx.db.delete("arenaPages", page._id);
+      }
+      spent.budget -= Math.min(versions.length, spent.budget);
+      if (versions.length > 0 && spent.budget <= 0) return "starved";
+    }
+    return "done";
+  }
+
+  /** A committed cursor; collection runs in its own transaction, after every write it reads. */
+  static #committed(this: void, cursor: bigint | Doc<"roots">["cursor"]): bigint {
+    if (typeof cursor === "bigint") return cursor;
+    throw hostedError("EMBEDDED_INVARIANT", "Collection read a cursor its own transaction wrote.");
   }
 
   /**
@@ -261,13 +311,13 @@ export class Retention {
   async #log(
     field: Doc<"fields">,
     spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
-  ): Promise<"done" | "starved"> {
+  ): Promise<bigint | undefined | "starved"> {
     const remaining = await this.ctx.db
       .query("checkpoints")
       .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
       .collect();
     const cuts = remaining.map((checkpoint) => checkpoint.image?.through);
-    if (cuts.length === 0 || cuts.some((cut) => cut === undefined)) return "done";
+    if (cuts.length === 0 || cuts.some((cut) => cut === undefined)) return undefined;
     const floor = cuts.reduce<bigint>(
       (low, cut) => (cut !== undefined && cut < low ? cut : low),
       cuts[0] ?? 0n,
@@ -289,7 +339,7 @@ export class Retention {
     }
     const taken = Math.min(doomed.length, spent.budget);
     spent.budget -= taken;
-    return doomed.length > taken ? "starved" : "done";
+    return doomed.length > taken ? "starved" : floor;
   }
 
   #result(

@@ -357,12 +357,31 @@ export default defineSchema({
    * The C2 arena's pages, per field: each tree's leaves keyed by position, and under `root` its
    * directories and causal page. Rewritten in place by the fold.
    */
+  /**
+   * One version of an arena page: written at `since` and, once a later fold or push rewrote or
+   * dropped it, superseded at `until`. The versions live at a cursor are the arena of the root
+   * recorded there, so every retained root reads with the same code as the live one.
+   */
   arenaPages: defineTable({
     fieldId: v.id("fields"),
     tree: v.union(v.literal("values"), v.literal("order"), v.literal("root")),
     position: v.string(),
     bytes: v.bytes(),
-  }).index("by_fieldid_and_tree_and_position", ["fieldId", "tree", "position"]),
+    since: v.commitTs(),
+    until: v.optional(v.commitTs()),
+  }).index("by_fieldid_and_tree_and_until_and_position", ["fieldId", "tree", "until", "position"]),
+
+  /**
+   * The arena root each fold or push published: `cursor` the commit that published it, which the
+   * page versions live then are read at, and `through` the log it holds. Kept back to the newest
+   * image cut, as the log is.
+   */
+  roots: defineTable({
+    fieldId: v.id("fields"),
+    cursor: v.commitTs(),
+    through: v.commitTs(),
+    root: arenaValidator,
+  }).index("by_fieldid_and_through", ["fieldId", "through"]),
 
   blobs: defineTable({
     hash: v.string(),

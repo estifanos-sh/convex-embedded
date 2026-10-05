@@ -492,10 +492,53 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   }
 
   #range(fieldId: Id<"fields">, tree: ArenaTree, span?: readonly [string, string]) {
-    return this.ctx.db.query("arenaPages").withIndex("by_fieldid_and_tree_and_position", (q) => {
-      const range = q.eq("fieldId", fieldId).eq("tree", tree);
-      return span === undefined ? range : range.gte("position", span[0]).lte("position", span[1]);
-    });
+    return this.ctx.db
+      .query("arenaPages")
+      .withIndex("by_fieldid_and_tree_and_until_and_position", (q) => {
+        const range = q.eq("fieldId", fieldId).eq("tree", tree).eq("until", undefined);
+        return span === undefined ? range : range.gte("position", span[0]).lte("position", span[1]);
+      });
+  }
+
+  /**
+   * Reads of one tree as it stood at `cursor`: the root recorded there. A page live then is either
+   * live still and written at or before it, or superseded after it; the versions superseded after
+   * it are the churn since, read once, so a read costs what a live read does and what changed
+   * since `cursor`, never the history before it.
+   */
+  at(fieldId: Id<"fields">, tree: ArenaTree, cursor: bigint): TreeRead {
+    let churn: Promise<Map<string, ArrayBuffer>> | undefined;
+    const since = async () => {
+      const pages = new Map<string, ArrayBuffer>();
+      for await (const page of this.ctx.db
+        .query("arenaPages")
+        .withIndex("by_fieldid_and_tree_and_until_and_position", (q) =>
+          q.eq("fieldId", fieldId).eq("tree", tree).gt("until", cursor),
+        )) {
+        if (Arena.#cursor(page.since) <= cursor) pages.set(page.position, page.bytes);
+      }
+      return pages;
+    };
+    return async (ranges) => {
+      churn ??= since();
+      const changed = await churn;
+      const pages = new Map<string, ArrayBuffer>();
+      for (const span of ranges) {
+        for (const page of await this.#range(fieldId, tree, span).collect()) {
+          if (Arena.#cursor(page.since) <= cursor) pages.set(page.position, page.bytes);
+        }
+        for (const [position, bytes] of changed) {
+          if (position >= span[0] && position <= span[1]) pages.set(position, bytes);
+        }
+      }
+      return pages;
+    };
+  }
+
+  /** A page version's cursor, which a later transaction always reads committed. */
+  static #cursor(this: void, cursor: Doc<"arenaPages">["since"]): bigint {
+    if (typeof cursor === "bigint") return cursor;
+    throw hostedError("EMBEDDED_INVARIANT", "An arena page is read inside the fold that wrote it.");
   }
 
   /** The container the operation `id` the values index holds belongs to, if it holds one. */
@@ -653,22 +696,26 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     }
   }
 
-  /** Publish a fold's arena: its pages, in place where it read a row, else new. */
+  /**
+   * Publish a fold's arena: each page it writes as a new version, superseding the one it read. No
+   * version is rewritten, so every retained root still reads as it did.
+   */
   async write(
     this: Arena<MutationCtx>,
     field: Doc<"fields">,
     arena: ArenaFold,
   ): Promise<ArenaRoot> {
-    for (const id of arena.removed) await this.ctx.db.delete("arenaPages", id);
+    const now = this.ctx.db.vars.commitTs;
+    for (const id of arena.removed) await this.ctx.db.patch("arenaPages", id, { until: now });
     for (const page of arena.pages) {
-      const row = {
+      if (page.id !== undefined) await this.ctx.db.patch("arenaPages", page.id, { until: now });
+      await this.ctx.db.insert("arenaPages", {
         fieldId: field._id,
         tree: page.tree,
         position: page.position,
         bytes: page.bytes,
-      };
-      if (page.id === undefined) await this.ctx.db.insert("arenaPages", row);
-      else await this.ctx.db.replace("arenaPages", page.id, row);
+        since: now,
+      });
     }
     return arena.root;
   }

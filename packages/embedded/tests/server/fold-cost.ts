@@ -420,8 +420,8 @@ test("a corrupt arena page is a typed invariant, and the fold it stops writes no
   await host.convex.run(async (ctx) => {
     const pages = await ctx.db
       .query("arenaPages")
-      .withIndex("by_fieldid_and_tree_and_position", (q) =>
-        q.eq("fieldId", folded.checkpoint.fieldId).eq("tree", "values"),
+      .withIndex("by_fieldid_and_tree_and_until_and_position", (q) =>
+        q.eq("fieldId", folded.checkpoint.fieldId).eq("tree", "values").eq("until", undefined),
       )
       .collect();
     for (const page of pages) {
@@ -469,7 +469,9 @@ test("a fold keeps an operation past one entry in pieces, writing what it folds"
   const small = await keep(96);
   const large = await keep(960);
   console.log(JSON.stringify({ small, large }));
-  expect(large).toBeLessThanOrEqual(small + 8);
+  // Eight more pages on the deeper tree's paths, each written as a new version beside the patch
+  // that supersedes the one it replaces.
+  expect(large).toBeLessThanOrEqual(small + 2 * 8);
 });
 
 /**
@@ -499,8 +501,8 @@ test("a folded arena keeps the state, flat at 1x and 10x the history behind it",
       const tree = async (name: "values" | "order" | "root") => {
         const pages = await ctx.db
           .query("arenaPages")
-          .withIndex("by_fieldid_and_tree_and_position", (q) =>
-            q.eq("fieldId", fieldId).eq("tree", name),
+          .withIndex("by_fieldid_and_tree_and_until_and_position", (q) =>
+            q.eq("fieldId", fieldId).eq("tree", name).eq("until", undefined),
           )
           .collect();
         return {

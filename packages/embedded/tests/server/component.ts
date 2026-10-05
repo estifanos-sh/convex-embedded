@@ -27,6 +27,7 @@ describe("the component answers every failure with a typed code", () => {
     // A read renders from the arena alone, so a page that no longer digests to its name breaks it.
     await host.convex.run(async (ctx) => {
       for (const page of await ctx.db.query("arenaPages").collect()) {
+        if (page.until !== undefined) continue;
         const bytes = new Uint8Array(page.bytes.slice(0));
         bytes[3] = (bytes[3] ?? 0) ^ 1;
         await ctx.db.patch(page._id, { bytes: bytes.buffer });

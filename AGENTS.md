@@ -961,7 +961,15 @@ replay answers however far the scheduled folds fall behind (`tests/server/backlo
 the slot rows they write (a text field's bound row: 3, 21 and about 180 retries for 24, 48 and 96
 pushes from 2, 4 and 8 writers, every one applied), and the counter shares that contention. The
 arena a checkpoint names is the field's state, and nothing else holds it: every fold
-applies its slice to it, and it is never rebuilt from history. Its pages are keyed by tree position (a prefix of the key's hash bits),
+applies its slice to it, and it is never rebuilt from history. The arena is persistent: a fold
+never rewrites a page, it writes a new version of each page it changes (since its commit) and
+supersedes the one it read (until its commit), and records the root it reached against its commit
+and the log it holds (`roots`), so every root a field keeps reads, through the versions live at its
+commit, exactly as the arena stood then, with the same code at the cost of a live read and the
+versions superseded since (`tests/server/snapshot.ts`, counted at 1x and 10x of the history
+before it). Collection keeps the roots back to the newest one at or below the image floor, as the
+log is kept, and deletes the versions superseded at or before the oldest root it keeps, which no
+kept root reads, in the same bounded slices as the log. Its pages are keyed by tree position (a prefix of the key's hash bits),
 and a leaf splits while it holds more than `LEAF_ENTRIES` entries or `LEAF_BYTES` and merges into
 its parent once that fits, so the tree's shape and root are a function of the indexed set alone.
 Its directory is paged the same way: a node every `STRIDE` bits of position names the leaves and

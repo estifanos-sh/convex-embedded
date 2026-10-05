@@ -384,10 +384,10 @@ export class Host {
       const page = await this.convex.run(async (ctx) =>
         ctx.db
           .query("arenaPages")
-          .withIndex("by_fieldid_and_tree_and_position", (q) => q.eq("fieldId", fieldId))
+          .withIndex("by_fieldid_and_tree_and_until_and_position", (q) => q.eq("fieldId", fieldId))
           .paginate({ numItems: 500, cursor }),
       );
-      pages += page.page.length;
+      pages += page.page.filter((held) => held.until === undefined).length;
       cursor = page.continueCursor;
       done = page.isDone;
     }
@@ -398,8 +398,8 @@ export class Host {
           (
             await ctx.db
               .query("arenaPages")
-              .withIndex("by_fieldid_and_tree_and_position", (q) =>
-                q.eq("fieldId", fieldId).eq("tree", name),
+              .withIndex("by_fieldid_and_tree_and_until_and_position", (q) =>
+                q.eq("fieldId", fieldId).eq("tree", name).eq("until", undefined),
               )
               .collect()
           ).map((page) => [page.position, page.bytes] as const),
