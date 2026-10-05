@@ -228,21 +228,29 @@ impl TextState {
         self.order.projected();
     }
 
-    /// The order's chunks holding visible scalars — label, visible count, and whether it was
-    /// written since the last recorded projection — or `None` when every chunk must be taken as
-    /// written: a mark or an order rebuild changed what any of them renders.
-    pub(super) fn projection_chunks(&self) -> Option<Vec<(u128, usize, bool)>> {
+    /// The chunks written since the last recorded projection that still show a scalar, each with
+    /// its rank and visible count, and the labels a projection must drop: taken out, or left
+    /// showing nothing. `None` when every chunk must be taken as written: a mark or an order
+    /// rebuild changed what any of them renders.
+    pub(super) fn projection_changes(&self) -> Option<super::TextProjectionChanges> {
         if !self.chunked {
             return None;
         }
-        let written = self.order.written();
-        Some(
+        let mut changes = super::TextProjectionChanges::default();
+        for &label in self.order.written() {
+            match self.order.chunk(label) {
+                Some((rank, count)) if count > 0 => changes.written.push((label, rank, count)),
+                _ => changes.dropped.push(label),
+            }
+        }
+        changes.dropped.extend(
             self.order
-                .chunks()
-                .into_iter()
-                .map(|(label, count)| (label, count, written.contains(&label)))
-                .collect(),
-        )
+                .dropped()
+                .iter()
+                .filter(|label| !self.order.written().contains(*label)),
+        );
+        changes.dropped.sort_unstable();
+        Some(changes)
     }
 
     /// Every chunk holding visible scalars, label and visible count, in order.

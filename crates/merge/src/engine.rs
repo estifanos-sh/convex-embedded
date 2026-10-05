@@ -42,7 +42,7 @@ pub use materialized::{
     Discard, Disposition, Materialized, MaterializedCellEntry, MaterializedContribution,
     MaterializedDiscard, MaterializedMapEntry, MaterializedPositionAnchor,
     MaterializedSequenceEntry, MaterializedSetEntry, MaterializedTextMark, MaterializedTextScalar,
-    MaterializedTextSpan, MaterializedTreeEntry, SlotKind, SlotName,
+    MaterializedTextSpan, MaterializedTreeEntry, SlotKind, SlotName, TextProjectionChanges,
 };
 pub use text_scalars::MarkedScalars;
 mod names;

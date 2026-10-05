@@ -236,20 +236,20 @@ impl Txn<'_> {
             };
             match (
                 superseded.as_ref().filter(|_| current),
-                materialized.text_written_chunks(container).flatten(),
+                materialized.text_projection_changes(container).flatten(),
             ) {
-                (Some(previous), Some(chunks)) => {
-                    full = false;
+                (Some(previous), Some(edits)) => {
                     let root = TextRoot::update(
                         previous,
                         &store,
-                        &chunks,
+                        &edits,
                         scalars,
                         &mut pages,
                         &mut located,
                     )?;
-                    if searched {
-                        changed = changes(&located.previous, &chunks, &store, &scalars)?;
+                    full = located.whole;
+                    if searched && !full {
+                        changed = changes(&located.windows, root.length(), &store, &scalars)?;
                     }
                     Ok(root)
                 }
@@ -269,9 +269,13 @@ impl Txn<'_> {
         };
         // A superseded root whose pages cannot be read (corrupt or already swept) leaves them to
         // a later rebuild rather than failing the commit.
-        let released = superseded
-            .and_then(|previous| root.released(&previous, &store, &named).ok())
-            .unwrap_or_default();
+        let released = if full {
+            superseded
+                .and_then(|previous| root.released(&previous, &store, &named).ok())
+                .unwrap_or_default()
+        } else {
+            std::mem::take(&mut located.released)
+        };
         self.merge_projection_release(&store, &released)?;
         self.merge_projection_index(&store, &located, full)?;
         let root = root.encode();

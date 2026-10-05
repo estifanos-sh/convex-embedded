@@ -266,10 +266,13 @@ impl Fallback {
             node,
         };
         match self.order.seek(|held| held.id.as_ref().cmp(id.as_ref())) {
-            None => self.order.seed(fallen, &mut |_| {}),
+            None => self.order.seed(fallen, &mut |_: &Chunk<Fallen>| {}),
             Some((label, at)) => {
-                self.order
-                    .edit(label, |entries| entries.insert(at, fallen), &mut |_| {});
+                self.order.edit(
+                    label,
+                    |entries| entries.insert(at, fallen),
+                    &mut |_: &Chunk<Fallen>| {},
+                );
             }
         }
     }
@@ -284,7 +287,7 @@ impl Fallback {
                 |entries| {
                     entries.remove(at);
                 },
-                &mut |_| {},
+                &mut |_: &Chunk<Fallen>| {},
             );
         }
     }
@@ -342,7 +345,7 @@ impl Siblings {
             |entries| {
                 entries.remove(at);
             },
-            &mut |chunk| {
+            &mut |chunk: &Chunk<Placed>| {
                 for entry in &chunk.entries {
                     locations.insert(Arc::clone(&entry.id), chunk.label);
                 }
@@ -362,7 +365,7 @@ impl Siblings {
         order.edit(
             label,
             |entries| entries[at].visible = visible,
-            &mut |chunk| {
+            &mut |chunk: &Chunk<Placed>| {
                 for entry in &chunk.entries {
                     locations.insert(Arc::clone(&entry.id), chunk.label);
                 }

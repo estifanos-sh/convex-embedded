@@ -357,10 +357,14 @@ fn insert(order: &mut Order<Contribution>, op: &OpRef) {
         return;
     }
     let Some((label, at)) = seek(order, &entry.priority) else {
-        order.seed(entry, &mut |_| {});
+        order.seed(entry, &mut |_: &Chunk<Contribution>| {});
         return;
     };
-    order.edit(label, |entries| entries.insert(at, entry), &mut |_| {});
+    order.edit(
+        label,
+        |entries| entries.insert(at, entry),
+        &mut |_: &Chunk<Contribution>| {},
+    );
 }
 
 fn remove(order: &mut Order<Contribution>, priority: &Priority) -> bool {
@@ -372,7 +376,7 @@ fn remove(order: &mut Order<Contribution>, priority: &Priority) -> bool {
         |entries| {
             entries.remove(at);
         },
-        &mut |_| {},
+        &mut |_: &Chunk<Contribution>| {},
     );
     true
 }

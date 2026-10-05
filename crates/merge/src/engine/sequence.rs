@@ -295,7 +295,9 @@ impl SequenceState {
         let Self {
             order, locations, ..
         } = self;
-        let removed = order.cut(from, to, &mut |chunk| Self::index(locations, chunk));
+        let removed = order.cut(from, to, &mut |chunk: &Chunk<Slot>| {
+            Self::index(locations, chunk);
+        });
         let mut touched = Vec::with_capacity(removed.len());
         for (at, slot) in removed.iter().enumerate() {
             self.locations.remove(&slot.placement);
@@ -383,7 +385,7 @@ impl SequenceState {
                     slot.visible = visible;
                 }
             },
-            &mut |chunk| Self::index(locations, chunk),
+            &mut |chunk: &Chunk<Slot>| Self::index(locations, chunk),
         );
     }
 

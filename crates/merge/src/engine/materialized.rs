@@ -127,6 +127,15 @@ pub struct MaterializedTextMark {
     pub value: CanonicalValue,
 }
 
+/// What changed in a text's chunks since its projection was last recorded: each chunk written
+/// that still holds a visible scalar, by label with where it starts among the visible scalars and
+/// how many it holds, and every label a projection must no longer list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextProjectionChanges {
+    pub written: Vec<(u128, usize, usize)>,
+    pub dropped: Vec<u128>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedTextScalar {
     pub scalar_id: String,
@@ -446,15 +455,15 @@ impl<'a> Materialized<'a> {
         Some(self.text_state(container_id)?.all_chunks())
     }
 
-    /// The chunks as [`text_chunks`](Self::text_chunks) with whether each was written since
-    /// [`Engine::text_projected`] last recorded a projection, or `Some(None)` when every chunk must
-    /// be taken as written.
+    /// What changed in the text's chunks since [`Engine::text_projected`] last recorded a
+    /// projection, read by label and rank, never by walking the text; `Some(None)` when every
+    /// chunk must be taken as written.
     #[must_use]
-    pub fn text_written_chunks(
+    pub fn text_projection_changes(
         self,
         container_id: &str,
-    ) -> Option<Option<Vec<(u128, usize, bool)>>> {
-        Some(self.text_state(container_id)?.projection_chunks())
+    ) -> Option<Option<TextProjectionChanges>> {
+        Some(self.text_state(container_id)?.projection_changes())
     }
 
     /// The rendered text of `container_id` as one string, without naming its scalars.

@@ -27,6 +27,23 @@ pub(crate) trait Item: Clone {
     fn depth(&self) -> usize;
 }
 
+/// What an order tells its container as it writes: every chunk it writes, and every label it
+/// takes out (a chunk emptied, or a relabel moving a chunk to a new label), so a projection of the
+/// order can follow both. A closure over the chunks written is one.
+pub(crate) trait Index<E> {
+    fn written(&mut self, chunk: &Chunk<E>);
+
+    fn removed(&mut self, label: u128) {
+        let _ = label;
+    }
+}
+
+impl<E, F: FnMut(&Chunk<E>)> Index<E> for F {
+    fn written(&mut self, chunk: &Chunk<E>) {
+        self(chunk);
+    }
+}
+
 pub(crate) struct Chunk<E> {
     pub(crate) label: u128,
     pub(crate) entries: Vec<E>,
@@ -84,7 +101,7 @@ impl<E> Default for Order<E> {
 
 impl<E: Item> Order<E> {
     /// Replace the whole order with `entries`, evenly labelled.
-    pub(crate) fn replace(&mut self, entries: &[E], index: &mut impl FnMut(&Chunk<E>)) {
+    pub(crate) fn replace(&mut self, entries: &[E], index: &mut impl Index<E>) {
         let count = entries.len().div_ceil(CHUNK_MAX);
         let step = u128::MAX / u128::try_from(count + 1).expect("chunk count fits");
         let chunks = entries
@@ -99,15 +116,15 @@ impl<E: Item> Order<E> {
             .collect::<Vec<_>>();
         self.root = Self::tree(&chunks);
         for chunk in &chunks {
-            index(chunk);
+            index.written(chunk);
         }
     }
 
     /// Start an empty order with one entry.
-    pub(crate) fn seed(&mut self, entry: E, index: &mut impl FnMut(&Chunk<E>)) {
+    pub(crate) fn seed(&mut self, entry: E, index: &mut impl Index<E>) {
         let chunk = Self::chunk(u128::MAX / 2, vec![entry]);
         self.root = Some(Self::node(None, Arc::clone(&chunk), None));
-        index(&chunk);
+        index.written(&chunk);
     }
 
     #[must_use]
@@ -151,7 +168,7 @@ impl<E: Item> Order<E> {
         &mut self,
         label: u128,
         edit: impl FnOnce(&mut Vec<E>),
-        index: &mut impl FnMut(&Chunk<E>),
+        index: &mut impl Index<E>,
     ) -> usize {
         let root = self.root.as_ref().expect("edited order has chunks");
         let mut entries = Self::find_in(root, label)
@@ -161,13 +178,14 @@ impl<E: Item> Order<E> {
         edit(&mut entries);
         if entries.is_empty() {
             self.root = Self::remove(root, label);
+            index.removed(label);
             return 0;
         }
         let weight = entries.iter().map(Item::weight).sum::<usize>();
         if entries.len() <= CHUNK_MAX && (entries.len() < 2 || weight <= E::CHUNK_WEIGHT) {
             let chunk = Self::chunk(label, entries);
             self.root = Some(Self::write(root, Arc::clone(&chunk)));
-            index(&chunk);
+            index.written(&chunk);
             return 0;
         }
         let mut label = label;
@@ -203,8 +221,8 @@ impl<E: Item> Order<E> {
                 let right = Self::chunk(right, right_entries);
                 let root = Self::write(root, Arc::clone(&left));
                 self.root = Some(Self::insert(&root, &right));
-                index(&left);
-                index(&right);
+                index.written(&left);
+                index.written(&right);
                 return moved;
             }
             let (count, relabelled) = self.spread(label, index);
@@ -219,7 +237,7 @@ impl<E: Item> Order<E> {
         &mut self,
         from: (u128, usize),
         to: (u128, usize),
-        index: &mut impl FnMut(&Chunk<E>),
+        index: &mut impl Index<E>,
     ) -> Vec<E> {
         let mut removed = Vec::new();
         let (mut label, mut start) = from;
@@ -709,7 +727,7 @@ impl<E: Item> Order<E> {
         clippy::cast_precision_loss,
         reason = "a range's chunk count stays far below 2^53, where the f64 comparison is exact"
     )]
-    fn spread(&mut self, label: u128, index: &mut impl FnMut(&Chunk<E>)) -> (usize, u128) {
+    fn spread(&mut self, label: u128, index: &mut impl Index<E>) -> (usize, u128) {
         let root = self.root.as_ref().expect("order has chunks");
         let count = Self::count(Some(root));
         let (first, last, lower, step) = (SPREAD_FROM_LEVEL..=128)
@@ -754,13 +772,14 @@ impl<E: Item> Order<E> {
         let mut next = self.root.clone();
         for chunk in &old {
             next = Self::remove(next.as_ref().expect("spread root"), chunk.label);
+            index.removed(chunk.label);
         }
         for chunk in &new {
             next = Some(match next {
                 Some(root) => Self::insert(&root, chunk),
                 None => Self::node(None, Arc::clone(chunk), None),
             });
-            index(chunk);
+            index.written(chunk);
         }
         self.root = next;
         (new.len(), relabelled)
@@ -851,7 +870,7 @@ mod tests {
                 .map(|at| Shown(at, at < 2 || at >= hidden + 2))
                 .collect();
             let mut order = Order::<Shown>::default();
-            order.replace(&entries, &mut |_| {});
+            order.replace(&entries, &mut |_: &Chunk<Shown>| {});
             assert_eq!(order.length(), 4);
             for (rank, expected) in [(0, 0), (1, 1), (2, hidden + 2), (3, hidden + 3)] {
                 let mut cursor = order.position(rank);
