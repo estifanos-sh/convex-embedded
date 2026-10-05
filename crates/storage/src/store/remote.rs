@@ -858,6 +858,7 @@ impl Txn<'_> {
                 settlement.now_ms,
             )?;
         }
+        self.remote_settled_write(projections)?;
         for projection in projections
             .iter()
             .filter(|projection| projection.row.is_none())
@@ -1587,6 +1588,87 @@ impl Txn<'_> {
         Ok(self
             .remote_projection_read(table, server_document_id)?
             .map(|head| head.local_document_id))
+    }
+
+    /// Records each live row an applied settlement wrote at the deployment's commit time: the
+    /// device keeps it only while a held query lists it, so it waits until one does or every held
+    /// page has answered at or after that time without it.
+    fn remote_settled_write(&self, projections: &[AuthoritativeRow]) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        for projection in projections
+            .iter()
+            .filter(|projection| projection.row.is_some())
+        {
+            let Some(at) = projection.logical_clock.and_then(Self::settled_at) else {
+                continue;
+            };
+            self.driver.keys(&mut |keys| {
+                keys.settled_write(
+                    &identity,
+                    at,
+                    &projection.table,
+                    &projection.server_document_id,
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// A deployment time in milliseconds as the microseconds a settled row is keyed by.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "deployment times are milliseconds well inside i64 microseconds"
+    )]
+    fn settled_at(at: f64) -> Option<i64> {
+        at.is_finite().then(|| (at * 1000.0).floor() as i64)
+    }
+
+    /// Releases the settled rows written at or before `through`, the deployment time every held
+    /// page has answered at or after: one a held query lists, or the device's own pending write
+    /// still holds, stays; every other leaves the device. A release reads at most `limit` of
+    /// them; whether any wait still is returned beside what it changed.
+    pub(super) fn remote_settled_release(
+        &self,
+        through: f64,
+        limit: usize,
+        now_ms: i64,
+    ) -> Result<(AuthoritativeApplyResult, bool), StorageError> {
+        let mut projection = AuthoritativeApplyResult {
+            committed: Vec::new(),
+            reroots: Vec::new(),
+        };
+        let identity = self.identity_key.read();
+        let Some(through) = Self::settled_at(through) else {
+            return Ok((projection, true));
+        };
+        let due = self
+            .driver
+            .keys(&mut |keys| keys.settled_through(&identity, through, limit))?;
+        for (at, table, hosted) in &due {
+            self.driver.keys(&mut |keys| {
+                keys.settled_delete(&identity, *at, table, hosted);
+                Ok(())
+            })?;
+            let member = RemoteMember {
+                table: table.clone(),
+                server_document_id: hosted.clone(),
+            };
+            if self.membership_row_has_edge(&member)?
+                || self.result_member_disclosed(&member, None)?
+            {
+                continue;
+            }
+            let pending = match self.local_id_for_server(table, hosted)? {
+                Some(local_id) => self.row_has_pending_edit(table, &local_id)?,
+                None => false,
+            };
+            if !pending {
+                self.membership_projection_delete(&member, now_ms, &mut projection)?;
+            }
+        }
+        let remaining = self.driver.keys(&mut |keys| keys.settled_any(&identity))?;
+        Ok((projection, remaining))
     }
 
     pub(super) fn membership_projection_delete(

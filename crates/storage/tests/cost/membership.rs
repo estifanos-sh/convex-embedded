@@ -103,3 +103,97 @@ fn a_list_grown_one_row_per_result_costs_linear_total_work_as_it_scales() {
         .slack("work", 64)
         .run(support::settings(4), grown);
 }
+
+/// Settles one queued write whose deployment run wrote `settled` rows no page lists, at clock 5.
+fn settle(store: &EmbeddedStore, settled: usize) {
+    use crate::support::{doc_writes, issue, terminal_options};
+    let local = "issues|00000000000000000000000000000fff";
+    let call = storage::MutationCall {
+        args: "{}".into(),
+        mutation_id: "write".into(),
+        name: "issues:write".into(),
+    };
+    store.mutation().cache().read(&call).expect("cache");
+    let seq = store
+        .doc()
+        .commit(
+            doc_writes(vec![issue(store, local, "settled", "open")]),
+            &terminal_options(
+                call,
+                "null",
+                false,
+                Some((
+                    r#"{"mutationId":"write","commitSeq":0,"merge":[]}"#.to_owned(),
+                    5,
+                )),
+            ),
+        )
+        .expect("commit")
+        .commit_seq;
+    store
+        .remote()
+        .settlement()
+        .write(&storage::RemoteSettlementWrite {
+            mutation_id: "write".into(),
+            expected_commit_seq: seq,
+            now_ms: 5,
+            outcome: storage::RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                refused: Vec::new(),
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                committed_at: Some(5.0),
+                projections: (0..settled)
+                    .map(|row| projection(1_000_000 + row, 5.0))
+                    .collect(),
+                merge: Vec::new(),
+            },
+        })
+        .expect("settle");
+}
+
+/// Engine work of releasing settled rows over a store holding `rows` page rows and `rows`
+/// settled ones: a release before the settlement's time, which frees nothing, and one after it,
+/// which frees them all, per row freed.
+fn release(rows: usize) -> (u64, u64) {
+    let store = open(&format!("membership_release_{rows}.db"));
+    write(
+        &store,
+        &page(rows, (0..rows).map(|row| projection(row, 1.0)).collect()),
+    );
+    settle(&store, rows);
+    let before = store.work();
+    store
+        .remote()
+        .settled()
+        .release(4.0, 256, 6)
+        .expect("release");
+    let early = store.work() - before;
+    let before = store.work();
+    let mut left = true;
+    while left {
+        left = store
+            .remote()
+            .settled()
+            .release(6.0, 256, 6)
+            .expect("release")
+            .1;
+    }
+    let freed = (store.work() - before) / rows as u64;
+    (early, freed)
+}
+
+/// A release reads only the settled rows that are due: one before any is due costs the same at
+/// 1x and 10x the rows held and settled, and freeing them costs the same per row freed.
+#[test]
+fn a_settled_row_release_costs_the_rows_it_frees() {
+    let (early_1, freed_1) = release(50);
+    let (early_10, freed_10) = release(500);
+    println!("settled release: early {early_1}/{early_10}, per freed row {freed_1}/{freed_10}");
+    // A seek into a store ten times larger reads a level or two more: a log factor, never N.
+    assert!(early_10 <= early_1 * 2, "early {early_1}/{early_10}");
+    assert!(
+        freed_10 <= freed_1 * 2,
+        "per freed row {freed_1}/{freed_10}"
+    );
+}

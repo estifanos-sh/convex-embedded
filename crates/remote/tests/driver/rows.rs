@@ -2311,3 +2311,88 @@ fn a_refused_page_is_asked_again_until_it_lands() {
     .settings(hegel::Settings::new().test_cases(24).derandomize(true))
     .run();
 }
+
+/// A row the device's own insert settled, which no query the device holds lists, leaves the
+/// device once every held page has answered after the settlement: a device keeps a row only while
+/// a held query lists it or its own write to it is pending. A row a held page lists stays
+/// (AGENTS.md, "Pages" and "References").
+#[test]
+fn a_settled_insert_no_held_query_lists_leaves_the_device() {
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let listed = tc.draw(gs::booleans());
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut device = holding(&format!("rows-settled-insert-{case}.db"), 1);
+        let local = "t|00000000000000000000000000000abc";
+        let hosted = "rsettled";
+        let mutation = "client:settled:1";
+        let store = device.driver().db();
+        let envelope = serde_json::json!({
+            "mutationId": mutation,
+            "replayId": mutation,
+            "logicalFingerprint": "logical:settled",
+            "commitSeq": 1_000,
+            "clientRuntime": {
+                "schemaHash": "local",
+                "moduleGraphHash": "local",
+                "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+            },
+            "functionName": "t:insert",
+            "args": {},
+            "idPaths": [],
+            "mutationTime": 1,
+            "randomSeed": "seed",
+            "localInserts": [local],
+            "localSchedules": [],
+            "inserts": [{ "mutationId": mutation, "ordinal": 0, "table": "t" }],
+            "reads": [],
+            "schedules": [],
+            "uploads": [],
+            "afterImages": [],
+            "merge": [],
+            "revisionCheckpoints": [],
+        });
+        storage::testkit::envelope_write(&store, mutation, 1_000, &envelope.to_string(), 1)
+            .unwrap();
+        let row = Row::new(0, "settled");
+        if listed {
+            device.model().rows.insert(hosted.to_owned(), row.clone());
+        }
+        let settlement = serde_json::json!({
+            "mutationId": mutation,
+            "outcome": "applied",
+            "result": null,
+            "inserts": [{ "ordinal": 0, "table": "t", "id": hosted }],
+            "schedules": [],
+            "uploads": [],
+            "merge": [],
+            "authoritative": [{
+                "op": "put",
+                "table": "t",
+                "rowId": hosted,
+                "plainHash": row.hash(),
+                "fields": { "group": "0", "title": "settled" },
+            }],
+        });
+        device
+            .model()
+            .settlements
+            .push_back(FunctionResult::Value(Value::try_from(settlement).unwrap()));
+        let mut ticks = Vec::new();
+        if listed {
+            ticks.push(device.hold(0, 8));
+        }
+        ticks.push(device.settle());
+        for tick in &ticks {
+            assert_eq!(tick.pull_error, None, "listed={listed}");
+        }
+        let store = device.driver().db();
+        assert_eq!(
+            Device::row(&store, hosted).map(|held| held.title),
+            listed.then(|| "settled".to_owned()),
+            "listed={listed}: the settled row stays only while a held query lists it"
+        );
+    })
+    .settings(hegel::Settings::new().test_cases(8).derandomize(true))
+    .run();
+}

@@ -8,7 +8,7 @@ use crate::store::{
 };
 use crate::types::HeldRow;
 
-scoped! { Remote, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt, HeldPage, Retired }
+scoped! { Remote, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt, HeldPage, Retired, Settled }
 
 subviews!(Remote {
     subscription: Subscription,
@@ -22,6 +22,7 @@ subviews!(Remote {
     page: RemotePage,
     held: HeldPage,
     retired: Retired,
+    settled: Settled,
 });
 
 subviews!(RemotePage {
@@ -636,5 +637,20 @@ impl Retired<'_> {
                 })
             })
         })
+    }
+}
+
+impl Settled<'_> {
+    /// Releases the rows applied settlements wrote at or before `through` that no held query
+    /// lists and no pending write of the device holds, reading at most `limit` of them; answers
+    /// what it changed and whether any still wait.
+    pub fn release(
+        &self,
+        through: f64,
+        limit: usize,
+        now_ms: i64,
+    ) -> Result<(AuthoritativeApplyResult, bool), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.remote_settled_release(through, limit, now_ms)))
     }
 }

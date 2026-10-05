@@ -42,7 +42,7 @@ impl Row {
         }
     }
 
-    fn hash(&self) -> String {
+    pub(crate) fn hash(&self) -> String {
         format!("{}:{}", self.group, self.title)
     }
 }

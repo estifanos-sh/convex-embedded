@@ -16,6 +16,8 @@ use crate::{codec, pull, store::RemoteStoreFuture, RemoteError, RemoteResult, Re
 
 pub struct PendingRemoteWrite {
     pub pull_changes: usize,
+    /// The deployment time the page it writes was read at, when it writes an answered page.
+    pub read_at: Option<f64>,
     pub subscription: String,
     pub write: RemoteWrite,
 }
@@ -42,6 +44,7 @@ pub struct HeldWrite {
 pub struct ActiveRemoteWrite {
     pub future: RemoteStoreFuture<storage::RemotePageWriteResult>,
     pub pull_changes: usize,
+    pub read_at: Option<f64>,
     /// Whether it writes a page, whose landing releases a replay waiting on the pull lane.
     pub held: bool,
     pub subscription: String,
@@ -274,6 +277,7 @@ impl PullLane {
         self.writes.active = Some(ActiveRemoteWrite {
             future,
             pull_changes: pending.pull_changes,
+            read_at: pending.read_at,
             held,
             subscription: pending.subscription,
         });

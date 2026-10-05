@@ -56,6 +56,9 @@ use session::Session;
 use subscription::PullLane;
 use uploads::Uploads;
 
+/// Settled rows one turn reads to release, so a turn's store job stays bounded.
+const SETTLED_BATCH: usize = 256;
+
 const RECEIVE_DRAIN_LIMIT: usize = 4;
 const REPLAY_INFLIGHT_LIMIT: usize = RECEIVE_DRAIN_LIMIT;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
@@ -313,6 +316,9 @@ pub struct RemoteDriver {
     /// When the host was last asked to wake the actor for a refused page or failed entry due
     /// again.
     retry_wake: Option<u64>,
+    /// Whether rows applied settlements wrote may still wait to leave the device: set by every
+    /// settlement, and from the start, since a store reopened may hold some.
+    settled_waiting: bool,
     scope_written: bool,
     /// Set once this store instance could not report a commit's outcome. Its reads may reflect a
     /// commit that never reached disk, so nothing derived from them, progress included, is sent.
@@ -390,6 +396,7 @@ impl RemoteDriver {
             attempts_checked: false,
             fenced: false,
             retry_wake: None,
+            settled_waiting: true,
             scope_written: false,
             indeterminate: false,
         }
@@ -707,6 +714,10 @@ impl RemoteDriver {
     /// Carried work is merged ahead of this tick's own, because it happened first and
     /// `RemoteTick::merge` keeps settlements in completion order.
     fn tick_release(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+        if !tick.settlements.is_empty() {
+            self.settled_waiting = true;
+        }
+        self.settled_release(tick)?;
         if self.session.carried_tick != RemoteTick::default() {
             let mut carried = std::mem::take(&mut self.session.carried_tick);
             carried.merge(std::mem::take(tick));
@@ -738,6 +749,43 @@ impl RemoteDriver {
             .transport
             .arm_wake(std::time::Duration::from_millis(wait));
         self.retry_wake = due;
+    }
+
+    /// Lets the rows applied settlements wrote that no held query lists leave the device, once
+    /// every held page has answered at the deployment time the latest results were read at: a
+    /// device keeps a row only while a query it holds lists it or its own write to it is pending.
+    fn settled_release(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+        let Some(latest) = self.session.results_ts else {
+            return Ok(());
+        };
+        let Some(through) = self.rows.answered_through(latest) else {
+            return Ok(());
+        };
+        if !self.settled_waiting
+            || self.subscriptions.writes.active.is_some()
+            || !self.subscriptions.writes.pending.is_empty()
+            || !self.rows.quiet(&self.session)
+        {
+            return Ok(());
+        }
+        let now = self.session.clock.now_ms()?;
+        let (released, remaining) = self.session.store.write(move |store| {
+            Ok(store
+                .remote()
+                .settled()
+                .release(through, SETTLED_BATCH, now)?)
+        })?;
+        self.settled_waiting = remaining;
+        tick.rows_applied += released.committed.len();
+        tick.retained_revisions.extend(released.reroots);
+        for commit in &released.committed {
+            for table in &commit.changed_tables {
+                if !tick.changed_tables.contains(table) {
+                    tick.changed_tables.push(table.clone());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn turn_begin(&mut self) {
@@ -964,6 +1012,12 @@ impl RemoteDriver {
             .active
             .as_ref()
             .map(|active| active.subscription.clone());
+        let read_at = self
+            .subscriptions
+            .writes
+            .active
+            .as_ref()
+            .and_then(|active| active.read_at);
         let committed = applied.as_ref().is_ok_and(|applied| !applied.stale);
         let stale = applied.as_ref().is_ok_and(|applied| applied.stale);
         if matches!(&applied, Err(storage::StorageError::CommitIndeterminate(_))) {
@@ -999,7 +1053,7 @@ impl RemoteDriver {
             .complete_write(&mut self.pushes, applied)?;
         if let Some(subscription) = subscription {
             if committed {
-                self.rows.landed(&subscription);
+                self.rows.landed(&subscription, read_at);
                 self.rows_fence_release();
             } else if stale {
                 self.rows.stale(&subscription);

@@ -130,6 +130,7 @@ fn a_page_write_queued_behind_an_inflight_push_starts_even_when_the_turn_yields_
         );
         driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
+            read_at: None,
             subscription: "queued".to_owned(),
             write: empty_remote_write("queued"),
         });

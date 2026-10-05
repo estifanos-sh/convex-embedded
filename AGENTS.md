@@ -505,7 +505,7 @@ checked at runtime as well as by brand; one from another field, container, or ki
   alias, recorded as that hosted id's mapping, and the row adopts it when it arrives. A push names
   hosted ids: a replay's arguments, after-images and merge read witnesses are bound at dispatch,
   each local id mapped to its hosted id.
-  Localizing a row costs the references it holds, never the size of a table. A device's delete
+  Localizing a row costs the references it holds, never the size of a table. A row the device wrote stays held by its write until it settles, and then only while a held query lists it, so a row another device deletes before any of this device's pages lists it still leaves. A device's delete
   never erases the hosted id its row maps to: a settlement that maps the row while the deleting
   mutation runs is kept, so a later replay naming the row still binds to it
   (`tests/runtime/mapping.ts`).
@@ -859,7 +859,7 @@ in place at the pin, so pages tile whatever order their loads and the first comp
 in (`tests/runtime/pages.ts`, "a page chained from a provisional end"). The device sends its
 pin with the page's subscription, the deployment's page ends there too, and a pin that moves
 reopens the page in place without a row leaving the store. A page member the device holds no id mapping for is a row to adopt, never
-a desync: the device lands the row the page carries under a mapping again; no refusal is a resting state: a page the deployment refuses, or the store refuses even after one whole re-read, has its refusal reported once and is asked again, each wait twice the last up to 30 s, until it lands, never on every turn (`crates/remote/tests/driver/rows.rs`). No run of a page's query asks for more
+a desync: the device lands the row the page carries under a mapping again; no refusal is a resting state: a page the deployment refuses, or the store refuses even after one whole re-read, has its refusal reported once and is asked again, each wait twice the last up to 30 s, until it lands, never on every turn (`crates/remote/tests/driver/rows.rs`). A device keeps a row only while a query it holds lists it or its own write to it is pending: a row an applied settlement wrote that no held page lists leaves the device once every held page has answered at or after the settlement's deployment time (`crates/remote/tests/driver/rows.rs`, `crates/storage/tests/replication/membership.rs`). No run of a page's query asks for more
 rows than the device asked for. A row in the store is replaced only by a version read at
 a later snapshot: a page's rows carry the snapshot they were read at (the transition or mutation
 response that answered them), never one the turn reached afterwards, so an older page staged after

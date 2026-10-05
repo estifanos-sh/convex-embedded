@@ -9,11 +9,13 @@ fn foreground_replay_finishes_only_the_active_remote_write() {
         driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
             future: Box::pin(future::ready(Ok(empty_pull_result()))),
             pull_changes: 0,
+            read_at: None,
             held: true,
             subscription: "active".to_owned(),
         });
         driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
+            read_at: None,
             subscription: "queued".to_owned(),
             write: empty_remote_write("queued"),
         });
@@ -40,6 +42,7 @@ fn native_actor_accepts_scope_and_close_while_a_remote_write_is_active() {
                 Ok(empty_pull_result())
             }),
             pull_changes: 0,
+            read_at: None,
             held: true,
             subscription: "active".to_owned(),
         });
@@ -113,6 +116,7 @@ fn gated_page_write(
                 .unwrap_or_else(|_| Err(storage::StorageError::Unsatisfiable("dropped".to_owned())))
         }),
         pull_changes: 0,
+        read_at: None,
         held: true,
         subscription,
     };
@@ -387,6 +391,7 @@ fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
                 Ok(empty_pull_result())
             }),
             pull_changes: 0,
+            read_at: None,
             held: true,
             subscription: "active".to_owned(),
         });
@@ -440,6 +445,7 @@ fn the_actor_re_enters_owed_pull_work_without_socket_ingress() {
         for subscription in ["first", "second"] {
             driver.subscriptions.writes.stage_last(PendingRemoteWrite {
                 pull_changes: 0,
+                read_at: None,
                 subscription: subscription.to_owned(),
                 write: empty_remote_write(subscription),
             });
@@ -576,6 +582,7 @@ fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
             let subscription = format!("owed-{index}");
             driver.subscriptions.writes.stage_last(PendingRemoteWrite {
                 pull_changes: 0,
+                read_at: None,
                 subscription: subscription.clone(),
                 write: empty_remote_write(&subscription),
             });

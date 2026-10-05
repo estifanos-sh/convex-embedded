@@ -247,6 +247,10 @@ pub struct RowsLane {
     reopens: BTreeMap<String, (u32, u64)>,
     /// The same, in the order they fall due.
     due: BTreeSet<(u64, Retry)>,
+    /// The deployment time each held page's landed answer was read at, by page, and the same
+    /// pages ordered by it: the earliest is the time every held page has answered at or after.
+    answered: BTreeMap<String, u64>,
+    answered_order: BTreeSet<(u64, String)>,
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
     /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
@@ -337,6 +341,9 @@ impl RowsLane {
     fn forget(&mut self, page_id: &str) -> bool {
         self.landed.remove(page_id);
         self.retried(Retry::Page(page_id.to_owned()));
+        if let Some(at) = self.answered.remove(page_id) {
+            self.answered_order.remove(&(at, page_id.to_owned()));
+        }
         let Some(held) = self.pages.remove(page_id) else {
             return false;
         };
@@ -776,13 +783,20 @@ impl RowsLane {
     }
 
     /// A page write committed.
-    pub fn landed(&mut self, key: &str) {
+    pub fn landed(&mut self, key: &str, read_at: Option<f64>) {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
         let Some(page) = self.pages.get(page_id) else {
             return;
         };
+        if let Some(at) = read_at.filter(|at| at.is_finite()) {
+            let at = at.max(0.0).to_bits();
+            if let Some(before) = self.answered.insert(page_id.to_owned(), at) {
+                self.answered_order.remove(&(before, page_id.to_owned()));
+            }
+            self.answered_order.insert((at, page_id.to_owned()));
+        }
         self.rereading.remove(&page.scope);
         let entry = page.scope.clone();
         let scope = page.primary().then(|| page.scope.clone());
@@ -866,6 +880,39 @@ impl RowsLane {
                 self.rereads.insert(page_id.clone());
             }
         }
+    }
+
+    /// The deployment time every held page has answered at or after, or `None` while one has not
+    /// answered since it was opened or restored: `latest` when no page is held.
+    #[must_use]
+    pub fn answered_through(&self, latest: f64) -> Option<f64> {
+        if self.pages.is_empty() {
+            return Some(latest);
+        }
+        if self.answered.len() != self.pages.len() {
+            return None;
+        }
+        self.answered_order
+            .first()
+            .map(|(at, _)| f64::from_bits(*at).min(latest))
+    }
+
+    /// Whether every page the scope holds has landed the latest answer the deployment gave it,
+    /// with nothing opening, closing, pending or to be read again: what the device holds is then
+    /// every held query's answer at the latest results.
+    #[must_use]
+    pub fn quiet(&self, session: &Session) -> bool {
+        self.scoped
+            && self.waiting == 0
+            && self.opening.is_empty()
+            && self.orphans.is_empty()
+            && self.pendings.is_empty()
+            && self.closing.is_empty()
+            && !self.reopening
+            && !self.rebased
+            && self.repinning.is_empty()
+            && self.landed.len() == self.pages.len()
+            && !self.unobserved(session)
     }
 
     /// Whether a re-read a rebased replay waits on has yet to land.
@@ -1426,6 +1473,7 @@ impl RowsLane {
         let (write, _) = PullLane::prepare_page(session, page, Vec::new(), &key, Some(descriptor))?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
+            read_at: None,
             subscription: key,
             write: RemoteWrite::Result(Box::new(write)),
         });
@@ -2053,10 +2101,12 @@ impl RowsLane {
             epoch: self.epoch,
             result_key: held.result_key.clone(),
         };
+        let read_at = page.read_at;
         let (write, pull_changes) = PullLane::prepare_page(session, page, merge, &key, descriptor)?;
         let receipt = WriteQueue::receipt(&write)?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,
+            read_at,
             subscription: key,
             write: RemoteWrite::Held(Box::new(HeldWrite {
                 page: write,
@@ -2071,6 +2121,7 @@ impl RowsLane {
         let now_ms = session.clock.now_ms()?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
+            read_at: None,
             subscription: key,
             write: RemoteWrite::SubscriptionDelete { now_ms },
         });

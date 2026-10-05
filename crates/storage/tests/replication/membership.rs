@@ -1620,3 +1620,100 @@ fn a_page_read_before_the_replicas_settled_delete_is_stale_and_the_next_one_land
     .settings(settings(20))
     .run();
 }
+
+/// Commits `rows` written to `local_id` as the queued push `mutation_id`; its commit sequence.
+fn queued_write(store: &EmbeddedStore, mutation_id: &str, local_id: &str, title: &str) -> i64 {
+    let call = MutationCall {
+        args: "{}".into(),
+        mutation_id: mutation_id.into(),
+        name: "issues:write".into(),
+    };
+    store.mutation().cache().read(&call).unwrap();
+    store
+        .doc()
+        .commit(
+            doc_writes(vec![issue(store, local_id, title, "open")]),
+            &terminal_options(
+                call,
+                "null",
+                false,
+                Some((
+                    format!(r#"{{"mutationId":"{mutation_id}","commitSeq":0,"merge":[]}}"#),
+                    5,
+                )),
+            ),
+        )
+        .unwrap()
+        .commit_seq
+}
+
+/// A row an applied settlement wrote stays on the device only while a held query lists it or
+/// the device's own write to it is pending: once every held page has answered at or after the
+/// settlement's deployment time without it, it leaves (AGENTS.md, "Pages" and "References").
+#[test]
+fn a_settled_row_no_held_query_lists_leaves_once_every_page_answered_after_it() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let listed = tc.draw(hegel::generators::booleans());
+        let early = tc.draw(hegel::generators::booleans());
+        let pending = tc.draw(hegel::generators::booleans());
+        let store = reopen(&storage::testkit::Scratch::path("membership_settled.db"));
+        let local = "issues|00000000000000000000000000000001";
+        let seq = queued_write(&store, "insert", local, "first");
+        store
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
+                mutation_id: "insert".into(),
+                expected_commit_seq: seq,
+                now_ms: 10,
+                outcome: RemoteSettlementOutcome::Applied {
+                    ids: vec![RemoteIdMapping {
+                        table: "issues".into(),
+                        server_document_id: SERVER_ID.into(),
+                        local_document_id: local.into(),
+                    }],
+                    refused: Vec::new(),
+                    dropped: Vec::new(),
+                    schedules: Vec::new(),
+                    committed_at: Some(10.0),
+                    projections: vec![AuthoritativeRow {
+                        local_document_id: Some(local.into()),
+                        ..projection(SERVER_ID, "first", 10.0, 10)
+                    }],
+                    merge: Vec::new(),
+                },
+            })
+            .unwrap();
+        let other = "j575pnjjhzf95ze91djp5v26b188xr00";
+        let ids = if listed {
+            vec![other, SERVER_ID]
+        } else {
+            vec![other]
+        };
+        store
+            .remote()
+            .page()
+            .write(&snapshot(
+                "issues:list:{}",
+                ids.iter().map(|id| member(id)).collect(),
+                ids.iter()
+                    .map(|id| projection(id, "first", 20.0, 20))
+                    .collect(),
+                20,
+            ))
+            .unwrap();
+        if pending {
+            queued_write(&store, "edit", local, "edited");
+        }
+        let through = if early { 5.0 } else { 20.0 };
+        store.remote().settled().release(through, 256, 30).unwrap();
+        let held = store.doc().read("issues", local).unwrap().is_some();
+        assert_eq!(
+            held,
+            listed || early || pending,
+            "listed={listed} early={early} pending={pending}"
+        );
+    })
+    .settings(support::settings(16))
+    .run();
+}

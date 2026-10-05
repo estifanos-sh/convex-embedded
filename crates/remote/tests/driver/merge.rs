@@ -483,6 +483,7 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
         let receipt = WriteQueue::receipt(&page).unwrap();
         driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
+            read_at: None,
             subscription: "documents:read:{}".to_owned(),
             write: RemoteWrite::Held(Box::new(HeldWrite {
                 page,

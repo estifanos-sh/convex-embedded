@@ -340,6 +340,7 @@ fn a_page_commit_violation_is_the_embedded_desync_failure_and_reopens_its_query(
     driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(future::pending()),
         pull_changes: 0,
+        read_at: None,
         held: true,
         subscription: remote::driver::rows::RowsLane::key(&page),
     });

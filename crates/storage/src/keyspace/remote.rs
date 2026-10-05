@@ -7,7 +7,10 @@
 //!   before it, the store instance that opened it, and whether it waits for a repull;
 //! - held pages: `[RemoteHeldPages][identity][subscription]` → the scope entry a row-sync page
 //!   was opened for, its query and arguments, its position among the entry's pages, its own
-//!   retained result, and the epoch it was opened at.
+//!   retained result, and the epoch it was opened at;
+//! - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
+//!   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
+//!   every held page has answered at or after `at` without it.
 
 use super::counts::Count;
 use super::key::Key;
@@ -332,5 +335,55 @@ impl Keys<'_> {
             },
         )?;
         Ok(out)
+    }
+
+    fn settled_key(&self, identity: &str, at: i64, table: &str, hosted: &str) -> Key {
+        self.table(Table::RemoteSettled)
+            .text(identity)
+            .int(at)
+            .text(table)
+            .text(hosted)
+    }
+
+    pub(crate) fn settled_write(&mut self, identity: &str, at: i64, table: &str, hosted: &str) {
+        let key = self.settled_key(identity, at, table, hosted).into_bytes();
+        self.write(key, Vec::new());
+    }
+
+    pub(crate) fn settled_delete(&mut self, identity: &str, at: i64, table: &str, hosted: &str) {
+        let key = self.settled_key(identity, at, table, hosted).into_bytes();
+        self.delete(key);
+    }
+
+    /// The settled rows written at or before `through`, oldest first, at most `limit` of them.
+    pub(crate) fn settled_through(
+        &mut self,
+        identity: &str,
+        through: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String)>, StorageError> {
+        let prefix = self.table(Table::RemoteSettled).text(identity);
+        let mut out = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, _| {
+                let at = fields.int()?;
+                if at > through {
+                    return Ok(false);
+                }
+                out.push((at, fields.text()?, fields.text()?));
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// Whether any settled row waits under `identity`.
+    pub(crate) fn settled_any(&mut self, identity: &str) -> Result<bool, StorageError> {
+        let prefix = self.table(Table::RemoteSettled).text(identity);
+        self.held(&prefix)
     }
 }

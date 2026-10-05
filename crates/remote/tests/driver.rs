@@ -109,6 +109,7 @@ fn active_write(
     ActiveRemoteWrite {
         future,
         pull_changes: pending.pull_changes,
+        read_at: None,
         held: matches!(pending.write, RemoteWrite::Held(..)),
         subscription: pending.subscription,
     }
@@ -1253,6 +1254,7 @@ fn prepare(
     let receipt = WriteQueue::receipt(&page).unwrap();
     PendingRemoteWrite {
         pull_changes,
+        read_at: None,
         subscription: key.to_owned(),
         write: RemoteWrite::Held(Box::new(HeldWrite {
             page,

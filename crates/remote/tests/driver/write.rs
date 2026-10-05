@@ -11,12 +11,14 @@ fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
     driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(future::pending()),
         pull_changes: 0,
+        read_at: None,
         held: true,
         subscription: "watch".to_owned(),
     });
     for pull_changes in [1, 2] {
         driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes,
+            read_at: None,
             subscription: "watch".to_owned(),
             write: empty_remote_write("watch"),
         });
@@ -45,6 +47,7 @@ fn changed_page_batch_is_staged_before_remote_write_starts() {
     for subscription in ["first", "second"] {
         driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
+            read_at: None,
             subscription: subscription.to_owned(),
             write: empty_remote_write(subscription),
         });
@@ -72,6 +75,7 @@ fn changed_page_batch_is_staged_before_remote_write_starts() {
 
     driver.subscriptions.writes.stage_last(PendingRemoteWrite {
         pull_changes: 0,
+        read_at: None,
         subscription: "first".to_owned(),
         write: empty_remote_write("first"),
     });
@@ -129,6 +133,7 @@ fn an_indeterminate_page_commit_requires_recovery_instead_of_refusal() {
     driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(future::pending()),
         pull_changes: 0,
+        read_at: None,
         held: true,
         subscription: RowsLane::key(&page),
     });
@@ -336,6 +341,7 @@ fn an_indeterminate_commit_sends_no_progress_report_on_close() {
         driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
             future: Box::pin(future::pending()),
             pull_changes: 0,
+            read_at: None,
             held: true,
             subscription: "watch".to_owned(),
         });
@@ -528,6 +534,7 @@ fn rebase_barrier_clears_only_after_a_page_write_completes() {
         driver.pushes.replay = ReplayLane::RebaseWait;
         driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
+            read_at: None,
             subscription: "watch".to_owned(),
             write: empty_remote_write("watch"),
         });
@@ -766,6 +773,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
     });
     driver.subscriptions.writes.stage_last(PendingRemoteWrite {
         pull_changes: 0,
+        read_at: None,
         subscription: "watch".to_owned(),
         write: empty_remote_write("watch"),
     });
@@ -953,12 +961,14 @@ fn pending_scope_counts_waiting_entries_and_every_owed_write() {
         .unwrap();
     driver.subscriptions.writes.stage_last(PendingRemoteWrite {
         pull_changes: 0,
+        read_at: None,
         subscription: "queued".to_owned(),
         write: empty_remote_write("queued"),
     });
     driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(future::pending()),
         pull_changes: 0,
+        read_at: None,
         held: true,
         subscription: "active".to_owned(),
     });
@@ -977,6 +987,7 @@ fn a_queued_page_write_keeps_the_replay_waiting() {
     driver.pushes.replay = ReplayLane::RebaseWait;
     driver.subscriptions.writes.stage_last(PendingRemoteWrite {
         pull_changes: 0,
+        read_at: None,
         subscription: "queued".to_owned(),
         write: empty_remote_write("queued"),
     });
