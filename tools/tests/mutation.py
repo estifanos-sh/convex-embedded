@@ -1,0 +1,303 @@
+from dataclasses import dataclass, field
+import os
+from typing import TYPE_CHECKING, override
+
+from tool.core.budget import Lease
+from tool.core.dist import HELD as DIST
+from tool.core.dist import Dist
+from tool.core.output import Output
+from tool.core.shell import Shell
+from tool.core.tally import Tally
+from tool.core.tree import Tree
+from tool.core.workspace import Workspace
+from tool.mutation.catalog import Catalog
+from tool.mutation.copy import Copy
+from tool.mutation.judge import Judge
+from tool.mutation.mutant import Mutant
+from tool.mutation.scope import Scope
+from tool.mutation.typescript import Typescript
+from tool.suite.vitest import Vitest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+SOURCE = "packages/embedded/src/lib/a.ts"
+OTHER = "packages/embedded/src/lib/c.ts"
+GENERATED = "packages/embedded/src/contract/generated.ts"
+# Slots a run holds, each its own copy.
+COPIES = 2
+PATCH = f"""diff --git a/{SOURCE} b/{SOURCE}
+--- a/{SOURCE}
++++ b/{SOURCE}
+@@ -1,3 +1,4 @@
+ const keep = 1;
+-const gone = 2;
++const kept = 2;
++const added = a < b;
+ const tail = 3;
+diff --git a/packages/embedded/tests/unit/a.ts b/packages/embedded/tests/unit/a.ts
+--- a/packages/embedded/tests/unit/a.ts
++++ b/packages/embedded/tests/unit/a.ts
+@@ -1 +1 @@
+-old
++new
+diff --git a/{GENERATED} b/{GENERATED}
+--- a/{GENERATED}
++++ b/{GENERATED}
+@@ -1 +1 @@
+-old
++new
+"""
+
+
+def test_a_patch_scopes_the_lines_it_adds_to_the_package_sources_alone() -> None:
+    scope = Scope.changed(PATCH)
+    assert scope.files == ((SOURCE, frozenset({2, 3})),)
+    assert scope.holds(SOURCE, 3)
+    assert not scope.holds(SOURCE, 1)
+    assert not scope.holds("packages/embedded/tests/unit/a.ts", 1)
+
+
+def test_a_whole_file_scope_is_every_line_of_a_source_and_nothing_generated() -> None:
+    scope = Scope.whole(
+        [SOURCE, "packages/embedded/src/a.d.ts", "packages/embedded/src/component/_generated/x.ts"],
+    )
+    assert scope.paths == (SOURCE,)
+    assert scope.holds(SOURCE, 999)
+
+
+def test_a_mutant_rewrites_its_bytes_and_is_named_as_cargo_mutants_names_one() -> None:
+    match = {
+        "replacement": "a <= b",
+        "range": {"byteOffset": {"start": 4, "end": 9}, "start": {"line": 2, "column": 4}},
+    }
+    mutant = Mutant.decode(match, SOURCE, "replace < with <=")
+    assert mutant is not None
+    assert mutant.apply(b"x = a < b;") == b"x = a <= b;"
+    assert mutant.name == f"{SOURCE}:3:5: replace < with <="
+    assert Mutant.decode({"range": match["range"]}, SOURCE, "") is None
+
+
+def _checkout(tmp_path: Path, source: str) -> Workspace:
+    """Make a checkout holding `source` as the package's one source, beside this one's rules."""
+    real = Workspace.open().root
+    (tmp_path / ".ast-grep").symlink_to(real / ".ast-grep")
+    (tmp_path / "node_modules").symlink_to(real / "node_modules")
+    path = tmp_path / SOURCE
+    path.parent.mkdir(parents=True)
+    path.write_text(source)
+    (tmp_path / "packages/embedded/node_modules").mkdir()
+    (tmp_path / "packages/embedded/tests").mkdir()
+    (tmp_path / "packages/embedded/tests/a.ts").write_text("test")
+    return Workspace(tmp_path)
+
+
+def test_the_rules_make_mutants_only_on_the_lines_in_scope(tmp_path: Path) -> None:
+    workspace = _checkout(tmp_path, "const one = a < b;\nconst two = c < d;\n")
+    catalog = Catalog(workspace, Shell(tmp_path))
+    every = catalog.list(Scope.whole([SOURCE]))
+    assert {mutant.line for mutant in every} == {1, 2}
+    assert any(mutant.what == "replace < with <=" for mutant in every)
+    second = catalog.list(Scope(((SOURCE, frozenset({2})),)))
+    assert second
+    assert {mutant.line for mutant in second} == {2}
+    source = (tmp_path / SOURCE).read_bytes()
+    for mutant in second:
+        assert mutant.apply(source) != source
+
+
+def test_a_copy_rewrites_only_itself_and_links_what_it_never_mutates(tmp_path: Path) -> None:
+    workspace = _checkout(tmp_path, "const one = a < b;\n")
+    copy = Copy.open(workspace)
+    try:
+        assert copy.root.is_relative_to(workspace.outside)
+        assert (copy.package / "node_modules").is_symlink()
+        assert not (copy.package / "tests").is_symlink()
+        mutant = Mutant(SOURCE, 1, 13, 12, 17, "a <= b", "replace < with <=")
+        with copy.mutated(mutant) as path:
+            assert path.read_text() == "const one = a <= b;\n"
+            assert (tmp_path / SOURCE).read_text() == "const one = a < b;\n"
+        assert (copy.root / SOURCE).read_text() == "const one = a < b;\n"
+    finally:
+        copy.close()
+    assert not copy.root.exists()
+
+
+@dataclass(frozen=True, slots=True)
+class Scripted(Judge):
+    """A judge that answers each mutant's scripted verdict per pass, and records each call."""
+
+    verdicts: dict[tuple[str, int], str] = field(default_factory=dict)
+    calls: list[tuple[str, tuple[str, ...], int]] = field(default_factory=list)
+
+    @staticmethod
+    def judged(selection: tuple[str, ...]) -> int:
+        if selection[0] == "related":
+            return 1
+        return 0 if len(selection) > 1 else 2
+
+    @override
+    def judge(
+        self,
+        mutant: Mutant,
+        lanes: tuple[str, ...],
+        report: Path,
+        *,
+        timeout: float,
+        selection: tuple[str, ...],
+    ) -> str:
+        judged = self.judged(selection)
+        self.calls.append((mutant.name, lanes, judged))
+        return self.verdicts[mutant.name, judged]
+
+    @override
+    def run(
+        self,
+        lanes: tuple[str, ...],
+        report: Path,
+        *,
+        timeout: float,
+        selection: tuple[str, ...] = ("run",),
+    ) -> tuple[int | None, Tally | None]:
+        return 0, Tally(executed=1)
+
+
+def _mutant(line: int, path: str = SOURCE) -> Mutant:
+    return Mutant(path, line, 1, 0, 1, "x", f"rule {line}")
+
+
+def test_each_deep_pass_judges_only_what_the_one_before_missed(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    tests = workspace.package / "tests/unit"
+    tests.mkdir(parents=True)
+    (tests / "a.ts").write_text('import { a } from "../../src/lib/a";\n')
+    (tests / "b.ts").write_text('import { b } from "../../src/lib/b";\n')
+    copy = Copy(tmp_path / "copy")
+    mutants = (*(_mutant(line) for line in range(1, 5)), _mutant(1, OTHER))
+    names = [mutant.name for mutant in mutants]
+    script = {
+        (names[0], 0): "caught",
+        (names[1], 0): "missed",
+        (names[1], 1): "caught",
+        (names[2], 0): "missed",
+        (names[2], 1): "missed",
+        (names[2], 2): "missed",
+        (names[3], 0): "unviable",
+        (names[4], 1): "missed",
+        (names[4], 2): "caught",
+    }
+    judges = [Scripted(workspace, Shell(tmp_path), copy, 1, script) for _ in range(2)]
+    typescript = Typescript(workspace, Shell(tmp_path), Output(), deep=True)
+    passes = typescript.judge(list(judges), mutants)
+    called = sorted((name, judged) for judge in judges for name, _, judged in judge.calls)
+    assert called == sorted((name, judged) for name, judged in script)
+    assert all(lanes == Vitest.NODE for judge in judges for _, lanes, _ in judge.calls)
+    scoring = typescript.settle(mutants, passes)
+    assert scoring.missed == (names[2],)
+    assert scoring.scored == tuple(names)
+    report = tmp_path / Typescript.REPORT
+    assert (report / "missed.txt").read_text() == f"{names[2]}\n"
+    assert (report / "caught.txt").read_text().splitlines() == sorted([*names[:2], names[4]])
+    assert (report / "unviable.txt").read_text() == f"{names[3]}\n"
+    assert typescript.survivors() == (names[2],)
+
+
+def test_by_default_the_importing_tests_alone_judge_and_an_unimported_file_is_missed(
+    tmp_path: Path,
+) -> None:
+    workspace = Workspace(tmp_path)
+    tests = workspace.package / "tests/unit"
+    tests.mkdir(parents=True)
+    (tests / "a.ts").write_text('import { a } from "../../src/lib/a";\n')
+    copy = Copy(tmp_path / "copy")
+    mutants = (_mutant(1), _mutant(2), _mutant(1, OTHER))
+    names = [mutant.name for mutant in mutants]
+    script = {(names[0], 0): "caught", (names[1], 0): "missed"}
+    judge = Scripted(workspace, Shell(tmp_path), copy, 1, script)
+    typescript = Typescript(workspace, Shell(tmp_path), Output())
+    passes = typescript.judge([judge], mutants)
+    assert sorted(name for name, _, _ in judge.calls) == sorted(names[:2])
+    assert typescript.settle(mutants, passes).missed == tuple(sorted(names[1:]))
+
+
+def test_the_first_pass_runs_the_test_files_that_import_the_source(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    tests = workspace.package / "tests"
+    (tests / "unit/cache").mkdir(parents=True)
+    (tests / "unit/cache/slots.ts").write_text('vi.mock("../../../src/lib/a", async () => ({}));\n')
+    (tests / "unit/b.ts").write_text('import * as a from "../../src/lib/a.js";\n')
+    (tests / "unit/c.ts").write_text('import { ab } from "../../src/lib/ab";\n')
+    typescript = Typescript(workspace, Shell(tmp_path), Output())
+    assert typescript.selection(SOURCE, 0) == (
+        "run",
+        "tests/unit/b.ts",
+        "tests/unit/cache/slots.ts",
+    )
+    assert typescript.selection(OTHER, 0) is None
+    assert typescript.selection(SOURCE, 1) == ("related", "src/lib/a.ts", "--run")
+    assert typescript.selection(SOURCE, 2) == ("run",)
+
+
+def test_named_tests_alone_judge_in_one_pass(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    copy = Copy(tmp_path / "copy")
+    mutants = (_mutant(1), _mutant(2))
+    names = [mutant.name for mutant in mutants]
+    named = ("tests/unit/recovery.ts",)
+    script = {(names[0], 0): "caught", (names[1], 0): "missed"}
+    judge = Scripted(workspace, Shell(tmp_path), copy, 1, script)
+    typescript = Typescript(workspace, Shell(tmp_path), Output(), named)
+    assert typescript.selection(SOURCE, 0) == ("run", *named)
+    passes = typescript.judge([judge], mutants)
+    assert [name for name, _, _ in judge.calls] == names
+    assert typescript.settle(mutants, passes).missed == (names[1],)
+
+
+@dataclass(frozen=True, slots=True)
+class Held(Typescript):
+    """A run that records what the judges' shell holds instead of judging."""
+
+    seen: list[tuple[dict[str, str], int]] = field(default_factory=list)
+
+    @override
+    def build(self, lanes: set[str]) -> None:
+        assert Tree.HELD not in self.shell.env
+
+    @override
+    def judge(self, judges: list[Judge], mutants: tuple[Mutant, ...]) -> list[dict[str, list[str]]]:
+        self.seen.append((dict(judges[0].shell.env), len(judges)))
+        assert all(judge.copy.root.is_dir() for judge in judges)
+        return [
+            {
+                "caught": [mutant.name for mutant in mutants],
+                "missed": [],
+                "timeout": [],
+                "unviable": [],
+            },
+        ]
+
+
+def test_the_copies_are_made_under_the_tree_and_judged_under_dist_and_budget_slots(
+    tmp_path: Path,
+) -> None:
+    workspace = _checkout(tmp_path, "const one = a < b;\nconst two = c < d;\n")
+    env = {
+        **os.environ,
+        "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget"),
+        "CONVEX_EMBEDDED_BUDGET_SLOTS": "4",
+        "CONVEX_EMBEDDED_BUDGET_CORES": "2",
+    }
+    for name in ("CONVEX_EMBEDDED_BUDGET_LEASE", "MAKEFLAGS", Tree.HELD, DIST):
+        env.pop(name, None)
+    held = Held(workspace, Shell(tmp_path, env), Output())
+    scoring = held.score(Scope.whole([SOURCE]), jobs=COPIES)
+    assert scoring is not None
+    assert not scoring.missed
+    [(seen, copies)] = held.seen
+    assert copies == COPIES
+    assert seen[Tree.HELD] == f"read:{Tree.open(workspace).path}"
+    assert seen[DIST] == f"read:{Dist.open(workspace).path}"
+    lease = Lease.decode(seen)
+    assert lease is not None
+    assert lease.cores == COPIES * 2
+    assert not list(workspace.outside.glob("mutants-*"))

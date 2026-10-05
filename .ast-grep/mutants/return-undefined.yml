@@ -1,0 +1,9 @@
+id: return-undefined
+language: typescript
+severity: hint
+message: replace a returned value with undefined
+rule:
+  pattern: return $E
+  not:
+    pattern: return undefined
+fix: return undefined;

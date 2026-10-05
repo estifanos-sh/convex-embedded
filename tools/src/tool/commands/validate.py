@@ -29,11 +29,15 @@ from tool.core.scoring import Scoring
 from tool.core.tally import Tally
 from tool.core.tree import Tree
 from tool.core.verdicts import Verdicts
+from tool.mutation.scope import Scope
+from tool.mutation.typescript import Typescript
 from tool.suite.private import Private
 from tool.suite.rust import Rust
 from tool.suite.vitest import Vitest
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tool.core.report import Body
     from tool.core.shell import Shell
 
@@ -226,7 +230,7 @@ class Validate(Command):
                 help=(
                     "A lane's definition of done instead: the contract check, rustfmt, vp check, "
                     "clippy, the Rust tests and vitest lanes the change affects, and "
-                    "cargo-mutants over the change."
+                    "cargo-mutants and the TypeScript mutation rules over the change."
                 ),
             ),
         ] = False,
@@ -454,8 +458,10 @@ class Validate(Command):
         if step == "mutants":
             mutants = Mutants(self.workspace, self.shell, self.output)
             patch = Mutants.relevant(self.shell.read("jj", "diff", "--git", *mutants.lane()))
-            rust = Fingerprint.open(self.shell, self.workspace.root).of(*self.RUST)
-            return f"{rust}:{hashlib.sha256(patch.encode()).hexdigest()}"
+            fingerprint = Fingerprint.open(self.shell, self.workspace.root)
+            rust = fingerprint.of(*self.RUST)
+            typescript = fingerprint.of(Scope.PACKAGE)
+            return f"{rust}:{typescript}:{hashlib.sha256(patch.encode()).hexdigest()}"
         if step not in self.INPUTS:
             return None
         fingerprint = Fingerprint.open(self.shell, self.workspace.root)
@@ -564,15 +570,44 @@ class Validate(Command):
         return re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE)
 
     def mutants(self) -> None:
-        """Score the change's mutants, or only those the last run missed if only tests changed.
+        """Score the change's Rust mutants and, when it touches the package, its TypeScript ones.
 
-        The step's cache records what each run scored, what it missed, and the non-test sources and
-        diff it ran against; while those are unchanged, a new test can only kill a missed mutant.
+        Each language's record in the step's cache keeps what its run scored, what it missed, and
+        the non-test sources and diff it ran against; while those are unchanged, a new test can
+        only kill a missed mutant, so only those are scored again.
         """
         mutants = Mutants(self.workspace, self.shell, self.output)
         patch = mutants.change().read_text()
-        source = self.untested(patch)
-        record = self.workspace.scratch / "validate/cache/mutants.scoring.json"
+        rust = self.scored(
+            "mutants.scoring.json",
+            self.untested(patch, self.MUTATED, self.UNREAD),
+            patch,
+            lambda again: mutants.diff(missed=again),
+        )
+        scope = Scope.changed(patch)
+        typescript = Typescript(self.workspace, self.shell, self.output)
+        ts = (
+            self.scored(
+                "mutants.ts.scoring.json",
+                self.untested(patch, (Scope.PACKAGE,), Scope.UNTESTED),
+                patch,
+                lambda again: typescript.score(scope, missed=again),
+            )
+            if scope.paths
+            else None
+        )
+        mutants.settle(rust)
+        typescript.settled(ts)
+
+    def scored(
+        self,
+        name: str,
+        source: str,
+        patch: str,
+        score: Callable[[tuple[str, ...] | None], Scoring | None],
+    ) -> Scoring | None:
+        """Score with `score`, handing it the last run's missed mutants while `source` holds."""
+        record = self.workspace.scratch / "validate/cache" / name
         try:
             last = Scoring.decode(record.read_text())
         except OSError:
@@ -582,24 +617,26 @@ class Validate(Command):
             self.shell.say(
                 f"Only tests changed since {len(again)} mutants survived; re-scoring them.",
             )
-        scoring = mutants.diff(missed=again or None)
+        scoring = score(again or None)
         if scoring is not None:
             record.parent.mkdir(parents=True, exist_ok=True)
             diff = hashlib.sha256(patch.encode()).hexdigest()
             record.write_text(replace(scoring, source=source, diff=diff).encode())
-        mutants.settle(scoring)
+        return scoring
 
-    def untested(self, patch: str) -> str:
-        """Fingerprint the non-test Rust sources and the part of the change's diff under them."""
-        sources = Fingerprint.open(self.shell, self.workspace.root).of(
-            *self.MUTATED,
-            without=self.UNREAD,
-        )
+    def untested(
+        self,
+        patch: str,
+        mutated: tuple[str, ...],
+        tests: re.Pattern[str],
+    ) -> str:
+        """Fingerprint the `mutated` sources but `tests`, and the part of the diff under them."""
+        sources = Fingerprint.open(self.shell, self.workspace.root).of(*mutated, without=tests)
         digest = hashlib.sha256(sources.encode())
         for section in re.split(r"(?m)^(?=diff --git )", patch):
             path = section.removeprefix("diff --git a/").split(" ", 1)[0]
-            ours = section.startswith("diff --git ") and path.startswith(self.MUTATED)
-            if ours and not self.UNREAD.match(path):
+            ours = section.startswith("diff --git ") and path.startswith(mutated)
+            if ours and not tests.match(path):
                 digest.update(section.encode())
         return digest.hexdigest()
 

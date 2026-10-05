@@ -300,6 +300,36 @@ class Shell:
                 start_new_session=piped,
             )
 
+    def bounded(
+        self,
+        *args: Arg,
+        timeout: float,
+        log: Path,
+        cwd: Path | None = None,
+        env: Env | None = None,
+    ) -> int | None:
+        """Run a command to completion, its output in `log`; `None` once it outlives `timeout`.
+
+        It runs in a process group of its own, which a timeout stops whole: a hang guard for one
+        run of a suite, never a measurement.
+        """
+        with log.open("wb") as out:
+            process = subprocess.Popen(
+                self.argv(args),
+                cwd=cwd or self.cwd,
+                env=self.merge(self.env, env or {}),
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                pass_fds=self.keep,
+                process_group=0,
+            )
+            try:
+                return process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                self.stop([process], grace=5.0)
+                return None
+
     def succeeds(self, *args: Arg) -> bool:
         try:
             self.read(*args)

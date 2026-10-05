@@ -1,0 +1,4 @@
+# The TypeScript mutation rules `tool mutants --ts` applies, apart from the shape rules the root
+# `sgconfig.yml` scans.
+ruleDirs:
+  - mutants

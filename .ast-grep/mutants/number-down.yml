@@ -1,0 +1,18 @@
+id: number-down
+language: typescript
+severity: hint
+message: replace a boundary number n with n - 1
+# Only the boundaries an off-by-one breaks: 0, 1 (and so -1), and the integer limits a codec or a
+# bound is written against; every other literal is a constant no test is about.
+rule:
+  all:
+    - kind: number
+    - regex: ^(0|1|0x0|0x1|0xff|0x100|0xffff|0x10000|0xffffffff|255|256|65535|65536|65_535|65_536|2147483647|4294967295|9007199254740991)$
+    - pattern: $N
+  not:
+    inside:
+      any:
+        - kind: type_annotation
+        - kind: literal_type
+      stopBy: end
+fix: ($N - 1)

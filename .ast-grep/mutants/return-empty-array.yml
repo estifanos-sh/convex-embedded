@@ -1,0 +1,9 @@
+id: return-empty-array
+language: typescript
+severity: hint
+message: replace a returned array with []
+rule:
+  pattern: return [$$$ITEMS]
+  not:
+    pattern: return []
+fix: return [];

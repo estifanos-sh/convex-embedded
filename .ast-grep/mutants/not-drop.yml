@@ -1,0 +1,7 @@
+id: not-drop
+language: typescript
+severity: hint
+message: delete !
+rule:
+  pattern: "!$E"
+fix: $E

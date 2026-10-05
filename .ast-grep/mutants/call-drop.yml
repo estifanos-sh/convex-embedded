@@ -1,0 +1,10 @@
+id: call-drop
+language: typescript
+severity: hint
+message: delete a call statement
+rule:
+  kind: expression_statement
+  any:
+    - has: { kind: call_expression }
+    - has: { kind: await_expression, has: { kind: call_expression } }
+fix: ""

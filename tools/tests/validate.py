@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
 
 from contender import Contender
 from hypothesis import HealthCheck, given, settings
@@ -13,9 +14,14 @@ from tool.commands.validate import Step, Validate
 from tool.core.error import FailureError
 from tool.core.output import Output
 from tool.core.report import Report
+from tool.core.scoring import Scoring
 from tool.core.shell import Shell
 from tool.core.tree import Tree
 from tool.core.workspace import Workspace
+from tool.mutation.typescript import Typescript
+
+if TYPE_CHECKING:
+    from tool.mutation.scope import Scope
 
 
 def test_a_lane_is_done_only_once_rustfmt_and_clippy_pass(tmp_path: Path) -> None:
@@ -288,3 +294,40 @@ def test_a_change_to_the_tool_runs_the_python_gate(
 
     assert "py" in validate.changed((), [*others, tool])
     assert "py" not in validate.changed((), others)
+
+
+def test_validate_scores_the_typescript_change_and_then_only_its_survivors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = Repo(tmp_path)
+    (repo.root / ".gitignore").write_text("target/\n")
+    source = "packages/embedded/src/lib/a.ts"
+    test = "packages/embedded/tests/unit/a.ts"
+    for path in (source, test):
+        (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo.root / path).write_text("export const a = 1 < 2;\n")
+    asked: list[tuple[tuple[str, ...], tuple[str, ...] | None]] = []
+
+    def score(
+        _: Typescript,
+        scope: Scope,
+        _jobs: int | None = None,
+        *,
+        missed: tuple[str, ...] | None = None,
+    ) -> Scoring:
+        asked.append((scope.paths, missed))
+        return Scoring(("kept", "lost"), ("lost",))
+
+    monkeypatch.setattr(Typescript, "score", score)
+    validate = Validate(Workspace(repo.root), Shell(repo.root, repo.env, output=Output()), Output())
+    with pytest.raises(FailureError):
+        validate.mutants()
+    (repo.root / test).write_text("export const a = 2 < 1;\n")
+    with pytest.raises(FailureError):
+        validate.mutants()
+    (repo.root / source).write_text("export const a = 1 <= 2;\n")
+    with pytest.raises(FailureError):
+        validate.mutants()
+
+    assert asked == [((source,), None), ((source,), ("lost",)), ((source,), None)]

@@ -13,6 +13,8 @@ from tool.core.error import FailureError
 from tool.core.scoring import Scoring
 from tool.core.table import Table
 from tool.core.tree import Tree
+from tool.mutation.scope import Scope
+from tool.mutation.typescript import Typescript
 
 
 class Mutants(Command):
@@ -20,13 +22,15 @@ class Mutants(Command):
     reads = False
     CONTRACT: ClassVar[str] = "crates/storage/src/contract.rs"
     FORK: ClassVar[str] = "heads(::@ & ::default@)"
-    summary = "Score the change's tests with cargo-mutants."
+    summary = "Score the change's tests with mutants, Rust or TypeScript."
     panel = "Check and test"
     passthrough = True
     examples = (
         ("tool mutants", "the working-copy change"),
         ("tool mutants --file crates/merge/src/state.rs", "one whole file"),
         ("tool mutants --missed", "what the last run missed"),
+        ("tool mutants --ts", "the TypeScript change"),
+        ("tool mutants --ts --file src/lib/hash.ts", "one TypeScript file"),
         ("tool mutants --jobs 6 -- --shard 1/4", "`--` hands the rest on"),
     )
     # Each pass's name in the result, in `PASSES` order.
@@ -53,7 +57,7 @@ class Mutants(Command):
     )
 
     @Command.line
-    def run(
+    def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
         self,
         *,
         file: Annotated[
@@ -76,7 +80,42 @@ class Mutants(Command):
                 help="Re-score only the mutants the last run in this checkout missed.",
             ),
         ] = False,
+        ts: Annotated[
+            bool,
+            typer.Option(
+                "--ts",
+                help="Score the package's TypeScript with the `.ast-grep/mutants` rules instead.",
+            ),
+        ] = False,
+        test: Annotated[
+            list[Path] | None,
+            typer.Option(
+                exists=True,
+                dir_okay=False,
+                help="With --ts, judge by this test file alone; repeatable.",
+                show_default=False,
+            ),
+        ] = None,
+        deep: Annotated[
+            bool,
+            typer.Option(
+                "--deep",
+                help="With --ts, judge what importing tests miss by related files, then lanes.",
+            ),
+        ] = False,
     ) -> None:
+        if ts:
+            package = self.workspace.package
+            tests = tuple(each.resolve().relative_to(package).as_posix() for each in test or ())
+            typescript = Typescript(self.workspace, self.shell, self.output, tests, deep=deep)
+            again = typescript.survivors() if missed else None
+            scope = (
+                Scope.whole([self.relative(each) for each in file])
+                if file
+                else Scope.changed(self.change().read_text())
+            )
+            typescript.settled(typescript.score(scope, jobs, missed=again))
+            return
         extra = list(self.extra)
         again = self.survivors() if missed else None
         if file:
@@ -84,6 +123,10 @@ class Mutants(Command):
             self.settle(self.score(scope, extra, jobs, missed=again))
         else:
             self.settle(self.diff(extra, jobs, missed=again))
+
+    def relative(self, path: Path) -> str:
+        """Return a `--file` path as the checkout names it."""
+        return path.resolve().relative_to(self.workspace.root).as_posix()
 
     def change(self) -> Path:
         """Write this checkout's change to `target/change.diff`.

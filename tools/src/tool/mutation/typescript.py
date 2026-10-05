@@ -1,0 +1,274 @@
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import json
+import time
+from typing import TYPE_CHECKING, ClassVar
+
+from tool.commands.build import Build
+from tool.core.budget import Budget, Lease
+from tool.core.dist import Dist
+from tool.core.error import FailureError
+from tool.core.scoring import Scoring
+from tool.core.table import Table
+from tool.core.tree import Tree
+from tool.mutation.catalog import Catalog
+from tool.mutation.copy import Copy
+from tool.mutation.importers import Importers
+from tool.mutation.judge import Judge
+from tool.suite.vitest import Vitest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from tool.core.output import Output
+    from tool.core.shell import Shell
+    from tool.core.workspace import Workspace
+    from tool.mutation.mutant import Mutant
+    from tool.mutation.scope import Scope
+
+
+@dataclass(frozen=True, slots=True)
+class Typescript:
+    """Scores the package's TypeScript change, or whole files, with the ast-grep mutation rules.
+
+    Each mutant is judged in a copy of the tree (`Copy`), one copy per budget slot it holds, by
+    the Node vitest lanes `Vitest.affected` selects for its file, narrowed to the test files that
+    import the mutated file (`Importers`): a mutant only a distant test catches is not covered by
+    its file's own tests, so it is missed, as is every mutant of a file no test imports. Named
+    `tests` judge in their place. A `deep` run judges what that missed again by what `vitest
+    related` reaches through the import graph, then by the whole lanes, each pass only what the
+    one before it missed; those passes run every test file a widely imported source reaches, so
+    they are never the default. The verdicts, and each pass's, are kept under
+    `target/tool/mutants/ts/`.
+    """
+
+    workspace: Workspace
+    shell: Shell
+    output: Output
+    tests: tuple[str, ...] = ()
+    deep: bool = False
+
+    REPORT: ClassVar[str] = "target/tool/mutants/ts"
+    JUDGES: ClassVar[tuple[str, ...]] = ("importing tests", "related files", "whole lanes")
+    # A run past this many times its unmutated run's length, plus the margin, is stopped: a hang
+    # guard, never a measurement.
+    PATIENCE: ClassVar[int] = 3
+    MARGIN: ClassVar[float] = 60.0
+
+    @property
+    def report(self) -> Path:
+        directory = self.workspace.root / self.REPORT
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def survivors(self) -> tuple[str, ...] | None:
+        """Return the mutants the last run in this checkout missed, or `None` if none ran."""
+        missed = self.report / "missed.txt"
+        if not missed.exists():
+            self.shell.say("No earlier TypeScript mutants run in this checkout; scoring it all.")
+            return None
+        return tuple(missed.read_text().splitlines())
+
+    def score(
+        self,
+        scope: Scope,
+        jobs: int | None = None,
+        *,
+        missed: tuple[str, ...] | None = None,
+    ) -> Scoring | None:
+        """Score the mutants in `scope`, or only those `missed` names while all are still in it."""
+        mutants = Catalog(self.workspace, self.shell).list(scope)
+        if not mutants:
+            self.shell.say("No TypeScript mutants in scope.")
+            return None
+        if missed is not None and not missed:
+            self.shell.say("The last TypeScript mutants run missed none; nothing to re-score.")
+            return Scoring((), ())
+        names = {mutant.name for mutant in mutants}
+        gone = [name for name in missed or () if name not in names]
+        if gone:
+            self.shell.say(
+                f"{len(gone)} of the last run's missed mutants are no longer in scope, such as "
+                f"{gone[0]}; scoring them all.",
+            )
+        elif missed:
+            mutants = tuple(mutant for mutant in mutants if mutant.name in missed)
+        self.build({lane for mutant in mutants for lane in self.lanes(mutant.path)})
+        budget = Budget.open(self.shell.env)
+        slots = jobs or max(1, budget.slots // 2)
+        with Tree.open(self.workspace).read(self.shell, "TypeScript mutants copy") as reading:
+            copies = [Copy.open(self.workspace) for _ in range(min(slots, len(mutants)))]
+        try:
+            with (
+                Dist.open(self.workspace).read(reading, "TypeScript mutants") as held,
+                budget.acquire(held, "TypeScript mutants", slots=len(copies)) as leased,
+            ):
+                lease = Lease.decode(leased.env)
+                workers = max(1, (lease.cores if lease else 1) // len(copies))
+                judges = [Judge(self.workspace, leased, copy, workers) for copy in copies]
+                passes = self.judge(judges, mutants)
+        finally:
+            for copy in copies:
+                copy.close()
+        return self.settle(mutants, passes)
+
+    def build(self, lanes: set[str]) -> None:
+        """Build what the judging lanes load, as `tool validate` builds it before them.
+
+        That is the addon with its testkit hooks, and for the surface lane, which bundles the
+        package, the WASM artifact too.
+        """
+        build = Build(self.workspace, self.shell, self.output)
+        build.native("testkit")
+        if Vitest.SURFACE in lanes:
+            build.wasm()
+
+    def lanes(self, path: str) -> tuple[str, ...]:
+        """Return the Node lanes `Vitest.affected` selects for a mutated file."""
+        return tuple(lane for lane in Vitest.affected([path]) if lane in Vitest.NODE)
+
+    def selection(self, path: str, judged: int) -> tuple[str, ...] | None:
+        """Return the vitest selection pass `judged` runs for `path`, or `None` to skip it."""
+        relative = path.removeprefix(f"{Copy.PACKAGE}/")
+        if self.tests:
+            return ("run", *self.tests)
+        if judged == 0:
+            files = Importers(self.workspace.package).of(relative)
+            return ("run", *files) if files else None
+        if judged == 1:
+            return ("related", relative, "--run")
+        return ("run",)
+
+    def judge(
+        self,
+        judges: list[Judge],
+        mutants: tuple[Mutant, ...],
+    ) -> list[dict[str, list[str]]]:
+        """Judge every mutant pass by pass, each pass only what the one before it missed."""
+        self.shell.say(f"{len(mutants)} TypeScript mutants across {len(judges)} copies")
+        passes: list[dict[str, list[str]]] = []
+        remaining = list(mutants)
+        for judged in range(len(self.JUDGES) if self.deep and not self.tests else 1):
+            paths = {mutant.path for mutant in remaining}
+            selections = {path: self.selection(path, judged) for path in paths}
+            due = [mutant for mutant in remaining if selections[mutant.path] is not None]
+            timeouts = self.timeouts(judges[0], due, selections)
+            verdicts = self.parallel(judges, due, timeouts, selections)
+            passes.append(verdicts)
+            (self.report / f"pass-{judged}.json").write_text(json.dumps(verdicts, indent=1) + "\n")
+            remaining = [
+                mutant
+                for mutant in remaining
+                if mutant not in due or mutant.name in verdicts["missed"]
+            ]
+            if not remaining:
+                break
+        return passes
+
+    def timeouts(
+        self,
+        judge: Judge,
+        mutants: list[Mutant],
+        selections: dict[str, tuple[str, ...] | None],
+    ) -> dict[str, float]:
+        """Time each file's unmutated run once: the patience every mutant of it gets in a pass."""
+        patience: dict[str, float] = {}
+        for path in sorted({mutant.path for mutant in mutants}):
+            lanes = self.lanes(path)
+            report = self.report / "baseline.json"
+            selection = selections[path] or ("run",)
+            began = time.monotonic()
+            code, tally = judge.run(lanes, report, timeout=3_600.0, selection=selection)
+            if code != 0 or tally is None or tally.failed:
+                raise FailureError(
+                    what=f"the unmutated {', '.join(lanes)} lanes for {path}",
+                    code=code,
+                    detail=f"see {report.with_suffix('.log')}",
+                )
+            patience[path] = self.PATIENCE * (time.monotonic() - began) + self.MARGIN
+        return patience
+
+    def parallel(
+        self,
+        judges: list[Judge],
+        mutants: list[Mutant],
+        timeouts: dict[str, float],
+        selections: dict[str, tuple[str, ...] | None],
+    ) -> dict[str, list[str]]:
+        """Judge `mutants` across the judges, each its own copy, one mutant at a time."""
+        verdicts: dict[str, list[str]] = {verdict: [] for verdict in Judge.VERDICTS}
+        shares = [mutants[index :: len(judges)] for index in range(len(judges))]
+
+        def share(index: int) -> list[tuple[str, str]]:
+            judge = judges[index]
+            report = self.report / f"copy-{index}.json"
+            return [
+                (
+                    mutant.name,
+                    judge.judge(
+                        mutant,
+                        self.lanes(mutant.path),
+                        report,
+                        timeout=timeouts[mutant.path],
+                        selection=selections[mutant.path] or ("run",),
+                    ),
+                )
+                for mutant in shares[index]
+            ]
+
+        with ThreadPoolExecutor(max_workers=len(judges)) as pool:
+            for judged in pool.map(share, range(len(judges))):
+                for name, verdict in judged:
+                    verdicts[verdict].append(name)
+        return {verdict: sorted(names) for verdict, names in verdicts.items()}
+
+    def settle(self, mutants: tuple[Mutant, ...], passes: list[dict[str, list[str]]]) -> Scoring:
+        """Write the verdicts, show each pass's counts, and answer what every pass missed."""
+        final = {
+            verdict: sorted({name for judged in passes for name in judged[verdict]})
+            for verdict in Judge.VERDICTS
+            if verdict != "missed"
+        }
+        settled = {name for names in final.values() for name in names}
+        final["missed"] = sorted(mutant.name for mutant in mutants if mutant.name not in settled)
+        for verdict, names in final.items():
+            (self.report / f"{verdict}.txt").write_text("".join(f"{name}\n" for name in names))
+        scored = tuple(mutant.name for mutant in mutants)
+        (self.report / "report.json").write_text(
+            json.dumps({"scored": scored, "passes": passes, **final}, indent=1) + "\n",
+        )
+        self.output.table(self.table(passes))
+        for name in final["timeout"]:
+            self.output.result(f"  timeout  {name}")
+        for name in final["missed"]:
+            self.output.result(f"  missed  {name}")
+        return Scoring(scored, tuple(final["missed"]))
+
+    @classmethod
+    def table(cls, passes: list[dict[str, list[str]]]) -> Table:
+        """Each pass's verdicts: a pass judges only what the one before it missed."""
+        styles = {"caught": "ok", "missed": "fail", "timeout": "warn", "unviable": "dim"}
+        rows = tuple(
+            (
+                (judge, "label"),
+                (str(sum(len(names) for names in verdicts.values())), ""),
+                *(
+                    (str(len(verdicts[verdict])), styles[verdict] if verdicts[verdict] else "dim")
+                    for verdict in Judge.VERDICTS
+                ),
+            )
+            for judge, verdicts in zip(cls.JUDGES, passes, strict=False)
+        )
+        return Table(
+            ("judged by", "mutants", *Judge.VERDICTS),
+            rows,
+            right=frozenset(range(1, 2 + len(Judge.VERDICTS))),
+        )
+
+    def settled(self, scoring: Scoring | None) -> None:
+        """Fail a run that left a mutant every pass missed."""
+        if scoring is not None and scoring.missed:
+            raise FailureError(
+                what="TypeScript mutants",
+                detail=f"{len(scoring.missed)} missed; see {self.REPORT}/missed.txt",
+            )

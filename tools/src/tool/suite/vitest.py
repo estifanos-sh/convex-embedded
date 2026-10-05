@@ -25,6 +25,8 @@ class Vitest:
     # row names selects every node lane. These are the lanes a lane's definition of done and a
     # landing run: the hosted, browser and counted lanes run against main's head (`tool main`).
     NODE = ("unit", "storage", "runtime", "server", "surface")
+    # The node lane that bundles the package, so it loads the WASM artifact too.
+    SURFACE = "surface"
     ORDER = (*NODE, "demo-unit")
     AFFECTS: ClassVar[tuple[tuple[str, tuple[str, ...]], ...]] = (
         ("packages/embedded/tests/unit/", ("unit",)),
