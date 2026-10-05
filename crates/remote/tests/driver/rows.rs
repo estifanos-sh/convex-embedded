@@ -2130,8 +2130,8 @@ fn a_page_held_at_a_crash_is_caught_up_after_the_reopen() {
     }
 }
 
-/// A row whose id mapping the device lost (dropped, read back as never mapped, or deleted without
-/// its hosted id) is a row to adopt, never a desync: whichever page next discloses it (an edit,
+/// A row whose id mapping the device lost (dropped, read back as never mapped, deleted without its
+/// hosted id, or reset with its partition while a page held it) is a row to adopt, never a desync: whichever page next discloses it (an edit,
 /// another query over it, a restart, the query dropped and held again) carries its projection,
 /// and the device lands it under a mapping again and converges on the deployment (AGENTS.md,
 /// "References").
@@ -2139,7 +2139,7 @@ fn a_page_held_at_a_crash_is_caught_up_after_the_reopen() {
 fn a_row_whose_mapping_was_lost_is_adopted_again_and_converges() {
     let cases = std::sync::atomic::AtomicUsize::new(0);
     hegel::Hegel::new(|tc: hegel::TestCase| {
-        let loss = tc.draw(gs::integers::<u8>().max_value(2));
+        let loss = tc.draw(gs::integers::<u8>().max_value(3));
         let trigger = tc.draw(gs::integers::<u8>().max_value(3));
         let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut device = holding(&format!("rows-lost-mapping-{case}.db"), 2);
@@ -2152,7 +2152,20 @@ fn a_row_whose_mapping_was_lost_is_adopted_again_and_converges() {
             1 => Some(storage::IdMappingContent::Local),
             _ => Some(storage::IdMappingContent::Deleted { convex_id: None }),
         };
-        storage::testkit::id_mapping_set(&store, "t", &local, mapping.as_ref()).unwrap();
+        if loss < 3 {
+            storage::testkit::id_mapping_set(&store, "t", &local, mapping.as_ref()).unwrap();
+        } else {
+            // The partition is reset while its page holds the row: rows, mappings and pages go
+            // together, and the device starts again as a new replica.
+            drop(store);
+            let driver = device.driver.take().unwrap();
+            let store = driver.db();
+            drop(driver);
+            store.identity().clear().unwrap();
+            store.close().unwrap();
+            drop(store);
+            device.restart_closed();
+        }
         let mut ticks = Vec::new();
         match trigger {
             0 => {}
@@ -2198,7 +2211,7 @@ fn a_row_whose_mapping_was_lost_is_adopted_again_and_converges() {
             }
         }
     })
-    .settings(hegel::Settings::new().test_cases(24).derandomize(true))
+    .settings(hegel::Settings::new().test_cases(32).derandomize(true))
     .run();
 }
 
