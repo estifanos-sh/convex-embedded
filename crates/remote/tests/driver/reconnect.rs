@@ -546,3 +546,106 @@ fn every_reconnect_re_sends_the_query_set_and_every_pending_mutation_first() {
     .settings(hegel_settings())
     .run();
 }
+
+/// A session's first connection authenticates with the token it fetched unforced; only a
+/// connection that resumes the session asks for a fresh one, once.
+#[test]
+fn only_a_resumed_connection_forces_a_fresh_token() {
+    crate::task::block_on(async move {
+        use remote::{AuthTokenFetcher, AuthenticationToken};
+
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&asked);
+        let fetcher: AuthTokenFetcher = Box::new(move |force| {
+            recorded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(force);
+            async { Ok(AuthenticationToken::User("jwt".to_owned())) }.boxed()
+        });
+        let mut driver = test_driver(
+            test_store("remote-first-connect-token.db"),
+            TraceTransport {
+                trace: Arc::clone(&trace),
+            },
+        );
+        driver.session.config.auth = remote::config::RemoteAuth::Fetcher(Arc::new(fetcher));
+        driver.session.ensure_connected().await.unwrap();
+        let first = asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(first, vec![false], "the first connection forced a token");
+        assert!(driver.session.reconnect("lost".to_owned()).await.unwrap());
+        let resumed = asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(
+            resumed,
+            vec![false, true],
+            "a resumed connection kept its token"
+        );
+    });
+}
+
+/// A transport whose every connect fails, transiently or not.
+struct Failing {
+    transient: bool,
+}
+
+impl RemoteTransport for Failing {
+    fn connect(&mut self, _request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
+        future::ready(Err(if self.transient {
+            RemoteError::Transport("connection refused".to_owned())
+        } else {
+            RemoteError::DeploymentMismatch("the deployment refused the session".to_owned())
+        }))
+        .boxed()
+    }
+
+    fn send(&mut self, _message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
+        future::ready(Err(RemoteError::Transport("not connected".to_owned()))).boxed()
+    }
+
+    fn receive(&mut self, _timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        future::ready(Ok(TransportEvent::Timeout)).boxed()
+    }
+
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        future::ready(Ok(TransportEvent::Timeout)).boxed()
+    }
+
+    fn arm_wake(&mut self, _delay: Duration) {}
+
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
+        future::ready(Ok(())).boxed()
+    }
+}
+
+/// A reconnect that fails transiently is retried later; one that fails otherwise is the actor's
+/// error, never swallowed as a retry.
+#[test]
+fn a_reconnect_retries_only_a_transient_failure() {
+    crate::task::block_on(async move {
+        for transient in [true, false] {
+            let mut driver = test_driver(
+                test_store(&format!("remote-reconnect-failure-{transient}.db")),
+                Failing { transient },
+            );
+            let reconnected = driver.session.reconnect("lost".to_owned()).await;
+            if transient {
+                assert!(matches!(reconnected, Ok(false)), "{reconnected:?}");
+            } else {
+                assert!(
+                    reconnected
+                        .as_ref()
+                        .is_err_and(|error| !error.is_transient()),
+                    "{reconnected:?}"
+                );
+            }
+            assert!(!driver.session.connected);
+        }
+    });
+}

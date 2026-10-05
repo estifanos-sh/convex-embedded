@@ -1,5 +1,7 @@
 #[path = "protocol/envelope.rs"]
 mod envelope;
+#[path = "protocol/ingress.rs"]
+mod ingress;
 #[path = "protocol/page.rs"]
 mod page;
 #[path = "protocol/pull.rs"]
