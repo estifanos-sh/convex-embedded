@@ -34,7 +34,7 @@ export interface WorkerStorage {
   remote?: boolean;
   storageWaitNoticeMs?: number;
   storagePath: string;
-  temporaryStoragePath?: string;
+  memoryStoragePath?: string;
   wasm?: WasmSource;
   /** The artifact's module, when the worker started compiling it before this runtime loaded. */
   program?: Promise<Program>;
@@ -130,7 +130,7 @@ export class Worker {
         program: preload.program,
         cell: preload.cell,
         storagePath: request.storagePath,
-        temporaryStoragePath: `:memory:${request.storagePath}`,
+        memoryStoragePath: `:memory:${request.storagePath}`,
         remote: request.remote !== undefined,
       },
       bundle,
@@ -176,8 +176,8 @@ export class Worker {
       upstream: (span) => page()?.span(span),
       observed: () => page()?.observed() === true,
     });
-    const opening = trace.open("runtime.open", { runner: "worker", persistence: "durable" });
-    let persistence: "durable" | "temporary" = "durable";
+    const opening = trace.open("runtime.open", { runner: "worker", durable: true });
+    let durable = true;
     const progress = (event: { name: string; attributes?: Attributes }): void => {
       opening.event(event.name, event.attributes);
       page()?.frame(STARTING);
@@ -200,10 +200,6 @@ export class Worker {
       }
       const event = OPEN_EVENT_BY_PHASE[name];
       if (event === undefined) return;
-      if (attributes?.kind === "temporary-storage") {
-        persistence = "temporary";
-        opening.set({ persistence });
-      }
       progress({ name: event, attributes });
     };
     const openStartedAt = getTimerTime();
@@ -226,11 +222,17 @@ export class Worker {
           await (options.cell?.acquired ??
             program.then(({ metadata }) => opfs.database(storagePath, metadata.files)));
         } catch (error) {
-          if (options.temporaryStoragePath === undefined || storageFault(error) !== "unavailable") {
+          if (options.memoryStoragePath === undefined || storageFault(error) !== "unavailable") {
             throw error;
           }
-          storagePath = options.temporaryStoragePath;
-          phase("degraded", { kind: "temporary-storage", error: errorMessage(error) });
+          storagePath = options.memoryStoragePath;
+          durable = false;
+          opening.set({
+            durable,
+            storage_check: storageCheck(error),
+            storage_error: errorMessage(error),
+          });
+          phase("degraded", { kind: "memory-storage", error: errorMessage(error) });
         }
       }
       phase("worker:wasm:load:start");
@@ -271,7 +273,7 @@ export class Worker {
       clearTimeout(slowOpenTimer);
       opening.event("ready");
       trace.close(opening);
-      page()?.frame({ local: { persistence, status: "ready" } });
+      page()?.frame({ local: { durable, status: "ready" } });
       worker = new Worker(trace, options.page, opfs, runner, opened, artifact);
       return worker;
     } catch (error) {
@@ -350,4 +352,14 @@ export function storageFault(error: unknown): "unavailable" | "corrupt" | undefi
     return "corrupt";
   }
   return undefined;
+}
+
+/** The OPFS check an `unavailable` fault failed: the API absent, refused, or a DOM error's name. */
+function storageCheck(error: unknown): string {
+  const message = errorMessage(error);
+  if (message.includes("requires navigator.storage.getDirectory")) return "opfs-missing";
+  if (message.includes("storage is unavailable in this browsing context")) return "opfs-refused";
+  if (message.includes("requires OPFS createSyncAccessHandle support"))
+    return "sync-access-missing";
+  return text(record(error)?.name) ?? "unknown";
 }

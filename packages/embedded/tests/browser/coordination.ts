@@ -70,24 +70,26 @@ describe("browser coordination under fault", () => {
     expect(result.held).toBe(1);
   }, 90_000);
 
-  test("a worker denied OPFS opens the temporary store and reports it", async () => {
+  test("a worker denied OPFS opens in memory, reports it not durable, and names why", async () => {
     const worker = new Worker(new URL("./boot.ts", import.meta.url), { type: "module" });
     try {
       const result = await runWorker<{
-        degradations: Array<Record<string, unknown> | undefined>;
-        persistence: string | undefined;
+        durable: boolean | undefined;
+        open: Record<string, unknown> | undefined;
         rows: number;
       }>(
         worker,
-        { op: "temporary", rows: 3, storageId: channel("temporary") },
+        { op: "memory", rows: 3, storageId: channel("memory") },
         20_000,
-        "temporary store open timed out",
-        "temporary store worker failed",
+        "memory store open timed out",
+        "memory store worker failed",
       );
-      expect(result.persistence).toBe("temporary");
-      expect(result.degradations).toContainEqual(
-        expect.objectContaining({ kind: "temporary-storage" }),
-      );
+      expect(result.durable).toBe(false);
+      expect(result.open).toMatchObject({
+        durable: false,
+        storage_check: "opfs-missing",
+        storage_error: expect.stringContaining("navigator.storage.getDirectory"),
+      });
       expect(result.rows).toBe(3);
     } finally {
       worker.terminate();

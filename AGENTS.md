@@ -820,7 +820,10 @@ power cut: only in-browser peers read it and a power cut ends every one of them,
 syncs nothing (`crates/storage/tests/durability/fence.rs`).
 
 Field status (lifecycle, draft work, current error) is separate from connection status, one cell
-read by `connection.get` and observed by `connection.subscribe`. Diagnostics are spans published to
+read by `connection.get` and observed by `connection.subscribe`. A `ready` local state carries
+`durable`: `false` only where the browser gives no durable storage and the store runs in memory,
+which opens anyway, with no error; the `runtime.open` span names the check that failed and its
+error. Node, mobile and an OPFS store report `true`. Diagnostics are spans published to
 `trace.subscribe` when they open and close; connection state is never derived from one. A listener
 observes a committed transition and cannot change it by throwing.
 

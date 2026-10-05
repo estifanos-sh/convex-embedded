@@ -149,7 +149,7 @@ export class WorkerRunner implements EmbeddedRunner {
   private nextWatchId = 1;
   private observed = false;
   private networkOnline: boolean | undefined;
-  private temporaryStorage = false;
+  private memory = false;
   private readonly initTimeoutMs: number;
   private readonly requestTimeoutMs: number;
   private readonly pending = new Map<number, PendingRequest>();
@@ -389,6 +389,10 @@ export class WorkerRunner implements EmbeddedRunner {
 
   readonly connection = new Signal<ConnectionFrame>({});
 
+  get durable(): boolean {
+    return !this.memory;
+  }
+
   invalidate(): void {}
 
   rerun(): void {}
@@ -429,7 +433,7 @@ export class WorkerRunner implements EmbeddedRunner {
       if (this.link && watch.started) this.closeWatch(this.link, watchId);
       watch.started = false;
     }
-    if (this.temporaryStorage) return;
+    if (this.memory) return;
     this.terminate(
       new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient worker was suspended."),
     );
@@ -440,7 +444,7 @@ export class WorkerRunner implements EmbeddedRunner {
     if (this.uncertain) return;
     this.state = "active";
     this.error = undefined;
-    const link = this.temporaryStorage && this.link ? this.link : this.spawn();
+    const link = this.memory && this.link ? this.link : this.spawn();
     this.link = link;
     for (const [watchId, watch] of this.watches) this.startWatch(link, watchId, watch);
     if (this.networkOnline !== undefined) {
@@ -873,9 +877,7 @@ export class WorkerRunner implements EmbeddedRunner {
         const local = message.frame.local;
         // A local `starting` frame is the worker's open progress: the init watchdog re-arms on it.
         if (local?.status === "starting") this.writeInitProgress();
-        if (local?.status === "ready" && local.persistence === "temporary") {
-          this.temporaryStorage = true;
-        }
+        if (local?.status === "ready" && !local.durable) this.memory = true;
         this.connection.write(message.frame);
         const replication = message.frame.replication;
         if (

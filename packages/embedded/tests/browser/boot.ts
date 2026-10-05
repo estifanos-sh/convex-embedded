@@ -64,15 +64,15 @@ interface HoldRequest {
   storageId: string;
 }
 
-interface TemporaryRequest {
-  op: "temporary";
+interface MemoryRequest {
+  op: "memory";
   rows: number;
   storageId: string;
 }
 
-interface TemporaryResult {
-  degradations: Array<Record<string, unknown> | undefined>;
-  persistence: string | undefined;
+interface MemoryResult {
+  durable: boolean | undefined;
+  open: Record<string, unknown> | undefined;
   rows: number;
 }
 
@@ -144,7 +144,7 @@ self.onmessage = (
     | ReleaseRequest
     | DamageRequest
     | InspectRequest
-    | TemporaryRequest
+    | MemoryRequest
     | QuotaRequest
     | WriteFaultRequest
   >,
@@ -167,8 +167,8 @@ self.onmessage = (
             ? boot(request)
             : request.op === "hold"
               ? hold(request)
-              : request.op === "temporary"
-                ? temporary(request)
+              : request.op === "memory"
+                ? memory(request)
                 : request.op === "quota"
                   ? quota(request)
                   : request.op === "writeFault"
@@ -237,18 +237,18 @@ function storagePath(storageId: string): string {
   return `convex-embedded-${storageId}.db`;
 }
 
-/** Opens with OPFS denied to this worker: the temporary store stands in and says so. */
-async function temporary(request: TemporaryRequest): Promise<TemporaryResult> {
+/** Opens with OPFS denied to this worker: the store opens in memory and says so. */
+async function memory(request: MemoryRequest): Promise<MemoryResult> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
   Object.defineProperty(navigator, "storage", { configurable: true, value: undefined });
-  let persistence: string | undefined;
+  let durable: boolean | undefined;
   let open: Span | undefined;
   const state = await Worker.open({
     modules,
     page: {
       frame: (frame) => {
-        if (frame.local?.status === "ready") persistence = frame.local.persistence;
+        if (frame.local?.status === "ready") durable = frame.local.durable;
       },
       observed: () => true,
       span: (span) => {
@@ -257,16 +257,14 @@ async function temporary(request: TemporaryRequest): Promise<TemporaryResult> {
     },
     storagePath: path,
     storeSchema,
-    temporaryStoragePath: `:memory:${path}`,
+    memoryStoragePath: `:memory:${path}`,
     wasm,
   });
   try {
     for (let index = 0; index < request.rows; index += 1) await writeSeedRow(state, index);
     return {
-      degradations: (open?.events ?? [])
-        .filter((event) => event.name === "degraded")
-        .map((event) => event.attributes),
-      persistence,
+      durable,
+      open: open?.attributes,
       rows: (await state.store.doc.count.read({ table: "documents" })) ?? 0,
     };
   } finally {

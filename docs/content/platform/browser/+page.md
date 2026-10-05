@@ -41,5 +41,7 @@ Cross-Origin-Embedder-Policy: require-corp
 
 Serve worker and WASM assets from the same origin or with compatible
 cross-origin headers. OPFS provides durable browser storage. A browser context
-that cannot provide it reports temporary storage, whose data can disappear on
-reload or process exit.
+that cannot provide it (no OPFS, an insecure context, blocked site data, a
+private window) still opens the client, with its store in memory: its data is
+gone on reload, and `connection.get().local` reports `durable: false`. The
+`runtime.open` span and devtools name the check that failed and its error.

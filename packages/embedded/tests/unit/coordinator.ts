@@ -785,7 +785,7 @@ describe("browser deployment coordination", () => {
 
     const live = runtime.trace.open("storage.author", { table: "documents" });
     runtime.trace.close(live);
-    runtime.page?.frame({ local: { persistence: "durable", status: "ready" } });
+    runtime.page?.frame({ local: { durable: true, status: "ready" } });
 
     expect(pluck(listenerResponses, "op")).toEqual(["result", "span", "span", "connection"]);
     expect(pluck(quietResponses, "op")).toEqual(["connection"]);

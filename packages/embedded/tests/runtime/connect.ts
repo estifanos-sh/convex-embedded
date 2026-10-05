@@ -73,11 +73,33 @@ describe("two independent connection lifecycles", () => {
       const after = client.connection.get();
       expect(after.local).toBe(before.local);
       expect(after.replication).toEqual({ status: "online", sync: "idle" });
-      frame({ local: { status: "ready", persistence: "temporary" } });
+      frame({ local: { status: "ready", durable: false } });
       expect(client.connection.get()).toEqual({
-        local: { status: "ready", persistence: "temporary" },
+        local: { status: "ready", durable: false },
         replication: { status: "online", sync: "idle" },
       });
+    } finally {
+      await client.close().catch(() => undefined);
+    }
+  });
+});
+
+describe("a store's durability is the runtime's to report", () => {
+  test("a runtime that opened in memory is reported as not durable once open", async () => {
+    const client = prebuiltClient(Object.assign(new FrameRunner(), { durable: false }));
+    try {
+      await client.open();
+      expect(client.connection.get().local).toEqual({ status: "ready", durable: false });
+    } finally {
+      await client.close().catch(() => undefined);
+    }
+  });
+
+  test("a runtime that reports nothing opened a durable store", async () => {
+    const client = prebuiltClient(new FrameRunner());
+    try {
+      await client.open();
+      expect(client.connection.get().local).toEqual({ status: "ready", durable: true });
     } finally {
       await client.close().catch(() => undefined);
     }

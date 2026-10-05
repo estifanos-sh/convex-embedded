@@ -361,8 +361,9 @@ await client.open();
 | `close()`                                         | lets accepted mutations commit, then closes; idempotent                                        |
 
 `connection.get()` returns `{ local, replication }`. `local.status` is `idle`, `starting`,
-`ready` (with `persistence: "durable"`, or `"temporary"` where the browser offers no OPFS),
-`failed` or `closed`. `replication.status` is `disabled` (no `url`), `starting`, `offline`,
+`ready` (with `durable: true`, or `false` where the browser gives no durable storage: no OPFS, an
+insecure context, blocked site data or a private window; the store then runs in memory and the
+`runtime.open` span names the cause), `failed` or `closed`. `replication.status` is `disabled` (no `url`), `starting`, `offline`,
 `online` (with `sync: "queued"` or `"idle"`), `blocked`, `error` or `closed`; `failed`, `blocked`
 and `error` carry an `error` with its `code`.
 

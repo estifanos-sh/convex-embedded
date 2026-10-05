@@ -161,12 +161,25 @@ describe("browser page lifecycle", () => {
     await runtime.close();
   });
 
-  test("keeps a temporary memory store alive while the page is hidden", async () => {
+  test("a worker whose store opened in memory makes the runtime not durable", async () => {
+    const { runtime, workers } = pageRunner();
+    await settled();
+    expect(runtime.durable).toBe(true);
+
+    workers[0]?.emit("message", {
+      data: { frame: { local: { durable: false, status: "ready" } }, op: "connection" },
+    });
+
+    expect(runtime.durable).toBe(false);
+    await runtime.close();
+  });
+
+  test("keeps a memory store alive while the page is hidden", async () => {
     const { runtime, workers } = pageRunner();
     await settled();
 
     workers[0]?.emit("message", {
-      data: { frame: { local: { persistence: "temporary", status: "ready" } }, op: "connection" },
+      data: { frame: { local: { durable: false, status: "ready" } }, op: "connection" },
     });
     await runtime.remote.network.write(false);
     runtime.suspend();
@@ -789,7 +802,7 @@ describe("connection invariants", () => {
       await Promise.resolve();
       expect(states).toEqual([
         {
-          local: { persistence: "durable", status: "ready" },
+          local: { durable: true, status: "ready" },
           replication: { status: "online", sync: "idle" },
         },
       ]);

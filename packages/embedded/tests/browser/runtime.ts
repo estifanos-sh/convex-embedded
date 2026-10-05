@@ -237,7 +237,7 @@ describe("browser runtime", () => {
     );
     const client = await openClient(new ConvexEmbeddedClient());
     expect(client.connection.get().local).toEqual({
-      persistence: "durable",
+      durable: true,
       status: "ready",
     });
     const first = await client.mutation(timestamp, {});
@@ -252,7 +252,7 @@ describe("browser runtime", () => {
     clients.delete(client);
     const reopened = await openClient(new ConvexEmbeddedClient());
     expect(reopened.connection.get().local).toEqual({
-      persistence: "durable",
+      durable: true,
       status: "ready",
     });
     const third = await reopened.mutation(timestamp, {});
@@ -272,11 +272,11 @@ describe("browser runtime", () => {
     const convexA = await openClient(new ConvexEmbeddedClient());
     const convexB = await openClient(new ConvexEmbeddedClient());
     expect(convexA.connection.get().local).toEqual({
-      persistence: "durable",
+      durable: true,
       status: "ready",
     });
     expect(convexB.connection.get().local).toEqual({
-      persistence: "durable",
+      durable: true,
       status: "ready",
     });
 
@@ -333,7 +333,7 @@ describe("browser runtime", () => {
     await mark("reopen");
     const reopened = await openClient(new ConvexEmbeddedClient());
     expect(reopened.connection.get().local).toEqual({
-      persistence: "durable",
+      durable: true,
       status: "ready",
     });
     await expectPrefixedDocuments(reopened, prefix, ["after-close", "again", "hi"]);

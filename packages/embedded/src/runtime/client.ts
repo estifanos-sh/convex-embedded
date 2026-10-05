@@ -134,6 +134,8 @@ export interface ConvexEmbeddedRemoteOptions {
  * @internal
  */
 export interface EmbeddedRunner extends Runner {
+  /** Whether its store survives a reload; a runner that never says opened a durable one. */
+  readonly durable?: boolean;
   open?(): Promise<void>;
   reset?(): Promise<void>;
 }
@@ -339,7 +341,7 @@ export class EmbeddedClient {
     });
     this.started = Promise.resolve().then(() => this.launch());
     void this.started.then(
-      () => this.apply({ local: { persistence: "durable", status: "ready" } }),
+      () => this.apply(this.readyFrame),
       (error) => this.failLocalStart(error),
     );
     await this.started;
@@ -652,7 +654,7 @@ export class EmbeddedClient {
       this.failLocalStart(error);
       throw error;
     }
-    this.apply({ local: { persistence: "durable", status: "ready" } });
+    this.apply(this.readyFrame);
     for (const watch of watches) watch.attach();
   }
 
@@ -692,7 +694,7 @@ export class EmbeddedClient {
         return;
       }
       if (this.closed) return;
-      this.apply({ local: { persistence: "durable", status: "ready" } });
+      this.apply(this.readyFrame);
       for (const watch of watches) watch.attach();
     })().finally(() => {
       this.reopening = undefined;
@@ -750,7 +752,7 @@ export class EmbeddedClient {
     const moduleGraphHash = this.options.moduleGraphHash ?? "direct-runtime";
     const store = await source.open();
     const hosted = this.hosted;
-    const opening = this.tracer.open("runtime.open", { runner: "local", persistence: "durable" });
+    const opening = this.tracer.open("runtime.open", { runner: "local", durable: true });
     let runner: Runner;
     try {
       opening.event("store-open");
@@ -915,6 +917,10 @@ export class EmbeddedClient {
       replication: Object.freeze(replication),
     });
     if (!RuntimeValue.equal(current, next)) this.state.write(next);
+  }
+
+  private get readyFrame(): ConnectionFrame {
+    return { local: { durable: this.options.runner?.durable ?? true, status: "ready" } };
   }
 
   private failLocalStart(cause: unknown): void {

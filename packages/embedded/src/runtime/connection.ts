@@ -8,13 +8,14 @@ import {
 /**
  * Current state of the device-local runtime and durable store.
  *
- * @remarks `ready` reports whether the opened store is durable or a temporary fallback. `failed`
- * retains the error that prevented local execution from continuing.
+ * @remarks `ready` reports whether the opened store survives a reload: `durable` is `false` where
+ * the browser offers no durable storage and the store runs in memory, and the `runtime.open` span
+ * names why. `failed` retains the error that prevented local execution from continuing.
  */
 export type EmbeddedLocalConnectionState =
   | { readonly status: "idle" }
   | { readonly status: "starting" }
-  | { readonly status: "ready"; readonly persistence: "durable" | "temporary" }
+  | { readonly status: "ready"; readonly durable: boolean }
   | { readonly status: "failed"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 

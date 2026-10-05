@@ -25,7 +25,7 @@ export function playwright(value: unknown): PlaywrightCommandContext {
  * Playwright's WebKit gives a context built with `browser.newContext()` no OPFS at all: every page
  * and worker in it rejects `navigator.storage.getDirectory()` with `UnknownError`, while the
  * provider's own context serves it. A page denied OPFS opens a private `:memory:` store and reports
- * `temporary-storage`, so pages that are supposed to share one durable store hold one each — and
+ * `durable: false`, so pages that are supposed to share one durable store hold one each — and
  * the second page's promotion then tears the incumbent's runtime down with nothing to hand over,
  * which is not a handoff any of this can observe. The capability is probed rather than the engine
  * named, because either engine may move.
