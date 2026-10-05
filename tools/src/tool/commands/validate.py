@@ -273,7 +273,7 @@ class Validate(Command):
             bool,
             typer.Option(
                 "--plan",
-                help="Print the chosen steps and whether they need the dev lease (JSON); run none.",
+                help="Print the chosen steps (JSON); run none.",
             ),
         ] = False,
         fail_fast: Annotated[
@@ -291,7 +291,7 @@ class Validate(Command):
         dropped = [step.value for step in skip or ()]
         if changed:
             paths = self.touched()
-            bodies = self.changed(self.unhosted(paths), paths)
+            bodies = self.changed(Vitest.affected(paths), paths)
         elif landing is not None:
             bodies = self.landing(
                 self.shell.read("jj", "diff", "--name-only", "--from", landing).split(),
@@ -312,8 +312,8 @@ class Validate(Command):
             {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})} if changed else self.NEEDS
         )
         if plan:
-            lease = bool(chosen.keys() & self.DEPLOYED)
-            self.output.result(json.dumps({"steps": list(chosen), "lease": lease}))
+            # A landing needs no lease; main's `tool land` reads the field until this lands.
+            self.output.result(json.dumps({"steps": list(chosen), "lease": False}))
             return Outcome()
         scope = "validate --changed" if changed else "land" if landing else "validate"
         stop = fail_fast or landing is not None
@@ -482,17 +482,13 @@ class Validate(Command):
     def landing(self, paths: list[str]) -> dict[str, Body]:
         """Return the steps a landing whose combined diff touches `paths` runs.
 
-        The gates the paths select, the Rust tests of the crates they reach, every vitest lane
-        they can break (hosted and browser lanes included), and only the builds and deploy those
-        need; never mutants, which ran in the lanes. The landing already installed and generated.
+        The static gates the paths select, the Rust tests of the crates they reach and the node
+        vitest lanes they can break, with only the builds those need: nothing deployed, hosted,
+        in a browser or counted at certification size, which `tool main` runs against main's head.
+        The landing already installed and generated.
         """
         gates = {step for path in paths for step in next(g for p, g in self.GATES if p.match(path))}
-        if any(map(self.EXPORTED.match, paths)):
-            gates.add("expo-export")
-        lanes = set(Vitest.affected(paths))
-        if lanes & set(Vitest.NODE):
-            lanes.add("smoke")
-        return self.closure(gates | lanes, paths)
+        return self.closure(gates | set(Vitest.affected(paths)), paths)
 
     def closure(self, steps: set[str], paths: list[str] | None = None) -> dict[str, Body]:
         """Return `steps` and every step they need, but the install and generation already done.
@@ -514,11 +510,6 @@ class Validate(Command):
         }
         order = (*self.STEPS, "dist", "demo", "affected")
         return {step: bodies[step] for step in order if step in wanted}
-
-    def unhosted(self, paths: list[str]) -> tuple[str, ...]:
-        """Return the lanes a change to `paths` can break that run on the host alone."""
-        lanes = Vitest.affected(paths)
-        return tuple(lane for lane in lanes if lane not in (*Vitest.HOSTED, *Vitest.LANDED))
 
     def touched(self) -> list[str]:
         """Return the paths this checkout's change touches, as `affected` and mutants see it."""

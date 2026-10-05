@@ -33,6 +33,8 @@ class Probe(StrEnum):
     PAGED_CHROMIUM = "paged-chromium"
     PAGED_WEBKIT = "paged-webkit"
     SMOKE = "smoke"
+    COST = "cost"
+    EXPO_EXPORT = "expo-export"
     RUST = "rust"
 
 

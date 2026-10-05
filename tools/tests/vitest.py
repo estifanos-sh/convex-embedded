@@ -17,10 +17,13 @@ def test_a_change_to_the_shared_demo_app_runs_the_demo_unit_lane() -> None:
         assert "demo-unit" in Vitest.affected([path])
 
 
-def test_a_change_to_the_arena_selects_the_cost_lane_and_others_do_not() -> None:
+def test_no_change_selects_a_hosted_browser_or_counted_lane() -> None:
     for path in (
         "packages/embedded/src/component/merge/order.ts",
+        "packages/embedded/src/runtime/client.ts",
         "packages/embedded/tests/server/plateau.ts",
+        "packages/embedded/tests/browser/durability.ts",
+        "crates/storage/src/store/core.rs",
+        "pnpm-lock.yaml",
     ):
-        assert "cost" in Vitest.affected([path])
-    assert "cost" not in Vitest.affected(["packages/embedded/src/component/pull.ts"])
+        assert set(Vitest.affected([path])) <= set(Vitest.ORDER)

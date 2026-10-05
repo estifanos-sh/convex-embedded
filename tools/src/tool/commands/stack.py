@@ -9,7 +9,7 @@ import typer
 from tool.commands.lane import Lane
 from tool.conflicts import Conflicts
 from tool.core.command import Command
-from tool.core.error import FailureError, InvalidError, RefusalError, ToolError
+from tool.core.error import ConflictError, FailureError, InvalidError, RefusalError, ToolError
 from tool.core.table import Table
 
 if TYPE_CHECKING:
@@ -484,7 +484,8 @@ class Stack(Command):
             else f"{path} ({kind})"
             for path, kind in hand.items()
         )
-        raise RefusalError(
+        raise ConflictError(
+            lane=lane,
             action=f"stack {lane} past {change} ({title})",
             reason=f"{lane} conflicts with {base} by hand in {files}",
             fix=f"rebase {lane} onto {base} in its own workspace (`jj rebase -b {target} -d "

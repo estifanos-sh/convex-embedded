@@ -1,4 +1,5 @@
 import contextlib
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -15,8 +16,7 @@ from tool.conflicts import Conflicts
 from tool.core.budget import COMMAND, Budget, Holder
 from tool.core.command import Command
 from tool.core.copies import Copies
-from tool.core.deployments import Deployments
-from tool.core.error import FailureError, RefusalError
+from tool.core.error import ConflictError, FailureError, RefusalError
 from tool.core.lock import Lock
 from tool.core.screen import Screen
 from tool.size.attribution import Attribution
@@ -24,6 +24,14 @@ from tool.size.record import Record
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+
+@dataclass(frozen=True, slots=True)
+class Batch:
+    """The lanes one landing attempt moved main to, and whether it built the browser module."""
+
+    lanes: tuple[str, ...]
+    built: bool
 
 
 class Land(Command):
@@ -42,7 +50,7 @@ class Land(Command):
     panel = "Integrate"
     examples = (
         ("tool land toolux", "one lane, validated by what it touches"),
-        ("tool land a b c", "three lanes; disjoint ones validate as one"),
+        ("tool land a b c", "three lanes; ones that stack cleanly validate as one"),
         ("tool land fix --full", "every validate step first"),
     )
 
@@ -65,13 +73,13 @@ class Land(Command):
         """Land each batch in turn; a batch that fails is rolled back, leaving main as it was."""
         with self.hold(" ".join(lanes)):
             self.start()
-            batches = self.batches(lanes)
             sizes = []
-            for number, batch in enumerate(batches, 1):
-                if len(batches) > 1:
-                    self.output.progress(f"batch {number} of {len(batches)}: {' '.join(batch)}")
-                if self.attempt(batch, full=full) and (line := self.size()):
+            remaining = list(lanes)
+            while remaining:
+                batch = self.batch(remaining, full=full)
+                if batch.built and (line := self.size()):
                     sizes.append(line)
+                remaining = remaining[len(batch.lanes) :]
         for line in sizes:
             self.output.result(line)
         self.output.result(f"landed {' '.join(lanes)}; main is {self.one('main', 'change_id')}")
@@ -143,19 +151,22 @@ class Land(Command):
                 fix="run it from the `default` workspace",
             )
 
-    def batches(self, lanes: list[str]) -> list[list[str]]:
-        """Group `lanes`, in order, into batches whose changes touch no file in common."""
-        stack = Stack(self.workspace, self.shell, self.output)
-        batches: list[tuple[list[str], set[str]]] = []
-        for lane in lanes:
-            revset = stack.revset(lane)
-            touched = set(self.paths(f"heads(::main & ::({revset}))", revset))
-            if batches and not batches[-1][1] & touched:
-                batches[-1][0].append(lane)
-                batches[-1][1].update(touched)
-            else:
-                batches.append(([lane], touched))
-        return [batch for batch, _ in batches]
+    def batch(self, lanes: list[str], *, full: bool) -> Batch:
+        """Land the longest prefix of `lanes` that stacks onto main with no hand-written conflict.
+
+        Lanes that edit the same files in compatible ways land together; a lane that conflicts
+        with one before it starts the next batch, and one that conflicts with main is refused.
+        """
+        try:
+            return Batch(tuple(lanes), self.attempt(lanes, full=full))
+        except ConflictError as conflict:
+            if conflict.lane not in lanes[1:]:
+                raise
+            ahead = lanes[: lanes.index(conflict.lane)]
+            self.output.progress(
+                f"{conflict.lane} conflicts with {' '.join(ahead)}; landing those first",
+            )
+            return Batch(tuple(ahead), self.attempt(ahead, full=full))
 
     def attempt(self, batch: list[str], *, full: bool) -> bool:
         """Land `batch`, or roll the repository back to where it started, whatever stopped it.
@@ -333,11 +344,7 @@ class Land(Command):
                 self.shell.run("jj", "abandon", "--quiet", spent)
 
     def validate(self, batch: list[str], *, full: bool) -> list[str]:
-        """Run the stacked tree's validate over what `batch` can break, as a child process.
-
-        This process holds the dev lease while it runs when a step the child chose needs it; the
-        child finds the lease held in its environment and never asks for it again.
-        """
+        """Run the stacked tree's validate over what `batch` can break, as a child process."""
         chosen = ("--fail-fast", "--skip", "install", "generate") if full else ("--landing", "main")
         plan = json.loads(self.shell.read("uv", "run", "tool", "validate", *chosen, "--plan"))
         steps = [str(step) for step in plan["steps"]]
@@ -348,12 +355,7 @@ class Land(Command):
         if not steps:
             return steps
         name = f"land-{'-'.join(batch)}"
-        with contextlib.ExitStack() as held:
-            shell = self.shell
-            if plan["lease"]:
-                lease = Deployments.open(shell.env).hold(shell, f"land {' '.join(batch)}")
-                shell = held.enter_context(lease)
-            code = shell.run("uv", "run", "tool", "validate", name, *chosen, tty=True, check=False)
+        code = self.shell.run("uv", "run", "tool", "validate", name, *chosen, tty=True, check=False)
         if code:
             summary = self.workspace.scratch / "validate" / name / "summary.txt"
             raise FailureError(

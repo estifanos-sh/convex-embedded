@@ -15,7 +15,7 @@ from tool.commands.validate import Validate
 from tool.core.budget import LEASE
 from tool.core.deployments import LEASED, Deployments
 from tool.core.dist import HELD
-from tool.core.error import FailureError, RefusalError, ToolError
+from tool.core.error import ConflictError, FailureError, RefusalError, ToolError
 from tool.core.output import Output
 from tool.core.report import Report
 from tool.core.shell import Shell
@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 
     from tool.core.report import Body
 
+# What a landing never runs: `tool main` runs these against main's head.
+SLOW = {"deploy", "remote", "demo", "browser", "webkit", "cost", "smoke", "expo-export"}
+
 # A wait on another thread; only a hang guard.
 TOGETHER = 120.0
 
@@ -37,21 +40,12 @@ def _landing(tmp_path: Path, *paths: str) -> set[str]:
 
 
 @given(
-    path=st.sampled_from(
-        [
-            "demos/browser/vite/src/app.tsx",
-            "demos/app/convex/documents.ts",
-            "packages/embedded/tests/browser/durability.ts",
-            "packages/embedded/src/component/schema.ts",
-        ],
-    ),
     nested=st.booleans(),
     hosted=st.sampled_from([None, "local"]),
 )
 @settings(max_examples=20, deadline=None)
-def test_a_landing_deploy_wipes_both_deployments_first_and_only_under_the_lease(
+def test_a_deploy_wipes_both_deployments_first_and_only_under_the_lease(
     tmp_path_factory: pytest.TempPathFactory,
-    path: str,
     nested: bool,  # noqa: FBT001
     hosted: str | None,
 ) -> None:
@@ -64,7 +58,7 @@ def test_a_landing_deploy_wipes_both_deployments_first_and_only_under_the_lease(
     shell = Recorder(tmp_path, env, statuses=[0] * 8)
     deployments = Deployments.open(env)
     validate = Validate(Workspace(tmp_path), shell, Output())
-    deploy = validate.landing([path])["deploy"]
+    deploy = validate.closure({"deploy"})["deploy"]
 
     # The step takes the lease itself, or runs inside the landing's; a run against a private local
     # backend takes none, so its deploy must refuse before touching either deployment.
@@ -85,26 +79,15 @@ def test_a_landing_deploy_wipes_both_deployments_first_and_only_under_the_lease(
     assert all(called[LEASED] == str(deployments.path) for _, called in shell.calls)
 
 
-@given(
-    path=st.sampled_from(
-        [
-            "demos/browser/vite/src/app.tsx",
-            "demos/app/convex/documents.ts",
-        ],
-    ),
-)
-@settings(max_examples=6, deadline=None)
 def test_a_graph_demo_step_never_wipes_the_deployment_its_hosted_neighbours_test_against(
-    tmp_path_factory: pytest.TempPathFactory,
-    path: str,
+    tmp_path: Path,
 ) -> None:
-    tmp_path = tmp_path_factory.mktemp("demowipe")
     env = {**os.environ, "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget")}
     for name in (LEASED, LEASE, "MAKEFLAGS", HELD, Tree.HELD, "CONVEX_EMBEDDED_HOSTED"):
         env.pop(name, None)
     shell = Recorder(tmp_path, env, statuses=[0] * 8)
     validate = Validate(Workspace(tmp_path), shell, Output())
-    steps = validate.landing([path])
+    steps = validate.closure({"demo"})
     assert "demo" in steps
     assert "deploy" in Validate.NEEDS["demo"]
 
@@ -121,44 +104,20 @@ def test_a_python_only_landing_runs_the_python_gate_alone(tmp_path: Path) -> Non
     assert _landing(tmp_path, "tools/src/tool/commands/land.py") == {"py", "shape", "dead"}
 
 
-def test_a_demo_only_landing_runs_the_demo_lanes_on_what_they_load(tmp_path: Path) -> None:
+def test_a_demo_only_landing_runs_the_demo_unit_lane_and_nothing_hosted(tmp_path: Path) -> None:
     steps = _landing(tmp_path, "demos/browser/vite/src/app.tsx")
 
-    assert {"demo-unit", "demo", "wasm", "deploy"} <= steps
-    assert not steps & {"unit", "server", "remote", "browser", "affected", "py"}
+    assert "demo-unit" in steps
+    assert not steps & {*SLOW, "wasm", "unit", "affected", "py"}
 
 
-def test_the_demo_step_bundles_only_after_the_dist_build(tmp_path: Path) -> None:
-    steps = _landing(tmp_path, "demos/app/convex/documents.ts")
-
-    assert "dist" in steps
-    assert "dist" in Validate.NEEDS["demo"]
-
-
-def test_the_demo_step_closure_builds_the_wasm_it_bundles_first(tmp_path: Path) -> None:
+def test_the_demo_step_bundles_after_the_dist_and_wasm_builds(tmp_path: Path) -> None:
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
     steps = list(validate.closure({"demo"}))
 
     assert {"dist", "wasm", "deploy"} <= set(steps)
-    assert "wasm" in Validate.NEEDS["demo"]
     assert steps.index("wasm") < steps.index("demo")
-
-
-def test_an_expo_landing_bundles_the_expo_demo_and_a_browser_demo_landing_does_not(
-    tmp_path: Path,
-) -> None:
-    assert "expo-export" in _landing(tmp_path, "demos/expo/app/index.tsx")
-    assert "expo-export" in _landing(tmp_path, "packages/embedded/src/metro.ts")
-    assert "expo-export" not in _landing(tmp_path, "demos/browser/vite/src/app.tsx")
-
-
-def test_a_browser_test_landing_runs_its_browser_projects_and_no_node_lane(
-    tmp_path: Path,
-) -> None:
-    steps = _landing(tmp_path, "packages/embedded/tests/browser/durability.ts")
-
-    assert {"browser", "webkit", "wasm", "wasm-testkit", "deploy"} <= steps
-    assert not steps & {*Validate.LANES, "native", "smoke", "demo"}
+    assert steps.index("dist") < steps.index("demo")
 
 
 def test_a_crate_source_landing_runs_its_rust_tests_and_no_size_step(tmp_path: Path) -> None:
@@ -169,55 +128,76 @@ def test_a_crate_source_landing_runs_its_rust_tests_and_no_size_step(tmp_path: P
 
 
 @given(
-    root=st.sampled_from(
-        (
-            "packages/embedded/src/component",
-            "packages/embedded/src/server",
-            "packages/embedded/src/merge",
-            "packages/embedded/src/contract",
-            "crates/merge/src",
-            "crates/storage/src",
-            "crates/remote/src",
-            "crates/lsm/src",
-            "crates/binding",
+    paths=st.lists(
+        st.sampled_from(
+            (
+                "packages/embedded/src/component/pull.ts",
+                "packages/embedded/src/runtime/client.ts",
+                "packages/embedded/src/storage/store.ts",
+                "packages/embedded/src/metro.ts",
+                "packages/embedded/tests/browser/durability.ts",
+                "packages/embedded/tests/remote/remote.ts",
+                "packages/embedded/tests/server/plateau.ts",
+                "packages/embedded/tests/bench/linear.ts",
+                "packages/embedded/package.json",
+                "crates/merge/src/engine.rs",
+                "crates/storage/src/store/core.rs",
+                "crates/binding/src/store.rs",
+                "demos/app/convex/documents.ts",
+                "demos/expo/app/index.tsx",
+                "tools/src/tool/cli.py",
+                "docs/content/a.md",
+                "pnpm-lock.yaml",
+            ),
         ),
-    ),
-    words=st.lists(st.from_regex(r"[a-z]{1,8}", fullmatch=True), min_size=1, max_size=3),
-    others=st.lists(
-        st.sampled_from(("tools/src/tool/cli.py", "docs/content/a.md", "crates/value/src/a.rs")),
+        min_size=1,
+        max_size=5,
     ),
 )
-@settings(max_examples=40, derandomize=True, database=None, deadline=None)
-def test_a_landing_touching_the_deployed_component_or_sync_path_runs_every_hosted_lane(
+@settings(max_examples=60, derandomize=True, database=None, deadline=None)
+def test_a_landing_runs_only_fast_steps_whatever_it_touches(
     tmp_path_factory: pytest.TempPathFactory,
-    root: str,
-    words: list[str],
-    others: list[str],
+    paths: list[str],
 ) -> None:
-    extension = ".rs" if root.startswith("crates/") else ".ts"
-    touched = "/".join((root, *words)) + extension
-    steps = _landing(tmp_path_factory.mktemp("sync"), *others, touched)
+    steps = _landing(tmp_path_factory.mktemp("fast"), *paths)
 
-    assert {"remote", "demo", *Validate.BROWSER, "deploy", "wasm"} <= steps
+    assert not steps & SLOW
+    assert ("wasm" in steps) == ("surface" in steps)
 
 
-def test_a_runtime_landing_runs_the_hosted_lanes_it_can_break(tmp_path: Path) -> None:
+def test_a_runtime_landing_runs_the_node_lanes_it_can_break(tmp_path: Path) -> None:
     steps = _landing(tmp_path, "packages/embedded/src/runtime/client.ts")
 
-    assert {"runtime", "unit", "remote", "browser", "native", "deploy", "smoke"} <= steps
+    assert {"runtime", "unit", "native"} <= steps
 
 
-def test_lanes_touching_no_common_file_land_as_one_batch(tmp_path: Path) -> None:
-    repo = Repo(tmp_path)
-    repo.commit("base")
-    repo.jj("bookmark", "set", "main", "-r", "@")
-    for name in ("a", "b", "c"):
-        repo.lane(name, "main")
-    (tmp_path / "c" / "a").write_text("c writes a too")
-    repo.jj("status", cwd=tmp_path / "c")
-    land = Land(Workspace(repo.root), Shell(repo.root, repo.env, output=Output()), Output())
+def test_lanes_whose_stacks_resolve_land_as_one_batch_and_a_conflicting_one_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+    repo, land = _landable(tmp_path, "exit 0\n")
+    lines = [f"line {at}" for at in range(9)]
+    (repo.root / "shared").write_text("\n".join(lines) + "\n")
+    repo.jj("commit", "--quiet", "-m", "shared")
+    repo.jj("bookmark", "set", "main", "-r", "@-")
+    # Every lane edits the one shared file; `z` and `d` edit the same line of it.
+    for lane, line in (("x", 8), ("y", 4), ("z", 0), ("d", 0)):
+        repo.lane(lane, "main")
+        edited = list(lines)
+        edited[line] = f"{lane} writes line {line}"
+        (tmp_path / lane / "shared").write_text("\n".join(edited) + "\n")
+        repo.jj("bookmark", "set", f"rift/{lane}", "-r", f"{lane}@", cwd=tmp_path / lane)
 
-    assert land.batches(["a", "b", "c"]) == [["a", "b"], ["c"]]
+    with pytest.raises(ConflictError) as refused:
+        land.run(["a", "x", "y", "z", "d"])
+
+    assert refused.value.lane == "d"
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert "validate land-a-x-y-z --landing main" in calls
+    landed = set(repo.described("::main"))
+    assert {"a", "x", "y", "z"} <= landed
+    assert "d" not in landed
 
 
 # The landing's `uv run tool ...` runs the stacked checkout's own `tools/tool`: it generates
@@ -230,7 +210,7 @@ case "$1" in
 generate) [ -z "$FAIL_GENERATE" ] ;;
 validate)
   case "$*" in
-  *--plan*) echo '{"steps": ["py"], "lease": false}' ;;
+  *--plan*) echo '{"steps": ["py"]}' ;;
   *)
     if [ -n "$FOREIGN" ]; then
       (cd "$FOREIGN" && JJ_OP_USERNAME=lane jj new --quiet -m later)
@@ -606,7 +586,7 @@ def test_a_lane_that_leaves_main_s_failing_gate_alone_does_not_land(tmp_path: Pa
     assert repo.described("main") == ["base"]
 
 
-def test_a_landing_plan_names_its_steps_and_whether_they_need_the_lease(
+def test_a_landing_plan_names_its_steps_and_no_hosted_one(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -622,8 +602,8 @@ def test_a_landing_plan_names_its_steps_and_whether_they_need_the_lease(
     Validate(Workspace(repo.root), shell, Output()).run(landing="main", plan=True)
 
     plan = json.loads(capsys.readouterr().out)
-    assert {"demo", "deploy"} <= set(plan["steps"])
-    assert plan["lease"] is True
+    assert "demo-unit" in plan["steps"]
+    assert not set(plan["steps"]) & SLOW
 
 
 @st.composite

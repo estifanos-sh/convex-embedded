@@ -59,6 +59,7 @@ class Commands:
             "budget": "tool.commands.budget:Status",
             "stack": "tool.commands.stack:Stack",
             "land": "tool.commands.land:Land",
+            "main": "tool.commands.main:Main",
             "dev": "tool.commands.dev:Dev",
             "bisect": "tool.commands.bisect:Bisect",
             "demo": "tool.commands.demo:Demo",

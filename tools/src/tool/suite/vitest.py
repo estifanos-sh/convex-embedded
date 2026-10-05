@@ -22,65 +22,35 @@ class Vitest:
 
     CONFIG = ("--config", "tests/vite.config.ts")
     # The lanes a change's paths can break, first matching prefix wins; a path in the package no
-    # row names selects every node lane. The node and binding crates are the addon the node lanes
-    # load, and the storage engine is the browser lanes' store too.
+    # row names selects every node lane. These are the lanes a lane's definition of done and a
+    # landing run: the hosted, browser and counted lanes run against main's head (`tool main`).
     NODE = ("unit", "storage", "runtime", "server", "surface")
-    BROWSER = ("browser", "webkit", "paged-chromium", "paged-webkit")
-    # The lanes that run against the shared dev or fixture deployment, or need a browser: a
-    # lane's definition of done never runs them, and a landing runs them only when a path
-    # selects them.
-    HOSTED = ("remote", "demo", *BROWSER)
-    # The counted gates at certification sizes, too slow for a lane's definition of done: a
-    # landing runs them when a path selects them, as the full run always does.
-    LANDED = ("cost",)
-    ORDER = (*NODE, "demo-unit", *LANDED, *HOSTED)
-    # What the deployed component, a device's sync path or its store engine runs: the hosted demo
-    # and remote lanes are the only tests of it against a real deployment, so a change here
-    # selects every hosted lane on top of its row's.
-    SYNC = (
-        "packages/embedded/src/",
-        "crates/merge/src/",
-        "crates/storage/src/",
-        "crates/remote/src/",
-        "crates/lsm/src/",
-        "crates/binding/",
-    )
+    ORDER = (*NODE, "demo-unit")
     AFFECTS: ClassVar[tuple[tuple[str, tuple[str, ...]], ...]] = (
         ("packages/embedded/tests/unit/", ("unit",)),
         ("packages/embedded/tests/storage/", ("storage",)),
         ("packages/embedded/tests/runtime/", ("runtime",)),
-        ("packages/embedded/tests/server/plateau.ts", ("server", "cost")),
-        ("packages/embedded/tests/server/hosted-cost.ts", ("server", "cost")),
         ("packages/embedded/tests/server/", ("server",)),
         ("packages/embedded/tests/surface/", ("surface",)),
-        ("packages/embedded/tests/browser/demo", ("demo",)),
-        ("packages/embedded/tests/browser/scroll.ts", ("demo",)),
-        ("packages/embedded/tests/browser/search.ts", ("demo",)),
-        ("packages/embedded/tests/browser/gauntlet.ts", ()),
-        ("packages/embedded/tests/browser/paged", ("paged-chromium", "paged-webkit")),
-        ("packages/embedded/tests/browser/", ("browser", "webkit")),
-        ("packages/embedded/tests/remote/", ("remote",)),
-        ("packages/embedded/tests/fixture/", ("remote",)),
+        ("packages/embedded/tests/browser/", ()),
+        ("packages/embedded/tests/remote/", ()),
+        ("packages/embedded/tests/fixture/", ()),
         ("packages/embedded/tests/bench/", ()),
         ("packages/embedded/tests/bun/", ()),
         ("packages/embedded/tests/node/", ()),
         ("packages/embedded/tests/", ORDER),
-        ("packages/embedded/src/runtime/", ("runtime", "unit", "remote", "browser", "webkit")),
-        ("packages/embedded/src/storage/", ("storage", "unit", "runtime", *BROWSER)),
-        ("packages/embedded/src/server/", ("server", "runtime", "remote")),
-        ("packages/embedded/src/component/merge/", ("server", "remote", "cost")),
-        ("packages/embedded/src/component/", ("server", "remote")),
-        ("packages/embedded/src/browser/", ("unit", *BROWSER)),
+        ("packages/embedded/src/runtime/", ("runtime", "unit")),
+        ("packages/embedded/src/storage/", ("storage", "unit", "runtime")),
+        ("packages/embedded/src/server/", ("server", "runtime")),
+        ("packages/embedded/src/component/", ("server",)),
+        ("packages/embedded/src/browser/", ("unit",)),
         ("packages/embedded/src/merge/", ("unit", "server", "storage")),
         ("packages/embedded/src/bundler/", ("unit", "surface")),
         ("packages/embedded/", NODE),
-        ("demos/browser/", ("demo-unit", "demo")),
-        ("demos/app/", ("demo-unit", "demo")),
+        ("demos/browser/", ("demo-unit",)),
+        ("demos/app/", ("demo-unit",)),
         ("crates/node/", ("storage", "runtime", "unit")),
-        ("crates/binding/", ("storage", "runtime", "unit", *BROWSER)),
-        ("crates/storage/src/", BROWSER),
-        ("crates/lsm/src/", BROWSER),
-        ("crates/remote/src/", ("remote", "browser", "webkit")),
+        ("crates/binding/", ("storage", "runtime", "unit")),
         ("package.json", ORDER),
         ("pnpm-lock.yaml", ORDER),
         ("pnpm-workspace.yaml", ORDER),
@@ -98,8 +68,7 @@ class Vitest:
 
     @classmethod
     def lanes(cls, path: str) -> tuple[str, ...]:
-        lanes = next((lanes for prefix, lanes in cls.AFFECTS if path.startswith(prefix)), ())
-        return (*lanes, *cls.HOSTED) if path.startswith(cls.SYNC) else lanes
+        return next((lanes for prefix, lanes in cls.AFFECTS if path.startswith(prefix)), ())
 
     def run(
         self,

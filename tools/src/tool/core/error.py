@@ -65,6 +65,14 @@ class RefusalError(ToolError):
         )
 
 
+class ConflictError(RefusalError):
+    """A stack stopped at a lane that conflicts by hand with what it was stacked onto."""
+
+    def __init__(self, *, lane: str, action: str, reason: str, fix: str) -> None:
+        super().__init__(action=action, reason=reason, fix=fix)
+        self.lane = lane
+
+
 class OutcomeError(ToolError):
     """The problems a finished step's outcome reported, one per line."""
 
