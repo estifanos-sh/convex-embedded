@@ -406,3 +406,44 @@ fn a_leaf_naming_a_later_frame_of_the_update_is_a_cycle_before_a_self_leaf() {
     .settings(crate::history::settings(200))
     .run();
 }
+
+/// An operation is judged against the kind of the container it writes: a group that writes a
+/// root of one kind into a field whose root is another is `containerKindMismatch`, for every pair
+/// of kinds.
+#[cfg(feature = "testkit")]
+#[test]
+fn an_operation_into_a_root_of_another_kind_is_a_kind_mismatch() {
+    use merge::testkit::{Edit, History, Step};
+    const KINDS: [ContainerKind; 7] = [
+        ContainerKind::Cell,
+        ContainerKind::Count,
+        ContainerKind::Set,
+        ContainerKind::Map,
+        ContainerKind::Sequence,
+        ContainerKind::Text,
+        ContainerKind::Tree,
+    ];
+    for written in KINDS {
+        let frame = History::new(written)
+            .author(&[Step(0, 0, vec![Edit(0, 0, 0, 0, 8)])])
+            .into_iter()
+            .flatten()
+            .next()
+            .expect("a write of the root authors a group");
+        let group = decode_group(&frame).expect("an authored frame decodes");
+        for held in KINDS {
+            let mut engine = Engine::new(&[Container {
+                id: String::new(),
+                kind: held,
+            }])
+            .expect("an empty field");
+            engine.deliver(&group).expect("a group delivers");
+            let expected = (held != written).then_some(Refusal::ContainerKindMismatch);
+            assert_eq!(
+                engine.refusal(&group.id),
+                expected,
+                "{written:?} written into {held:?}"
+            );
+        }
+    }
+}

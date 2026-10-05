@@ -592,6 +592,21 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
     ))
 }
 
+/// Each operation of `frame`, spelled as the frame spells it: what a state image keeps of a group.
+#[cfg(feature = "testkit")]
+pub(crate) fn frame_operations(frame: &[u8]) -> Result<Vec<&[u8]>, WireError> {
+    let (group, witness) = decode_frame(frame)?;
+    let mut reader = Reader::new(&frame[PRELUDE_BYTES..witness]);
+    let root = String::new();
+    let mut operations = Vec::with_capacity(group.operations.len());
+    for operation in &group.operations {
+        let start = reader.rest();
+        read_operation(&mut reader, operation.id(), &root)?;
+        operations.push(&start[..start.len() - reader.rest().len()]);
+    }
+    Ok(operations)
+}
+
 fn read_operation(reader: &mut Reader<'_>, id: &str, root: &str) -> Result<Operation, WireError> {
     let tag = reader.byte()?;
     match tag {

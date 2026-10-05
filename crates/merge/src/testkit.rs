@@ -456,3 +456,8 @@ impl History {
         Ok(())
     }
 }
+
+/// Each operation of `frame`, spelled as the frame spells it: what a state image keeps of a group.
+pub fn operations(frame: &[u8]) -> Result<Vec<&[u8]>, crate::WireError> {
+    crate::wire::frame_operations(frame)
+}

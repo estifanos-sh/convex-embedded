@@ -12,3 +12,5 @@ mod content;
 mod drawn;
 #[path = "convergence/random.rs"]
 mod random;
+#[path = "convergence/tree.rs"]
+mod tree;

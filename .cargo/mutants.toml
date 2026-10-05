@@ -18,6 +18,7 @@ exclude_globs = [
   # interpreter and the envelope and napi hooks the Hegel properties read through. They are judged
   # by those properties, not by mutating them.
   "crates/*/src/testkit.rs",
+  "crates/*/src/**/testkit.rs",
   "crates/node/src/testkit/**",
   "crates/storage/src/store/testkit.rs",
   "crates/storage/src/field/corpus.rs",
@@ -133,4 +134,27 @@ exclude_re = [
   # Leaving the postings of an unchanged head in place only saves writes: dropping the check
   # rewrites every posting with the same bytes.
   'crates/storage/src/keyspace/search.rs:.*delete match arm \(Some\(held\), Some\(entry\)\) in Search<.*>::write',
+  # A state image elides the operation that published a container once its slot no longer holds
+  # it; only the component's fold writes such an image, so only the storage lane's image parity
+  # law (`tests/storage/image.ts`, "a device installing the image at any fold cut agrees with
+  # replaying the whole history") reaches a dormant container's owner path. Not equivalent: a
+  # Rust law needs an image writer that drops replaced publications, a second fold.
+  'crates/merge/src/engine.rs:.*Engine::installed_below',
+  # Test-only work counters behind `testkit`: the sequence and tree cost gates read them.
+  'crates/merge/src/engine.rs:.*delete field visits from struct Work expression in Engine::work',
+  # A rebase re-admits each held group past the image's cut; one the rebased field already covers
+  # or holds that the predicate lets through is re-admitted as the no-op a held identity is, so
+  # only the rebase's cost moves (the TypeScript rebase cost law counts it).
+  'crates/storage/src/field/state.rs:.*replace && with \|\| in MergeField::past',
+  # Two scalars continue a run only at the same insertion and consecutive offsets; a scalar's
+  # production identity names its own insertion's operation, so once the insertion and offset
+  # match, the production operation matches as well.
+  'crates/storage/src/field/text_pages.rs:.*replace && with \|\| in runs',
+  # An adopted page member's row is carried by table and server id; widening the filter carries
+  # rows of that table the page already wrote, and writing a carried projection again is
+  # idempotent. Not proven equivalent: a page whose rewrite would move a row's commit is
+  # unexplored.
+  'crates/storage/src/store/remote.rs:.*replace && with \|\| in Txn<.*>::remote_page_adopt',
+  # Test-only cycle-law step counter behind `testkit`: the refusing-tree cost gate reads it.
+  'crates/merge/src/engine/tree_membership.rs:.*replace \+= with [-*]= in Membership::(unblocks|below)',
 ]

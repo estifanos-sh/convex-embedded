@@ -311,3 +311,83 @@ fn a_move_in_a_tree_holding_refusals_costs_what_it_reaches() {
         "work per edit grew with the tree: {small} -> {large}"
     );
 }
+
+/// A move that takes a node out from under the node whose placement the cycle law refused
+/// unblocks that refused placement: `a` moved under `x` lost to `x` placed under `a` at a higher
+/// priority, and once `x` moves to the top, `a` renders under `x`, as the derivation places it,
+/// however deep the refusal sits below the moved node.
+#[test]
+fn a_move_out_of_a_refused_cycle_unblocks_the_refused_placement() {
+    for depth in 0..3_usize {
+        let chain: Vec<String> = (0..depth).map(|level| format!("c{level}")).collect();
+        let mut state = TreeState::default();
+        let mut index = 0;
+        let mut add = |state: &mut TreeState, height: usize, operation: Operation| {
+            state.add(&op_at(index, height, 1, operation));
+            index += 1;
+        };
+        add(&mut state, 1, insert("top", None, None));
+        add(&mut state, 2, insert("a", Some("top"), None));
+        add(&mut state, 3, insert("s", Some("a"), None));
+        let mut parent = "a".to_owned();
+        for (level, node) in chain.iter().enumerate() {
+            add(&mut state, 4 + level, insert(node, Some(&parent), None));
+            parent.clone_from(node);
+        }
+        add(&mut state, 4 + depth, insert("x", Some(&parent), None));
+        add(&mut state, 3, movement("m", "a", Some("x"), None));
+        let refused = state.derive_read();
+        assert!(
+            refused
+                .entries()
+                .iter()
+                .any(|entry| entry.node_id == "a" && entry.parent_node_id.as_deref() == Some("top")),
+            "depth {depth}: the move of a under x was not refused"
+        );
+        add(
+            &mut state,
+            9 + depth,
+            movement("aside", "s", Some("top"), None),
+        );
+        assert_eq!(
+            state.membership.cycles.reruns, 0,
+            "depth {depth}: a move that frees no refused placement reran the cycle law"
+        );
+        add(
+            &mut state,
+            10 + depth,
+            movement("out", "x", Some("top"), None),
+        );
+        assert_eq!(
+            state.membership.cycles.reruns, 1,
+            "depth {depth}: the move that frees the refused placement reran it once"
+        );
+        let mut nodes: Vec<String> = ["top", "a", "x", "s"].map(String::from).to_vec();
+        nodes.extend(chain.iter().cloned());
+        let mut placements: Vec<(Option<String>, String)> = vec![
+            (None, "top".to_owned()),
+            (Some("top".to_owned()), "a".to_owned()),
+            (Some(parent.clone()), "x".to_owned()),
+            (Some("x".to_owned()), "m".to_owned()),
+            (Some("top".to_owned()), "out".to_owned()),
+            (Some("a".to_owned()), "s".to_owned()),
+            (Some("top".to_owned()), "aside".to_owned()),
+        ];
+        let mut above = "a".to_owned();
+        for node in &chain {
+            placements.push((Some(above.clone()), node.clone()));
+            above.clone_from(node);
+        }
+        assert!(!state.membership.fallen, "depth {depth} fell");
+        agree(&state, &nodes, &placements, &format!("depth {depth}"));
+        let read = state.derive_read();
+        let parent_of = |node: &str| {
+            read.entries()
+                .iter()
+                .find(|entry| entry.node_id == node)
+                .and_then(|entry| entry.parent_node_id.clone())
+        };
+        assert_eq!(parent_of("x").as_deref(), Some("top"), "depth {depth}");
+        assert_eq!(parent_of("a").as_deref(), Some("x"), "depth {depth}");
+    }
+}

@@ -340,7 +340,7 @@ impl<'a> Learned<'a> {
     }
 }
 
-fn write_facts(out: &mut Vec<u8>, facts: &[Fact]) {
+pub(crate) fn write_facts(out: &mut Vec<u8>, facts: &[Fact]) {
     count(out, facts.len());
     for fact in facts {
         out.extend_from_slice(&fact.actor);

@@ -280,3 +280,93 @@ impl Engine {
         )
     }
 }
+
+impl Engine {
+    /// A state image of the groups `frames` spell, each placed in this engine: every operation
+    /// of each kept at the height this engine placed its group, under a clock of each actor's
+    /// latest of them, with the facts of the rest in its learned section when `learned`. It is
+    /// the image a fold writes of a field whose every operation it keeps: a sequence, a text
+    /// without marks or a tree, of plain values.
+    #[must_use]
+    pub fn image(&self, frames: &[&[u8]], learned: bool) -> Vec<u8> {
+        let mut kept = Vec::new();
+        let mut latest: Vec<([u8; 16], u64)> = Vec::new();
+        for frame in frames {
+            let group = crate::decode_group(frame).expect("a carried frame decodes");
+            let record = self
+                .reachable
+                .get(&group.id)
+                .expect("a carried group is placed");
+            let actor = record.actor_key.expect("an authored actor");
+            let counter = record.counter_number.expect("an authored counter");
+            match latest.iter_mut().find(|(held, _)| *held == actor) {
+                Some((_, through)) => *through = (*through).max(counter),
+                None => latest.push((actor, counter)),
+            }
+            let mut id = actor.to_vec();
+            id.extend_from_slice(&counter.to_be_bytes());
+            let operations = crate::wire::frame_operations(frame).expect("an authored frame");
+            kept.push((record.height as u64, id, actor, counter, operations));
+        }
+        kept.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        latest.sort_unstable();
+        let mut clock = Vec::new();
+        let mut rest = Vec::new();
+        let mut contexts: Vec<([u8; 32], Vec<u8>)> = Vec::new();
+        let mut nodes: Vec<Vec<u8>> = Vec::new();
+        for (_, _, actor, counter, _) in &kept {
+            let is_latest = latest.contains(&(*actor, *counter));
+            if !is_latest && !learned {
+                continue;
+            }
+            let (fact, context) = self
+                .context
+                .exported(*actor, *counter)
+                .expect("a placed group's fact");
+            if is_latest {
+                clock.push(fact);
+            } else {
+                rest.push(fact);
+            }
+            if let Some((root, summary, bodies)) = context {
+                if !contexts.iter().any(|(held, _)| *held == root) {
+                    contexts.push((root, summary));
+                }
+                for body in bodies {
+                    if !nodes.contains(&body) {
+                        nodes.push(body);
+                    }
+                }
+            }
+        }
+        clock.sort_by_key(|fact| fact.actor);
+        let mut out = vec![crate::image::IMAGE_TAG];
+        out.extend_from_slice(&self.lineage());
+        out.extend(
+            crate::image::Learned {
+                facts: clock,
+                contexts: contexts
+                    .iter()
+                    .map(|(root, summary)| (*root, summary.as_slice()))
+                    .collect(),
+                nodes: nodes.iter().map(Vec::as_slice).collect(),
+            }
+            .encode(),
+        );
+        crate::bytes::write_varint(kept.len() as u64, &mut out);
+        for (height, id, _, _, operations) in &kept {
+            out.extend_from_slice(id);
+            crate::bytes::write_varint(*height, &mut out);
+            crate::bytes::write_varint(operations.len() as u64, &mut out);
+            for (ordinal, operation) in operations.iter().enumerate() {
+                crate::bytes::write_varint(ordinal as u64, &mut out);
+                crate::bytes::write_varint(operation.len() as u64, &mut out);
+                out.extend_from_slice(operation);
+                out.push(0x00);
+            }
+        }
+        out.push(0x00);
+        crate::image::write_facts(&mut out, &rest);
+        out
+    }
+}
