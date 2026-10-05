@@ -150,14 +150,6 @@ enum PushDispatch {
 pub struct PushLane {
     pub inflight: VecDeque<InflightPush>,
     pub replay: ReplayLane,
-    /// The envelope that already consumed one rebase catch-up. Its merge witnesses are re-read from
-    /// the local manifest at dispatch (see [`refresh_merge_witnesses`]), so the retry
-    /// after the releasing page write carries everything that write integrated. A second rebase
-    /// verdict on the same envelope means the field keeps moving under it; that verdict rejects
-    /// the envelope instead of arming the wait again. This outlives the wait it armed: an
-    /// unsatisfiable wait releases the lane while the envelope's one catch-up stays spent, so it
-    /// cannot ride inside [`ReplayLane::RebaseWait`].
-    pub rebase_retried: Option<(String, i64)>,
     /// The rows a rebase verdict witnessed merge fields of, while a watching replica has yet to
     /// re-read the pages holding them. A watch learns of the effect that moved the field only from
     /// a later transition, and a page write prepared before the verdict carries nothing the replay
@@ -423,31 +415,36 @@ impl PushLane {
             Err(error) => return Err(error),
         }
         for envelope in ready {
-            let envelope = match session
+            let (envelope, reason) = match session
                 .store
                 .read(move |store| prepare_envelope(store, envelope))?
             {
-                Prepared::Ready(envelope) => envelope,
-                // At the queue front every earlier replay has settled, so a row the envelope
-                // names that none of them mapped is one no replay will ever map: its insert was
-                // rejected, or never replicated. The replay cannot run on the deployment, and
-                // holding it would hold every write queued behind it.
-                Prepared::Unresolved(envelope) if self.inflight.is_empty() => {
-                    let cause = RemoteMutationCause::new(None, UNRESOLVED);
-                    tick.merge(Self::reject(
-                        session,
-                        &envelope,
-                        Some(&cause),
-                        RemoteTick::default(),
-                        0,
-                    )?);
-                    break;
+                Prepared::Ready(envelope) => {
+                    let sent = send(session, Arc::new(envelope), true, consumed_seq)?;
+                    self.inflight.push_back(sent);
+                    tick.push_attempted += 1;
+                    continue;
                 }
-                Prepared::Unresolved(_) | Prepared::Uploading => break,
+                Prepared::Unresolved(envelope) => (envelope, UNRESOLVED),
+                Prepared::Refused(envelope) => (envelope, REFUSED),
+                Prepared::Uploading => break,
             };
-            let sent = send(session, Arc::new(envelope), true, consumed_seq)?;
-            self.inflight.push_back(sent);
-            tick.push_attempted += 1;
+            // At the queue front every earlier replay has settled, so a row the envelope names
+            // that none of them mapped is one no replay will ever map (its insert was rejected,
+            // or never replicated), and a group standing on a refused group stays unplaceable.
+            // The replay cannot run on the deployment, and holding it would hold every write
+            // queued behind it.
+            if self.inflight.is_empty() {
+                let cause = RemoteMutationCause::new(None, reason);
+                tick.merge(Self::reject(
+                    session,
+                    &envelope,
+                    Some(&cause),
+                    RemoteTick::default(),
+                    0,
+                )?);
+            }
+            break;
         }
         tick.sent += session.flush_outbound().await?;
         Ok(tick)
@@ -546,12 +543,17 @@ impl PushLane {
 
 const UNRESOLVED: &str =
     "The mutation names a row no earlier replay inserted on the deployment, so it cannot run there.";
+const REFUSED: &str =
+    "The mutation's merge group stands on a group the deployment refused, so it can never be placed there.";
 
 /// A queued envelope bound to the hosted ids the store holds, or left as it was while a local id
 /// it names has no hosted mapping, or waiting for the upload of a file it names.
 enum Prepared {
     Ready(PushEnvelope),
     Unresolved(PushEnvelope),
+    /// It carries a group the replica holds rejected: one standing on a group the deployment
+    /// refused, which no deployment will ever place, so no replay of it can land.
+    Refused(PushEnvelope),
     Uploading,
 }
 
@@ -577,6 +579,7 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
             read.id = hosted;
         }
     }
+    let mut refused = false;
     for effect in &mut envelope.merge {
         let local_id = local_id_of(store, &effect.table, &effect.row_id)?;
         if codec::sha256_hex(&effect.payload) != effect.hash {
@@ -584,6 +587,14 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
                 "queued merge effect payload hash does not match its reference",
             ));
         }
+        refused |= store
+            .merge()
+            .effect()
+            .read(
+                &storage::FieldAt::new(&effect.table, &local_id, &effect.field),
+                &effect.effect_id,
+            )?
+            .is_some_and(|held| held.status == storage::MergeEffectStatus::Rejected);
         if let Some(hosted) = hosted_id_of(store, &local_id)? {
             effect.row_id = hosted;
         }
@@ -600,6 +611,9 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
         if let Some(hosted) = hosted_id_of(store, &local_id)? {
             checkpoint.row_id = hosted;
         }
+    }
+    if refused {
+        return Ok(Prepared::Refused(envelope));
     }
     if unresolved {
         return Ok(Prepared::Unresolved(envelope));

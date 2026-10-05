@@ -666,93 +666,85 @@ fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_push_lane
             "the retained envelope is re-dispatched in the same turn instead of staying pinned"
         );
         assert_eq!(driver.pushes.inflight.len(), 1);
-
-        // The re-dispatched envelope earns the same verdict a second time, which retires it. Drive
-        // that verdict by hand: the base client's receiver is not reachable from the test transport.
-        driver.pushes.inflight.clear();
-        let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
-        let (send, result) = oneshot::channel();
-        driver.pushes.inflight.push_back(InflightPush {
-            request_id: 0,
-            envelope: Arc::new(staged),
-            direct: false,
-            result,
-            answered: None,
-            sent_at: 0,
-            consumed_seq: 0,
-        });
-        send.send(rebase_push_result("edit")).unwrap();
-        let tick = driver.settle().unwrap();
-        assert_eq!(tick.push_rebases, 1);
-        assert_eq!(tick.push_failed, 1);
-        assert_eq!(tick.settlements.len(), 1);
-        assert_eq!(tick.settlements[0].outcome.as_str(), "rejected");
-        assert!(
-            store.remote().envelope().list(10).unwrap().is_empty(),
-            "the unrepairable envelope settles out of the durable queue"
-        );
     });
 }
 
+/// However many times the deployment answers rebase, the envelope waits for a re-read and is sent
+/// again, never retired: a merge group never conflicts, so its replay lands once the deployment
+/// stops answering rebase, and settles applied, with nothing archived.
 #[test]
-fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_again() {
-    crate::task::block_on(async move {
-        let trace = Arc::new(Mutex::new(TransportTrace::default()));
-        let transport = TraceTransport { trace };
-        let store = test_store("remote-rebase-second-verdict.db");
-        storage::testkit::envelope_write(&store, "edit", 1, &replay_envelope_json("edit", 1), 1)
-            .unwrap();
-        let mut driver = test_driver(Arc::clone(&store), transport);
-        driver.session.connected = true;
-
-        for attempt in 0..2 {
-            let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
-            let (send, result) = oneshot::channel();
-            driver.pushes.inflight.push_back(InflightPush {
-                request_id: 0,
-                envelope: Arc::new(staged),
-                direct: false,
-                result,
-                answered: None,
-                sent_at: 0,
-                consumed_seq: 0,
-            });
-            send.send(rebase_push_result("edit")).unwrap();
-            let tick = driver.settle().unwrap();
-            assert_eq!(tick.push_rebases, 1);
-            if attempt == 0 {
-                assert!(
-                    tick.settlements.is_empty(),
-                    "the first rebase is not terminal"
-                );
-                assert!(driver.pushes.replay.is_waiting_for_remote_write());
-                driver.release_rebase_wait();
-            } else {
-                assert_eq!(tick.push_failed, 1);
-                assert_eq!(tick.settlements.len(), 1);
-                assert_eq!(tick.settlements[0].mutation_id, "edit");
-                assert_eq!(tick.settlements[0].outcome.as_str(), "rejected");
-                // This rejection shares `EMBEDDED_REJECTED` with a thrown hosted failure, so the
-                // cause is the only thing that tells the two apart on the device.
-                let cause = tick.settlements[0]
-                    .cause
-                    .as_ref()
-                    .expect("a rebase retirement states why it stopped retrying");
-                assert_eq!(cause.code.as_deref(), None);
-                assert!(cause.message.as_str().contains("rebased twice"));
-                assert_eq!(tick.push_error.as_deref(), Some(cause.message.as_str()));
-                assert!(
-                    !driver.pushes.replay.is_waiting_for_remote_write(),
-                    "a repeat rebase never arms the wait again"
-                );
-            }
-        }
-
-        assert!(
-            store.remote().envelope().list(10).unwrap().is_empty(),
-            "the unrepairable envelope leaves the durable queue instead of staying pinned"
+fn every_rebase_of_an_envelope_waits_and_it_lands_once_the_deployment_applies_it() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let rebases = tc.draw(
+            hegel::generators::integers::<usize>()
+                .min_value(1)
+                .max_value(12),
         );
-    });
+        crate::task::block_on(async move {
+            let trace = Arc::new(Mutex::new(TransportTrace::default()));
+            let transport = TraceTransport { trace };
+            let store = test_store(&format!("remote-rebase-every-verdict-{rebases}.db"));
+            storage::testkit::envelope_write(
+                &store,
+                "edit",
+                1,
+                &replay_envelope_json("edit", 1),
+                1,
+            )
+            .unwrap();
+            let mut driver = test_driver(Arc::clone(&store), transport);
+            driver.session.connected = true;
+            for attempt in 0..=rebases {
+                let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
+                let (send, result) = oneshot::channel();
+                driver.pushes.inflight.push_back(InflightPush {
+                    request_id: 0,
+                    envelope: Arc::new(staged),
+                    direct: false,
+                    result,
+                    answered: None,
+                    sent_at: 0,
+                    consumed_seq: 0,
+                });
+                let answer = if attempt < rebases {
+                    rebase_push_result("edit")
+                } else {
+                    applied_push_result("edit")
+                };
+                send.send(answer).unwrap();
+                let tick = driver.settle().unwrap();
+                if attempt < rebases {
+                    assert_eq!(tick.push_rebases, 1);
+                    assert!(
+                        tick.settlements.is_empty(),
+                        "rebase {attempt} retired the write"
+                    );
+                    assert!(driver.pushes.replay.is_waiting_for_remote_write());
+                    assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);
+                    driver.release_rebase_wait();
+                } else {
+                    assert_eq!(tick.push_failed, 0);
+                    assert_eq!(tick.settlements.len(), 1);
+                    assert_eq!(tick.settlements[0].outcome.as_str(), "applied");
+                    assert!(
+                        tick.settlements[0].retained_revisions.is_empty(),
+                        "a write that lands archives nothing"
+                    );
+                }
+            }
+            assert!(
+                store.remote().envelope().list(10).unwrap().is_empty(),
+                "the write left the durable queue once it landed"
+            );
+        });
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(8)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
 
 #[test]

@@ -382,6 +382,7 @@ struct Authored {
     commit_seq: i64,
     row: usize,
     actor: String,
+    effect_id: String,
     writer: bool,
     at: usize,
 }
@@ -553,18 +554,7 @@ impl History {
             .find(|envelope| envelope.mutation_id == mutation_id)
             .unwrap();
         assert_eq!(queued.merge.len(), 1, "one splice authors one group");
-        let depends = self
-            .authored
-            .iter()
-            .filter(|earlier| {
-                earlier.row == row
-                    && !self.settlements.iter().any(|settled| {
-                        settled.mutation_id == earlier.mutation_id
-                            && settled.outcome != RemoteMutationOutcome::Applied
-                    })
-            })
-            .map(|earlier| earlier.mutation_id.clone())
-            .collect();
+        let depends = self.depends(&store, row);
         let mut hosted = self.hosted();
         hosted.verdicts.insert(mutation_id.clone(), verdict);
         hosted.depends.insert(mutation_id.clone(), depends);
@@ -574,9 +564,33 @@ impl History {
             commit_seq: committed.commit_seq,
             row,
             actor: queued.merge[0].actor_id.clone(),
+            effect_id: queued.merge[0].effect_id.clone(),
             writer,
             at: self.steps,
         });
+    }
+
+    /// The earlier mutations a new group of `row` stands on: every earlier group of its row the
+    /// replica still holds, none it holds rejected, whether a settlement refused it, the
+    /// deployment's run applied without it, or a reclaim took it out with its predecessor before
+    /// its own replay settled.
+    fn depends(&self, store: &storage::EmbeddedStore, row: usize) -> Vec<String> {
+        self.authored
+            .iter()
+            .filter(|earlier| {
+                earlier.row == row
+                    && store
+                        .merge()
+                        .effect()
+                        .read(
+                            &storage::FieldAt::new("documents", &self.locals[row], "body"),
+                            &earlier.effect_id,
+                        )
+                        .unwrap()
+                        .is_none_or(|held| held.status != storage::MergeEffectStatus::Rejected)
+            })
+            .map(|earlier| earlier.mutation_id.clone())
+            .collect()
     }
 
     fn turn(&mut self) {
@@ -785,11 +799,22 @@ fn every_write_settles_once_with_the_deployments_verdict() {
                 if settled.outcome == RemoteMutationOutcome::Rejected(RejectionCode::Reclaimed) {
                     Some("EMBEDDED_REPLAY_RECLAIMED".to_owned())
                 } else {
-                    // A replay the deployment rebased twice is retired without a verdict.
-                    hosted
-                        .settled
-                        .get(&authored.mutation_id)
-                        .map_or(Some("EMBEDDED_REJECTED".to_owned()), History::code)
+                    // A replay standing on a refused group is retired on the device, unsent;
+                    // every other one lands with the deployment's verdict, however often it was
+                    // answered rebase before it did.
+                    hosted.settled.get(&authored.mutation_id).map_or_else(
+                        || {
+                            assert!(
+                                hosted.depends[&authored.mutation_id]
+                                    .iter()
+                                    .any(|earlier| !hosted.applied(earlier)),
+                                "{} was retired without the deployment's verdict though nothing it stands on was refused",
+                                authored.mutation_id
+                            );
+                            Some("EMBEDDED_REJECTED".to_owned())
+                        },
+                        History::code,
+                    )
                 };
             assert_eq!(
                 settled.outcome.code().map(str::to_owned),

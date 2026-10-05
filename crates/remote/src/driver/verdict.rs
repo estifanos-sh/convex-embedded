@@ -95,9 +95,8 @@ impl PushLane {
             .store
             .read(move |store| validate(store, envelope, response, now, committed_at))?;
         let Some(settled_outcome) = RemoteMutationOutcome::settled(response.verdict) else {
-            return self.rebase(session, &envelope, result_tick, hosted_ms);
+            return Ok(self.rebase(session, &envelope, result_tick));
         };
-        self.rebase_retried = None;
         let response_outcome = response.outcome();
         let cause = response.reason.as_deref().map(|reason| {
             let code = match response.verdict {
@@ -166,42 +165,25 @@ impl PushLane {
         Ok((tick, response_outcome))
     }
 
-    /// A rebase verdict retains the envelope at the queue front for one catch-up; a second rebase
-    /// of the same envelope retires it instead.
+    /// A rebase verdict retains the envelope at the queue front until the replica has re-read what
+    /// moved under it, then sends it again, as often as the deployment answers rebase: a merge
+    /// group never conflicts, so a replay of it only ever waits, and is never retired for it.
     fn rebase(
         &mut self,
         session: &Session,
         envelope: &PushEnvelope,
         result_tick: RemoteTick,
-        hosted_ms: u64,
-    ) -> RemoteResult<(RemoteTick, PushOutcome)> {
+    ) -> (RemoteTick, PushOutcome) {
         let mut tick = RemoteTick {
             push_rebases: 1,
             ..RemoteTick::default()
         };
-        let key = (envelope.mutation_id.clone(), envelope.commit_seq);
-        if self.rebase_retried.as_ref() == Some(&key) {
-            self.rebase_retried = None;
-            let cause = RemoteMutationCause::new(
-                None,
-                "Replay was rebased twice against a merge witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
-            );
-            tick.merge(Self::reject(
-                session,
-                envelope,
-                Some(&cause),
-                result_tick,
-                hosted_ms,
-            )?);
-            return Ok((tick, PushOutcome::Rejected));
-        }
-        self.rebase_retried = Some(key);
         if session.config.watch {
             self.rebased = Some(rebased_rows(envelope));
         }
         self.replay = self.replay.wait_for_remote_write();
         tick.merge(result_tick);
-        Ok((tick, PushOutcome::Rebase))
+        (tick, PushOutcome::Rebase)
     }
 
     /// Settle what a deployment refused as already settled and reclaimed: every queued envelope at
