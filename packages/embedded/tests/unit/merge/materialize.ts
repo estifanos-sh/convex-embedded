@@ -7,6 +7,7 @@ import { itemId, operationText } from "../../../src/merge/frame";
 import { type InertReference, Materialized } from "../../../src/merge/materialize";
 import { type Observation, State } from "../../../src/merge/state";
 import { history, settings } from "../../testkit/merge/history";
+import { Scaling } from "../../testkit/scaling";
 
 const counted = vi.hoisted(() => ({ comparisons: 0 }));
 
@@ -132,19 +133,23 @@ function listed(distinct: number, repeat: number, stride: number): number {
 }
 
 /**
- * A projection records each inert reference once in work linear in the references it meets: from
- * 1x to 10x drawn references, each met one to four times in a permuted order, the comparisons and
- * lookups grow no faster than the references, and the listing is each one once, first met first.
+ * A projection records each inert reference once in work linear in the references it meets: drawn
+ * references, each met one to four times in a permuted order, cost comparisons and lookups that
+ * grow no faster than the references, and the listing is each one once, first met first.
  * `crates/storage/tests/cost/inert.rs` holds the Rust projection to the same bound.
  */
-test("listing a projection's inert references grows no faster than them", () => {
-  hegel.test((tc) => {
-    const repeat = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+test("listing a projection's inert references grows no faster than them as it scales", async () => {
+  const scaling = new Scaling(
+    [Scaling.linear("distinct", 30, 307), Scaling.linear("repeat", 1, 4)],
+    {
+      slack: { work: 64 },
+    },
+  );
+  await hegel.testAsync(async (tc) => {
     const stride = tc.draw(gs.integers({ minValue: 1, maxValue: 10_000 })) * 2 + 1;
-    const one = listed(307, repeat, stride);
-    const ten = listed(3_071, repeat, stride);
-    console.info(JSON.stringify({ repeat, one, ten }));
-    expect(ten).toBeLessThanOrEqual(12 * one + 64);
+    await scaling.check(tc, (shape) => ({
+      work: listed(shape["distinct"] ?? 0, shape["repeat"] ?? 0, stride),
+    }));
   }, settings(8));
 }, 600_000);
 

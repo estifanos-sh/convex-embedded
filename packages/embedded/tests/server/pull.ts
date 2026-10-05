@@ -8,6 +8,7 @@ import { Effects } from "../../src/component/merge/effect";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 import { Typist } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 1_800_000 });
@@ -155,7 +156,10 @@ async function reads(shape: Shape, groups: number, recent: number) {
   };
 }
 
-test("pull, checkpointRead and causalRead read what they return, flat beside 1x and 10x history", async () => {
+test("pull, checkpointRead and causalRead read what they return, flat beside their history, as it scales", async () => {
+  // Past what each returns and the facts it learns, the queries and documents stay level, and the
+  // bytes grow by a log factor at most.
+  const scaling = new Scaling([Scaling.flat("history", 96, 192)], { steady: ["queries", "reads"] });
   await hegel.testAsync(async (tc) => {
     const shape: Shape = {
       runs: tc.draw(
@@ -167,21 +171,18 @@ test("pull, checkpointRead and causalRead read what they return, flat beside 1x 
       batch: tc.draw(gs.integers({ minValue: 1, maxValue: 16 })),
     };
     const recent = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
-    const small = await reads(shape, 96, recent);
-    const large = await reads(shape, 960, recent);
-    console.log(JSON.stringify({ shape, recent, small, large }));
-    for (const name of ["pull", "chunks", "past", "causal"] as const) {
-      const [one, ten] = [small[name], large[name]];
-      expect(ten.cost.queries - FACT_READS * ten.facts, name).toBe(
-        one.cost.queries - FACT_READS * one.facts,
+    await scaling.check(tc, async (drawn) => {
+      const measured = await reads(shape, drawn["history"] ?? 0, recent);
+      return Object.fromEntries(
+        (["pull", "chunks", "past", "causal"] as const).flatMap((name) => {
+          const { cost, facts, effects, returned } = measured[name];
+          return [
+            [`${name} queries`, cost.queries - FACT_READS * facts],
+            [`${name} reads`, cost.documentsRead - effects - FACT_READS * facts],
+            [`${name} bytes`, cost.bytesRead - returned],
+          ];
+        }),
       );
-      expect(
-        ten.cost.documentsRead - ten.effects - FACT_READS * ten.facts,
-        name,
-      ).toBeLessThanOrEqual(one.cost.documentsRead - one.effects - FACT_READS * one.facts);
-      expect(ten.cost.bytesRead - ten.returned, name).toBeLessThanOrEqual(
-        2 * (one.cost.bytesRead - one.returned),
-      );
-    }
+    });
   }, settings(3));
 });

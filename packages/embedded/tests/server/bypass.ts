@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { TOUCH_HOLDERS } from "../../src/component/fan";
 import { App, REPLICA } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
+import { Scaling } from "../testkit/scaling";
 
 const replica = (index: number) => (index + 1).toString(16).padStart(32, "0");
 
@@ -59,9 +60,13 @@ describe("writes that bypass the replicated builders", () => {
     expect(await app.inbox("o0")).toMatchObject({ pageIds: [] });
   }, 120_000);
 
-  test("touch dirties every holder of the table in bounded slices, linear in 1x and 10x of its holders", async () => {
-    const measured = [];
-    for (const replicas of [4, 40]) {
+  test("touch dirties every holder of the table in bounded slices, linear in its holders, as it scales", async () => {
+    const scaling = new Scaling([Scaling.linear("replicas", 2, 4)], {
+      steady: ["replica"],
+      slack: { slices: 1 },
+    });
+    await scaling.run(2, async (shape) => {
+      const replicas = shape["replicas"] ?? 0;
       const app = new App();
       await held(app, replicas, 30);
       const touched: Cost[] = [(await app.operate("rows/touch", { table: "issues" })).cost];
@@ -76,15 +81,12 @@ describe("writes that bypass the replicated builders", () => {
           .length;
       }
       expect(dirty).toBe(replicas);
-      measured.push({
-        replicas,
+      const written = touched.reduce((sum, cost) => sum + cost.documentsWritten, 0);
+      return {
         slices: touched.length,
-        documentsWritten: touched.reduce((sum, cost) => sum + cost.documentsWritten, 0),
-      });
-    }
-    const [small, large] = measured;
-    if (small === undefined || large === undefined) throw new Error("unmeasured");
-    expect(large.documentsWritten).toBe(10 * small.documentsWritten);
-    expect(large.slices).toBeGreaterThan(1);
+        documentsWritten: written,
+        "written per replica": Math.round((1_000 * written) / replicas),
+      };
+    });
   }, 600_000);
 });

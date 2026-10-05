@@ -17,6 +17,7 @@ import { Store } from "../../src/storage/store";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { settings } from "../testkit/merge/history";
 import { temporaryPath } from "../testkit/runtime";
+import { Scaling, type Shape } from "../testkit/scaling";
 
 vi.mock("../../src/lib/hash", async (original) => {
   const actual = await original<typeof import("../../src/lib/hash")>();
@@ -401,12 +402,27 @@ describe("the rows a draft moves across index bounds", () => {
 
 /**
  * A transaction's commit and a store's open cost what they touch, not what the store holds: a
- * drawn patch commits in the same store calls, artifact crossings and walks beside 1x
- * and 10x rows, and a reopen and its first page, a page past a cursor, and a count cross into the
- * artifact the same at both sizes.
+ * drawn patch commits in the same store calls, artifact crossings and walks however many rows the
+ * store holds, and so does a reopen and its first page, a page past a cursor, and a count.
  */
 describe("the work a commit and an open do beside the rows a store holds", () => {
-  test("a drawn patch commits in the same work beside 1x and 10x rows held", async () => {
+  /** Every count of a measurement as one counter, named by its tally and path. */
+  const counted = (tallies: Record<string, Record<string, number> | number>) =>
+    Object.fromEntries(
+      Object.entries(tallies).flatMap(([tally, counts]) =>
+        typeof counts === "number"
+          ? [[tally, counts]]
+          : Object.entries(counts).map(([path, count]) => [`${tally} ${path}`, count]),
+      ),
+    );
+  /**
+   * The rows a store holds, in fives so a tally of one priority of five counts them exactly, and at
+   * least a hundred so the top twenty of one priority are there to read.
+   */
+  const held = (shape: Shape) => 5 * (shape["fives"] ?? 0);
+  const scaling = new Scaling([Scaling.constant("fives", 20, 24)]);
+
+  test("a drawn patch commits in the same work beside the rows held as it scales", async () => {
     await hegel.testAsync(async (tc) => {
       const priority = tc.draw(gs.integers({ minValue: 0, maxValue: 9 }));
       const fraction = tc.draw(gs.integers({ minValue: 0, maxValue: 255 }));
@@ -429,13 +445,11 @@ describe("the work a commit and an open do beside the rows a store holds", () =>
           Object.fromEntries([...of.counts].filter(([path]) => !path.startsWith("schedule.")));
         return { calls: tally(calls), crossings: tally(crossings), walks: walks.total };
       };
-      const one = await measured(100);
-      const ten = await measured(1_000);
-      expect(ten).toEqual(one);
+      await scaling.check(tc, async (shape) => counted(await measured(held(shape))));
     }, settings(4));
   });
 
-  test("a first page, a page past its cursor and a count cross into the artifact the same beside 1x and 10x rows", async () => {
+  test("a first page, a page past its cursor and a count cross into the artifact the same as it scales", async () => {
     await hegel.testAsync(async (tc) => {
       const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 10 }));
       const priority = tc.draw(gs.integers({ minValue: 0, maxValue: 4 }));
@@ -461,13 +475,11 @@ describe("the work a commit and an open do beside the rows a store holds", () =>
         expect(tally.result).toBe(held / 5);
         return { first: first.crossings, next: next.crossings, tally: tally.crossings };
       };
-      const one = await measured(100);
-      const ten = await measured(1_000);
-      expect(ten).toEqual(one);
+      await scaling.check(tc, async (shape) => counted(await measured(held(shape))));
     }, settings(4));
   });
 
-  test("a reopen and its first page cross into the artifact the same beside 1x and 10x rows", async () => {
+  test("a reopen and its first page cross into the artifact the same as it scales", async () => {
     await hegel.testAsync(async (tc) => {
       const limit = tc.draw(gs.integers({ minValue: 1, maxValue: 20 }));
       const measured = async (held: number) => {
@@ -497,9 +509,7 @@ describe("the work a commit and an open do beside the rows a store holds", () =>
         const page = [...crossings.counts].filter(([path]) => !path.startsWith("schedule."));
         return { opening, page: Object.fromEntries(page) };
       };
-      const one = await measured(100);
-      const ten = await measured(1_000);
-      expect(ten).toEqual(one);
+      await scaling.check(tc, async (shape) => counted(await measured(held(shape))));
     }, settings(3));
   });
 });

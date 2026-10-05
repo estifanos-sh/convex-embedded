@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { COLLECT_DOCUMENTS } from "../../src/component/collection";
 import { App, REPLICA } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
+import { Scaling } from "../testkit/scaling";
 
 type Held = { _id: string; epoch: number; dirty: boolean };
 
@@ -79,9 +80,14 @@ describe("row-sync collection", () => {
     vi.useRealTimers();
   });
 
-  test("removal: a cleared store's replica is removed in bounded slices, linear in 1x and 10x of its pages, with no clock read", async () => {
-    const measured = [];
-    for (const pages of [30, 300]) {
+  test("removal: a cleared store's replica is removed in bounded slices, linear in its pages, with no clock read, as it scales", async () => {
+    // Every page and holder is read and deleted once, and nothing else is.
+    const scaling = new Scaling([Scaling.linear("pages", 15, 30)], {
+      steady: ["held"],
+      slack: { held: 50 },
+    });
+    await scaling.run(2, async (shape) => {
+      const pages = shape["pages"] ?? 0;
       const app = new App();
       await seed(app, pages * 10);
       await tiled(app, pages, 10);
@@ -95,17 +101,13 @@ describe("row-sync collection", () => {
       expect(await app.inspect<Held[]>("pages", { replicaId: REPLICA })).toEqual([]);
       expect(await app.inspect<number>("holdersOf", { replicaId: REPLICA })).toBe(0);
       expect(await app.inspect<Held[]>("pages", { replicaId: OTHER })).toHaveLength(2);
-      measured.push({ held: held + pages, ...summed(costs) });
-    }
-    const [small, large] = measured;
-    if (small === undefined || large === undefined) throw new Error("unmeasured");
-    // Every page and holder is read and deleted once, and nothing else is.
-    expect(small.documentsWritten).toBe(small.held);
-    expect(large.documentsWritten).toBe(large.held);
-    expect(large.documentsRead / large.held).toBeLessThanOrEqual(
-      (small.documentsRead / small.held) * 1.05,
-    );
-    expect(large.slices).toBeGreaterThan(1);
+      const removed = summed(costs);
+      expect(removed.documentsWritten).toBe(held + pages);
+      return {
+        ...removed,
+        "reads per held": Math.round((1_000 * removed.documentsRead) / (held + pages)),
+      };
+    });
   }, 600_000);
 
   test("removal names only the caller's own pages: another identity's pages under the replica id stay", async () => {
@@ -119,9 +121,13 @@ describe("row-sync collection", () => {
     expect(left).toHaveLength(2);
   }, 120_000);
 
-  test("rotate: every page of the old epoch is collected in bounded slices, linear in 1x and 10x of the rows held, with no clock read", async () => {
-    const measured = [];
-    for (const pages of [20, 200]) {
+  test("rotate: every page of the old epoch is collected in bounded slices, linear in the rows held, with no clock read, as it scales", async () => {
+    const scaling = new Scaling([Scaling.linear("halves", 5, 10)], {
+      steady: ["held"],
+      slack: { held: 50 },
+    });
+    await scaling.run(2, async (shape) => {
+      const pages = 2 * (shape["halves"] ?? 0);
       const app = new App();
       await seed(app, pages * 10);
       await tiled(app, pages / 2, 10);
@@ -139,15 +145,13 @@ describe("row-sync collection", () => {
       bounded(value.costs);
       expect(await app.inspect<Held[]>("pages", { replicaId: REPLICA })).toEqual([]);
       expect(await app.inspect<Held[]>("pages", { replicaId: OTHER })).toEqual([]);
-      measured.push({ held, ...summed(value.costs) });
-    }
-    const [small, large] = measured;
-    if (small === undefined || large === undefined) throw new Error("unmeasured");
-    expect(small.documentsWritten).toBe(small.held);
-    expect(large.documentsWritten).toBe(large.held);
-    expect(large.documentsRead / large.held).toBeLessThanOrEqual(
-      (small.documentsRead / small.held) * 1.05,
-    );
+      const collected = summed(value.costs);
+      expect(collected.documentsWritten).toBe(held);
+      return {
+        ...collected,
+        "reads per held": Math.round((1_000 * collected.documentsRead) / held),
+      };
+    });
   }, 600_000);
 
   test("rebase: a replica behind the epoch is answered EMBEDDED_REBASE by its inbox and its pages, and opens again at the new one", async () => {

@@ -128,6 +128,15 @@ export class Scaling {
     return (growth === "linear" ? this.factor : 1) * logarithm;
   }
 
+  /** The numeric fields of `counts` (a hosted `Cost`, a tally) as counters named `step field`. */
+  static named(step: string, counts: object): Work {
+    return Object.fromEntries(
+      Object.entries(counts).flatMap(([field, value]) =>
+        typeof value === "number" ? [[`${step} ${field}`, value]] : [],
+      ),
+    );
+  }
+
   static describe(shape: Shape): string {
     return Object.entries(shape)
       .map(([name, size]) => `${name}=${size}`)

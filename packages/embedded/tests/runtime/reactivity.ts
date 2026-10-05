@@ -13,9 +13,10 @@ import { localIdForKey } from "../testkit/id";
 import { RetainedResultStore } from "../testkit/result";
 import { embedded } from "../testkit/schema";
 import { until } from "../testkit/runtime";
+import { Scaling } from "../testkit/scaling";
 
 /**
- * One write costs the watches it touches. With 1x and 10x open watches, each reading its own
+ * One write costs the watches it touches. However many watches are open, each reading its own
  * channel through an index, a write to one channel reruns one watch and evaluates the bounds of
  * the watches that could hold the row, never every watch; a remote change re-derives only the
  * hosted subscriptions it moved; and opening or closing every watch costs work linear in the
@@ -202,46 +203,19 @@ async function measure(watches: number): Promise<Cost> {
   };
 }
 
-test("one write costs the watches it touches, not every open watch", async () => {
+test("one write costs the watches it touches, not every open watch, as it scales", async () => {
   const restore = sorting();
-  let small: Cost;
-  let large: Cost;
   try {
-    small = await measure(10);
-    large = await measure(100);
+    await new Scaling([Scaling.linear("watches", 10, 20)], {
+      steady: ["reruns", "bounds", "scopeScans", "remoteHashes"],
+    }).run(3, async (shape) => {
+      const cost = await measure(shape["watches"] ?? 0);
+      // Opening a watch forms its hosted subscription, so the hash counter is seen to count.
+      expect(cost.openHashes).toBeGreaterThan(0);
+      expect(cost.reruns).toBe(1);
+      return { ...cost };
+    });
   } finally {
     restore();
-  }
-  const ratio = (key: keyof Cost) => (large[key] / Math.max(small[key], 1)).toFixed(1);
-  const row = (key: keyof Cost) => `${key} ${small[key]}/${large[key]} (${ratio(key)}x)`;
-  const keys: (keyof Cost)[] = [
-    "reruns",
-    "bounds",
-    "scopeScans",
-    "remoteHashes",
-    "openHashes",
-    "openScans",
-    "closeScans",
-    "openSorted",
-    "closeSorted",
-  ];
-  console.log(`cost matrix: watches 10/100: ${keys.map(row).join(", ")}`);
-  // Opening a watch forms its hosted subscription, so the hash counter is seen to count.
-  expect(small.openHashes).toBeGreaterThan(0);
-  expect(large).toMatchObject({
-    reruns: small.reruns,
-    bounds: small.bounds,
-    scopeScans: small.scopeScans,
-    remoteHashes: small.remoteHashes,
-  });
-  expect(small.reruns).toBe(1);
-  for (const key of [
-    "openHashes",
-    "openScans",
-    "closeScans",
-    "openSorted",
-    "closeSorted",
-  ] as const) {
-    expect(large[key], key).toBeLessThanOrEqual(small[key] * 10);
   }
 });

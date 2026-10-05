@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import { App, type PageResult, type Snapshot } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { Scaling, type Shape } from "../testkit/scaling";
 
 const replica = (index: number) => (index + 1).toString(16).padStart(32, "0");
 
@@ -205,12 +206,12 @@ describe("watched pages", () => {
   }, 1_800_000);
 
   /**
-   * Law (Fan): a watched page registers no holder, so a write costs the fan the same beside 1x
-   * and 10x devices watching the page it reaches, and dirties none of their pages.
+   * Law (Fan): a watched page registers no holder, so a write costs the fan the same however many
+   * devices watch the page it reaches, and dirties none of their pages.
    */
-  test("a write fans to no watched page: its fan costs the same beside 1x and 10x watching devices", async () => {
-    const costs: Cost[][] = [];
-    for (const count of [1, 10]) {
+  test("a write fans to no watched page: its fan costs the same whatever devices watch, as it scales", async () => {
+    await new Scaling([Scaling.constant("devices", 1, 2)]).run(2, async (shape: Shape) => {
+      const count = shape["devices"] ?? 0;
       const app = new App();
       await seed(app, 10, count);
       const devices = Array.from({ length: count }, (_, index) => new Device(app, index));
@@ -231,67 +232,62 @@ describe("watched pages", () => {
         await app.write("u0", { op: "add", title: `hot-${write}` });
         fans.push(...(await app.fan()));
       }
-      costs.push(fans);
       const after = await Promise.all(
         devices.map(
           async (device) => await app.inspect<Held[]>("pages", { replicaId: device.replicaId }),
         ),
       );
       expect(after.flat().filter((page) => page.dirty)).toEqual([]);
-    }
-    const [small, large] = costs;
-    expect(large?.map((cost) => cost.documentsRead)).toEqual(
-      small?.map((cost) => cost.documentsRead),
-    );
-    expect(large?.map((cost) => cost.documentsWritten)).toEqual(
-      small?.map((cost) => cost.documentsWritten),
-    );
+      return Object.fromEntries(
+        fans.flatMap((cost, at) => [
+          [`fan ${at} read`, cost.documentsRead],
+          [`fan ${at} written`, cost.documentsWritten],
+        ]),
+      );
+    });
   }, 600_000);
 
   /**
-   * Law (Cost): a watch's re-run costs what the page returns: over 1x and 10x rows beyond the
-   * page, the same documents read within a log factor, and a bounded number per returned row.
+   * Law (Cost): a watch's re-run costs what the page returns: the documents it reads grow by a
+   * log factor at most however many rows lie beyond the page, and a bounded number per returned
+   * row.
    */
-  test("a watch of a head page reads the same beside 1x and 10x rows beyond it", async () => {
-    const reads: number[] = [];
-    for (const rows of [200, 2_000]) {
+  test("a watch of a head page reads what it returns, whatever rows lie beyond it, as it scales", async () => {
+    await new Scaling([Scaling.flat("rows", 100, 200)]).run(2, async (shape: Shape) => {
       const app = new App();
-      await seed(app, rows, 1);
+      await seed(app, shape["rows"] ?? 0, 1);
       const device = new Device(app, 0);
       await device.open();
       await device.hold();
       const [pageId] = device.chain;
-      if (pageId === undefined) throw new Error("no page");
+      if (pageId === undefined) return expect.unreachable("a held page");
       const { cost } = await app.watch(device.user, pageId, device.replicaId);
-      reads.push(cost.documentsRead);
-    }
-    const [small, large] = reads;
-    expect(large).toBeLessThanOrEqual(2 * (small ?? 0));
-    expect(large).toBeLessThan(32 * 9);
+      expect(cost.documentsRead).toBeLessThan(32 * 9);
+      return { read: cost.documentsRead };
+    });
   }, 600_000);
 
   /**
    * Law (Race): an open is a query and its hold writes only page records, so no mutation of the
-   * page path reads the range a writer writes: the hold's reads stay the same beside 1x and 10x
-   * rows, and a write that lands between the read and the hold never makes the hold retry.
+   * page path reads the range a writer writes: the hold's reads stay the same however many rows
+   * the range holds, and a write that lands between the read and the hold never makes the hold
+   * retry.
    */
-  test("a hold reads only page records: the same beside 1x and 10x rows in the range", async () => {
-    const reads: number[] = [];
-    for (const rows of [200, 2_000]) {
+  test("a hold reads only page records, whatever rows the range holds, as it scales", async () => {
+    await new Scaling([Scaling.constant("rows", 100, 200)]).run(2, async (shape: Shape) => {
       const app = new App();
-      await seed(app, rows, 1);
+      await seed(app, shape["rows"] ?? 0, 1);
       const { answered } = await app.read("u0", {
         kind: "open",
         replicaId: replica(0),
         functionName: "app:issues",
         args: { team: "a", paginationOpts: { numItems: 8, cursor: null } },
       });
-      if ("code" in answered) throw new Error("rebased");
+      if ("code" in answered) return expect.unreachable("an open answers");
       await app.write("u0", { op: "add", title: "between" });
       const { cost } = await app.hold("u0", answered);
-      reads.push(cost.documentsRead);
-    }
-    expect(reads[1]).toBe(reads[0]);
-    expect(reads[0]).toBeLessThan(16);
+      expect(cost.documentsRead).toBeLessThan(16);
+      return { read: cost.documentsRead };
+    });
   }, 600_000);
 });

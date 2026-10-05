@@ -27,6 +27,7 @@ import { Store } from "../../src/storage/store";
 import { localIdForIndex } from "../testkit/id";
 import { nativeModule, openBinding } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
+import { Scaling } from "../testkit/scaling";
 
 const schema = defineEmbeddedSchema({
   messages: replicatedTable({
@@ -198,33 +199,35 @@ async function turnCost(
 }
 
 describe("local-only watch scope", () => {
-  test("a turn costs the watches it touches, and closing costs each watch once", async () => {
-    const small = await turnCost(8);
-    const large = await turnCost(80);
-    console.log(
-      `scope turn cost 1x/10x: per turn ${small.total}/${large.total}, close ${small.close}/${large.close}`,
+  test("a turn costs the watches it touches, and closing costs each watch once, as it scales", async () => {
+    // A send to one channel reruns the one watch reading it, whatever else is open; closing costs
+    // each watch once.
+    await new Scaling([Scaling.linear("watchers", 4, 8)], { steady: ["total"] }).run(
+      3,
+      async (shape) => {
+        const { identityRead, total, close } = await turnCost(shape["watchers"] ?? 0);
+        // A local-only runtime has no server subscription to describe, so it forms no cache key
+        // and therefore reads no identity partition at all.
+        expect(identityRead).toBe(0);
+        return { total, close };
+      },
     );
-
-    // A local-only runtime has no server subscription to describe, so it forms no cache key and
-    // therefore reads no identity partition at all.
-    expect(small.identityRead).toBe(0);
-    expect(large.identityRead).toBe(0);
-
-    // A send to one channel reruns the one watch reading it, whatever else is open.
-    expect(large.total).toBeLessThanOrEqual(small.total);
-    expect(large.close).toBeLessThanOrEqual(small.close * 10);
-  }, 60_000);
+  }, 120_000);
 
   test("a local turn re-describes no watcher whose subscription it cannot change", async () => {
     // Each descriptor resolves its `v.id` argument through the id map, so id reads count the
     // descriptors formed. A local commit changes no id mapping and no identity, so a turn that
     // reruns watchers must not re-describe the ones it left unchanged: the cost of a keystroke
     // cannot grow with how many hosted queries are open.
-    const small = await turnCost(8, { hosted: true, mapped: true });
-    const large = await turnCost(80, { hosted: true, mapped: true });
-    expect(small.idRead).toBeLessThanOrEqual(1);
-    expect(large.idRead).toBeLessThanOrEqual(1);
-  }, 60_000);
+    await new Scaling([Scaling.constant("watchers", 4, 8)], { slack: { idRead: 1 } }).run(
+      3,
+      async (shape) => {
+        const { idRead } = await turnCost(shape["watchers"] ?? 0, { hosted: true, mapped: true });
+        expect(idRead).toBeLessThanOrEqual(1);
+        return { idRead };
+      },
+    );
+  }, 120_000);
 
   test("publishes a subscription once its id is mapped, whichever change follows", async () => {
     const path = temporaryPath("scope-mapping");

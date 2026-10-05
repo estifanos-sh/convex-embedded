@@ -12,6 +12,7 @@ import type { Shape } from "../../src/merge/shape";
 import { mapOf } from "../../src/schema/shape";
 import { e } from "../../src/schema/values";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 /**
  * Two writers editing one document at once: each patches the value it read, from the same cut,
@@ -173,12 +174,16 @@ test("two writers patching one document from the same cut converge in either ord
 
 /**
  * A write's counted work grows with what it changes, not with the document: one keystroke in one
- * item's text, one row moved, one mark set, author the same operations at 1x and 10x the
+ * item's text, one row moved, one mark set, author the same operations however large the
  * document, and read the base no more than linearly in it.
  */
-test("a nested write's operations stay flat and its base reads linear at 1x and 10x the document", async () => {
+test("a nested write's operations stay flat and its base reads linear in the document as it scales", async () => {
+  const scaling = new Scaling([Scaling.linear("size", 8, 16)], {
+    steady: ["operations"],
+    slack: { reads: 16 },
+  });
   await hegel.testAsync(async (tc) => {
-    const unit = tc.draw(gs.integers({ minValue: 8, maxValue: 16 }));
+    const where = tc.draw(gs.integers({ minValue: 0, maxValue: 99 })) / 100;
     const cost = async (size: number) => {
       const field = new FieldEngine(LINEAGE);
       const base: Doc = {
@@ -198,7 +203,7 @@ test("a nested write's operations stay flat and its base reads linear at 1x and 
         if (seeded !== undefined) field.import(seeded, "doc");
       }
       const read = field.materialize("doc", shape) as Doc;
-      const at = Math.floor((tc.draw(gs.integers({ minValue: 0, maxValue: 99 })) / 100) * size);
+      const at = Math.floor(where * size);
       const written: Doc = {
         ...read,
         content: {
@@ -242,9 +247,6 @@ test("a nested write's operations stay flat and its base reads linear at 1x and 
       );
       return { operations: editor.operations, reads };
     };
-    const small = await cost(unit);
-    const large = await cost(unit * 10);
-    expect(large.operations).toBe(small.operations);
-    expect(large.reads).toBeLessThanOrEqual(10 * small.reads + 16);
+    await scaling.check(tc, async (drawn) => await cost(drawn["size"] ?? 0));
   }, settings(10));
 }, 300_000);

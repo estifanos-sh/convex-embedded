@@ -9,6 +9,7 @@ import { Frame } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
 import { finalLineage } from "../testkit/merge/lineage";
+import { Scaling } from "../testkit/scaling";
 import { groupId } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 600_000 });
@@ -100,19 +101,18 @@ async function churn(writers: number, run: number): Promise<Cost> {
  * A push's cost to the deployment is what its witness names: its context's changes and their
  * paths. It does not grow with the field's writers, nor with its history.
  */
-test("a push costs the deployment what its witness names, not the field's writers or history", async () => {
-  const narrow = await churn(30, 10);
-  const wide = await churn(300, 10);
-  const long = await churn(30, 100);
-  console.info(
-    `per push: 30 writers ${JSON.stringify(narrow)}; 300 writers ${JSON.stringify(wide)}; ` +
-      `30 writers, 100 pushes ${JSON.stringify(long)}`,
-  );
-  for (const key of ["documentsRead", "bytesRead", "documentsWritten", "bytesWritten"] as const) {
-    // A trie path grows with log2 of the writers; nothing else may.
-    expect(wide[key], `${key} at 10x writers`).toBeLessThanOrEqual(narrow[key] * 2 + 8);
-    expect(long[key], `${key} at 10x history`).toBeLessThanOrEqual(narrow[key] * 2 + 8);
-  }
+test("a push costs the deployment what its witness names, not the field's writers or history, as it scales", async () => {
+  // A trie path grows with log2 of the writers; nothing else may.
+  const scaling = new Scaling([Scaling.flat("writers", 15, 30), Scaling.flat("run", 5, 10)], {
+    slack: { documentsRead: 8, bytesRead: 8, documentsWritten: 8, bytesWritten: 8 },
+  });
+  await scaling.run(3, async (shape) => {
+    const { documentsRead, bytesRead, documentsWritten, bytesWritten } = await churn(
+      shape["writers"] ?? 0,
+      shape["run"] ?? 0,
+    );
+    return { documentsRead, bytesRead, documentsWritten, bytesWritten };
+  });
 });
 
 /**

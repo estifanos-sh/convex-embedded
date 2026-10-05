@@ -9,6 +9,7 @@ import { unhex } from "../../src/merge/identity";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
 import { KINDS, Writer, encoder } from "../testkit/fold";
+import { Scaling, type Shape } from "../testkit/scaling";
 import { Typist, grow, groupId } from "../testkit/typist";
 
 const configured = (process.env.EMBEDDED_HOSTED_COST_HEIGHTS ?? "")
@@ -113,30 +114,28 @@ test("hosted cost by retained history", async () => {
   }
 });
 
-test("a fold that is not due reads the checkpoint row, never its bytes", async () => {
+test("a fold that is not due reads the checkpoint row, never its bytes, as it scales", async () => {
   const at: Address = { table: "documents", rowId: "documents:skip", field: "body" };
-  const skipped: Cost[] = [];
-  for (const height of [64, 1024]) {
-    const host = new Host();
-    const typist = new Typist(at);
-    await grow(host, typist, height);
-    const id = await host.fieldId(at);
-    const read = await host.measure((ctx) =>
-      ctx.runQuery(internal.protocol.foldRead, { fieldId: id }),
-    );
-    expect(read.result).toBeNull();
-    skipped.push(read.cost);
-  }
-  const [small, large] = skipped;
-  if (small === undefined || large === undefined) throw new Error("samples missing");
-  expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead);
-  expect(large.bytesRead).toBeLessThan(small.bytesRead * 2);
+  await new Scaling([Scaling.flat("height", 64, 64)], { factor: 16 }).run(
+    2,
+    async (shape: Shape) => {
+      const host = new Host();
+      const typist = new Typist(at);
+      await grow(host, typist, shape["height"] ?? 0);
+      const id = await host.fieldId(at);
+      const read = await host.measure((ctx) =>
+        ctx.runQuery(internal.protocol.foldRead, { fieldId: id }),
+      );
+      expect(read.result).toBeNull();
+      return { documentsRead: read.cost.documentsRead, bytesRead: read.cost.bytesRead };
+    },
+  );
 });
 
-test("a merge witness reads what the log names, never its payloads", async () => {
+test("a merge witness reads what the log names, never its payloads, as it scales", async () => {
   const at: Address = { table: "documents", rowId: "documents:witness", field: "body" };
-  const reads: number[] = [];
-  for (const length of [240, 32_000]) {
+  await new Scaling([Scaling.flat("length", 240, 3_200)]).run(2, async (shape: Shape) => {
+    const length = shape["length"] ?? 0;
     const host = new Host();
     const typist = new Typist(at);
     await grow(host, typist, 1);
@@ -149,17 +148,18 @@ test("a merge witness reads what the log names, never its payloads", async () =>
     const step = await typist.splice(typist.length, 0, "x");
     const witnessed = await host.push([step.effect], [{ ...at, cursor, genesis: false }]);
     expect(witnessed.result.outcome).toBe("applied");
-    reads.push(witnessed.cost.bytesRead);
-  }
-  const [small, large] = reads;
-  if (small === undefined || large === undefined) throw new Error("samples missing");
-  expect(large).toBeLessThan(small * 2);
+    return { bytesRead: witnessed.cost.bytesRead };
+  });
 });
 
-test("a keystroke anchored in a paste reads what the paste names, never its text", async () => {
+test("a keystroke anchored in a paste reads what the paste names, never its text, as it scales", async () => {
   const at: Address = { table: "documents", rowId: "documents:paste", field: "body" };
-  const reads: number[] = [];
-  for (const length of [4_000, 32_000]) {
+  const scaling = new Scaling([Scaling.flat("paste", 2_000, 4_000)], {
+    factor: 8,
+    slack: { bytesRead: 8_000 },
+  });
+  await scaling.run(2, async (shape: Shape) => {
+    const length = shape["paste"] ?? 0;
     const host = new Host();
     const typist = new Typist(at);
     await grow(host, typist, 1);
@@ -169,20 +169,21 @@ test("a keystroke anchored in a paste reads what the paste names, never its text
     const step = await typist.splice(typist.length, 0, "x");
     const typed = await host.push([step.effect]);
     expect(typed.result.outcome).toBe("applied");
-    reads.push(typed.cost.bytesRead);
-  }
-  const [small, large] = reads;
-  if (small === undefined || large === undefined) throw new Error("samples missing");
-  expect(large).toBeLessThan(small * 2);
-  expect(large).toBeLessThan(small + 8_000);
+    return { bytesRead: typed.cost.bytesRead };
+  });
 });
 
 // Read cost laws: the hosted value read costs the visible text, never the history behind it. A text
 // reads the rendered text its checkpoint's order keeps, and the unfolded tail.
-test("materializing a text costs its visible text, not ten times the history behind it", async () => {
+test("materializing a text costs its visible text, not the history behind it, as it scales", async () => {
   const at: Address = { table: "documents", rowId: "documents:history", field: "body" };
-  const costs: Cost[] = [];
-  for (const history of [256, 2_560]) {
+  // The unfolded tail a size leaves, up to a fold's cadence of groups, rides on top of the read
+  // whatever the history: measured 10 to 22 KB between 256 and 5,120 groups.
+  const scaling = new Scaling([Scaling.flat("history", 256, 512)], {
+    slack: { bytesRead: 16_384, documentsRead: 4 },
+  });
+  await scaling.run(2, async (shape: Shape) => {
+    const history = shape["history"] ?? 0;
     const host = new Host();
     const typist = new Typist(at);
     await grow(host, typist, history);
@@ -201,12 +202,8 @@ test("materializing a text costs its visible text, not ten times the history beh
       { table: at.table, rowId: at.rowId, values: { body: "a".repeat(64) } },
     ]);
     record("materialize.history", history, read);
-    costs.push(read.cost);
-  }
-  const [small, large] = costs;
-  if (small === undefined || large === undefined) throw new Error("samples missing");
-  expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead + small.bytesRead / 4 + 4_096);
-  expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead + 4);
+    return { bytesRead: read.cost.bytesRead, documentsRead: read.cost.documentsRead };
+  });
 });
 
 /**
@@ -270,42 +267,41 @@ async function sequence(host: Host, at: Address, history: number, visible: numbe
 
 // Read cost laws: a doc's hosted value read costs what renders, never the history behind it. A
 // sequence reads the rendered placements its checkpoint's order keeps, which carry their values.
-test("materializing a sequence costs its elements, flat at 1x and 10x history and ~10x per element", async () => {
+test("materializing a sequence costs its elements, never the history behind them, as it scales", async () => {
   // A slice of 240-operation groups reschedules its fold; only the explicit folds below run.
   vi.useFakeTimers();
-  const costs: Cost[] = [];
-  for (const [history, visible] of [
-    [480, 48],
-    [4_800, 48],
-    [4_800, 480],
-  ] as const) {
-    const at: Address = {
-      table: "projects",
-      rowId: `projects:${history}:${visible}`,
-      field: "board",
-    };
-    const host = new Host();
-    const expected = await sequence(host, at, history, visible);
-    const read = await host.measure((ctx) =>
-      ctx.runQuery(api.protocol.materialize, {
-        rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
-      }),
-    );
-    expect(read.result).toEqual([
-      { table: at.table, rowId: at.rowId, values: { board: { items: expected } } },
-    ]);
-    record(`materialize.sequence.${visible}`, history, read);
-    costs.push(read.cost);
+  const scaling = new Scaling(
+    [Scaling.flat("hidden", 480, 960), Scaling.linear("visible", 48, 96)],
+    {
+      slack: { bytesRead: 4_096, documentsRead: 4 },
+    },
+  );
+  // The fake timers end with the test, pass or fail, so no later test runs without its folds.
+  try {
+    await scaling.run(3, async (shape: Shape) => {
+      const visible = shape["visible"] ?? 0;
+      const history = (shape["hidden"] ?? 0) + visible;
+      const at: Address = {
+        table: "projects",
+        rowId: `projects:${history}:${visible}`,
+        field: "board",
+      };
+      const host = new Host();
+      const expected = await sequence(host, at, history, visible);
+      const read = await host.measure((ctx) =>
+        ctx.runQuery(api.protocol.materialize, {
+          rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
+        }),
+      );
+      expect(read.result).toEqual([
+        { table: at.table, rowId: at.rowId, values: { board: { items: expected } } },
+      ]);
+      record(`materialize.sequence.${visible}`, history, read);
+      return { bytesRead: read.cost.bytesRead, documentsRead: read.cost.documentsRead };
+    });
+  } finally {
+    vi.useRealTimers();
   }
-  const [small, large, wide] = costs;
-  if (small === undefined || large === undefined || wide === undefined) {
-    throw new Error("samples missing");
-  }
-  expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead + small.bytesRead / 4 + 4_096);
-  expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead + 4);
-  expect(wide.bytesRead).toBeLessThanOrEqual(12 * large.bytesRead);
-  expect(wide.documentsRead).toBeLessThanOrEqual(12 * large.documentsRead);
-  vi.useRealTimers();
 });
 
 afterAll(() => {
@@ -313,52 +309,46 @@ afterAll(() => {
 });
 
 test.each(["count", "set"] as const)(
-  "a %s push reads what it names, not the field's history",
+  "a %s push reads what it names, not the field's history, as it scales",
   async (kind) => {
     const at: Address = { table: "documents", rowId: `documents:${kind}`, field: kind };
-    const reads: number[] = [];
-    for (const height of [256, 4096]) {
-      const host = new Host();
-      const adder = new Adder(at, kind);
-      for (let remaining = height; remaining > 0; remaining -= 16) {
-        const effects: MergeEffect[] = [];
-        for (let index = 0; index < Math.min(16, remaining); index += 1) {
-          const step = await adder.add();
-          effects.push(step.effect);
-          step.commit();
+    await new Scaling([Scaling.flat("height", 256, 384)], { slack: { bytesRead: 4_096 } }).run(
+      2,
+      async (shape: Shape) => {
+        const host = new Host();
+        const adder = new Adder(at, kind);
+        for (let remaining = shape["height"] ?? 0; remaining > 0; remaining -= 16) {
+          const effects: MergeEffect[] = [];
+          for (let index = 0; index < Math.min(16, remaining); index += 1) {
+            const step = await adder.add();
+            effects.push(step.effect);
+            step.commit();
+          }
+          expect((await host.push(effects)).result.outcome).toBe("applied");
+          await host.folds();
         }
-        expect((await host.push(effects)).result.outcome).toBe("applied");
-        await host.folds();
-      }
-      const step = await adder.add();
-      const pushed = await host.push([step.effect]);
-      expect(pushed.result.outcome).toBe("applied");
-      reads.push(pushed.cost.bytesRead);
-    }
-    const [small, large] = reads;
-    if (small === undefined || large === undefined) throw new Error("samples missing");
-    expect(large).toBeLessThan(small * 2);
+        const step = await adder.add();
+        const pushed = await host.push([step.effect]);
+        expect(pushed.result.outcome).toBe("applied");
+        return { bytesRead: pushed.cost.bytesRead };
+      },
+    );
   },
 );
 
-test("a device's text splice push reads what it names, flat within a log factor at 1x and 10x history and text", async () => {
+test("a device's text splice push reads what it names, flat within a log factor of its history and text, as it scales", async () => {
   const at: Address = { table: "documents", rowId: "documents:splice", field: "body" };
-  const costs: Cost[] = [];
-  for (const history of [480, 4_800]) {
+  await new Scaling([Scaling.flat("history", 480, 960)]).run(2, async (shape: Shape) => {
+    const history = shape["history"] ?? 0;
     const host = new Host();
     const typist = new Typist(at);
-    // Past the last fold due, 24 groups stay in the unfolded tail at both sizes.
+    // Past the last fold due, 24 groups stay in the unfolded tail at every size.
     await grow(host, typist, history + 24);
     const step = await typist.splice(Math.floor(typist.length / 2), 2, "yz");
     const pushed = await host.push([step.effect]);
     expect(pushed.result.outcome).toBe("applied");
     step.commit();
     record("push.splice.history", history, pushed);
-    costs.push(pushed.cost);
-  }
-  const [small, large] = costs;
-  if (small === undefined || large === undefined) throw new Error("samples missing");
-  const factor = Math.log(4_800) / Math.log(480);
-  expect(large.documentsRead).toBeLessThanOrEqual(Math.ceil(small.documentsRead * factor));
-  expect(large.bytesRead).toBeLessThanOrEqual(Math.ceil(small.bytesRead * factor));
+    return { documentsRead: pushed.cost.documentsRead, bytesRead: pushed.cost.bytesRead };
+  });
 });

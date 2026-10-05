@@ -7,6 +7,7 @@ import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
 import { concat, hex, unhex } from "../../src/merge/identity";
 import type { AuthoredOperation } from "../../src/merge/operation";
+import { Scaling, type Shape } from "../testkit/scaling";
 import { groupId } from "../testkit/typist";
 
 const encoder = new TextEncoder();
@@ -161,38 +162,25 @@ async function build(field: Text, hidden: number, elsewhere: number) {
 }
 
 /**
- * A hosted rich read of a text renders its scalars and the marks over them from the arena: the
- * pages it reads do not grow with marks elsewhere in the text, nor with the retracted history
- * beside what renders. Counted at 1x and 10x of each.
+ * A hosted rich read of a text renders its scalars and the marks over them from the arena, and
+ * folding an insertion inside marked text carries the marks over it to the new scalars: the pages
+ * either reads or folds do not grow with marks elsewhere in the text, nor with the retracted
+ * history beside what renders, but for the levels a page path gains with the text's units.
  */
-test("a rich read costs what renders and the marks over it, never marks or history elsewhere", async () => {
-  const base = await text(1_000, 20);
-  const history = await text(10_000, 20);
-  const marks = await text(1_000, 200);
-  console.info(
-    `pages read: base ${base.reads}, 10x hidden ${history.reads}, 10x marks ${marks.reads}`,
+test("a rich read and an insertion's fold cost what renders, never what lies elsewhere, as it scales", async () => {
+  const rendered = (await text(100, 2)).value;
+  const scaling = new Scaling(
+    // A thousand hidden scalars at least, so marks over them sit in pages of their own and not
+    // beside the insertion; over a short text every mark is at its place.
+    [Scaling.constant("hidden", 1_000, 1_200), Scaling.constant("elsewhere", 2, 20)],
+    { slack: { reads: 6, folded: 6 } },
   );
-  expect(history.value).toEqual(base.value);
-  expect(marks.value).toEqual(base.value);
-  // A page path grows with the log of the text's units; nothing else may.
-  expect(history.reads).toBeLessThanOrEqual(base.reads + 6);
-  expect(marks.reads).toBeLessThanOrEqual(base.reads + 6);
-}, 600_000);
-
-/**
- * Folding an insertion inside marked text carries the marks over it to the new scalars: the pages
- * that fold reads and writes do not grow with marks elsewhere in the text, nor with the retracted
- * history beside it. Counted at 1x and 10x of each.
- */
-test("an insertion's fold costs the marks at its place, never marks or history elsewhere", async () => {
-  const base = await text(1_000, 20);
-  const history = await text(10_000, 20);
-  const marks = await text(1_000, 200);
-  expect(
-    [history.folded, marks.folded],
-    `pages folded: base ${base.folded}, 10x hidden ${history.folded}, 10x marks ${marks.folded}`,
-  ).toSatisfy(([wide, many]: number[]) => wide <= base.folded + 6 && many <= base.folded + 6);
-}, 600_000);
+  await scaling.run(4, async (shape: Shape) => {
+    const built = await text(shape["hidden"] ?? 0, shape["elsewhere"] ?? 0);
+    expect(built.value).toEqual(rendered);
+    return { reads: built.reads, folded: built.folded };
+  });
+}, 1_200_000);
 
 /**
  * `elsewhere` marks over the scalar after a stretch of `hidden` retracted ones, typed one at a
@@ -217,12 +205,13 @@ async function beside(hidden: number, elsewhere: number): Promise<number> {
 /**
  * Freezing a mark's window reads its ends by rank when its author held what renders: the scalars
  * a mark's fold walks do not grow with a retracted stretch its window expands across, nor with
- * the marks beside it. Counted at 1x and 10x of both at once.
+ * the marks beside it.
  */
-test("freezing a mark costs its named run, never the stretch it expands across", async () => {
-  const base = await beside(300, 20);
-  const wide = await beside(3_000, 200);
-  expect(wide, `scalars walked: base ${base}, 10x stretch and marks ${wide}`).toBeLessThanOrEqual(
-    base,
-  );
+test("freezing a mark costs its named run, never the stretch it expands across, as it scales", async () => {
+  await new Scaling([
+    Scaling.constant("hidden", 30, 300),
+    Scaling.constant("elsewhere", 2, 20),
+  ]).run(4, async (shape: Shape) => ({
+    walked: await beside(shape["hidden"] ?? 0, shape["elsewhere"] ?? 0),
+  }));
 }, 1_200_000);

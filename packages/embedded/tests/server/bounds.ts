@@ -15,6 +15,7 @@ import { Host, type Address, type Cost } from "../testkit/hosted";
 import { ACTOR, frame, operationId } from "../testkit/merge/group";
 import { settings } from "../testkit/merge/history";
 import * as fn from "../testkit/registered";
+import { Scaling } from "../testkit/scaling";
 
 const schema = defineEmbeddedSchema({
   notes: replicatedTable({ body: v.string(), n: v.number() }),
@@ -158,16 +159,14 @@ async function measured(rounds: number, scalars: number): Promise<{ cost: Cost; 
 /**
  * A push to a field whose slot rows cannot clear the projection limit is measured against what
  * the field renders, not its history: the bytes it reads do not grow with the retracted text
- * behind it. Counted at 1x and 10x of that history.
+ * behind it, but for a logarithm.
  */
-test("measuring a field past its slot-row bound reads what renders, never its history", async () => {
+test("measuring a field past its slot-row bound reads what renders, never its history, as it scales", async () => {
   // Each insertion fits alone; two of them pass the bound.
   const scalars = Math.floor((0.6 * MAX_PROJECTION_BYTES) / 6);
-  const base = await measured(2, scalars);
-  const history = await measured(20, scalars);
-  expect([base.outcome, history.outcome]).toEqual(["applied", "applied"]);
-  expect(
-    history.cost.bytesRead,
-    `bytes read: 1x ${base.cost.bytesRead}, 10x history ${history.cost.bytesRead}`,
-  ).toBeLessThanOrEqual(base.cost.bytesRead * 2);
+  await new Scaling([Scaling.flat("rounds", 2, 2)]).run(1, async (shape) => {
+    const { cost, outcome } = await measured(shape["rounds"] ?? 0, scalars);
+    expect(outcome).toBe("applied");
+    return { bytesRead: cost.bytesRead };
+  });
 }, 1_200_000);

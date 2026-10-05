@@ -6,13 +6,14 @@ import { expect, test, vi } from "vitest";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 import { Notes } from "../testkit/notes";
 
 vi.setConfig({ testTimeout: 600_000 });
 
 /**
  * The push endpoint's work is the replay it settles: a replayed write, its retry, and a progress
- * report each read and write the same documents beside 1x and 10x other rows and settlements,
+ * report each read and write the same documents however many other rows and settlements there are,
  * whether the settlements are this replica's own, consumed or not, or other replicas'.
  */
 
@@ -73,7 +74,8 @@ async function measured(notes: Notes, args: Record<string, unknown>) {
   });
 }
 
-test("a push's replay, its retry and a progress report cost the same beside 1x and 10x rows and settlements", async () => {
+test("a push's replay, its retry and a progress report cost the same whatever the rows and settlements, as it scales", async () => {
+  const scaling = new Scaling([Scaling.constant("rows", 10, 20)]);
   await hegel.testAsync(async (tc) => {
     const kept = tc.draw(gs.integers({ minValue: 0, maxValue: 8 }));
     const others = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
@@ -108,12 +110,19 @@ test("a push's replay, its retry and a progress report cost the same beside 1x a
       expect(await notes.run("notes:read", { id })).toMatchObject({ a: value });
       return { replay: replay.cost, retry: retry.cost, progress: progress.cost };
     };
-    const one = await pushes(20);
-    const ten = await pushes(200);
-    console.log(JSON.stringify({ kept, others, one, ten }));
-    for (const call of ["replay", "retry", "progress"] as const) {
-      for (const key of ["queries", "documentsRead", "documentsWritten"] as const)
-        expect(ten[call][key], `${call} ${key}`).toBe(one[call][key]);
-    }
+    // What each call reads and writes; the bytes grow with the drawn rows' ids.
+    const counted = ({ queries, documentsRead, documentsWritten }: Cost) => ({
+      queries,
+      documentsRead,
+      documentsWritten,
+    });
+    await scaling.check(tc, async (shape) => {
+      const { replay, retry, progress } = await pushes(shape["rows"] ?? 0);
+      return {
+        ...Scaling.named("replay", counted(replay)),
+        ...Scaling.named("retry", counted(retry)),
+        ...Scaling.named("progress", counted(progress)),
+      };
+    });
   }, settings(4));
 });

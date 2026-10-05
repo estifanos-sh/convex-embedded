@@ -1,3 +1,5 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { expect, test } from "vitest";
 
 import { Leader, type RunnerState } from "../../src/browser/coordinator/leader";
@@ -5,13 +7,15 @@ import type { RuntimeIdentity, WorkerResponse } from "../../src/browser/protocol
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { OnUpdateCallback } from "../../src/runtime/watch";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
+import { settings } from "../testkit/merge/history";
 import { withRemote } from "../testkit/runtime";
 
 /**
  * The leader shares one runtime watch per query across every tab, so a tab's watches cost the
- * leader nothing per other tab: with 1x and 10x tabs, and 1x and 10x watches per tab, the runtime
- * holds one watch per query, one query's new value reaches that query's subscribers only, and
- * the remote scope is republished once per query that gains or loses its last remote subscriber.
+ * leader nothing per other tab: whatever the drawn tabs and watches per tab, the runtime holds
+ * one watch per query, one query's new value reaches that query's subscribers only (one post per
+ * tab), and the remote scope is republished once per query that gains its first remote
+ * subscriber.
  */
 
 const identity: RuntimeIdentity = {
@@ -97,19 +101,13 @@ async function fanout(tabs: number, watches: number): Promise<Cost> {
 }
 
 test("a watch update reaches its own subscribers, however many tabs and watches are open", async () => {
-  const base = await fanout(4, 10);
-  const tabs = await fanout(40, 10);
-  const watches = await fanout(4, 100);
-  console.log(
-    `cost matrix: tabs x watches 4x10 / 40x10 / 4x100: runtime watches ` +
-      `${base.runtimeWatches}/${tabs.runtimeWatches}/${watches.runtimeWatches}, posts per update ` +
-      `${base.posts}/${tabs.posts}/${watches.posts}, scope writes ` +
-      `${base.scopeWrites}/${tabs.scopeWrites}/${watches.scopeWrites}`,
-  );
-  expect(tabs.runtimeWatches).toBe(base.runtimeWatches);
-  expect(watches.runtimeWatches).toBe(10 * base.runtimeWatches);
-  expect(tabs.posts).toBe(10 * base.posts);
-  expect(watches.posts).toBe(base.posts);
-  expect(tabs.scopeWrites).toBe(base.scopeWrites);
-  expect(watches.scopeWrites).toBe(10 * base.scopeWrites);
+  await hegel.testAsync(async (tc) => {
+    const tabs = tc.draw(gs.integers({ minValue: 1, maxValue: 40 }));
+    const watches = tc.draw(gs.integers({ minValue: 1, maxValue: 100 }));
+    expect(await fanout(tabs, watches)).toEqual({
+      runtimeWatches: watches,
+      posts: tabs,
+      scopeWrites: watches,
+    });
+  }, settings(40));
 });

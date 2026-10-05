@@ -10,6 +10,7 @@ import type { StoreSchema } from "../../src/storage/types";
 import { settings } from "../testkit/merge/history";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath, withRemote, workerPage } from "../testkit/runtime";
+import { Scaling } from "../testkit/scaling";
 
 const schema: StoreSchema = {
   hash: "7".repeat(64),
@@ -145,16 +146,17 @@ async function until(done: () => boolean): Promise<void> {
 
 /**
  * The maintenance behind each local commit costs it one demand read, holds no timer, and runs as
- * store jobs of at most the machine's largest step; at 1x and 10x the commits held, an idle wake
+ * store jobs of at most the machine's largest step; however many commits are held, an idle wake
  * drains what the commits left, and then the machine asks for nothing.
  */
 describe("the maintenance behind each local commit", () => {
-  test("a commit reads one demand and its steps hold no timer, at 1x and 10x commits held", async () => {
+  test("a commit reads one demand and its steps hold no timer, whatever the commits held, as it scales", async () => {
+    const scaling = new Scaling([Scaling.constant("held", 40, 60)]);
     await hegel.testAsync(async (tc) => {
       const width = tc.draw(gs.integers({ minValue: 16, maxValue: 1_024 }));
-      for (const held of [40, 400]) {
+      await scaling.check(tc, async (shape) => {
         const { calls, writer, steps } = await led(width);
-        for (let at = 0; at < held; at += 1) await writer.commit();
+        for (let at = 0; at < (shape["held"] ?? 0); at += 1) await writer.commit();
         await settle();
         calls.counts.clear();
         await writer.commit();
@@ -164,25 +166,29 @@ describe("the maintenance behind each local commit", () => {
         const most = STEP_FRAMES + Math.ceil(width / 2_048) + 1;
         expect(steps.every((step) => step.frames <= most)).toBe(true);
         expect(vi.getTimerCount(), "pacing holds no timer between commits").toBe(0);
-      }
+        return { due: calls.tally()["maintenance.due"] ?? 0, timers: vi.getTimerCount() };
+      });
     }, settings(3));
   });
 
-  test("an idle wake drains what 1x and 10x commits left, in bounded steps", async () => {
+  test("an idle wake drains what the commits left, in bounded steps, as it scales", async () => {
+    const scaling = new Scaling([Scaling.constant("held", 40, 60)]);
     await hegel.testAsync(async (tc) => {
       const width = tc.draw(gs.integers({ minValue: 2_048, maxValue: 8_192 }));
-      for (const held of [40, 400]) {
+      await scaling.check(tc, async (shape) => {
         const { calls, writer, steps } = await led(width);
-        for (let at = 0; at < held; at += 1) await writer.commit();
+        for (let at = 0; at < (shape["held"] ?? 0); at += 1) await writer.commit();
         await settle();
         writer.worker.recovery?.changed();
         await until(() => (calls.counts.get("maintenance.wake") ?? 0) > 0);
         await settle();
         const most = STEP_FRAMES + Math.ceil(width / 2_048) + 1;
-        expect(steps.every((step) => step.frames <= most)).toBe(true);
+        const largest = Math.max(0, ...steps.map((step) => step.frames));
+        expect(largest).toBeLessThanOrEqual(most);
         expect(await writer.store.maintenance.wake("idle"), "work left after the drain").toBe(0);
         expect(vi.getTimerCount()).toBe(0);
-      }
+        return { largest };
+      });
     }, settings(2));
   });
 });

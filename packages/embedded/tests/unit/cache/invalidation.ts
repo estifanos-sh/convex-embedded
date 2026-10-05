@@ -1,18 +1,18 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { expect, test } from "vitest";
+import { test } from "vitest";
 
 import { Change } from "../../../src/runtime/change";
 import { ReadCache } from "../../../src/storage/cache";
 import type { DocPage, ReadSpec, StoredDoc } from "../../../src/storage/types";
 import { localIdForKey } from "../../testkit/id";
+import { Scaling } from "../../testkit/scaling";
 import { embedded } from "../../testkit/schema";
 
 /**
- * A write costs the cached reads it can reach. With 1x and 10x cached pages of one table, each
- * one channel's index page of the same size, a write to one channel visits the rows of the pages
- * that could hold it, not every cached page of the table. Red until `ReadCache.apply` finds the
- * pages a row can reach without scanning every page's rows.
+ * A write costs the cached reads it can reach. However many cached pages a table holds, each one
+ * channel's index page of the same size, a write to one channel visits the rows of the pages that
+ * could hold it, not every cached page of the table.
  */
 
 const ROWS = 16;
@@ -76,14 +76,8 @@ function visited(pages: number): number {
   return counted.ids;
 }
 
-test("a write visits the cached pages it can reach, not every page of its table", () => {
-  const small = visited(10);
-  const large = visited(100);
-  console.log(
-    `cost matrix: cached page rows visited by one write, 10 pages=${small} 100 pages=${large} ` +
-      `(${(large / Math.max(small, 1)).toFixed(1)}x)`,
-  );
-  expect(large, "one write scans every cached page's rows (measured 10x)").toBeLessThanOrEqual(
-    small * 2,
-  );
+test("a write visits the cached pages it can reach, not every page of its table, as it scales", async () => {
+  await new Scaling([Scaling.flat("pages", 10, 20)]).run(8, (shape) => ({
+    visited: visited(shape["pages"] ?? 0),
+  }));
 });

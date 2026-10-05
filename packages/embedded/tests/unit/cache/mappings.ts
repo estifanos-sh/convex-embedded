@@ -5,12 +5,13 @@ import { mapped } from "../../../src/runtime/database";
 import type { IdMapping, RuntimeStorageReader, StoredDoc } from "../../../src/storage/types";
 import { localIdForKey } from "../../testkit/id";
 import { entry } from "../../testkit/result";
+import { Scaling } from "../../testkit/scaling";
 import { emptyMergeStorage, hostedMapping } from "../../testkit/storage";
 
 /**
  * Serving a retained result, and resolving a hosted id to its local row, cost the mappings of the
- * rows they name, not every mapping the table holds: with 1x and 10x mapped rows in the table, a
- * result of three rows reads the same number of mappings.
+ * rows they name, not every mapping the table holds: however many rows the table maps, a result
+ * of three rows reads the same number of mappings.
  */
 
 const ROWS = 3;
@@ -86,9 +87,9 @@ async function read(held: number): Promise<{ served: number; resolved: number }>
   return { served, resolved: delivered };
 }
 
-test("a served result and a hosted id read the mappings they name, at 1x and 10x mapped rows", async () => {
-  const small = await read(100);
-  const large = await read(1_000);
-  expect(large.served).toBe(small.served);
-  expect(large.resolved).toBe(small.resolved);
+test("a served result and a hosted id read the mappings they name, whatever the rows mapped, as it scales", async () => {
+  await new Scaling([Scaling.constant("mapped", 100, 200)]).run(
+    3,
+    async (shape) => await read(shape["mapped"] ?? 0),
+  );
 });

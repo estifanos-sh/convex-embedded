@@ -6,6 +6,7 @@ import { PAGE_BATCH } from "../../src/server/page";
 import { App, REPLICA, type PageResult } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 /**
  * A page a device opens with the end it pinned holds exactly the rows from its start through that
@@ -132,27 +133,27 @@ test("a page opened with a drawn pinned end holds its start through that end, th
   }, settings(40));
 }, 600_000);
 
-test("opening a page pinned at a drawn row reads the same at 1x and 10x the rows past it", async () => {
+test("opening a page pinned at a drawn row reads the same whatever the rows past it, as it scales", async () => {
+  const scaling = new Scaling([Scaling.constant("rows", 100, 200)]);
   await hegel.testAsync(async (tc) => {
     const through = tc.draw(gs.integers({ minValue: 0, maxValue: 60 }));
-    const costs: Cost[] = [];
-    for (const size of [200, 2_000]) {
-      const app = await seeded(size);
+    await scaling.check(tc, async (shape) => {
+      const app = await seeded(shape["rows"] ?? 0);
       const end = (await rows(app, "asc"))[through]?.id ?? null;
-      costs.push((await open(app, "asc", 8, undefined, end)).cost);
-    }
-    expect(costs[1]?.documentsRead).toBe(costs[0]?.documentsRead);
+      return { documentsRead: (await open(app, "asc", 8, undefined, end)).cost.documentsRead };
+    });
   }, settings(5));
 }, 600_000);
 
-test("opening a page pinned at the end of a drawn range reads what one re-run does at 1x and 10x the range", async () => {
+test("opening a page pinned at the end of a drawn range reads what one re-run does, whatever the range, as it scales", async () => {
+  const scaling = new Scaling([Scaling.constant("rows", 300, 600)]);
   await hegel.testAsync(async (tc) => {
     const numItems = tc.draw(gs.integers({ minValue: 16, maxValue: 64 }));
-    const costs: Cost[] = [];
-    for (const size of [600, 6_000]) {
-      const app = await seeded(size);
-      costs.push((await open(app, "asc", numItems, undefined, null)).cost);
-    }
-    expect(costs[1]?.documentsRead).toBe(costs[0]?.documentsRead);
+    await scaling.check(tc, async (shape) => {
+      const app = await seeded(shape["rows"] ?? 0);
+      return {
+        documentsRead: (await open(app, "asc", numItems, undefined, null)).cost.documentsRead,
+      };
+    });
   }, settings(3));
 }, 600_000);

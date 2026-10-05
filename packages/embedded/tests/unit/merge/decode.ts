@@ -8,6 +8,7 @@ import type { AuthoredOperation } from "../../../src/merge/operation";
 import type { MergeValue } from "../../../src/merge/value";
 import { settings } from "../../testkit/merge/history";
 import { ACTOR, frame, operationId } from "../../testkit/merge/group";
+import { Scaling } from "../../testkit/scaling";
 
 const encoder = new TextEncoder();
 const iterator = Object.getPrototypeOf([][Symbol.iterator]()) as { next(): unknown };
@@ -76,28 +77,31 @@ function group(pairs: number, fill: number, nesting: number, width: number): Uin
 }
 
 /**
- * Decoding a frame costs its size: it visits no byte twice, and a group ten times larger, by its
- * containers and its plain assignments alike, steps ten times the iterations. Each container's owner is found among the group's publications in one
- * walk, never one walk of the group per container.
+ * Decoding a frame costs its size: it visits no byte twice, and its iterations grow in proportion
+ * to its containers and its plain assignments alike. Each container's owner is found among the
+ * group's publications in one walk, never one walk of the group per container.
  */
-test("decoding a drawn frame costs ten times the work at ten times the frame", () => {
-  hegel.test((tc) => {
-    const pairs = tc.draw(gs.integers({ minValue: 0, maxValue: 12 }));
-    const fill = tc.draw(gs.integers({ minValue: pairs === 0 ? 1 : 0, maxValue: 24 - 2 * pairs }));
+test("decoding a drawn frame costs work linear in the frame as it scales", async () => {
+  // Any one dimension ten times larger stays within a group's 256 operations.
+  const scaling = new Scaling([Scaling.linear("pairs", 0, 12), Scaling.linear("fill", 1, 12)], {
+    slack: { steps: 16 },
+  });
+  await hegel.testAsync(async (tc) => {
     const nesting = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
     const width = tc.draw(gs.integers({ minValue: 0, maxValue: 64 }));
-    const small = group(pairs, fill, nesting, width);
-    const large = group(pairs * 10, fill * 10, nesting, width);
-    const one = decoded(small);
-    const ten = decoded(large);
-    expect(ten.frame.operations).toHaveLength(one.frame.operations.length * 10);
-    const owned = ten.frame.group.operations.filter(
-      (operation) =>
-        operation.type === "containerCreate" && operation.owner.operationId !== operation.id,
-    );
-    expect(owned).toHaveLength(pairs * 10);
-    expect(one.bytes).toBeLessThanOrEqual(small.length);
-    expect(ten.bytes).toBeLessThanOrEqual(large.length);
-    expect(ten.steps).toBeLessThanOrEqual(one.steps * 10 + 16);
+    await scaling.check(tc, (shape) => {
+      const pairs = shape["pairs"] ?? 0;
+      const fill = shape["fill"] ?? 0;
+      const bytes = group(pairs, fill, nesting, width);
+      const decoding = decoded(bytes);
+      expect(decoding.frame.operations).toHaveLength(2 * pairs + fill);
+      const owned = decoding.frame.group.operations.filter(
+        (operation) =>
+          operation.type === "containerCreate" && operation.owner.operationId !== operation.id,
+      );
+      expect(owned).toHaveLength(pairs);
+      expect(decoding.bytes).toBeLessThanOrEqual(bytes.length);
+      return { steps: decoding.steps };
+    });
   }, settings(24));
 });

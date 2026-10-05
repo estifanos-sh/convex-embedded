@@ -12,6 +12,7 @@ import type { AuthoredOperation } from "../../src/merge/operation";
 import { delivery, settings } from "../testkit/merge/history";
 import { type Placed, placement } from "../testkit/merge/placement";
 import { nativeModule } from "../testkit/native";
+import { Scaling, type Shape } from "../testkit/scaling";
 import { groupId } from "../testkit/typist";
 
 type Apply = (kind: string, frames: string[]) => string;
@@ -283,26 +284,25 @@ async function overwritten(
 
 /**
  * An image costs what its field holds and its writers, never its history: the same state behind
- * ten times the overwrites ships and installs the same groups, operations, contexts and nodes, and
- * a device standing on it stores what it shipped.
- * Counted at 1x and 10x of the history at a fixed state size.
+ * more overwrites ships and installs the same groups, operations, contexts and nodes, and a
+ * device standing on it stores what it shipped; a larger state costs in proportion.
  */
-test("installing an image costs the state it holds, never the history behind it", async () => {
-  const base = await overwritten(8, 4);
-  const history = await overwritten(8, 40);
-  console.info(
-    JSON.stringify({
-      base: { ...base.image, stored: base.stored },
-      history: { ...history.image, stored: history.stored },
-    }),
-  );
-  expect(history.image.operations).toBe(base.image.operations);
-  expect(history.image.groups).toBe(base.image.groups);
-  expect(history.image.facts).toBe(base.image.facts);
-  expect(history.image.contexts).toBe(base.image.contexts);
-  expect(history.image.nodes).toBe(base.image.nodes);
-  expect(history.image.bytes).toBeLessThanOrEqual(base.image.bytes + 64);
-  expect(history.stored).toBeLessThanOrEqual(base.stored + 64);
+test("installing an image costs the state it holds, never the history behind it, as it scales", async () => {
+  const scaling = new Scaling([Scaling.constant("rounds", 2, 4), Scaling.linear("keys", 2, 8)], {
+    slack: { bytes: 64, stored: 64 },
+  });
+  await scaling.run(4, async (shape: Shape) => {
+    const { image, stored } = await overwritten(shape["keys"] ?? 0, shape["rounds"] ?? 0);
+    return {
+      operations: image.operations,
+      groups: image.groups,
+      facts: image.facts,
+      contexts: image.contexts,
+      nodes: image.nodes,
+      bytes: image.bytes,
+      stored,
+    };
+  });
 }, 600_000);
 
 /**
@@ -441,11 +441,10 @@ function overwrites(keys: number, rounds: number): Frame[] {
 /**
  * A rebase costs the image it stands on and the groups held past its cut, never the history the
  * device holds: a device standing on the image of the first round and holding every group since,
- * rebased onto the image of all but the last round, allocates the same with ten times the rounds
- * between. Counted at 1x and 10x of the history at a fixed state and a fixed three groups past the
- * cut.
+ * rebased onto the image of all but the last round, allocates the same however many rounds lie
+ * between, at a fixed state and a fixed three groups past the cut.
  */
-test("a rebase costs the image and the groups past its cut, never the history held", async () => {
+test("a rebase costs the image and the groups past its cut, never the history held, as it scales", async () => {
   const rebase = rebaseHook();
   const cost = async (rounds: number) => {
     const frames = overwrites(8, rounds);
@@ -470,9 +469,10 @@ test("a rebase costs the image and the groups past its cut, never the history he
     expect(answer.value).toEqual(answer.replayed);
     return answer.cost;
   };
-  const base = await cost(8);
-  const history = await cost(80);
-  console.info(JSON.stringify({ base, history }));
-  expect(history.allocated).toBeLessThanOrEqual(base.allocated * 1.2 + 4096);
-  expect(history.blocks).toBeLessThanOrEqual(base.blocks * 1.2 + 64);
+  await new Scaling([Scaling.flat("rounds", 4, 8)], {
+    slack: { allocated: 4096, blocks: 64 },
+  }).run(3, async (shape: Shape) => {
+    const { allocated, blocks } = await cost(shape["rounds"] ?? 0);
+    return { allocated, blocks };
+  });
 }, 600_000);

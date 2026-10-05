@@ -7,6 +7,7 @@ import type { Id } from "../../src/component/_generated/dataModel";
 import { COLLECT_SLICE, Retention } from "../../src/component/retention";
 import { Host, type Address, type Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -238,7 +239,7 @@ describe("scheduled collection and orphan blobs", () => {
     expect(await host.convex.run(async (ctx) => await ctx.db.get(image))).not.toBeNull();
   });
 
-  test("collection and a fold's hold check read the unexpired holds, beside 1x and 10x expired ones", async () => {
+  test("collection and a fold's hold check read the unexpired holds, whatever the expired ones, as it scales", async () => {
     const expired = async (count: number) => {
       const host = new Host();
       await folded(host);
@@ -263,14 +264,14 @@ describe("scheduled collection and orphan blobs", () => {
       expect(protects.result).toBe(true);
       return { collect: collected.cost.documentsRead, protects: protects.cost.documentsRead };
     };
-    const small = await expired(20);
-    const large = await expired(200);
-    expect(large.collect).toBe(small.collect);
-    expect(large.protects).toBe(small.protects);
+    await new Scaling([Scaling.constant("expired", 10, 20)]).run(
+      3,
+      async (shape) => await expired(shape["expired"] ?? 0),
+    );
   });
 });
 
-describe("collection passes and orphan sweeps at 1x and 10x", () => {
+describe("collection passes and orphan sweeps as they scale", () => {
   const widest = (costs: readonly Cost[], key: keyof Cost) =>
     costs.reduce((most, cost) => Math.max(most, cost[key]), 0);
   const total = (costs: readonly Cost[], key: keyof Cost) =>
@@ -309,28 +310,31 @@ describe("collection passes and orphan sweeps at 1x and 10x", () => {
         expect(await rows(host, "groups")).toBe(adds);
         return steps;
       };
-      const small = await passes(64);
-      const large = await passes(640);
-      const shape = (steps: readonly Cost[]) => ({
-        steps: steps.length,
-        documentsRead: total(steps, "documentsRead"),
-        documentsWritten: total(steps, "documentsWritten"),
-        step: {
+      // The whole collection steps linear in what it collects; each pass reads the same.
+      await new Scaling([Scaling.linear("adds", 32, 64)], { slack: { steps: 2 } }).check(
+        tc,
+        async (shape) => {
+          const steps = await passes(shape["adds"] ?? 0);
+          return {
+            steps: steps.length,
+            documentsRead: total(steps, "documentsRead"),
+            documentsWritten: total(steps, "documentsWritten"),
+          };
+        },
+      );
+      await new Scaling([Scaling.flat("adds", 32, 64)], {
+        slack: { queries: 8, documentsRead: 8 },
+      }).check(tc, async (shape) => {
+        const steps = await passes(shape["adds"] ?? 0);
+        const written = widest(steps, "documentsWritten");
+        // A pass deletes at most its limit; the one that finishes also deletes its marker and
+        // starts the orphan sweep, a marker and its scheduled call.
+        expect(written).toBeLessThanOrEqual(limit + 3);
+        return {
           queries: widest(steps, "queries"),
           documentsRead: widest(steps, "documentsRead"),
-          documentsWritten: widest(steps, "documentsWritten"),
-        },
+        };
       });
-      const [one, ten] = [shape(small), shape(large)];
-      console.log(JSON.stringify({ limit, one, ten }));
-      expect(ten.steps).toBeLessThanOrEqual(12 * one.steps + 2);
-      expect(ten.documentsRead).toBeLessThanOrEqual(12 * one.documentsRead);
-      expect(ten.documentsWritten).toBeLessThanOrEqual(12 * one.documentsWritten);
-      // A pass deletes at most its limit; the one that finishes also deletes its marker and starts
-      // the orphan sweep, a marker and its scheduled call.
-      expect(ten.step.documentsWritten).toBeLessThanOrEqual(limit + 3);
-      expect(ten.step.documentsRead).toBeLessThanOrEqual(2 * one.step.documentsRead + 8);
-      expect(ten.step.queries).toBeLessThanOrEqual(2 * one.step.queries + 8);
     }, settings(3));
   });
 
@@ -378,24 +382,24 @@ describe("collection passes and orphan sweeps at 1x and 10x", () => {
         }
         return calls;
       };
-      const small = await sweep(40);
-      const large = await sweep(400);
-      const [one, ten] = [small, large].map((calls) => ({
-        calls: calls.length,
-        documentsRead: total(calls, "documentsRead"),
-        call: {
+      // The whole sweep steps linear in the blobs it visits; each call reads the same.
+      await new Scaling([Scaling.linear("blobs", 20, 40)], { slack: { calls: 2 } }).check(
+        tc,
+        async (shape) => {
+          const calls = await sweep(shape["blobs"] ?? 0);
+          return { calls: calls.length, documentsRead: total(calls, "documentsRead") };
+        },
+      );
+      await new Scaling([Scaling.flat("blobs", 20, 40)], {
+        slack: { queries: 8, documentsRead: 8 },
+      }).check(tc, async (shape) => {
+        const calls = await sweep(shape["blobs"] ?? 0);
+        expect(widest(calls, "documentsWritten")).toBeLessThanOrEqual(limit);
+        return {
           queries: widest(calls, "queries"),
           documentsRead: widest(calls, "documentsRead"),
-          documentsWritten: widest(calls, "documentsWritten"),
-        },
-      }));
-      if (one === undefined || ten === undefined) throw new Error("two sweeps");
-      console.log(JSON.stringify({ limit, sizes, orphaned, one, ten }));
-      expect(ten.calls).toBeLessThanOrEqual(12 * one.calls + 2);
-      expect(ten.documentsRead).toBeLessThanOrEqual(12 * one.documentsRead);
-      expect(ten.call.documentsWritten).toBeLessThanOrEqual(limit);
-      expect(ten.call.documentsRead).toBeLessThanOrEqual(2 * one.call.documentsRead + 8);
-      expect(ten.call.queries).toBeLessThanOrEqual(2 * one.call.queries + 8);
+        };
+      });
     }, settings(3));
   });
 });

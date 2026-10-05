@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { App, REPLICA } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
+import { Scaling } from "../testkit/scaling";
 
 type Held = { _id: string; _creationTime: number; dirty: boolean };
 
@@ -96,29 +97,26 @@ describe("the inbox", () => {
     vi.useRealTimers();
   });
 
-  test("tail: one change re-runs one page, and the inbox re-runs twice, beside 1x and 10x held data", async () => {
-    const measured = [];
-    for (const scale of [1, 10]) {
+  test("tail: one change re-runs one page, and the inbox re-runs twice, whatever the held data, as it scales", async () => {
+    await new Scaling([Scaling.constant("scale", 1, 2)]).run(2, async (shape) => {
       const app = new App();
-      const { issues } = await tiled(app, 10 * scale, 10);
+      const { issues } = await tiled(app, 10 * (shape["scale"] ?? 0), 10);
       const subscription = new Subscription(app);
       await subscription.open();
       await app.write("u0", { op: "rename", id: issues[25], title: "renamed" });
       await app.fan();
       await subscription.observe();
-      const drained = await drain(app, subscription);
-      measured.push({ ...drained, inbox: subscription.reruns });
-    }
-    expect(measured[0]).toMatchObject({ calls: 1, pages: 1, inbox: 2 });
-    expect(measured[1]).toEqual(measured[0]);
-  }, 120_000);
+      const drained = { ...(await drain(app, subscription)), inbox: subscription.reruns };
+      expect(drained).toMatchObject({ calls: 1, pages: 1, inbox: 2 });
+      return drained;
+    });
+  }, 240_000);
 
-  test("subscriptions: beside 1k and 10k held pages the inbox reads one range and the epoch, and each change re-runs it once", async () => {
-    const measured = [];
-    for (const held of [1_000, 10_000]) {
+  test("subscriptions: whatever the pages held, the inbox reads one range and the epoch, and each change re-runs it once, as it scales", async () => {
+    await new Scaling([Scaling.constant("held", 500, 1_000)]).run(2, async (shape) => {
       const app = new App();
       const { issues } = await tiled(app, 1, 10);
-      await app.fill("u0", REPLICA, held - 1);
+      await app.fill("u0", REPLICA, (shape["held"] ?? 0) - 1);
       const subscription = new Subscription(app);
       await subscription.open();
       const quiet = await app.inbox("u0");
@@ -126,36 +124,39 @@ describe("the inbox", () => {
       await app.fan();
       await subscription.observe();
       const dirty = await app.inbox("u0");
-      measured.push({ quiet: quiet.cost, dirty: dirty.cost, listed: dirty.pageIds.length });
       expect(subscription.reruns).toBe(1);
-    }
-    expect(measured[0]?.quiet.queries).toBe(2);
-    expect(measured[0]?.listed).toBe(1);
-    expect(measured[1]).toEqual(measured[0]);
-  }, 300_000);
+      expect(quiet.cost.queries).toBe(2);
+      expect(dirty.pageIds).toHaveLength(1);
+      return {
+        ...Scaling.named("quiet", quiet.cost),
+        ...Scaling.named("dirty", dirty.cost),
+        listed: dirty.pageIds.length,
+      };
+    });
+  }, 600_000);
 
-  test("crowding: the replica id's dirty pages under 1x and 10x of another identity leave its own dirty page listed at one read", async () => {
-    const measured = [];
-    for (const others of [100, 1_000]) {
+  test("crowding: another identity's dirty pages leave the replica id's own dirty page listed at one read, as it scales", async () => {
+    await new Scaling([Scaling.constant("others", 50, 100)]).run(2, async (shape) => {
       const app = new App();
-      await app.fill("u1", REPLICA, others, true);
+      await app.fill("u1", REPLICA, shape["others"] ?? 0, true);
       const { issues } = await tiled(app, 2, 5);
       await app.write("u0", { op: "rename", id: issues[7], title: "renamed" });
       await app.fan();
       const dirty = await app.inbox("u0");
-      measured.push({ listed: dirty.pageIds.length, cost: dirty.cost });
-    }
-    expect(measured[0]).toMatchObject({ listed: 1, cost: { documentsRead: 1 } });
-    expect(measured[1]).toEqual(measured[0]);
-  }, 300_000);
+      expect({ listed: dirty.pageIds.length, read: dirty.cost.documentsRead }).toEqual({
+        listed: 1,
+        read: 1,
+      });
+      return { listed: dirty.pageIds.length, ...Scaling.named("dirty", dirty.cost) };
+    });
+  }, 600_000);
 
-  test("reconnect: offline across 10^3 and 10^4 commits that leave the same 8 pages dirty, the re-runs read the same", async () => {
+  test("reconnect: offline across commits that leave the same 8 pages dirty, the re-runs read the same, as it scales", async () => {
     const DIRTY = 8;
-    const measured = [];
-    for (const commits of [1_000, 10_000]) {
+    await new Scaling([Scaling.constant("commits", 500, 1_000)]).run(2, async (shape) => {
       const app = new App();
       const { issues, elsewhere } = await tiled(app, 20, 5, 10);
-      for (let commit = 0; commit < commits; commit += 1) {
+      for (let commit = 0; commit < (shape["commits"] ?? 0); commit += 1) {
         const id =
           commit % 2 === 0
             ? issues[((commit / 2) % DIRTY) * 5]
@@ -165,9 +166,9 @@ describe("the inbox", () => {
       }
       const subscription = new Subscription(app);
       await subscription.open();
-      measured.push(await drain(app, subscription));
-    }
-    expect(measured[0]).toMatchObject({ calls: Math.ceil(DIRTY / BATCH), pages: DIRTY });
-    expect(measured[1]).toEqual(measured[0]);
-  }, 600_000);
+      const drained = await drain(app, subscription);
+      expect(drained).toMatchObject({ calls: Math.ceil(DIRTY / BATCH), pages: DIRTY });
+      return drained;
+    });
+  }, 1_200_000);
 });

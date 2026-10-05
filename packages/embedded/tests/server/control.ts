@@ -5,6 +5,7 @@ import { expect, test, vi } from "vitest";
 import { api, internal } from "../../src/component/_generated/api";
 import { Host, type Address, type Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -61,7 +62,8 @@ async function crowded(others: number, settled: number, deleted: number) {
   return host;
 }
 
-test("hold, release, schedule, progress and detach cost the same beside 1x and 10x of other fields and replicas", async () => {
+test("hold, release, schedule, progress and detach cost the same whatever other fields and replicas, as it scales", async () => {
+  const scaling = new Scaling([Scaling.constant("others", 10, 20)]);
   await hegel.testAsync(async (tc) => {
     const settled = tc.draw(gs.integers({ minValue: 1, maxValue: 8 }));
     const consumed = tc.draw(gs.integers({ minValue: 1, maxValue: settled }));
@@ -117,12 +119,13 @@ test("hold, release, schedule, progress and detach cost the same beside 1x and 1
       expect(left).toEqual({ settlements: settled + 1 - consumed, detached: 3 * deleted });
       return costs;
     };
-    const one = await controls(20);
-    const ten = await controls(200);
-    console.log(JSON.stringify({ settled, consumed, deleted, one, ten }));
-    for (const call of Object.keys(one)) {
-      for (const key of ["queries", "documentsRead", "documentsWritten"] as const)
-        expect(ten[call]?.[key], `${call} ${key}`).toBe(one[call]?.[key]);
-    }
+    await scaling.check(tc, async (shape) => {
+      const costs = await controls(shape["others"] ?? 0);
+      return Object.fromEntries(
+        Object.entries(costs).flatMap(([call, { queries, documentsRead, documentsWritten }]) =>
+          Object.entries(Scaling.named(call, { queries, documentsRead, documentsWritten })),
+        ),
+      );
+    });
   }, settings(5));
 });

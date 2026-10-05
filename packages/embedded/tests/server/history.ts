@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 import { api } from "../../src/component/_generated/api";
 import { Host, type Address, type Cost } from "../testkit/hosted";
 import { Carrier, finalLineage } from "../testkit/merge/lineage";
+import { Scaling } from "../testkit/scaling";
 import { Typist } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 600_000 });
@@ -75,22 +76,20 @@ async function measured(rounds: number): Promise<{ read: Read; cut: Read; push: 
 
 /**
  * No read, replay or admission folds a field's history: each answers from the arena's state and
- * the tail the newest fold left, and costs the same
- * queries and no more documents at ten times the history behind one state.
+ * the tail the newest fold left, and its queries and documents grow by a directory level at most
+ * however much history lies behind one state. Every size ends on a fold height: the seed's two groups and two
+ * a round make a whole number of 48-group cadences.
  */
-test("a read, a replay's cut and a push never read the field's history", async () => {
-  const one = await measured(47);
-  const ten = await measured(479);
-  for (const measure of [one, ten]) {
+test("a read, a replay's cut and a push never read the field's history, as it scales", async () => {
+  await new Scaling([Scaling.flat("cadences", 2, 4)]).run(2, async (shape) => {
+    const measure = await measured(24 * (shape["cadences"] ?? 0) - 1);
     expect(measure.read.value).toBe(SEED);
     expect(measure.cut.value).toBe(SEED);
-  }
-  for (const [name, small, large] of [
-    ["read", one.read.cost, ten.read.cost],
-    ["cut", one.cut.cost, ten.cut.cost],
-    ["push", one.push, ten.push],
-  ] as const) {
-    expect(large.queries, name).toBe(small.queries);
-    expect(large.documentsRead, name).toBeLessThanOrEqual(small.documentsRead);
-  }
+    const counted = ({ queries, documentsRead }: Cost) => ({ queries, documentsRead });
+    return {
+      ...Scaling.named("read", counted(measure.read.cost)),
+      ...Scaling.named("cut", counted(measure.cut.cost)),
+      ...Scaling.named("push", counted(measure.push)),
+    };
+  });
 });

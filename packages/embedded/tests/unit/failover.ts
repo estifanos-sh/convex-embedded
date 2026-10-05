@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { Counter, Origin, type Tab, type Work } from "../testkit/browser/tabs";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -68,35 +69,33 @@ async function failover(tabs: number, watches: number, promotion = 0): Promise<S
 }
 
 /**
- * A failover costs what the scope holds, linearly: at ten times the tabs, or ten times the watches
- * each tab holds, the channel frames sent, delivered to any endpoint and handled, and the page
- * messages grow at most as the followers and their watches do, however long the successor takes
- * to promote, and each follower's watches are replayed once, never a frame per pair of tabs.
+ * A failover costs what the scope holds, linearly: the channel frames sent, delivered to any
+ * endpoint and handled, and the page messages grow at most as the followers and their watches
+ * do, however long the successor takes to promote, and each follower's watches are replayed
+ * once, never a frame per pair of tabs.
  */
-test("a leader failover spends linear work at 1x and 10x tabs and watches", async () => {
+test("a leader failover spends work linear in its followers and watches as it scales", async () => {
+  // The closing tab's owner goes and the next one leads, so the tabs are the followers and two.
+  const scaling = new Scaling(
+    [Scaling.linear("followers", 1, 2), Scaling.linear("watches", 1, 3)],
+    {
+      slack: { sent: 16, delivered: 16, handled: 16, messages: 16 },
+    },
+  );
   await hegel.testAsync(async (tc) => {
-    const tabs = tc.draw(gs.integers({ minValue: 3, maxValue: 4 }));
-    const watches = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
     // A promotion slower than any retry the protocol keeps leaves every follower waiting on it.
     const promotion = tc.draw(gs.sampledFrom([0, 2_500]));
-    // The closing tab's owner goes and the next one leads: frames cross between the rest and it,
-    // and messages between every surviving page and its worker.
-    const followers = (count: number, each: number) => (count - 2) * each;
-    const pages = (count: number, each: number) => (count - 1) * each;
-    const one = await failover(tabs, watches, promotion);
-    expect(one.replayed).toBe((tabs - 2) * watches);
-    const scaled = [
-      { tabs: tabs * 10, watches, work: await failover(tabs * 10, watches, promotion) },
-      { tabs, watches: watches * 10, work: await failover(tabs, watches * 10, promotion) },
-    ];
-    for (const { tabs: count, watches: each, work } of scaled) {
-      expect(work.replayed).toBe((count - 2) * each);
-      const frames = followers(count, each) / followers(tabs, watches);
-      expect(work.sent).toBeLessThanOrEqual(one.sent * frames + 16);
-      expect(work.delivered).toBeLessThanOrEqual(one.delivered * frames + 16);
-      expect(work.handled).toBeLessThanOrEqual(one.handled * frames + 16);
-      const messages = pages(count, each) / pages(tabs, watches);
-      expect(work.messages).toBeLessThanOrEqual(one.messages * messages + 16);
-    }
+    await scaling.check(tc, async (shape) => {
+      const followers = shape["followers"] ?? 0;
+      const watches = shape["watches"] ?? 0;
+      const work = await failover(followers + 2, watches, promotion);
+      expect(work.replayed).toBe(followers * watches);
+      return {
+        sent: work.sent,
+        delivered: work.delivered,
+        handled: work.handled,
+        messages: work.messages,
+      };
+    });
   }, settings(4));
 });

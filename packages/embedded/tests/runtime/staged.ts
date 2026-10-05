@@ -10,13 +10,14 @@ import { Store } from "../../src/storage/store";
 import type { DocPage } from "../../src/storage/types";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
+import { Scaling } from "../testkit/scaling";
 
 /**
  * What a mutation's reads and nested calls cost against what it has already staged. A query
  * inside a mutation reads the staged rows in its index order, so it costs the rows it returns and
  * a logarithmic seek, never every row the mutation wrote before it; a nested `runMutation` marks
- * where it can roll back to without copying what the caller staged. Each gate runs the same
- * mutation at 1x and 10x its writes and asserts the counted work grows no faster than the writes.
+ * where it can roll back to without copying what the caller staged. Each gate is a scaling law
+ * over the mutation's writes: the counted work grows no faster than the writes.
  */
 
 const schema = defineEmbeddedSchema({
@@ -179,10 +180,9 @@ async function measure(
   }
 }
 
-function report(label: string, small: Work, large: Work): string {
-  const row = (key: "compares" | "clones" | "entries" | "rows" | "total") =>
-    `${key} ${small[key]}/${large[key]}`;
-  return `${label} 1x/10x: ${["compares", "clones", "entries", "rows", "total"].map((key) => row(key as "total")).join(", ")}`;
+/** The counters a measurement took, for the scaling law. */
+function counted({ compares, clones, entries, rows, total }: Work) {
+  return { compares, clones, entries, rows, total };
 }
 
 describe("a nested runMutation that fails", () => {
@@ -201,24 +201,22 @@ describe("a nested runMutation that fails", () => {
 });
 
 describe("the work a mutation spends beside what it staged", () => {
-  test("a query after each insert costs what it returns, not every staged row", async () => {
-    const small = await measure("fill", 20);
-    const large = await measure("fill", 200);
-    console.log(report("insert then query", small.work, large.work));
-    expect(small.value).toBe(20);
-    expect(large.value).toBe(200);
-    expect(large.work.rows).toBeLessThanOrEqual(small.work.rows * 10);
-    expect(large.work.clones).toBeLessThanOrEqual(small.work.clones * 10);
+  test("a query after each insert costs what it returns, not every staged row, as it scales", async () => {
     // A seek walks the tree's depth, so comparisons may grow by the logarithmic factor alone.
-    expect(large.work.compares).toBeLessThanOrEqual(small.work.compares * 20);
-    expect(large.work.total).toBeLessThanOrEqual(small.work.total * 13);
+    await new Scaling([Scaling.linear("writes", 20, 40)], { slack: { compares: 512 } }).run(
+      3,
+      async (shape) => {
+        const writes = shape["writes"] ?? 0;
+        const { work, value } = await measure("fill", writes);
+        expect(value).toBe(writes);
+        return counted(work);
+      },
+    );
   });
 
-  test("a nested runMutation copies nothing its caller staged", async () => {
-    const small = await measure("nest", 20);
-    const large = await measure("nest", 200);
-    console.log(report("insert then runMutation", small.work, large.work));
-    expect(large.work.entries).toBeLessThanOrEqual(small.work.entries * 10);
-    expect(large.work.total).toBeLessThanOrEqual(small.work.total * 11);
+  test("a nested runMutation copies nothing its caller staged, as it scales", async () => {
+    await new Scaling([Scaling.linear("writes", 20, 40)]).run(3, async (shape) =>
+      counted((await measure("nest", shape["writes"] ?? 0)).work),
+    );
   });
 });

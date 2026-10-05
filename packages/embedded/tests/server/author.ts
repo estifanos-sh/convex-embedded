@@ -22,6 +22,7 @@ import { Job, jobComponent } from "../testkit/job";
 import { settings } from "../testkit/merge/history";
 import { frame } from "../testkit/merge/group";
 import * as fn from "../testkit/registered";
+import { Scaling } from "../testkit/scaling";
 import { Typist, grow } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -376,7 +377,7 @@ describe("a mutation no device ran edits as the field's hosted writer", () => {
     ["count", { kind: "count", delta: 1 }],
     ["set", { kind: "set", add: true, member: "tag" }],
   ] as const)(
-    "a %s job patches from the checkpoint's clock and the tail, in reads flat at 1x and 10x history",
+    "a %s job patches from the checkpoint's clock and the tail, in reads flat in its history, as it scales",
     async (kind, step) => {
       const measured = async (history: number) => {
         const host = new Host();
@@ -394,17 +395,17 @@ describe("a mutation no device ran edits as the field's hosted writer", () => {
         const authored = await host.measure((ctx) => invoked(ctx, step));
         return authored.cost;
       };
-      const small = await measured(64);
-      const large = await measured(640);
-      console.log(JSON.stringify({ kind, small, large }));
-      expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead + 4);
-      expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead + small.bytesRead / 4 + 4_096);
+      await new Scaling([Scaling.flat("history", 32, 64)], {
+        slack: { documentsRead: 4, bytesRead: 4_096 },
+      }).run(2, async (shape) => {
+        const { documentsRead, bytesRead } = await measured(shape["history"] ?? 0);
+        return { documentsRead, bytesRead };
+      });
     },
   );
 
-  // A patch reads the whole value it writes, so its reads grow with the text, never faster: ten
-  // times the history and the text read at most ten times the documents and bytes.
-  test("a job's patch of a text reads linear in the text, never in its history", async () => {
+  // A patch reads the whole value it writes, so its reads grow with the text, never faster.
+  test("a job's patch of a text reads linear in the text, never in its history, as it scales", async () => {
     const measured = async (history: number) => {
       const host = new Host();
       const typist = new Typist(fields.text);
@@ -426,10 +427,9 @@ describe("a mutation no device ran edits as the field's hosted writer", () => {
       expect(value).toBe(`${text.slice(0, step.index)}yz${text.slice(step.index + 2)}`);
       return authored.cost;
     };
-    const small = await measured(480);
-    const large = await measured(4_800);
-    console.log(JSON.stringify({ kind: "text", small, large }));
-    expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead * 10);
-    expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead * 10);
+    await new Scaling([Scaling.linear("history", 240, 480)]).run(2, async (shape) => {
+      const { documentsRead, bytesRead } = await measured(shape["history"] ?? 0);
+      return { documentsRead, bytesRead };
+    });
   });
 });

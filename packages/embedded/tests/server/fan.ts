@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { FAN_RANGES } from "../../src/component/fan";
 import { App, type PageResult } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
+import { Scaling } from "../testkit/scaling";
 
 type Held = { _id: string; dirty: boolean; members: Array<{ table: string; id: string }> };
 
@@ -95,9 +96,9 @@ describe("rows.changed and rows.fan", () => {
     expect(ten.jobs).toBe(1);
   }, 60_000);
 
-  test("abandoned: after each topic's first hit, a write costs the same beside 1x and 10x offline replicas", async () => {
-    const after: Record<number, Array<ReturnType<typeof total>>> = {};
-    for (const replicas of [1, 10]) {
+  test("abandoned: after each topic's first hit, a write costs the same whatever the offline replicas, as it scales", async () => {
+    await new Scaling([Scaling.constant("replicas", 1, 2)]).run(2, async (shape) => {
+      const replicas = shape["replicas"] ?? 0;
       const app = new App();
       await held(app, replicas);
       const writes: Array<ReturnType<typeof total>> = [];
@@ -106,10 +107,13 @@ describe("rows.changed and rows.fan", () => {
         writes.push(total(await app.fan()));
       }
       expect(await dirty(app, replicas)).toBe(replicas);
-      after[replicas] = writes.slice(1);
-    }
-    expect(after[10]).toEqual(after[1]);
-  }, 120_000);
+      return Object.fromEntries(
+        writes
+          .slice(1)
+          .flatMap((cost, write) => Object.entries(Scaling.named(`write ${write + 1}`, cost))),
+      );
+    });
+  }, 240_000);
 
   test("limits: a fan past its budget hands the rest to the jobs it schedules, each under Convex's limits", async () => {
     const app = new App();

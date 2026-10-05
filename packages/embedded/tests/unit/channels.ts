@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { Counter, Drawn, Origin, type Probe, type Tab } from "../testkit/browser/tabs";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -26,29 +27,22 @@ async function opened(count: number): Promise<{ counter: Counter; origin: Origin
 
 /**
  * A follower's request crosses to its leader and its answer back, each frame reaching the one
- * worker it is for: at ten times the tabs a read is delivered as often as at one, and no other
- * worker of the scope handles, or is even handed, any of it.
+ * worker it is for: however many tabs are open, a read is delivered as often, and no other worker
+ * of the scope handles, or is even handed, any of it.
  */
-test("a follower's read reaches only its leader at 1x and 10x tabs", async () => {
-  await hegel.testAsync(async (tc) => {
-    const tabs = tc.draw(gs.integers({ minValue: 3, maxValue: 4 }));
-    const read = async (count: number) => {
-      const { counter, origin, tabs: open } = await opened(count);
-      const follower = open.find((tab) => tab !== origin.owner());
-      counter.counting = true;
-      const probe = follower?.read();
-      expect(await origin.until(() => probe?.settled === true, 2_000)).toBe(true);
-      await origin.until(() => false, 100);
-      counter.counting = false;
-      expect(probe?.state).toBe("resolved");
-      return counter.work;
-    };
-    const one = await read(tabs);
-    const scaled = await read(tabs * 10);
-    expect(one.delivered).toBe(one.sent);
-    expect(scaled.delivered).toBe(scaled.sent);
-    expect(scaled.delivered).toBe(one.delivered);
-  }, settings(4));
+test("a follower's read reaches only its leader, whatever the tabs, as it scales", async () => {
+  await new Scaling([Scaling.constant("tabs", 3, 4)]).run(4, async (shape) => {
+    const { counter, origin, tabs: open } = await opened(shape["tabs"] ?? 0);
+    const follower = open.find((tab) => tab !== origin.owner());
+    counter.counting = true;
+    const probe = follower?.read();
+    expect(await origin.until(() => probe?.settled === true, 2_000)).toBe(true);
+    await origin.until(() => false, 100);
+    counter.counting = false;
+    expect(probe?.state).toBe("resolved");
+    expect(counter.work.delivered).toBe(counter.work.sent);
+    return { delivered: counter.work.delivered };
+  });
 });
 
 /**

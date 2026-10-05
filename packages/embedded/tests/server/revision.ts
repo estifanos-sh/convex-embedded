@@ -5,6 +5,7 @@ import { describe, expect, test, vi } from "vitest";
 import { api } from "../../src/component/_generated/api";
 import { Host, type Address, type Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -19,7 +20,8 @@ async function added(host: Host, runs: number) {
 }
 
 describe("revisions", () => {
-  test("a savepoint keeps the value it is given and a restore hands it back, flat at 1x and 10x the field's history", async () => {
+  test("a savepoint keeps the value it is given and a restore hands it back, whatever the field's history, as it scales", async () => {
+    const scaling = new Scaling([Scaling.constant("runs", 10, 20)]);
     await hegel.testAsync(async (tc) => {
       const deltas = tc.draw(
         gs.arrays(gs.integers({ minValue: 1, maxValue: 1_000_000 }), { minSize: 1, maxSize: 8 }),
@@ -49,23 +51,17 @@ describe("revisions", () => {
           rows: [{ ...row, fields: ["views"] }],
         });
         expect(Number(read?.values.views)).toBe(3);
-        return { create: saved.cost, restore: restored.cost };
+        return {
+          ...Scaling.named("create", saved.cost),
+          ...Scaling.named("restore", restored.cost),
+        };
       };
-      const small = await restore(20);
-      const large = await restore(200);
-      for (const step of ["create", "restore"] as const)
-        for (const key of [
-          "queries",
-          "documentsRead",
-          "bytesRead",
-          "documentsWritten",
-          "bytesWritten",
-        ] as const)
-          expect(large[step][key], `${step} ${key}`).toBe(small[step][key]);
+      await scaling.check(tc, async (shape) => await restore(shape["runs"] ?? 0));
     }, settings(3));
   });
 
-  test("a page of a row's refused writes, disclosed, reads the same at 1x and 10x of other rows' revisions", async () => {
+  test("a page of a row's refused writes, disclosed, reads the same whatever other rows' revisions, as it scales", async () => {
+    const scaling = new Scaling([Scaling.constant("others", 4, 8)]);
     await hegel.testAsync(async (tc) => {
       const drawn = Array.from({ length: 3 }, () => ({
         origin: "rejected" as const,
@@ -107,16 +103,13 @@ describe("revisions", () => {
             value: { views: expect.any(Number) },
           });
         }
-        return page.cost;
+        return { queries: page.cost.queries, documentsRead: page.cost.documentsRead };
       };
-      const small = await listed(4);
-      const large = await listed(40);
-      expect(large.queries).toBe(small.queries);
-      expect(large.documentsRead).toBe(small.documentsRead);
+      await scaling.check(tc, async (shape) => await listed(shape["others"] ?? 0));
     }, settings(5));
   });
 
-  test("a row's revisions page, read and remove in work linear in what they return at 1x and 10x of them", async () => {
+  test("a row's revisions page, read and remove in work linear in what they return, as it scales", async () => {
     await hegel.testAsync(async (tc) => {
       // Revisions replayed from one device can share a creation time; a run of them is a tie.
       const ties = tc.draw(gs.integers({ minValue: 1, maxValue: 400 }));
@@ -167,17 +160,29 @@ describe("revisions", () => {
           remove: removed.cost,
         };
       };
-      const one = await walked(40);
-      const ten = await walked(400);
-      console.log(JSON.stringify({ ties, numItems, one, ten }));
-      expect(ten.pages).toBeLessThanOrEqual(12 * one.pages);
-      expect(ten.documentsRead).toBeLessThanOrEqual(12 * one.documentsRead);
-      expect(ten.page).toBeLessThanOrEqual(2 * one.page + 4);
-      for (const key of ["retain", "get", "remove"] as const) {
-        expect(ten[key].queries, key).toBe(one[key].queries);
-        expect(ten[key].documentsRead, key).toBe(one[key].documentsRead);
-        expect(ten[key].documentsWritten, key).toBe(one[key].documentsWritten);
-      }
+      const linear = new Scaling([Scaling.linear("revisions", 20, 40)], { slack: { pages: 2 } });
+      const level = new Scaling([Scaling.constant("revisions", 20, 40)], {
+        slack: { page: numItems + 4 },
+      });
+      await linear.check(tc, async (shape) => {
+        const { pages, documentsRead } = await walked(shape["revisions"] ?? 0);
+        return { pages, documentsRead };
+      });
+      await level.check(tc, async (shape) => {
+        const { page, retain, get, remove } = await walked(shape["revisions"] ?? 0);
+        // What each reads and writes; the bytes grow with the drawn value's numbering.
+        const counted = ({ queries, documentsRead, documentsWritten }: Cost) => ({
+          queries,
+          documentsRead,
+          documentsWritten,
+        });
+        return {
+          page,
+          ...Scaling.named("retain", counted(retain)),
+          ...Scaling.named("get", counted(get)),
+          ...Scaling.named("remove", counted(remove)),
+        };
+      });
     }, settings(5));
   });
 

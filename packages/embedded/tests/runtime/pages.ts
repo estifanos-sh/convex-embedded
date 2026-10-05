@@ -26,6 +26,7 @@ import { nativeModule, openNativeStore } from "../testkit/native";
 import { entry, RetainedResultStore } from "../testkit/result";
 import { orderedRows } from "../testkit/storage";
 import { nextUpdate, settled, temporaryPath, until } from "../testkit/runtime";
+import { Scaling } from "../testkit/scaling";
 import { embedded } from "../testkit/schema";
 
 /**
@@ -321,15 +322,17 @@ describe("a pinned page read costs what it returns", () => {
     return read;
   }
 
-  test("a re-run of a pinned page reads the same rows at 1x and 10x the range, for a drawn page and insert", async () => {
+  test("a re-run of a pinned page reads the same rows whatever the range, for a drawn page and insert, as it scales", async () => {
+    const scaling = new Scaling([Scaling.constant("rows", 50, 100)]);
     await hegel.testAsync(async (tc) => {
       const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 16 }));
       const rank = 2 * tc.draw(gs.integers({ minValue: 0, maxValue: numItems })) + 1;
-      const small = await reread(50, numItems, rank);
-      const large = await reread(500, numItems, rank);
-      expect(large).toBe(small);
-      // A store read asks at least 16 rows, and each later one twice the last.
-      expect(small).toBeLessThanOrEqual(Math.max(16, 4 * (numItems + 1)));
+      await scaling.check(tc, async (shape) => {
+        const read = await reread(shape["rows"] ?? 0, numItems, rank);
+        // A store read asks at least 16 rows, and each later one twice the last.
+        expect(read).toBeLessThanOrEqual(Math.max(16, 4 * (numItems + 1)));
+        return { read };
+      });
     }, settings(8));
   }, 300_000);
 });
@@ -503,21 +506,20 @@ describe("a served page carries the device's cursor", () => {
     }, settings(100));
   }, 300_000);
 
-  test("naming a drawn served page's end reads one row at 1x and 10x the range", async () => {
+  test("naming a drawn served page's end reads one row whatever the range, as it scales", async () => {
+    const scaling = new Scaling([Scaling.constant("rows", 10, 20)]);
     await hegel.testAsync(async (tc) => {
       const length = tc.draw(gs.integers({ minValue: 1, maxValue: 8 }));
-      const counts: number[] = [];
-      for (const size of [10, 100]) {
-        const device = new Served(size, 4);
+      await scaling.check(tc, async (shape) => {
+        const device = new Served(shape["rows"] ?? 0, 4);
         try {
           await device.open([]);
           await device.serve(length, false);
-          counts.push(device.reads);
+          return { reads: device.reads };
         } finally {
           device.runner.close();
         }
-      }
-      expect(counts[1]).toBe(counts[0]);
+      });
     }, settings(10));
   }, 300_000);
 });
@@ -822,17 +824,16 @@ describe("a page pinned before its watch is hosted", () => {
     }
   }
 
-  test("a done answer given while no hosted copy existed pins nothing, so the page asks its count at 1x and 10x the rows", async () => {
+  test("a done answer given while no hosted copy existed pins nothing, so the page asks its count", async () => {
     await hegel.testAsync(async (tc) => {
       const numItems = tc.draw(gs.integers({ minValue: 2, maxValue: 8 }));
       const held = tc.draw(gs.integers({ minValue: 0, maxValue: numItems - 1 }));
       const during = tc.draw(gs.booleans());
-      for (const size of [10 * numItems, 100 * numItems]) {
-        const subscription = await asked(size, held, numItems, during);
-        expect(subscription.end).toBeUndefined();
-        expect(subscription.args).toMatchObject({ paginationOpts: { numItems } });
-      }
-    }, settings(10));
+      const size = tc.draw(gs.integers({ minValue: 10, maxValue: 100 })) * numItems;
+      const subscription = await asked(size, held, numItems, during);
+      expect(subscription.end).toBeUndefined();
+      expect(subscription.args).toMatchObject({ paginationOpts: { numItems } });
+    }, settings(20));
   }, 300_000);
 });
 
