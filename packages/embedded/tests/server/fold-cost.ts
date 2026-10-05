@@ -2,9 +2,10 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { api, internal } from "../../src/component/_generated/api";
 import { WIRE_BLOB_CHUNK_BYTES } from "../../src/contract/generated";
-import { Clock } from "../../src/merge/clock";
+import { Clock, ClockTrie } from "../../src/merge/clock";
 import { Checkpoint, Frame } from "../../src/merge/frame";
-import { unhex } from "../../src/merge/identity";
+import { hex, unhex } from "../../src/merge/identity";
+import { record } from "../../src/lib/record";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { finalLineage } from "../testkit/merge/lineage";
 import { placement } from "../testkit/merge/placement";
@@ -135,6 +136,21 @@ test.each(sizes)(
   },
 );
 
+/** The summary of the clock trie whose leaves the engine's exported clock lists. */
+function paged(clock: ArrayBuffer): Uint8Array {
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(clock));
+  const leaves: unknown = record(parsed)?.["leaves"];
+  if (!Array.isArray(leaves)) throw new Error("an exported clock lists its leaves");
+  return ClockTrie.of(
+    leaves.map((leaf: unknown) => {
+      const [actor, counter, height]: unknown[] = Array.isArray(leaf) ? leaf : [];
+      if (typeof actor !== "string" || typeof counter !== "string" || typeof height !== "string")
+        throw new Error("an exported clock leaf is three strings");
+      return { actor: unhex(actor), counter: BigInt(counter), height: BigInt(height) };
+    }),
+  ).summary;
+}
+
 /** The field's newest checkpoint as stored, and the canonical replay of its whole log. */
 async function stored(host: Host, at: Address) {
   const fieldId = await host.fieldId(at);
@@ -158,7 +174,7 @@ async function stored(host: Host, at: Address) {
     ...held,
     arena,
     canonical: {
-      clock: new TextDecoder().decode(canonical.exportClock()),
+      clock: hex(paged(canonical.exportClock())),
       table: canonical.materialized("doc").table,
     },
   };
@@ -224,7 +240,7 @@ test.each([1, 2, 3])(
     await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
     const folded = await stored(host, at);
     expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
-    expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
+    expect(hex(new Uint8Array(folded.checkpoint.clock))).toBe(folded.canonical.clock);
     // The arena: named by the checkpoint, counting exactly the canonical history's groups.
     const expected = placement(authors.flatMap((author) => author.frames));
     expect(folded.arena.root).toMatchObject({ count: expected.length });
@@ -317,7 +333,7 @@ test("a group pushed before its dependency is deferred across a fold, then folds
   const folded = await stored(host, at);
   expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
   expect(folded.arena.values).toEqual(folded.canonical.table);
-  expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
+  expect(hex(new Uint8Array(folded.checkpoint.clock))).toBe(folded.canonical.clock);
 });
 
 /** A tail due to fold, then each stored clock or index corrupted in turn. */
@@ -354,13 +370,11 @@ test("a fold refuses a corrupt clock or index", async () => {
       "the clock",
       (ctx) =>
         ctx.db.patch("checkpoints", base.checkpoint._id, {
-          clock: new TextEncoder()
-            .encode(
-              new TextDecoder()
-                .decode(base.checkpoint.clock)
-                .replace(/"(\d+)"\]/, (_, n: string) => `"${BigInt(n) + 1n}"]`),
-            )
-            .slice().buffer,
+          clock: (() => {
+            const bytes = new Uint8Array(base.checkpoint.clock.slice(0));
+            bytes[bytes.length - 1] = (bytes.at(-1) ?? 0) ^ 1;
+            return bytes.buffer;
+          })(),
         }),
       (ctx) => ctx.db.patch("checkpoints", base.checkpoint._id, { clock: base.checkpoint.clock }),
       /clock is malformed/,

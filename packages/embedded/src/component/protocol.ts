@@ -264,6 +264,7 @@ export const fold = internalAction({
       bytes: folded.bytes,
       effects: folded.effects,
       clock: folded.clock,
+      nodes: folded.nodes,
       arena: folded.arena,
     });
     if (written && folded.more) await ctx.scheduler.runAfter(0, internal.protocol.fold, args);
@@ -280,6 +281,7 @@ export const foldRead = internalQuery({
       bytes: v.number(),
       effects: v.number(),
       clock: v.bytes(),
+      nodes: v.array(v.object({ key: v.string(), body: v.bytes() })),
       through: v.int64(),
       supersedes: v.union(v.id("checkpoints"), v.null()),
       more: v.boolean(),
@@ -296,6 +298,7 @@ export const foldWrite = internalMutation({
     bytes: v.number(),
     effects: v.number(),
     clock: v.bytes(),
+    nodes: v.array(v.object({ key: v.string(), body: v.bytes() })),
     arena: arenaFold,
   },
   returns: v.boolean(),

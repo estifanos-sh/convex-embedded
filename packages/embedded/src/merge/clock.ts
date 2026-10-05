@@ -195,6 +195,16 @@ const decodeSummary = (reader: ByteReader): Node => {
 };
 
 /**
+ * Actor bits one stored page spans: a page holds a branch and the branches beneath it that split on
+ * bits of the same span, at most `2 ** PAGE_BITS - 1` of them, so a walk loads a page where it
+ * would load a branch.
+ */
+const PAGE_BITS = 4;
+
+/** The span of actor bits a branch splits in, which decides the page that holds it. */
+const span = (node: Node): number => Math.floor(node.at / PAGE_BITS);
+
+/**
  * The nodes the tries of one clock share. A leaf's hash is the hash of every subtree holding it
  * alone, so it is taken once and every trie that gains the leaf attaches the same node. A branch
  * read back from storage arrives as its summary and is opened here once its body is loaded; a
@@ -228,17 +238,43 @@ export class Paths {
     return this.#bodies.has(key);
   }
 
-  /** Hold the stored body of the branch filed under `key`, checked against the key. */
-  load(key: string, bytes: Uint8Array): void {
-    const reader = new ByteReader(bytes);
-    const at = reader.byte();
-    const left = decodeSummary(reader);
-    const right = decodeSummary(reader);
-    const body = branch(at, left, right);
-    if (hex(body.hash) !== key) {
-      throw new EmbeddedInvariantError(`stored clock node ${key} does not digest to its key`);
+  /**
+   * The stored page `root` heads: its body and the bodies of the branches beneath it that split in
+   * its span of actor bits, each length-prefixed, `root`'s first. A branch beneath in a later span
+   * heads a page of its own.
+   */
+  page(root: Node): Uint8Array {
+    const parts: Uint8Array[] = [];
+    const stack = [root];
+    for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+      const open = this.open(node);
+      const body = Paths.encode(open);
+      parts.push(vu32(body.length), body);
+      for (const child of [open.left, open.right])
+        if (child !== null && child.sole === undefined && span(child) === span(root))
+          stack.push(child);
     }
-    this.#bodies.set(key, body);
+    return concat(vu32(parts.length / 2), ...parts);
+  }
+
+  /**
+   * Hold every branch body of the page filed under `key`, each checked against its own hash; the
+   * first is the branch the page is filed under.
+   */
+  loadPage(key: string, bytes: Uint8Array): void {
+    const reader = new ByteReader(bytes);
+    const count = reader.vu32();
+    for (let index = 0; index < count; index += 1) {
+      const body = new ByteReader(reader.take(reader.vu32()));
+      const at = body.byte();
+      const left = decodeSummary(body);
+      const right = decodeSummary(body);
+      const node = branch(at, left, right);
+      const held = hex(node.hash);
+      if (index === 0 && held !== key)
+        throw new EmbeddedInvariantError(`stored clock page ${key} does not digest to its key`);
+      this.#bodies.set(held, node);
+    }
   }
 
   /** A branch's stored body: its bit and both children's summaries. */
@@ -295,18 +331,29 @@ export class ClockTrie {
   }
 
   /**
-   * Every branch body this trie holds that `stored` does not name, each with its key: what a
-   * writer files so the trie reads back. A subtree read back from storage is stored whole.
+   * Every page of this trie that `stored` does not name, each with the key it is filed under: the
+   * root's page and the page of every branch beneath that splits in a later span than its parent.
+   * A store files them so the trie reads back a page at a time; a subtree read back from storage is
+   * stored whole.
    */
   *fresh(stored: (key: string) => boolean): Generator<readonly [string, Uint8Array]> {
-    const stack = this.#root === null ? [] : [this.#root];
-    for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-      if (!node.body || node.sole !== undefined) continue;
-      const key = hex(node.hash);
-      if (stored(key)) continue;
-      yield [key, Paths.encode(node)];
-      if (node.left !== null) stack.push(node.left);
-      if (node.right !== null) stack.push(node.right);
+    // The root's page, then the page of every branch beneath that heads one; a stored page holds
+    // its whole subtree's pages already.
+    const stack = this.#root === null || this.#root.sole !== undefined ? [] : [this.#root];
+    for (let top = stack.pop(); top !== undefined; top = stack.pop()) {
+      const key = hex(top.hash);
+      // A branch known only by its summary was read from a stored page, so its own is stored.
+      if (stored(key) || !top.body) continue;
+      yield [key, this.#paths.page(top)];
+      const within = [top];
+      for (let node = within.pop(); node !== undefined; node = within.pop()) {
+        const open = this.#open(node);
+        for (const child of [open.left, open.right]) {
+          if (child === null || child.sole !== undefined) continue;
+          if (span(child) === span(top)) within.push(child);
+          else stack.push(child);
+        }
+      }
     }
   }
 
@@ -598,6 +645,58 @@ export class ClockTrie {
         pending.push([own, bit(own.actor, their.at) === 0 ? their.left : their.right]);
       } else {
         pending.push([bit(their.actor, own.at) === 0 ? own.left : own.right, their]);
+      }
+    }
+    return [...keys];
+  }
+  /**
+   * The branches {@link changes} against `base` opens that are not loaded, on either side: a walk
+   * after loading what a round of this names, and again, opens nothing unloaded.
+   */
+  unloadedChanges(other: ClockTrie): string[] {
+    // The pairs `changes` walks, in the same order of cases, so every branch it opens is named
+    // here and a walk after loading these opens nothing unloaded.
+    const keys = new Set<string>();
+    const pending: [Node | null, Node | null][] = [[this.#root, other.#root]];
+    const opened = (node: Node, paths: Paths): Node | undefined => {
+      if (node.body || paths.has(hex(node.hash))) return paths.open(node);
+      keys.add(hex(node.hash));
+      return undefined;
+    };
+    for (let pair = pending.pop(); pair !== undefined; pair = pending.pop()) {
+      const [mine, theirs] = pair;
+      if (mine === null) continue;
+      if (theirs !== null && compareBytes(mine.hash, theirs.hash) === 0) continue;
+      if (mine.sole !== undefined) {
+        if (theirs === null) continue;
+        for (const key of new ClockTrie(theirs, other.#paths).unloaded([mine.sole.actor])) {
+          keys.add(key);
+        }
+        continue;
+      }
+      const own = opened(mine, this.#paths);
+      if (own === undefined) continue;
+      if (theirs === null || theirs.sole !== undefined) {
+        pending.push([own.left, theirs], [own.right, theirs]);
+        continue;
+      }
+      const differ =
+        compareBytes(own.actor, theirs.actor) === 0 ? DEPTH : split(own.actor, theirs.actor);
+      if (differ < Math.min(own.at, theirs.at)) {
+        pending.push([own.left, null], [own.right, null]);
+        continue;
+      }
+      const their = opened(theirs, other.#paths);
+      if (their === undefined) continue;
+      if (own.at === their.at) {
+        pending.push([own.left, their.left], [own.right, their.right]);
+      } else if (own.at < their.at) {
+        pending.push(
+          bit(their.actor, own.at) === 0 ? [own.left, theirs] : [own.left, null],
+          bit(their.actor, own.at) === 0 ? [own.right, null] : [own.right, theirs],
+        );
+      } else {
+        pending.push([own, bit(own.actor, their.at) === 0 ? their.left : their.right]);
       }
     }
     return [...keys];
@@ -928,6 +1027,18 @@ export class Clock {
       }
       pending = waiting;
     }
+    return clock;
+  }
+
+  /**
+   * A field's clock paged as the component stores it: its trie, opened through `paths` as far as a
+   * walk loads it. It answers its root and its context; nothing authors on it.
+   */
+  static paged(trie: ClockTrie, paths: Paths, lineage: Uint8Array): Clock {
+    const clock = new Clock(lineage);
+    clock.#trie = trie;
+    clock.#paths = paths;
+    clock.#root = trie.root(lineage).slice(3);
     return clock;
   }
 

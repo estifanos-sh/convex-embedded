@@ -205,12 +205,45 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   async clock(field: Field, tail?: Tail): Promise<Clock> {
     const { checkpoint, frames, heights } = tail ?? (await this.tail(field));
     const lineage = unhex(await this.canonical(field));
-    if (checkpoint === undefined && frames.length === 0) return new Clock(lineage);
-    const stored = Clock.extend(checkpoint?.clock, lineage, Fields.#placed(frames, heights));
-    const clock = Clock.decode(stored, lineage, []);
-    if (!clock.usable)
-      throw hostedError("EMBEDDED_INVARIANT", "A field's clock holds an actor that is not one.");
-    return clock;
+    const nodes = new Nodes(this.ctx, field, new Paths());
+    const trie = await Fields.#trie(checkpoint, Fields.#placed(frames, heights), nodes);
+    return Clock.paged(trie, nodes.paths, lineage);
+  }
+
+  /**
+   * The field's clock trie: the one its checkpoint files, with each of `groups` placed as its
+   * actor's leaf where it is that actor's latest. A placement opens its actor's path alone, so it
+   * costs a log factor of the field's writers, never their number.
+   */
+  static async #trie(
+    checkpoint: Checkpoint | undefined,
+    groups: readonly { readonly group: Frame["group"]; readonly height: bigint }[],
+    nodes: Nodes,
+  ): Promise<ClockTrie> {
+    // The arena's causal page names the clock's summary, so a summary altered beside it is found.
+    if (
+      checkpoint !== undefined &&
+      Arena.causal(checkpoint.clock).digest !== checkpoint.arena.causal
+    )
+      throw hostedError("EMBEDDED_INVARIANT", "A field's stored clock is malformed.");
+    let trie = ClockTrie.stored(
+      new Uint8Array(checkpoint?.clock ?? new ArrayBuffer(0)),
+      nodes.paths,
+    );
+    for (const { group, height } of groups) {
+      const actor = unhex(group.actorId);
+      if (actor.length !== 16 || !/^(0|[1-9][0-9]*)$/.test(group.counter))
+        throw hostedError("EMBEDDED_INVARIANT", "A field's clock holds an actor that is not one.");
+      const counter = BigInt(group.counter);
+      const stood = trie;
+      trie = await nodes.run(() => {
+        const held = stood.get(actor);
+        return held === undefined || counter >= held.counter
+          ? stood.with({ actor, counter, height }, nodes.paths)
+          : stood;
+      });
+    }
+    return trie;
   }
 
   /**
@@ -263,17 +296,16 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     }
     if (through === undefined) return null;
     const { frames, heights } = await this.#appended(field, after, through, tail);
-    const clock = Clock.extend(
-      checkpoint?.clock,
-      unhex(await this.canonical(field)),
-      Fields.#placed(frames, heights),
-    );
+    const nodes = new Nodes(this.ctx, field, new Paths());
+    const trie = await Fields.#trie(checkpoint, Fields.#placed(frames, heights), nodes);
+    const clock = trie.summary.slice().buffer;
     const arena = await new Arena(this.ctx).fold(field, checkpoint, frames, heights, clock);
     return {
       arena,
       bytes: (checkpoint?.bytes ?? 0) + read,
       effects: (checkpoint?.effects ?? 0) + tail.length,
       clock,
+      nodes: await nodes.fresh(trie),
       through,
       supersedes: checkpoint?._id ?? null,
       more,
@@ -366,6 +398,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       bytes: number;
       effects: number;
       clock: ArrayBuffer;
+      nodes: readonly { key: string; body: ArrayBuffer }[];
       arena: ArenaFold;
     },
   ): Promise<boolean> {
@@ -373,6 +406,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     if (!field || field.detached) return false;
     const current = await this.checkpoint(field);
     if ((current?._id ?? null) !== args.supersedes) return false;
+    await new Nodes(this.ctx, field, new Paths()).file(args.nodes);
     const retention = new Retention(this.ctx);
     // A superseded checkpoint someone still reads stays, with the image it names.
     const kept = current !== undefined && (await retention.protects(current));
@@ -441,8 +475,9 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const { arena } = checkpoint;
     const lineage = unhex(await this.canonical(field));
     const nodes = new Nodes(this.ctx, field, new Paths());
-    const clock = Clock.decode(checkpoint.clock, lineage, []);
-    const leaves = await nodes.run(() => [...clock.context.trie().leaves()]);
+    const trie = ClockTrie.stored(new Uint8Array(checkpoint.clock), nodes.paths);
+    await nodes.whole(trie);
+    const leaves = [...trie.leaves()];
     const facts: Fact[] = [];
     const contexts: Filed[] = [];
     const bodies = new Map<string, Uint8Array>();
@@ -597,6 +632,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       bytes: folded.bytes,
       effects: folded.effects,
       clock: folded.clock,
+      nodes: folded.nodes,
       arena: folded.arena,
     });
   }

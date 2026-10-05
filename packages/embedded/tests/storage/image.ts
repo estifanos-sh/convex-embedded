@@ -125,8 +125,7 @@ class Folded {
 
   static #nodes(tries: readonly ClockTrie[]): Uint8Array[] {
     const nodes = new Map<string, Uint8Array>();
-    for (const trie of tries)
-      for (const [key, body] of trie.fresh(() => false)) nodes.set(key, body);
+    for (const trie of tries) for (const [key, body] of trie.bodies()) nodes.set(key, body);
     return [...nodes.values()];
   }
 
@@ -340,9 +339,7 @@ test("a clock trie's stored form is the same bytes in both engines", async () =>
       stored([...leaves].map(([actor, { counter, height }]) => `${actor}:${counter}:${height}`)),
     ) as { summary: string; bodies: string[] };
     expect(rust.summary).toBe(hex(trie.summary));
-    expect(rust.bodies).toEqual(
-      [...trie.fresh(() => false)].map(([, body]) => hex(body)).toSorted(),
-    );
+    expect(rust.bodies).toEqual([...trie.bodies()].map(([, body]) => hex(body)).toSorted());
   }, settings(300));
 });
 

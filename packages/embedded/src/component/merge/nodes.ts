@@ -48,7 +48,7 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
     const rows = await Promise.all(wanted.map(async (key) => [key, await this.#row(key)] as const));
     for (const [key, row] of rows) {
       if (row === null) throw new Unanswerable();
-      this.paths.load(key, new Uint8Array(row.body));
+      this.paths.loadPage(key, new Uint8Array(row.body));
       this.#stored.add(key);
     }
   }
@@ -127,7 +127,11 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
       if (leaf === undefined) continue;
       const base = await this.#base(leaf);
       if (base === undefined) continue;
-      await this.comparison(current, base);
+      for (let round = 0; round < ROUNDS; round += 1) {
+        const keys = current.unloadedChanges(base);
+        if (keys.length === 0) break;
+        await this.load(keys);
+      }
       const changes = await this.run(() => current.changes(base, limit));
       if (changes === undefined || (best !== undefined && changes.length >= limit)) continue;
       limit = changes.length;
@@ -160,6 +164,25 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
     return await this.run(() => cut.with(leaf));
   }
 
+  /** The branches `trie` holds that are not known stored, each with its key, unfiled. */
+  async fresh(trie: ClockTrie): Promise<{ key: string; body: ArrayBuffer }[]> {
+    // A page gathers the bodies of what it holds, which a trie built over stored summaries loads.
+    const pages = await this.run(() => [...trie.fresh((each) => this.#stored.has(each))]);
+    return pages.map(([key, body]) => ({ key, body: body.slice().buffer }));
+  }
+
+  /** File `bodies`, each under its key unless one is filed there already: they are the same. */
+  async file(
+    this: Nodes<MutationCtx>,
+    bodies: readonly { key: string; body: ArrayBuffer }[],
+  ): Promise<void> {
+    for (const { key, body } of bodies) {
+      this.#stored.add(key);
+      if ((await this.#row(key)) !== null) continue;
+      await this.#ctx.db.insert("clockNodes", { fieldId: this.#field._id, key, body });
+    }
+  }
+
   /**
    * File every branch `trie` holds that is not stored, so it reads back by its summary. Content
    * addressed: a body another writer filed under the same key is the same body, so it is kept.
@@ -167,14 +190,10 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
    */
   async write(this: Nodes<MutationCtx>, trie: ClockTrie): Promise<number> {
     let written = 0;
-    for (const [key, body] of trie.fresh((each) => this.#stored.has(each))) {
+    for (const { key, body } of await this.fresh(trie)) {
       this.#stored.add(key);
       if ((await this.#row(key)) !== null) continue;
-      await this.#ctx.db.insert("clockNodes", {
-        fieldId: this.#field._id,
-        key,
-        body: body.slice().buffer,
-      });
+      await this.#ctx.db.insert("clockNodes", { fieldId: this.#field._id, key, body });
       written += 1;
     }
     return written;

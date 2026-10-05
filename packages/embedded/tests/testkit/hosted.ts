@@ -282,6 +282,7 @@ export class Host {
       bytes: folded.bytes,
       effects: folded.effects,
       clock: folded.clock,
+      nodes: folded.nodes,
       arena: folded.arena,
     };
   }

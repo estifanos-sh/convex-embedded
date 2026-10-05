@@ -13,7 +13,6 @@ import { Nodes } from "./nodes";
 import { hex, unhex } from "../../merge/identity";
 import type { Operation } from "../../merge/model";
 import { encodeAuthored } from "../../merge/operation";
-import { record } from "../../lib/record";
 import { scalarKey } from "../../merge/state";
 import { Frame, ROOT, operationText } from "../../merge/frame";
 import { Finding, Tree, type TreeRead, type TreeUpdate } from "./tree";
@@ -24,18 +23,6 @@ import { Order, Unindexable } from "./order";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { hostedError } from "../../lib/error";
 import { inadmissible } from "../../merge/inadmissible";
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-/** One clock leaf as the clock stores it: three strings, or `undefined`. */
-const leaf = (value: unknown): readonly [string, string, string] | undefined => {
-  if (!Array.isArray(value) || value.length !== 3) return undefined;
-  const [actor, counter, digest]: unknown[] = value;
-  return typeof actor === "string" && typeof counter === "string" && typeof digest === "string"
-    ? [actor, counter, digest]
-    : undefined;
-};
 
 /** One frame placed: the height its witness resolved to and the context it rebuilt. */
 export interface Placement {
@@ -280,19 +267,9 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return frame.group.operations.reduce((total, operation) => total + Order.work(operation), 0);
   }
 
-  /** The causal page: the clock's leaves in actor order beside the root they digest to. */
+  /** The causal page: the summary of the field's clock trie, which files every branch beneath. */
   static causal(clock: ArrayBuffer): { digest: string; bytes: ArrayBuffer } {
-    const parsed = record(JSON.parse(decoder.decode(clock)));
-    const root = parsed?.root;
-    const stored: unknown[] | undefined = Array.isArray(parsed?.leaves) ? parsed.leaves : undefined;
-    const leaves = (stored ?? []).map(leaf).filter((each) => each !== undefined);
-    if (typeof root !== "string" || stored === undefined || leaves.length !== stored.length) {
-      throw hostedError("EMBEDDED_INVARIANT", "A stored clock is not a root and its leaves.");
-    }
-    const bytes = encoder.encode(
-      JSON.stringify([root, leaves.toSorted(([left], [right]) => (left < right ? -1 : 1))]),
-    );
-    return { digest: Tree.digest(bytes), bytes: bytes.slice().buffer };
+    return { digest: Tree.digest(new Uint8Array(clock)), bytes: clock };
   }
 
   /**

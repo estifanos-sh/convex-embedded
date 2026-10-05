@@ -1,5 +1,8 @@
 import { expect, test, vi } from "vitest";
 
+import { api } from "../../src/component/_generated/api";
+import { Editor } from "../../src/merge/editor";
+
 import { bytesHash } from "../../src/lib/hash";
 import { Clock, MAX_CHANGES } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
@@ -134,12 +137,58 @@ test("a witness at its change bound is admitted within one transaction", async (
     const batch = effects.slice(start, start + 128);
     expect((await host.push(batch)).result.outcome).toBe("applied");
   }
+  // Folded whole, so the field's clock is read back from its stored pages alone.
+  await host.fold(at);
   for (const effect of effects) devices.adopt(effect);
   const { result, cost } = await host.push([await devices.author(actor(MAX_CHANGES), 0n)]);
   console.info(`a ${MAX_CHANGES}-change witness: ${JSON.stringify(cost)}`);
   expect(result.outcome).toBe("applied");
   expect(cost.documentsRead).toBeLessThanOrEqual(3 * MAX_CHANGES);
   expect(cost.documentsWritten).toBeLessThanOrEqual(2 * MAX_CHANGES);
+  within(cost);
+});
+
+/** Convex's per-transaction limits, as convex-test enforces them. */
+const LIMITS: Cost = {
+  queries: 4_096,
+  documentsRead: 32_000,
+  bytesRead: 16 * 1024 * 1024,
+  documentsWritten: 16_000,
+  bytesWritten: 16 * 1024 * 1024,
+};
+
+/** A transaction at the change bound fits every limit with half of it to spare. */
+function within(cost: Cost): void {
+  for (const key of Object.keys(LIMITS) as (keyof Cost)[])
+    expect(cost[key], key).toBeLessThanOrEqual(LIMITS[key] / 2);
+}
+
+/**
+ * A hosted edit on a field whose clock is a folded antichain at the change bound authors on the
+ * highest group within one transaction, every limit to spare: its witness walks the clock's pages,
+ * never its branches one at a time.
+ */
+test("a hosted edit at the change bound fits a transaction", async () => {
+  const { host } = await antichain(MAX_CHANGES + 1);
+  const { cost } = await host.measure(async (ctx) => {
+    const request = { ...at, kind: "doc" as const };
+    const writer = await ctx.runQuery(api.protocol.writer, request);
+    const editor = new Editor("doc", {
+      open: async () => ({
+        group: new Uint8Array(writer.group),
+        scope: { lineage: new Uint8Array(writer.lineage) },
+      }),
+      read: () => Promise.reject(new Error("this edit reads nothing")),
+    });
+    await editor.assign({ key: "k", value: 1 });
+    return await ctx.runMutation(api.protocol.edit, {
+      ...request,
+      plan: editor.plan(),
+      group: writer.group,
+    });
+  });
+  console.info(`a hosted edit at the change bound: ${JSON.stringify(cost)}`);
+  within(cost);
 });
 
 /**
@@ -157,6 +206,8 @@ async function antichain(heads: number) {
     const batch = effects.slice(start, start + 128);
     expect((await host.push(batch)).result.outcome).toBe("applied");
   }
+  // Folded whole, so the field's clock is read back from its stored pages alone.
+  await host.fold(at);
   for (const effect of effects) devices.adopt(effect);
   return { host, devices };
 }

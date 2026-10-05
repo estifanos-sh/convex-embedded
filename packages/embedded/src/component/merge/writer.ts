@@ -17,7 +17,6 @@ import { Arena } from "./arena";
 import { View } from "./view";
 import { Materialized } from "../../merge/materialize";
 import { rich } from "../../merge/shape";
-import { Paths } from "../../merge/clock";
 import { Nodes } from "./nodes";
 
 type At = { table: string; rowId: string; field: string; kind: MergeKind };
@@ -93,7 +92,7 @@ export class Writer {
       operations,
       next.found === null
         ? undefined
-        : await new Nodes(this.ctx, next.found, new Paths()).witness(next.clock, next.actor),
+        : await new Nodes(this.ctx, next.found, next.clock.paths).witness(next.clock, next.actor),
     );
     return { next, frame };
   }
@@ -223,7 +222,10 @@ export class Writer {
     const lineage = unhex(await this.#fields.canonical(found ?? at));
     const tail = found === null ? undefined : await this.#fields.tail(found);
     const clock = found === null ? new Clock(lineage) : await this.#fields.clock(found, tail);
-    const held = clock.context.trie().get(actor);
+    const held =
+      found === null
+        ? undefined
+        : await new Nodes(this.ctx, found, clock.paths).run(() => clock.context.trie().get(actor));
     const counter = held === undefined ? 0n : held.counter + 1n;
     return { found, actor, lineage, tail, clock, counter };
   }

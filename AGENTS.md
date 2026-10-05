@@ -969,7 +969,17 @@ commit, exactly as the arena stood then, with the same code at the cost of a liv
 versions superseded since (`tests/server/snapshot.ts`, counted at 1x and 10x of the history
 before it). Collection keeps the roots back to the newest one at or below the image floor, as the
 log is kept, and deletes the versions superseded at or before the oldest root it keeps, which no
-kept root reads, in the same bounded slices as the log. Its pages are keyed by tree position (a prefix of the key's hash bits),
+kept root reads, in the same bounded slices as the log. The field's clock (every actor's latest
+group and its height) is a trie stored as every context is, in `clockNodes` pages: a page holds a
+branch and the branches beneath it that split on the same four bits of actor, at most fifteen,
+filed under that branch's hash and checked node by node, so a walk loads a page where it would load
+a branch. A checkpoint keeps only the clock's summary, which the arena's causal page names, and a
+fold places each group as its actor's leaf by rewriting the pages on that actor's path, so the
+clock it reads and writes grows with the field's writers by a log factor (`tests/server/clock.ts`,
+at 96 and 960 writers). A walk loads what it opens a level of pages at a time, never a branch a
+round: admission at the 1,024-change witness bound spends about 1.4 queries a change, and a device
+push and a hosted edit there each fit a transaction with half of every limit to spare
+(`tests/server/writers.ts`, on a folded antichain). Its pages are keyed by tree position (a prefix of the key's hash bits),
 and a leaf splits while it holds more than `LEAF_ENTRIES` entries or `LEAF_BYTES` and merges into
 its parent once that fits, so the tree's shape and root are a function of the indexed set alone.
 Its directory is paged the same way: a node every `STRIDE` bits of position names the leaves and
