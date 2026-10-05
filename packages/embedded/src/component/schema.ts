@@ -201,10 +201,17 @@ export default defineSchema({
   /**
    * The field each actor is bound to: the first its effects landed in. Kept apart from the log,
    * which collection takes below a field's newest image, so a binding outlives its effects.
+   * `head` is the cursor of its newest effect, and `replicaId` the replica whose replay bound it
+   * (none for the deployment's hosted writer): what a merge witness judges a field's movement by.
    */
-  actors: defineTable({ actorId: v.string(), fieldId: v.id("fields") }).index("by_actorid", [
-    "actorId",
-  ]),
+  actors: defineTable({
+    actorId: v.string(),
+    fieldId: v.id("fields"),
+    head: v.commitTs(),
+    replicaId: v.optional(v.string()),
+  })
+    .index("by_actorid", ["actorId"])
+    .index("by_fieldid_and_head", ["fieldId", "head"]),
 
   /**
    * How far collection has taken a field's log: every effect at or below `through` may be gone,

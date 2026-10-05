@@ -735,8 +735,11 @@ ordinal, and the device binds those to their hosted ids and drops every row of i
 not make in the settling transaction; a row the run made beyond them is the deployment's, seeded
 by it as a hosted insert is, and reaches every device by sync (`tests/server/settlement.ts`,
 `crates/remote/tests/driver/insert.rs`). Collaborative fields merge and
-never conflict; a replay whose collaborative reads a foreign effect moved is `EMBEDDED_REBASE`
-and is sent again once the device holds what the deployment does. Mutations resolve locally;
+never conflict; a replay whose collaborative reads another replica's (or the deployment's) group
+moved is `EMBEDDED_REBASE` and is sent again once the device holds what the deployment does; the
+replica's own groups past its read never move it, judged from each actor's newest cursor at a cost
+bounded by the replica's own writers of the field, never by the log (`tests/server/witness.ts`).
+Mutations resolve locally;
 nothing waits on a verdict. When a write resolves, every subscribed watch it changed has already
 answered at or after it, and no answer read before it follows, on every runner: in process, and
 across a browser worker's leader and its followers (`tests/runtime/freshness.ts`). A write committed at any point before or during a remote's start, on

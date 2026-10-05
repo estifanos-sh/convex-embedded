@@ -1,5 +1,6 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
+import { ConvexError } from "convex/values";
 import { expect, test, vi } from "vitest";
 
 import { Arena } from "../../src/component/merge/arena";
@@ -11,8 +12,9 @@ import type { AuthoredOperation } from "../../src/merge/operation";
 import type { MergeKind } from "../../src/component/merge/engine";
 import { unhex } from "../../src/merge/identity";
 import { bytesHash } from "../../src/lib/hash";
-import { Host, type Address, type Cost, type MergeEffect } from "./hosted";
+import { Host, type Address, type Cost, type MergeEffect, type Witnesses } from "./hosted";
 import { settings } from "./merge/history";
+import { record } from "../../src/lib/record";
 
 export const BUCKETS = 64;
 const OPS = 250;
@@ -86,11 +88,31 @@ export class Writer {
   async push(
     host: Host,
     build: (id: (ordinal: number) => Uint8Array) => AuthoredOperation[],
+    replicaId?: string,
   ): Promise<{ frame: Frame; cost: Cost }> {
+    const pushed = await this.commit(host, build, [], replicaId);
+    expect(pushed.outcome).toBe("applied");
+    if (pushed.cost === undefined) throw new Error("an applied push has its cost");
+    return { frame: pushed.frame, cost: pushed.cost };
+  }
+
+  /** One group carried by a replay that witnesses `witnesses`, and the deployment's verdict. */
+  async commit(
+    host: Host,
+    build: (id: (ordinal: number) => Uint8Array) => AuthoredOperation[],
+    witnesses: Witnesses,
+    replicaId?: string,
+  ): Promise<{ frame: Frame; cost: Cost | undefined; outcome: string }> {
     const [effect, frame] = await this.#effect(build((ordinal) => this.id(ordinal)));
-    const pushed = await host.push([effect]);
-    expect(pushed.result.outcome).toBe("applied");
-    return { frame, cost: pushed.cost };
+    try {
+      const pushed = await host.push([effect], witnesses, replicaId);
+      return { frame, cost: pushed.cost, outcome: pushed.result.outcome };
+    } catch (error) {
+      if (error instanceof ConvexError && record(error.data)?.["code"] === "EMBEDDED_REBASE") {
+        return { frame, cost: undefined, outcome: "rebase" };
+      }
+      throw error;
+    }
   }
 }
 

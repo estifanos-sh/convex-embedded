@@ -183,15 +183,21 @@ async function seeded({ kind, history }: Case) {
     const carried = await effect(carrier, group.bytes, kind, `seed:${index}`);
     const scoped = Frame.decode(new Uint8Array(carried.payload));
     engine.replay(carried.payload);
-    await effects.write(field, forged(carried), 0, [
-      {
-        groupId: group.group.id,
-        height: BigInt(index + 1),
-        known: knownOf(scoped),
-        root: scoped.root,
-        context: engine.cut(group.group.id) ?? new Context([]),
-      },
-    ]);
+    await effects.write(
+      field,
+      forged(carried),
+      0,
+      [
+        {
+          groupId: group.group.id,
+          height: BigInt(index + 1),
+          known: knownOf(scoped),
+          root: scoped.root,
+          context: engine.cut(group.group.id) ?? new Context([]),
+        },
+      ],
+      undefined,
+    );
   }
   await fields.checkpointWrite(field, {
     throughCursor: store.commitTs(),

@@ -358,6 +358,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     effect: MergeEffect,
     ordinal: number,
     groups: readonly Placed[],
+    replicaId: string | undefined,
   ): Promise<Id<"effects">> {
     const id = await this.ctx.db.insert("effects", {
       effectId: effect.effectId,
@@ -375,8 +376,19 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       ordinal,
     });
     // The seed actor authors every field's first group, so it binds to none.
-    if (effect.actorId !== SEED_ACTOR && (await this.#bound(effect.actorId)) === null) {
-      await this.ctx.db.insert("actors", { actorId: effect.actorId, fieldId: field._id });
+    if (effect.actorId !== SEED_ACTOR) {
+      const bound = await this.#bound(effect.actorId);
+      const head = this.ctx.db.vars.commitTs;
+      if (bound === null) {
+        await this.ctx.db.insert("actors", {
+          actorId: effect.actorId,
+          fieldId: field._id,
+          head,
+          ...(replicaId === undefined ? {} : { replicaId }),
+        });
+      } else {
+        await this.ctx.db.patch("actors", bound._id, { head });
+      }
     }
     await this.append(field, effect.effectId, groups, this.ctx.db.vars.commitTs);
     return id;
@@ -423,25 +435,19 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The actors of up to `limit` effects past `after`, read from their groups rather than their
-   * payloads; `undefined` when more effects than that follow. A group's actor is its id's prefix.
+   * Whether every group the field placed past `after` is `replicaId`'s own. Each actor's row keeps
+   * its newest group's cursor, newest first, so this reads the replica's own actors past `after`
+   * and at most one other, whatever the log holds past it.
    */
-  async actors(
-    field: Field,
-    after: bigint | undefined,
-    limit: number,
-  ): Promise<ReadonlySet<string> | undefined> {
-    const effects = new Set<string>();
-    const actors = new Set<string>();
-    const groups = this.ctx.db.query("groups").withIndex("by_fieldid_and_appendcursor", (q) => {
-      const range = q.eq("fieldId", field._id);
-      return after === undefined ? range.gte("appendCursor", 0n) : range.gt("appendCursor", after);
-    });
-    for await (const group of groups) {
-      effects.add(group.effectId);
-      if (effects.size > limit) return undefined;
-      actors.add(group.groupId.slice(0, group.groupId.indexOf(":")));
-    }
-    return actors;
+  async unmoved(field: Field, after: bigint | undefined, replicaId: string): Promise<boolean> {
+    const heads = this.ctx.db
+      .query("actors")
+      .withIndex("by_fieldid_and_head", (q) => {
+        const range = q.eq("fieldId", field._id);
+        return after === undefined ? range : range.gt("head", after);
+      })
+      .order("desc");
+    for await (const actor of heads) if (actor.replicaId !== replicaId) return false;
+    return true;
   }
 }

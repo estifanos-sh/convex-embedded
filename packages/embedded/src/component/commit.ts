@@ -45,7 +45,6 @@ type Target = { table: string; rowId: string };
 type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
 
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
-const MAX_WITNESS_TAIL = 256;
 const MAX_MERGE_WITNESSES = 8192;
 
 /** The frames an effect's payload carries, or none when it does not decode. */
@@ -135,11 +134,7 @@ export class Commit {
         );
       }
       const targets = request.changes.map(({ table, rowId }) => ({ table, rowId }));
-      await this.#witness(
-        new Set(request.merge.map((effect) => effect.actorId)),
-        request.witnesses,
-        targets,
-      );
+      await this.#witness(request.replicaId, request.witnesses, targets);
       await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
       const folds = new Map<Id<"fields">, { fieldId: Id<"fields"> }>();
       const ordinals = new Map<string, number>();
@@ -165,6 +160,7 @@ export class Commit {
           targets,
           (await fields.get(key)) ?? null,
           following,
+          request.replicaId,
         );
         fields.set(key, Promise.resolve(written.field));
         if (written.fold) folds.set(written.field._id, { fieldId: written.field._id });
@@ -223,6 +219,7 @@ export class Commit {
       [],
       next.found,
       new Set(),
+      undefined,
     );
     if (written.fold) {
       await this.ctx.scheduler.runAfter(0, internal.protocol.fold, {
@@ -313,11 +310,11 @@ export class Commit {
 
   /**
    * Refuse a commit whose witnesses no longer hold: a field advanced past what the replica read
-   * by an author other than the commit's own, or appeared where the replica
-   * saw none.
+   * by an actor another replica (or the deployment) authors as, or appeared where the replica saw
+   * none. The replica's own groups past its read were in the field its handler read.
    */
   async #witness(
-    authors: ReadonlySet<string>,
+    replicaId: string,
     witnesses: Witnesses,
     targets: readonly Target[],
   ): Promise<void> {
@@ -339,7 +336,7 @@ export class Commit {
       seen.add(key);
       const current = await this.#fields.read(witness);
       const active = current && !current.detached ? current : null;
-      const holds = active ? await this.#holds(active, witness.cursor, authors) : witness.genesis;
+      const holds = active ? await this.#holds(active, witness.cursor, replicaId) : witness.genesis;
       stale ||= !holds;
     }
     if (stale) {
@@ -351,18 +348,12 @@ export class Commit {
     }
   }
 
-  async #holds(
-    field: Field,
-    cursor: string | undefined,
-    authors: ReadonlySet<string>,
-  ): Promise<boolean> {
+  async #holds(field: Field, cursor: string | undefined, replicaId: string): Promise<boolean> {
     const floor = cursor === undefined ? undefined : Effects.decode(cursor);
     if (cursor !== undefined && floor === undefined) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge cursor is not a commit timestamp.");
     }
-    const actors = await this.#effects.actors(field, floor, MAX_WITNESS_TAIL);
-    if (actors === undefined) return false;
-    return [...actors].every((actor) => actor === SEED_ACTOR || authors.has(actor));
+    return await this.#effects.unmoved(field, floor, replicaId);
   }
 
   async #write(
@@ -372,6 +363,7 @@ export class Commit {
     targets: readonly Target[],
     found: Field | null,
     following: ReadonlySet<string>,
+    replicaId: string | undefined,
   ): Promise<{ fold: boolean; field: Field }> {
     // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
     if (effect.payload.byteLength === 0) throw inadmissible("truncated");
@@ -458,7 +450,7 @@ export class Commit {
       );
       if (!fits(value)) throw inadmissible("limitExceeded");
     }
-    await this.#effects.write(field, effect, ordinal, placement.groups);
+    await this.#effects.write(field, effect, ordinal, placement.groups, replicaId);
     await this.#fields.appended(field, effect.payload.byteLength);
     if (slots === "unrecorded")
       await this.ctx.db.patch("fields", field._id, { slotted: undefined });

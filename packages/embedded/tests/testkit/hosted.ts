@@ -28,6 +28,9 @@ export type Cost = {
 };
 export type Address = { table: string; rowId: string; field: string };
 export type FoldWrite = FunctionArgs<typeof internal.protocol.foldWrite>;
+/** The replica a request names unless it names another. */
+const REPLICA = "0123456789abcdef0123456789abcdef";
+
 export type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
 
 const modules = {
@@ -69,7 +72,7 @@ export class Host {
       };
     },
   });
-  #sequence = 0n;
+  readonly #sequences = new Map<string, bigint>();
   /** Carries each unscoped payload to the field it is pushed to, in the order it is pushed. */
   readonly #carrier = new Carrier();
 
@@ -119,22 +122,30 @@ export class Host {
     });
   }
 
-  async request(effects: readonly MergeEffect[], witnesses: Witnesses = []): Promise<Request> {
+  async request(
+    effects: readonly MergeEffect[],
+    witnesses: Witnesses = [],
+    replicaId = REPLICA,
+  ): Promise<Request> {
     // In order: a carried payload's root resolves against the payloads carried before it.
     const merge: MergeEffect[] = [];
     for (const effect of effects) merge.push(await this.#scoped(effect));
-    this.#sequence += 1n;
-    const mutationId = `mutation-${this.#sequence}`;
+    const sequence = (this.#sequences.get(replicaId) ?? 0n) + 1n;
+    this.#sequences.set(replicaId, sequence);
+    const mutationId =
+      replicaId === REPLICA ? `mutation-${sequence}` : `${replicaId}:mutation-${sequence}`;
     return {
       kind: "apply",
-      replicaId: "0123456789abcdef0123456789abcdef",
-      commitSeq: this.#sequence,
-      consumedSeq: this.#sequence - 1n,
+      replicaId,
+      commitSeq: sequence,
+      consumedSeq: sequence - 1n,
       replayId: mutationId,
       fingerprint: await hashValue({ mutationId }),
       logicalFingerprint: await hashValue({ mutationId }),
       runtime,
-      tokenHash: await hashValue({ token: Number(this.#sequence) }),
+      tokenHash: await hashValue({
+        token: replicaId === REPLICA ? Number(sequence) : mutationId,
+      }),
       changes: [],
       witnesses,
       settlement: {
@@ -149,8 +160,8 @@ export class Host {
     };
   }
 
-  async push(effects: readonly MergeEffect[], witnesses: Witnesses = []) {
-    const request = await this.request(effects, witnesses);
+  async push(effects: readonly MergeEffect[], witnesses: Witnesses = [], replicaId = REPLICA) {
+    const request = await this.request(effects, witnesses, replicaId);
     return await this.measure((ctx) => ctx.runMutation(api.protocol.commit, { request }));
   }
 
