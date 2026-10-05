@@ -278,29 +278,20 @@ const messages = {
     args: { value: v.any() },
     handler: () => null,
   }),
-  queryConsumers: query({
-    args: { channel: v.string() },
-    handler: async (ctx, args) => {
-      const base = ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel));
-      const count = await ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .count();
+  consumers: query({
+    args: { channel: v.string(), n: v.number() },
+    handler: async (ctx, { channel, n }) => {
+      const base = () =>
+        ctx.db.query("messages").withIndex("by_channel", (q) => q.eq("channel", channel));
       const iterated: string[] = [];
-      for await (const message of base.limit(2)) {
-        iterated.push(message.body);
-      }
-      const page = await ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .paginate({ cursor: null, numItems: 2 });
+      for await (const message of base().limit(n)) iterated.push(message.body);
+      const page = n > 0 ? await base().paginate({ cursor: null, numItems: n }) : null;
       return {
-        count,
+        count: await base().count(),
+        taken: (await base().take(n)).map((message) => message.body),
         iterated,
-        page: page.page.map((message) => message.body),
-        isDone: page.isDone,
+        page: page?.page.map((message) => message.body) ?? null,
+        isDone: page?.isDone ?? null,
       };
     },
   }),
@@ -411,14 +402,9 @@ const messages = {
     },
   }),
   insertRich: mutation({
-    args: { bytes: v.bytes() },
+    args: { body: v.string(), meta: v.any(), bytes: v.bytes() },
     handler: async (ctx, args) => {
-      await ctx.db.insert("messages", {
-        channel: "rich",
-        body: "rich",
-        meta: { nested: ["a", 1, null] },
-        bytes: args.bytes,
-      });
+      await ctx.db.insert("messages", { channel: "rich", ...args });
     },
   }),
   countExistingViaRunQuery: mutation({
@@ -499,23 +485,6 @@ const messages = {
         .withIndex("by_channel", (q) => q.eq("channel", "c"))
         .take(1);
       return stillC.length;
-    },
-  }),
-  zeroLimitConsumers: query({
-    args: { channel: v.string() },
-    handler: async (ctx, args) => {
-      const base = ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel));
-      const taken = await base.take(0);
-      const limited: string[] = [];
-      for await (const message of ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .limit(0)) {
-        limited.push(message.body);
-      }
-      return { limited, taken };
     },
   }),
   fail: query({
@@ -1486,42 +1455,57 @@ describe("runtime", () => {
     return { name: "no throw", dom: false };
   };
 
-  test("deterministic Date.now stays an integer when the store clock has a fractional tick", async () => {
+  test("deterministic Date.now is the store clock's whole milliseconds, and the real one returns", async () => {
     const realNow = Date.now;
-    const now = await withEntropy(1_790_170_756_004.0156, "fractional-clock", () => Date.now());
-    expect(now).toBe(1_790_170_756_004);
-    expect(Date.now).toBe(realNow);
+    await hegel.testAsync(async (tc) => {
+      const whole = tc.draw(gs.integers({ minValue: 0, maxValue: 2 ** 41 }));
+      const fraction = tc.draw(gs.integers({ minValue: 0, maxValue: 1023 })) / 1024;
+      expect(await withEntropy(whole + fraction, "clock", () => Date.now())).toBe(whole);
+      expect(Date.now).toBe(realNow);
+    }, settings(50));
   });
 
-  test("rejects non-integer getRandomValues views with the platform error", async () => {
-    const platform = platformFillError(new Float64Array(2));
-    expect(platform).toEqual({ name: "TypeMismatchError", dom: true });
-    const shimmed = await withEntropy(1, "guard-seed", () =>
-      platformFillError(new Float64Array(2)),
-    );
-    expect(shimmed).toEqual(platform);
-    expect(
-      await withEntropy(1, "guard-seed", () => platformFillError(new Float32Array(2))),
-    ).toEqual(platform);
-    expect(
-      await withEntropy(1, "guard-seed", () => platformFillError(new DataView(new ArrayBuffer(8)))),
-    ).toEqual(platform);
-  });
-
-  test("rejects getRandomValues views over 65536 bytes with the platform error", async () => {
-    const platform = platformFillError(new Uint8Array(65_537));
-    expect(platform).toEqual({ name: "QuotaExceededError", dom: true });
-    const shimmed = await withEntropy(1, "guard-seed", () =>
-      platformFillError(new Uint8Array(65_537)),
-    );
-    expect(shimmed).toEqual(platform);
-    const drawn = await withEntropy(1, "guard-seed", () => {
-      expect(platformFillError(new Uint8Array(65_536))).toEqual({ name: "no throw", dom: false });
-      return Math.random();
-    });
-    const reference = seedEntropy("guard-seed");
-    reference.fill(new Uint8Array(65_536));
-    expect(drawn).toBe(reference.random());
+  /**
+   * The shimmed `getRandomValues` throws exactly what the platform throws (a view that is not an
+   * integer array, or one past 65,536 bytes), and otherwise fills the view from the seeded stream,
+   * byte for byte what the stream's own fill writes, and leaves it where the stream continues.
+   */
+  test("a shimmed getRandomValues refuses what the platform refuses and draws the seeded stream", async () => {
+    const views = {
+      Uint8Array: (length: number) => new Uint8Array(length),
+      Int16Array: (length: number) => new Int16Array(length),
+      Uint32Array: (length: number) => new Uint32Array(length),
+      BigInt64Array: (length: number) => new BigInt64Array(length),
+      Float32Array: (length: number) => new Float32Array(length),
+      Float64Array: (length: number) => new Float64Array(length),
+      DataView: (length: number) => new DataView(new ArrayBuffer(length)),
+    } as const;
+    await hegel.testAsync(async (tc) => {
+      const kind = tc.draw(gs.sampledFrom(Object.keys(views) as (keyof typeof views)[]));
+      const bytes = tc.draw(
+        gs.oneOf(
+          gs.integers({ minValue: 0, maxValue: 64 }),
+          gs.integers({ minValue: 65_528, maxValue: 65_544 }),
+        ),
+      );
+      const length = kind === "Uint8Array" || kind === "DataView" ? bytes : Math.floor(bytes / 8);
+      const platform = platformFillError(views[kind](length));
+      const seed = tc.draw(gs.text({ maxSize: 8 }));
+      const view = views[kind](length);
+      const drawn = await withEntropy(1, seed, () => ({
+        failure: platformFillError(view),
+        next: Math.random(),
+      }));
+      expect(drawn.failure).toEqual(platform);
+      if (platform.name !== "no throw") return;
+      const reference = seedEntropy(seed);
+      const expected = views[kind](length);
+      reference.fill(expected);
+      const raw = (bytesOf: ArrayBufferView) =>
+        Array.from(new Uint8Array(bytesOf.buffer, bytesOf.byteOffset, bytesOf.byteLength));
+      expect(raw(view)).toEqual(raw(expected));
+      expect(drawn.next).toBe(reference.random());
+    }, settings(60));
   });
 
   test(
@@ -2777,17 +2761,27 @@ describe("runtime", () => {
     await store.close();
   });
 
-  test("query count, limit, async iteration, and pagination execute", async () => {
-    const r = await runner("rt_query_consumers.db");
-    await r.mutation("messages:send", { channel: "q", body: "a" });
-    await r.mutation("messages:send", { channel: "q", body: "b" });
-    await r.mutation("messages:send", { channel: "q", body: "c" });
-    expect(await r.query("messages:queryConsumers", { channel: "q" })).toEqual({
-      count: 3,
-      isDone: false,
-      iterated: ["a", "b"],
-      page: ["a", "b"],
-    });
+  test("count, take, limit and a first page each answer the channel's rows in index order", async () => {
+    await hegel.testAsync(async (tc) => {
+      const bodies = tc.draw(gs.arrays(gs.text({ minSize: 1, maxSize: 4 }), { maxSize: 8 }));
+      const others = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+      const n = tc.draw(gs.integers({ minValue: 0, maxValue: 10 }));
+      const r = await runner("rt_query_consumers.db");
+      for (const [at, body] of bodies.entries()) {
+        await r.mutation("messages:send", { channel: "q", body });
+        if (at < others) await r.mutation("messages:send", { channel: "other", body });
+      }
+      const first = bodies.slice(0, n);
+      expect(await r.query("messages:consumers", { channel: "q", n })).toEqual({
+        count: bodies.length,
+        taken: first,
+        iterated: first,
+        page: n > 0 ? first : null,
+        // A page that fills `numItems` is not done: the page after it answers the end.
+        isDone: n > 0 ? n > bodies.length : null,
+      });
+    }, settings(12));
+    const r = await runner("rt_query_take_negative.db");
     await expect(r.query("messages:invalidTake", {})).rejects.toThrow("take");
   });
 
@@ -2806,26 +2800,44 @@ describe("runtime", () => {
     }).toThrow(TypeError);
   });
 
-  test("Convex filter builder composes boolean and comparison expressions", async () => {
-    const r = await runner("rt_filter_composed.db");
-    await r.mutation("messages:send", { channel: "a", body: "keep" });
-    await r.mutation("messages:send", { channel: "a", body: "drop" });
-
-    expect(pluck(await r.query("messages:bodyAfterA", { body: "keep" }), "body")).toEqual(["keep"]);
-  });
-
-  test("Convex filter equality follows Convex values for objects and bytes", async () => {
-    const r = await runner("rt_filter_values.db");
-    const bytes = new Uint8Array([1, 2, 3]).buffer;
-    await r.mutation("messages:insertRich", { bytes });
-
-    const byObject = await r.query("messages:withMeta", {
-      meta: { nested: ["a", 1, null] },
-    });
-    expect(pluck(byObject, "body")).toEqual(["rich"]);
-
-    const byBytes = await r.query("messages:withBytes", { bytes });
-    expect(pluck(byBytes, "body")).toEqual(["rich"]);
+  test("a filter's equality follows Convex values, alone and composed with a comparison", async () => {
+    // Objects keep one key order, as `convexToJson` writes them, so equal values compare equal.
+    const leaf = gs.oneOf<unknown>(
+      gs.just(null),
+      gs.integers({ minValue: -3, maxValue: 3 }),
+      gs.sampledFrom(["a", "b", ""]),
+      gs.booleans(),
+    );
+    const meta = gs.oneOf<unknown>(
+      leaf,
+      gs.arrays(leaf, { maxSize: 3 }),
+      gs.tuples(leaf, leaf).map(([nested, other]: [unknown, unknown]) => ({ nested, other })),
+    );
+    const bytes = gs
+      .arrays(gs.integers({ minValue: 0, maxValue: 3 }), { maxSize: 3 })
+      .map((values: number[]) => Uint8Array.from(values).buffer);
+    const same = (left: unknown, right: unknown) =>
+      JSON.stringify(convexToJson(left as never)) === JSON.stringify(convexToJson(right as never));
+    await hegel.testAsync(async (tc) => {
+      const drawn = tc.draw(
+        gs.arrays(gs.tuples(gs.sampledFrom(["x", "y"]), meta, bytes), { minSize: 1, maxSize: 5 }),
+      );
+      const r = await runner("rt_filter_values.db");
+      for (const [body, value, data] of drawn)
+        await r.mutation("messages:insertRich", { body, meta: value, bytes: data });
+      const [body, value, data] = tc.draw(gs.sampledFrom(drawn));
+      const matching = (keep: (row: (typeof drawn)[number]) => boolean) =>
+        drawn.filter(keep).map(([kept]) => kept);
+      expect(pluck(await r.query("messages:bodyAfterA", { body }), "body")).toEqual(
+        matching(([kept]) => kept === body),
+      );
+      expect(pluck(await r.query("messages:withMeta", { meta: value }), "body")).toEqual(
+        matching(([, kept]) => same(kept, value)),
+      );
+      expect(pluck(await r.query("messages:withBytes", { bytes: data }), "body")).toEqual(
+        matching(([, , kept]) => same(kept, data)),
+      );
+    }, settings(20));
   });
 
   test("query initializer can be reused but chained queries are single-use", async () => {
@@ -2853,10 +2865,17 @@ describe("runtime", () => {
     );
   });
 
-  test("ctx.runQuery can execute another local query", async () => {
-    const r = await runner("rt_ctx_run_query.db");
-    await r.mutation("messages:send", { channel: "ctx", body: "x" });
-    expect(await r.mutation("messages:countExistingViaRunQuery", { channel: "ctx" })).toBe(1);
+  test("ctx.runQuery runs another local query over what the store holds", async () => {
+    await hegel.testAsync(async (tc) => {
+      const held = tc.draw(gs.integers({ minValue: 0, maxValue: 5 }));
+      const elsewhere = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+      const r = await runner("rt_ctx_run_query.db");
+      for (let at = 0; at < held; at += 1)
+        await r.mutation("messages:send", { channel: "ctx", body: `${at}` });
+      for (let at = 0; at < elsewhere; at += 1)
+        await r.mutation("messages:send", { channel: "other", body: `${at}` });
+      expect(await r.mutation("messages:countExistingViaRunQuery", { channel: "ctx" })).toBe(held);
+    }, settings(10));
   });
 
   test("ctx.runQuery revalidates mutated branded args", async () => {
@@ -2890,15 +2909,6 @@ describe("runtime", () => {
     const a = text(await r.mutation("messages:send", { channel: "c", body: "a" }));
     await r.mutation("messages:send", { channel: "c", body: "b" });
     expect(await r.mutation("messages:patchOutThenQuery", { id: a })).toBe(1);
-  });
-
-  test("zero take and limit do not emit rows", async () => {
-    const r = await runner("rt_zero_limits.db");
-    await r.mutation("messages:send", { channel: "zero", body: "x" });
-    expect(await r.query("messages:zeroLimitConsumers", { channel: "zero" })).toEqual({
-      limited: [],
-      taken: [],
-    });
   });
 
   test("paginate rejects zero items instead of emitting a row", async () => {

@@ -64,69 +64,76 @@ function recoveryLeader(runtime: Worker, onDead: (error: Error) => void = () => 
 describe("recovery lanes", () => {
   fakeTimers();
 
-  test("tells a wedge once the idle deadline passes with no progress", () => {
-    const { calls, recovery, timer } = recordingRecovery();
-
-    recovery.arm("pull");
-    timer.advance(RECOVERY_IDLE_MS - 1);
-    expect(calls).toEqual([]);
-    timer.advance(1);
-
-    expect(calls).toEqual(["reconnect"]);
-    expect(recovery.state.kind).toBe("armed");
-  });
-
-  test("progress resets the deadline for a held lane", () => {
-    const { calls, recovery, timer } = recordingRecovery();
-
-    recovery.arm("remote-start");
-    timer.advance(RECOVERY_IDLE_MS - 1_000);
-    recovery.progress("remote-start");
-    timer.advance(RECOVERY_IDLE_MS - 1_000);
-    expect(calls).toEqual([]);
-
-    timer.advance(1_000);
-    expect(calls).toEqual(["reconnect"]);
-  });
-
-  test("progress in one lane cannot mask another wedged lane", () => {
-    const { calls, errors, recovery, timer } = recordingRecovery();
-
-    recovery.arm("pull");
-    recovery.arm("remote-start");
-    timer.advance(RECOVERY_IDLE_MS - 1_000);
-    recovery.progress("remote-start");
-    timer.advance(1_000);
-
-    expect(calls).toEqual(["degraded", "dead"]);
-    expect(errors).toEqual(["embedded store instance wedged on pull lane"]);
-  });
-
-  test("a disarmed lane never fires and stops the poller when idle", () => {
-    const { calls, recovery, timer } = recordingRecovery();
-
-    const disarm = recovery.arm("wal-write");
-    expect(timer.activeIntervals).toBe(1);
-    disarm();
-    expect(timer.activeIntervals).toBe(0);
-    expect(recovery.state.kind).toBe("idle");
-    timer.advance(RECOVERY_IDLE_MS * 2);
-
-    expect(calls).toEqual([]);
-  });
-
-  test("a lane already held keeps its older deadline and its own disarm", () => {
-    const { calls, recovery, timer } = recordingRecovery();
-
-    const first = recovery.arm("pull");
-    timer.advance(RECOVERY_IDLE_MS / 2);
-    const second = recovery.arm("pull");
-    second();
-    timer.advance(RECOVERY_IDLE_MS / 2);
-    expect(calls).toEqual(["reconnect"]);
-
-    first();
-    expect(recovery.state.kind).toBe("idle");
+  /**
+   * Under any drawn arms, disarms, progress and seconds passing: no wedge is told while every held
+   * lane made progress (or was armed) within the idle deadline, a lane silent for it is told at the
+   * poll that finds it — the first of the lanes in order — as a reconnect when it is not the WAL
+   * lane and the transport was silent as long, else as a dead instance; and once no lane is held
+   * the poller stops. Arming a held lane keeps its older deadline, and only its own disarm drops it.
+   */
+  test("a lane is told a wedge exactly when it has been silent for the idle deadline", () => {
+    const lanes = ["pull", "remote-start", "wal-write"] as const;
+    type Lane = (typeof lanes)[number];
+    hegel.test((tc) => {
+      vi.useFakeTimers({
+        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"],
+      });
+      try {
+        const { calls, recovery, timer } = recordingRecovery();
+        const seconds = RECOVERY_IDLE_MS / 1_000;
+        let now = 0;
+        let transport = 0;
+        const held = new Map<Lane, { since: number; disarm: () => void }>();
+        const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 24 }));
+        for (let step = 0; step < steps; step += 1) {
+          const lane = tc.draw(gs.sampledFrom(lanes));
+          switch (tc.draw(gs.sampledFrom(["arm", "disarm", "progress", "wait"] as const))) {
+            case "arm": {
+              const disarm = recovery.arm(lane);
+              if (!held.has(lane)) held.set(lane, { since: now, disarm });
+              break;
+            }
+            case "disarm":
+              held.get(lane)?.disarm();
+              held.delete(lane);
+              if (held.size === 0) {
+                expect(timer.activeIntervals).toBe(0);
+                expect(recovery.state.kind).toBe("idle");
+              }
+              break;
+            case "progress": {
+              recovery.progress(lane);
+              transport = now;
+              const kept = held.get(lane);
+              if (kept !== undefined) kept.since = now;
+              break;
+            }
+            case "wait":
+              for (
+                let left = tc.draw(gs.integers({ minValue: 1, maxValue: seconds + 4 }));
+                left > 0;
+                left -= 1
+              ) {
+                timer.advance(1_000);
+                now += 1_000;
+                const wedged = lanes.find((name) => {
+                  const kept = held.get(name);
+                  return kept !== undefined && now - kept.since >= RECOVERY_IDLE_MS;
+                });
+                if (wedged === undefined) {
+                  expect(calls).toEqual([]);
+                  continue;
+                }
+                const reconnects = wedged !== "wal-write" && now - transport >= RECOVERY_IDLE_MS;
+                expect(calls).toEqual(reconnects ? ["reconnect"] : ["degraded", "dead"]);
+                return;
+              }
+          }
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    }, settings(300));
   });
 });
 

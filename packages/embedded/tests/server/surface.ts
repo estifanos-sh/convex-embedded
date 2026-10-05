@@ -1033,61 +1033,85 @@ describe("server surface", () => {
       authored,
     );
 
-  test("encodes a matched complete document and emits its RFC 6901 pointer", async () => {
-    const doc = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T" };
-    const { result, resultRows } = await skeletonOf({ data: { items: [doc] }, total: 42 }, [
-      { table: "documents", rowId: "documents:1", fields: doc },
-    ]);
-    expect(result).toEqual({ data: { items: [null] }, total: 42 });
-    expect(resultRows).toEqual([
-      { path: "/data/items/0", table: "documents", rowId: "documents:1" },
-    ]);
-  });
-
-  test("matches structurally equal documents by _id, not by shape", async () => {
-    const first = { _id: "documents:1", _creationTime: 5, title: "same" };
-    const second = { _id: "documents:2", _creationTime: 5, title: "same" };
-    const { result, resultRows } = await skeletonOf(
-      [first, second],
-      [
-        { table: "documents", rowId: "documents:1", fields: first },
-        { table: "documents", rowId: "documents:2", fields: second },
-      ],
-    );
-    expect(result).toEqual([null, null]);
-    expect(resultRows).toEqual([
-      { path: "/0", table: "documents", rowId: "documents:1" },
-      { path: "/1", table: "documents", rowId: "documents:2" },
-    ]);
-  });
-
-  test("ships a transformed scalar result verbatim with no matched rows", async () => {
-    const { result, resultRows } = await skeletonOf({ count: 42 }, []);
-    expect(result).toEqual({ count: 42 });
-    expect(resultRows).toEqual([]);
-  });
-
-  test("does not match a partial projection as a complete document", async () => {
-    const doc = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T", extra: "full" };
-    const projection = { _id: "documents:1", _creationTime: 1, title: "T" };
-    const { result, resultRows } = await skeletonOf({ items: [projection] }, [
-      { table: "documents", rowId: "documents:1", fields: doc },
-    ]);
-    expect(result).toEqual({ items: [projection] });
-    expect(resultRows).toEqual([]);
-  });
-
-  test("escapes RFC 6901 reserved characters in emitted pointers", async () => {
-    const slash = { _id: "documents:1", _creationTime: 1, title: "A" };
-    const tilde = { _id: "documents:2", _creationTime: 1, title: "B" };
-    const { resultRows } = await skeletonOf({ "a/b": slash, "c~d": tilde }, [
-      { table: "documents", rowId: "documents:1", fields: slash },
-      { table: "documents", rowId: "documents:2", fields: tilde },
-    ]);
-    expect(resultRows).toEqual([
-      { path: "/a~1b", table: "documents", rowId: "documents:1" },
-      { path: "/c~0d", table: "documents", rowId: "documents:2" },
-    ]);
+  /**
+   * A result's skeleton keeps every value as the handler returned it but each complete document a
+   * row the query read holds, matched by `_id` and fields, never by shape: that one becomes null
+   * and is named by its RFC 6901 pointer (`~` as `~0`, `/` as `~1`), in the order a walk of the
+   * result meets it. A partial projection, a scalar, and a hosted id string stay where they are.
+   */
+  test("a result's skeleton nulls each complete document it read, named by its pointer", async () => {
+    type Row = { readonly path: string; readonly table: string; readonly rowId: string };
+    type Node = { readonly value: unknown; readonly rows: (pointer: string) => Row[] };
+    await hegel.testAsync(async (tc) => {
+      const docs = Array.from(
+        { length: tc.draw(gs.integers({ minValue: 1, maxValue: 3 })) },
+        (_, index) => ({
+          _id: `documents:${index + 1}`,
+          _creationTime: tc.draw(gs.integers({ minValue: 1, maxValue: 3 })),
+          title: tc.draw(gs.sampledFrom(["same", "T", ""])),
+        }),
+      );
+      const keys = gs.sampledFrom(["a", "a/b", "c~d", "~1", "items"]);
+      const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
+      const node = (depth: number): Node => {
+        const kind = tc.draw(gs.integers({ minValue: 0, maxValue: depth > 0 ? 5 : 3 }));
+        if (kind === 0) {
+          const value = tc.draw(gs.oneOf<unknown>(gs.integers(), gs.just("documents:zzz")));
+          return { value, rows: () => [] };
+        }
+        if (kind === 1) {
+          const doc = tc.draw(gs.sampledFrom(docs));
+          return {
+            value: doc,
+            rows: (pointer) => [{ path: pointer, table: "documents", rowId: doc._id }],
+          };
+        }
+        if (kind === 2) {
+          const { title: _, ...projection } = tc.draw(gs.sampledFrom(docs));
+          return { value: projection, rows: () => [] };
+        }
+        if (kind === 3) return { value: null, rows: () => [] };
+        const children = Array.from(
+          { length: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })) },
+          () => node(depth - 1),
+        );
+        if (kind === 4) {
+          return {
+            value: children.map((child) => child.value),
+            rows: (pointer) =>
+              children.flatMap((child, index) => child.rows(`${pointer}/${index}`)),
+          };
+        }
+        const named = new Map(children.map((child) => [tc.draw(keys), child]));
+        return {
+          value: Object.fromEntries([...named].map(([key, child]) => [key, child.value])),
+          rows: (pointer) =>
+            [...named].flatMap(([key, child]) => child.rows(`${pointer}/${escape(key)}`)),
+        };
+      };
+      const root = node(3);
+      const expected = root.rows("");
+      const matched = new Set(expected.map((row) => row.path));
+      const nulled = (value: unknown, pointer: string): unknown =>
+        matched.has(pointer)
+          ? null
+          : Array.isArray(value)
+            ? value.map((item, index) => nulled(item, `${pointer}/${index}`))
+            : typeof value === "object" && value !== null
+              ? Object.fromEntries(
+                  Object.entries(value).map(([key, item]) => [
+                    key,
+                    nulled(item, `${pointer}/${escape(key)}`),
+                  ]),
+                )
+              : value;
+      const { result, resultRows } = await skeletonOf(
+        root.value,
+        docs.map((doc) => ({ table: "documents", rowId: doc._id, fields: doc })),
+      );
+      expect(resultRows).toEqual(expected);
+      expect(result).toEqual(nulled(root.value, ""));
+    }, settings(200));
   });
 
   test("fails an oversized encoded result with the member-page bound", async () => {
@@ -1096,15 +1120,6 @@ describe("server surface", () => {
     await expect(
       skeletonOf({ items }, [{ table: "documents", rowId: "documents:1", fields: doc }]),
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
-  });
-
-  test("keeps a hosted id in a transformed position without translation", async () => {
-    const doc = { _id: "documents:1", _creationTime: 1, title: "T" };
-    const { result, resultRows } = await skeletonOf({ latest: doc, pointer: "documents:zzz" }, [
-      { table: "documents", rowId: "documents:1", fields: doc },
-    ]);
-    expect(result).toEqual({ latest: null, pointer: "documents:zzz" });
-    expect(resultRows).toEqual([{ path: "/latest", table: "documents", rowId: "documents:1" }]);
   });
 
   const replayHarness = async (
@@ -2413,19 +2428,24 @@ describe("server surface", () => {
       },
     };
 
-    await expect(
-      invokePush(embedded, ctx, {
-        ...mutationPushRequest("documents:write", { title: "A" }),
-        replicaId: "0123456789ABCDEF0123456789ABCDEF",
-      }),
-    ).rejects.toThrow(/Replica ID/);
-    await expect(
-      invokePush(embedded, ctx, {
-        ...mutationPushRequest("documents:write", { title: "A" }),
-        replicaId: 7,
-      }),
-    ).rejects.toThrow(/Replica ID/);
-    expect(staged).toBe(0);
+    // A replica id is 32 lowercase hex digits; anything else is refused before anything runs.
+    const malformed = gs.oneOf<unknown>(
+      gs.integers(),
+      gs.text({ maxSize: 40 }).filter((id: string) => !/^[0-9a-f]{32}$/.test(id)),
+      gs
+        .text({ alphabet: "0123456789ABCDEF", minSize: 32, maxSize: 32 })
+        .filter((id: string) => /[A-F]/.test(id)),
+    );
+    await hegel.testAsync(async (tc) => {
+      const replicaId = tc.draw(malformed);
+      await expect(
+        invokePush(embedded, ctx, {
+          ...mutationPushRequest("documents:write", { title: "A" }),
+          replicaId,
+        }),
+      ).rejects.toThrow(/Replica ID/);
+      expect(staged).toBe(0);
+    }, settings(50));
   });
 
   test("derives the replay's fingerprints and request token itself and ignores the client value", async () => {
@@ -2585,11 +2605,10 @@ describe("server surface", () => {
       protocol: { commit, installation: {}, pull: componentPullReference },
     });
     const embedded = defineEmbedded({ component: pushComponent, schema });
-    const cases = [
-      { reason: "x".repeat(2_000), expected: "x".repeat(512) },
-      { reason: "", expected: undefined },
-    ];
-    for (const { reason, expected } of cases) {
+    // A reason is kept to its first 512 characters, and an empty one is left out.
+    await hegel.testAsync(async (tc) => {
+      const reason = "x".repeat(tc.draw(gs.integers({ minValue: 0, maxValue: 2_000 })));
+      const expected = reason === "" ? undefined : reason.slice(0, 512);
       let committed: Record<string, unknown> | undefined;
       const ctx = {
         auth: { getUserIdentity: async () => null },
@@ -2609,7 +2628,7 @@ describe("server surface", () => {
           : { code: "EMBEDDED_REJECTED", reason: expected };
       expect(at(response, "error")).toEqual(error);
       expect(committed).toMatchObject({ request: { kind: "failure", settlement: { error } } });
-    }
+    }, settings(30));
   });
 
   test("gates a pull by manifest placement, rejecting a non-replicated target before invoking it", async () => {

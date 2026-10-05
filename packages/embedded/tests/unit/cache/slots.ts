@@ -1,12 +1,22 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { afterEach, expect, test, vi } from "vitest";
 
 import * as encoding from "../../../src/lib/base64";
 import { ReadCache } from "../../../src/storage/cache";
 import { PENDING_COMMIT_TS } from "../../../src/storage/types";
-import type { CountSpec, DocPage, ReadSpec, StoredDoc } from "../../../src/storage/types";
+import type {
+  Bound,
+  ColValue,
+  CountSpec,
+  DocPage,
+  ReadSpec,
+  StoredDoc,
+} from "../../../src/storage/types";
 import { localIdForKey } from "../../testkit/id";
+import { settings } from "../../testkit/merge/history";
 import { embedded } from "../../testkit/schema";
 
 vi.mock("../../../src/lib/base64", async (original) => {
@@ -54,57 +64,98 @@ test("a page read is slotted, cached and reached by a write without JSON or base
   expect(encoding.base64).not.toHaveBeenCalled();
 });
 
+const columns: readonly ColValue[] = [
+  "1",
+  1,
+  1n,
+  0,
+  -0,
+  null,
+  undefined,
+  true,
+  false,
+  "true",
+  "a",
+  "a;sb",
+  "",
+  PENDING_COMMIT_TS,
+];
+
+function absent<T>(drawn: T): (tc: hegel.TestCase) => T | undefined {
+  return (tc) => (tc.draw(gs.booleans()) ? drawn : undefined);
+}
+
+function spec(tc: hegel.TestCase): ReadSpec {
+  const column = () => tc.draw(gs.sampledFrom([...columns]));
+  const flag = () => tc.draw(gs.sampledFrom([undefined, true, false]));
+  const bound = (): Bound =>
+    tc.draw(gs.booleans())
+      ? { kind: "eq", value: column() }
+      : {
+          kind: "range",
+          lower: column(),
+          lowerInclusive: flag(),
+          upper: column(),
+          upperInclusive: flag(),
+        };
+  const count = (most: number) => tc.draw(gs.integers({ minValue: 0, maxValue: most }));
+  return {
+    table: tc.draw(gs.sampledFrom(["issues", "issue"])),
+    order: tc.draw(gs.sampledFrom(["asc", "desc"] as const)),
+    index: absent(tc.draw(gs.sampledFrom(["by_team", "by_tea"])))(tc),
+    bounds: absent(Array.from({ length: count(2) }, bound))(tc),
+    pageSize: absent(tc.draw(gs.sampledFrom([1, 11])))(tc),
+    cursor: absent(tc.draw(gs.sampledFrom(["", "1", "u"])))(tc),
+    resumeAfterKey: absent(Array.from({ length: count(2) }, column))(tc),
+    merge: absent(
+      Array.from({ length: count(2) }, () => tc.draw(gs.sampledFrom(["body", "bo", "dy"]))),
+    )(tc),
+  };
+}
+
+/** Whether two parts agree: each leaf the same value (`-0` apart from `0`), a missing key as `undefined`. */
+function agree(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) && Array.isArray(right))
+    return left.length === right.length && left.every((part, at) => agree(part, right[at]));
+  if (
+    typeof left !== "object" ||
+    typeof right !== "object" ||
+    left === null ||
+    right === null ||
+    left === PENDING_COMMIT_TS ||
+    right === PENDING_COMMIT_TS ||
+    Array.isArray(left) ||
+    Array.isArray(right)
+  )
+    return false;
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  return [...keys].every((key) => agree(Reflect.get(left, key), Reflect.get(right, key)));
+}
+
+/** A copy of every part, each value left as it is: the commit timestamp placeholder is one instance. */
+function copy(read: ReadSpec): ReadSpec {
+  return {
+    ...read,
+    bounds: read.bounds?.map((bound) => ({ ...bound })),
+    resumeAfterKey: read.resumeAfterKey && [...read.resumeAfterKey],
+    merge: read.merge && [...read.merge],
+  };
+}
+
 test("reads share a slot exactly when every part of them agrees", () => {
   const cache = new ReadCache();
-  const base: ReadSpec = { table: "issues", order: "asc" };
-  const specs: ReadSpec[] = [
-    base,
-    { ...base, order: "desc" },
-    { ...base, table: "issue" },
-    { ...base, index: "by_team" },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: "1" }] },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: 1 }] },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: 1n }] },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: -0 }] },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: null }] },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: undefined }] },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: true }] },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: "true" }] },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: PENDING_COMMIT_TS }] },
-    {
-      ...base,
-      index: "by_team",
-      bounds: [
-        { kind: "eq", value: "a" },
-        { kind: "eq", value: "b" },
-      ],
-    },
-    { ...base, index: "by_team", bounds: [{ kind: "eq", value: "a;sb" }] },
-    { ...base, index: "by_team", bounds: [{ kind: "range", lower: "a" }] },
-    { ...base, index: "by_team", bounds: [{ kind: "range", upper: "a" }] },
-    { ...base, index: "by_team", bounds: [{ kind: "range", lower: "a", lowerInclusive: true }] },
-    { ...base, index: "by_team", bounds: [{ kind: "range", lower: "a", lowerInclusive: false }] },
-    { ...base, index: "by_team", bounds: [{ kind: "range", lower: "a", upper: "b" }] },
-    { ...base, pageSize: 1 },
-    { ...base, pageSize: 11 },
-    { ...base, cursor: "1" },
-    { ...base, cursor: "" },
-    { ...base, resumeAfterKey: [] },
-    { ...base, resumeAfterKey: ["1"] },
-    { ...base, resumeAfterKey: [1] },
-    { ...base, merge: [] },
-    { ...base, merge: ["body"] },
-    { ...base, merge: ["bo", "dy"] },
-    { ...base, cursor: "1", pageSize: 1 },
-  ];
-  const keys = specs.map((spec) => cache.pageSlot(spec).key);
-  expect(new Set(keys).size).toBe(specs.length);
-  expect(specs.map((spec) => cache.pageSlot(structuredClone(spec)).key)).toEqual(keys);
-  const counts: CountSpec[] = [
-    { table: "issues" },
-    { table: "issues", index: "by_team" },
-    { table: "issues", index: "by_team", bounds: [{ kind: "eq", value: "eng" }] },
-    { table: "issues", index: "by_team", bounds: [{ kind: "eq", value: "en" }] },
-  ];
-  expect(new Set(counts.map((spec) => cache.countSlot(spec).key)).size).toBe(counts.length);
+  hegel.test((tc) => {
+    const left = spec(tc);
+    const right = tc.draw(gs.booleans()) ? copy(left) : spec(tc);
+    expect(cache.pageSlot(left).key === cache.pageSlot(right).key).toBe(agree(left, right));
+    const counted = (read: ReadSpec): CountSpec => ({
+      table: read.table,
+      index: read.index,
+      bounds: read.bounds,
+    });
+    expect(cache.countSlot(counted(left)).key === cache.countSlot(counted(right)).key).toBe(
+      agree(counted(left), counted(right)),
+    );
+  }, settings(400));
 });

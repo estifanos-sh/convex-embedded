@@ -329,7 +329,7 @@ describe("current embedded client", () => {
     await client.close();
     await expect(client[handle].store.rows("messages", null)).rejects.toThrow("closed");
   });
-  test("an int64 argument is a bigint: a fraction, an integral float and NaN are refused", async () => {
+  test("an int64 argument is a bigint: any number, integral or not, is refused", async () => {
     const path = Scratch.path(`convex-embedded-int64-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
@@ -339,11 +339,15 @@ describe("current embedded client", () => {
     const count = makeFunctionReference<"mutation", { by: bigint }, bigint>("messages:count");
     try {
       await client.open();
-      expect(await client.mutation(count, { by: 2n })).toBe(3n);
-      for (const by of [2.5, 3, Number.NaN])
-        await expect(client.mutation(count, { by: forged<bigint>(by) })).rejects.toMatchObject({
+      // Any int64 round-trips as a bigint; any number, integral or not, is refused.
+      await hegel.testAsync(async (tc) => {
+        const by = tc.draw(gs.bigIntegers({ minValue: -(2n ** 63n), maxValue: 2n ** 63n - 2n }));
+        expect(await client.mutation(count, { by })).toBe(by + 1n);
+        const number = tc.draw(gs.oneOf(gs.floats(), gs.integers()));
+        await expect(client.mutation(count, { by: forged<bigint>(number) })).rejects.toMatchObject({
           code: "EMBEDDED_INVALID_ARGUMENT",
         });
+      }, settings(40));
     } finally {
       await client.close();
       rmSync(path, { force: true });

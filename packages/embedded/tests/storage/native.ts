@@ -12,7 +12,9 @@ import { FieldEngine } from "../../src/component/merge/engine";
 import { Frame } from "../../src/merge/frame";
 import {
   PENDING_COMMIT_TS,
+  type DocPage,
   type DocWrite,
+  type WriteBatch,
   type ResultEntry,
   type StoreSchema,
 } from "../../src/storage/types";
@@ -144,16 +146,6 @@ const rankSpec = {
   order: "asc" as const,
   pageSize: 2,
 };
-
-async function openRankedCache(path: string): Promise<Store<NativeStore>> {
-  const store = await open(tmp(path));
-  await store.setup(cacheSchema);
-  await store.commit({
-    deletes: [],
-    docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
-  });
-  return store;
-}
 
 async function commitRoot(
   store: Store<NativeStore>,
@@ -550,65 +542,86 @@ describe("native storage details", () => {
     await store.close();
   });
 
-  test("serves a cached page across a commit that inserts past its end", async () => {
-    const store = await openRankedCache("native_read_cache_retain_after.db");
+  /**
+   * The page cache never answers what the store no longer holds: after any drawn commit (an
+   * insert, a row's order key moved, a delete, or a delete beside an insert) a cached page reads
+   * the rows a store that never cached it reads, and is done only when that store's page is. A
+   * delete past a page's last row does not reach it, so it may still say more follows, as a page
+   * read before the delete did. And a page whose scan stopped short of the range's end is served
+   * from the cache, the same page, across an insert beyond its last row.
+   */
+  test("a cached page answers what a fresh store reads after any drawn commit", async () => {
+    await hegel.testAsync(async (tc) => {
+      const ranks = [
+        ...new Set(
+          tc.draw(
+            gs.arrays(gs.integers({ minValue: 0, maxValue: 20 }), { minSize: 1, maxSize: 6 }),
+          ),
+        ),
+      ];
+      const fresh = (taken: readonly number[]) =>
+        tc.draw(
+          gs
+            .integers({ minValue: 0, maxValue: 30 })
+            .filter((rank: number) => !taken.includes(rank)),
+        );
+      const order = tc.draw(gs.sampledFrom(["asc", "desc"] as const));
+      const spec = {
+        ...rankSpec,
+        order,
+        pageSize: tc.draw(gs.integers({ minValue: 1, maxValue: 4 })),
+      };
+      const rows = new Map(ranks.map((rank, at) => [`r${at}`, rank]));
+      const kind = tc.draw(gs.sampledFrom(["insert", "move", "delete", "replace"] as const));
+      const target = tc.draw(gs.sampledFrom([...rows.keys()]));
+      const inserted = kind === "insert" || kind === "replace" ? fresh(ranks) : undefined;
+      const commit: WriteBatch = { deletes: [], docWrites: [] };
+      if (inserted !== undefined) {
+        commit.docWrites.push(ranked("new", inserted));
+        commit.freshIds = [{ table: "ranked", id: "new" }];
+      }
+      if (kind === "move") {
+        const moved = fresh(ranks);
+        commit.docWrites.push(ranked(target, moved, rows.get(target)));
+        rows.set(target, moved);
+      }
+      if (kind === "delete" || kind === "replace") {
+        commit.deletes.push({ table: "ranked", id: target });
+        rows.delete(target);
+      }
+      if (inserted !== undefined) rows.set("new", inserted);
 
-    const page = await store.doc.page.read(rankSpec);
-    expect(page.docs.map((doc) => doc.rank)).toEqual([1, 2]);
-    expect(page.cursor).not.toBeNull();
+      const store = await open(tmp("native_read_cache_drawn.db"));
+      await store.setup(cacheSchema);
+      await store.commit({
+        deletes: [],
+        docWrites: ranks.map((rank, at) => ranked(`r${at}`, rank)),
+      });
+      const page = await store.doc.page.read(spec);
+      await store.commit(commit);
+      const reread = await store.doc.page.read(spec);
+      await store.close();
 
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r9", 9, 9)],
-      freshIds: [{ table: "ranked", id: "r9" }],
-    });
-    const served = await store.doc.page.read(rankSpec);
+      const uncached = await open(tmp("native_read_cache_fresh.db"));
+      await uncached.setup(cacheSchema);
+      await uncached.commit({
+        deletes: [],
+        docWrites: [...rows].map(([id, rank]) => ranked(id, rank)),
+      });
+      const expected = await uncached.doc.page.read(spec);
+      await uncached.close();
 
-    expect(served).toBe(page);
-
-    await store.close();
-  });
-
-  test("invalidates a page an inserted row lands inside", async () => {
-    const store = await openRankedCache("native_read_cache_retain_inside.db");
-    const page = await store.doc.page.read(rankSpec);
-
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r0", 0, 9)],
-      freshIds: [{ table: "ranked", id: "r0" }],
-    });
-    const reread = await store.doc.page.read(rankSpec);
-
-    expect(reread).not.toBe(page);
-    expect(reread.docs.map((doc) => doc.rank)).toEqual([0, 1]);
-
-    await store.close();
-  });
-
-  test("invalidates a page whose scan ended exactly at its own boundary", async () => {
-    const store = await open(tmp("native_read_cache_retain_exhausted.db"));
-    await store.setup(cacheSchema);
-    await store.commit({ deletes: [], docWrites: [ranked("r1", 1), ranked("r2", 2)] });
-
-    const page = await store.doc.page.read(rankSpec);
-    expect(page.docs.map((doc) => doc.rank)).toEqual([1, 2]);
-    expect(page.cursor).toBeNull();
-
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r9", 9, 9)],
-      freshIds: [{ table: "ranked", id: "r9" }],
-    });
-    const reread = await store.doc.page.read(rankSpec);
-
-    // The rows are unchanged; the cursor is not, and serving the cached `null` would tell the
-    // query layer the scan is over and drop the row that follows it.
-    expect(reread.docs.map((doc) => doc.rank)).toEqual([1, 2]);
-    expect(reread.cursor).not.toBeNull();
-
-    await store.close();
-  });
+      const ids = (read: DocPage) => read.docs.map((doc) => doc._id);
+      expect(ids(reread)).toEqual(ids(expected));
+      if (reread.cursor === null) expect(expected.cursor).toBeNull();
+      const last = page.docs.at(-1)?.rank;
+      const beyond =
+        inserted !== undefined &&
+        typeof last === "number" &&
+        (order === "asc" ? inserted > last : inserted < last);
+      if (kind === "insert" && page.cursor !== null && beyond) expect(reread).toBe(page);
+    }, settings(24));
+  }, 600_000);
 
   test("serves a short page whose bounds exclude the inserted row", async () => {
     const store = await open(tmp("native_read_cache_retain_bounds.db"));
@@ -661,79 +674,6 @@ describe("native storage details", () => {
 
     expect(reread).not.toBe(page);
     expect(reread.docs.map((doc) => doc._id)).toEqual(["a", "b"]);
-
-    await store.close();
-  });
-
-  test("serves a descending page across an insert that sorts below it", async () => {
-    const store = await openRankedCache("native_read_cache_retain_desc.db");
-
-    const spec = { ...rankSpec, order: "desc" as const };
-    const page = await store.doc.page.read(spec);
-    expect(page.docs.map((doc) => doc.rank)).toEqual([4, 3]);
-
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r0", 0, 9)],
-      freshIds: [{ table: "ranked", id: "r0" }],
-    });
-    const served = await store.doc.page.read(spec);
-
-    expect(served).toBe(page);
-
-    await store.close();
-  });
-
-  test("invalidates a descending page an insert sorts to the head of", async () => {
-    const store = await openRankedCache("native_read_cache_retain_desc_head.db");
-
-    const spec = { ...rankSpec, order: "desc" as const };
-    const page = await store.doc.page.read(spec);
-
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r9", 9, 9)],
-      freshIds: [{ table: "ranked", id: "r9" }],
-    });
-    const reread = await store.doc.page.read(spec);
-
-    expect(reread).not.toBe(page);
-    expect(reread.docs.map((doc) => doc.rank)).toEqual([9, 4]);
-
-    await store.close();
-  });
-
-  test("invalidates a page when an order key moves across its boundary either way", async () => {
-    const store = await openRankedCache("native_read_cache_retain_moved.db");
-
-    const outward = await store.doc.page.read(rankSpec);
-    expect(outward.docs.map((doc) => doc._id)).toEqual(["r1", "r2"]);
-    await store.commit({ deletes: [], docWrites: [{ ...ranked("r2", 9, 2) }] });
-    const afterOutward = await store.doc.page.read(rankSpec);
-    expect(afterOutward).not.toBe(outward);
-    expect(afterOutward.docs.map((doc) => doc._id)).toEqual(["r1", "r3"]);
-
-    await store.commit({ deletes: [], docWrites: [{ ...ranked("r4", 0, 4) }] });
-    const afterInward = await store.doc.page.read(rankSpec);
-    expect(afterInward).not.toBe(afterOutward);
-    expect(afterInward.docs.map((doc) => doc._id)).toEqual(["r4", "r1"]);
-
-    await store.close();
-  });
-
-  test("invalidates a page for a commit that deletes beside its insert", async () => {
-    const store = await openRankedCache("native_read_cache_retain_delete.db");
-    const page = await store.doc.page.read(rankSpec);
-
-    await store.commit({
-      deletes: [{ table: "ranked", id: "r1" }],
-      docWrites: [ranked("r9", 9, 9)],
-      freshIds: [{ table: "ranked", id: "r9" }],
-    });
-    const reread = await store.doc.page.read(rankSpec);
-
-    expect(reread).not.toBe(page);
-    expect(reread.docs.map((doc) => doc._id)).toEqual(["r2", "r3"]);
 
     await store.close();
   });
