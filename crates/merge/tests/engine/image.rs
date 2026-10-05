@@ -537,3 +537,77 @@ fn an_image_decodes_every_window_bound_and_count_it_spells() {
         );
     }
 }
+
+/// A group the engine already holds, withheld or applied, is not judged again when delivered
+/// again: delivery examines nothing and changes nothing.
+#[test]
+fn a_group_delivered_again_is_not_judged_again() {
+    Hegel::new(|tc: TestCase| {
+        let kind = tc.draw(gs::sampled_from(ROOTS.to_vec()).print_as_debug());
+        let frames = frames(&tc, kind);
+        let groups: Vec<_> = frames
+            .iter()
+            .map(|frame| decode_group(frame).expect("an authored frame decodes"))
+            .collect();
+        let mut engine = Engine::new(&root(kind))
+            .expect("an empty field")
+            .scoped([7; 32]);
+        let last = groups.last().expect("a drawn history authors a group");
+        engine.deliver(last).expect("a group delivers");
+        let examined = engine.groups_examined();
+        engine.deliver(last).expect("a held group delivers again");
+        assert_eq!(
+            engine.groups_examined(),
+            examined,
+            "a withheld group was judged again"
+        );
+        for group in &groups {
+            engine.deliver(group).expect("a group delivers");
+        }
+        let examined = engine.groups_examined();
+        let rendered = engine.observe();
+        for group in &groups {
+            engine
+                .deliver(group)
+                .expect("an applied group delivers again");
+        }
+        assert_eq!(
+            engine.groups_examined(),
+            examined,
+            "an applied group was judged again"
+        );
+        assert_eq!(engine.observe(), rendered);
+    })
+    .settings(history::settings(200))
+    .run();
+}
+
+/// An image drops the operation that published a container once a later assignment replaced it,
+/// keeping the container's create and contents: installed, the container is dormant, its owner
+/// path ends at the dropped publication, and the field renders and derives its changes as the
+/// history does.
+#[test]
+fn a_container_whose_publication_an_image_dropped_is_dormant() {
+    let frames: Vec<Vec<u8>> = History::new(ContainerKind::Map)
+        .scoped([7; 32])
+        .author(&[
+            Step(0, 0, vec![Edit(0, 0, 0, 0, 164), Edit(1, 0, 1, 0, 8)]),
+            Step(0, 0, vec![Edit(0, 0, 0, 0, 8)]),
+        ])
+        .into_iter()
+        .flatten()
+        .collect();
+    assert_eq!(frames.len(), 2, "both groups author");
+    let whole = replayed(ContainerKind::Map, &frames);
+    let published = decode_group(&frames[0]).expect("an authored frame decodes");
+    let image = whole.image_eliding(&carried(&frames), true, &[format!("{}:1", published.id)]);
+    let installed = Engine::install(&root(ContainerKind::Map), &image).expect("an image installs");
+    assert_eq!(installed.observe(), whole.observe());
+    let derived = |engine: &Engine| engine.changes().whole().map(|_| ());
+    assert_eq!(
+        derived(&installed),
+        Ok(()),
+        "a dormant container's owner path failed"
+    );
+    assert_eq!(derived(&whole), Ok(()));
+}

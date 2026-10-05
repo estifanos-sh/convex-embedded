@@ -199,3 +199,100 @@ fn a_delivered_group_derives_its_change_at_a_cost_independent_of_history() {
         );
     }
 }
+
+fn origin(group_id: &str) -> ChangeOrigin {
+    ChangeOrigin::Ordinary(OrdinaryOrigin {
+        source: OriginSource::Import,
+        group_kind: OrdinaryKindTag::Ordinary,
+        group_id: group_id.to_owned(),
+    })
+}
+
+/// A baseline with nothing delivered since derives no change; one whose delivery moves more tree
+/// nodes than the journal keeps derives a reset, never a partial list of what moved; and the
+/// journal, having dropped its oldest notes, still reads the next change exactly.
+#[test]
+fn a_tree_change_past_the_journal_is_a_reset() {
+    let mut history = History::new();
+    let insert = |parent: Option<String>, after: Option<String>, index: usize| {
+        move |id: String| Operation::TreeInsert {
+            id: id.clone(),
+            container_id: "tree".to_owned(),
+            node_id: id,
+            parent_node_id: parent,
+            after_position_id: after,
+            value: string(&index.to_string()),
+        }
+    };
+    let top = history.deliver(insert(None, None, 0));
+    let idle = history.engine.changes().whole().expect("baseline");
+    let items = history
+        .engine
+        .changes()
+        .since(&idle, origin("idle"), 1, None)
+        .expect("change");
+    assert!(
+        items.is_empty(),
+        "nothing delivered derived {} items",
+        items.len()
+    );
+    let mut anchor = None;
+    for index in 1..=9_000 {
+        anchor = Some(history.deliver(insert(Some(top.clone()), anchor.clone(), index)));
+    }
+    let group = history.next(|id| Operation::TreeRetract {
+        id,
+        container_id: "tree".to_owned(),
+        node_id: top.clone(),
+    });
+    let baseline = history
+        .engine
+        .changes()
+        .baseline(std::slice::from_ref(&group))
+        .expect("baseline");
+    let mut after = history.engine.clone();
+    after.deliver(&group).expect("delivery");
+    let items = after
+        .changes()
+        .since(&baseline, origin(&group.id), 2, None)
+        .expect("change");
+    assert!(
+        items
+            .iter()
+            .any(|item| matches!(item, merge::change::ChangeItem::Reset(_))),
+        "a change past the journal listed {} items and no reset",
+        items.len()
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, merge::change::ChangeItem::Tree(_))),
+        "a change past the journal listed part of what moved"
+    );
+    history.engine = after;
+    let group = history.next(insert(None, None, 9_001));
+    let baseline = history
+        .engine
+        .changes()
+        .baseline(std::slice::from_ref(&group))
+        .expect("baseline");
+    history.engine.deliver(&group).expect("delivery");
+    let items = history
+        .engine
+        .changes()
+        .since(&baseline, origin(&group.id), 3, None)
+        .expect("change");
+    let moved: Vec<&str> = items
+        .iter()
+        .filter_map(|item| match item {
+            merge::change::ChangeItem::Tree(change) => Some(change.node_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        moved.len(),
+        1,
+        "a change read past the journal's dropped notes listed {} nodes",
+        moved.len()
+    );
+}

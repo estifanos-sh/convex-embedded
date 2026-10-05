@@ -289,6 +289,13 @@ impl Engine {
     /// without marks or a tree, of plain values.
     #[must_use]
     pub fn image(&self, frames: &[&[u8]], learned: bool) -> Vec<u8> {
+        self.image_eliding(frames, learned, &[])
+    }
+
+    /// [`Self::image`] with the operations `elided` names (`actor:counter:ordinal`) left out of
+    /// their groups, as a fold drops what its slots no longer hold.
+    #[must_use]
+    pub fn image_eliding(&self, frames: &[&[u8]], learned: bool, elided: &[String]) -> Vec<u8> {
         let mut kept = Vec::new();
         let mut latest: Vec<([u8; 16], u64)> = Vec::new();
         for frame in frames {
@@ -305,7 +312,12 @@ impl Engine {
             }
             let mut id = actor.to_vec();
             id.extend_from_slice(&counter.to_be_bytes());
-            let operations = crate::wire::frame_operations(frame).expect("an authored frame");
+            let operations: Vec<(usize, &[u8])> = crate::wire::frame_operations(frame)
+                .expect("an authored frame")
+                .into_iter()
+                .enumerate()
+                .filter(|(ordinal, _)| !elided.contains(&format!("{}:{ordinal}", record.id)))
+                .collect();
             kept.push((record.height as u64, id, actor, counter, operations));
         }
         kept.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -358,8 +370,8 @@ impl Engine {
             out.extend_from_slice(id);
             crate::bytes::write_varint(*height, &mut out);
             crate::bytes::write_varint(operations.len() as u64, &mut out);
-            for (ordinal, operation) in operations.iter().enumerate() {
-                crate::bytes::write_varint(ordinal as u64, &mut out);
+            for (ordinal, operation) in operations {
+                crate::bytes::write_varint(*ordinal as u64, &mut out);
                 crate::bytes::write_varint(operation.len() as u64, &mut out);
                 out.extend_from_slice(operation);
                 out.push(0x00);

@@ -561,19 +561,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether the operation `id` (`actor:counter:ordinal`) belongs to a group below the cut of an
-    /// image this engine was installed from.
-    pub(crate) fn installed_below(&self, id: &str) -> bool {
-        let mut parts = id.split(':');
-        let (Some(actor), Some(counter)) = (parts.next(), parts.next()) else {
-            return false;
-        };
-        match (fold::actor_bytes(actor), counter.parse::<u64>()) {
-            (Some(actor), Ok(counter)) => self.context.installed(&actor, counter),
-            _ => false,
-        }
-    }
-
     /// What a replica standing on an image needs to resolve `group`'s witness, read off this
     /// engine's clock as one learned section (`image::Learned`): the fact of every group the
     /// witness names, the contexts they stood on and those tries' nodes, each once. A named group

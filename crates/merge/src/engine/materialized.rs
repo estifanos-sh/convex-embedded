@@ -368,7 +368,7 @@ impl<'a> Materialized<'a> {
         let KindState::Tree(state) = &slot.out else {
             unreachable!("the slot kind was checked")
         };
-        state.mark()
+        Some(state.mark())
     }
 
     /// The tree's entry changes since `mark`, as they were and as they are.

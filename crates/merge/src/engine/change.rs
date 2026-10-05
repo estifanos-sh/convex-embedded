@@ -1106,13 +1106,10 @@ fn owners(engine: &Engine, id: &str) -> Result<Vec<ChangeAddress>, String> {
     let mut current = id;
     let mut result = Vec::new();
     while let Some(create) = engine.creates.get(current) {
+        // An image keeps a container's create but elides the operation that published it once
+        // the slot no longer holds it: the container is dormant, and its path ends here.
         let Some(parent) = engine.op_container.get(&create.owner) else {
-            // An image keeps a container's create but elides the operation that published it once
-            // the slot no longer holds it: the container is dormant, and its path ends here.
-            if engine.installed_below(&create.owner) {
-                break;
-            }
-            return Err("container owner operation has no container".to_owned());
+            break;
         };
         let kind = engine
             .container(parent)

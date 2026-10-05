@@ -147,10 +147,6 @@ fn cycles_strays_and_concurrent_priorities_stay_incremental() {
             let height = index + 1 - mix.next(index.min(6) + 1);
             let actor = u8::try_from(1 + mix.next(3)).unwrap();
             state.add(&op_at(index, height, actor, operation));
-            assert!(
-                !state.membership.fallen,
-                "seed {seed} op {index} fell to the derived topology"
-            );
             agree(
                 &state,
                 &mix.nodes,
@@ -221,7 +217,6 @@ fn every_delivery_order_picks_the_same_placements() {
                 movement(id, node, Some(parent), None),
             ));
         }
-        assert!(!state.membership.fallen, "{order:?} fell");
         agree(&state, &nodes, &placements, &format!("{order:?}"));
         let entries: Vec<_> = state
             .derive_read()
@@ -294,7 +289,6 @@ fn work_per_edit_in_a_refusing_tree(writers: usize, nodes: usize) -> usize {
             movement(&format!("e:{edit}"), &node, Some(&parent), None),
         );
     }
-    assert!(!state.membership.fallen);
     let cycles = &state.membership.cycles;
     (cycles.searches + cycles.steps + cycles.demotions + cycles.rerun_nodes) / edits
 }
@@ -378,7 +372,6 @@ fn a_move_out_of_a_refused_cycle_unblocks_the_refused_placement() {
             placements.push((Some(above.clone()), node.clone()));
             above.clone_from(node);
         }
-        assert!(!state.membership.fallen, "depth {depth} fell");
         agree(&state, &nodes, &placements, &format!("depth {depth}"));
         let read = state.derive_read();
         let parent_of = |node: &str| {

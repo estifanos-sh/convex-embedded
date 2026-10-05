@@ -324,7 +324,6 @@ fn work_beside_cycles(nodes: usize, cycles: usize) -> (usize, merge::testkit::Cy
             .unwrap();
         black_box(view.get(&entry.production_node_id.unwrap()).unwrap());
         black_box(view.position(Some(&right), &format!("e:{edit}"), PositionAffinity::Left));
-        assert!(!state.membership.fallen);
     }
     let _ = setup;
     (spent(&state), state.membership.cycles.clone())
@@ -374,7 +373,6 @@ fn work_among_exhausted(exhausted: usize) -> usize {
         assert_eq!(entry.parent_node_id, None);
         black_box(view.get(&entry.production_node_id.unwrap()).unwrap());
     }
-    assert!(!state.membership.fallen);
     spent(&state)
 }
 

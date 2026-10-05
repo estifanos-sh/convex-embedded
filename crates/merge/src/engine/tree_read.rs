@@ -97,20 +97,6 @@ impl TreeRead {
             })
     }
 
-    pub(super) fn children(&self, parent: Option<&str>) -> &[usize] {
-        match parent {
-            Some(parent) => self.children.get(parent).map_or(&[][..], Vec::as_slice),
-            None => self.roots.as_slice(),
-        }
-    }
-
-    pub(super) fn entry(&self, index: usize) -> &MaterializedTreeEntry {
-        #[cfg(any(test, feature = "testkit"))]
-        self.visits
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        &self.entries[index]
-    }
-
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn position(
         &self,

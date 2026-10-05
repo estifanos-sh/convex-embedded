@@ -3,8 +3,7 @@
 //! While membership is incremental, every answer comes from the parent it names: a point read is
 //! one lookup, and a page or a position is a rank in that parent's ordered placements, so its
 //! cost follows the output rather than the parent's history. The top also lists, after its
-//! walked children, every node the cycle law left without a placement. Once membership has fallen
-//! to the derived topology, the whole-tree read answers.
+//! walked children, every node the cycle law left without a placement.
 
 use std::borrow::Cow;
 
@@ -23,12 +22,8 @@ impl<'a> TreeView<'a> {
     #[must_use]
     pub fn get(self, node: &crate::NodeId) -> Option<Cow<'a, MaterializedTreeEntry>> {
         let membership = &self.state.membership;
-        let entry = if membership.fallen {
-            self.state.read().get(node).map(Cow::Borrowed)
-        } else {
-            let node = *membership.production.get(node)?;
-            membership.records[node].entry.as_ref().map(Cow::Borrowed)
-        };
+        let node = *membership.production.get(node)?;
+        let entry = membership.records[node].entry.as_ref().map(Cow::Borrowed);
         #[cfg(any(test, feature = "testkit"))]
         self.state.returned(entry.is_some());
         entry
@@ -37,15 +32,6 @@ impl<'a> TreeView<'a> {
     #[must_use]
     pub fn list(self, parent: Option<&str>, start: usize) -> TreeList<'a> {
         let membership = &self.state.membership;
-        if membership.fallen {
-            let read = self.state.read();
-            return TreeList {
-                #[cfg(any(test, feature = "testkit"))]
-                state: self.state,
-                source: Source::Read(read, read.children(parent)),
-                next: start,
-            };
-        }
         let Some(parent) = membership
             .parent(parent)
             .filter(|parent| !membership.hidden(*parent))
@@ -89,9 +75,6 @@ impl<'a> TreeView<'a> {
         anchor: &str,
         affinity: PositionAffinity,
     ) -> Option<usize> {
-        if self.state.membership.fallen {
-            return self.state.read().position(parent, anchor, affinity);
-        }
         let membership = &self.state.membership;
         let parent = membership.parent(parent)?;
         let siblings = membership.siblings_of(parent)?;
@@ -133,7 +116,6 @@ pub struct TreeList<'a> {
 
 enum Source<'a> {
     Empty,
-    Read(&'a super::TreeRead, &'a [usize]),
     Live {
         state: &'a TreeState,
         walk: Option<(&'a Siblings, Cursor<'a, Placed>)>,
@@ -148,9 +130,6 @@ impl<'a> Iterator for TreeList<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         let entry = match &mut self.source {
             Source::Empty => None,
-            Source::Read(read, children) => children
-                .get(self.next)
-                .map(|index| Cow::Borrowed(read.entry(*index))),
             Source::Live {
                 state,
                 walk,
@@ -194,7 +173,6 @@ impl<'a> Iterator for TreeList<'a> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         let left = match &self.source {
             Source::Empty => 0,
-            Source::Read(_, children) => children.len().saturating_sub(self.next),
             Source::Live { left, .. } => *left,
         };
         (left, Some(left))

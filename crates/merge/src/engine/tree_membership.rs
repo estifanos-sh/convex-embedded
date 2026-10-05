@@ -13,15 +13,12 @@
 //! - otherwise the greedy is rerun over those trees, grown by any tree it joins.
 //!
 //! A placement whose anchor is not a placement under the same parent anchors nothing and renders
-//! nowhere, as the walk that never reaches it. What stays out of reach — an anchor its container's
-//! activity took out with placements after it, an insert taken out, a second insert of one node, a
-//! move before its node's insert — falls back to the derived topology until the next activity
-//! change rebuilds this.
+//! nowhere, as the walk that never reaches it.
 
 use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use super::super::order::{Chunk, Item, Order};
 use super::{after_of, CycleForest, MaterializedTreeEntry, OpRef, Operation, Priority};
@@ -33,10 +30,6 @@ const JOURNAL_MAX: usize = 8_192;
 #[derive(Default, Clone)]
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(in crate::engine) struct Membership {
-    pub fallen: bool,
-    /// Rebuild from the operations at the next chance: set when a visibility change may have
-    /// taken away what made this fall.
-    pub(super) retry: bool,
     /// Every node named so far, by id, as an index into `records`.
     pub(super) nodes: HashMap<String, usize>,
     pub(super) records: Vec<Node>,
@@ -48,8 +41,6 @@ pub(in crate::engine) struct Membership {
     pub(super) visible: HashSet<Arc<str>>,
     /// Insert operations whose node's rendering flipped since activation last asked.
     pub(super) moved: HashSet<Arc<str>>,
-    /// Once fallen, the rendered inserts the last derivation found.
-    pub(super) derived: OnceLock<HashSet<Arc<str>>>,
     /// Nodes by their wire identity, for a point read.
     pub(super) production: HashMap<crate::NodeId, usize>,
     /// Every reachable placement by the gap it names, highest priority first.
@@ -69,15 +60,14 @@ pub(in crate::engine) struct Membership {
     pub cycles: CycleWork,
 }
 
-/// Entry changes in the order they happened, numbered from `start`; a mark before `broken` was
-/// taken across a fall or a rebuild and cannot be answered.
+/// Entry changes in the order they happened, numbered from `start`; a mark before `start` fell
+/// out of the kept notes and cannot be answered.
 #[derive(Clone, Default)]
 pub(super) struct Journal {
     /// Shared by every copy of one engine's tree and no other, so a mark is only ever read
     /// against the journal it was taken from.
     lineage: Arc<()>,
     start: u64,
-    broken: u64,
     notes: Vec<(usize, Option<MaterializedTreeEntry>)>,
 }
 
@@ -100,29 +90,13 @@ impl Journal {
         }
     }
 
-    /// Start over at the current position: no mark before it is answered.
-    pub(super) fn restart(&mut self) {
-        let position = self.position();
-        self.notes.clear();
-        self.start = position;
-        self.broken = position;
-    }
-
-    pub(super) fn continue_from(&mut self, previous: &Self) {
-        let position = previous.position();
-        self.lineage = Arc::clone(&previous.lineage);
-        self.notes.clear();
-        self.start = position;
-        self.broken = position;
-    }
-
     /// The first note of each node since `mark`, or `None` when the journal no longer reaches it.
     pub(super) fn since(
         &self,
         mark: &Mark,
     ) -> Option<Vec<(usize, Option<&MaterializedTreeEntry>)>> {
         if !Arc::ptr_eq(&mark.lineage, &self.lineage)
-            || mark.at < self.start.max(self.broken)
+            || mark.at < self.start
             || mark.at > self.position()
         {
             return None;
@@ -335,25 +309,6 @@ impl Siblings {
         order.edit(label, |entries| entries.insert(at, placed), &mut index);
     }
 
-    fn remove(&mut self, id: &str) {
-        let Some((label, at, _)) = self.locate(id) else {
-            return;
-        };
-        let Self { order, locations } = self;
-        order.edit(
-            label,
-            |entries| {
-                entries.remove(at);
-            },
-            &mut |chunk: &Chunk<Placed>| {
-                for entry in &chunk.entries {
-                    locations.insert(Arc::clone(&entry.id), chunk.label);
-                }
-            },
-        );
-        locations.remove(id);
-    }
-
     fn show(&mut self, id: &str, visible: bool) {
         let Some((label, at, placed)) = self.locate(id) else {
             return;
@@ -383,21 +338,7 @@ impl Siblings {
 }
 
 impl Membership {
-    /// Leave the incremental answer for the derived one. The first derivation is diffed against
-    /// the last incremental state, so nothing that flipped in between goes unreported.
-    pub(super) fn fall(&mut self) {
-        if !self.fallen {
-            self.fallen = true;
-            self.derived = OnceLock::from(std::mem::take(&mut self.visible));
-            self.siblings = HashMap::default();
-            self.journal.restart();
-        }
-    }
-
     pub(super) fn add(&mut self, op: &OpRef) {
-        if self.fallen {
-            return;
-        }
         match op.operation() {
             Operation::TreeInsert {
                 node_id,
@@ -405,10 +346,6 @@ impl Membership {
                 ..
             } => {
                 let node = self.node(node_id);
-                if self.records[node].insert.is_some() {
-                    self.fall();
-                    return;
-                }
                 self.records[node].insert = Some(op.clone());
                 if let Some(production) = op.production_id() {
                     self.production
@@ -458,98 +395,6 @@ impl Membership {
                 }
             }
             _ => {}
-        }
-    }
-
-    /// Take back one operation a visibility change hid.
-    pub(super) fn remove(&mut self, op: &OpRef) {
-        if self.fallen {
-            self.retry = true;
-            return;
-        }
-        match op.operation() {
-            Operation::TreeRetract { node_id, .. } => {
-                let Some(&node) = self.nodes.get(node_id) else {
-                    return;
-                };
-                self.records[node].retracts -= 1;
-                if self.records[node].retracts == 0 {
-                    self.repaint(node);
-                    self.settle(node);
-                }
-            }
-            Operation::TreeMove { node_id, .. } => {
-                let Some(&node) = self.nodes.get(node_id) else {
-                    return;
-                };
-                let Some((parent, _)) = self.records[node].candidates.remove(&op.priority()) else {
-                    return;
-                };
-                if self.records[node].insert.is_none() {
-                    return;
-                }
-                let was = self.records[node].selected.as_ref() == Some(&op.priority());
-                if was {
-                    self.show(node, false);
-                    self.records[node].selected = None;
-                }
-                self.leave(op, parent);
-                if was || self.records[node].demoted {
-                    self.rerun(&[node]);
-                } else {
-                    self.refresh_demoted(node);
-                }
-            }
-            Operation::TreeInsert { node_id, .. } => {
-                let Some(&node) = self.nodes.get(node_id) else {
-                    return;
-                };
-                if self.records[node]
-                    .insert
-                    .as_ref()
-                    .is_none_or(|insert| insert.id() != op.id())
-                {
-                    self.fall();
-                    self.retry = true;
-                    return;
-                }
-                self.retire(node, op);
-            }
-            _ => {}
-        }
-    }
-
-    /// Take a node's insert back: it is no node until the insert returns, so none of its
-    /// placements is a candidate or anchors anything, and nodes placed under it are joined to it
-    /// by no edge.
-    fn retire(&mut self, node: usize, insert: &OpRef) {
-        self.note(node);
-        let carried = self.records[node].demoted_below;
-        let before = self.records[node].parent;
-        self.show(node, false);
-        self.carry(before, -isize::try_from(carried).expect("count fits"));
-        let placements: Vec<(Parent, OpRef)> =
-            self.records[node].candidates.values().cloned().collect();
-        for (parent, placement) in &placements {
-            self.leave(placement, *parent);
-        }
-        self.records[node].candidates.remove(&insert.priority());
-        self.records[node].selected = None;
-        self.records[node].insert = None;
-        if let Some(production) = insert.production_id() {
-            self.production
-                .remove(&crate::NodeId::from_operation(production));
-        }
-        self.link(node, Parent::Unplaced);
-        self.records[node].demoted = false;
-        self.records[node].demoted_below = 0;
-        self.settle(node);
-        let mut seeds: Vec<usize> = self.records[node].children.iter().copied().collect();
-        if let Parent::Node(parent) = before {
-            seeds.push(parent);
-        }
-        if !seeds.is_empty() {
-            self.rerun(&seeds);
         }
     }
 
@@ -637,50 +482,6 @@ impl Membership {
         );
     }
 
-    /// Take one placement out of its parent's walk: every placement reached only through it is
-    /// stranded on its anchor until that is reachable again.
-    fn leave(&mut self, op: &OpRef, parent: Parent) {
-        let id: Arc<str> = Arc::from(op.id());
-        if self.unreachable.remove(&id) {
-            if let Some(anchor) = after_of(op) {
-                if let Some(waiting) = self.stranded.get_mut(&(parent, Arc::from(anchor))) {
-                    waiting.retain(|(held, _)| held.id() != op.id());
-                }
-            }
-            return;
-        }
-        if self.placements.remove(op.id()).is_none() {
-            return;
-        }
-        let anchor = after_of(op).map(Arc::from);
-        if let Some(gap) = self.gaps.get_mut(&(parent, anchor)) {
-            gap.retain(|(_, held, _)| held.id() != op.id());
-        }
-        if let Some(siblings) = self.siblings.get_mut(&parent) {
-            siblings.remove(&id);
-        }
-        let mut pending = vec![id];
-        while let Some(anchor) = pending.pop() {
-            let Some(gap) = self.gaps.remove(&(parent, Some(Arc::clone(&anchor)))) else {
-                continue;
-            };
-            for (_, held, node) in gap {
-                let held_id: Arc<str> = Arc::from(held.id());
-                self.placements.remove(held.id());
-                if let Some(siblings) = self.siblings.get_mut(&parent) {
-                    siblings.remove(&held_id);
-                }
-                self.unreachable.insert(Arc::clone(&held_id));
-                self.stranded
-                    .entry((parent, Arc::clone(&anchor)))
-                    .or_default()
-                    .push((held.clone(), node));
-                self.settle(node);
-                pending.push(held_id);
-            }
-        }
-    }
-
     /// Let the cycle law settle `node` after a new candidate at `priority` under `parent`.
     fn settle_candidate(&mut self, node: usize, parent: Parent, priority: &Priority) {
         let beats = self.records[node]
@@ -765,7 +566,7 @@ impl Membership {
                 return false;
             }
             match self.records[cursor].parent {
-                Parent::Node(above) if self.records[above].insert.is_some() => cursor = above,
+                Parent::Node(above) => cursor = above,
                 _ => return false,
             }
         }
@@ -811,10 +612,6 @@ impl Membership {
                 }
                 Some((priority, None)) => {
                     self.adopt(node, Some(priority));
-                    return;
-                }
-                Some((_, Some(loser))) if self.unblocks(loser) => {
-                    self.rerun(&[node, loser]);
                     return;
                 }
                 Some((priority, Some(loser))) => {
@@ -1236,9 +1033,6 @@ impl Membership {
 
     /// Keep the node's entry as it stands, before a change that may move it.
     fn note(&mut self, node: usize) {
-        if self.fallen {
-            return;
-        }
         let entry = self.records[node].entry.clone();
         let journal = &mut self.journal;
         if journal.notes.len() == JOURNAL_MAX {

@@ -104,9 +104,6 @@ impl TreeState {
         }
         self.operations.insert(op.priority(), op.clone());
         self.rendered = OnceLock::new();
-        if self.recover() {
-            return;
-        }
         self.membership.add(op);
     }
 
@@ -116,17 +113,10 @@ impl TreeState {
 
     /// The priority of the placement `node` renders at, when it renders.
     fn selected(&self, node: &str) -> Option<Priority> {
-        if self.membership.fallen {
-            self.topology()
-                .placements
-                .get(node)
-                .map(|selected| selected.priority())
-        } else {
-            self.membership
-                .nodes
-                .get(node)
-                .and_then(|index| self.membership.records[*index].selected.clone())
-        }
+        self.membership
+            .nodes
+            .get(node)
+            .and_then(|index| self.membership.records[*index].selected.clone())
     }
 
     /// Whether a retraction took `node` out: its own, or one of an ancestor, which takes the
@@ -186,89 +176,14 @@ impl TreeState {
         })
     }
 
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    pub(super) fn remove(&mut self, op: &OpRef) {
-        if self.operations.remove(&op.priority()).is_some() {
-            let count = |counts: &mut crate::hash::PersistentMap<Arc<str>, usize>, node: &str| {
-                if let Some(count) = counts.get_mut(node) {
-                    *count = count.saturating_sub(1);
-                    if *count == 0 {
-                        counts.remove(node);
-                    }
-                }
-            };
-            match op.operation() {
-                Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
-                    if let Some(held) = self.nodes.get_mut(node_id.as_str()) {
-                        held.leave(op);
-                    }
-                    if matches!(op.operation(), Operation::TreeInsert { .. }) {
-                        count(&mut self.introduced, node_id);
-                    }
-                }
-                Operation::TreeRetract { node_id, .. } => count(&mut self.retracted, node_id),
-                _ => {}
-            }
-        }
-        self.rendered = OnceLock::new();
-        self.membership.remove(op);
-        self.recover();
-    }
-
-    /// Rebuild membership from every operation once a visibility change may have taken away
-    /// what made it fall; answers whether it rebuilt. Flips since the last report are carried
-    /// over, so activation misses nothing across the rebuild.
-    fn recover(&mut self) -> bool {
-        if !(self.membership.fallen && self.membership.retry) {
-            return false;
-        }
-        let reported = self
-            .membership
-            .derived
-            .take()
-            .unwrap_or_else(|| self.materialized());
-        let mut rebuilt = Membership::default();
-        for op in self.operations.values() {
-            rebuilt.add(op);
-        }
-        if rebuilt.fallen {
-            self.membership.derived = OnceLock::from(reported);
-            self.membership.retry = false;
-            return false;
-        }
-        rebuilt.moved = reported
-            .symmetric_difference(&rebuilt.visible)
-            .cloned()
-            .collect();
-        rebuilt.journal.continue_from(&self.membership.journal);
-        self.membership = rebuilt;
-        true
-    }
-
     /// Whether the insert `id` introduces a node that renders.
     pub(super) fn is_materialized(&self, id: &str) -> bool {
-        if !self.membership.fallen {
-            return self.membership.visible.contains(id);
-        }
-        self.membership
-            .derived
-            .get_or_init(|| self.materialized())
-            .contains(id)
+        self.membership.visible.contains(id)
     }
 
     /// The inserts whose rendering flipped since the last time activation asked.
     pub(super) fn take_moved(&mut self) -> HashSet<Arc<str>> {
-        if !self.membership.fallen {
-            return std::mem::take(&mut self.membership.moved);
-        }
-        let previous = self.membership.derived.take();
-        let current = self.materialized();
-        let moved = match previous {
-            Some(previous) => previous.symmetric_difference(&current).cloned().collect(),
-            None => current.iter().cloned().collect(),
-        };
-        self.membership.derived = OnceLock::from(current);
-        moved
+        std::mem::take(&mut self.membership.moved)
     }
 
     pub(super) fn observe(&self) -> Value {
@@ -318,25 +233,6 @@ impl TreeState {
         Value::Object(observed)
     }
 
-    /// A rendered node's value is live, so an insert that published a container reference owns
-    /// that container for as long as its node is visible: the ids of every such insert, from one
-    /// derivation of the topology. Activation asks about every owner in the tree at once, and a
-    /// topology per question would cost the tree its square.
-    fn materialized(&self) -> HashSet<Arc<str>> {
-        let topology = self.topology();
-        let mut ids = HashSet::default();
-        let mut pending = topology.roots;
-        while let Some(node) = pending.pop() {
-            if let Some(op) = topology.inserts.get(node) {
-                ids.insert(Arc::from(op.id()));
-            }
-            if let Some(children) = topology.children.get(node) {
-                pending.extend(children.iter().copied());
-            }
-        }
-        ids
-    }
-
     pub(super) fn entries(&self) -> Vec<MaterializedTreeEntry> {
         let entries = self.read().entries.clone();
         #[cfg(any(test, feature = "testkit"))]
@@ -345,18 +241,14 @@ impl TreeState {
         entries
     }
 
-    /// Where a change derivation starts reading this tree's journal: `None` while membership
-    /// has fallen, when only a copy of the entries answers.
-    pub(super) fn mark(&self) -> Option<Mark> {
-        (!self.membership.fallen).then(|| self.membership.journal.mark())
+    /// Where a change derivation starts reading this tree's journal.
+    pub(super) fn mark(&self) -> Mark {
+        self.membership.journal.mark()
     }
 
     /// Every node whose entry differs from what it was at `mark`, in id order, as it was and as
     /// it is; `None` when the journal no longer reaches `mark`.
     pub(super) fn changes_since(&self, mark: &Mark) -> Option<Vec<TreeChange>> {
-        if self.membership.fallen {
-            return None;
-        }
         let mut changes: Vec<_> = self
             .membership
             .journal
@@ -383,8 +275,7 @@ impl TreeState {
     }
 
     /// Every tree operation that holds no place: a move of a node retracted or never introduced,
-    /// and a placement the cycle law refused. Read off membership while it stands, else off the
-    /// derived topology, so the two agree with the component's layout either way.
+    /// and a placement the cycle law refused, read off membership.
     pub(super) fn discarded(&self) -> Vec<(&OpRef, Discard)> {
         let mut inserts = HashSet::<&str>::default();
         let mut removed = HashSet::<&str>::default();
@@ -399,16 +290,11 @@ impl TreeState {
                 _ => {}
             }
         }
-        let topology = self.membership.fallen.then(|| self.topology());
         let selected = |node: &str| -> Option<Option<Priority>> {
-            match &topology {
-                Some(topology) => Some(topology.placements.get(node).map(|op| op.priority())),
-                None => self
-                    .membership
-                    .nodes
-                    .get(node)
-                    .map(|index| self.membership.records[*index].selected.clone()),
-            }
+            self.membership
+                .nodes
+                .get(node)
+                .map(|index| self.membership.records[*index].selected.clone())
         };
         let mut discarded = Vec::new();
         for op in self.operations.values() {
