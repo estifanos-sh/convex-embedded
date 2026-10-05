@@ -126,3 +126,43 @@ pub(crate) fn frames(tc: &TestCase, kind: ContainerKind, lineage: [u8; 32]) -> V
         .flatten()
         .collect()
 }
+
+/// A drawn text history scoped to `lineage` whose edits insert and retract, never mark: a field a
+/// state image carries every operation of.
+pub(crate) fn text(tc: &TestCase, lineage: [u8; 32]) -> Vec<Vec<u8>> {
+    let drawn = tc.draw(
+        gs::vecs(tuples!(
+            gs::integers::<u8>(),
+            gs::integers::<u8>(),
+            gs::vecs(tuples!(
+                gs::integers::<u8>(),
+                gs::integers::<u8>(),
+                gs::integers::<u8>(),
+                gs::integers::<u8>(),
+            ))
+            .min_size(1)
+            .max_size(3),
+        ))
+        .min_size(1)
+        .max_size(10),
+    );
+    let steps: Vec<Step> = drawn
+        .into_iter()
+        .map(|(author, peer, edits)| {
+            Step(
+                author,
+                peer,
+                edits
+                    .into_iter()
+                    .map(|(action, a, b, value)| Edit(0, action % 2, a, b, value % 160))
+                    .collect(),
+            )
+        })
+        .collect();
+    History::new(ContainerKind::Text)
+        .scoped(lineage)
+        .author(&steps)
+        .into_iter()
+        .flatten()
+        .collect()
+}

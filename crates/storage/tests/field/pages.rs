@@ -5,7 +5,7 @@ use merge::engine::MaterializedTextScalar;
 use merge::protocol::{Container, ContainerKind, Group, Operation};
 use merge::Engine;
 
-use storage::testkit::field::{page_bytes, MergeField, PageDigest, PageStore, TextRoot};
+use storage::testkit::field::{page_bytes, page_runs, MergeField, PageDigest, PageStore, TextRoot};
 use storage::MergeFieldKind;
 
 /// Pages read and bytes returned since the counters were last taken.
@@ -41,6 +41,33 @@ fn project(engine: &Engine, container: &str, pages: &mut HashMap<PageDigest, Vec
     .expect("projection builds")
 }
 
+/// How many runs `scalars` form when each run is maximal: a scalar continues the one before it
+/// exactly when both belong to one insertion at consecutive offsets under the same marks.
+fn maximal_runs(scalars: &[MaterializedTextScalar]) -> usize {
+    let located = |scalar: &MaterializedTextScalar| {
+        let (insert, offset) = scalar.scalar_id.rsplit_once('/').expect("an offset");
+        (
+            insert.to_owned(),
+            offset.parse::<u32>().expect("a numeric offset"),
+        )
+    };
+    scalars
+        .iter()
+        .enumerate()
+        .filter(|(at, scalar)| {
+            let Some(previous) = at.checked_sub(1).map(|before| &scalars[before]) else {
+                return true;
+            };
+            let (insert, offset) = located(scalar);
+            let (previous_insert, previous_offset) = located(previous);
+            !(insert == previous_insert
+                && previous_offset + 1 == offset
+                && previous.marks == scalar.marks
+                && previous.production_scalar_id.is_some() == scalar.production_scalar_id.is_some())
+        })
+        .count()
+}
+
 /// The projection read from `start` must be the materialized read from `start`, scalar for scalar
 /// and byte for byte in the page encoding.
 fn agree(engine: &Engine, container: &str) {
@@ -62,6 +89,11 @@ fn agree(engine: &Engine, container: &str) {
             .expect("text is active")
             .collect::<Vec<_>>();
         assert_eq!(projected, read, "{container} from {start}");
+        assert_eq!(
+            page_runs(&read).expect("a leaf's runs"),
+            maximal_runs(&read),
+            "{container} runs from {start}"
+        );
         let bytes = |scalars: Vec<MaterializedTextScalar>| page_bytes(&scalars).expect("encodes");
         assert_eq!(
             bytes(projected),
@@ -247,4 +279,26 @@ fn a_corrupt_page_is_refused_not_served() {
     bytes[at] = b'y';
     let read = root.scalars(&pages, 0).collect::<Result<Vec<_>, _>>();
     assert!(read.is_err_and(|error| error.to_string().contains("does not hash")));
+}
+
+/// Scalars of two insertions never share a run, even at consecutive offsets, and an insertion's
+/// scalars at offsets that skip one start a run again.
+#[test]
+fn a_run_holds_one_insertion_s_consecutive_offsets() {
+    let scalar = |id: &str, value: char| MaterializedTextScalar {
+        scalar_id: id.to_owned(),
+        production_scalar_id: None,
+        value,
+        marks: Vec::new(),
+    };
+    for (ids, runs) in [
+        (vec!["x/0", "x/1", "x/2"], 1),
+        (vec!["x/0", "y/1"], 2),
+        (vec!["x/0", "x/2"], 2),
+        (vec!["x/1", "y/0", "y/1"], 2),
+    ] {
+        let scalars: Vec<_> = ids.iter().map(|id| scalar(id, 'a')).collect();
+        assert_eq!(page_runs(&scalars).expect("a leaf's runs"), runs, "{ids:?}");
+        assert_eq!(maximal_runs(&scalars), runs, "{ids:?}");
+    }
 }

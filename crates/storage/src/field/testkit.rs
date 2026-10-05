@@ -89,6 +89,15 @@ impl MergeField {
         self.0.admit_image(kind, image)
     }
 
+    /// Admit a field's own stored bytes, as [`Self::checkpoint_bytes`] spells them.
+    pub fn admit_checkpoint(
+        &mut self,
+        kind: MergeFieldKind,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        self.0.admit_checkpoint(kind, bytes)
+    }
+
     pub fn admit_hydrated(
         &mut self,
         kind: MergeFieldKind,
@@ -177,6 +186,11 @@ impl TextRoot {
     ) -> impl Iterator<Item = Result<MaterializedTextScalar, StorageError>> + 'a {
         self.0.scalars(store, start)
     }
+}
+
+/// How many runs a leaf of `scalars` holds.
+pub fn page_runs(scalars: &[MaterializedTextScalar]) -> Result<usize, StorageError> {
+    runs(scalars).map(|runs| runs.len())
 }
 
 /// `scalars` in the leaf page encoding.

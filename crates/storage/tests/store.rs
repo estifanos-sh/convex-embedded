@@ -23,6 +23,8 @@ mod key;
 mod migration;
 #[path = "store/origin.rs"]
 mod origin;
+#[path = "store/panic.rs"]
+mod panic;
 #[path = "store/projection.rs"]
 mod projection;
 #[path = "store/read.rs"]

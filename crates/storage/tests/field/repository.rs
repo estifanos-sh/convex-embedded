@@ -877,3 +877,215 @@ fn a_field_that_gained_merge_status_locates_its_seed_and_an_edit_anchors_on_it()
     let row = support::read_doc(&store, "issues", &local_id).expect("row");
     assert_eq!(row["title"], "drafts");
 }
+
+/// An effect carrying `frame`, with what a replica on a state image learns beside it.
+fn carried(index: usize, frame: &[u8], learned: Option<Vec<u8>>) -> storage::RemoteMergeEffect {
+    use sha2::Digest;
+    storage::RemoteMergeEffect {
+        learned,
+        effect_id: format!("effect:{index}"),
+        cursor: format!("cursor:{index:08}"),
+        payload: frame.to_vec(),
+        hash: merge::bytes::hex(&sha2::Sha256::digest(frame)),
+    }
+}
+
+fn pulled_body(store: &EmbeddedStore) -> serde_json::Value {
+    let local_id = store
+        .id()
+        .local()
+        .read("issues", PULLED)
+        .expect("mapping")
+        .expect("the pulled row");
+    storage::json::encode(
+        &store
+            .doc()
+            .read("issues", &local_id)
+            .expect("the row reads")
+            .expect("the row is held")
+            .document()
+            .expect("a document"),
+    )["body"]
+        .clone()
+}
+
+/// A pulled checkpoint of `bytes`, folded through the effect at `through`.
+fn pulled_checkpoint(bytes: Vec<u8>, through: Option<usize>) -> storage::RemoteMergeCheckpoint {
+    use sha2::Digest;
+    storage::RemoteMergeCheckpoint {
+        hash: merge::bytes::hex(&sha2::Sha256::digest(&bytes)),
+        bytes,
+        through_cursor: through.map(|at| format!("cursor:{at:08}")),
+    }
+}
+
+/// The pulled field's manifest version.
+fn pulled_version(store: &EmbeddedStore) -> i64 {
+    let local_id = store
+        .id()
+        .local()
+        .read("issues", PULLED)
+        .expect("mapping")
+        .expect("the pulled row");
+    store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
+        .expect("the manifest reads")
+        .expect("the field has a manifest")
+        .version
+}
+
+/// `page` with a foreign image, bytes that are no image, and a tail frame of another lineage,
+/// each refused by `store`.
+fn assert_refused(store: &EmbeddedStore, page: &storage::RemotePageWrite, image: &[u8]) {
+    for (bytes, lineage) in [(image.to_vec(), [0x1d; 32]), (vec![0x03, 1, 2], [0x1c; 32])] {
+        let mut refused = page.clone();
+        refused.merge[0].checkpoint = Some(pulled_checkpoint(bytes, None));
+        refused.merge[0].lineage = lineage;
+        refused.merge[0].effects.clear();
+        assert!(
+            store.remote().page().write(&refused).is_err(),
+            "a foreign or malformed image landed"
+        );
+    }
+    if let Some(effect) = page.merge[0].effects.first() {
+        let mut refused = page.clone();
+        refused.merge[0].checkpoint = None;
+        refused.merge[0].lineage = [0x1d; 32];
+        refused.merge[0].effects = vec![effect.clone()];
+        assert!(
+            store.remote().page().write(&refused).is_err(),
+            "a tail frame of another lineage landed"
+        );
+    }
+}
+
+/// The text engine of `frames`, scoped to the pulled field's lineage.
+fn pulled_engine(frames: &[Vec<u8>]) -> merge::Engine {
+    let mut engine = merge::Engine::new(&[merge::protocol::Container {
+        id: String::new(),
+        kind: merge::protocol::ContainerKind::Text,
+    }])
+    .expect("an empty field")
+    .scoped([0x1c; 32]);
+    for frame in frames {
+        engine
+            .deliver(&merge::decode_group(frame).expect("an authored frame decodes"))
+            .expect("a group delivers");
+    }
+    engine
+}
+
+/// Law: a pull that carries a state image stands the field on it, and the tail past its cut lands
+/// on top once each frame's learned section is admitted beside it: the field reads as a replica
+/// that pulled the whole history as effects, and again once the store reopens. A pulled image or
+/// tail frame that names another lineage is `foreignField`, and bytes that are no image are
+/// refused and land nothing. A later image restores the held field and moves its version.
+#[test]
+fn a_pulled_state_image_and_its_tail_read_as_the_history() {
+    let mut case = 0;
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        case += 1;
+        let frames = support::history::text(&tc, [0x1c; 32]);
+        let cut = tc.draw(hegel::generators::integers::<usize>().max_value(frames.len()));
+        let whole = pulled_engine(&frames);
+        let carried_frames: Vec<&[u8]> = frames[..cut].iter().map(Vec::as_slice).collect();
+        let image = pulled_engine(&frames[..cut]).image(&carried_frames, false);
+        let replayed = document_store_as(
+            &storage::testkit::Scratch::path(&format!("image-replayed-{case}.db")),
+            MergeFieldKind::Text,
+            "replayed",
+        );
+        let effects = frames
+            .iter()
+            .enumerate()
+            .map(|(at, frame)| carried(at, frame, None))
+            .collect();
+        replayed
+            .remote()
+            .page()
+            .write(&pulled_page(effects))
+            .expect("the whole history pulls");
+        let path = storage::testkit::Scratch::path(&format!("image-installed-{case}.db"));
+        let installed = document_store_as(&path, MergeFieldKind::Text, "installed");
+        let tail = frames[cut..]
+            .iter()
+            .enumerate()
+            .map(|(at, frame)| {
+                let group = merge::decode_group(frame).expect("an authored frame decodes");
+                carried(cut + at, frame, Some(whole.learned_for(&group)))
+            })
+            .collect();
+        let mut page = pulled_page(tail);
+        page.merge[0].checkpoint = Some(pulled_checkpoint(image.clone(), cut.checked_sub(1)));
+        assert_refused(&installed, &page, &image);
+        installed
+            .remote()
+            .page()
+            .write(&page)
+            .expect("the image and its tail pull");
+        assert_eq!(pulled_body(&installed), pulled_body(&replayed));
+        let before = pulled_version(&installed);
+        let carried_whole: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        let fresh = cut < frames.len();
+        let mut restored = pulled_page(Vec::new());
+        if fresh {
+            restored.merge[0].checkpoint = Some(pulled_checkpoint(
+                whole.image(&carried_whole, true),
+                frames.len().checked_sub(1),
+            ));
+        }
+        installed
+            .remote()
+            .page()
+            .write(&restored)
+            .expect("a newer image restores a held field");
+        assert_eq!(
+            pulled_version(&installed) > before,
+            fresh,
+            "a restore onto a newer image moves the field's version, and only then"
+        );
+        assert_eq!(pulled_body(&installed), pulled_body(&replayed));
+        drop(installed);
+        let reopened = document_store_as(&path, MergeFieldKind::Text, "installed");
+        assert_eq!(pulled_body(&reopened), pulled_body(&replayed));
+    })
+    .settings(support::settings(40))
+    .run();
+}
+
+/// Law: a page member the device holds without an id mapping is adopted from the projection the
+/// page carries for it, and the mapping is back; a page that discloses the member without its row
+/// is a desync, never a silent adoption.
+#[test]
+fn a_page_member_without_a_mapping_is_adopted_from_its_carried_row() {
+    let (store, local_id) = pulled_store("adopt_unmapped.db");
+    storage::testkit::id_mapping_set(&store, "issues", &local_id, None).expect("drop the mapping");
+    let mut bare = pulled_page(Vec::new());
+    bare.subscription = "issues:bare".to_owned();
+    bare.projections.clear();
+    bare.merge.clear();
+    assert!(
+        store.remote().page().write(&bare).is_err(),
+        "a member without its row was adopted"
+    );
+    let mut adopting = pulled_page(Vec::new());
+    adopting.subscription = "issues:adopt".to_owned();
+    adopting.merge.clear();
+    store
+        .remote()
+        .page()
+        .write(&adopting)
+        .expect("the member is adopted from its carried row");
+    assert!(
+        store
+            .id()
+            .local()
+            .read("issues", PULLED)
+            .expect("mapping")
+            .is_some(),
+        "the adopted member has no mapping"
+    );
+    assert_eq!(pulled_body(&store), serde_json::json!(""));
+}
