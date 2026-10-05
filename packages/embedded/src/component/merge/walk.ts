@@ -52,7 +52,7 @@ export class Walk implements Anchors {
   static #unanswered() {
     return hostedError(
       "EMBEDDED_UNSUPPORTED",
-      "The field's order cannot answer this edit until its tail folds.",
+      "The field's order cannot answer this edit at its cut.",
     );
   }
 }

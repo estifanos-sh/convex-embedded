@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 
-import { api, internal } from "../../src/component/_generated/api";
+import { api } from "../../src/component/_generated/api";
 import { WIRE_BLOB_CHUNK_BYTES } from "../../src/contract/generated";
 import { Clock, ClockTrie } from "../../src/merge/clock";
 import { Checkpoint, Frame } from "../../src/merge/frame";
@@ -12,7 +12,11 @@ import { placement } from "../testkit/merge/placement";
 import { bytesHash } from "../../src/lib/hash";
 import { LEAF_BYTES } from "../../src/component/merge/tree";
 
-const FOLD_EVERY_HEIGHT = 32;
+/**
+ * What one push decodes, whatever the history: its own frames, each a few times over admission and
+ * the apply, and never another group's.
+ */
+const DECODED = 64;
 type MutationRun = Parameters<Parameters<Host["convex"]["run"]>[0]>[0];
 // A decade apart, so a cost that grows with the history shows tenfold. 16k groups adds over a
 // minute to the lane (80 s against 4096's 19 s), so it runs beside 100k on demand.
@@ -85,54 +89,42 @@ class Author {
   }
 }
 
+/**
+ * Every push applies its groups to the arena in its own transaction: what it reads, decodes and
+ * writes is bounded by its groups and the leaves they touch, never the history, at each size.
+ */
 test.each(sizes)(
-  "scheduled folds at %i groups read and decode the bounded tail, never the history",
+  "a push at %i groups reads and decodes its own groups, never the history",
   async (groups) => {
     const at: Address = { table: "documents", rowId: "documents:fold", field: "body" };
     const host = new Host();
     const author = new Author(at);
     const decode = vi.spyOn(Frame, "decode");
-    let folds = 0;
-    let bytesRead = 0;
-    let decoded = 0;
-    let widest = { bytesRead: 0, decoded: 0, pages: 0, pageBytes: 0 };
+    let widest = { bytesRead: 0, decoded: 0, documentsWritten: 0, bytesWritten: 0 };
     for (let placed = 0; placed < groups; placed += 16) {
       const effects = [];
       for (let index = 0; index < 16; index += 1) effects.push(await author.next());
-      expect((await host.push(effects)).result.outcome).toBe("applied");
-      if ((placed + 16) % FOLD_EVERY_HEIGHT !== 0) continue;
-      const fieldId = await host.fieldId(at);
       decode.mockClear();
-      const read = await host.measure((ctx) =>
-        ctx.runQuery(internal.protocol.foldRead, { fieldId }),
-      );
-      folds += 1;
-      bytesRead += read.cost.bytesRead;
-      decoded += decode.mock.calls.length;
-      const pages = read.result?.arena.pages ?? [];
+      const pushed = await host.push(effects);
+      expect(pushed.result.outcome).toBe("applied");
       widest = {
-        bytesRead: Math.max(widest.bytesRead, read.cost.bytesRead),
+        bytesRead: Math.max(widest.bytesRead, pushed.cost.bytesRead),
         decoded: Math.max(widest.decoded, decode.mock.calls.length),
-        pages: Math.max(widest.pages, pages.length),
-        pageBytes: Math.max(
-          widest.pageBytes,
-          pages.reduce((total, page) => total + page.bytes.byteLength, 0),
-        ),
+        documentsWritten: Math.max(widest.documentsWritten, pushed.cost.documentsWritten),
+        bytesWritten: Math.max(widest.bytesWritten, pushed.cost.bytesWritten),
       };
-      await host.folds();
     }
-    console.log(JSON.stringify({ groups, folds, bytesRead, decoded, widest }));
-    expect(widest.decoded).toBeLessThanOrEqual(2 * FOLD_EVERY_HEIGHT);
-    // The arena rewrites at most one leaf per touched key in each tree, its two directories and
-    // the causal page: a fold's arena work is bounded by its tail, not by the history.
-    const leaves = 2 * 2 * FOLD_EVERY_HEIGHT;
-    expect(widest.pages).toBeLessThanOrEqual(leaves + 3);
-    expect(widest.pageBytes).toBeLessThanOrEqual(leaves * LEAF_BYTES + 128 * 1024);
-    expect(decoded).toBeLessThanOrEqual(2 * groups);
-    // One blob chunk, the tail, the directories, and the leaves the tail touches.
-    const bound = WIRE_BLOB_CHUNK_BYTES + 256 * 1024 + leaves * LEAF_BYTES;
-    expect(widest.bytesRead).toBeLessThanOrEqual(bound);
-    expect(bytesRead).toBeLessThanOrEqual(folds * bound);
+    console.log(JSON.stringify({ groups, widest }));
+    expect(widest.decoded).toBeLessThanOrEqual(16 * DECODED);
+    // A push rewrites at most one leaf per touched key in each tree, a version superseding each,
+    // its two directories and the causal page: bounded by its groups, not by the history.
+    const leaves = 2 * 2 * 16;
+    expect(widest.documentsWritten).toBeLessThanOrEqual(2 * leaves + 64);
+    expect(widest.bytesWritten).toBeLessThanOrEqual(2 * leaves * LEAF_BYTES + 256 * 1024);
+    // One blob chunk, its groups, the directories, and the leaves they touch.
+    expect(widest.bytesRead).toBeLessThanOrEqual(
+      WIRE_BLOB_CHUNK_BYTES + 256 * 1024 + leaves * LEAF_BYTES,
+    );
   },
 );
 
@@ -196,7 +188,7 @@ function interleave(lengths: readonly number[], seed: number): number[] {
 }
 
 test.each([1, 2, 3])(
-  "folded checkpoints equal the canonical replay of the log, delivery order %i",
+  "every push leaves the checkpoint equal to the canonical replay of the log, delivery order %i",
   async (seed) => {
     const at: Address = { table: "documents", rowId: "documents:equal", field: "body" };
     const host = new Host();
@@ -229,15 +221,13 @@ test.each([1, 2, 3])(
         );
       }
       expect((await host.push(effects)).result.outcome).toBe("applied");
-      await host.folds();
+      await host.scheduled();
     }
-    // A tail short of a fold, then the fold that lands it.
     const [, , last] = authors;
     if (last === undefined) throw new Error("author missing");
     for (let index = 0; index < 8; index += 1) {
       expect((await host.push([await last.next()])).result.outcome).toBe("applied");
     }
-    await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
     const folded = await stored(host, at);
     expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
     expect(hex(new Uint8Array(folded.checkpoint.clock))).toBe(folded.canonical.clock);
@@ -252,9 +242,9 @@ test.each([1, 2, 3])(
 );
 
 /**
- * What one push-path read costs against a field of `groups` groups, folded as scheduled. A merge
- * push and a revision's snapshot read the tail; materializing renders the value, which needs every
- * group's operations, and so decodes the field once.
+ * What one push-path read costs against a field of `groups` groups. A merge push decodes its own
+ * group and a revision's snapshot none past the checkpoint; materializing renders the value from
+ * the arena, decoding no group's frame.
  */
 async function pushPath(groups: number) {
   const at: Address = { table: "documents", rowId: "documents:push", field: "body" };
@@ -264,7 +254,7 @@ async function pushPath(groups: number) {
     const effects = [];
     for (let index = 0; index < 16; index += 1) effects.push(await author.next());
     expect((await host.push(effects)).result.outcome).toBe("applied");
-    await host.folds();
+    await host.scheduled();
   }
   const decode = vi.spyOn(Frame, "decode");
   const counted = async <T>(run: () => Promise<{ cost: { bytesRead: number } } & T>) => {
@@ -289,16 +279,16 @@ async function pushPath(groups: number) {
   return { groups, checkpointBytes: checkpoint.bytes, push, revision, materialize };
 }
 
-test("push-path reads decode the tail; only materializing decodes the field", async () => {
+test("push-path reads decode the groups they carry, never the field's", async () => {
   const samples = [];
   for (const groups of sizes) samples.push(await pushPath(groups));
   console.log(JSON.stringify(samples));
   for (const sample of samples) {
-    expect(sample.push.decoded).toBeLessThanOrEqual(2 * FOLD_EVERY_HEIGHT);
-    expect(sample.revision.decoded).toBeLessThanOrEqual(2 * FOLD_EVERY_HEIGHT);
-    // A revision's output is the field's whole checkpoint; it reads that once and the tail.
+    expect(sample.push.decoded).toBeLessThanOrEqual(DECODED);
+    expect(sample.revision.decoded).toBeLessThanOrEqual(DECODED);
+    // A revision's output is the field's whole checkpoint; it reads that once.
     expect(sample.revision.bytesRead).toBeLessThanOrEqual(2 * sample.checkpointBytes + 64 * 1024);
-    expect(sample.materialize.decoded).toBeLessThanOrEqual(sample.groups + 2 * FOLD_EVERY_HEIGHT);
+    expect(sample.materialize.decoded).toBeLessThanOrEqual(DECODED);
   }
   const [small] = samples;
   for (const sample of samples) {
@@ -306,7 +296,7 @@ test("push-path reads decode the tail; only materializing decodes the field", as
   }
 });
 
-test("a group pushed before its dependency is deferred across a fold, then folds canonically", async () => {
+test("a group pushed before its dependency is deferred, then applies canonically", async () => {
   const at: Address = { table: "documents", rowId: "documents:pending", field: "body" };
   const host = new Host();
   const author = new Author(at);
@@ -320,8 +310,7 @@ test("a group pushed before its dependency is deferred across a fold, then folds
   for (let index = 0; index < 8; index += 1) {
     expect((await host.push([await other.next()])).result.outcome).toBe("applied");
   }
-  await host.folds();
-  await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
+  await host.scheduled();
   const cut = await stored(host, at);
   expect(cut.arena.values).toEqual(cut.canonical.table);
   expect((await host.push([late])).result.outcome).toBe("applied");
@@ -329,15 +318,14 @@ test("a group pushed before its dependency is deferred across a fold, then folds
   for (let index = 0; index < 4; index += 1) {
     expect((await host.push([await other.next()])).result.outcome).toBe("applied");
   }
-  await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at) });
   const folded = await stored(host, at);
   expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
   expect(folded.arena.values).toEqual(folded.canonical.table);
   expect(hex(new Uint8Array(folded.checkpoint.clock))).toBe(folded.canonical.clock);
 });
 
-/** A tail due to fold, then each stored clock or index corrupted in turn. */
-test("a fold refuses a corrupt clock or index", async () => {
+/** A push onto a field whose stored clock is corrupt is refused; repaired, it applies. */
+test("a push refuses a corrupt clock", async () => {
   const at: Address = { table: "documents", rowId: "documents:corrupt", field: "body" };
   const host = new Host();
   const author = new Author(at, "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e", "x".repeat(400));
@@ -345,70 +333,25 @@ test("a fold refuses a corrupt clock or index", async () => {
     const effects = [];
     for (let index = 0; index < 16; index += 1) effects.push(await author.next());
     expect((await host.push(effects)).result.outcome).toBe("applied");
-    await host.folds();
   }
-  for (let index = 0; index < 8; index += 1) {
-    expect((await host.push([await author.next()])).result.outcome).toBe("applied");
-  }
-  const fieldId = await host.fieldId(at);
   const base = await stored(host, at);
-  const fold = () => host.convex.action(internal.protocol.fold, { fieldId });
-  const group = await host.convex.run(async (ctx) => {
-    const row = await ctx.db
-      .query("groups")
-      .withIndex("by_fieldid_and_appendcursor", (q) =>
-        q.eq("fieldId", fieldId).gt("appendCursor", base.checkpoint.throughCursor ?? 0n),
-      )
-      .first();
-    if (row === null) throw new Error("group missing");
-    return row;
-  });
-  const cases: Array<
-    [string, (ctx: MutationRun) => Promise<void>, (ctx: MutationRun) => Promise<void>, RegExp]
-  > = [
-    [
-      "the clock",
-      (ctx) =>
-        ctx.db.patch("checkpoints", base.checkpoint._id, {
-          clock: (() => {
-            const bytes = new Uint8Array(base.checkpoint.clock.slice(0));
-            bytes[bytes.length - 1] = (bytes.at(-1) ?? 0) ^ 1;
-            return bytes.buffer;
-          })(),
-        }),
-      (ctx) => ctx.db.patch("checkpoints", base.checkpoint._id, { clock: base.checkpoint.clock }),
-      /clock is malformed/,
-    ],
-    [
-      "a group's effect",
-      (ctx) => ctx.db.patch("groups", group._id, { effectId: "another" }),
-      (ctx) => ctx.db.patch("groups", group._id, { effectId: group.effectId }),
-      /index|log/,
-    ],
-    [
-      "a group's row",
-      (ctx) => ctx.db.delete("groups", group._id),
-      async (ctx) => {
-        const { _id, _creationTime, ...row } = group;
-        void _id;
-        void _creationTime;
-        await ctx.db.insert("groups", row);
-      },
-      /index|log/,
-    ],
-  ];
-  for (const [name, corrupt, repair, message] of cases) {
-    await host.convex.run(async (ctx) => await corrupt(ctx));
-    await expect(fold(), name).rejects.toThrow(message);
-    await host.convex.run(async (ctx) => await repair(ctx));
-  }
-  await fold();
+  const clock = (bytes: ArrayBuffer) =>
+    host.convex.run(async (ctx: MutationRun) => {
+      await ctx.db.patch("checkpoints", base.checkpoint._id, { clock: bytes });
+    });
+  const corrupt = new Uint8Array(base.checkpoint.clock.slice(0));
+  corrupt[corrupt.length - 1] = (corrupt.at(-1) ?? 0) ^ 1;
+  await clock(corrupt.buffer);
+  const next = await author.next();
+  await expect(host.push([next])).rejects.toThrow(/clock is malformed/);
+  await clock(base.checkpoint.clock);
+  expect((await host.push([next])).result.outcome).toBe("applied");
   const folded = await stored(host, at);
   expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
   expect(folded.arena.values).toEqual(folded.canonical.table);
 });
 
-test("a corrupt arena page is a typed invariant, and the fold it stops writes nothing", async () => {
+test("a corrupt arena page is a typed invariant, and the push it stops writes nothing", async () => {
   const at: Address = { table: "documents", rowId: "documents:arena", field: "body" };
   const host = new Host();
   const authors = [
@@ -423,14 +366,13 @@ test("a corrupt arena page is a typed invariant, and the fold it stops writes no
     }
   };
   await grow(96);
-  await host.fold(at);
   const folded = await stored(host, at);
   expect(folded.arena.root).toMatchObject({
     count: placement(authors.flatMap((author) => author.frames)).length,
   });
 
-  // Nothing rebuilds the arena from history: a corrupt leaf on the next fold's path stops that
-  // fold with an invariant, and the field keeps the checkpoint and arena it stood on.
+  // Nothing rebuilds the arena from history: a corrupt leaf on the next push's path stops that
+  // push with an invariant, and the field keeps the checkpoint and arena it stood on.
   await host.convex.run(async (ctx) => {
     const pages = await ctx.db
       .query("arenaPages")
@@ -444,8 +386,11 @@ test("a corrupt arena page is a typed invariant, and the fold it stops writes no
       await ctx.db.patch("arenaPages", page._id, { bytes: bytes.buffer });
     }
   });
-  await grow(32);
-  await expect(host.fold(at)).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
+  const [author] = authors;
+  if (author === undefined) throw new Error("author missing");
+  await expect(host.push([await author.next()])).rejects.toMatchObject({
+    data: { code: "EMBEDDED_INVARIANT" },
+  });
   const after = await host.convex.run(async (ctx) =>
     ctx.db
       .query("checkpoints")
@@ -457,7 +402,7 @@ test("a corrupt arena page is a typed invariant, and the fold it stops writes no
   ]);
 });
 
-test("a fold keeps an operation past one entry in pieces, writing what it folds", async () => {
+test("a push keeps an operation past one entry in pieces, writing what it applies", async () => {
   const keep = async (keys: number) => {
     const at: Address = { table: "documents", rowId: "documents:keep", field: "body" };
     const host = new Host();
@@ -466,19 +411,13 @@ test("a fold keeps an operation past one entry in pieces, writing what it folds"
       const effects = [];
       for (let index = 0; index < 16; index += 1) effects.push(await author.next());
       expect((await host.push(effects)).result.outcome).toBe("applied");
-      await host.folds();
+      await host.scheduled();
     }
     // An operation past what one values entry keeps inline.
-    expect((await host.push([await author.next("y".repeat(140_000))])).result.outcome).toBe(
-      "applied",
-    );
-    for (let index = 0; index < 4; index += 1) {
-      expect((await host.push([await author.next()])).result.outcome).toBe("applied");
-    }
-    const executions = await host.fold(at);
-    expect(executions.length).toBeGreaterThan(0);
+    const pushed = await host.push([await author.next("y".repeat(140_000))]);
+    expect(pushed.result.outcome).toBe("applied");
     expect((await host.arena(at)).root).toHaveProperty("values");
-    return Math.max(...executions.map(({ write }) => write.documentsWritten));
+    return pushed.cost.documentsWritten;
   };
   const small = await keep(96);
   const large = await keep(960);
@@ -489,11 +428,11 @@ test("a fold keeps an operation past one entry in pieces, writing what it folds"
 });
 
 /**
- * Every structure a folded field's arena keeps costs the state it holds, never its history: two
- * writers overwriting the same eight keys ten times as often fold to the same values, order and
- * root pages, of the same bytes. Counted at 1x and 10x of the history at a fixed state.
+ * Every structure a field's arena keeps costs the state it holds, never its history: two writers
+ * overwriting the same eight keys ten times as often leave the same values, order and root pages,
+ * of the same bytes. Counted at 1x and 10x of the history at a fixed state.
  */
-test("a folded arena keeps the state, flat at 1x and 10x the history behind it", async () => {
+test("an arena keeps the state, flat at 1x and 10x the history behind it", async () => {
   const kept = async (groups: number) => {
     const at: Address = { table: "documents", rowId: "documents:kept", field: "body" };
     const host = new Host();
@@ -506,10 +445,9 @@ test("a folded arena keeps the state, flat at 1x and 10x the history behind it",
       if (author === undefined) throw new Error("author missing");
       expect((await host.push([await author.next()])).result.outcome).toBe("applied");
     }
-    await host.fold(at);
-    await host.folds();
+    await host.scheduled();
     const { root } = await host.arena(at);
-    if (root === undefined) throw new Error("the fold published no arena");
+    if (root === undefined) throw new Error("no push published an arena");
     return await host.convex.run(async (ctx) => {
       const fieldId = await host.fieldIdIn(ctx, at);
       const tree = async (name: "values" | "order" | "root") => {

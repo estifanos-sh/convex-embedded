@@ -2,7 +2,6 @@ import { ConvexError, type Infer, type Value } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import { bytesHash } from "../lib/hash";
-import { internal } from "./_generated/api";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
 import { SEED_ACTOR, hex, hostedActor, unhex } from "../merge/identity";
@@ -16,14 +15,7 @@ import { fits } from "../merge/limits";
 import { Writer } from "./merge/writer";
 import { FieldEngine, Update, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
-import {
-  BACKLOG_BYTES,
-  BACKLOG_EFFECTS,
-  FOLD_EVERY_HEIGHT,
-  FOLD_GROUP_OPERATIONS,
-  Fields,
-} from "./merge/field";
-import { Arena } from "./merge/arena";
+import { Fields } from "./merge/field";
 import type {
   commitRequestValidator,
   editRequestValidator,
@@ -67,6 +59,11 @@ const groupIds = (payload: ArrayBuffer): readonly string[] =>
 export class Commit {
   readonly #fields: Fields<MutationCtx>;
   readonly #effects: Effects<MutationCtx>;
+  /** What this commit placed on each field, applied to its arena once the commit placed it all. */
+  readonly #pending = new Map<
+    Id<"fields">,
+    { field: Field; bytes: number; frames: Frame[]; placed: Placed[] }
+  >();
   readonly #ledger: Ledger<MutationCtx>;
 
   constructor(private readonly ctx: MutationCtx) {
@@ -136,7 +133,6 @@ export class Commit {
       const targets = request.changes.map(({ table, rowId }) => ({ table, rowId }));
       await this.#witness(request.replicaId, request.witnesses, targets);
       await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
-      const folds = new Map<Id<"fields">, { fieldId: Id<"fields"> }>();
       const ordinals = new Map<string, number>();
       const carried = request.merge.map(({ payload }) => groupIds(payload));
       for (const [index, effect] of request.merge.entries()) {
@@ -162,12 +158,9 @@ export class Commit {
           following,
           request.replicaId,
         );
-        fields.set(key, Promise.resolve(written.field));
-        if (written.fold) folds.set(written.field._id, { fieldId: written.field._id });
+        fields.set(key, Promise.resolve(written));
       }
-      for (const fold of folds.values()) {
-        await this.ctx.scheduler.runAfter(0, internal.protocol.fold, fold);
-      }
+      await this.#apply();
     }
     const settlement: Settlement = {
       ...request.settlement,
@@ -202,7 +195,7 @@ export class Commit {
     );
     const payload = frame.bytes.slice().buffer;
     const hash = await bytesHash(payload);
-    const written = await this.#write(
+    await this.#write(
       {
         effectId: `hosted:${frame.group.id}`,
         actorId: hex(next.actor),
@@ -221,12 +214,18 @@ export class Commit {
       new Set(),
       undefined,
     );
-    if (written.fold) {
-      await this.ctx.scheduler.runAfter(0, internal.protocol.fold, {
-        fieldId: written.field._id,
-      });
-    }
+    await this.#apply();
     return { update: payload };
+  }
+
+  /**
+   * Apply what this commit placed on each field to its arena, once per field: a commit carrying
+   * many groups of one field applies them together.
+   */
+  async #apply(): Promise<void> {
+    for (const { field, bytes, frames, placed } of this.#pending.values())
+      await this.#fields.apply(field, bytes, frames, placed);
+    this.#pending.clear();
   }
 
   #bounds(request: Request): void {
@@ -364,7 +363,7 @@ export class Commit {
     found: Field | null,
     following: ReadonlySet<string>,
     replicaId: string | undefined,
-  ): Promise<{ fold: boolean; field: Field }> {
+  ): Promise<Field> {
     // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
     if (effect.payload.byteLength === 0) throw inadmissible("truncated");
     if (effect.effectId.length === 0 || effect.payload.byteLength > MAX_MERGE_PAYLOAD_BYTES) {
@@ -407,15 +406,6 @@ export class Commit {
     // the one refusal vocabulary rather than failing untyped, and its history stays as it was.
     if (found?.detached) throw inadmissible("targetNotLive");
     const field = found ?? (await this.#fields.create(effect, effect.kind, { slots: true }));
-    if (found) {
-      const backlog = await this.#fields.backlog(field);
-      if (
-        backlog.effects + 1 > BACKLOG_EFFECTS ||
-        backlog.bytes + effect.payload.byteLength > BACKLOG_BYTES
-      ) {
-        await this.#fields.slice(field._id);
-      }
-    }
     // The lineage, the prior effect, and the placement are independent reads of one field. A
     // replayed effect is settled from `prior` alone: its placement against a clock that already
     // holds it is not consulted, so that outcome is held, not thrown.
@@ -437,35 +427,32 @@ export class Commit {
           "merge effect ID was reused with different causal bytes.",
         );
       }
-      return { fold: false, field };
+      return field;
     }
     if (!("groups" in placement)) throw placement.error;
     const slots = await Slots.plan(this.ctx, field, effect.payload, placement.groups);
-    // Rows bound the projection from above; only a field they cannot clear is measured exactly.
+    const placed = new Set(placement.groups.map(({ groupId }) => groupId));
+    const pending = this.#pending.get(field._id) ?? {
+      field,
+      bytes: 0,
+      frames: [],
+      placed: [],
+    };
+    pending.bytes += effect.payload.byteLength;
+    pending.frames.push(...groupFrames(effect.payload).filter(({ group }) => placed.has(group.id)));
+    pending.placed.push(...placement.groups);
+    // Rows bound the projection from above; only a field they cannot clear is measured exactly,
+    // with every group this commit places on it before this one.
     if (slots instanceof Slots && !slots.within) {
-      const value = await new Materialize(this.ctx).placed(
-        field,
-        groupFrames(effect.payload),
-        placement.groups,
-      );
+      const value = await new Materialize(this.ctx).placed(field, pending.frames, pending.placed);
       if (!fits(value)) throw inadmissible("limitExceeded");
     }
+    this.#pending.set(field._id, pending);
     await this.#effects.write(field, effect, ordinal, placement.groups, replicaId);
-    await this.#fields.appended(field, effect.payload.byteLength);
     if (slots === "unrecorded")
       await this.ctx.db.patch("fields", field._id, { slotted: undefined });
     else await slots?.write(this.ctx);
-    const work = new Map(
-      groupFrames(effect.payload).map((frame) => [frame.group.id, Arena.work(frame)]),
-    );
-    return {
-      fold: placement.groups.some(
-        (group) =>
-          group.height % FOLD_EVERY_HEIGHT === 0n ||
-          (work.get(group.groupId) ?? group.known.operations.length) >= FOLD_GROUP_OPERATIONS,
-      ),
-      field,
-    };
+    return field;
   }
 
   /**

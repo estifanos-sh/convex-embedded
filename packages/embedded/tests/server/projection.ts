@@ -62,7 +62,7 @@ async function checkpoint(host: Host): Promise<boolean> {
 }
 
 beforeEach(() => {
-  // Folds run only at the cuts a case draws: the scheduler's are held by fake timers.
+  // Scheduled images and collection run only when a case runs them.
   vi.useFakeTimers();
 });
 afterEach(() => {
@@ -71,14 +71,13 @@ afterEach(() => {
 });
 
 /**
- * Over drawn histories — two devices typing concurrently, hosted jobs splicing what the whole field
- * renders, and folds cut at drawn points — a job's splice locates and anchors in the text's
- * projection and renders exactly the splice of what the folded field renders, and the hosted value
- * reads as the folded field does. No read folds the field.
+ * Over drawn histories — two devices typing concurrently and hosted jobs splicing what the whole
+ * field renders — a job's splice locates and anchors in the text's projection and renders exactly
+ * the splice of what the replayed log renders, and the hosted value reads as the log does. No read
+ * replays the field.
  */
-test("a job's splice from the text's projection renders as the folded field's, over drawn histories and fold cuts", async () => {
+test("a job's splice from the text's projection renders as the replayed log's, over drawn histories", async () => {
   let jobs = 0;
-  let cuts = 0;
   let checkpointed = 0;
   await hegel.testAsync(async (tc) => {
     const host = new Host();
@@ -86,17 +85,11 @@ test("a job's splice from the text's projection renders as the folded field's, o
     let started = false;
     const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 64 }));
     for (let step = 0; step < steps; step += 1) {
-      const choice = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+      const choice = tc.draw(gs.integers({ minValue: 0, maxValue: 2 }));
       const insert = tc
         .draw(gs.arrays(gs.sampledFrom(ALPHABET), { minSize: 0, maxSize: 5 }))
         .join("");
       if (choice === 2) {
-        if (!started) continue;
-        await host.fold(at);
-        cuts += 1;
-        continue;
-      }
-      if (choice === 3) {
         if (!started) continue;
         const scalars = Array.from(await folded(host));
         const index = tc.draw(gs.integers({ minValue: 0, maxValue: scalars.length }));
@@ -132,7 +125,8 @@ test("a job's splice from the text's projection renders as the folded field's, o
     });
     expect(read).toEqual([{ table: at.table, rowId: at.rowId, values: { body: value } }]);
   }, settings(100));
-  console.log(JSON.stringify({ jobs, checkpointed, cuts }));
+  console.log(JSON.stringify({ jobs, checkpointed }));
+  // Every push applies its group, so every job splices a field whose checkpoint is its whole state.
   expect(checkpointed).toBeGreaterThan(0);
-  expect(jobs).toBeGreaterThan(checkpointed);
+  expect(checkpointed).toBe(jobs);
 });

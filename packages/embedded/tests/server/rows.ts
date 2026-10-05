@@ -1,8 +1,7 @@
 import { ConvexError } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
-import { api, internal } from "../../src/component/_generated/api";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { api } from "../../src/component/_generated/api";
 import { bytesHash } from "../../src/lib/hash";
 import type { Frame } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
@@ -108,7 +107,7 @@ describe("row deletion against live references", () => {
     expect(await state(host, "n1")).toEqual(before);
   });
 
-  test("a deleted row's field is detached with its history retained, and no pull or fold resurrects it", async () => {
+  test("a deleted row's field is detached with its history retained, and no read or scheduled pass resurrects it", async () => {
     const host = new Host();
     await seed(host, ["n1"]);
     await host.push([await link("n1", "n2")]);
@@ -117,27 +116,10 @@ describe("row deletion against live references", () => {
     const deleted = await state(host, "n1");
     expect(deleted).toEqual({ ...live, detached: true });
 
-    const pulled = await host.convex.query(api.protocol.pull, {
-      runtime: {
-        schemaHash: "schema",
-        moduleGraphHash: "modules",
-        contractId: CURRENT_WIRE_CONTRACT_ID,
-      },
-      rows: [
-        {
-          table: "nodes",
-          rowId: "nodes:n1",
-          fields: {},
-          mergeFields: ["links"],
-          mergeKinds: ["doc"],
-        },
-      ],
-    });
-    expect(pulled.merge).toEqual([]);
-    await host.folds();
+    const read = await host.convex.query(api.protocol.causalRead, { ...links("n1"), cursor: null });
+    expect(read).toEqual({ kind: "stale" });
+    await host.scheduled();
     expect(await state(host, "n1")).toEqual(deleted);
-    const fieldId = await host.fieldId(links("n1"));
-    expect(await host.convex.query(internal.protocol.foldRead, { fieldId })).toBeNull();
   });
 
   test("rows that name a deleted row keep their links as written", async () => {
@@ -154,6 +136,9 @@ describe("row deletion against live references", () => {
   });
 
   test("hosted counted cost of a link and a delete does not follow the number of rows", async () => {
+    // A state image is written by a scheduled job; none runs here, so each size's push carries
+    // the same checkpoint whatever the scheduler reached.
+    vi.useFakeTimers();
     const costs: Record<number, { link: Cost; delete: Cost }> = {};
     // The counted cost per push stays flat; 2,000 rows keep the gate twentyfold apart.
     for (const size of [100, 2_000]) {
@@ -179,5 +164,6 @@ describe("row deletion against live references", () => {
       expect(large.documentsWritten, operation).toBe(small.documentsWritten);
       expect(large.bytesRead, operation).toBeLessThanOrEqual(small.bytesRead + 1_024);
     }
+    vi.useRealTimers();
   }, 300_000);
 });

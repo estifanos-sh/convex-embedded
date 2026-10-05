@@ -107,7 +107,7 @@ export class View {
       if (error instanceof Refusal) return undefined;
       throw error;
     }
-    const stood = tail.checkpoint?.arena;
+    const stood = tail.stood?.root ?? tail.checkpoint?.arena;
     const arenas = new Arena(ctx);
     const nodes = new Nodes(ctx, field, new Paths());
     const placed = await View.#answer(() => arenas.placements(field, tail.frames, nodes, tail));
@@ -117,10 +117,12 @@ export class View {
     const stored =
       stood === undefined
         ? { values: none, order: none }
-        : {
-            values: arenas.read(field._id, "values"),
-            order: arenas.read(field._id, "order"),
-          };
+        : tail.stood === undefined
+          ? { values: arenas.read(field._id, "values"), order: arenas.read(field._id, "order") }
+          : {
+              values: arenas.at(field._id, "values", tail.stood.cursor),
+              order: arenas.at(field._id, "order", tail.stood.cursor),
+            };
     const applied = await View.#answer(() =>
       Arena.step(
         { values: stood?.values ?? Tree.empty, count: stood?.count ?? 0 },

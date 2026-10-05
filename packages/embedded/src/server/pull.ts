@@ -15,8 +15,9 @@ import {
   selectWireContractId,
 } from "../contract/wire";
 import { hashValue } from "../lib/hash";
+import { hostedError } from "../lib/error";
+import { WIRE_HISTORY_FIELDS } from "../contract/generated";
 import type { Installation } from "./installation";
-import { assertReplicated, invokeQueryCapture, replicatedMergeRow } from "./query";
 import {
   Page,
   openValidator,
@@ -27,6 +28,7 @@ import {
   watchedValidator,
 } from "./page";
 import { identityAttribute, runtimeRequestValidator } from "./replay";
+import { memberKey } from "./capture";
 
 const pullRequestValidator = v.union(
   v.object({
@@ -41,8 +43,10 @@ const pullRequestValidator = v.union(
   }),
   v.object({
     kind: v.literal("checkpoint"),
-    functionName: v.string(),
-    args: v.any(),
+    /** The page holding the row, which the read is authorized by. */
+    replicaId: v.string(),
+    epoch: v.number(),
+    pageId: v.string(),
     runtime: runtimeRequestValidator,
     table: v.string(),
     rowId: v.string(),
@@ -52,13 +56,20 @@ const pullRequestValidator = v.union(
   }),
   v.object({
     kind: v.literal("causal"),
-    functionName: v.string(),
-    args: v.any(),
+    /** The page holding the rows, which the read is authorized by. */
+    replicaId: v.string(),
+    epoch: v.number(),
+    pageId: v.string(),
     runtime: runtimeRequestValidator,
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-    cursor: v.union(v.string(), v.null()),
+    /** Up to `WIRE_HISTORY_FIELDS` fields of the page's rows, each read past its cursor. */
+    reads: v.array(
+      v.object({
+        table: v.string(),
+        rowId: v.string(),
+        field: v.string(),
+        cursor: v.union(v.string(), v.null()),
+      }),
+    ),
   }),
   watchRequestValidator,
   openValidator,
@@ -66,6 +77,10 @@ const pullRequestValidator = v.union(
 );
 
 const effectsValidator = v.array(effectWireValidator);
+const stale = v.object({
+  kind: v.literal("stale"),
+  checkpoint: mergeCheckpointManifestValidator.optional(),
+});
 
 const pullReturnsValidator = v.union(
   v.object({
@@ -82,15 +97,28 @@ const pullReturnsValidator = v.union(
     continueCursor: v.union(v.string(), v.null()),
     isDone: v.boolean(),
   }),
+  // A causal read answers each field it named, in order: a page of its log, or that the log is
+  // gone where it reads; either offers the field's state image when it has one.
   v.object({
-    effects: effectsValidator,
-    continueCursor: v.union(v.string(), v.null()),
-    isDone: v.boolean(),
+    answers: v.array(
+      v.union(
+        v.object({
+          effects: effectsValidator,
+          continueCursor: v.union(v.string(), v.null()),
+          isDone: v.boolean(),
+          checkpoint: mergeCheckpointManifestValidator.optional(),
+        }),
+        stale,
+      ),
+    ),
   }),
-  v.object({ kind: v.literal("stale") }),
+  stale,
   watchedValidator,
   readValidator,
 );
+
+/** The effects one causal read returns across every field it names. */
+const HISTORY_EFFECTS = 512;
 
 /**
  * The hosted endpoint a client replicates through: identity, merge history, the replica's inbox
@@ -118,7 +146,7 @@ export class Pull {
     ctx: GenericQueryCtx<GenericDataModel>,
     args: Infer<typeof pullRequestValidator>,
   ): Promise<Infer<typeof pullReturnsValidator>> {
-    const { component, manifest } = this.installation;
+    const { component } = this.installation;
     if (args.kind === "identity") {
       const contractId = selectWireContractId(args.contractIds);
       if (contractId === undefined) {
@@ -156,16 +184,35 @@ export class Pull {
       });
       return { pageIds };
     }
-    assertReplicated(manifest, args.functionName, "query");
-    const { rows } = await invokeQueryCapture(ctx, component, args.functionName, args.args);
-    if (!replicatedMergeRow(rows, args)) return { kind: "stale" as const };
-    const { table, rowId, field, cursor } = args;
-    const read = { table, rowId, field, cursor };
-    return args.kind === "checkpoint"
-      ? await ctx.runQuery(component.protocol.checkpointRead, {
-          ...read,
-          checkpointId: args.checkpointId,
-        })
-      : await ctx.runQuery(component.protocol.causalRead, read);
+    if (args.kind === "checkpoint") {
+      const { table, rowId, field, cursor } = args;
+      const held = await this.#page.holds(ctx, args);
+      if (held.get(memberKey(table, rowId))?.includes(field) !== true)
+        return { kind: "stale" as const };
+      return await ctx.runQuery(component.protocol.checkpointRead, {
+        table,
+        rowId,
+        field,
+        cursor,
+        checkpointId: args.checkpointId,
+      });
+    }
+    if (args.reads.length === 0 || args.reads.length > WIRE_HISTORY_FIELDS)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `A causal read names 1-${WIRE_HISTORY_FIELDS} fields.`,
+      );
+    const held = await this.#page.holds(ctx, args);
+    // The fields share one read's budget of effects.
+    const limit = Math.max(1, Math.floor(HISTORY_EFFECTS / args.reads.length));
+    const answers = [];
+    for (const read of args.reads) {
+      answers.push(
+        held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true
+          ? await ctx.runQuery(component.protocol.causalRead, { ...read, limit })
+          : { kind: "stale" as const },
+      );
+    }
+    return { answers };
   }
 }

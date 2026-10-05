@@ -3,7 +3,6 @@
     "packages/embedded/tests/bench/wal-fence.ts",
     "packages/embedded/tests/browser/durability-worker.ts",
     "packages/embedded/tests/remote/editor-concurrency.ts",
-    "packages/embedded/tests/server/fold-cost.ts",
     "packages/embedded/tests/server/hosted-cost.ts",
     "packages/embedded/tests/storage/hegel-closure.ts",
     "packages/embedded/tests/storage/hegel-derivation.ts",

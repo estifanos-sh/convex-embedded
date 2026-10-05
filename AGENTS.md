@@ -375,13 +375,13 @@ The group is carried with the replayed mutation as an effect `{ op: "merge", upd
 its field. The deployment admits it only as exactly the group the handler writes from the cut the
 device provably held:
 
-| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Base      | The replay's reads of a field its effect carries answer the field at the carried group's causal context — the cut its context names, which admission proves its author held (a root digests its leaves) — when that context holds the cut the field's checkpoint folded: the checkpoint's state with the tail frames the author had seen. A context that does not hold the checkpoint's cut is stale: the state no longer holds the history its cut would read, so those reads answer the field as it stands. Every other read, plain fields included, answers the deployment's state.                                                                                                                 |
-| Exactness | For a group whose context holds the checkpoint's cut, the deployment diffs the value the handler writes against that base and compiles it, anchors and retractions read from the same cut; the carried group's operations must be the compiled ones byte for byte, in order. Nothing is taken as carried except the group's identity, counter and context: moves and marks compile from the plan like every other operation, so a device cannot carry a group its handler would not write. A stale group is judged by the admission laws alone and merges as any group does: its collaborative content is not proven to be what its handler writes (`tests/server/cut.ts`, `tests/server/surface.ts`). |
-| Refusal   | A carried group that is not the compiled one is `EMBEDDED_MERGE_EFFECT` once the commit's witnesses hold; a field the handler writes that no effect carries and the deployment cannot seed is `EMBEDDED_MERGE_EFFECT`. A carried group whose field the run does not write is not admitted: the run wins, the settlement acknowledges every other effect and not it, and the device keeps it `Rejected` with its bytes and lists its row's after-image as a `rejected` revision (`tests/server/settlement.ts`, `crates/remote/tests/driver/loss.rs`).                                                                                                                                                   |
-| Merge     | A group from an older cut is never re-authored against the deployment's newer state: it merges with every concurrent group the deployment holds outside its context, so a blind `patch` carrying a whole string overwrites nothing it did not see. A collaborative field never conflicts and never rebases.                                                                                                                                                                                                                                                                                                                                                                                            |
-| Hosted    | A mutation no device ran (internal, scheduled, cron, `ctx.runMutation`) writes with the same `patch`; its base is the field as its transaction reads it, the group is `protocol.writer`'s next under the field's hosted writer, and `protocol.edit` authors the compiled diff in the mutation's own transaction. A replay never authors as it.                                                                                                                                                                                                                                                                                                                                                         |
+| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base      | The replay's reads of a field its effect carries answer the field at the carried group's causal context — the cut its context names, which admission proves its author held (a root digests its leaves): the root the field published at the newest commit whose groups the context all holds, with the context's groups placed after that commit applied on top (`Arena.cut`). A context the field can no longer reach, because it names a group below the collection floor, so neither a kept root nor the kept log stands at its cut, is stale: those reads answer the field as it stands. Every other read, plain fields included, answers the deployment's state.                                                                                                                 |
+| Exactness | For a group whose context is not stale, the deployment diffs the value the handler writes against that base and compiles it, anchors and retractions read from the same cut; the carried group's operations must be the compiled ones byte for byte, in order, however many groups raced it. Nothing is taken as carried except the group's identity, counter and context: moves and marks compile from the plan like every other operation, so a device cannot carry a group its handler would not write. A stale group, and only one whose context reaches below the collection floor, is judged by the admission laws alone and merges as any group does: its collaborative content is not proven to be what its handler writes (`tests/server/cut.ts`, `tests/server/surface.ts`). |
+| Refusal   | A carried group that is not the compiled one is `EMBEDDED_MERGE_EFFECT` once the commit's witnesses hold; a field the handler writes that no effect carries and the deployment cannot seed is `EMBEDDED_MERGE_EFFECT`. A carried group whose field the run does not write is not admitted: the run wins, the settlement acknowledges every other effect and not it, and the device keeps it `Rejected` with its bytes and lists its row's after-image as a `rejected` revision (`tests/server/settlement.ts`, `crates/remote/tests/driver/loss.rs`).                                                                                                                                                                                                                                   |
+| Merge     | A group from an older cut is never re-authored against the deployment's newer state: it merges with every concurrent group the deployment holds outside its context, so a blind `patch` carrying a whole string overwrites nothing it did not see. A collaborative field never conflicts and never rebases.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Hosted    | A mutation no device ran (internal, scheduled, cron, `ctx.runMutation`) writes with the same `patch`; its base is the field as its transaction reads it, the group is `protocol.writer`'s next under the field's hosted writer, and `protocol.edit` authors the compiled diff in the mutation's own transaction. A replay never authors as it.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 The rest of the hosted job laws hold unchanged:
 
@@ -401,8 +401,9 @@ operations, bytes) is bounded by the scalars, members or keys that changed times
 factor. A keystroke in a large text is therefore one scan and one hunk; a counted gate asserts it
 at 1× and 10× the text (`tests/unit/diff.ts`). A replay whose group's context covers everything the
 field holds (the common case) reads its base from the projection at that cost; one racing
-concurrent groups reads the arena's state with only the tail frames its author had seen, and one
-whose context predates the newest checkpoint is judged by its admission alone. No read or write
+concurrent groups reads the root its author's cut stands on, found by walking back the groups
+placed since that cut, with the groups its context holds past that root applied, and one whose
+context reaches below the collection floor is judged by its admission alone. No read or write
 folds the field's history (`tests/server/history.ts`, counted at 1x and 10x).
 
 Authorization is ordinary code in the application's query and mutation handlers: a query returns
@@ -605,10 +606,11 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   field; its filter fields stay plain. The device indexes the field's rendered text in the
   transaction that moves the field to a new version (an edit, a pull, a restore), keeping the
   row's creation time and filter values; a write of the row's plain fields moves those and keeps
-  the text's terms. The deployment keeps the rendered text as a plain copy in the app row (the
-  field is `v.optional(v.string())` in the hosted schema), written in the transaction that lands
-  the group — a replayed device mutation, a hosted job's patch, or the row's insert — so
-  Convex's own index covers it; a hosted read never sees the copy. A device search and a hosted
+  the text's terms. The deployment keeps every collaborative field's rendered value as a plain
+  copy in the app row (a searched text's is `v.optional(v.string())` in the hosted schema, any
+  other's `v.optional(v.any())`), written in the transaction that lands the group — a replayed
+  device mutation, a hosted job's patch, or the row's insert — so Convex's own index covers a
+  searched text, and a hosted read reads the field from the row it reads anyway. A device search and a hosted
   search over the same rendered titles agree (`packages/embedded/tests/browser/search.ts`, offline
   and online).
   An edit is indexed by what it changed: the text projection's update names the chunks it wrote
@@ -860,10 +862,17 @@ subscribers, and a handoff under drawn schedules.
 
 A paginated query reads as Convex's does, online and offline. A page watch's first complete answer
 pins the page's end, as Convex's query journal does: a page not done at its `continueCursor`, a
-done page at the end of the range, which then grows with every row written past its start. Every
-answer is complete except a done answer given before the deployment's copy of the page reached the
-device: it says only what the device holds so far, and pins nothing, so a device that answers
-before its rows land never pins its first page to the whole table. Every cursor an application
+done page at the end of the range, which then grows with every row written past its start. While
+the device is connected, a paginated watch answers only from the deployment's copy of its page
+(loading until it lands); while it is offline, it answers from the store, which is then the
+device's whole truth. So a list read as `usePaginatedQuery` reads one, its pages in order up to the
+first still loading (`LoadingMore`), is a gapless prefix of the deployment's order while
+connected and of the store's while offline, and a connectivity flip moves it between the two,
+never to a mixture (`tests/runtime/pages.ts`, "pages read up to the first loading one are the
+deployment's prefix while connected and the store's while offline, across drawn arrivals and
+flips"). An answer the store gave before the deployment's copy of the page reached the device is
+not complete: a done one pins nothing, so a device that answers before its rows land never pins
+its first page to the whole table. Every cursor an application
 sees is a device cursor; the deployment's own cursors never leave row sync. A done page's
 `continueCursor` is its provisional end, wherever the page first pins, never a key the device may
 later contradict: a page chained from it starts at the end of the range until then and re-anchors
@@ -877,6 +886,26 @@ a later snapshot: a page's rows carry the snapshot they were read at (the transi
 response that answered them), never one the turn reached afterwards, so an older page staged after
 a settlement never overwrites the settled row (`crates/remote/tests/driver/history.rs`,
 `a_page_s_rows_carry_the_snapshot_they_were_read_at`).
+
+A page answers from its rows alone. A replicated row keeps its sync state in the reserved field
+`embeddedSync`, written by `Mirror` beside the rendered values in the transaction that lands a
+group or inserts the row: the lineage id of a row a replica inserted offline, and each
+collaborative field's lineage key and the commit of its newest group. A page's answer discloses
+exactly that: each row's lineage, and each field's kind, lineage and newest commit
+(`latestCursor`), as a lazy manifest for a field no run read. Opening a page reads its rows and
+their page membership whatever their fields hold, the edits they had and the rows beneath them
+(`tests/server/stored.ts`). A device that accepted a field through that commit holds every group
+of it; the fields it is behind on are read together as soon as the page lands, in causal reads of
+up to `WIRE_HISTORY_FIELDS` fields each from the cursor each accepted through, so a page of N
+fields behind costs ceil(N / `WIRE_HISTORY_FIELDS`) history reads whatever its rows
+(`crates/remote/tests/driver/history.rs`,
+`a_page_s_history_costs_one_request_per_batch_of_fields_and_stays_capped`). A read names the page
+holding its rows, which the deployment runs again as its watch does, and answers each field it
+no longer holds for that reader `stale` (`tests/server/authorize.ts`); its fields share one read's
+budget of effects, each paged past its cursor. A field the device never held, or one whose log
+is collected below its cursor, installs the state image the answer offers instead
+(`checkpointRead`, one field a read), so the device catches up and converges
+(`a_device_behind_a_field_s_newest_commit_catches_up_and_converges`).
 
 A device keeps each page it holds current by watching it: `embedded:pull`'s `watch` of the page is
 a Convex query subscription, which Convex runs again at a snapshot whenever what it read changes,
@@ -941,30 +970,23 @@ to its field is kept apart from the log (`tests/server/log.ts`, counted at 1x an
 unexpired hold names; collection is scheduled by the component, never left to a caller. A reader
 whose checkpoint was collected is answered `stale`.
 
-A fold execution folds whole commits of a field's tail until it has spent `FOLD_OPERATIONS`
-(operations plus frames, and twice each order unit an ordering operation or mark reaches), so at
-most that budget and one commit, and reschedules itself while more remains: it reads and writes the
-arena leaves one slice touches, never the whole field, and looks its keys up a directory stride a
-round, each round in at most `RANGES` index ranges joined across the lightest gaps. A sequence, text
-or tree field keeps every ordering operation, so its arena grows with its history by the merge law
-and a fold's bytes plateau once each key it touches has a leaf of its own
-(`tests/server/plateau.ts`: within twice between the slices before the history's midpoint and
-its end, at 2k groups in the server lane and 8k in the cost lane). A push
-schedules one when a group lands at a `FOLD_EVERY_HEIGHT` multiple or carries
-`FOLD_OPERATIONS / FOLD_EVERY_HEIGHT` operations, so one writer's unfolded tail stays under the
-budget. A push folds a slice when the tail nears the bound: the field's `tails` row counts the
-effects and bytes its pushes appended and, as each fold writes its checkpoint, the ones folded, so
-a push reads its backlog off that one row, never the checkpoint; and a push that would
-leave more than `BACKLOG_EFFECTS` effects or `BACKLOG_BYTES` unfolded first folds one slice in its
-own transaction, through the same read and the same write over the checkpoint it read, so a
-scheduled fold racing it writes nothing. A read of the unfolded tail reads its effects, groups and
-the contexts its pushes filed as ranges, so its index ranges do not grow with the tail; the
-backlog is half what such a read affords under Convex's scanned-document limit, so every read and
-replay answers however far the scheduled folds fall behind (`tests/server/backlog.ts`). Pushes to one field already serialize on
+Every push applies the groups it places to the field's arena in its own transaction, once per
+field however many groups the commit carries, and publishes the root it reaches as the field's
+checkpoint: the checkpoint is always the field's whole state, nothing is left unapplied, and no
+scheduled pass, slice or backlog stands between a push and what every read answers. A push reads and
+writes the arena leaves its groups touch, never the whole field, and looks its keys up a directory
+stride a round, each round in at most `RANGES` index ranges joined across the lightest gaps
+(`tests/server/apply.ts`; every push of a 16k-entry field of each kind stays flat and under
+Convex's limits, `tests/server/certify`). A field holding a fixed state writes bytes linear in its
+history over all its pushes (`tests/server/growth.ts`, 1x and 10x); a sequence, text or tree field
+keeps every ordering operation, so its arena grows with its history by the merge law and a push's
+bytes plateau once each key it touches has a leaf of its own (`tests/server/plateau.ts`: within
+twice between the slices before the history's midpoint and its end, at 2k groups in the server
+lane and 8k in the cost lane). Pushes to one field already serialize on
 the slot rows they write (a text field's bound row: 3, 21 and about 180 retries for 24, 48 and 96
-pushes from 2, 4 and 8 writers, every one applied), and the counter shares that contention. The
-arena a checkpoint names is the field's state, and nothing else holds it: every fold
-applies its slice to it, and it is never rebuilt from history. The arena is persistent: a fold
+pushes from 2, 4 and 8 writers, every one applied), and the arena's directory shares that
+contention. The arena a checkpoint names is the field's state, and nothing else holds it: every push
+applies its groups to it, and it is never rebuilt from history. The arena is persistent: a push
 never rewrites a page, it writes a new version of each page it changes (since its commit) and
 supersedes the one it read (until its commit), and records the root it reached against its commit
 and the log it holds (`roots`), so every root a field keeps reads, through the versions live at its
@@ -977,20 +999,20 @@ group and its height) is a trie stored as every context is, in `clockNodes` page
 branch and the branches beneath it that split on the same four bits of actor, at most fifteen,
 filed under that branch's hash and checked node by node, so a walk loads a page where it would load
 a branch. A checkpoint keeps only the clock's summary, which the arena's causal page names, and a
-fold places each group as its actor's leaf by rewriting the pages on that actor's path, so the
+push places each group as its actor's leaf by rewriting the pages on that actor's path, so the
 clock it reads and writes grows with the field's writers by a log factor (`tests/server/clock.ts`,
 at 96 and 960 writers). A walk loads what it opens a level of pages at a time, never a branch a
 round: admission at the 1,024-change witness bound spends about 1.4 queries a change, and a device
 push and a hosted edit there each fit a transaction with half of every limit to spare
-(`tests/server/writers.ts`, on a folded antichain). Its pages are keyed by tree position (a prefix of the key's hash bits),
+(`tests/server/writers.ts`, on an applied antichain). Its pages are keyed by tree position (a prefix of the key's hash bits),
 and a leaf splits while it holds more than `LEAF_ENTRIES` entries or `LEAF_BYTES` and merges into
 its parent once that fits, so the tree's shape and root are a function of the indexed set alone.
 Its directory is paged the same way: a node every `STRIDE` bits of position names the leaves and
 child nodes within its span by digest and subtree totals, and the root is the top node's digest,
-so no page grows with the tree and a slot read loads one node per stride and one leaf. A fold
+so no page grows with the tree and a slot read loads one node per stride and one leaf. A push
 reads the nodes and leaves its changed keys reach in at most `RANGES` index ranges a round and
 writes them by the ids it read. A page that does not digest to the name its node gives it is an
-`EMBEDDED_INVARIANT` that stops the fold, which writes nothing (`tests/server/fold-cost.ts`).
+`EMBEDDED_INVARIANT` that stops the push, which writes nothing (`tests/server/apply.ts`).
 
 The arena's values index covers all seven kinds, and at every fold cut it reads as `State`
 materializes the history that cut folded: the same table, active containers only, whatever the
@@ -1041,32 +1063,30 @@ as the device engine's does. That
 order is the
 text's projection (`Projection`): a hosted edit reads the scalars it anchors after or before and a
 hosted `locate` the scalar at an index from it, and a hosted value read reads the pages
-holding what renders, each with the tail applied on top; neither folds the field. A group whose
-order work (the scalars its retractions and marks name, the runs its insertions place) reaches
-`FOLD_GROUP_OPERATIONS` schedules a fold and is folded even alone, so the tail a read applies
-stays bounded by the fold cadence in that work too.
+holding what renders, with whatever groups a replay's cut adds applied on top in memory; neither
+reads the field's history.
 
 A key naming a slot of one scope (a JSON array of three or more whose first two are strings, as
 `["map", container, key]` and `["set", container, member]`) takes its position's first `SCOPE`
 (two strides of) bits from its scope's hash, so a container's keys and members share one subtree
 that `Tree.scan` reads alone. A sequence item carries its element's value when its JSON fits
 `INLINE` bytes: an insert its own, a move its element's while it renders it. The hosted value
-read of every other root kind is the arena's `View`: the next fold's values index and order,
-computed in memory over the unfolded tail, walked from the root through what renders — a map or
+read of every other root kind is the arena's `View`: the values index and order the checkpoint
+names, with whatever groups a replay's cut adds applied in memory, walked from the root through what renders — a map or
 set its scope, a cell or count its entry, a sequence or text the rendered items of its order —
 so it costs what renders and a logarithmic factor. A tree keeps each operation in its
 container's scope (`["tree", container, operation]`), and the view lays the tree out from that
 scope alone by the cycle law `State` applies, so it costs the container's operations, never the
-field's history. A field the arena cannot render is an `EMBEDDED_INVARIANT`, never a fold.
+field's history. A field the arena cannot render is an `EMBEDDED_INVARIANT`, never a rebuild.
 
-A pull carries a field's state image instead of its history. The image (`crates/merge/src/image.rs`,
-`component/merge/image.ts`) is what the arena's values index holds at a fold cut, grouped by the
+A replica that never held a field pulls its state image instead of its history. The image (`crates/merge/src/image.rs`,
+`component/merge/image.ts`) is what the arena's values index holds at a checkpoint, grouped by the
 group that wrote it at that group's height, each count's sum, and the clock: every actor's latest
 group with its height and the context it stood on, those tries whole. It is written by
-`protocol.image` off the push and fold path, read off the checkpoint's arena and stored clock, and
+`protocol.image` off the push path, read off the checkpoint's arena and stored clock, and
 named by its own blob, which never changes: a replica paging it reads one image or is answered
-`stale`. Each fold carries the newest image onto the checkpoint it writes, and a new one is due
-once the history folded since is at least the image's size and `IMAGE_FLOOR_BYTES`, so writing
+`stale`. Each push carries the newest image onto the checkpoint it writes, and a new one is due
+once the history applied since is at least the image's size and `IMAGE_FLOOR_BYTES`, so writing
 images costs the history once over and a cold pull reads the state and at most that much history
 past it (`tests/storage/pull.ts`, counted at 1x and 10x). A replica standing on an image knows
 each actor's latest group at its cut, and every group past it it placed; so a pulled effect carries
@@ -1077,7 +1097,7 @@ image, so a hydration learns it again. A device that holds the field
 when a newer image arrives rebases: it installs the image and admits each held group past its cut,
 having learned what that group's witness names from its own clock, at the cost of the image and
 those groups, never the history it held. A checkpoint holds no history: it is the arena, the clock,
-its cut in the log and how much log it has folded, beside the newest image. A field before its first
+its cut in the log and how much log it has applied, beside the newest image. A field before its first
 image is pulled as its log, which is kept whole until an image stands on it. A device reads a
 field's history whole however long it grows: hydration reads its effects a bounded page at a
 time, and a pulled checkpoint arrives in hash-verified chunks up to the size it declares, so
@@ -1203,9 +1223,9 @@ path could multiply, including the distinct writers per field as well as the his
 lands with its gate, and a quadratic path found in existing code is a bug fixed red-first, never a
 slow test.
 
-Each behaviour has one implementation. Folding a merge field's log into its arena is the
-component's (`protocol.foldRead` / `foldWrite`, off the push path in `FOLD_OPERATIONS` slices); the
-device engine installs images and replays tails, and never folds. A second implementation standing beside the product one as a "reference" or
+Each behaviour has one implementation. Applying a merge field's groups to its arena is the
+component's (`Fields.apply`, in the push that places them); the device engine installs images and
+replays tails, and never builds an arena. A second implementation standing beside the product one as a "reference" or
 "oracle" is dead code: Hegel properties are the oracle, and a test asserts a law over drawn
 inputs, parity between the engines on the same bytes, or the product path.
 

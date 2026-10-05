@@ -30,16 +30,6 @@ export const changeValidator = v.union(
   v.object({ op: v.literal("del"), table: v.string(), rowId: v.string(), plainHash: v.string() }),
 );
 
-export const rowInputValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  fields: v.any(),
-  mergeFields: v.array(v.string()),
-  /** The kind of each `mergeFields` entry, in order, so a field with no history still names one. */
-  mergeKinds: v.array(mergeKindValidator),
-  disclosedFields: v.array(v.string()).optional(),
-});
-
 export const effectWireValidator = v.object({
   effectId: v.string(),
   cursor: v.string(),
@@ -60,11 +50,12 @@ export const mergeCheckpointManifestValidator = v.object({
 });
 
 /**
- * A field's manifest as a pull carries it. `lineage` is the field's canonical lineage key: the
- * key the deployment recorded first, which every replica scopes the field's identities by. A
- * `lazy` entry is a field the query did not disclose: kind and lineage alone, so a
- * replica can hold the field. `recent` is the newest applied effects,
- * so a replica only that far behind needs no history round trip; `after` is the cursor it follows.
+ * A field's manifest as a page carries it, read from its row alone. `lineage` is the field's
+ * canonical lineage key: the key the deployment recorded first, which every replica scopes the
+ * field's identities by. `latestCursor` is the commit of its newest group: a replica that has
+ * accepted the field through it holds every group, and any other pulls the history it lacks. A
+ * `lazy` entry is a field the query did not disclose: kind and lineage alone, so a replica can
+ * hold the field.
  */
 export const pullMergeValidator = v.object({
   table: v.string(),
@@ -73,11 +64,7 @@ export const pullMergeValidator = v.object({
   kind: mergeKindValidator,
   lineage: v.string(),
   lazy: v.literal(true).optional(),
-  checkpoint: mergeCheckpointManifestValidator.optional(),
   latestCursor: v.string().optional(),
-  recent: v
-    .object({ after: v.union(v.string(), v.null()), effects: v.array(effectWireValidator) })
-    .optional(),
 });
 
 export const mergeEffectValidator = v.object({

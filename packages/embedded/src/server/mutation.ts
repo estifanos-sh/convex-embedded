@@ -96,7 +96,10 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         const edits = new Edits(ctx, capture, installation);
         const result = await handler(hostedIntentCtx(ctx, capture, installation), authoredArgs);
         await edits.author();
-        await new Mirror(ctx, installation).write([...edits.edited(), ...capture.initializers()]);
+        await new Mirror(ctx, installation).write(
+          [...edits.edited(), ...capture.initializers()],
+          capture.inserts().map(({ table, id }) => ({ table, rowId: id })),
+        );
         // A direct call has no commit to detach through; the rows it deleted are reported
         // so their fields do not outlive them attached.
         const deleted = await capture.deletedMergeRows();
@@ -241,7 +244,17 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       // A row the run made that no device seed names is the deployment's: it seeds the row as a
       // hosted insert does, once the commit has recorded the lineage the row's fields are keyed by.
       await new Edits(ctx, capture, installation).seed(seeds);
-      await new Mirror(ctx, installation).write([...capture.initializers(), ...effects.all()]);
+      const minted = new Map(
+        inserts.taken.map(({ table, id, localId }) => [`${table}\u0000${id}`, localId]),
+      );
+      await new Mirror(ctx, installation).write(
+        [...capture.initializers(), ...effects.all()],
+        capture.inserts().map(({ table, id }) => ({
+          table,
+          rowId: id,
+          lineage: minted.get(`${table}\u0000${id}`),
+        })),
+      );
       return withCarriedEffectRows(replay.merge, committed);
     },
   });

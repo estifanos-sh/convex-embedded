@@ -1,9 +1,11 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
+import { getDocumentSize } from "convex/values";
 import { expect, test } from "vitest";
 
 import type { Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { branded } from "../testkit/id";
 import { Structured, minted } from "../testkit/structured";
 
 /**
@@ -37,8 +39,20 @@ const EDITS: Record<string, Edit> = {
 /** UTF-8 bytes of each order's ids, by document size: what an order edit's reads are judged by. */
 const identities = new Map<number, number>();
 
-async function costs(blocks: number, minted: boolean): Promise<Record<string, Cost>> {
-  const measured: Record<string, Cost> = {};
+/** The document row's own size: what any write of the row writes, its order's copy included. */
+async function row(app: Structured, id: string): Promise<number> {
+  return await app.convex.run(async (ctx) => {
+    const held = await ctx.db.get(branded("documents", id));
+    return held === null ? 0 : getDocumentSize(held);
+  });
+}
+
+/** Each edit's cost on a document of `blocks` blocks, and the document row's size after it. */
+async function costs(
+  blocks: number,
+  minted: boolean,
+): Promise<Record<string, { cost: Cost; row: number }>> {
+  const measured: Record<string, { cost: Cost; row: number }> = {};
   // Each edit stands on a document no earlier edit has left an unfolded tail on, so what it reads
   // is the order it edits and not the order work of another's.
   for (const [name, edit] of Object.entries(EDITS)) {
@@ -51,9 +65,10 @@ async function costs(blocks: number, minted: boolean): Promise<Record<string, Co
       order.reduce((total, block) => total + new TextEncoder().encode(block).length, 0),
     );
     expect(order.length).toBeGreaterThanOrEqual(blocks - 1);
-    measured[name] = await edit(app, id, order).catch((error: unknown) => {
+    const cost = await edit(app, id, order).catch((error: unknown) => {
       throw new Error(`${name} at ${blocks} blocks: ${String(error)}`);
     });
+    measured[name] = { cost, row: await row(app, id) };
   }
   return measured;
 }
@@ -72,7 +87,7 @@ const measured = Promise.all(
 
 test("typing into a block costs the same reads and writes at 100 and 1,000 blocks", async () => {
   for (const [small, large] of await measured) {
-    const [at100, at1000] = [small?.["type"], large?.["type"]];
+    const [at100, at1000] = [small?.["type"]?.cost, large?.["type"]?.cost];
     if (at100 === undefined || at1000 === undefined) throw new Error("type was not measured");
     for (const measure of MEASURES)
       expect(at1000[measure], `type ${measure}: 100=${at100[measure]}`).toBeLessThanOrEqual(
@@ -98,8 +113,9 @@ test("an order edit or a retitle reads the order a page at a time, never a read 
     (minted, at) => [minted, all[at] ?? []] as const,
   )) {
     for (const name of ["move", "split", "merge", "retitle"]) {
-      const [at100, at1000] = [small?.[name], large?.[name]];
-      if (at100 === undefined || at1000 === undefined) throw new Error(`${name} was not measured`);
+      const [before, after] = [small?.[name], large?.[name]];
+      if (before === undefined || after === undefined) throw new Error(`${name} was not measured`);
+      const [at100, at1000] = [before.cost, after.cost];
       const label = `${name}${minted ? " (minted ids)" : ""}`;
       expect(
         at1000.queries - at100.queries,
@@ -108,12 +124,19 @@ test("an order edit or a retitle reads the order a page at a time, never a read 
       expect(at1000.documentsRead - at100.documentsRead, `${label} documents`).toBeLessThanOrEqual(
         6 * PAGES,
       );
-      for (const measure of ["documentsWritten", "bytesWritten"] as const)
-        expect(at1000[measure], `${label} ${measure}`).toBeLessThanOrEqual(2 * at100[measure] + 8);
+      expect(at1000.documentsWritten, `${label} documentsWritten`).toBeLessThanOrEqual(
+        2 * at100.documentsWritten + 8,
+      );
+      // A row keeps its fields' rendered values, so an edit reads and writes the document row
+      // whole, its order's copy included, as Convex does any row: only what grows past it is gated.
+      expect(
+        after.cost.bytesWritten - after.row,
+        `${label} bytesWritten past the row ${after.row}`,
+      ).toBeLessThanOrEqual(2 * (before.cost.bytesWritten - before.row) + 8);
       const ids = (identities.get(1_000) ?? 0) - (identities.get(100) ?? 0);
       expect(
-        at1000.bytesRead - at100.bytesRead,
-        `${label} bytes read 100=${at100.bytesRead} 1000=${at1000.bytesRead}, ids ${ids}`,
+        after.cost.bytesRead - after.row - (before.cost.bytesRead - before.row),
+        `${label} bytes read past the row 100=${at100.bytesRead} 1000=${at1000.bytesRead}, ids ${ids}`,
       ).toBeLessThanOrEqual((minted ? IDS.minted : IDS.hosted) * ids);
     }
   }

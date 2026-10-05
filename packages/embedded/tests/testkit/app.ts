@@ -36,6 +36,18 @@ export const schema = defineEmbeddedSchema({
   notes: replicatedTable({ updatedAt: v.number(), title: e.text() }).index("by_updatedAt", [
     "updatedAt",
   ]),
+  /** Rows of eight collaborative fields of every standalone kind, listed in order. */
+  wide: replicatedTable({
+    at: v.number(),
+    f0: e.text(),
+    f1: e.count(),
+    f2: e.set(v.string()),
+    f3: e.doc(v.record(v.string(), v.any())),
+    f4: e.text(),
+    f5: e.count(),
+    f6: e.set(v.string()),
+    f7: e.doc(v.record(v.string(), v.any())),
+  }).index("by_at", ["at"]),
 });
 
 const hosted = defineSchema(schema.tables);
@@ -170,6 +182,74 @@ export const retitle = replicated.mutation({
   },
 });
 
+/** The wide rows in order, a page at a time, each with the first `fields` of its fields. */
+export const wide = replicated.query({
+  args: { paginationOpts: paginationOptsValidator, fields: v.number() },
+  handler: async (ctx, { paginationOpts, fields }) => {
+    const result = await ctx.db.query("wide").withIndex("by_at").paginate(paginationOpts);
+    const names = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7"].slice(0, fields);
+    return {
+      ...result,
+      page: result.page.map((row) =>
+        Object.fromEntries([
+          ["_id", row._id],
+          ...names.map((name) => [name, row[name as keyof typeof row]]),
+        ]),
+      ),
+    };
+  },
+});
+
+/** Inserts `count` wide rows, every field empty. */
+export const widen = replicated.mutation({
+  args: { count: v.number() },
+  handler: async (ctx, { count }) => {
+    for (let index = 0; index < count; index += 1) {
+      await ctx.db.insert("wide", {
+        at: index,
+        f0: "",
+        f1: 0,
+        f2: [],
+        f3: {},
+        f4: "",
+        f5: 0,
+        f6: [],
+        f7: {},
+      });
+    }
+  },
+});
+
+/** One edit of every field of a wide row, as a hosted edit makes it. */
+export const touch = replicated.mutation({
+  args: { id: v.id("wide"), edit: v.number() },
+  handler: async (ctx, { id, edit }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return;
+    await ctx.db.patch(id, {
+      f0: `${row.f0}${edit % 10}`,
+      f1: row.f1 + 1,
+      f2: [...row.f2.filter((member) => member !== `m${edit - 2}`), `m${edit}`],
+      f3: { ...row.f3, [`k${edit % 16}`]: edit },
+      f4: `e${edit}`,
+      f5: row.f5 - 1,
+      f6: [`n${edit % 4}`],
+      f7: { at: edit },
+    });
+  },
+});
+
+/** Writes a wide row back whole with `ctx.db.replace`, as a restore writes a revision's value. */
+export const rewrite = replicated.mutation({
+  args: { id: v.id("wide") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return;
+    const { _id, _creationTime, ...value } = row;
+    await ctx.db.replace(id, value);
+  },
+});
+
 export const { page, pull } = embedded;
 
 /** What a test reads of the component's page tables, which no application function exposes. */
@@ -298,7 +378,7 @@ export class App {
     },
     transactionLimits: true,
   });
-  readonly installation = referencePath(embeddedComponent.protocol.pull) ?? "";
+  readonly installation = referencePath(embeddedComponent.protocol.causalRead) ?? "";
 
   constructor() {
     this.convex.registerComponent("embedded", componentSchema, {

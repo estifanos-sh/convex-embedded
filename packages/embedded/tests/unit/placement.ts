@@ -69,11 +69,14 @@ describe("embedded schema placement", () => {
     }
   });
 
-  test("exports only server tables and fields to Convex", () => {
+  test("exports only server tables and fields to Convex, each collaborative field as its copy", () => {
     const exported: unknown = JSON.parse(fn.exported(schema));
     expect(pluck(at(exported, "tables"), "tableName")).toEqual(["documents", "receipts"]);
+    // A row keeps each collaborative field's rendered value and its sync state beside them.
     expect(Object.keys(fields(at(exported, "tables", 0, "documentType", "value")))).toEqual([
+      "body",
       "title",
+      "embeddedSync",
     ]);
   });
 

@@ -25,22 +25,6 @@ type Known = {
 type Standing = { readonly through?: bigint } | null;
 
 /**
- * The newest applied effects carried on the pull result. Every subscriber's re-execution reads
- * the whole window, so it is sized for a replica a few keystrokes behind — the common case while
- * two editors type — and a replica further behind fetches its tail once instead.
- */
-const RECENT_TAIL_EFFECTS = 8;
-const RECENT_TAIL_BYTES = 16 * 1024;
-/**
- * A window is carried only while the field is being edited. A replica behind on a field that has
- * been quiet this long caught up through an ordinary fetch long ago, so the window would only add
- * bytes to every subscriber's result — a list of documents carries every listed field.
- */
-const RECENT_TAIL_ACTIVE_MS = 30_000;
-/** The whole tail a disclosing result carries per field: small, since a list carries many. */
-export const LISTED_TAIL = { effects: 32, bytes: 16 * 1024 };
-
-/**
  * A field's causal log — one row per applied effect, ordered by the commit that appended it — and
  * the clock over the groups those effects applied, one `groups` row per group, written once. A
  * frame's context is proven by reading exactly the rows its leaves name, so pushes appending
@@ -110,11 +94,6 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       .first();
   }
 
-  /** Up to `limit` effects past `after`, oldest first. */
-  tail(field: Field, after: bigint | undefined, limit: number): Promise<Effect[]> {
-    return this.log(field, after).take(limit);
-  }
-
   /**
    * One page of a field's log past `after`, oldest first. The effects one mutation applied share a
    * cursor, and a cursor is the only place a page can end: a page that would end inside such a run
@@ -151,72 +130,6 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       effects: await this.#wired(field, effects, image),
       continueCursor: Effects.encode(cursor),
       isDone: false,
-    };
-  }
-
-  /**
-   * The field's latest cursor and, while the field is active, its newest effects — newest-first
-   * from the index, oldest-first on the wire. One more than the window is read so `after` names the
-   * cursor the window follows; a window that reaches the first effect follows nothing.
-   */
-  async recent(field: Field, image?: Standing) {
-    const newest = await this.log(field, undefined)
-      .order("desc")
-      .take(RECENT_TAIL_EFFECTS + 1);
-    const latest = newest[0];
-    if (latest === undefined) return {};
-    const latestCursor = Effects.encode(Effects.cursor(latest));
-    if (readTime() - latest._creationTime > RECENT_TAIL_ACTIVE_MS) return { latestCursor };
-    let window: Effect[] = [];
-    let bytes = 0;
-    let after: string | null = null;
-    for (const [index, effect] of newest.entries()) {
-      const oversized = bytes + effect.bytes.byteLength > RECENT_TAIL_BYTES;
-      if (index === RECENT_TAIL_EFFECTS || (oversized && window.length > 0)) {
-        // The effects one mutation applied share a cursor and travel together: a window that
-        // would cut into that run starts after the whole run instead.
-        const boundary = Effects.cursor(effect);
-        window = window.filter((held) => Effects.cursor(held) !== boundary);
-        after = Effects.encode(boundary);
-        break;
-      }
-      bytes += effect.bytes.byteLength;
-      window.push(effect);
-    }
-    // A window the newest commit's own run overflows carries nothing; the replica fetches it.
-    if (window.length === 0) return { latestCursor };
-    window.reverse();
-    return { latestCursor, recent: { after, effects: await this.#wired(field, window, image) } };
-  }
-
-  /**
-   * The tail since `through`, the checkpoint cursor the manifest names, oldest first, when it fits
-   * `bound`: a device that has never held the field admits the result as it stands, and one that
-   * holds the checkpoint needs nothing more. A tail past the bound falls back to the recent window
-   * and the device fetches the rest causally.
-   */
-  async whole(
-    field: Field,
-    through: bigint | undefined,
-    bound: { effects: number; bytes: number },
-    image?: Standing,
-  ) {
-    const effects = await this.log(field, through).take(bound.effects + 1);
-    let bytes = 0;
-    for (const effect of effects) bytes += effect.bytes.byteLength;
-    if (effects.length > bound.effects || bytes > bound.bytes)
-      return await this.recent(field, image);
-    const latest = effects.at(-1);
-    if (latest === undefined) {
-      const newest = await this.log(field, undefined).order("desc").first();
-      return newest === null ? {} : { latestCursor: Effects.encode(Effects.cursor(newest)) };
-    }
-    return {
-      latestCursor: Effects.encode(Effects.cursor(latest)),
-      recent: {
-        after: through === undefined ? null : Effects.encode(through),
-        effects: await this.#wired(field, effects, image),
-      },
     };
   }
 

@@ -20,10 +20,9 @@ const schema = defineEmbeddedSchema({
   documents: replicatedTable({ owner: v.string(), title: e.text(), body: e.text() }),
 });
 const runtime = tables(schema.runtime);
-const installation = "components/embedded/protocol:pull";
+const installation = "components/embedded/protocol:causalRead";
 const component = componentApi({
   protocol: {
-    pull: protocol("pull"),
     causalRead: protocol("causalRead"),
     materialize: protocol("materialize"),
   },
@@ -81,7 +80,7 @@ function expected(plan: readonly Step[], rows: readonly Row[]): Field[] {
   return [...read].sort();
 }
 
-/** The deployment's run: the replicated query, its rows materialized by the component. */
+/** The deployment's run: the replicated query, its rows' collaborative fields read from their copies. */
 async function deployment(plan: readonly Step[], rows: readonly Row[]) {
   const held = rows.map((row, index) => ({
     _id: `documents:${index}`,
@@ -95,28 +94,22 @@ async function deployment(plan: readonly Step[], rows: readonly Row[]) {
     returns: v.any(),
     handler: async (ctx) => await run(() => ctx.db.query("documents").collect()),
   });
-  const built = new Set<string>();
   const result = await fn.invoke(
     query,
     {
       db: { query: () => ({ collect: async () => held }), normalizeId: () => null },
       meta: { getFunctionMetadata: async () => ({ name: "documents:run", visibility: "public" }) },
-      runQuery: async (_reference: unknown, args: unknown) =>
-        listed(at(args, "rows")).map((row) => {
-          const rowId = text(at(row, "rowId"));
-          const document = held.find(({ _id }) => _id === rowId);
-          const values: Record<string, unknown> = {};
-          for (const field of listed(at(row, "fields")).map(text)) {
-            built.add(field);
-            values[field] = field === "title" ? document?.title : document?.body;
-          }
-          return { table: "documents", rowId, values };
-        }),
+      runQuery: async () => {
+        throw new Error("A run reads nothing past its rows.");
+      },
     },
     { embeddedTransport: { installation, stack: [] } },
   );
+  const built = new Set<string>();
   const disclosed = new Set<string>();
   for (const row of listed(at(result, "rows"))) {
+    for (const field of ["title", "body"])
+      if (at(row, "fields", field) !== undefined) built.add(field);
     const fields = at(row, "disclosedFields") ?? at(row, "mergeFields");
     for (const field of listed(fields).map(text)) disclosed.add(field);
   }

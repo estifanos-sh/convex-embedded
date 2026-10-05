@@ -92,28 +92,18 @@ import {
   remove as revisionRemove,
   restore as revisionRestore,
 } from "../../src/component/rev";
-import {
-  causalRead,
-  commit,
-  detach,
-  fold as foldAction,
-  foldRead,
-  foldWrite,
-  materialize,
-  pull,
-} from "../../src/component/protocol";
+import { causalRead, commit, detach, materialize } from "../../src/component/protocol";
 import { finalLineage } from "../testkit/merge/lineage";
 import { GroupAuthor } from "../testkit/merge/author";
-import { database, EMPTY_CLOCK, type Row } from "../testkit/database";
+import { database, EMPTY_CLOCK } from "../testkit/database";
 import {
   commitContext,
   commitRequest,
   transactionMeta,
   type CommitEffect,
 } from "../testkit/commit";
-import { path } from "../testkit/component";
 import * as fn from "../testkit/registered";
-import { at, first, pluck, text } from "../testkit/value";
+import { at, pluck, text } from "../testkit/value";
 import { Context } from "../../src/merge/clock";
 import {
   SEED_ACTOR,
@@ -124,7 +114,6 @@ import {
 } from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 
 /**
  * One inserted row's field, and the settlements that would name its insert ambiguously; its keys
@@ -177,18 +166,6 @@ const lineageExample = async () => {
 
 /** Restores schedule their field's collection; these tests run no scheduled work. */
 const scheduler = { runAfter: async () => undefined };
-
-type Blob = { _id: string; hash?: string; bytes?: number; chunks?: number; state?: string };
-function blobRow(blob: string | Blob): Row {
-  const value = typeof blob === "string" ? { _id: blob } : blob;
-  return {
-    hash: `hash:${value._id}`,
-    bytes: 128,
-    chunks: 1,
-    state: "ready",
-    ...value,
-  };
-}
 
 describe("merge maintenance", () => {
   test("revision create reuses its matching fingerprint on retry", async () => {
@@ -509,141 +486,6 @@ describe("merge maintenance", () => {
       ]),
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
   });
-
-  test("rejects effect and byte bounds", async () => {
-    const field = {
-      _id: "field:1",
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "text",
-      detached: false,
-    };
-    const effect = (
-      index: number,
-      bytes: ArrayBuffer,
-      fieldId = "field:1",
-      intent: unknown = { op: "test" },
-    ) => ({
-      _id: `effect:${fieldId}:${index}`,
-      fieldId,
-      state: "applied",
-      appendCursor: BigInt(index),
-      bytes,
-      intent,
-    });
-    await expect(
-      materializeRows(
-        database({
-          fields: [field],
-          effects: Array.from({ length: 8192 }, (_, i) => effect(i, new Uint8Array([1]).buffer)),
-        }),
-        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
-      ),
-    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
-    const oversized = new Uint8Array(2048).buffer;
-    await expect(
-      materializeRows(
-        database({
-          fields: [field],
-          effects: Array.from({ length: 8190 }, (_, i) => effect(i, oversized)),
-        }),
-        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
-      ),
-    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
-
-    const domainOversized = new Uint8Array(13 * 1024 * 1024).buffer;
-    await expect(
-      materializeRows(
-        database(
-          { fields: [field], effects: [effect(0, domainOversized)] },
-          { transactionBytes: 16 * 1024 * 1024 },
-        ),
-        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
-      ),
-    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
-  });
-
-  test("carries no recent window when the newest commit's run overflows it", async () => {
-    const effect = (index: number, appendCursor: bigint, ordinal: number, bytes = 1) => ({
-      _id: `payload:${index}`,
-      state: "applied",
-      fieldId: "field:1",
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "text",
-      effectId: `effect:${index}`,
-      actorId: SEED_ACTOR,
-      hash: `hash:${index}`,
-      appendCursor,
-      ordinal,
-      _creationTime: Date.now(),
-      bytes: new Uint8Array(bytes).buffer,
-    });
-    const request = {
-      runtime: {
-        schemaHash: "schema",
-        moduleGraphHash: "modules",
-        contractId: CURRENT_WIRE_CONTRACT_ID,
-      },
-      rows: [
-        {
-          table: "documents",
-          rowId: "documents:1",
-          fields: { _id: "documents:1" },
-          mergeFields: ["body"],
-          mergeKinds: ["text"],
-        },
-      ],
-    };
-    const field = {
-      _id: "field:1",
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "text",
-      detached: false,
-    };
-    const manifest = async (effects: Row[]) =>
-      at(
-        await fn.invoke(pull, { db: database({ fields: [field], effects }).db }, request),
-        "merge",
-        0,
-      );
-    // A tail that fits the listed bound travels whole; past it, the newest commit's run is what
-    // overflows the recent window, so only the cursor is carried.
-    const run = Array.from({ length: 33 }, (_, index) => effect(index, 2n, index));
-    const lineage = await lineageKey({
-      kind: "final",
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-    });
-    expect(await manifest([effect(33, 1n, 0), ...run])).toEqual({
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "text",
-      lineage,
-      latestCursor: "00000000000000000002",
-    });
-    const oversized = [effect(0, 1n, 0), effect(1, 2n, 0), effect(2, 2n, 1, 16 * 1024)];
-    expect(await manifest(oversized)).toEqual({
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "text",
-      lineage,
-      latestCursor: "00000000000000000002",
-    });
-    expect(await manifest([effect(0, 1n, 0), effect(1, 2n, 0), effect(2, 2n, 1)])).toMatchObject({
-      recent: {
-        after: null,
-        effects: [{ effectId: "effect:0" }, { effectId: "effect:1" }, { effectId: "effect:2" }],
-      },
-    });
-  });
 });
 
 function materializeRows(
@@ -741,6 +583,7 @@ describe("merge verification engine", () => {
         },
         meta: transactionMeta(8 * 1024 * 1024),
         auth: { getUserIdentity: async () => ({ tokenIdentifier: fixture.tokenIdentifier }) },
+        scheduler,
       };
       const effect = {
         ...(await commitEffect({
@@ -829,6 +672,7 @@ describe("merge verification engine", () => {
         },
         meta: transactionMeta(8 * 1024 * 1024),
         auth: { getUserIdentity: async () => ({ tokenIdentifier: fixture.tokenIdentifier }) },
+        scheduler,
       };
       const request = {
         ...commitRequest([effect]),
@@ -1265,154 +1109,5 @@ describe("merge verification engine", () => {
         genesis,
       ),
     ).rejects.toThrow("EMBEDDED_REBASE");
-  });
-});
-
-interface FoldOptions {
-  effects?: number;
-  headroom?: number;
-  tail?: number;
-}
-
-describe("merge fold", () => {
-  const FIELD_ID = "field:1";
-
-  function foldSeed(options: FoldOptions = {}) {
-    const tail = options.tail ?? 4;
-    const checkpointBytes = 2;
-    return {
-      fields: [
-        {
-          _id: FIELD_ID,
-          table: "documents",
-          rowId: "documents:1",
-          field: "body",
-          kind: "doc",
-          detached: false,
-        },
-      ],
-      checkpoints: [
-        {
-          _id: "checkpoint:1",
-          fieldId: FIELD_ID,
-          state: "ready",
-          throughCursor: 100n,
-          blobId: "blob:1",
-          bytes: checkpointBytes,
-          hash: "hash:1",
-        },
-      ],
-      effects: Array.from({ length: tail }, (_, index) => ({
-        _id: `payload:${index}`,
-        effectId: `effect:${index}`,
-        hash: `hash:effect:${index}`,
-        state: "applied",
-        fieldId: FIELD_ID,
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        kind: "doc",
-        appendCursor: 100n + BigInt(index + 1),
-        ordinal: 0,
-        bytes: new Uint8Array([1, 2, 3, 4]).buffer,
-      })),
-      blobs: [blobRow({ _id: "blob:1", bytes: checkpointBytes, chunks: 1 })],
-      chunks: [
-        {
-          _id: "chunk:1",
-          blobId: "blob:1",
-          ordinal: 0,
-          bytes: new Uint8Array(checkpointBytes).fill(9).buffer,
-        },
-      ],
-    };
-  }
-
-  /** Run the fold action against one fake store, dispatching its query and mutation by name. */
-  async function fold(options: FoldOptions = {}) {
-    const store = database(foldSeed(options));
-    const inner = {
-      db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
-      meta: transactionMeta(8 * 1024 * 1024),
-    };
-    const dispatch = async (reference: unknown, args: unknown) => {
-      const name = text(path(reference));
-      if (name === "protocol:foldRead") return await fn.invoke(foldRead, inner, args);
-      if (name === "protocol:foldWrite") return await fn.invoke(foldWrite, inner, args);
-      throw new Error(`Unexpected function ${name}.`);
-    };
-    await fn.invoke(
-      foldAction,
-      { runQuery: dispatch, runMutation: dispatch },
-      { fieldId: FIELD_ID },
-    );
-    return store;
-  }
-
-  test("a push landing at a fold height schedules the fold once per field", async () => {
-    const store = database({});
-    const scheduled: unknown[] = [];
-    const ctx = {
-      ...commitContext(store),
-      scheduler: {
-        runAfter: async (delay: number, reference: unknown, args: unknown) => {
-          scheduled.push([delay, text(path(reference)), args]);
-        },
-      },
-    };
-    const actor = "00000000000000000000000000000042";
-    let context: Array<{ actorId: string; counter: bigint; height: bigint }> = [];
-    for (let counter = 0n; counter < 32n; counter += 1n) {
-      store.beginCommit();
-      await fn.invoke(commit, ctx, {
-        request: {
-          ...commitRequest([
-            await structuralEffect({
-              effectId: `effect:${counter}`,
-              actorId: actor,
-              counter,
-              context,
-            }),
-          ]),
-          replayId: `replay:${counter}`,
-          settlement: {
-            mutationId: `mutation:${counter}`,
-            inserts: [],
-            schedules: [],
-            uploads: [],
-            outcome: "applied",
-            result: null,
-          },
-        },
-      });
-      context = [{ actorId: actor, counter, height: counter + 1n }];
-    }
-    const fieldId = first(store.table("fields"))._id;
-    expect(scheduled).toEqual([[0, "protocol:fold", { fieldId }]]);
-  });
-
-  test("leaves a tail below the minimum effect count unfolded", async () => {
-    const store = await fold({ tail: 3 });
-    expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
-  });
-
-  test("writes nothing when another fold already moved the field past what it read", async () => {
-    const store = database(foldSeed());
-    const inner = {
-      db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
-      meta: transactionMeta(8 * 1024 * 1024),
-    };
-    await fn.invoke(foldWrite, inner, {
-      fieldId: FIELD_ID,
-      throughCursor: 104n,
-      supersedes: "checkpoint:stale",
-      from: 0,
-      chunks: [{ bytes: new Uint8Array([1]).buffer, hash: "hash:chunk" }],
-      hash: "hash:late",
-      state: new Uint8Array(32).buffer,
-      clock: new Uint8Array([0]).buffer,
-    });
-    expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
-    expect(store.table("blobs").map((row) => row._id)).toEqual(["blob:1"]);
   });
 });

@@ -49,6 +49,15 @@ export async function openPage(
   client: ConvexHttpClient,
   request: Omit<Open, "kind" | "replicaId" | "epoch">,
 ): Promise<PageRows> {
+  return await holdPage(client, request, async (page) => page);
+}
+
+/** `during` the page a fresh replica opens holds, the replica's pages released after. */
+export async function holdPage<T>(
+  client: ConvexHttpClient,
+  request: Omit<Open, "kind" | "replicaId" | "epoch">,
+  during: (page: PageRows, held: { replicaId: string; epoch: number }) => Promise<T>,
+): Promise<T> {
   const replicaId = crypto.randomUUID().replaceAll("-", "");
   const { runtime } = request;
   let epoch = 0;
@@ -61,13 +70,16 @@ export async function openPage(
       request: { kind: "open", replicaId, epoch, ...request },
     });
   }
-  await client.mutation(api.embedded.page, {
-    request: { kind: "remove", replicaId, epoch, runtime },
-  });
-  if ("code" in answered) throw new Error(`The page epoch moved twice: ${answered.epoch}.`);
-  if (!("pages" in answered)) throw new Error("The page open was answered as a hold.");
-  const [first] = answered.pages;
-  if (first !== undefined && "refused" in first) throw new Error(first.refused);
-  if (first === undefined || !("members" in first)) throw new Error("The page answered no rows.");
-  return first;
+  try {
+    if ("code" in answered) throw new Error(`The page epoch moved twice: ${answered.epoch}.`);
+    if (!("pages" in answered)) throw new Error("The page open was answered as a hold.");
+    const [first] = answered.pages;
+    if (first !== undefined && "refused" in first) throw new Error(first.refused);
+    if (first === undefined || !("members" in first)) throw new Error("The page answered no rows.");
+    return await during(first, { replicaId, epoch });
+  } finally {
+    await client.mutation(api.embedded.page, {
+      request: { kind: "remove", replicaId, epoch, runtime },
+    });
+  }
 }

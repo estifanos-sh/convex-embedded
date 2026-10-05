@@ -18,8 +18,7 @@ use remote::channel as mpsc;
 use remote::driver::{
     dispatch::{InflightPush, ReplayLane},
     history::{
-        append_causal_effects, append_checkpoint_chunks, apply_merge_history_page, MergeFetch,
-        MergePlan,
+        append_causal_effects, append_checkpoint_chunks, apply_causal_answer, MergeFetch, MergePlan,
     },
     session::{function_result_error, parse_identity_response},
     subscription::{ActiveRemoteWrite, HeldWrite, PendingRemoteWrite, RemoteWrite, WriteQueue},
@@ -731,6 +730,37 @@ fn minted_initial(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
+/// `count` groups one writer authored into `srv1`'s body in turn, each inserting "hi" at its
+/// start: the field's log, oldest first.
+fn minted_chain(name: &str, count: usize) -> Vec<Vec<u8>> {
+    let mint = documents_merge_store(name);
+    mint.remote()
+        .page()
+        .write(&documents_page_write("srv1"))
+        .unwrap();
+    let local_id = mint
+        .id()
+        .local()
+        .read("documents", "srv1")
+        .unwrap()
+        .unwrap();
+    (1..=count)
+        .map(|now| {
+            storage::testkit::intent_write(
+                &mint,
+                &storage::FieldAt::new("documents", &local_id, "body"),
+                storage::MergeFieldKind::Text,
+                &storage::MergeOperation::Plan {
+                    plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"hi"}],"result":{"type":"null"}}"#.to_owned(),
+                    group: None,
+                },
+                i64::try_from(now).unwrap(),
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
 fn documents_page_write(server_id: &str) -> storage::RemotePageWrite {
     storage::RemotePageWrite {
         subscription: "documents:read:{}".to_owned(),
@@ -964,10 +994,12 @@ fn checkpoint_page(
     .unwrap()
 }
 
-/// Two resumed chunks of checkpoint A, the stale outcome its deleted tail produces, and the one
-/// complete page of the live checkpoint C the client must restart from.
+/// A causal page offering checkpoint A, two resumed chunks of it, the stale outcome its deleted
+/// tail produces, and the one complete page of the live checkpoint C the client must restart
+/// from.
 fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
     VecDeque::from([
+        offering_page("checkpoint-a", a),
         checkpoint_page(
             "checkpoint-a",
             a,
@@ -1081,27 +1113,20 @@ fn causal_manifest(server_id: &str, cursor: &str) -> serde_json::Value {
     })
 }
 
-/// The manifest entry a page discloses for `server_id`'s body, folded into `checkpoint`.
-fn checkpoint_manifest(
-    server_id: &str,
-    checkpoint_id: &str,
-    checkpoint: &[u8],
-    through_cursor: Option<&str>,
-) -> serde_json::Value {
-    serde_json::json!({
-        "table": "documents",
-        "rowId": server_id,
-        "field": "body",
-        "kind": "text",
-        "lineage": canonical_hex(server_id),
+/// A causal page of a body's log that runs past one page, offering its state image `checkpoint`.
+fn offering_page(checkpoint_id: &str, checkpoint: &[u8]) -> Value {
+    Value::try_from(serde_json::json!({
+        "effects": [],
+        "continueCursor": "cursor-0",
+        "isDone": false,
         "checkpoint": {
             "id": checkpoint_id,
-            "throughCursor": through_cursor,
+            "throughCursor": null,
             "bytes": checkpoint.len(),
             "hash": remote::codec::sha256_hex(checkpoint),
         },
-        "latestCursor": through_cursor,
-    })
+    }))
+    .unwrap()
 }
 
 /// One complete causal page carrying `effects` for `srv1`'s body.
@@ -1147,6 +1172,16 @@ fn causal_page(continue_cursor: Option<&str>, is_done: bool) -> Value {
         "effects": [],
         "continueCursor": continue_cursor,
         "isDone": is_done,
+    }))
+    .unwrap()
+}
+
+/// A batched causal read's answer for `fields` fields, each a complete empty page.
+fn causal_batch(fields: usize) -> Value {
+    Value::try_from(serde_json::json!({
+        "answers": (0..fields)
+            .map(|_| serde_json::json!({ "effects": [], "continueCursor": null, "isDone": true }))
+            .collect::<Vec<_>>(),
     }))
     .unwrap()
 }
@@ -1487,4 +1522,12 @@ fn documents_page_at(
     page.subscription = remote::driver::rows::RowsLane::key(page_id);
     let receipt = WriteQueue::receipt(&page).unwrap();
     (page, receipt)
+}
+
+/// One field's causal answer `value` folded into `fetch`, decoded as a batched read answers it.
+fn apply_causal(fetch: &mut MergeFetch, value: Value) -> RemoteResult<bool> {
+    let batch = Value::try_from(serde_json::json!({ "answers": [serde_json::Value::from(value)] }))
+        .unwrap();
+    let mut answers = remote::pull::CausalAnswer::decode_batch(batch)?;
+    apply_causal_answer(fetch, answers.remove(0))
 }

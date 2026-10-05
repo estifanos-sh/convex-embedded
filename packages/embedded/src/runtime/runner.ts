@@ -96,6 +96,11 @@ export interface Runner {
      * every pull, push and subscription of the partition it left belongs to that partition.
      */
     readonly partition?: Source<string>;
+    /**
+     * Whether the device is connected to its deployment: while it is, a paginated watch answers
+     * only from the deployment's copy of its page.
+     */
+    connected?(connected: boolean): void;
   };
   watch(
     ref: FunctionReference,
@@ -266,6 +271,7 @@ export class LocalRunner implements Runner {
     scope: { write: () => this.watches.publish(true) },
     wake: this.wakes,
     partition: this.partitions,
+    connected: (connected) => this.watches.connect(connected),
   };
 
   close(): void {

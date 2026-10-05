@@ -57,81 +57,27 @@ fn decode_reads_a_lazy_manifest_and_refuses_one_carrying_history() {
 }
 
 #[test]
-fn decode_reads_the_recent_window_up_to_the_latest_cursor() {
-    let effect = |id: &str, cursor: &str| json!({ "effectId": id, "cursor": cursor, "bytes": { "$bytes": "AQ==" }, "hash": "h" });
-    let entry = |after: JsonValue, effects: Vec<JsonValue>| {
+fn decode_reads_a_merge_manifest_and_refuses_a_malformed_cursor() {
+    let entry = |cursor: JsonValue| {
         json!({
+            "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
+            "latestCursor": cursor,
+        })
+    };
+    let read = merge(&entry(json!("cursor-9"))).unwrap();
+    assert_eq!((read.table.as_str(), read.id.as_str()), ("documents", "d1"));
+    assert_eq!(read.kind, MergeFieldKind::Text);
+    assert_eq!(read.latest_cursor.as_deref(), Some("cursor-9"));
+    assert!(merge(&entry(json!(""))).is_err());
+    assert!(
+        merge(&json!({
             "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
             "latestCursor": "cursor-9",
-            "recent": { "after": after, "effects": effects },
-        })
-    };
-    let recent = merge(&entry(
-        json!("cursor-7"),
-        vec![effect("e8", "cursor-8"), effect("e9", "cursor-9")],
-    ))
-    .unwrap()
-    .recent
-    .unwrap();
-    assert_eq!(recent.after.as_deref(), Some("cursor-7"));
-    assert_eq!(recent.effects.len(), 2);
-    assert!(
-        merge(&entry(json!(null), vec![effect("e8", "cursor-8")])).is_err(),
-        "a window that stops short of the latest cursor is not a window"
+            "checkpoint": { "id": "ready-1", "throughCursor": "cursor-8", "bytes": 2, "hash": "h" },
+        }))
+        .is_err(),
+        "a manifest names no checkpoint: a causal answer offers it"
     );
-    assert!(merge(&entry(json!(""), vec![effect("e9", "cursor-9")])).is_err());
-    assert!(merge(&entry(json!(null), vec![effect("", "cursor-9")])).is_err());
-    // The effects one commit applied share its cursor: the deployment orders a field's log
-    // by commit timestamp, so a window may hold equal consecutive cursors.
-    let shared = merge(&entry(
-        json!("cursor-7"),
-        vec![effect("e8", "cursor-9"), effect("e9", "cursor-9")],
-    ))
-    .unwrap()
-    .recent
-    .unwrap();
-    assert_eq!(shared.effects.len(), 2);
-}
-
-#[test]
-fn decode_reads_a_merge_change_and_its_checkpoint_manifest() {
-    let merge = merge(&json!({
-        "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
-        "latestCursor": "cursor-9",
-        "checkpoint": { "id": "ready-1", "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" },
-    }))
-    .unwrap();
-    assert_eq!(
-        (merge.table.as_str(), merge.id.as_str()),
-        ("documents", "d1")
-    );
-    assert_eq!(merge.kind, MergeFieldKind::Text);
-    assert_eq!(
-        merge.checkpoint,
-        Some(PullCheckpoint {
-            id: "ready-1".to_owned(),
-            through_cursor: Some("cursor-8".to_owned()),
-            bytes: 2,
-            hash: "checkpoint-hash".to_owned(),
-        })
-    );
-    assert_eq!(merge.latest_cursor.as_deref(), Some("cursor-9"));
-}
-
-#[test]
-fn decode_rejects_a_malformed_checkpoint_manifest_or_cursor() {
-    let entry = |checkpoint: JsonValue, cursor: JsonValue| {
-        json!({
-            "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
-            "latestCursor": cursor, "checkpoint": checkpoint,
-        })
-    };
-    let manifest = json!({ "id": "ready-1", "throughCursor": "cursor-8", "bytes": 2, "hash": "h" });
-    assert!(merge(&entry(manifest.clone(), json!("cursor-9"))).is_ok());
-    assert!(merge(&entry(manifest.clone(), json!(""))).is_err());
-    let mut fractional = manifest;
-    fractional["bytes"] = json!(1.5);
-    assert!(merge(&entry(fractional, json!("cursor-9"))).is_err());
 }
 
 #[test]
@@ -152,14 +98,36 @@ fn decode_reads_a_bounded_checkpoint_page_and_a_stale_outcome() {
     assert!(!page.is_done);
 
     let stale = Value::try_from(json!({ "kind": "stale" })).unwrap();
-    assert_eq!(CheckpointPage::decode(stale.clone()).unwrap(), None);
-    assert_eq!(CausalPage::decode(stale).unwrap(), None);
-    let done =
-        Value::try_from(json!({ "effects": [], "continueCursor": null, "isDone": true })).unwrap();
-    assert!(CausalPage::decode(done).unwrap().unwrap().is_done);
-    let empty =
-        Value::try_from(json!({ "effects": [], "continueCursor": "", "isDone": false })).unwrap();
-    assert!(CausalPage::decode(empty).is_err());
+    assert_eq!(CheckpointPage::decode(stale).unwrap(), None);
+    assert!(matches!(
+        causal(&json!({ "kind": "stale" })).unwrap(),
+        CausalAnswer::Stale(None)
+    ));
+    let offered =
+        json!({ "id": "ready-1", "throughCursor": "cursor-8", "bytes": 3, "hash": "whole" });
+    assert!(matches!(
+        causal(&json!({ "kind": "stale", "checkpoint": offered })).unwrap(),
+        CausalAnswer::Stale(Some(PullCheckpoint { bytes: 3, .. }))
+    ));
+    let CausalAnswer::Page(done) = causal(
+        &json!({ "effects": [], "continueCursor": null, "isDone": true, "checkpoint": offered }),
+    )
+    .unwrap() else {
+        panic!("a page decodes as a page");
+    };
+    assert!(done.is_done && done.checkpoint.is_some());
+    assert!(causal(&json!({ "effects": [], "continueCursor": "", "isDone": false })).is_err());
+    let batch =
+        Value::try_from(json!({ "answers": [{ "kind": "stale" }, { "kind": "stale" }] })).unwrap();
+    assert_eq!(CausalAnswer::decode_batch(batch).unwrap().len(), 2);
+    let unknown = Value::try_from(json!({ "answers": [], "more": true })).unwrap();
+    assert!(CausalAnswer::decode_batch(unknown).is_err());
+}
+
+/// One field's answer, decoded as a batched causal read carries it.
+fn causal(answer: &JsonValue) -> RemoteResult<CausalAnswer> {
+    let batch = Value::try_from(json!({ "answers": [answer] })).unwrap();
+    Ok(CausalAnswer::decode_batch(batch)?.remove(0))
 }
 
 #[test]
@@ -212,5 +180,4 @@ fn decode_allows_a_merge_cursor_without_a_checkpoint() {
     }))
     .unwrap();
     assert_eq!(merge.latest_cursor.as_deref(), Some("cursor-1"));
-    assert!(merge.checkpoint.is_none());
 }

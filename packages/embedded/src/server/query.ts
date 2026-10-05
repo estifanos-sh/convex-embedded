@@ -24,6 +24,7 @@ import { changeValidator, mergeKindValidator, pullMergeValidator } from "../comp
 import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
+import { syncWireValidator } from "../schema/sync";
 import type { EmbeddedSchemaPlacements } from "../schema/define";
 import { Capture, memberKey } from "./capture";
 import { boundaryValidator, readValidator } from "../component/pages";
@@ -110,6 +111,8 @@ const trackedRowValidator = v.object({
    * cursor do not, so a keystroke in it never re-executes this query.
    */
   disclosedFields: v.array(v.string()).optional(),
+  /** The row's sync state on the deployment, from which its page answers. */
+  sync: syncWireValidator.optional(),
 });
 
 const transportResultValidator = v.union(
@@ -364,7 +367,7 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
 }
 
 function componentIdentity(component: EmbeddedComponent): string {
-  const path = referencePath(component.protocol.pull);
+  const path = referencePath(component.protocol.causalRead);
   if (path === undefined) {
     throw hostedError(
       "EMBEDDED_INVARIANT",
@@ -563,19 +566,14 @@ export function projectRevision(
 }
 
 export async function completeQueryRows(
-  ctx: GenericQueryCtx<GenericDataModel>,
-  component: EmbeddedComponent,
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
   rows: QueryRow[],
   authored: unknown,
   sent: QueryRow[] = rows,
 ) {
-  const current = currentRuntime(runtime);
+  currentRuntime(runtime);
   const skeleton = matchResult(authored, rows);
-  const base = sent.every((row) => row.mergeFields.length === 0)
-    ? await plainRows(sent)
-    : await ctx.runQuery(component.protocol.pull, { runtime: current, rows: sent });
-  return { ...base, result: skeleton.result, resultRows: skeleton.resultRows };
+  return { ...(await answerRows(sent)), result: skeleton.result, resultRows: skeleton.resultRows };
 }
 
 type ResultRow = { path: string; table: string; rowId: string };
@@ -618,32 +616,42 @@ function matchResult(
   return { result: encode(authored, ""), resultRows };
 }
 
-async function plainRows(rows: QueryRow[]) {
+/**
+ * A page's rows as the replica receives them, read from the rows alone: each row's lineage id and
+ * each collaborative field's manifest are the sync state the row keeps.
+ */
+async function answerRows(rows: QueryRow[]) {
   const members = rows
     .map(({ table, rowId }) => ({ table, rowId }))
     .sort((left, right) =>
       memberKey(left.table, left.rowId).localeCompare(memberKey(right.table, right.rowId)),
     );
-  return {
-    members,
-    changes: await Promise.all(
-      rows.map(async (row) => ({
+  const changes = await Promise.all(
+    rows.map(async (row) => {
+      const lineage = row.sync?.lineage;
+      return {
         op: "put" as const,
         table: row.table,
         rowId: row.rowId,
         fields: row.fields,
         plainHash: await hashDocument(row.fields, row.mergeFields),
-      })),
-    ),
-    merge: [],
-  };
-}
-
-/** The captured row whose replicated field set covers this causal or checkpoint read. */
-export function replicatedMergeRow(
-  rows: QueryRow[],
-  args: { table: string; rowId: string; field: string },
-): QueryRow | undefined {
-  const row = rows.find((member) => member.table === args.table && member.rowId === args.rowId);
-  return row?.mergeFields.includes(args.field) ? row : undefined;
+        ...(lineage === undefined || lineage === row.rowId ? {} : { lineage }),
+      };
+    }),
+  );
+  const merge = rows.flatMap((row) =>
+    row.mergeFields.flatMap((field, index): Infer<typeof pullMergeValidator>[] => {
+      const held = row.sync?.fields.find((entry) => entry.field === field);
+      const kind = row.mergeKinds[index];
+      if (held === undefined || kind === undefined) return [];
+      const address = { table: row.table, rowId: row.rowId, field, kind, lineage: held.lineage };
+      // A field with no history has nothing to withhold: a replica holds it under its lineage
+      // and can author into it, disclosed or not.
+      if (held.cursor === undefined) return [address];
+      if (row.disclosedFields !== undefined && !row.disclosedFields.includes(field))
+        return [{ ...address, lazy: true as const }];
+      return [{ ...address, latestCursor: held.cursor }];
+    }),
+  );
+  return { members, changes, merge };
 }

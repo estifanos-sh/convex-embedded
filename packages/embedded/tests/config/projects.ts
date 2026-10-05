@@ -114,13 +114,13 @@ export const gauntletProject = {
 } satisfies TestProjectInlineConfiguration;
 
 /**
- * The hosted cost table at the retained-history heights a profiling run sizes, and the fold
+ * The hosted cost table at the retained-history heights a profiling run sizes, and the push
  * plateau at the 8k groups it certifies at. The default server lane runs the same files at their
  * built-in sizes, so every counted gate in them holds there too.
  */
 export const costProject = {
   test: {
-    env: { EMBEDDED_HOSTED_COST_HEIGHTS: "256,1024", EMBEDDED_FOLD_PLATEAU_GROUPS: "8000" },
+    env: { EMBEDDED_HOSTED_COST_HEIGHTS: "256,1024", EMBEDDED_PLATEAU_GROUPS: "8000" },
     environment: "node",
     fileParallelism: false,
     include: ["tests/server/hosted-cost.ts", "tests/server/plateau.ts"],

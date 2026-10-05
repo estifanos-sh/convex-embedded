@@ -12,7 +12,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 import { seedDocument } from "../testkit/seed";
-import { fixtureAdminKey, fixtureRemoteUrl, openPage } from "../testkit/remote";
+import { fixtureAdminKey, fixtureRemoteUrl, holdPage, openPage } from "../testkit/remote";
 import { waitUntil } from "../testkit/runtime";
 import * as documents from "../fixture/convex/documents";
 
@@ -235,10 +235,8 @@ describe("production pull contract", () => {
         (field) => field.field === "title" && field.rowId === document._id,
       );
       if (!firstField) throw new Error("Initial pull did not contain the merge field.");
-      const cursors = (field: { recent?: { effects: Array<{ cursor: string }> } } | undefined) =>
-        (field?.recent?.effects ?? []).map(({ cursor }) => cursor);
-      // A field below its first fold travels as its recent effects rather than a checkpoint.
-      expect(cursors(firstField).at(-1)).toBe(firstField.latestCursor);
+      // A page names the field's newest commit, read from the row.
+      expect(firstField.latestCursor).toBeDefined();
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -260,12 +258,7 @@ describe("production pull contract", () => {
       const beforeRequestField = beforeRequest.merge.find(
         (field: any) => field.field === "title" && field.rowId === document._id,
       );
-      expect(beforeRequestField?.checkpoint?.hash).toBe(firstField.checkpoint?.hash);
-      expect(beforeRequestField?.latestCursor).not.toBe(firstField.latestCursor);
-      expect(cursors(beforeRequestField)).toEqual([
-        ...cursors(firstField),
-        beforeRequestField?.latestCursor,
-      ]);
+      expect(String(beforeRequestField?.latestCursor) > String(firstField.latestCursor)).toBe(true);
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -287,11 +280,9 @@ describe("production pull contract", () => {
       const afterCheckpointField = afterCheckpoint.merge.find(
         (field: any) => field.field === "title" && field.rowId === document._id,
       );
-      expect(afterCheckpointField?.latestCursor).not.toBe(beforeRequestField?.latestCursor);
-      expect(cursors(afterCheckpointField)).toEqual([
-        ...cursors(beforeRequestField),
-        afterCheckpointField?.latestCursor,
-      ]);
+      expect(
+        String(afterCheckpointField?.latestCursor) > String(beforeRequestField?.latestCursor),
+      ).toBe(true);
     } finally {
       stop();
       await embedded.close();
@@ -347,11 +338,24 @@ describe("production pull contract", () => {
         "large checkpoint hosted replay",
         60_000,
       );
+      // A causal read offers the field's state image to a replica that never held it.
       const checkpointBytes = () =>
-        openPage(hosted, { functionName: "documents:read", args: { prefix }, runtime }).then(
-          (result) =>
-            result.merge.find((field) => field.field === "title" && field.rowId === document._id)
-              ?.checkpoint?.bytes ?? 0,
+        holdPage(
+          hosted,
+          { functionName: "documents:read", args: { prefix }, runtime },
+          async (page, held) => {
+            const result = await hosted.query(api.embedded.pull, {
+              request: {
+                kind: "causal",
+                ...held,
+                pageId: page.pageId,
+                runtime,
+                reads: [{ table: "documents", rowId: document._id, field: "title", cursor: null }],
+              },
+            });
+            const [answer] = "answers" in result ? result.answers : [];
+            return answer?.checkpoint?.bytes ?? 0;
+          },
         );
       expect(
         await waitUntil(

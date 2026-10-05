@@ -73,7 +73,7 @@ async function blocks(
     }
     at.push(address);
   }
-  if (folded) await host.folds();
+  if (folded) await host.scheduled();
   return at;
 }
 

@@ -40,13 +40,35 @@ export class Job {
     private readonly visibility: "internal" | "public" = "internal",
   ) {}
 
+  /**
+   * `row` as the deployment's row holds it: each collaborative field the component holds history
+   * for carries its rendered value, as the copy every landing writes into the row would.
+   */
+  static async #stored(ctx: GenericMutationCtx<DataModel>, row: Row): Promise<Row> {
+    const [table] = row._id.split(":");
+    if (table === undefined) return row;
+    const fields = (
+      await ctx.db
+        .query("fields")
+        .withIndex("by_table_and_rowid_and_field", (q) => q.eq("table", table).eq("rowId", row._id))
+        .collect()
+    ).map(({ field }) => field);
+    if (fields.length === 0) return row;
+    const [read] = await ctx.runQuery(api.protocol.materialize, {
+      rows: [{ table, rowId: row._id, fields }],
+    });
+    return { ...row, ...read?.values };
+  }
+
   get context() {
     const { ctx, rows, name, visibility, changed, inserted } = this;
     return {
       auth: { getUserIdentity: async () => null },
       db: {
-        get: async (_table: string, id?: string) =>
-          [...rows, ...inserted].find((row) => row._id === (id ?? _table)) ?? null,
+        get: async (_table: string, id?: string) => {
+          const found = [...rows, ...inserted].find((row) => row._id === (id ?? _table));
+          return found === undefined ? null : await Job.#stored(ctx, found);
+        },
         insert: async (table: string, value: Record<string, unknown>) => {
           const _id = `${table}:new${inserted.length}`;
           inserted.push({ ...value, _id, _creationTime: 1 });

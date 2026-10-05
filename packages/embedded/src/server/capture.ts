@@ -1,4 +1,3 @@
-import { rich } from "../merge/shape";
 import { hostedError } from "../lib/error";
 import type { GenericId, Value } from "convex/values";
 import type {
@@ -10,13 +9,14 @@ import type {
   PaginationResult,
 } from "convex/server";
 
-import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
 import type { ChangedRow } from "../component/fan";
 import { canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
 import type { Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
+import { SYNC_FIELD, decodeSync } from "../schema/sync";
+import { Effects } from "../component/merge/effect";
 import { ProjectedQuery } from "./hosted";
 import { fits } from "../merge/limits";
 import { inadmissible } from "../merge/inadmissible";
@@ -53,11 +53,6 @@ export class Capture implements HostedWriter {
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
   private readonly initialMerge = new Map<string, Map<string, unknown>>();
   private readonly overlays = new Map<string, GenericDocument>();
-  /**
-   * Each document field a mutation's read materialized, with the structure a write of it diffs
-   * against: the field's arena is built once a mutation, for the read and the write alike.
-   */
-  readonly #cuts = new Map<string, { readonly value: unknown; readonly structure: unknown }>();
   /** Each field this mutation edited, by row: its value with the edits made so far. */
   readonly #previews = new Map<string, Map<string, () => Promise<Value>>>();
   readonly #merged = new Map<string, { table: string; id: string; field: string; value: Value }>();
@@ -91,7 +86,7 @@ export class Capture implements HostedWriter {
   /** What the paginated read counted up to that boundary. */
   measured: Measured | undefined;
   constructor(
-    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
+    ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
     private readonly installation: Installation,
     /** What a query's handler reads; a mutation builds every field of each row it reads. */
     private readonly disclosure: Disclosure | undefined,
@@ -180,7 +175,14 @@ export class Capture implements HostedWriter {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     this.collaborative(table, id, value, true);
     await this.track(table, id, true);
-    const next = this.plainValue(table, value);
+    const next: GenericDocument = this.plainValue(table, value);
+    // The rendered copies and the row's sync state stay until the groups this replace authors
+    // rewrite them.
+    const current = await this.row(table, id);
+    for (const field of [...(this.installation.mergeFields.get(table)?.keys() ?? []), SYNC_FIELD]) {
+      const copy = current?.[field];
+      if (copy !== undefined) next[field] = copy;
+    }
     bounded(next);
     await this.writer().replace(table, id, next);
     this.rows.delete(memberKey(table, id));
@@ -233,7 +235,7 @@ export class Capture implements HostedWriter {
 
   /**
    * A batch of hosted rows projected to the replicated shape, the collaborative fields its
-   * disclosure builds materialized in one component read, and each recorded as a row the query
+   * disclosure builds read from the copies the rows keep, and each recorded as a row the query
    * read.
    */
   async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
@@ -249,68 +251,28 @@ export class Capture implements HostedWriter {
           : [],
       ),
     );
-    const shapes = Object.fromEntries(
-      [...merge].flatMap(([field, definition]): [string, unknown][] =>
-        definition.kind === "doc" && rich(definition.shape)
-          ? [[field, definition.shape]]
-          : definition.kind === "text" && definition.marks === true
-            ? [[field, { kind: "text", marks: true }]]
-            : [],
-      ),
-    );
-    const shaped = Object.keys(shapes).length > 0 ? { shapes } : {};
-    // A mutation may write what it reads: a document it reads comes with the structure its diff
-    // stands on.
-    const documents =
-      this.writes === undefined
-        ? []
-        : fields.filter((field) => {
-            const definition = merge.get(field);
-            return (
-              definition?.kind === "doc" ||
-              (definition?.kind === "text" && definition.marks === true)
-            );
-          });
-    const structured = documents.length > 0 ? { structured: documents } : {};
-    const missing = rows.flatMap((row) =>
-      typeof row._id === "string" && !this.overlays.has(memberKey(table, row._id))
-        ? [{ table, rowId: row._id, fields, ...shaped, ...structured }]
+    const missing = values.flatMap((value) =>
+      typeof value._id === "string" && !this.overlays.has(memberKey(table, value._id))
+        ? [value]
         : [],
     );
-    // The component materializes a bounded number of rows and fields per read; a wider page is
-    // read in as many bounded batches as it takes.
-    const batch = Math.max(
-      1,
-      Math.min(
-        MAX_MATERIALIZE_ROWS,
-        Math.floor(MAX_MATERIALIZE_FIELDS / Math.max(1, fields.length)),
-      ),
-    );
-    if (bare) {
-      for (const { rowId } of missing) {
-        this.overlays.set(memberKey(table, rowId), fillMergeValues(required, {}));
+    // A row keeps every collaborative field's rendered value, written with the group that moves
+    // it: a read reads the row and nothing per field.
+    for (const value of missing) {
+      const rowId = String(value._id);
+      if (fields.length === 0) {
+        if (bare) this.overlays.set(memberKey(table, rowId), fillMergeValues(required, {}));
+        continue;
       }
-    }
-    for (let start = 0; fields.length > 0 && start < missing.length; start += batch) {
-      const rows = missing.slice(start, start + batch);
-      const hydrated = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
-        rows,
-      });
-      const byId = new Map(hydrated.map((overlay) => [overlay.rowId, overlay.values]));
-      for (const overlay of hydrated) {
-        for (const [field, structure] of Object.entries(record(overlay.structures) ?? {})) {
-          this.#cuts.set(JSON.stringify([table, overlay.rowId, field]), {
-            value: record(overlay.values)?.[field],
-            structure,
-          });
-        }
+      const held: Record<string, Value> = {};
+      for (const field of fields) {
+        const copy = value[field];
+        if (copy !== undefined) held[field] = copy;
       }
-      for (const { rowId } of rows) {
-        const values = fillMergeValues(required, byId.get(rowId) ?? {});
-        for (const [field, value] of Object.entries(values))
-          values[field] = await this.lineages.hosted(table, field, value);
-        this.overlays.set(memberKey(table, rowId), values);
-      }
+      const values = fillMergeValues(required, held);
+      for (const [field, each] of Object.entries(values))
+        values[field] = await this.lineages.hosted(table, field, each);
+      this.overlays.set(memberKey(table, rowId), values);
     }
     const previewed = new Map<string, Record<string, Value>>();
     for (const row of rows) {
@@ -324,7 +286,7 @@ export class Capture implements HostedWriter {
           values[field] = await this.lineages.hosted(table, field, await value());
       previewed.set(key, values);
     }
-    return rows.map((row) => {
+    return rows.map((row, index) => {
       if (typeof row._id !== "string" || typeof row._creationTime !== "number") return row;
       const key = memberKey(table, row._id);
       const materialized = { ...row, ...this.overlays.get(key), ...previewed.get(key) };
@@ -345,11 +307,24 @@ export class Capture implements HostedWriter {
               throw hostedError("EMBEDDED_INVARIANT", `Unknown merge field ${table}.${field}.`);
             return definition.kind;
           }),
+          ...Capture.#sync(values[index]?.[SYNC_FIELD]),
         });
         this.assertBound();
       }
       return this.disclosure?.watch(table, materialized, declared) ?? materialized;
     });
+  }
+
+  /** A row's sync state as its page carries it; a query reads only committed cursors. */
+  static #sync(value: unknown) {
+    const sync = decodeSync(value);
+    if (sync === undefined) return {};
+    const fields = sync.fields.map(({ field, lineage, cursor }) => ({
+      field,
+      lineage,
+      ...(typeof cursor === "bigint" ? { cursor: Effects.encode(cursor) } : {}),
+    }));
+    return { sync: { ...(sync.lineage === undefined ? {} : { lineage: sync.lineage }), fields } };
   }
 
   /** Rows a nested replicated query read, joined to this capture's. */
@@ -401,22 +376,10 @@ export class Capture implements HostedWriter {
     return this.insertOrder.some((insert) => insert.table === table && insert.id === id);
   }
 
-  /** A nested mutation may have moved a collaborative field; its materialized value is re-read. */
+  /** A nested mutation may have moved a collaborative field; its row and value are read again. */
   clearMaterialized(): void {
     this.overlays.clear();
-    this.#cuts.clear();
-  }
-
-  /**
-   * The document field as a read in this transaction materialized it, its value and the structure
-   * a write's diff stands on, as the component's `cut` answers them; `undefined` when none did.
-   */
-  cut(
-    table: string,
-    rowId: string,
-    field: string,
-  ): { readonly value: unknown; readonly structure: unknown } | undefined {
-    return this.#cuts.get(JSON.stringify([table, rowId, field]));
+    this.rows.clear();
   }
 
   async changes(): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {

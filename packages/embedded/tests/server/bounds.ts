@@ -149,7 +149,7 @@ async function measured(rounds: number, scalars: number): Promise<{ cost: Cost; 
     );
     counter += 1n;
   }
-  await host.folds();
+  await host.scheduled();
   const last = await pushed(counter, [
     { type: "textInsert", address: null, after: null, text: new TextEncoder().encode("ok") },
   ]);

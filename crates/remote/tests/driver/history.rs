@@ -16,7 +16,7 @@ fn a_stale_checkpoint_restarts_from_the_page_s_current_history() {
     model.merge.insert(
         "srv1".to_owned(),
         VecDeque::from([
-            checkpoint_manifest("srv1", "checkpoint-a", &a, None),
+            causal_manifest("srv1", "cursor-0"),
             causal_manifest("srv1", "cursor-1"),
         ]),
     );
@@ -56,23 +56,17 @@ fn a_stale_checkpoint_restarts_from_the_page_s_current_history() {
 }
 
 /// A page whose merge history the client can never reconcile — the production shape after the
-/// component tables were wiped, where the page still names a checkpoint whose history no longer
-/// exists, so the checkpoint read comes back stale and the page opened again names the very same
-/// checkpoint — must be reported once and then held, not re-attempted on every pull turn: an
+/// component tables were wiped, where the page still names a cursor whose history no longer
+/// exists, so the causal read comes back stale with no image to offer and the page opened again
+/// names the very same cursor — must be reported once and then held, not re-attempted on every pull turn: an
 /// unbounded loop of `embedded:pull` reads that never converges.
 #[test]
 fn an_unsatisfiable_page_history_is_reported_once_and_not_re_attempted() {
-    let checkpoint = [1u8, 2, 3];
     let stale = || Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
     let mut model = documents_model(&["srv1"]);
     model.merge.insert(
         "srv1".to_owned(),
-        VecDeque::from([checkpoint_manifest(
-            "srv1",
-            "checkpoint-wiped",
-            &checkpoint,
-            None,
-        )]),
+        VecDeque::from([causal_manifest("srv1", "cursor-wiped")]),
     );
     model.history = VecDeque::from([stale(), stale()]);
     let mut device = Device::with_schema(
@@ -121,14 +115,11 @@ fn an_unsatisfiable_page_history_is_reported_once_and_not_re_attempted() {
 #[test]
 fn a_manifest_that_moves_under_every_restart_is_held_after_its_restarts() {
     let restarts = remote::driver::testkit::STALE_RESTARTS;
-    let checkpoint = [1u8, 2, 3];
     let mut model = documents_model(&["srv1"]);
     model.merge.insert(
         "srv1".to_owned(),
         (0..=restarts + 1)
-            .map(|index| {
-                checkpoint_manifest("srv1", &format!("checkpoint-{index}"), &checkpoint, None)
-            })
+            .map(|index| causal_manifest("srv1", &format!("cursor-{index}")))
             .collect(),
     );
     model.history = (0..=restarts + 1)
@@ -247,81 +238,58 @@ fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
     );
 }
 
-/// A page's merge history was fetched one field at a time, so a fresh replica's first pull cost
-/// one hosted round trip per field in series — 40 fields at the observed ~0.78s each is longer
-/// than every budget in play, and no tick ever arrived. The window keeps at most
-/// `MAX_CONCURRENT_HISTORY_REQUESTS` requests outstanding and refills as each one lands, so the
-/// same page costs that many waves instead. The cap is the load contract the hosted deployment
-/// is owed, and it must hold across a field that pages more than once and across the abort a
-/// failing field forces.
+/// A page's merge history is read in batches: the fields it is behind on go together, up to
+/// `WIRE_HISTORY_FIELDS` a request, so a cold page of N fields costs ceil(N / B) history requests
+/// whatever its size, at 1x and 10x the fields, and the window keeps at most
+/// `MAX_CONCURRENT_HISTORY_REQUESTS` of them outstanding, refilling as each lands.
 #[test]
-fn eight_concurrent_history_requests_stay_capped() {
-    crate::task::block_on(async move {
-        // `wait_for_query_result_with_tick` loops to its deadline when no result is queued, so a
-        // starved request fails this test by a 30s hang rather than by assertion. The schedule is
-        // exact: eight requests open, then one refill per landed page, continuations first.
-        let mut query_results = (0..41).map(|_| causal_page(None, true)).collect::<Vec<_>>();
-        query_results[3] = causal_page(Some("continue-3"), false);
-        query_results[21] = Value::try_from(serde_json::json!({
-            "effects": [],
-            "continueCursor": null,
-            "isDone": "not a boolean",
-        }))
-        .unwrap();
-        let (mut driver, trace) = prefetch_driver(
-            "remote-prefetch-window-cap.db",
-            VecDeque::from(query_results),
-        );
-
-        let Err(error) = prefetch(&mut driver, 40).await else {
-            panic!("the malformed history page must abort the page");
-        };
-        assert!(
-            matches!(error, RemoteError::Protocol(_)),
-            "the failing field's decode error propagates: {error}",
-        );
-
-        assert!(
-            !driver.subscriptions.history.window_trace.is_empty(),
-            "the window ran at least one refill round",
-        );
-        for (window, queued) in &driver.subscriptions.history.window_trace {
-            assert!(
-                *window <= remote::driver::testkit::MAX_CONCURRENT_HISTORY_REQUESTS,
-                "the window never exceeds its cap: {window} outstanding",
-            );
-            assert_eq!(
-                *window,
-                (window + queued).min(remote::driver::testkit::MAX_CONCURRENT_HISTORY_REQUESTS),
-                "the window refills to the cap while any field is still queued",
-            );
+fn a_page_s_history_costs_one_request_per_batch_of_fields_and_stays_capped() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let base = tc.draw(gs::integers::<usize>().min_value(1).max_value(16));
+        for fields in [base, 10 * base] {
+            crate::task::block_on(async move {
+                let batch = storage::WIRE_HISTORY_FIELDS;
+                let requests = fields.div_ceil(batch);
+                let results = (0..requests)
+                    .map(|request| causal_batch((fields - request * batch).min(batch)))
+                    .collect::<VecDeque<_>>();
+                let (mut driver, trace) =
+                    prefetch_driver(&format!("remote-prefetch-batch-{fields}.db"), results);
+                let prepared = prefetch(&mut driver, fields)
+                    .await
+                    .expect("every field's history lands");
+                assert_eq!(prepared.len(), fields);
+                let (added, removed) = query_set_modifications(&trace);
+                assert_eq!(
+                    added, requests,
+                    "{fields} fields cost {requests} history requests"
+                );
+                assert_eq!(added, removed, "every request is retired once it lands");
+                let cap = remote::driver::testkit::MAX_CONCURRENT_HISTORY_REQUESTS;
+                for (window, _) in &driver.subscriptions.history.window_trace {
+                    assert!(*window <= cap, "the window never exceeds its cap: {window}");
+                }
+                assert_eq!(
+                    driver
+                        .subscriptions
+                        .history
+                        .window_trace
+                        .iter()
+                        .map(|(window, _)| *window)
+                        .max(),
+                    Some(requests.min(cap)),
+                    "the window fills to its cap while requests are queued",
+                );
+            });
         }
-        assert_eq!(
-            driver
-                .subscriptions
-                .history
-                .window_trace
-                .iter()
-                .map(|(window, _)| *window)
-                .max(),
-            Some(remote::driver::testkit::MAX_CONCURRENT_HISTORY_REQUESTS),
-            "the window reached its cap rather than merely staying under it",
-        );
-        let (added, removed) = query_set_modifications(&trace);
-        assert_eq!(
-            added, 29,
-            "eight requests opened the page and one refilled behind each of the 21 pages that \
-         landed before the failing one was harvested",
-        );
-        assert_eq!(
-            added, removed,
-            "the 22 harvested requests and the 7 the abort retired balance the window to zero",
-        );
-        assert!(
-            driver.subscriptions.history.inflight.is_empty(),
-            "the abort retired the whole window",
-        );
-    });
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(8)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
 
 /// The window is driver-owned so that every exit path retires it. A field that fails mid-window
@@ -331,11 +299,14 @@ fn eight_concurrent_history_requests_stay_capped() {
 #[test]
 fn a_prefetch_error_unsubscribes_every_outstanding_request() {
     crate::task::block_on(async move {
-        let mut query_results = (0..8).map(|_| causal_page(None, true)).collect::<Vec<_>>();
+        let batch = storage::WIRE_HISTORY_FIELDS;
+        let mut query_results = (0..4).map(|_| causal_batch(batch)).collect::<Vec<_>>();
         query_results[2] = Value::try_from(serde_json::json!({
-            "effects": [],
-            "continueCursor": null,
-            "isDone": "not a boolean",
+            "answers": (0..batch).map(|_| serde_json::json!({
+                "effects": [],
+                "continueCursor": null,
+                "isDone": "not a boolean",
+            })).collect::<Vec<_>>(),
         }))
         .unwrap();
         let (mut driver, trace) = prefetch_driver(
@@ -343,8 +314,8 @@ fn a_prefetch_error_unsubscribes_every_outstanding_request() {
             VecDeque::from(query_results),
         );
 
-        let Err(error) = prefetch(&mut driver, 8).await else {
-            panic!("the third field's malformed page must abort the page");
+        let Err(error) = prefetch(&mut driver, 4 * batch).await else {
+            panic!("the third batch's malformed page must abort the page");
         };
         assert!(
             matches!(error, RemoteError::Protocol(_)),
@@ -352,10 +323,13 @@ fn a_prefetch_error_unsubscribes_every_outstanding_request() {
         );
 
         let (added, removed) = query_set_modifications(&trace);
-        assert_eq!(added, 8, "the whole page opened one request per field");
         assert_eq!(
-            removed, 8,
-            "five outstanding requests were retired alongside the three that landed",
+            added, 4,
+            "the whole page opened one request per batch of fields"
+        );
+        assert_eq!(
+            removed, 4,
+            "the outstanding request was retired alongside the three that landed",
         );
         assert!(
             driver.subscriptions.history.inflight.is_empty(),
@@ -432,7 +406,7 @@ fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_next_tic
         let trace = Arc::new(Mutex::new(TransportTrace {
             auto_respond_to_mutations: true,
             mutation_settlements: VecDeque::from([applied_push_result("settled")]),
-            query_results: (0..2).map(|_| causal_page(None, true)).collect(),
+            query_results: VecDeque::from([causal_batch(2)]),
             state_version: Some(StateVersion::initial()),
             ..TransportTrace::default()
         }));
@@ -485,8 +459,9 @@ async fn prefetch(
             &mut driver.session,
             &mut driver.pushes,
             remote::driver::history::Query {
-                function: "documents:read",
-                args: &serde_json::json!({}),
+                replica_id: "0123456789abcdef0123456789abcdef",
+                epoch: 0,
+                page_id: "page-0",
             },
             &page.merge,
         )
@@ -572,7 +547,6 @@ fn a_checkpoint_transfer_completes_exactly_when_every_page_and_chunk_is_whole() 
             .map(|page| &chunks[page * chunks.len() / pages..(page + 1) * chunks.len() / pages])
             .collect::<Vec<_>>();
         let mut fetch = remote::driver::history::MergeFetch {
-            accepted_matches_latest: false,
             checkpoint: Some(serde_json::from_value(manifest.clone()).unwrap()),
             cursor: None,
             bytes: Vec::new(),
@@ -600,9 +574,8 @@ fn a_checkpoint_transfer_completes_exactly_when_every_page_and_chunk_is_whole() 
                 "isDone": index == last,
             }))
             .unwrap();
-            outcome = remote::driver::history::apply_merge_history_page(
+            outcome = remote::driver::history::apply_checkpoint_page(
                 &mut fetch,
-                None,
                 FunctionResult::Value(page),
             );
             match &outcome {
@@ -630,33 +603,32 @@ fn a_checkpoint_transfer_completes_exactly_when_every_page_and_chunk_is_whole() 
     .run();
 }
 
-/// A replica plans a hosted checkpoint of any size: it is paged in chunks, so nothing refuses
-/// it for its length.
+/// A replica takes up a hosted state image of any size its causal answer offers: it is paged in
+/// chunks, so nothing refuses it for its length.
 #[test]
-fn a_checkpoint_of_any_size_is_planned() {
+fn an_offered_image_of_any_size_is_taken_up() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let bytes = tc.draw(gs::integers::<usize>().max_value(1 << 40));
-        let merge = remote::pull::PullMerge {
-            table: "documents".to_owned(),
-            id: "srv1".to_owned(),
-            field: "body".to_owned(),
-            kind: storage::MergeFieldKind::Text,
-            lineage: canonical("srv1"),
-            lazy: false,
-            checkpoint: Some(
-                serde_json::from_value(serde_json::json!({
-                    "id": "checkpoint",
-                    "throughCursor": "cursor-1",
-                    "bytes": bytes,
-                    "hash": remote::codec::sha256_hex(b"checkpoint"),
-                }))
-                .unwrap(),
-            ),
-            latest_cursor: Some("cursor-1".to_owned()),
-            recent: None,
+        let mut fetch = remote::driver::history::MergeFetch {
+            checkpoint: None,
+            cursor: Some("cursor-1".to_owned()),
+            bytes: Vec::new(),
+            ordinal: 0,
+            effects: Vec::new(),
+            effect_ids: std::collections::BTreeSet::new(),
         };
+        let stale = Value::try_from(serde_json::json!({
+            "kind": "stale",
+            "checkpoint": {
+                "id": "checkpoint",
+                "throughCursor": "cursor-1",
+                "bytes": bytes,
+                "hash": remote::codec::sha256_hex(b"checkpoint"),
+            },
+        }))
+        .unwrap();
         assert!(
-            remote::driver::history::plan(&merge, None).is_ok(),
+            apply_causal(&mut fetch, stale).is_ok() && fetch.checkpoint.is_some(),
             "a checkpoint of {bytes} bytes"
         );
     })
@@ -873,16 +845,14 @@ fn a_causal_read_below_the_collected_floor_installs_the_offered_image() {
         let earlier = tc.draw(gs::integers::<usize>().max_value(2));
         let offered = tc.draw(gs::booleans());
         let image = [3u8, 1, 4, 1, 5];
-        let checkpoint: remote::pull::PullCheckpoint = serde_json::from_value(serde_json::json!({
+        let checkpoint_json = serde_json::json!({
             "id": "image",
             "throughCursor": "cursor-9",
             "bytes": image.len(),
             "hash": remote::codec::sha256_hex(&image),
-        }))
-        .unwrap();
+        });
         let payload = minted_initial("remote-stale-causal-floor-mint.db");
         let mut fetch = remote::driver::history::MergeFetch {
-            accepted_matches_latest: false,
             checkpoint: None,
             cursor: Some("cursor-1".to_owned()),
             bytes: Vec::new(),
@@ -890,7 +860,6 @@ fn a_causal_read_below_the_collected_floor_installs_the_offered_image() {
             effects: Vec::new(),
             effect_ids: std::collections::BTreeSet::new(),
         };
-        let offer = offered.then_some(&checkpoint);
         for page in 0..earlier {
             let effect = remote_effect(
                 &format!("remote:earlier:{page}"),
@@ -908,19 +877,16 @@ fn a_causal_read_below_the_collected_floor_installs_the_offered_image() {
                 "isDone": false,
             }))
             .unwrap();
-            let paged = remote::driver::history::apply_merge_history_page(
-                &mut fetch,
-                offer.filter(|_| false),
-                FunctionResult::Value(value),
-            );
+            let paged = apply_causal(&mut fetch, value);
             assert!(matches!(paged, Ok(false)), "{paged:?}");
         }
-        let stale = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
-        let outcome = remote::driver::history::apply_merge_history_page(
-            &mut fetch,
-            offer,
-            FunctionResult::Value(stale),
-        );
+        let stale = Value::try_from(if offered {
+            serde_json::json!({ "kind": "stale", "checkpoint": checkpoint_json })
+        } else {
+            serde_json::json!({ "kind": "stale" })
+        })
+        .unwrap();
+        let outcome = apply_causal(&mut fetch, stale);
         if !offered {
             assert!(
                 matches!(outcome, Err(RemoteError::StaleCheckpoint)),
@@ -940,6 +906,100 @@ fn a_causal_read_below_the_collected_floor_installs_the_offered_image() {
         assert!(
             fetch.effects.is_empty(),
             "the effects paged below the floor are the image's"
+        );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(24)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+/// Law (Catch-up): a page names each collaborative field's newest commit, and nothing else of its
+/// history. A device whose field stands behind that commit reads the log from the cursor it
+/// accepted through, however many pages the tail takes, and converges: it accepts through the
+/// newest commit, holds every group, and a page naming the same commit again reads nothing.
+#[test]
+fn a_device_behind_a_field_s_newest_commit_catches_up_and_converges() {
+    let groups = minted_chain("remote-catch-up-mint.db", 12);
+    hegel::Hegel::new(move |tc: hegel::TestCase| {
+        let total = tc.draw(gs::integers::<usize>().min_value(1).max_value(groups.len()));
+        let held = tc.draw(gs::integers::<usize>().max_value(total - 1));
+        let page = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+        let cursor = |index: usize| format!("cursor-{index:02}");
+        let log = groups[..total]
+            .iter()
+            .enumerate()
+            .map(|(index, payload)| {
+                let effect = remote_effect(&format!("remote:{index}"), &cursor(index + 1), payload);
+                serde_json::json!({
+                    "effectId": effect.effect_id,
+                    "cursor": effect.cursor,
+                    "bytes": serde_json::Value::from(Value::Bytes(effect.payload)),
+                    "hash": effect.hash,
+                })
+            })
+            .collect::<Vec<_>>();
+        let manifest = |through: usize| {
+            let mut manifest = causal_manifest("srv1", &cursor(through));
+            if through == 0 {
+                manifest.as_object_mut().unwrap().remove("latestCursor");
+            }
+            manifest
+        };
+        let mut model = documents_model(&["srv1"]);
+        model
+            .merge
+            .insert("srv1".to_owned(), VecDeque::from([manifest(held)]));
+        model.log = log[..held].to_vec();
+        model.log_page = page;
+        let mut device =
+            Device::watching_with("remote-catch-up.db", documents_merge_schema(), model);
+        device.watch(prefetch_descriptor());
+        {
+            let mut model = device.model();
+            model.asked.clear();
+            model.log = log;
+            model
+                .merge
+                .insert("srv1".to_owned(), VecDeque::from([manifest(total)]));
+            model.publish();
+        }
+        device.settle();
+        let accepted = body_manifest(&device.driver().db(), "srv1");
+        assert_eq!(accepted.accepted_cursor, Some(cursor(total)));
+        assert_eq!(
+            device.model().asked.first().cloned().flatten(),
+            (held > 0).then(|| cursor(held)),
+            "the tail is read from the cursor the device accepted through"
+        );
+        assert_eq!(
+            device.model().asked.len(),
+            (total - held).div_ceil(page),
+            "every page of the tail is read once"
+        );
+        let docs = storage::testkit::parse_docs(
+            &device
+                .driver()
+                .db()
+                .doc()
+                .page()
+                .read(&storage::ReadSpec {
+                    table: "documents".to_owned(),
+                    ..storage::ReadSpec::default()
+                })
+                .unwrap(),
+        );
+        assert_eq!(docs[0]["body"], serde_json::json!("hi".repeat(total)));
+        let reads = device.model().counters.history_reads;
+        device.model().publish();
+        device.settle();
+        assert_eq!(
+            device.model().counters.history_reads,
+            reads,
+            "a converged field reads nothing"
         );
     })
     .settings(

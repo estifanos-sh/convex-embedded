@@ -1800,7 +1800,9 @@ impl RowsLane {
         answers: Vec<(PageAnswer, HeldPage)>,
     ) -> Step<'a, RemoteTick> {
         Box::pin(async move {
-            match Self::merges(session, pushes, pulls, &answers).await {
+            let replica = session.replica()?;
+            let held_by = (replica.as_str().to_owned(), self.epoch);
+            match Self::merges(session, pushes, pulls, &held_by, &answers).await {
                 Ok(merges) => self.apply(session, pulls, answers, merges),
                 Err((_, error)) if error.is_transient() => Err(error),
                 Err((index, error)) => self.abandon(session, pulls, &answers, index, error),
@@ -1814,12 +1816,13 @@ impl RowsLane {
         session: &'a mut Session,
         pushes: &'a mut PushLane,
         pulls: &'a mut PullLane,
+        (replica, epoch): &'a (String, i64),
         answers: &'a [(PageAnswer, HeldPage)],
     ) -> Merges<'a> {
         Box::pin(async move {
             let mut merges = Vec::with_capacity(answers.len());
-            for (index, (answer, held)) in answers.iter().enumerate() {
-                let PageAnswer::Rows { page, .. } = answer else {
+            for (index, (answer, _)) in answers.iter().enumerate() {
+                let PageAnswer::Rows { page, page_id, .. } = answer else {
                     merges.push(Vec::new());
                     continue;
                 };
@@ -1828,8 +1831,9 @@ impl RowsLane {
                     continue;
                 }
                 let query = Query {
-                    function: &held.function,
-                    args: &held.args,
+                    replica_id: replica,
+                    epoch: *epoch,
+                    page_id,
                 };
                 let prepared: Step<'_, Vec<PreparedMerge>> = Box::pin(pulls.history.prepare_page(
                     session,

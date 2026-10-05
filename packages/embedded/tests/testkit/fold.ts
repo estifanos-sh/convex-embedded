@@ -3,11 +3,9 @@ import * as gs from "@hegeldev/hegel/generators";
 import { ConvexError } from "convex/values";
 import { expect, test, vi } from "vitest";
 
-import { Arena } from "../../src/component/merge/arena";
 import { RANGES } from "../../src/component/merge/tree";
-import { FOLD_OPERATIONS } from "../../src/component/merge/field";
 import { Clock } from "../../src/merge/clock";
-import { Frame, UNSCOPED_LINEAGE, Update } from "../../src/merge/frame";
+import { Frame, UNSCOPED_LINEAGE } from "../../src/merge/frame";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import type { MergeKind } from "../../src/component/merge/engine";
 import { unhex } from "../../src/merge/identity";
@@ -20,12 +18,12 @@ export const BUCKETS = 64;
 const OPS = 250;
 export const encoder = new TextEncoder();
 /**
- * The index ranges any one fold or rebuild execution may read, whatever the field holds: the
- * field, checkpoint, tail and blob reads, and each tree's leaves in at most `RANGES` a round (a
- * second round only to merge leaves a retraction emptied).
+ * The index ranges any one push may read applying its group, whatever the field holds: its
+ * admission, the field, checkpoint and blob reads, and each tree's leaves in at most `RANGES` a
+ * round (a second round only to merge leaves a retraction emptied).
  */
 const FLAT_RANGES = 4 * RANGES + 32;
-/** Bytes one execution may read: its tail, a blob chunk, the directories and the touched leaves. */
+/** Bytes one push may read: its group, a blob chunk, the directories and the touched leaves. */
 const FLAT_BYTES = 8 * 1024 * 1024;
 /** Where each container kind sits in the wire's kind table. */
 export const KINDS = ["cell", "count", "set", "map", "sequence", "text", "tree"] as const;
@@ -135,6 +133,8 @@ export class Workload {
   readonly containers: Uint8Array[] = [];
   /** Per container, what it holds that the tail edits: keys, members, elements, nodes, scalars. */
   readonly held: Uint8Array[][] = [];
+  /** What each push spent, in order. */
+  readonly pushes: Cost[] = [];
 
   constructor(
     readonly at: Address,
@@ -165,7 +165,8 @@ export class Workload {
     by = 0,
   ): Promise<void> {
     const writer = this.writers[by % this.writers.length] ?? this.writer;
-    const { frame } = await writer.push(host, build);
+    const { frame, cost } = await writer.push(host, build);
+    this.pushes.push(cost);
     for (const other of this.writers) if (other !== writer) other.see(frame);
   }
 
@@ -367,39 +368,16 @@ export class Workload {
   }
 }
 
-/** What the field's unfolded tail would spend of a fold's budget. */
-export async function unfolded(host: Host, at: Address): Promise<number> {
-  const fieldId = await host.fieldId(at);
-  return await host.convex.run(async (ctx) => {
-    const [checkpoint] = await ctx.db
-      .query("checkpoints")
-      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", fieldId))
-      .order("desc")
-      .take(1);
-    const tail = await ctx.db
-      .query("effects")
-      .withIndex("by_fieldid_and_appendcursor", (q) => {
-        const range = q.eq("fieldId", fieldId);
-        const after = checkpoint?.throughCursor;
-        return after === undefined ? range : range.gt("appendCursor", after);
-      })
-      .collect();
-    return tail
-      .flatMap((effect) => Update.decode(new Uint8Array(effect.bytes)).frames)
-      .reduce((total, frame) => total + Arena.weight(frame), 0);
-  });
-}
-
-/** Every execution stays flat in index ranges; the host refuses any past Convex's other limits. */
-export function flat(executions: readonly Cost[]): void {
-  for (const cost of executions) {
+/** Every push stays flat in index ranges; the host refuses any past Convex's other limits. */
+export function flat(pushes: readonly Cost[]): void {
+  for (const cost of pushes) {
     expect(cost.queries).toBeLessThanOrEqual(FLAT_RANGES);
     expect(cost.bytesRead).toBeLessThanOrEqual(FLAT_BYTES);
     expect(cost.bytesWritten).toBeLessThanOrEqual(FLAT_BYTES);
   }
 }
 
-/** The arena the field's checkpoint names reads as the engine materializes the log it folded. */
+/** The arena the field's checkpoint names reads as the engine materializes the log it applied. */
 export async function equivalent(host: Host, at: Address, kind: MergeKind = "doc"): Promise<void> {
   const arena = await host.arena(at);
   const fieldId = await host.fieldId(at);
@@ -410,9 +388,9 @@ export async function equivalent(host: Host, at: Address, kind: MergeKind = "doc
   expect(arena.pages).toBe(arena.live);
 }
 
-/** The widest of `executions` in each counted dimension. */
-const widest = (executions: readonly Cost[]) =>
-  executions.reduce<Partial<Cost>>(
+/** The widest of `pushes` in each counted dimension. */
+const widest = (pushes: readonly Cost[]) =>
+  pushes.reduce<Partial<Cost>>(
     (top, cost) => ({
       queries: Math.max(top.queries ?? 0, cost.queries),
       documentsRead: Math.max(top.documentsRead ?? 0, cost.documentsRead),
@@ -424,32 +402,28 @@ const widest = (executions: readonly Cost[]) =>
   );
 
 /**
- * The limits certification folds 16k entries, which takes minutes; the development loop
+ * The limits certification pushes 16k entries, which takes minutes; the development loop
  * (`tool validate --dev`, `EMBEDDED_CERTIFY=0`) runs the same checks at a tenth of that.
  */
 const ENTRIES = process.env.EMBEDDED_CERTIFY === "0" ? 1_600 : 16_000;
 
 /**
- * Register one kind's limits certification: at `ENTRIES` entries every fold execution stays under
- * Convex's limits and flat. One file per kind, so the kinds certify in parallel.
+ * Register one kind's limits certification: at `ENTRIES` entries every push, its group applied to
+ * the arena, stays under Convex's limits and flat. One file per kind, so the kinds certify in parallel.
  */
 export function certify(kind: Kind): void {
-  test(`at ${ENTRIES} ${kind} entries every fold execution stays under Convex's limits and flat`, async () => {
+  test(`at ${ENTRIES} ${kind} entries every push stays under Convex's limits and flat`, async () => {
     vi.useFakeTimers();
     await hegel.testAsync(async (tc) => {
       const at: Address = { table: "projects", rowId: `projects:${kind}`, field: "board" };
       const host = new Host();
       const workload = new Workload(at, kind);
       await workload.seed(host, ENTRIES);
-      const seeded = await host.fold(at);
-      const tail = tc.draw(
-        gs.integers({ minValue: 2 * FOLD_OPERATIONS, maxValue: 8 * FOLD_OPERATIONS }),
-      );
+      const tail = tc.draw(gs.integers({ minValue: 1_024, maxValue: 4_096 }));
       // A group carries at most 256 operations.
       const groups = tc.draw(gs.integers({ minValue: Math.ceil(tail / 256), maxValue: 64 }));
       await workload.tail(host, tc, tail, groups);
-      const folded = await host.fold(at);
-      for (const execution of [...seeded, ...folded]) flat([execution.read, execution.write]);
+      flat(workload.pushes);
       const built = await host.arena(at);
       await equivalent(host, at, workload.writer.kind);
       console.log(
@@ -458,8 +432,7 @@ export function certify(kind: Kind): void {
           tail,
           groups,
           pages: built.live,
-          read: widest([...seeded, ...folded].map((each) => each.read)),
-          write: widest([...seeded, ...folded].map((each) => each.write)),
+          push: widest(workload.pushes),
         }),
       );
       expect(built.root).toBeDefined();

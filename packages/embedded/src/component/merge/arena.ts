@@ -7,7 +7,7 @@ import { hex, unhex } from "../../merge/identity";
 import type { Operation } from "../../merge/model";
 import { encodeAuthored } from "../../merge/operation";
 import { scalarKey } from "../../merge/state";
-import { Frame, ROOT, operationText } from "../../merge/frame";
+import { Frame, ROOT, Update, operationText } from "../../merge/frame";
 import { Finding, Tree, type TreeRead, type TreeUpdate } from "./tree";
 import { Held } from "./held";
 import { Lookup } from "./lookup";
@@ -74,13 +74,11 @@ const identity = (id: string) => {
 
 /**
  * The materialized state of one field (C2): what every read, replay and image answers from. Each
- * fold applies its slice of the tail to it, so it is never rebuilt from history. Each tree is a
+ * push applies the groups it places to it, so it is never rebuilt from history. Each tree is a
  * {@link Tree}: pages keyed by position whose shape is a function of the set of entries alone, so
  * every delivery order and fold cadence of one history publishes the same root. Pages are rows
  * keyed by position, so a fold reads its touched pages in a few ranges and rewrites them in place.
  */
-/** What one order unit spends of a fold's budget, beside its operation's own entry. */
-const ORDER_UNIT = 2;
 
 export class Arena<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
@@ -114,44 +112,129 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The tail frames `frame`'s author had seen, when its context holds the cut the field's
-   * `checkpoint` stands at: the cut its group was authored from is then that state and
-   * those frames. `undefined` when the context predates the checkpoint, whose state no longer
-   * holds the history that cut would read. Refuses the frame, typed, when it does not resolve on
-   * the field.
+   * The cut `frame`'s author stood on, as the field keeps it: the newest kept root whose log every
+   * group of the author's context holds, with the context's groups placed after it as frames to
+   * apply on top. It walks the field's groups back from the newest only until such a root, so it
+   * reads the groups placed since the author's cut and a log factor, never the history before.
+   * `undefined` when the context reaches past every kept root: its cut's state is collected.
+   * Refuses the frame, typed, when it does not resolve on the field.
    */
-  async seen(
-    field: Doc<"fields">,
-    frame: Frame,
-    checkpoint: Doc<"checkpoints"> | undefined,
-    frames: readonly Frame[],
-  ): Promise<readonly Frame[] | undefined> {
+  async cut(field: Doc<"fields">, frame: Frame): Promise<Tail | undefined> {
     const rows = await Rows.open(this.ctx, field, hex(frame.lineage), [frame]);
+    let context: Context;
     try {
-      return await rows.nodes.run(() => {
-        const resolved = resolveWitness(
+      const resolved = await rows.nodes.run(() =>
+        resolveWitness(
           frame.witness,
           { lineage: frame.lineage },
           frame.root,
           (id) => rows.height(id),
           (id) => rows.cut(id),
           rows.paths,
-        );
-        if ("refused" in resolved) throw inadmissible(resolved.refused);
-        const trie = resolved.context.trie();
-        // The checkpoint's clock opens through the same nodes the walk loads into: a trie read
-        // through another reader's nodes would ask for branches this one loads in vain.
-        const folded = ClockTrie.stored(
-          new Uint8Array(checkpoint?.clock ?? new ArrayBuffer(0)),
-          rows.paths,
-        );
-        if (!folded.within(trie)) return undefined;
-        return frames.filter(({ actor, counter }) => (trie.get(actor)?.counter ?? -1n) >= counter);
-      });
+        ),
+      );
+      if ("refused" in resolved) throw inadmissible(resolved.refused);
+      context = resolved.context;
     } catch (error) {
       if (error instanceof Unanswerable) throw Arena.#unanswerable(frame);
       throw error;
     }
+    const counts = await rows.nodes.run(() => {
+      const trie = context.trie();
+      return { trie, size: BigInt(trie.size) + trie.total };
+    });
+    const holds = (groupId: string) =>
+      rows.nodes.run(() => {
+        const { actor, counter } = identity(`${groupId}:0`);
+        return (counts.trie.get(unhex(actor))?.counter ?? -1n) >= counter;
+      });
+    const [checkpoint] = await this.ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
+      .order("desc")
+      .take(1);
+    let placed = BigInt(checkpoint?.arena.count ?? 0);
+    let held = counts.size;
+    // A context holding none of the field's groups stands on the empty field, which nothing holds.
+    const empty = {
+      checkpoint,
+      frames: [],
+      heights: new Map<string, bigint>(),
+      effects: 0,
+      bytes: 0,
+      stood: { root: { values: Tree.empty, causal: Tree.empty, count: 0 }, cursor: 0n },
+    };
+    if (held === 0n && placed > 0n) return empty;
+    if (held === placed)
+      return { checkpoint, frames: [], heights: new Map(), effects: 0, bytes: 0 };
+    // Collection keeps the log above its floor and every root from the newest at or below it, so
+    // a cut at or above the floor has its root and the frames past it.
+    const floor = (
+      await this.ctx.db
+        .query("floors")
+        .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
+        .unique()
+    )?.through;
+    const after: Doc<"groups">[] = [];
+    let last: bigint | undefined;
+    let through: bigint | undefined;
+    for await (const group of this.ctx.db
+      .query("groups")
+      .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", field._id))
+      .order("desc")) {
+      const cursor = group.appendCursor;
+      if (typeof cursor !== "bigint")
+        throw hostedError("EMBEDDED_INVARIANT", "A cut is read inside the push that placed it.");
+      // Every group at or below `cursor` is the author's once as many remain as it holds there.
+      if (cursor !== last && held === placed) {
+        through = cursor;
+        break;
+      }
+      // Below the floor, the cut the author stood on is collected.
+      if (floor !== undefined && cursor <= floor) return undefined;
+      last = cursor;
+      placed -= 1n;
+      if (await holds(group.groupId)) {
+        held -= 1n;
+        after.push(group);
+      }
+    }
+    // Walked past every group, the author's cut is the empty field and every group it holds.
+    const root =
+      through === undefined
+        ? empty.stood
+        : await this.ctx.db
+            .query("roots")
+            .withIndex("by_fieldid_and_through", (q) =>
+              q.eq("fieldId", field._id).eq("through", through),
+            )
+            .first();
+    if (root === null || typeof root.cursor !== "bigint") return undefined;
+    after.reverse();
+    const frames: Frame[] = [];
+    const heights = new Map<string, bigint>();
+    for (const group of after) {
+      const effect = await this.ctx.db
+        .query("effects")
+        .withIndex("by_fieldid_and_effectid", (q) =>
+          q.eq("fieldId", field._id).eq("effectId", group.effectId),
+        )
+        .unique();
+      const carried = effect && Update.decode(new Uint8Array(effect.bytes)).frames;
+      const placedFrame = carried?.find(({ group: { id } }) => id === group.groupId);
+      if (placedFrame === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "A placed group's effect does not carry it.");
+      frames.push(placedFrame);
+      heights.set(group.groupId, group.height);
+    }
+    return {
+      checkpoint,
+      frames,
+      heights,
+      effects: 0,
+      bytes: 0,
+      stood: { root: root.root, cursor: root.cursor },
+    };
   }
 
   /** The rows of the groups a frame names cannot answer: every placed group's row carries them. */
@@ -178,7 +261,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       const carried = given?.contexts?.get(frame.group.id);
       const height = given?.heights.get(frame.group.id);
       if (carried !== undefined && height !== undefined) {
-        placed.push({ frame, height, context: carried });
+        // Opened through these nodes, so a walk of it loads its branches where this read looks.
+        const context = frame.group.operations.some(Arena.#knowing)
+          ? Context.of(ClockTrie.stored(carried.trie().summary, nodes.paths))
+          : Context.unread;
+        placed.push({ frame, height, context });
         continue;
       }
       // Only a contribution or a mark asks what its author saw; any other frame's placement is
@@ -234,36 +321,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       default:
         return false;
     }
-  }
-
-  /**
-   * What folding a frame spends of a fold's budget: its operations, the order units its ordering
-   * operations and marks reach, and the frame itself. A unit weighs `ORDER_UNIT`: it reads an
-   * order leaf and its path and the values entries that place what it anchors on and what a split
-   * moves, each spread across both trees however much history the field holds.
-   */
-  static weight(this: void, frame: Frame): number {
-    return (
-      frame.group.operations.reduce(
-        (total, operation) =>
-          total +
-          1 +
-          (Order.ordering(operation) ||
-          operation.type === "textMarkAssign" ||
-          operation.type === "textMarkRetract"
-            ? ORDER_UNIT * Order.work(operation)
-            : 0),
-        0,
-      ) + 1
-    );
-  }
-
-  /**
-   * What a frame's operations ask of the arena's order beyond one entry each: the scalars its text
-   * retractions and marks name, and the runs its insertions place.
-   */
-  static work(this: void, frame: Frame): number {
-    return frame.group.operations.reduce((total, operation) => total + Order.work(operation), 0);
   }
 
   /** The causal page: the summary of the field's clock trie, which files every branch beneath. */
@@ -533,14 +590,24 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return this.#reader(fieldId, tree, new Map());
   }
 
-  /** Point reads of the values tree `root` names. */
-  lookup(fieldId: Id<"fields">, root: string): Lookup {
-    return new Lookup(root, this.#reader(fieldId, "values", new Map()));
+  /** Point reads of the values tree `root` names, as it stood at `cursor` when given. */
+  lookup(fieldId: Id<"fields">, root: string, cursor?: bigint): Lookup {
+    return new Lookup(
+      root,
+      cursor === undefined
+        ? this.#reader(fieldId, "values", new Map())
+        : this.at(fieldId, "values", cursor),
+    );
   }
 
-  /** The field's order index, read through `values`, its values tree. */
-  order(fieldId: Id<"fields">, values: Lookup): Order {
-    return new Order(values, this.#reader(fieldId, "order", new Map()));
+  /** The field's order index, read through `values`, as it stood at `cursor` when given. */
+  order(fieldId: Id<"fields">, values: Lookup, cursor?: bigint): Order {
+    return new Order(
+      values,
+      cursor === undefined
+        ? this.#reader(fieldId, "order", new Map())
+        : this.at(fieldId, "order", cursor),
+    );
   }
 
   /** A reader of one tree's leaves that remembers the row of every leaf it read. */
@@ -612,11 +679,12 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     appended: readonly Frame[],
     placed: ReadonlyMap<string, bigint>,
     clock: ArrayBuffer,
+    given?: Pick<Tail, "heights" | "contexts">,
   ): Promise<ArenaFold> {
     const stood = checkpoint?.arena;
     try {
       const nodes = new Nodes(this.ctx, field, new Paths());
-      const placements = await this.placements(field, appended, nodes);
+      const placements = await this.placements(field, appended, nodes, given);
       for (const { frame, height } of placements) {
         if (placed.get(frame.group.id) !== height) {
           throw new Finding(`arena record ${frame.group.id} disagrees with its placement`);

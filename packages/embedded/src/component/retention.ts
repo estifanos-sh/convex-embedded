@@ -23,7 +23,7 @@ export const COLLECT_SLICE = 256;
 
 /**
  * The retention floor of hosted merge history. A field's log and its latest checkpoint are
- * canonical and never collected; a checkpoint a later fold superseded is collected only once no
+ * canonical and never collected; a checkpoint a later push superseded is collected only once no
  * unexpired hold names it or the whole field. Collection deletes at most `limit` rows a call and
  * derives its next step from what is left, so a pass that stops anywhere resumes by running again.
  */

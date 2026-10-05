@@ -87,13 +87,11 @@ test("every admitted history, forged and inert operations included, folds and re
       }
       if (await push(frame, 2 * index)) accepted.push(frame);
       if (tc.draw(gs.booleans())) {
-        await host.fold(at);
-        await host.folds();
+        await host.scheduled();
         folds += 1;
       }
     }
-    await host.fold(at);
-    await host.folds();
+    await host.scheduled();
     expect(await host.failed()).toEqual([]);
     if (accepted.length === 0) return;
     // Both are spelled inside the transaction: a value crossing out of it loses an own

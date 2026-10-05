@@ -175,6 +175,8 @@ export class Watch {
   private readonly owed = new Map<Watcher, number>();
   /** Each `fresh` caller, waiting for every watcher a change up to its sequence hit to answer. */
   private readonly waiting: Array<{ seq: number; resolve: (at: Committed) => void }> = [];
+  /** Whether the device is connected to its deployment; see `shown`. */
+  private connected = false;
 
   constructor(
     private readonly core: Core,
@@ -333,7 +335,7 @@ export class Watch {
             const key = watcher.described?.descriptor?.resultCacheKey;
             const refusal = key === undefined ? undefined : this.refusals.get(key);
             if (refusal !== undefined) throw refusal;
-            const served = await this.serve(watcher, value, reads);
+            const served = this.shown(watcher, reads, await this.serve(watcher, value, reads));
             this.pin(watcher, reads, served);
             const changedDocIds =
               change && !watcher.dirty ? watcher.reads.changed(change) : undefined;
@@ -343,11 +345,11 @@ export class Watch {
             if (served.cache) core.trace.change("cache", [...reads.tables]);
             // A commit made this run stale while it read: the run again answers in its place.
             if (watcher.dirty) continue;
-            if (watcher.last?.kind !== "value" || !Value.equal(watcher.last.value, served.value)) {
-              watcher.last = { kind: "value", value: served.value };
+            if (watcher.last?.kind !== "value" || !Value.equal(watcher.last.value, served.shown)) {
+              watcher.last = { kind: "value", value: served.shown };
               for (const subscriber of watcher.subscribers) {
                 callSafely(() =>
-                  subscriber.callback(served.value, {
+                  subscriber.callback(served.shown, {
                     changedDocIds,
                     // No commit since the run began changed what it read, or it would not
                     // answer, so the answer stands at every commit so far.
@@ -622,6 +624,30 @@ export class Watch {
       if (version !== this.remoteScopeVersion) return;
       this.remoteError(error);
     }
+  }
+
+  /**
+   * What a watch shows of `served`: while the device is connected, a paginated watch answers only
+   * from the deployment's copy of its page, loading (`undefined`) until it lands; while it is
+   * offline, it answers from the store, which is then the device's whole truth. A page no hosted
+   * copy stands for (one chained from a page's provisional end before that page pins, which starts
+   * at the end of the range) has nothing to wait for, and the store answers it.
+   */
+  private shown(watcher: Watcher, reads: Reads, served: Served): Served & { shown: unknown } {
+    const loading =
+      this.connected &&
+      reads.pages.length > 0 &&
+      !served.complete &&
+      watcher.described?.descriptor !== undefined;
+    return { ...served, shown: loading ? undefined : served.value };
+  }
+
+  /** Moves the device between connected and offline: every paginated watch answers again. */
+  connect(connected: boolean): void {
+    if (connected === this.connected) return;
+    this.connected = connected;
+    for (const watcher of this.watchers.values())
+      if (watcher.reads.pages.length > 0) this.rerun(watcher);
   }
 
   private async serve(watcher: Watcher, value: unknown, reads: Reads): Promise<Served> {

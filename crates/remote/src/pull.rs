@@ -93,9 +93,10 @@ impl TryFrom<PullChangeWire> for PullChange {
     }
 }
 
-/// One field's manifest as a pull carries it. A `lazy` entry is a field the query did not
-/// disclose: its kind alone, so a replica can hold the field, with no checkpoint, cursor,
-/// or recent effects.
+/// One field's manifest as a page carries it, read from the row alone. `latest_cursor` is the
+/// commit of the field's newest group: a replica that accepted the field through it holds every
+/// group, and any other pulls the history it lacks. A `lazy` entry is a field the query did not
+/// disclose: its kind alone, so a replica can hold the field.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "PullMergeWire")]
 pub struct PullMerge {
@@ -105,9 +106,7 @@ pub struct PullMerge {
     pub kind: MergeFieldKind,
     pub lineage: [u8; 32],
     pub lazy: bool,
-    pub checkpoint: Option<PullCheckpoint>,
     pub latest_cursor: Option<String>,
-    pub recent: Option<PullRecent>,
 }
 
 #[derive(Deserialize)]
@@ -120,12 +119,8 @@ struct PullMergeWire {
     lineage: String,
     #[serde(default)]
     lazy: Option<bool>,
-    #[serde(default)]
-    checkpoint: Option<PullCheckpoint>,
     #[serde(default, deserialize_with = "Cursor::decode")]
     latest_cursor: Option<String>,
-    #[serde(default)]
-    recent: Option<PullRecent>,
 }
 
 impl TryFrom<PullMergeWire> for PullMerge {
@@ -133,28 +128,10 @@ impl TryFrom<PullMergeWire> for PullMerge {
 
     fn try_from(wire: PullMergeWire) -> RemoteResult<Self> {
         let lazy = wire.lazy.unwrap_or(false);
-        if lazy
-            && (wire.checkpoint.is_some() || wire.latest_cursor.is_some() || wire.recent.is_some())
-        {
+        if lazy && wire.latest_cursor.is_some() {
             return Err(RemoteError::protocol(
                 "embedded:pull merge lazy manifest carries history",
             ));
-        }
-        if let Some(recent) = &wire.recent {
-            let effects = &recent.effects;
-            if effects
-                .windows(2)
-                .any(|pair| pair[1].cursor < pair[0].cursor)
-                || effects
-                    .first()
-                    .zip(recent.after.as_deref())
-                    .is_some_and(|(first, after)| first.cursor.as_str() <= after)
-                || effects.last().map(|last| last.cursor.as_str()) != wire.latest_cursor.as_deref()
-            {
-                return Err(RemoteError::protocol(
-                    "embedded:pull merge recent window is not ordered up to the latest cursor",
-                ));
-            }
         }
         let nibble = |byte: u8| match byte {
             b'0'..=b'9' => Some(byte - b'0'),
@@ -185,22 +162,9 @@ impl TryFrom<PullMergeWire> for PullMerge {
             kind: wire.kind,
             lineage,
             lazy,
-            checkpoint: wire.checkpoint,
             latest_cursor: wire.latest_cursor,
-            recent: wire.recent,
         })
     }
-}
-
-/// The newest applied effects, carried on the result so a replica only this far behind needs no
-/// history round trip. `after` is the cursor the window follows; `None` when it starts at the
-/// field's first effect.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PullRecent {
-    #[serde(deserialize_with = "Cursor::decode")]
-    pub after: Option<String>,
-    pub effects: Vec<PullEffect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -247,6 +211,16 @@ pub struct CausalPage {
     #[serde(deserialize_with = "Cursor::decode")]
     pub continue_cursor: Option<String>,
     pub is_done: bool,
+    /// The field's state image, offered when it has one.
+    #[serde(default)]
+    pub checkpoint: Option<PullCheckpoint>,
+}
+
+/// A causal read's answer: a page of the log, or `Stale` when the log is gone where the read
+/// starts, offering the field's state image when it has one.
+pub enum CausalAnswer {
+    Page(CausalPage),
+    Stale(Option<PullCheckpoint>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -339,6 +313,8 @@ enum History<T> {
 #[serde(deny_unknown_fields)]
 struct Stale {
     kind: StaleKind,
+    #[serde(default)]
+    checkpoint: Option<PullCheckpoint>,
 }
 
 #[derive(Deserialize)]
@@ -348,12 +324,13 @@ enum StaleKind {
 }
 
 impl<T: serde::de::DeserializeOwned> History<T> {
-    fn decode(value: Value) -> RemoteResult<Option<T>> {
+    fn decode(value: Value) -> RemoteResult<Result<T, Option<PullCheckpoint>>> {
         Ok(match codec::decode(value)? {
             Self::Stale(Stale {
                 kind: StaleKind::Stale,
-            }) => None,
-            Self::Page(page) => Some(page),
+                checkpoint,
+            }) => Err(checkpoint),
+            Self::Page(page) => Ok(page),
         })
     }
 }
@@ -366,24 +343,43 @@ impl PullPage {
 
 impl CheckpointPage {
     pub fn decode(value: Value) -> RemoteResult<Option<Self>> {
-        History::decode(value)
+        Ok(History::decode(value)?.ok())
     }
 }
 
-impl CausalPage {
-    pub fn decode(value: Value) -> RemoteResult<Option<Self>> {
-        History::decode(value)
+/// A batched causal read's answer: one answer per field it named, in order.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CausalBatch {
+    answers: Vec<History<CausalPage>>,
+}
+
+impl CausalAnswer {
+    /// The answers of a batched causal read, one per field it named, in order.
+    pub fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
+        let batch: CausalBatch = codec::decode(value)?;
+        Ok(batch
+            .answers
+            .into_iter()
+            .map(|answer| match answer {
+                History::Page(page) => Self::Page(page),
+                History::Stale(Stale { checkpoint, .. }) => Self::Stale(checkpoint),
+            })
+            .collect())
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one argument per field of the flat record the caller passes"
-)]
+/// The page a history read is authorized by: the replica holding it, at its epoch, and its id.
+#[derive(Clone, Copy)]
+pub struct HeldBy<'a> {
+    pub replica_id: &'a str,
+    pub epoch: i64,
+    pub page_id: &'a str,
+}
+
 pub fn checkpoint_args(
     runtime: &RuntimeWireIdentity,
-    pull_fn: &str,
-    pull_args: &JsonValue,
+    page: HeldBy<'_>,
     table: &str,
     row_id: &str,
     field: &str,
@@ -393,8 +389,7 @@ pub fn checkpoint_args(
     request(
         "checkpoint",
         runtime,
-        pull_fn,
-        pull_args,
+        page,
         [
             ("table", json!(table)),
             ("rowId", json!(row_id)),
@@ -405,41 +400,56 @@ pub fn checkpoint_args(
     )
 }
 
+/// One field a batched causal read asks for: where it is and the cursor it reads past.
+#[derive(Clone, Copy)]
+pub struct CausalRead<'a> {
+    pub table: &'a str,
+    pub row_id: &'a str,
+    pub field: &'a str,
+    pub cursor: Option<&'a str>,
+}
+
+/// One causal read of up to [`storage::WIRE_HISTORY_FIELDS`] fields of the page `page` holds.
 pub fn causal_args(
     runtime: &RuntimeWireIdentity,
-    pull_fn: &str,
-    pull_args: &JsonValue,
-    table: &str,
-    row_id: &str,
-    field: &str,
-    cursor: Option<&str>,
+    page: HeldBy<'_>,
+    reads: &[CausalRead<'_>],
 ) -> RemoteResult<ConvexArgs> {
     request(
         "causal",
         runtime,
-        pull_fn,
-        pull_args,
-        [
-            ("table", json!(table)),
-            ("rowId", json!(row_id)),
-            ("field", json!(field)),
-            ("cursor", json!(cursor)),
-        ],
+        page,
+        [(
+            "reads",
+            JsonValue::Array(
+                reads
+                    .iter()
+                    .map(|read| {
+                        json!({
+                            "table": read.table,
+                            "rowId": read.row_id,
+                            "field": read.field,
+                            "cursor": read.cursor,
+                        })
+                    })
+                    .collect(),
+            ),
+        )],
     )
 }
 
-/// One `embedded:pull` request of `kind` against the app query `pull_fn(pull_args)`.
+/// One `embedded:pull` history request of `kind` for a row of the page `page`.
 fn request(
     kind: &str,
     runtime: &RuntimeWireIdentity,
-    pull_fn: &str,
-    pull_args: &JsonValue,
+    page: HeldBy<'_>,
     fields: impl IntoIterator<Item = (&'static str, JsonValue)>,
 ) -> RemoteResult<ConvexArgs> {
     let JsonValue::Object(mut request) = json!({
         "kind": kind,
-        "functionName": pull_fn,
-        "args": pull_args,
+        "replicaId": page.replica_id,
+        "epoch": page.epoch,
+        "pageId": page.page_id,
         "runtime": runtime,
     }) else {
         unreachable!("a request literal is an object")

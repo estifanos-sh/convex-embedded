@@ -73,7 +73,6 @@ test("the arena's view of a doc is the folded field's value over drawn histories
       const word = tc.draw(gs.sampledFrom(["x", "yy", "é", "𝄞z"]));
       if (action <= 1 && !pushed) continue;
       if (action === 0) {
-        await host.fold(at);
         cuts += 1;
         continue;
       }

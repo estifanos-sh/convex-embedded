@@ -1,11 +1,10 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import type { FunctionReturnType } from "convex/server";
-import { expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { api } from "../../src/component/_generated/api";
+import { api, internal } from "../../src/component/_generated/api";
 import { Fields } from "../../src/component/merge/field";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { bytesHash } from "../../src/lib/hash";
 import { IMAGE_FLOOR_BYTES } from "../../src/component/bounds";
 import { Clock } from "../../src/merge/clock";
@@ -19,11 +18,14 @@ import { nativeModule, openNativeStore, pageWrite, type PulledField } from "../t
 import { temporaryPath } from "../testkit/runtime";
 import { groupId } from "../testkit/typist";
 
-const runtime = {
-  schemaHash: "schema",
-  moduleGraphHash: "modules",
-  contractId: CURRENT_WIRE_CONTRACT_ID,
-};
+// Images and collection run only where a case runs them.
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 const TABLE = "roots";
 const ROW = "row-1";
 
@@ -125,10 +127,14 @@ class Deployment {
     }
   }
 
-  /** Fold every execution due, then run what the folds scheduled, state images among them. */
-  async fold() {
-    await this.host.fold(this.at);
-    await this.host.folds();
+  /**
+   * Write the field's state image at its checkpoint and collect the log below it. Nothing runs on
+   * a schedule here, so the image stands where a case draws it.
+   */
+  async image() {
+    const fieldId = await this.host.fieldId(this.at);
+    await this.host.convex.mutation(internal.protocol.image, { fieldId });
+    await this.host.convex.mutation(internal.protocol.collect, { fieldId, limit: 4096 });
   }
 
   /** Whether the field's newest checkpoint stands on a state image. */
@@ -169,27 +175,29 @@ class Deployment {
 
   /**
    * What a replica that never held the field pulls, read through the deployment's own pull
-   * endpoints the way the driver pages them: the manifest, then the checkpoint's chunks and the
-   * effects past it, or, with `history`, the whole log the deployment applied from its first effect.
+   * endpoints the way the driver pages them: the state image the first causal answer offers and
+   * the effects past it, or the log from its start when there is none; with `history`, the whole
+   * log the deployment applied from its first effect.
    */
   async pull(history = false): Promise<PulledField> {
-    const result = await this.host.convex.query(api.protocol.pull, {
-      runtime,
-      rows: [
-        { table: TABLE, rowId: ROW, fields: {}, mergeFields: [this.kind], mergeKinds: [this.kind] },
-      ],
+    const [synced] = await this.host.convex.query(api.protocol.sync, {
+      rows: [{ table: TABLE, rowId: ROW, fields: [this.kind] }],
     });
-    const [manifest] = result.merge;
-    if (manifest === undefined) throw new Error("the pull carries no field");
+    const lineage = synced?.fields[0]?.lineage;
+    if (lineage === undefined) throw new Error("the deployment names no lineage");
     const page = {
       table: TABLE,
       serverId: ROW,
       row: JSON.stringify({ _id: ROW, _creationTime: 1 }),
       field: this.kind,
       kind: this.kind,
-      lineage: manifest.lineage,
+      lineage,
     };
-    const checkpoint = manifest.checkpoint;
+    const first = await this.host.convex.query(api.protocol.causalRead, {
+      ...this.at,
+      cursor: null,
+    });
+    const checkpoint = first.checkpoint;
     if (history || checkpoint === undefined) {
       // Collection takes the log below the image's cut, so the whole history is the host's.
       const effects = history
@@ -286,7 +294,7 @@ test("a replica pulling a field's state image reads what its whole history reads
     const cut = tc.draw(gs.integers({ minValue: 0, maxValue: ordered.length }));
     const deployment = new Deployment(kind);
     await deployment.push(ordered.slice(0, cut));
-    if (cut > 0) await deployment.fold();
+    if (cut > 0) await deployment.image();
     await deployment.push(ordered.slice(cut), cut);
     const image = await deployment.pull();
     const whole = await deployment.pull(true);
@@ -387,7 +395,7 @@ test("a cold pull costs the state and the floor past it, never the history behin
     const deployment = new Deployment("doc");
     const writers = new Overwrites();
     await deployment.push(writers.rounds(rounds));
-    await deployment.fold();
+    await deployment.image();
     await deployment.push(writers.rounds(1), 3 * rounds);
     return deployment;
   };
@@ -413,14 +421,14 @@ test("a cold pull costs the state and the floor past it, never the history behin
   const later = new Deployment("doc");
   const writers = new Overwrites();
   await later.push(writers.rounds(8));
-  await later.fold();
+  await later.image();
   const path = temporaryPath("cold-rebase");
   const store = await openNativeStore(nativeModule().Store, path);
   await store.setup(schema);
   const first = await later.pull();
   pageWrite(store, first);
   await later.push(writers.rounds(72), 24);
-  await later.fold();
+  await later.image();
   const newer = await later.pull();
   expect(newer.checkpoint?.hash).not.toBe(first.checkpoint?.hash);
   pageWrite(store, newer);
@@ -473,7 +481,7 @@ test("a stale author's group pulls with what its witness names below the image",
   const late = write(behind, stale, 0n, "stale");
   const deployment = new Deployment("doc");
   await deployment.push(groups.map((frame) => frame.bytes));
-  await deployment.fold();
+  await deployment.image();
   expect(await deployment.imaged()).toBe(true);
   await deployment.push([late.bytes], groups.length);
   const page = await deployment.pull();

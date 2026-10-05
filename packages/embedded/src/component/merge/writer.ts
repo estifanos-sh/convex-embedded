@@ -133,11 +133,11 @@ export class Writer {
 
   /**
    * The field at the cut `update`'s one group was authored from, and the scalar its text renders
-   * at each of `indexes`: the base a replay diffs the handler's write against. It is the arena's
-   * state with the tail frames the group's author had seen, read as a hosted read reads it, never
-   * by folding the field. A group whose context predates the checkpoint is `stale`: the state no
-   * longer holds the history its cut would read, so the field is answered as it stands and the
-   * group is judged by its admission alone. A group whose context does not resolve is refused.
+   * at each of `indexes`: the base a replay diffs the handler's write against. It is the root the
+   * field published at the newest commit the group's context holds whole, with the context's later
+   * groups applied in memory, read as a hosted read reads it (`Arena.cut`). A group whose context
+   * reaches below the collection floor is `stale`: no kept root or log stands at its cut, so the
+   * field is answered as it stands and the group is judged by its admission alone. A group whose context does not resolve is refused.
    */
   async cut(
     at: At,
@@ -164,11 +164,11 @@ export class Writer {
           : {}),
       };
     }
-    const tail = await this.#fields.tail(found);
-    let frames: readonly Frame[] | undefined = tail.frames;
-    if (frame !== undefined)
-      frames = await new Arena(this.ctx).seen(found, frame, tail.checkpoint, tail.frames);
-    if (frames === undefined) {
+    const seen =
+      frame === undefined
+        ? await this.#fields.tail(found)
+        : await new Arena(this.ctx).cut(found, frame);
+    if (seen === undefined) {
       const [read] = await new Materialize(this.ctx).read([{ ...at, fields: [at.field] }]);
       const values: unknown = read?.values;
       const value =
@@ -177,7 +177,6 @@ export class Writer {
           : null;
       return { value, scalars: indexes.map(() => null), stale: true };
     }
-    const seen = { ...tail, frames };
     const structure = await (await View.open(this.ctx, found, seen))?.structured(rootKind(at.kind));
     if (structure === undefined)
       throw hostedError(

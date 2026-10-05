@@ -96,6 +96,7 @@ class Declaration:
             requests["pageRows"],
             requests["pageBatch"],
             requests["inboxPages"],
+            requests["historyFields"],
             requests["reasonChars"],
         )
         if not all(type(bound) is int and 0 < bound <= cls.MAX_SAFE_INTEGER for bound in bounds):

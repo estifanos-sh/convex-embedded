@@ -37,6 +37,7 @@ import componentSchema from "../component/schema";
 import { Annotated, fieldMeta, validatorJson, type EmbeddedMergeValidator } from "./meta";
 import { sha256Text } from "../lib/sha";
 import { omitFields, sortJson } from "../lib/hash";
+import { SYNC_FIELD, syncValidator } from "./sync";
 import type { StoreSchema, TableDef } from "../storage/types";
 
 /** Placement assigned to a table materialized by an embedded client. */
@@ -431,7 +432,7 @@ export function projectWireDoc<T extends Record<string, unknown>>(
   document: T,
 ): T {
   const merge = placements.merge[table];
-  return merge === undefined ? document : omitFields(document, merge);
+  return merge === undefined ? document : omitFields(document, [...merge, SYNC_FIELD]);
 }
 
 type IndexShape = { indexDescriptor: string; fields: string[] };
@@ -518,6 +519,8 @@ function root(path: string): string {
 /** The hosted projection of a replicated table: its server fields, every index declared again. */
 function projectTableForServer(name: string, table: TableDefinition): TableDefinition {
   const fields = objectFields(table, name);
+  if (Object.hasOwn(fields, SYNC_FIELD))
+    throw new EmbeddedDefinitionError(`${name}.${SYNC_FIELD} is reserved`);
   const searched = new Set(
     exportDefinition<ExportedTableDefinition>(table).searchIndexes.map(
       ({ searchField }) => searchField,
@@ -527,13 +530,18 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
     Object.entries(fields).flatMap(([fieldName, field]) => {
       const meta = fieldMeta.decode(field);
       if (meta === undefined) return [[fieldName, field]];
-      // A searched collaborative text keeps its rendered text in the row for Convex's index.
+      // A collaborative field keeps its rendered value in the row, written in the transaction that
+      // lands its group, so a hosted read reads the row and nothing per field; a searched text's
+      // is a string Convex's own index covers.
       if (meta.merge.kind === "text" && searched.has(fieldName))
         return [[fieldName, v.optional(v.string())]];
-      return [];
+      return [[fieldName, v.optional(v.any())]];
     }),
   );
-  let result: TableDefinition = defineTable(projected);
+  let result: TableDefinition = defineTable({
+    ...projected,
+    [SYNC_FIELD]: v.optional(syncValidator),
+  });
   for (const index of exportedIndexes(exportDefinition(table))) {
     for (const field of index.paths) {
       const meta = fieldMeta.decode(fields[root(field)]);

@@ -2,9 +2,8 @@ import { performance } from "node:perf_hooks";
 
 import { describe, expect, test } from "vitest";
 
-import { Tree } from "../../../src/component/merge/tree";
 import { commit } from "../../../src/component/protocol";
-import { Admission } from "../../../src/component/merge/admission";
+import { Admission, type Placed } from "../../../src/component/merge/admission";
 import { FieldEngine, rootKind, type MergeKind } from "../../../src/component/merge/engine";
 import { Effects } from "../../../src/component/merge/effect";
 import { Fields } from "../../../src/component/merge/field";
@@ -166,7 +165,7 @@ async function effect(
   };
 }
 
-/** A component store holding `history` folded: its checkpoint and clock, and every row it wrote. */
+/** A component store holding `history` applied: its checkpoint and clock, and every row it wrote. */
 async function seeded({ kind, history }: Case) {
   const store = database({});
   const ctx = commitContext(store);
@@ -179,33 +178,25 @@ async function seeded({ kind, history }: Case) {
   );
   const engine = new FieldEngine(LINEAGE);
   const carrier = new Carrier();
+  const frames: Frame[] = [];
+  const placed: Placed[] = [];
   for (const [index, group] of history.entries()) {
     const carried = await effect(carrier, group.bytes, kind, `seed:${index}`);
     const scoped = Frame.decode(new Uint8Array(carried.payload));
     engine.replay(carried.payload);
-    await effects.write(
-      field,
-      forged(carried),
-      0,
-      [
-        {
-          groupId: group.group.id,
-          height: BigInt(index + 1),
-          known: knownOf(scoped),
-          root: scoped.root,
-          context: engine.cut(group.group.id) ?? new Context([]),
-        },
-      ],
-      undefined,
-    );
+    const placement = {
+      groupId: group.group.id,
+      height: BigInt(index + 1),
+      known: knownOf(scoped),
+      root: scoped.root,
+      context: engine.cut(group.group.id) ?? new Context([]),
+    };
+    await effects.write(field, forged(carried), 0, [placement], undefined);
+    frames.push(scoped);
+    placed.push(placement);
   }
-  await fields.checkpointWrite(field, {
-    throughCursor: store.commitTs(),
-    bytes: 0,
-    clock: engine.exportClock(),
-    // Admission reads group rows and stored contexts, never the arena.
-    arena: { values: Tree.empty, causal: Tree.empty, count: history.length },
-  });
+  // The pushes that placed the history applied it, as every push does.
+  await fields.apply(field, 0, frames, placed);
   store.beginCommit();
   return { store, ctx, engine, carrier };
 }
@@ -229,7 +220,7 @@ async function pushed(shape: Shape, groups: number, runs: number) {
   const times: number[] = [];
   const heap: number[] = [];
   const reads: number[] = [];
-  let folds = 0;
+  let checkpointReads = 0;
   for (let run = 0; run < runs; run += 1) {
     const { push } = shaped(shape, groups, run);
     const request = {
@@ -242,14 +233,14 @@ async function pushed(shape: Shape, groups: number, runs: number) {
     await fn.invoke(commit, ctx, { request });
     times.push(performance.now() - started);
     heap.push(process.memoryUsage().heapUsed - before);
-    if (store.queries("chunks") > chunks) folds += 1;
+    if (store.queries("chunks") > chunks) checkpointReads += 1;
     reads.push(HISTORY.reduce((total, table) => total + store.queries(table), 0) - queried);
     store.beginCommit();
   }
   return {
     ms: median(times),
     heapKiB: Math.round(median(heap) / 1024),
-    folds,
+    checkpointReads,
     historyQueries: median(reads),
   };
 }
@@ -303,7 +294,7 @@ describe("admission cost against history", () => {
 
   test("a push is placed from the rows its laws name, never the field's history", async () => {
     for (const shape of ["plain", "nested", "text", "page"] as const) {
-      expect((await pushed(shape, 256, 1)).folds, shape).toBe(0);
+      expect((await pushed(shape, 256, 1)).checkpointReads, shape).toBe(0);
     }
   }, 120_000);
 });

@@ -38,8 +38,9 @@ import { embedded } from "../testkit/schema";
  * `usePaginatedQuery` chains them, therefore always tile a prefix of the range: no row falls
  * between two pages and none shows on both, whatever is written into them.
  *
- * An answer is complete unless it is a done answer given before the deployment's copy of the page
- * reached the device: that one says only what the device holds so far, and pins nothing.
+ * An answer the store gave before the deployment's copy of the page reached the device is not
+ * complete: a done one pins nothing. While the device is connected such an answer is withheld and
+ * the page reads as loading; while it is offline, the store's answer stands.
  *
  * Every cursor the application sees is the device's. A page answered from the deployment's copy
  * carries the device cursor of its end (the range's end once done, or the cursor just past its
@@ -867,4 +868,143 @@ describe("chained pages keep their own hosted results", () => {
       }
     }, settings(10));
   }, 300_000);
+});
+
+describe("a connected device shows the deployment's pages", () => {
+  /**
+   * Law: while the device is connected, a paginated watch answers only from the deployment's copy
+   * of its page, loading until it lands; while it is offline, it answers from the store. Pages
+   * opened over a drawn subset of the rows the device holds, chained as `usePaginatedQuery`
+   * chains them, then the deployment's copies landing in a drawn order with drawn connectivity
+   * flips between: read as `usePaginatedQuery` reads them, up to the first page still loading,
+   * the list is a gapless prefix of the deployment's rows while connected, and the store's rows in
+   * order while offline, never a mixture.
+   */
+  test("pages read up to the first loading one are the deployment's prefix while connected and the store's while offline, across drawn arrivals and flips", async () => {
+    await hegel.testAsync(async (tc) => {
+      // Hosted ids are named by rank, padded: nine rows keep every name distinct.
+      const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 2 }));
+      const count = tc.draw(gs.integers({ minValue: 2, maxValue: 3 }));
+      const size = numItems * count + tc.draw(gs.integers({ minValue: 0, maxValue: numItems }));
+      const device = new Served(size, numItems);
+      const held = new Set<number>();
+      for (let rank = 1; rank <= size; rank += 1) {
+        if (!tc.draw(gs.booleans())) continue;
+        device.land(rank);
+        held.add(rank);
+      }
+      const pages: Array<Array<PaginationResult<Row> | undefined>> = [];
+      try {
+        // Opened offline, each from the cursor the page before it continued at.
+        for (let at = 0; at < count; at += 1) {
+          const previous = pages.at(-1)?.at(-1);
+          if (at > 0 && (previous === undefined || previous.isDone)) break;
+          const answers: Array<PaginationResult<Row> | undefined> = [];
+          pages.push(answers);
+          await settled(device.runner.trace, () =>
+            device.runner.watch(
+              "served:page",
+              {
+                channel: "c",
+                paginationOpts: { cursor: previous?.continueCursor ?? null, numItems },
+              },
+              (value) => answers.push(value as PaginationResult<Row> | undefined),
+            ),
+          );
+        }
+        await until(() => (device.store.scope?.subscriptions.length ?? 0) === pages.length);
+        // Each page's hosted subscription, in the order the pages chain: by the row each starts past.
+        const start = (each: { cursor?: { boundary?: { rowId: string } } | null }): number => {
+          const row = each.cursor?.boundary?.rowId;
+          if (row === undefined) return 0;
+          return (
+            Array.from({ length: size }, (_, at) => at + 1).find(
+              (rank) => Served.hosted(rank) === row,
+            ) ?? size
+          );
+        };
+        const keys = [...(device.store.scope?.subscriptions ?? [])]
+          .sort((left, right) => start(left) - start(right))
+          .map((each) => each.resultCacheKey);
+        const arrivals: number[] = [];
+        for (let index = 0; index < pages.length; index += 1)
+          arrivals.splice(tc.draw(gs.integers({ minValue: 0, maxValue: index })), 0, index);
+        let connected = false;
+        const landed = new Set<number>();
+        /** The ranks the deployment's copy of page `index` holds: those up to its pinned end. */
+        const span = (index: number): number[] => {
+          const end = (page: number): number => {
+            if (page < 0) return 0;
+            const answer = pages[page]?.findLast((each) => each !== undefined);
+            const row = PageCursor.decode(answer?.continueCursor ?? "")?.boundary?.rowId;
+            return answer?.isDone !== false || row === undefined
+              ? size
+              : device.ids.indexOf(row) + 1;
+          };
+          return Array.from({ length: size }, (_, at) => at + 1).filter(
+            (rank) => rank > end(index - 1) && rank <= end(index),
+          );
+        };
+        const shown = (): string[] => {
+          const ids: string[] = [];
+          for (const answers of pages) {
+            const answer = answers.at(-1);
+            if (answer === undefined) break;
+            ids.push(...answer.page.map((row) => row._id));
+          }
+          return ids;
+        };
+        const check = (): void => {
+          const truth = connected
+            ? device.ids
+            : device.ids.filter((_, index) => held.has(index + 1) || landed.has(index + 1));
+          const ids = shown();
+          expect(ids, JSON.stringify({ connected, ids })).toEqual(truth.slice(0, ids.length));
+        };
+        const flip = async (): Promise<void> => {
+          connected = !connected;
+          await settled(device.runner.trace, () => device.runner.remote.connected?.(connected));
+          check();
+        };
+        for (const index of arrivals) {
+          if (tc.draw(gs.booleans())) await flip();
+          const ranks = span(index);
+          for (const rank of ranks) {
+            device.land(rank);
+            landed.add(rank);
+          }
+          const key = keys[index] ?? "";
+          await device.store.result.write(
+            entry(key, "served:page", {
+              page: ranks.map((rank) => ({
+                _id: Served.hosted(rank),
+                _creationTime: rank,
+                channel: "c",
+                rank,
+              })),
+              isDone: index === pages.length - 1,
+              continueCursor: "07cf1d80fd4b002295ad",
+              pageStatus: null,
+              splitCursor: null,
+            }),
+          );
+          await settled(device.runner.trace, () =>
+            consumeRemoteTick(
+              {
+                ...emptyRemoteTick(),
+                changedResults: [key],
+                changedTables: ["messages"],
+                pullAttempted: 1,
+              },
+              device.runner,
+            ),
+          );
+          check();
+        }
+        if (!connected) await flip();
+      } finally {
+        device.runner.close();
+      }
+    }, settings(60));
+  }, 600_000);
 });

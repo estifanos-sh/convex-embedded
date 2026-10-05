@@ -2,7 +2,7 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import type { GenericMutationCtx } from "convex/server";
 import { ConvexError, v } from "convex/values";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { DataModel } from "../../src/component/_generated/dataModel";
 import { Admission } from "../../src/component/merge/admission";
@@ -44,6 +44,14 @@ type Step =
   | { kind: "text"; index: number; remove: number; insert: string };
 
 type Answer<T> = { ok: T } | { refused: string | undefined };
+
+// Scheduled images and collection run only when a case runs them, so every case replays alike.
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
@@ -391,7 +399,7 @@ describe("a mutation no device ran edits as the field's hosted writer", () => {
             ),
           );
         }
-        await host.folds();
+        await host.scheduled();
         const authored = await host.measure((ctx) => invoked(ctx, step));
         return authored.cost;
       };

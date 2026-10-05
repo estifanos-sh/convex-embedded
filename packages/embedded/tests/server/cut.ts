@@ -1,17 +1,25 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { api } from "../../src/component/_generated/api";
+import { api, internal } from "../../src/component/_generated/api";
 import { record } from "../../src/lib/record";
 import { Fields } from "../../src/component/merge/field";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
 import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 import { Carrier, finalLineage } from "../testkit/merge/lineage";
-import { grow, Typist } from "../testkit/typist";
+import { Typist } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 300_000 });
+
+// Scheduled images and collection run only when a case runs them, so what a cut stands on is drawn.
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const at: Address = { table: "documents", rowId: "documents:cut", field: "title" };
 
@@ -71,15 +79,15 @@ test("a carried group's cut is the text its author held, current or racing later
 });
 
 /**
- * A carried group whose context does not hold the cut the field's checkpoint folded is stale: the
- * state no longer holds the history its cut would read, so the deployment answers the field as it
- * stands and the group is judged by its admission alone, admitted and merged with what it had not
- * seen.
+ * A carried group's cut is rebuilt from the newest root the field keeps inside its context, so a
+ * replay is judged exactly however many groups raced it, back to the oldest kept root. Only a
+ * context older than every root the field keeps, its state collected below the image floor, is
+ * stale: the deployment answers the field as it stands and the group is judged by its admission
+ * alone, admitted and merged with what it had not seen. A context holding none of the field's
+ * groups stands on the empty field, which nothing need keep.
  */
-test("a replay's cut that predates the checkpoint is stale, and its group is admitted and merges", async () => {
+test("a replay's cut is stale only once collection took every root inside its context", async () => {
   const host = new Host();
-  const writer = new Typist(at);
-  await grow(host, writer, 48);
   const lineage = await finalLineage(at.table, at.rowId, at.field);
   const carrier = new Carrier();
   const scoped = (payload: ArrayBuffer) => carrier.update(new Uint8Array(payload), lineage).buffer;
@@ -88,19 +96,39 @@ test("a replay's cut that predates the checkpoint is stale, and its group is adm
       async (ctx) =>
         await ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update: payload, indexes: [] }),
     );
-  const typed = "a".repeat(48);
   const late = new Typist(at, "11223344556677889900aabbccddeeff");
-  const stale = await late.splice(0, 0, "s");
-  const staleCut = await cut(scoped(stale.effect.payload));
+  const first = await late.splice(0, 0, "s");
+  expect((await host.push([first.effect])).result.outcome).toBe("applied");
+  scoped(first.effect.payload);
+  first.commit();
+  const writer = new Typist(at);
+  const typed = "w".repeat(1024);
+  for (let round = 0; round < 80; round += 1) {
+    const step = await writer.splice(writer.length, 0, typed);
+    expect((await host.push([step.effect])).result.outcome).toBe("applied");
+    scoped(step.effect.payload);
+    step.commit();
+  }
+  const empty = await new Typist(at, "99887766554433221100ffeeddccbbaa").splice(0, 0, "e");
+  const emptyCut = await cut(scoped(empty.effect.payload));
+  expect(emptyCut.stale).toBeUndefined();
+  expect(emptyCut.value).toBe("");
+  const racing = await late.splice(1, 0, "r");
+  const racingCut = await cut(scoped(racing.effect.payload));
+  expect(racingCut.stale).toBeUndefined();
+  expect(racingCut.value).toBe("s");
+  const fieldId = await host.fieldId(at);
+  await host.convex.mutation(internal.protocol.image, { fieldId });
+  await host.convex.mutation(internal.protocol.collect, { fieldId, limit: 4096 });
+  const staleCut = await cut(scoped(racing.effect.payload));
   expect(staleCut.stale).toBe(true);
-  expect(staleCut.value).toBe(typed);
-  expect((await host.push([stale.effect])).result.outcome).toBe("applied");
+  expect((await host.push([racing.effect])).result.outcome).toBe("applied");
   const [read] = await host.convex.query(api.protocol.materialize, {
     rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
   });
   const value = String(record(read?.values)?.[at.field]);
-  expect(value.replace("s", "")).toBe(typed);
-  expect(value).toHaveLength(49);
+  expect(value).toHaveLength(2 + 80 * typed.length);
+  expect(value.includes("sr")).toBe(true);
 });
 /**
  * A carried group on a field no group has reached yet (a row whose insert seeded it empty) reads
@@ -130,4 +158,51 @@ test("a cut of a field no group reached reads as its shape's empty value", async
     );
     expect(cut.value).toEqual(marked ? { text: "", marks: [] } : "");
   }, settings(8));
+});
+
+/**
+ * What a cut of the group after `history` groups costs once `racing` more groups landed past it.
+ * Each group rewrites the whole text, so the text a cut renders stays two scalars whatever the
+ * history beneath it.
+ */
+async function racingCut(history: number, racing: number) {
+  const host = new Host();
+  const typist = new Typist(at);
+  const lineage = await finalLineage(at.table, at.rowId, at.field);
+  const carrier = new Carrier();
+  let raced: ArrayBuffer | undefined;
+  for (let step = 0; step < history + racing; step += 1) {
+    const splice = await typist.splice(0, typist.length, "ab");
+    const scoped = carrier.update(new Uint8Array(splice.effect.payload), lineage).buffer;
+    if (step === history) raced = scoped;
+    expect((await host.push([splice.effect])).result.outcome).toBe("applied");
+    splice.commit();
+  }
+  if (raced === undefined) throw new Error("no raced group");
+  const update = raced;
+  const { result, cost } = await host.measure(
+    async (ctx) =>
+      await ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update, indexes: [] }),
+  );
+  expect(result.stale).toBeUndefined();
+  expect(result.value).toBe("ab");
+  return cost;
+}
+
+/**
+ * A racing replay's cut costs the groups placed since its author's cut and the root it stands on,
+ * read through the versions those groups superseded, never the history before it beyond a log
+ * factor: the same racing groups after 1x and 10x the history.
+ */
+test("a racing replay's cut costs what raced it, flat beside 1x and 10x the history before", async () => {
+  await hegel.testAsync(async (tc) => {
+    const racing = tc.draw(gs.integers({ minValue: 1, maxValue: 16 }));
+    const one = await racingCut(24, racing);
+    const ten = await racingCut(240, racing);
+    console.log(JSON.stringify({ racing, one, ten }));
+    // The root's pages and the versions the racing groups superseded, a page path deeper at most.
+    expect(ten.queries).toBeLessThanOrEqual(one.queries + 4);
+    expect(ten.documentsRead).toBeLessThanOrEqual(2 * one.documentsRead);
+    expect(ten.bytesRead).toBeLessThanOrEqual(2 * one.bytesRead);
+  }, settings(3));
 });

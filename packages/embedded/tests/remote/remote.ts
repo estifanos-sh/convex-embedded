@@ -1006,8 +1006,8 @@ describe("current real Convex vertical slice", () => {
         (field: any) => field.rowId === created._id && field.field === "title",
       );
       if (!firstField) throw new Error("Initial pull did not carry the merge title field.");
-      // A field below its first fold travels as its recent effects rather than a checkpoint.
-      expect(firstField.checkpoint ?? firstField.recent).toBeDefined();
+      // A page names the field's newest commit, read from the row.
+      expect(firstField.latestCursor).toBeDefined();
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -1021,11 +1021,7 @@ describe("current real Convex vertical slice", () => {
       const secondField = second.merge.find(
         (field: any) => field.rowId === created._id && field.field === "title",
       );
-      expect(secondField?.latestCursor).not.toBe(firstField.latestCursor);
-      const cursors = (field: typeof firstField | undefined) =>
-        (field?.recent?.effects ?? []).map((effect: { cursor: string }) => effect.cursor);
-      expect(cursors(secondField)).toEqual(expect.arrayContaining(cursors(firstField)));
-      expect(cursors(secondField).length).toBeGreaterThan(cursors(firstField).length);
+      expect(String(secondField?.latestCursor) > String(firstField.latestCursor)).toBe(true);
     } finally {
       stop();
       stopEvents();

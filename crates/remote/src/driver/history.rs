@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use storage::WIRE_ENDPOINT_PULL;
+use storage::{WIRE_ENDPOINT_PULL, WIRE_HISTORY_FIELDS};
 
 use super::{
     dispatch::PushLane,
@@ -21,7 +21,7 @@ pub type PreparedMerge = Option<storage::RemoteMergeChange>;
 /// What the durable manifest read decided for one merge field, before any round trip.
 pub enum MergePlan {
     Converged,
-    /// The tail this replica lacks arrived on the result itself; no round trip is needed.
+    /// The field arrived on the result itself; no round trip is needed.
     Inline(storage::RemoteMergeChange),
     Fetch(MergeFetch),
 }
@@ -29,7 +29,6 @@ pub enum MergePlan {
 /// One field's in-progress history transfer: the manifest it is installing, the continuation cursor
 /// its next request carries, and everything assembled so far.
 pub struct MergeFetch {
-    pub accepted_matches_latest: bool,
     pub checkpoint: Option<pull::PullCheckpoint>,
     pub cursor: Option<String>,
     pub bytes: Vec<u8>,
@@ -49,10 +48,16 @@ pub struct MergeRequestKey {
     cursor: Option<String>,
 }
 
+/// One open history request: a causal read of the fields at these indexes, or one field's image.
+enum Open {
+    Causal(Vec<usize>),
+    Checkpoint(usize),
+}
+
 /// The history requests a page holds open, and those waiting for room.
 struct Window {
     queue: VecDeque<usize>,
-    open: BTreeMap<SubscriberId, (usize, u64)>,
+    open: BTreeMap<SubscriberId, (Open, u64)>,
 }
 
 impl Window {
@@ -62,26 +67,23 @@ impl Window {
     }
 }
 
-/// The app query whose page the history belongs to: every history request re-runs it to
-/// authorize the read.
-#[derive(Clone, Copy)]
-pub struct Query<'a> {
-    pub function: &'a str,
-    pub args: &'a serde_json::Value,
-}
+/// The page the history belongs to: every history request names it, and the deployment answers
+/// only for a row the page holds.
+pub type Query<'a> = pull::HeldBy<'a>;
 
 /// The merge history lane: the bounded window of hosted history pulls a page holds open.
 #[derive(Default)]
 pub struct History {
     /// Held here rather than local to the window so a close or a scope clear can retire a window
     /// whose page was abandoned.
-    pub inflight: BTreeMap<SubscriberId, MergeRequestKey>,
+    pub inflight: BTreeMap<SubscriberId, Vec<MergeRequestKey>>,
     #[cfg(feature = "testkit")]
     pub window_trace: Vec<(usize, usize)>,
 }
 
 impl History {
-    /// Fetch the merge history a page of `function(args)` needs, keeping at most
+    /// Fetch the merge history a page needs: the fields it is behind on read together, up to
+    /// [`WIRE_HISTORY_FIELDS`] a request, and each image it installs on its own, keeping at most
     /// [`MAX_CONCURRENT_HISTORY_REQUESTS`] hosted requests outstanding.
     pub async fn prepare_page(
         &mut self,
@@ -151,7 +153,8 @@ impl History {
         }
     }
 
-    /// Subscribes to the queued history requests the window has room for.
+    /// Subscribes to the queued history requests the window has room for: the causal reads at the
+    /// head of the queue together, and an image transfer alone.
     fn fill(
         &mut self,
         session: &mut Session,
@@ -162,28 +165,67 @@ impl History {
     ) -> RemoteResult<()> {
         let mut deferred = Vec::new();
         while window.open.len() < MAX_CONCURRENT_HISTORY_REQUESTS {
-            let Some(index) = window.queue.pop_front() else {
-                break;
-            };
-            let fetch = fetches
-                .get(&index)
-                .ok_or_else(|| RemoteError::protocol("merge prefetch scheduled a settled field"))?;
-            let key = merge_request_key(&merges[index], fetch);
-            // The window is the only guard against two identical requests being outstanding at
-            // once. `base.subscribe` folds identical arguments onto one query id, so a shared
-            // result would be harvested and unsubscribed under two subscriber ids.
-            if self.inflight.values().any(|held| held == &key) {
-                deferred.push(index);
-                continue;
+            let mut batch: Vec<(usize, MergeRequestKey)> = Vec::new();
+            let mut image = None;
+            let mut skipped = Vec::new();
+            while let Some(index) = window.queue.pop_front() {
+                let fetch = fetches.get(&index).ok_or_else(|| {
+                    RemoteError::protocol("merge prefetch scheduled a settled field")
+                })?;
+                let key = merge_request_key(&merges[index], fetch);
+                // The window is the only guard against two identical requests being outstanding
+                // at once. `base.subscribe` folds identical arguments onto one query id, so a
+                // shared result would be harvested and unsubscribed under two subscriber ids.
+                if self.inflight.values().flatten().any(|held| held == &key) {
+                    deferred.push(index);
+                    continue;
+                }
+                if fetch.checkpoint.is_some() {
+                    if batch.is_empty() {
+                        image = Some((index, key));
+                        break;
+                    }
+                    skipped.push(index);
+                    continue;
+                }
+                batch.push((index, key));
+                if batch.len() == WIRE_HISTORY_FIELDS {
+                    break;
+                }
             }
-            let args = merge_history_args(session, query, &merges[index], fetch)?;
+            for index in skipped.into_iter().rev() {
+                window.queue.push_front(index);
+            }
+            let (args, open, keys) = if let Some((index, key)) = image {
+                let fetch = &fetches[&index];
+                let args = checkpoint_history_args(session, query, &merges[index], fetch)?;
+                (args, Open::Checkpoint(index), vec![key])
+            } else if batch.is_empty() {
+                break;
+            } else {
+                let reads = batch
+                    .iter()
+                    .map(|(index, _)| {
+                        let merge = &merges[*index];
+                        pull::CausalRead {
+                            table: &merge.table,
+                            row_id: &merge.id,
+                            field: &merge.field,
+                            cursor: fetches[index].cursor.as_deref(),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let args = pull::causal_args(&session.config.runtime, query, &reads)?;
+                let (indexes, keys) = batch.into_iter().unzip();
+                (args, Open::Causal(indexes), keys)
+            };
             let subscriber_id = session
                 .base
                 .subscribe(protocol::pull_function()?.into_udf_path(), args);
-            self.inflight.insert(subscriber_id, key);
+            self.inflight.insert(subscriber_id, keys);
             window
                 .open
-                .insert(subscriber_id, (index, session.operation_deadline()));
+                .insert(subscriber_id, (open, session.operation_deadline()));
         }
         for index in deferred.into_iter().rev() {
             window.queue.push_front(index);
@@ -213,22 +255,48 @@ impl History {
             let Some(result) = session.base.latest_results().get(subscriber_id).cloned() else {
                 continue;
             };
-            let (index, _) = window
+            let (open, _) = window
                 .open
                 .remove(subscriber_id)
                 .expect("harvested ids come from the window");
             self.inflight.remove(subscriber_id);
             session.base.unsubscribe(*subscriber_id);
-            let fetch = fetches
-                .get_mut(&index)
-                .ok_or_else(|| RemoteError::protocol("merge prefetch harvested a settled field"))?;
-            if apply_merge_history_page(fetch, merges[index].checkpoint.as_ref(), result)? {
-                let fetch = fetches
-                    .remove(&index)
-                    .expect("the settled fetch was just borrowed");
-                prepared[index] = Some(prepared_merge(&merges[index], fetch));
-            } else {
-                window.queue.push_front(index);
+            let answered = match open {
+                Open::Checkpoint(index) => {
+                    let fetch = fetches.get_mut(&index).ok_or_else(|| {
+                        RemoteError::protocol("merge prefetch harvested a settled field")
+                    })?;
+                    vec![(index, apply_checkpoint_page(fetch, result)?)]
+                }
+                Open::Causal(indexes) => {
+                    let FunctionResult::Value(value) = result else {
+                        return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
+                    };
+                    let answers = pull::CausalAnswer::decode_batch(value)?;
+                    if answers.len() != indexes.len() {
+                        return Err(RemoteError::protocol(
+                            "causal pull answered another number of fields than it was asked",
+                        ));
+                    }
+                    let mut done = Vec::with_capacity(indexes.len());
+                    for (index, answer) in indexes.into_iter().zip(answers) {
+                        let fetch = fetches.get_mut(&index).ok_or_else(|| {
+                            RemoteError::protocol("merge prefetch harvested a settled field")
+                        })?;
+                        done.push((index, apply_causal_answer(fetch, answer)?));
+                    }
+                    done
+                }
+            };
+            for (index, complete) in answered.into_iter().rev() {
+                if complete {
+                    let fetch = fetches
+                        .remove(&index)
+                        .expect("the settled fetch was just borrowed");
+                    prepared[index] = Some(Some(prepared_merge(&merges[index], fetch)));
+                } else {
+                    window.queue.push_front(index);
+                }
             }
         }
         Ok(!ready.is_empty())
@@ -241,33 +309,25 @@ impl History {
     }
 }
 
-fn merge_history_args(
+fn checkpoint_history_args(
     session: &Session,
     query: Query<'_>,
     merge: &pull::PullMerge,
     fetch: &MergeFetch,
 ) -> RemoteResult<ConvexArgs> {
-    match &fetch.checkpoint {
-        Some(checkpoint) => pull::checkpoint_args(
-            &session.config.runtime,
-            query.function,
-            query.args,
-            &merge.table,
-            &merge.id,
-            &merge.field,
-            &checkpoint.id,
-            fetch.cursor.as_deref(),
-        ),
-        None => pull::causal_args(
-            &session.config.runtime,
-            query.function,
-            query.args,
-            &merge.table,
-            &merge.id,
-            &merge.field,
-            fetch.cursor.as_deref(),
-        ),
-    }
+    let checkpoint = fetch
+        .checkpoint
+        .as_ref()
+        .ok_or_else(|| RemoteError::protocol("an image transfer names no image"))?;
+    pull::checkpoint_args(
+        &session.config.runtime,
+        query,
+        &merge.table,
+        &merge.id,
+        &merge.field,
+        &checkpoint.id,
+        fetch.cursor.as_deref(),
+    )
 }
 
 /// The local manifests of the fields a page discloses, in one store round trip.
@@ -313,111 +373,30 @@ pub fn plan(
     }
     // A lazy manifest only lets a replica hold a field it has never seen; a field it holds is
     // left to the subscription that discloses it, so a list of rows never fetches the history of
-    // every field on them.
-    // A field with no hosted history is disclosed only for its canonical lineage; there is
-    // nothing to fetch, and a causal read of it would answer `stale`.
-    let history_less =
-        merge.checkpoint.is_none() && merge.latest_cursor.is_none() && merge.recent.is_none();
-    if merge.lazy || history_less {
+    // every field on them. A field with no hosted history is disclosed only for its canonical
+    // lineage; there is nothing to fetch.
+    let Some(latest) = merge.latest_cursor.as_ref().filter(|_| !merge.lazy) else {
         return Ok(manifest_only_plan(merge, local.is_some()));
-    }
-    // A hosted checkpoint is history, not a better spelling of history this replica already
-    // holds. A replica with any base — a checkpoint or an observed tail — is brought up to date
-    // by the tail it lacks: the window on the result, or a causal fetch from its cursor. Only a
-    // field it has never held starts from the fold. Installing a fold over a held field would download and re-materialize
-    // the whole history on every hosted fold, during exactly the bursts that fold most. A
-    // causal fetch that turns out to run past one page switches to the fold instead, so a
-    // replica far behind still pays for one checkpoint rather than the entire tail.
-    let install_checkpoint = merge.checkpoint.as_ref().filter(|_| {
-        local
-            .as_ref()
-            .is_none_or(|local| local.checkpoint.is_none() && local.accepted_cursor.is_none())
-    });
+    };
     // Acceptance must never be derived from `last_result`: Convex delivers subscription
     // *transitions*, so a fresh driver holds none and would re-pull the causal history of every
     // already converged field. The manifest read above is the durable statement the law wants,
     // and it settles convergence before any round trip.
-    if install_checkpoint.is_none()
-        && local
-            .as_ref()
-            .is_some_and(|local| local.held && local.accepted_cursor == merge.latest_cursor)
-    {
+    if local.is_some_and(|local| local.held && local.accepted_cursor.as_ref() == Some(latest)) {
         return Ok(MergePlan::Converged);
     }
-    // The result carries the field's newest effects. When this replica's observation reaches
-    // the cursor that window follows, the window is exactly the tail it lacks, and the page is
-    // prepared from the result alone — the common case while two editors type, where every
-    // round trip saved is a keystroke's worth of latency.
-    // A field this replica has never held is in the same position when the window starts
-    // at the field's first effect and no checkpoint precedes it: the result is the whole
-    // history, and a device opening the field admits it without another round trip.
-    if install_checkpoint.is_none() {
-        if let (Some(from), Some(recent)) =
-            (window_covers_from(local, merge), merge.recent.as_ref())
-        {
-            let accepted = match from {
-                WindowFrom::Accepted(cursor) => cursor,
-                WindowFrom::Beginning => None,
-            };
-            let mut effects = Vec::new();
-            append_causal_effects(
-                recent
-                    .effects
-                    .iter()
-                    .filter(|effect| Some(&effect.cursor) > accepted)
-                    .cloned()
-                    .collect(),
-                &mut effects,
-                &mut BTreeSet::new(),
-            )?;
-            return Ok(MergePlan::Inline(change(
-                merge,
-                None,
-                effects,
-                merge.latest_cursor.clone(),
-            )));
-        }
-    }
-    let start = if install_checkpoint.is_some() {
-        None
-    } else {
-        local
-            .as_ref()
-            .and_then(|local| local.accepted_cursor.as_deref())
-    };
+    // A replica is brought up to date by the tail it lacks, read causally from its cursor; a
+    // field it has never held reads from the log's start. A field never held, a read the log no
+    // longer reaches, and one whose tail runs past one page install the state image the answer
+    // offers instead, when it offers one.
     Ok(MergePlan::Fetch(MergeFetch {
-        accepted_matches_latest: local
-            .as_ref()
-            .is_some_and(|local| local.held && local.accepted_cursor == merge.latest_cursor),
+        checkpoint: None,
+        cursor: local.and_then(|local| local.accepted_cursor.clone()),
         bytes: Vec::new(),
-        checkpoint: install_checkpoint.cloned(),
-        cursor: start.map(str::to_owned),
         ordinal: 0,
         effects: Vec::new(),
         effect_ids: BTreeSet::new(),
     }))
-}
-
-/// Where a result's window picks up from, when it covers this replica: the replica's accepted
-/// cursor when the window follows it, or the field's first effect when a replica that never held
-/// the field is sent its whole history.
-enum WindowFrom<'a> {
-    Accepted(Option<&'a String>),
-    Beginning,
-}
-
-fn window_covers_from<'a>(
-    local: Option<&'a storage::MergeFieldManifest>,
-    merge: &pull::PullMerge,
-) -> Option<WindowFrom<'a>> {
-    let recent = merge.recent.as_ref()?;
-    match local {
-        Some(local) if local.accepted_cursor >= recent.after => {
-            Some(WindowFrom::Accepted(local.accepted_cursor.as_ref()))
-        }
-        None if recent.after.is_none() && merge.checkpoint.is_none() => Some(WindowFrom::Beginning),
-        _ => None,
-    }
 }
 
 fn merge_request_key(merge: &pull::PullMerge, fetch: &MergeFetch) -> MergeRequestKey {
@@ -433,12 +412,64 @@ fn merge_request_key(merge: &pull::PullMerge, fetch: &MergeFetch) -> MergeReques
     }
 }
 
-/// Fold one history page into its fetch, reporting whether the field's transfer is complete.
-pub fn apply_merge_history_page(
+/// Fold one field's causal answer into its fetch, reporting whether its transfer is complete.
+pub fn apply_causal_answer(
     fetch: &mut MergeFetch,
-    offered: Option<&pull::PullCheckpoint>,
-    result: FunctionResult,
+    answer: pull::CausalAnswer,
 ) -> RemoteResult<bool> {
+    let MergeFetch {
+        checkpoint,
+        cursor,
+        bytes,
+        effects,
+        effect_ids,
+        ..
+    } = fetch;
+    let page = match answer {
+        pull::CausalAnswer::Page(page) => page,
+        // Collection took the log below the image's cut, where this replica reads: it installs the
+        // image instead, and what it paged below the cut is the image's.
+        pull::CausalAnswer::Stale(offered) => {
+            let fold = offered.ok_or(RemoteError::StaleCheckpoint)?;
+            effects.clear();
+            effect_ids.clear();
+            install(fold, checkpoint, bytes, cursor);
+            return Ok(false);
+        }
+    };
+    // A field this replica has never held starts from the image the deployment offers; one it
+    // holds pages the tail it lacks.
+    if effects.is_empty() && cursor.is_none() {
+        if let Some(fold) = page.checkpoint {
+            install(fold, checkpoint, bytes, cursor);
+            return Ok(false);
+        }
+    }
+    append_causal_effects(page.effects, effects, effect_ids)?;
+    if page.is_done {
+        if page.continue_cursor.is_some() {
+            return Err(RemoteError::protocol(
+                "completed causal pull returned a continuation cursor",
+            ));
+        }
+        return Ok(true);
+    }
+    let Some(next) = page.continue_cursor else {
+        return Err(RemoteError::protocol(
+            "incomplete causal pull omitted a continuation cursor",
+        ));
+    };
+    if cursor.as_deref() == Some(next.as_str()) {
+        return Err(RemoteError::protocol(
+            "causal pull repeated its continuation cursor",
+        ));
+    }
+    *cursor = Some(next);
+    Ok(false)
+}
+
+/// Fold one page of an image transfer into its fetch, reporting whether it is complete.
+pub fn apply_checkpoint_page(fetch: &mut MergeFetch, result: FunctionResult) -> RemoteResult<bool> {
     let FunctionResult::Value(value) = result else {
         return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
     };
@@ -449,54 +480,10 @@ pub fn apply_merge_history_page(
         ordinal,
         effects,
         effect_ids,
-        ..
     } = fetch;
-    let Some(checkpoint) = checkpoint.as_ref() else {
-        let Some(page) = pull::CausalPage::decode(value)? else {
-            // Collection took the log below the image's cut, where this replica reads: it installs
-            // the image instead, and what it paged below the cut is the image's.
-            let Some(fold) = offered.cloned() else {
-                return Err(RemoteError::StaleCheckpoint);
-            };
-            effects.clear();
-            effect_ids.clear();
-            bytes.clear();
-            *checkpoint = Some(fold);
-            *cursor = None;
-            return Ok(false);
-        };
-        // A tail that does not fit one page is a replica far behind; when the deployment offers a
-        // fold, one checkpoint is cheaper than paging the rest of the tail.
-        if !page.is_done && effects.is_empty() {
-            if let Some(fold) = offered.cloned() {
-                bytes.clear();
-                *checkpoint = Some(fold);
-                *cursor = None;
-                return Ok(false);
-            }
-        }
-        append_causal_effects(page.effects, effects, effect_ids)?;
-        if page.is_done {
-            if page.continue_cursor.is_some() {
-                return Err(RemoteError::protocol(
-                    "completed causal pull returned a continuation cursor",
-                ));
-            }
-            return Ok(true);
-        }
-        let Some(next) = page.continue_cursor else {
-            return Err(RemoteError::protocol(
-                "incomplete causal pull omitted a continuation cursor",
-            ));
-        };
-        if cursor.as_deref() == Some(next.as_str()) {
-            return Err(RemoteError::protocol(
-                "causal pull repeated its continuation cursor",
-            ));
-        }
-        *cursor = Some(next);
-        return Ok(false);
-    };
+    let checkpoint = checkpoint
+        .as_ref()
+        .ok_or_else(|| RemoteError::protocol("an image page arrived for no image"))?;
     let page = pull::CheckpointPage::decode(value)?.ok_or(RemoteError::StaleCheckpoint)?;
     if page.checkpoint != *checkpoint {
         return Err(RemoteError::protocol(
@@ -528,8 +515,20 @@ pub fn apply_merge_history_page(
     Ok(false)
 }
 
-/// Whether history fetched for `planned` already covers what `newer` describes for the same field:
-/// the same checkpoint, and a latest cursor no further than the tail actually read.
+/// Switches a fetch to the state image a causal answer offered, read from its first chunk.
+fn install(
+    fold: pull::PullCheckpoint,
+    checkpoint: &mut Option<pull::PullCheckpoint>,
+    bytes: &mut Vec<u8>,
+    cursor: &mut Option<String>,
+) {
+    bytes.clear();
+    *checkpoint = Some(fold);
+    *cursor = None;
+}
+
+/// A field disclosed without history to read: a replica that holds it is converged, and any other
+/// holds it now under the lineage the page names.
 fn manifest_only_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
     if held {
         return MergePlan::Converged;
@@ -540,9 +539,8 @@ fn manifest_only_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
     })
 }
 
-fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> PreparedMerge {
+fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> storage::RemoteMergeChange {
     let MergeFetch {
-        accepted_matches_latest,
         checkpoint,
         bytes,
         effects,
@@ -553,9 +551,6 @@ fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> PreparedMerge {
         hash: checkpoint.hash,
         through_cursor: checkpoint.through_cursor,
     });
-    if checkpoint.is_none() && effects.is_empty() && accepted_matches_latest {
-        return None;
-    }
     // The history fetch reads the live tail, which may already run past the cursor the
     // subscription result named when the page was planned. Observation is what was actually
     // fetched, so the page says so; the result that names the longer tail then finds the field
@@ -565,7 +560,7 @@ fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> PreparedMerge {
         (Some(latest), Some(fetched)) => Some(latest.max(fetched)),
         (latest, fetched) => latest.or(fetched),
     };
-    Some(change(merge, checkpoint, effects, accepted_cursor))
+    change(merge, checkpoint, effects, accepted_cursor)
 }
 
 fn change(

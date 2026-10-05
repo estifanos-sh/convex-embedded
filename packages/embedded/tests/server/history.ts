@@ -44,7 +44,7 @@ async function measured(rounds: number): Promise<{ read: Read; cut: Read; push: 
       scoped(step.effect.payload);
       step.commit();
     }
-    await host.folds();
+    await host.scheduled();
   }
   await host.convex.run(async (ctx) => {
     const fieldId = await host.fieldIdIn(ctx, at);
@@ -75,13 +75,14 @@ async function measured(rounds: number): Promise<{ read: Read; cut: Read; push: 
 }
 
 /**
- * No read, replay or admission folds a field's history: each answers from the arena's state and
- * the tail the newest fold left, and its queries and documents grow by a directory level at most
- * however much history lies behind one state. Every size ends on a fold height: the seed's two groups and two
- * a round make a whole number of 48-group cadences.
+ * No read, replay or push folds a field's history: a read and a replay's cut answer from the
+ * arena's state at the same queries and no more documents however much history lies behind one
+ * state, and a push, which applies its own group, reads and writes (the page versions it adds and
+ * the ones it closes) at a log factor of it.
  */
 test("a read, a replay's cut and a push never read the field's history, as it scales", async () => {
-  await new Scaling([Scaling.flat("cadences", 2, 4)]).run(2, async (shape) => {
+  const steady = ["read queries", "read documentsRead", "cut queries", "cut documentsRead"];
+  await new Scaling([Scaling.flat("cadences", 2, 4)], { steady }).run(2, async (shape) => {
     const measure = await measured(24 * (shape["cadences"] ?? 0) - 1);
     expect(measure.read.value).toBe(SEED);
     expect(measure.cut.value).toBe(SEED);
@@ -89,7 +90,7 @@ test("a read, a replay's cut and a push never read the field's history, as it sc
     return {
       ...Scaling.named("read", counted(measure.read.cost)),
       ...Scaling.named("cut", counted(measure.cut.cost)),
-      ...Scaling.named("push", counted(measure.push)),
+      ...Scaling.named("push", measure.push),
     };
   });
 });

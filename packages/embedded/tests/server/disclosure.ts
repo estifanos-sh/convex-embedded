@@ -7,15 +7,14 @@ import { e } from "../../src/schema/values";
 import { component as componentApi, protocol } from "../testkit/component";
 import { branded } from "../testkit/id";
 import * as fn from "../testkit/registered";
-import { at, rows as listed, text } from "../testkit/value";
+import { at, rows as listed } from "../testkit/value";
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({ owner: v.string(), title: e.text(), body: e.text() }),
 });
-const installation = "components/embedded/protocol:pull";
+const installation = "components/embedded/protocol:causalRead";
 const component = componentApi({
   protocol: {
-    pull: protocol("pull"),
     causalRead: protocol("causalRead"),
     materialize: protocol("materialize"),
   },
@@ -34,11 +33,11 @@ function documents(count: number, bodyScalars: number): Document[] {
 }
 
 /**
- * One captured run of `query` over `rows`, counting the component's work: every field value it
- * materialized and the scalars those values hold.
+ * One captured run of `query` over `rows`, and its work: every collaborative field value a
+ * captured row carries, which the run built from the copy its row keeps, and the scalars those
+ * values hold. A run reads no component.
  */
 async function run(query: unknown, rows: Document[]) {
-  const work = { fields: [] as string[], scalars: 0 };
   const result = await fn.invoke(
     query,
     {
@@ -53,25 +52,23 @@ async function run(query: unknown, rows: Document[]) {
       meta: {
         getFunctionMetadata: async () => ({ name: "documents:page", visibility: "public" }),
       },
-      runQuery: async (reference: unknown, args: unknown) => {
-        if (reference !== component.protocol.materialize) throw new Error("Unexpected query.");
-        return listed(at(args, "rows")).map((row) => {
-          const rowId = text(at(row, "rowId"));
-          const held = rows.find((document) => document._id === rowId);
-          const values: Record<string, unknown> = {};
-          for (const field of listed(at(row, "fields")).map(text)) {
-            const value = held?.[field === "title" ? "title" : "body"] ?? "";
-            work.fields.push(field);
-            work.scalars += value.length;
-            values[field] = value;
-          }
-          return { table: "documents", rowId, values };
-        });
+      runQuery: async () => {
+        throw new Error("A page reads nothing past its rows.");
       },
     },
     { embeddedTransport: { installation, stack: [] } },
   );
-  return { result: at(result, "result"), rows: listed(at(result, "rows")), work };
+  const captured = listed(at(result, "rows"));
+  const work = { fields: [] as string[], scalars: 0 };
+  for (const row of captured) {
+    for (const field of ["title", "body"]) {
+      const value = at(row, "fields", field);
+      if (typeof value !== "string") continue;
+      work.fields.push(field);
+      work.scalars += value.length;
+    }
+  }
+  return { result: at(result, "result"), rows: captured, work };
 }
 
 test("a query that never reads a collaborative field builds none and discloses none", async () => {

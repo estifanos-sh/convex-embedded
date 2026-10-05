@@ -1,7 +1,8 @@
 import { Console } from "node:console";
 import { afterAll, expect, test, vi } from "vitest";
 
-import { api, internal } from "../../src/component/_generated/api";
+import { api } from "../../src/component/_generated/api";
+import { LEAF_BYTES } from "../../src/component/merge/tree";
 import { bytesHash } from "../../src/lib/hash";
 import { Clock } from "../../src/merge/clock";
 import { Frame, UNSCOPED_LINEAGE } from "../../src/merge/frame";
@@ -78,12 +79,6 @@ test("hosted cost by retained history", async () => {
     const host = new Host();
     const typist = new Typist(at);
     await grow(host, typist, height);
-    const id = await host.fieldId(at);
-
-    const skipped = await host.measure((ctx) =>
-      ctx.runQuery(internal.protocol.foldRead, { fieldId: id }),
-    );
-    record("fold.read.skipped", height, skipped);
 
     const step = await typist.splice(typist.length, 0, "x");
     const pushed = await host.push([step.effect]);
@@ -102,37 +97,12 @@ test("hosted cost by retained history", async () => {
       ctx.runQuery(api.protocol.causalRead, { ...at, cursor: null }),
     );
     record("pull.causal.first", height, causal);
-
-    let due = await host.measure((ctx) =>
-      ctx.runQuery(internal.protocol.foldRead, { fieldId: id }),
-    );
-    for (let extra = 0; due.result === null && extra < 4096; extra += 16) {
-      await grow(host, typist, 16);
-      due = await host.measure((ctx) => ctx.runQuery(internal.protocol.foldRead, { fieldId: id }));
-    }
-    record("fold.read.due", height, due);
   }
 });
 
-test("a fold that is not due reads the checkpoint row, never its bytes, as it scales", async () => {
-  const at: Address = { table: "documents", rowId: "documents:skip", field: "body" };
-  await new Scaling([Scaling.flat("height", 64, 64)], { factor: 16 }).run(
-    2,
-    async (shape: Shape) => {
-      const host = new Host();
-      const typist = new Typist(at);
-      await grow(host, typist, shape["height"] ?? 0);
-      const id = await host.fieldId(at);
-      const read = await host.measure((ctx) =>
-        ctx.runQuery(internal.protocol.foldRead, { fieldId: id }),
-      );
-      expect(read.result).toBeNull();
-      return { documentsRead: read.cost.documentsRead, bytesRead: read.cost.bytesRead };
-    },
-  );
-});
-
 test("a merge witness reads what the log names, never its payloads, as it scales", async () => {
+  // The log stays whole: no scheduled image or collection runs here.
+  vi.useFakeTimers();
   const at: Address = { table: "documents", rowId: "documents:witness", field: "body" };
   await new Scaling([Scaling.flat("length", 240, 3_200)]).run(2, async (shape: Shape) => {
     const length = shape["length"] ?? 0;
@@ -150,6 +120,7 @@ test("a merge witness reads what the log names, never its payloads, as it scales
     expect(witnessed.result.outcome).toBe("applied");
     return { bytesRead: witnessed.cost.bytesRead };
   });
+  vi.useRealTimers();
 });
 
 test("a keystroke anchored in a paste reads what the paste names, never its text, as it scales", async () => {
@@ -192,7 +163,7 @@ test("materializing a text costs its visible text, not the history behind it, as
       expect((await host.push([step.effect])).result.outcome).toBe("applied");
       step.commit();
     }
-    await host.folds();
+    await host.scheduled();
     const read = await host.measure((ctx) =>
       ctx.runQuery(api.protocol.materialize, {
         rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
@@ -261,7 +232,6 @@ async function sequence(host: Host, at: Address, history: number, visible: numbe
       })),
     );
   }
-  await host.fold(at);
   return survivors.map((_, index) => `v${history - 1 - index}`);
 }
 
@@ -325,7 +295,7 @@ test.each(["count", "set"] as const)(
             step.commit();
           }
           expect((await host.push(effects)).result.outcome).toBe("applied");
-          await host.folds();
+          await host.scheduled();
         }
         const step = await adder.add();
         const pushed = await host.push([step.effect]);
@@ -336,19 +306,26 @@ test.each(["count", "set"] as const)(
   },
 );
 
-test("a device's text splice push reads what it names, flat within a log factor of its history and text, as it scales", async () => {
+/**
+ * A push applies its group to the arena: it reads a path down each tree, and writes the page
+ * versions it adds and patches the ones they close, a path's worth however much history lies
+ * behind it. Its path over more history may cross one more leaf, at most a leaf's bytes.
+ */
+test("a device's text splice push reads and writes what it names, flat within a log factor of its history and text, as it scales", async () => {
   const at: Address = { table: "documents", rowId: "documents:splice", field: "body" };
-  await new Scaling([Scaling.flat("history", 480, 960)]).run(2, async (shape: Shape) => {
+  const scaling = new Scaling([Scaling.flat("history", 480, 960)], {
+    slack: { bytesRead: LEAF_BYTES, bytesWritten: LEAF_BYTES },
+  });
+  await scaling.run(2, async (shape: Shape) => {
     const history = shape["history"] ?? 0;
     const host = new Host();
     const typist = new Typist(at);
-    // Past the last fold due, 24 groups stay in the unfolded tail at every size.
     await grow(host, typist, history + 24);
     const step = await typist.splice(Math.floor(typist.length / 2), 2, "yz");
     const pushed = await host.push([step.effect]);
     expect(pushed.result.outcome).toBe("applied");
     step.commit();
     record("push.splice.history", history, pushed);
-    return { documentsRead: pushed.cost.documentsRead, bytesRead: pushed.cost.bytesRead };
+    return pushed.cost;
   });
 });

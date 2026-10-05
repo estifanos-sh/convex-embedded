@@ -5,7 +5,6 @@ import { expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
 import { Effects } from "../../src/component/merge/effect";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 import { Scaling } from "../testkit/scaling";
@@ -14,11 +13,6 @@ import { Typist } from "../testkit/typist";
 vi.setConfig({ testTimeout: 1_800_000 });
 
 const at: Address = { table: "documents", rowId: "documents:pulled", field: "body" };
-const runtime = {
-  schemaHash: "schema",
-  moduleGraphHash: "modules",
-  contractId: CURRENT_WIRE_CONTRACT_ID,
-};
 
 /** A drawn typing pattern: the splice each group makes and how many groups each push carries. */
 type Shape = { runs: string[]; batch: number };
@@ -34,7 +28,7 @@ async function typed(host: Host, typist: Typist, shape: Shape, groups: number) {
     }
     const pushed = await host.push(effects);
     expect(pushed.result.outcome).toBe("applied");
-    await host.folds();
+    await host.scheduled();
   }
 }
 
@@ -58,23 +52,11 @@ async function reads(shape: Shape, groups: number, recent: number) {
   const host = new Host();
   const typist = new Typist(at);
   await typed(host, typist, shape, groups);
-  const pull = await host.measure((ctx) =>
-    ctx.runQuery(api.protocol.pull, {
-      runtime,
-      rows: [
-        {
-          table: at.table,
-          rowId: at.rowId,
-          fields: {},
-          mergeFields: [at.field],
-          mergeKinds: ["text"],
-        },
-      ],
-    }),
-  );
-  const [manifest] = pull.result.merge;
-  if (manifest?.checkpoint === undefined) throw new Error("the pulled field names no checkpoint");
-  const named = manifest.checkpoint.id;
+  // A causal read offers the field's state image beside its first page.
+  const opened = await host.convex.query(api.protocol.causalRead, { ...at, cursor: null });
+  const manifest = opened.checkpoint;
+  if (manifest === undefined) throw new Error("the field offers no checkpoint");
+  const named = manifest.id;
   // A checkpoint is named by its state image's blob.
   const checkpointId = await host.convex.run(async (ctx) => ctx.db.normalizeId("blobs", named));
   if (checkpointId === null) throw new Error("the pulled checkpoint is no checkpoint id");
@@ -132,7 +114,6 @@ async function reads(shape: Shape, groups: number, recent: number) {
       }
       return total;
     });
-  const tail = manifest.recent?.effects ?? [];
   const read = (cost: Cost, returned: number, effects: number, shipped = 0): Read => ({
     cost,
     returned,
@@ -140,7 +121,6 @@ async function reads(shape: Shape, groups: number, recent: number) {
     facts: shipped,
   });
   return {
-    pull: read(pull.cost, await rows(tail), tail.length),
     chunks: read(
       chunks.cost,
       chunks.result.chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0),
@@ -156,7 +136,7 @@ async function reads(shape: Shape, groups: number, recent: number) {
   };
 }
 
-test("pull, checkpointRead and causalRead read what they return, flat beside their history, as it scales", async () => {
+test("checkpointRead and causalRead read what they return, flat beside their history, as it scales", async () => {
   // Past what each returns and the facts it learns, the queries and documents stay level, and the
   // bytes grow by a log factor at most.
   const scaling = new Scaling([Scaling.flat("history", 96, 192)], { steady: ["queries", "reads"] });
@@ -174,7 +154,7 @@ test("pull, checkpointRead and causalRead read what they return, flat beside the
     await scaling.check(tc, async (drawn) => {
       const measured = await reads(shape, drawn["history"] ?? 0, recent);
       return Object.fromEntries(
-        (["pull", "chunks", "past", "causal"] as const).flatMap((name) => {
+        (["chunks", "past", "causal"] as const).flatMap((name) => {
           const { cost, facts, effects, returned } = measured[name];
           return [
             [`${name} queries`, cost.queries - FACT_READS * facts],

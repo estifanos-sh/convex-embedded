@@ -22,19 +22,20 @@ export const WIRE_DECLARATION = {
       },
       checkpoint: {
         fields: [
-          "args",
           "checkpointId",
           "cursor",
+          "epoch",
           "field",
-          "functionName",
           "kind",
+          "pageId",
+          "replicaId",
           "rowId",
           "runtime",
           "table",
         ],
       },
       causal: {
-        fields: ["args", "cursor", "field", "functionName", "kind", "rowId", "runtime", "table"],
+        fields: ["epoch", "kind", "pageId", "reads", "replicaId", "runtime"],
       },
       watch: {
         fields: ["epoch", "kind", "pageId", "replicaId", "runtime"],
@@ -100,11 +101,11 @@ export const WIRE_DECLARATION = {
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     validators: {
       pageArgs: "sha256:d540539c7d060ba282fdb05282899b75ab98bafbc5b8a4858606daf81611c6f4",
-      pullArgs: "sha256:c36464fe6a73faffc828be09187d65333954d5fa2650df2f87c396fa2bd3862b",
+      pullArgs: "sha256:f2ff4e815950c5c3d12f96e3aed56ad7519064dd8cd6f0480a99a72d84e0a8b9",
       pushArgs: "sha256:c2ebc6bc218f8a4ad8948f14fa3348cac8a5ebda9751006604fff301dde63210",
       uploadArgs: "sha256:b7a315ee6dac6ccb6aafb8572a4ae209d1c42fe4a4d335377c15c3e8f1a24cec",
-      pageReturns: "sha256:14a1175ffb81e87eb2400cd00968a98d1938e4081851b8326eed694b70a7439c",
-      pullReturns: "sha256:e624479c3b30ce1bb7f7cd81b9db383b2c66dc1c02911357b51f77ec098fb9c6",
+      pageReturns: "sha256:1c3fa2e981fc2fbd4801350d0dce6b995db35b83abf4a3e35e7293ecc77e7c2a",
+      pullReturns: "sha256:4ee8e23fe3b6b24eab67a1c0b65789758a66a37a27d1a471511137ff1eabf35a",
       pushReturns: "sha256:9ad63e61559117192eed5431f86a10b3e4066dfd05abf54dafe09c2fee16553f",
       uploadReturns: "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986",
     },
@@ -120,13 +121,15 @@ export const WIRE_DECLARATION = {
   },
   /**
    * What one request may carry or ask for, which the device and the deployment each enforce: rows
-   * per page, pages per re-run, pages an inbox lists, and the characters of a settlement's reason.
+   * per page, pages per re-run, pages an inbox lists, the fields one history read names, and the
+   * characters of a settlement's reason.
    */
   requests: {
     owner: "server",
     pageRows: 64,
     pageBatch: 6,
     inboxPages: 64,
+    historyFields: 16,
     reasonChars: 512,
   },
 } as const;

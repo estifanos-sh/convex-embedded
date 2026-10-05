@@ -1,8 +1,7 @@
 import { Reference } from "../../lib/reference";
 import { Clock, ClockTrie, type Context, Paths } from "../../merge/clock";
-import { type Frame, Update } from "../../merge/frame";
+import type { Frame } from "../../merge/frame";
 import { hex, identityKeyOf, lineageKey, provisionalKey, unhex } from "../../merge/identity";
-import { Refusal } from "../../merge/refusal";
 import { bytesHash } from "../../lib/hash";
 import { Blobs } from "../blob";
 import type { internal } from "../_generated/api";
@@ -10,43 +9,15 @@ import { Arena, type ArenaFold } from "./arena";
 import { Image, type Fact, type Filed } from "./image";
 import { Nodes } from "./nodes";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
-import {
-  IMAGE_FLOOR_BYTES,
-  MAX_MERGE_FIELDS_PER_ROW,
-  MAX_SOURCE_BYTES,
-  MAX_SOURCE_EFFECTS,
-} from "../bounds";
+import { IMAGE_FLOOR_BYTES, MAX_MERGE_FIELDS_PER_ROW } from "../bounds";
 import { read as readTime } from "../time";
 import { Retention } from "../retention";
 import { Effects } from "./effect";
+import type { Placed } from "./admission";
 import type { MergeKind } from "./engine";
 import { hostedError } from "../../lib/error";
 
-const MIN_FOLD_TAIL_EFFECTS = 4;
 const IMAGE = Reference.make<typeof internal.protocol.image>("protocol:image");
-/**
- * What one fold execution folds: operations plus frames, in whole commits, at least one. Every
- * cost a fold pays grows with its slice, so this bounds each execution whatever the tail holds.
- */
-export const FOLD_OPERATIONS = 512;
-/**
- * A group placed at a multiple of this height, or whose work reaches this share of a fold's
- * budget, asks the deployment to fold the field: one writer's unfolded tail stays under the
- * budget without a push reading what another push or the fold writes.
- */
-export const FOLD_EVERY_HEIGHT = 32n;
-export const FOLD_GROUP_OPERATIONS = FOLD_OPERATIONS / Number(FOLD_EVERY_HEIGHT);
-/** The tail bytes one fold execution reads, beside its operations. */
-const FOLD_BYTES = 2 * 1024 * 1024;
-/**
- * The unfolded tail a push leaves: one that would pass either folds a slice in the push's own
- * transaction first. Half of what a read of the tail affords: it reads the tail's effects, groups
- * and contexts as ranges, about six documents an effect under Convex's 32,000 (so about 5.1k
- * effects), and at most `MAX_SOURCE_BYTES` of it. A slice of at least one commit keeps every read
- * answering however far the scheduled folds fall behind.
- */
-export const BACKLOG_EFFECTS = 2_560;
-export const BACKLOG_BYTES = MAX_SOURCE_BYTES / 2;
 
 type Field = Doc<"fields">;
 type Checkpoint = Doc<"checkpoints">;
@@ -68,6 +39,8 @@ export interface Tail {
   /** The tail's effects and their bytes, as a read's budget counts them. */
   readonly effects: number;
   readonly bytes: number;
+  /** A kept root the frames stand on instead of the checkpoint's, read as it stood at `cursor`. */
+  readonly stood?: { readonly root: Checkpoint["arena"]; readonly cursor: bigint };
 }
 
 /**
@@ -80,6 +53,9 @@ const MINTED = /^([^|]+\|[0-9a-f]{16})([0-9a-f]{16})$/;
 const MINT_PAGE = 32;
 
 export class Fields<Ctx extends QueryCtx = QueryCtx> {
+  /** The root each field's last publish in this transaction recorded. */
+  readonly #published = new Map<Id<"fields">, Id<"roots">>();
+
   constructor(private readonly ctx: Ctx) {}
 
   read(at: Address): Promise<Field | null> {
@@ -139,49 +115,28 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The field's newest checkpoint and the frames its tail placed since, in delivery order, each
-   * with the height it was placed at: what a fold would append, read without the checkpoint's
-   * bytes.
+   * The field's newest checkpoint, which every push applies its groups to in its own transaction,
+   * so no frame stands past it.
    */
   async tail(field: Field): Promise<Tail> {
-    const checkpoint = await this.checkpoint(field);
-    const after = checkpoint?.throughCursor;
-    const tail = await new Effects(this.ctx).tail(field, after, MAX_SOURCE_EFFECTS + 1);
-    if (tail.length > MAX_SOURCE_EFFECTS) {
-      throw hostedError("EMBEDDED_INVARIANT", "merge field tail exceeds its bounded source.");
-    }
-    const bytes = tail.reduce((total, effect) => total + effect.bytes.byteLength, 0);
-    if (bytes > MAX_SOURCE_BYTES)
-      throw hostedError("EMBEDDED_INVARIANT", "merge field bytes exceed its bounded source.");
-    const through = tail.at(-1)?.appendCursor;
-    const { frames, heights } = await this.#appended(
-      field,
-      after,
-      typeof through === "bigint" ? through : undefined,
-      tail.map((effect) => ({
-        effectId: effect.effectId,
-        frames: Update.decode(new Uint8Array(effect.bytes)).frames,
-      })),
-    );
-    const roots = new Map<string, ArrayBuffer>();
-    if (typeof through === "bigint")
-      for await (const stored of this.ctx.db
-        .query("contexts")
-        .withIndex("by_fieldid_and_appendcursor", (q) => {
-          const range = q.eq("fieldId", field._id);
-          return (
-            after === undefined ? range.gte("appendCursor", 0n) : range.gt("appendCursor", after)
-          ).lte("appendCursor", through);
-        }))
-        roots.set(stored.root, stored.trie);
     return {
-      checkpoint,
-      frames,
-      heights,
-      roots,
-      bytes,
-      effects: tail.length,
+      checkpoint: await this.checkpoint(field),
+      frames: [],
+      heights: new Map(),
+      roots: new Map(),
+      bytes: 0,
+      effects: 0,
     };
+  }
+
+  /**
+   * The log cursor a checkpoint folded through. A checkpoint is read at a cursor only after the
+   * push that wrote it committed, so its cursor is a timestamp, never this transaction's own.
+   */
+  static through(this: void, checkpoint: Checkpoint | undefined): bigint | undefined {
+    const cursor = checkpoint?.throughCursor;
+    if (cursor === undefined || typeof cursor === "bigint") return cursor;
+    throw hostedError("EMBEDDED_INVARIANT", "A checkpoint is read inside the push that wrote it.");
   }
 
   /** Each frame's group at the height its row records it placed at. */
@@ -247,176 +202,61 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * A slice of a field's tail folded onto its checkpoint, off the push path. A push only appends
-   * and schedules a fold; the fold reads the checkpoint row and at most {@link FOLD_OPERATIONS} of
-   * the tail at one snapshot, and writes through a mutation that reads nothing a push writes, so
-   * neither conflicts with the other. A fold another fold overtook writes nothing; `more` says the
-   * tail runs past the slice.
-   *
-   * A checkpoint holds no history: it is the arena the slice advances, the stored clock carried
-   * over the frames the slice placed, and how many bytes of log it has folded. `null` when nothing
-   * is due to fold.
+   * Apply the groups one push placed to the field's arena in the push's own transaction, so the
+   * checkpoint is always the field's whole state: `frames` are the frames the push placed, in
+   * placement order, each beside its placement.
    */
-  async foldRead(fieldId: Id<"fields">) {
-    const field = await this.ctx.db.get("fields", fieldId);
-    if (!field || field.detached) return null;
+  async apply(
+    this: Fields<MutationCtx>,
+    field: Field,
+    bytes: number,
+    frames: readonly Frame[],
+    placed: readonly Placed[],
+  ): Promise<void> {
     const checkpoint = await this.checkpoint(field);
-    const after = checkpoint?.throughCursor;
-    const effects = new Effects(this.ctx);
-    // A tail too short to fold is skipped, unless what it names is work enough that a read
-    // applying it would spend what folding it does.
-    const head = await effects.tail(field, after, MIN_FOLD_TAIL_EFFECTS);
-    if (
-      head.length < MIN_FOLD_TAIL_EFFECTS &&
-      head.reduce((total, effect) => total + Fields.#work(effect.bytes), 0) < FOLD_GROUP_OPERATIONS
-    ) {
-      return null;
-    }
-    const tail: { effectId: string; frames: readonly Frame[] }[] = [];
-    let through: bigint | undefined;
-    let spent = 0;
-    let read = 0;
-    let more = false;
-    for await (const effect of effects.log(field, after)) {
-      const cursor = effect.appendCursor;
-      if (typeof cursor !== "bigint") break;
-      // A slice ends only between commits: the checkpoint's cursor names every effect at it.
-      if ((spent >= FOLD_OPERATIONS || read >= FOLD_BYTES) && cursor !== through) {
-        more = true;
-        break;
-      }
-      if (tail.length >= MAX_SOURCE_EFFECTS) {
-        throw hostedError("EMBEDDED_INVARIANT", "merge field tail exceeds its bounded source.");
-      }
-      const { frames } = Update.decode(new Uint8Array(effect.bytes));
-      tail.push({ effectId: effect.effectId, frames });
-      for (const frame of frames) spent += Arena.weight(frame);
-      read += effect.bytes.byteLength;
-      through = cursor;
-    }
-    if (through === undefined) return null;
-    const { frames, heights } = await this.#appended(field, after, through, tail);
+    const heights = new Map(placed.map(({ groupId, height }) => [groupId, height]));
+    const contexts = new Map(placed.map(({ groupId, context }) => [groupId, context]));
     const nodes = new Nodes(this.ctx, field, new Paths());
     const trie = await Fields.#trie(checkpoint, Fields.#placed(frames, heights), nodes);
+    await nodes.file(await nodes.fresh(trie));
     const clock = trie.summary.slice().buffer;
-    const arena = await new Arena(this.ctx).fold(field, checkpoint, frames, heights, clock);
-    return {
-      arena,
-      bytes: (checkpoint?.bytes ?? 0) + read,
-      effects: (checkpoint?.effects ?? 0) + tail.length,
+    const arena = await new Arena(this.ctx).fold(field, checkpoint, frames, heights, clock, {
+      heights,
+      contexts,
+    });
+    await this.#publish(field, checkpoint, {
+      throughCursor: this.ctx.db.vars.commitTs,
+      bytes: (checkpoint?.bytes ?? 0) + bytes,
       clock,
-      nodes: await nodes.fresh(trie),
-      through,
-      supersedes: checkpoint?._id ?? null,
-      more,
-    };
+      arena,
+    });
   }
 
-  /** The order work an effect's frames carry; none for bytes that do not decode, as before. */
-  static #work(bytes: ArrayBuffer): number {
-    let frames: readonly Frame[];
-    try {
-      frames = Update.decode(new Uint8Array(bytes)).frames;
-    } catch (error) {
-      if (error instanceof Refusal) return 0;
-      throw error;
-    }
-    return frames.reduce((total, frame) => total + Arena.work(frame), 0);
-  }
-
-  /**
-   * The tail's frames a checkpoint gains, in delivery order. A frame joins in the effect whose push
-   * placed it; one the field already held when it arrived again places nothing, and the log keeps
-   * no row naming it for that effect.
-   */
-  async #appended(
-    field: Field,
-    after: bigint | undefined,
-    through: bigint | undefined,
-    tail: readonly { effectId: string; frames: readonly Frame[] }[],
-  ) {
-    const placed = new Map<string, string>();
-    const heights = new Map<string, bigint>();
-    for await (const group of this.ctx.db
-      .query("groups")
-      .withIndex("by_fieldid_and_appendcursor", (q) => {
-        const range = q.eq("fieldId", field._id);
-        const from =
-          after === undefined ? range.gte("appendCursor", 0n) : range.gt("appendCursor", after);
-        return through === undefined ? from : from.lte("appendCursor", through);
-      })) {
-      placed.set(group.groupId, group.effectId);
-      heights.set(group.groupId, group.height);
-    }
-    const joined = new Set<string>();
-    const again: string[] = [];
-    const frames = tail.flatMap((effect) =>
-      effect.frames.filter((frame) => {
-        const id = frame.group.id;
-        if (placed.get(id) !== effect.effectId) {
-          if (!joined.has(id)) again.push(id);
-          return false;
-        }
-        placed.delete(id);
-        joined.add(id);
-        return true;
-      }),
-    );
-    // The log and its index agree, or the fold refuses: every row past the checkpoint is joined by
-    // its own effect's frame, and a frame arriving again was held before the checkpoint.
-    if (placed.size > 0)
-      throw hostedError(
-        "EMBEDDED_INVARIANT",
-        "merge field index names a group its log does not carry.",
-      );
-    for (const id of again) {
-      const row = await this.ctx.db
-        .query("groups")
-        .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", field._id).eq("groupId", id))
-        .unique();
-      const cursor = row?.appendCursor;
-      if (!row || (typeof cursor === "bigint" && (after === undefined || cursor > after))) {
-        throw hostedError(
-          "EMBEDDED_INVARIANT",
-          "merge field log carries a group its index does not place.",
-        );
-      }
-    }
-    return { frames, heights };
-  }
-
-  /**
-   * Write the folded checkpoint over the one it read, unless another fold moved the field first:
-   * whether it wrote.
-   */
-  async foldWrite(
+  /** Write a checkpoint over `current`, carrying its image, and schedule an image when one is due. */
+  async #publish(
     this: Fields<MutationCtx>,
+    field: Field,
+    current: Checkpoint | undefined,
     args: {
-      fieldId: Id<"fields">;
-      throughCursor: bigint;
-      supersedes: Id<"checkpoints"> | null;
+      throughCursor: NonNullable<Checkpoint["throughCursor"]>;
       bytes: number;
-      effects: number;
       clock: ArrayBuffer;
-      nodes: readonly { key: string; body: ArrayBuffer }[];
       arena: ArenaFold;
     },
-  ): Promise<boolean> {
-    const field = await this.ctx.db.get("fields", args.fieldId);
-    if (!field || field.detached) return false;
-    const current = await this.checkpoint(field);
-    if ((current?._id ?? null) !== args.supersedes) return false;
-    await new Nodes(this.ctx, field, new Paths()).file(args.nodes);
+  ): Promise<void> {
     const retention = new Retention(this.ctx);
     // A superseded checkpoint someone still reads stays, with the image it names.
     const kept = current !== undefined && (await retention.protects(current));
     const arena = await new Arena(this.ctx).write(field, args.arena);
-    await this.ctx.db.insert("roots", {
-      fieldId: field._id,
-      cursor: this.ctx.db.vars.commitTs,
-      through: args.throughCursor,
-      root: arena,
-    });
+    // One root per commit: a later push of the same commit to the field supersedes its root.
+    const published = this.#published.get(field._id);
+    const root = { cursor: this.ctx.db.vars.commitTs, through: args.throughCursor, root: arena };
+    if (published === undefined)
+      this.#published.set(
+        field._id,
+        await this.ctx.db.insert("roots", { fieldId: field._id, ...root }),
+      );
+    else await this.ctx.db.patch("roots", published, root);
     const { bytes } = args;
     // A newer checkpoint stands on the same state image until the next one is written.
     const image =
@@ -426,27 +266,16 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     await this.checkpointWrite(field, {
       throughCursor: args.throughCursor,
       bytes,
-      effects: args.effects,
       clock: args.clock,
       arena,
       ...image,
     });
-    const tail = await this.ctx.db
-      .query("tails")
-      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
-      .unique();
-    if (tail !== null)
-      await this.ctx.db.patch("tails", tail._id, {
-        foldedEffects: args.effects,
-        foldedBytes: bytes,
-      });
     if (Fields.#due({ bytes, ...image })) {
       await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId: field._id });
     }
     // It stays for collection to take once released.
     if (current && !kept) await this.checkpointRemove(current, 2);
     if (kept) await retention.schedule(field._id);
-    return true;
   }
 
   /**
@@ -528,7 +357,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       image: {
         bytes: bytes.length,
         hash,
-        ...(checkpoint.throughCursor === undefined ? {} : { through: checkpoint.throughCursor }),
+        ...(checkpoint.throughCursor === undefined ? {} : { through: Fields.through(checkpoint) }),
         logBytes: checkpoint.bytes,
       },
     });
@@ -583,67 +412,12 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     }
   }
 
-  /** The field's unfolded tail, effects and bytes: what its pushes appended less what it folded. */
-  async backlog(field: Field): Promise<{ effects: number; bytes: number }> {
-    const tail = await this.ctx.db
-      .query("tails")
-      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
-      .unique();
-    return {
-      effects: (tail?.effects ?? 0) - (tail?.foldedEffects ?? 0),
-      bytes: (tail?.bytes ?? 0) - (tail?.foldedBytes ?? 0),
-    };
-  }
-
-  /** Count one appended effect of `bytes` toward the field's tail. */
-  async appended(this: Fields<MutationCtx>, field: Field, bytes: number): Promise<void> {
-    const held = await this.ctx.db
-      .query("tails")
-      .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
-      .unique();
-    if (held === null) {
-      await this.ctx.db.insert("tails", {
-        fieldId: field._id,
-        effects: 1,
-        bytes,
-        foldedEffects: 0,
-        foldedBytes: 0,
-      });
-      return;
-    }
-    await this.ctx.db.patch("tails", held._id, {
-      effects: held.effects + 1,
-      bytes: held.bytes + bytes,
-    });
-  }
-
-  /**
-   * Fold one slice of the field's tail in the caller's transaction, as a scheduled fold would:
-   * the same read, and the same write over the checkpoint it read, so a scheduled fold racing it
-   * finds that checkpoint superseded and writes nothing.
-   */
-  async slice(this: Fields<MutationCtx>, fieldId: Id<"fields">): Promise<void> {
-    const folded = await this.foldRead(fieldId);
-    if (folded === null) return;
-    await this.foldWrite({
-      fieldId,
-      throughCursor: folded.through,
-      supersedes: folded.supersedes,
-      bytes: folded.bytes,
-      effects: folded.effects,
-      clock: folded.clock,
-      nodes: folded.nodes,
-      arena: folded.arena,
-    });
-  }
-
   checkpointWrite(
     this: Fields<MutationCtx>,
     field: Field,
     checkpoint: {
-      throughCursor?: bigint;
+      throughCursor?: Checkpoint["throughCursor"];
       bytes: number;
-      effects?: number;
       clock: ArrayBuffer;
       arena: Checkpoint["arena"];
       imageBlobId?: Id<"blobs">;
@@ -695,6 +469,27 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   async canonical(at: Address): Promise<string> {
     const { finalKey, prior } = await this.#lineage(at);
     return prior?.key ?? (await this.#provisional(at)) ?? finalKey;
+  }
+
+  /**
+   * The field's lineage key, and whether this transaction placed a group in it: an effect it
+   * appended still holds the commit's placeholder for its cursor.
+   */
+  async sync(at: Address): Promise<{ field: string; lineage: string; moved: boolean }> {
+    const field = await this.read(at);
+    const newest =
+      field === null
+        ? null
+        : await this.ctx.db
+            .query("effects")
+            .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", field._id))
+            .order("desc")
+            .first();
+    return {
+      field: at.field,
+      lineage: await this.canonical(at),
+      moved: newest !== null && typeof newest.appendCursor !== "bigint",
+    };
   }
 
   /** The final key the field's address derives, which a replica can derive itself. */

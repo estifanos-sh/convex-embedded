@@ -51,7 +51,7 @@ type Held = {
 };
 
 /**
- * Drawn growth, folds, holds live and expired, releases, scheduled passes and collection slices of
+ * Drawn growth, holds live and expired, releases, scheduled passes and collection slices of
  * drawn limits on one field, and every state image a checkpoint named read back by a device.
  */
 class Retained {
@@ -79,15 +79,13 @@ class Retained {
     });
   }
 
-  async grow(fold = false, counts: readonly number[] = [1, 7, 32]) {
+  async grow(counts: readonly number[] = [1, 7, 32]) {
     const count = this.tc.draw(gs.sampledFrom(counts));
     for (let each = 0; each < count; each += 1) {
       await add(this.host);
     }
     this.adds += count;
-    await this.host.folds();
-    // A fold is due only every few groups; one run off that cadence folds whatever tail is left.
-    if (fold || this.tc.draw(gs.booleans())) await this.host.fold(views);
+    await this.host.scheduled();
     const known = await this.host.convex.run(async (ctx) => {
       const fieldId = await this.host.fieldIdIn(ctx, views);
       const rows = await ctx.db
@@ -137,14 +135,14 @@ class Retained {
   }
 
   /**
-   * A reader holds the field while folds run under it, so each superseded checkpoint and its image
-   * stay; once released, collection takes them, in slices.
+   * A reader holds the field while pushes supersede its checkpoint, so each superseded checkpoint
+   * and its image stay; once released, collection takes them, in slices.
    */
   async read() {
     await this.hold(true);
-    const folds = this.tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
-    // Each growth is enough for a fold and small enough to often stay within the last chunk.
-    for (let fold = 0; fold < folds; fold += 1) await this.grow(true, [4, 7]);
+    const growths = this.tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
+    // Each growth is small enough to often stay within the last chunk.
+    for (let growth = 0; growth < growths; growth += 1) await this.grow([4, 7]);
   }
 
   async release() {
@@ -243,7 +241,7 @@ class Retained {
 }
 
 describe("history retention under holds", () => {
-  test("under drawn growth, folds, holds, folds under a reader, releases, passes and collection slices, nothing an unexpired hold names and nothing but superseded checkpoints is collected, every checkpoint reads whole or stale, and slices of any limit reach one end state", async () => {
+  test("under drawn growth, holds, growth under a reader, releases, passes and collection slices, nothing an unexpired hold names and nothing but superseded checkpoints is collected, every checkpoint reads whole or stale, and slices of any limit reach one end state", async () => {
     await hegel.testAsync(async (tc) => {
       const run = new Retained(tc);
       await run.grow();
@@ -265,7 +263,7 @@ describe("history retention under holds", () => {
             await run.release();
             break;
           case "pass":
-            await run.host.folds();
+            await run.host.scheduled();
             break;
           case "collect":
             await run.collect();

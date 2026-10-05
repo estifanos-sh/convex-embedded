@@ -1,14 +1,12 @@
 import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
-import { internal } from "./_generated/api";
 import { Commit } from "./commit";
 import { Writer } from "./merge/writer";
 import { Ledger } from "./ledger";
 import { Materialize } from "./materialize";
 import { Fields } from "./merge/field";
 import {
-  arenaValidator,
   editRequestValidator,
   previewRequestValidator,
   editedValidator,
@@ -18,21 +16,17 @@ import {
   cutValidator,
   writerRequestValidator,
   writerValidator,
-  changeValidator,
   collectedValidator,
   commitRequestValidator,
   effectWireValidator,
   mergeCheckpointManifestValidator,
-  pullMergeValidator,
   retentionReasonValidator,
-  rowInputValidator,
-  runtimeValidator,
   settlementValidator,
   sweptValidator,
 } from "./model";
 import { Pull } from "./pull";
 import { Retention } from "./retention";
-import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
+import { internalMutation, mutation, query } from "./server";
 import { MAX_ROWS } from "./bounds";
 
 const fieldRequest = {
@@ -46,20 +40,6 @@ const effectPage = {
   continueCursor: v.union(v.string(), v.null()),
   isDone: v.boolean(),
 };
-const foldArgs = { fieldId: v.id("fields") };
-const arenaFold = v.object({
-  root: arenaValidator,
-  pages: v.array(
-    v.object({
-      tree: v.union(v.literal("values"), v.literal("order"), v.literal("root")),
-      position: v.string(),
-      bytes: v.bytes(),
-      id: v.id("arenaPages").optional(),
-    }),
-  ),
-  removed: v.array(v.id("arenaPages")),
-});
-
 export const commit = mutation({
   args: { request: commitRequestValidator },
   returns: settlementValidator,
@@ -170,19 +150,16 @@ export const sweepPass = internalMutation({
   },
 });
 
-export const pull = query({
-  args: { runtime: runtimeValidator, rows: v.array(rowInputValidator) },
-  returns: v.object({
-    members: v.array(v.object({ table: v.string(), rowId: v.string() })),
-    changes: v.array(changeValidator),
-    merge: v.array(pullMergeValidator),
-  }),
-  handler: (ctx, args) => new Pull(ctx).read(args.runtime, args.rows),
-});
-
 export const causalRead = query({
-  args: fieldRequest,
-  returns: v.union(v.object({ kind: v.literal("stale") }), v.object(effectPage)),
+  /** `limit` bounds the effects one page returns, a share of a batched read's budget. */
+  args: { ...fieldRequest, limit: v.optional(v.number()) },
+  returns: v.union(
+    v.object({
+      kind: v.literal("stale"),
+      checkpoint: mergeCheckpointManifestValidator.optional(),
+    }),
+    v.object({ ...effectPage, checkpoint: mergeCheckpointManifestValidator.optional() }),
+  ),
   handler: (ctx, args) => new Pull(ctx).causal(args),
 });
 
@@ -207,19 +184,34 @@ export const materialize = query({
         rowId: v.string(),
         fields: v.array(v.string()),
         shapes: v.optional(v.any()),
-        structured: v.optional(v.array(v.string())),
       }),
     ),
+  },
+  returns: v.array(v.object({ table: v.string(), rowId: v.string(), values: v.any() })),
+  handler: (ctx, args) => new Materialize(ctx).read(args.rows),
+});
+
+export const sync = query({
+  args: {
+    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
   },
   returns: v.array(
     v.object({
       table: v.string(),
       rowId: v.string(),
-      values: v.any(),
-      structures: v.optional(v.any()),
+      fields: v.array(v.object({ field: v.string(), lineage: v.string(), moved: v.boolean() })),
     }),
   ),
-  handler: (ctx, args) => new Materialize(ctx).read(args.rows),
+  handler: async (ctx, args) => {
+    const fields = new Fields(ctx);
+    return await Promise.all(
+      args.rows.map(async ({ table, rowId, fields: names }) => ({
+        table,
+        rowId,
+        fields: await Promise.all(names.map((field) => fields.sync({ table, rowId, field }))),
+      })),
+    );
+  },
 });
 
 export const progress = mutation({
@@ -248,61 +240,6 @@ export const detach = mutation({
     await new Fields(ctx).detach(args.rows);
     return null;
   },
-});
-
-/** One slice of a field's tail folded; the action reschedules itself while the tail runs past it. */
-export const fold = internalAction({
-  args: foldArgs,
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    const folded = await ctx.runQuery(internal.protocol.foldRead, args);
-    if (folded === null) return null;
-    const written = await ctx.runMutation(internal.protocol.foldWrite, {
-      ...args,
-      throughCursor: folded.through,
-      supersedes: folded.supersedes,
-      bytes: folded.bytes,
-      effects: folded.effects,
-      clock: folded.clock,
-      nodes: folded.nodes,
-      arena: folded.arena,
-    });
-    if (written && folded.more) await ctx.scheduler.runAfter(0, internal.protocol.fold, args);
-    return null;
-  },
-});
-
-export const foldRead = internalQuery({
-  args: foldArgs,
-  returns: v.union(
-    v.null(),
-    v.object({
-      arena: arenaFold,
-      bytes: v.number(),
-      effects: v.number(),
-      clock: v.bytes(),
-      nodes: v.array(v.object({ key: v.string(), body: v.bytes() })),
-      through: v.int64(),
-      supersedes: v.union(v.id("checkpoints"), v.null()),
-      more: v.boolean(),
-    }),
-  ),
-  handler: (ctx, args) => new Fields(ctx).foldRead(args.fieldId),
-});
-
-export const foldWrite = internalMutation({
-  args: {
-    ...foldArgs,
-    throughCursor: v.int64(),
-    supersedes: v.union(v.id("checkpoints"), v.null()),
-    bytes: v.number(),
-    effects: v.number(),
-    clock: v.bytes(),
-    nodes: v.array(v.object({ key: v.string(), body: v.bytes() })),
-    arena: arenaFold,
-  },
-  returns: v.boolean(),
-  handler: (ctx, args) => new Fields(ctx).foldWrite(args),
 });
 
 /** Write a field's state image at its current checkpoint, when one is due. */

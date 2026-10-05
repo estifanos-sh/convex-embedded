@@ -40,6 +40,7 @@ import {
   type DemoSettlement,
   type DemoWitnessRecord,
 } from "./harness/demo.js";
+import { WIRE_HISTORY_FIELDS } from "../../src/contract/generated.js";
 import { demoLaneContext } from "./demo.setup.js";
 import { read as readWallTime } from "../testkit/time.js";
 import { at, last, text } from "../testkit/value.js";
@@ -557,10 +558,11 @@ describe("browser demo latency", () => {
 });
 
 describe("browser demo cold open", () => {
-  // A device that has never held a document gets its history on the capability result itself:
-  // one hosted round trip from the click, no causal fetch behind it. The wire is watched for the
-  // fetch because a regression there costs a round trip the page timing alone could hide.
-  test("opens an existing document on a new device with one hosted round trip", async () => {
+  // A device that has never held a document reads its rows from the page and their fields'
+  // history in batched causal reads: the page, then one read per `WIRE_HISTORY_FIELDS` fields it
+  // lacks, never one per field. The wire is watched because a regression there costs round trips
+  // the page timing alone could hide.
+  test("opens an existing document on a new device with the page and batched history reads", async () => {
     const author = await openPage();
     const title = titleFor("cold-long");
     await create(author, title);
@@ -591,8 +593,20 @@ describe("browser demo cold open", () => {
     const elapsed = Date.now() - started;
     const sent = frames.filter((frame) => frame.at >= started).map((frame) => frame.text);
     const fetches = sent.filter((text) => text.includes('"kind":"causal"'));
-    process.stderr.write(`\ncold open ms=${elapsed} sent=${sent.length}\n`);
-    expect(fetches, "the history rides on the capability result").toEqual([]);
+    // Each page's fields go together: ceil(fields / WIRE_HISTORY_FIELDS) reads a page.
+    const pages = new Map<string, { reads: number; fields: number }>();
+    for (const text of fetches) {
+      const page = /"pageId":"([^"]+)"/.exec(text)?.[1] ?? "";
+      const held = pages.get(page) ?? { reads: 0, fields: 0 };
+      held.reads += 1;
+      held.fields += (text.match(/"field":/g) ?? []).length;
+      pages.set(page, held);
+    }
+    process.stderr.write(
+      `\ncold open ms=${elapsed} sent=${sent.length} reads=${JSON.stringify([...pages.values()])}\n`,
+    );
+    for (const { reads, fields } of pages.values())
+      expect(reads, "a page's fields go in batches").toBe(Math.ceil(fields / WIRE_HISTORY_FIELDS));
   }, 300_000);
 });
 

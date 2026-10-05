@@ -134,6 +134,12 @@ pub(crate) struct Model {
     /// The answers to one-shot merge history reads, in the order they are asked. A read with no
     /// answer queued is never answered.
     pub(crate) history: VecDeque<Value>,
+    /// A field's log, oldest first, that a causal read answers from once no scripted answer is
+    /// queued: the effects past the cursor it asks from, `log_page` at a time.
+    pub(crate) log: Vec<JsonValue>,
+    pub(crate) log_page: usize,
+    /// The cursor each causal read the log answered asked from.
+    pub(crate) asked: Vec<Option<String>>,
     /// Rows a history read answered `stale` deletes: the membership moved under the page.
     pub(crate) evict: Vec<String>,
     /// Connects to refuse before one succeeds.
@@ -192,6 +198,9 @@ impl Model {
             counters: Counters::default(),
             merge: BTreeMap::new(),
             history: VecDeque::new(),
+            log: Vec::new(),
+            log_page: 1,
+            asked: Vec::new(),
             evict: Vec::new(),
             connect_failures: 0,
             stalls: 0,
@@ -764,7 +773,7 @@ impl Model {
 
     /// A merge history read's answer: the next one queued, none while a stall holds it, and none
     /// while no answer is queued.
-    fn history(&mut self, query_id: QueryId) -> Option<StateModification> {
+    fn history(&mut self, query_id: QueryId, request: &JsonValue) -> Option<StateModification> {
         self.counters.history_reads += 1;
         if let Some((id, row)) = self.concurrent.take() {
             self.write(&id, Some(row));
@@ -774,18 +783,61 @@ impl Model {
             self.stalled = true;
             return None;
         }
-        let value = self.history.pop_front()?;
-        if JsonValue::from(value.clone())["kind"] == "stale" {
+        // A causal read names its fields together and is answered for each, in order; an image
+        // transfer is answered alone.
+        let reads = match request["reads"].as_array() {
+            Some(reads) => reads.clone(),
+            None => vec![request.clone()],
+        };
+        if self.log.is_empty() && self.history.len() < reads.len() {
+            return None;
+        }
+        let answers = reads
+            .iter()
+            .map(|read| match self.history.pop_front() {
+                Some(value) => JsonValue::from(value),
+                None => JsonValue::from(self.logged(read)),
+            })
+            .collect::<Vec<_>>();
+        if answers.iter().any(|answer| answer["kind"] == "stale") {
             for row in std::mem::take(&mut self.evict) {
                 self.write(&row, None);
             }
         }
+        let value = if request["kind"] == "causal" {
+            Value::try_from(json!({ "answers": answers })).unwrap()
+        } else {
+            Value::try_from(answers.into_iter().next().unwrap_or(JsonValue::Null)).unwrap()
+        };
         Some(StateModification::QueryUpdated {
             query_id,
             value,
             log_lines: LogLinesMessage(Vec::new()),
             journal: None,
         })
+    }
+
+    /// The page of the log past the cursor `read` asks from.
+    fn logged(&mut self, read: &JsonValue) -> Value {
+        let after = read["cursor"].as_str().map(str::to_owned);
+        self.asked.push(after.clone());
+        let past = self
+            .log
+            .iter()
+            .filter(|effect| {
+                after
+                    .as_deref()
+                    .is_none_or(|after| effect["cursor"].as_str() > Some(after))
+            })
+            .collect::<Vec<_>>();
+        let page = &past[..past.len().min(self.log_page)];
+        let done = page.len() == past.len();
+        Value::try_from(json!({
+            "effects": page,
+            "continueCursor": if done { JsonValue::Null } else { page.last().map_or(JsonValue::Null, |last| last["cursor"].clone()) },
+            "isDone": done,
+        }))
+        .unwrap()
     }
 
     /// The `request` a mutation or query carried.
@@ -838,7 +890,7 @@ impl Model {
                                     answered.push(self.watched(query.query_id, &request));
                                 }
                                 Some("causal" | "checkpoint") => {
-                                    answered.extend(self.history(query.query_id));
+                                    answered.extend(self.history(query.query_id, &request));
                                 }
                                 _ => {}
                             }

@@ -687,6 +687,32 @@ export class Page {
   }
 
   /** A held page's span run again, and what it held that the run no longer returns. */
+  /**
+   * The collaborative fields of each row the page a history read names holds now, by row: the
+   * page's query runs as its watch runs it, so a read answers only what the reader's identity may
+   * read now, whichever page of a paginated query it is.
+   */
+  async holds(
+    ctx: Reader,
+    scope: { replicaId: string; epoch: number; pageId: string },
+  ): Promise<ReadonlyMap<string, readonly string[]>> {
+    if (ReplicaId.decode(scope.replicaId) === undefined) return new Map();
+    const identity = await identityAttribute(ctx);
+    const [page] = await ctx.runQuery(this.installation.component.rows.read, {
+      ...(identity === null ? {} : { identity }),
+      replicaId: scope.replicaId,
+      epoch: scope.epoch,
+      pageIds: [scope.pageId],
+    });
+    if (page === null || page === undefined) return new Map();
+    const { pieces } = await this.reread(ctx, page);
+    return new Map(
+      pieces.flatMap(({ run }) =>
+        (run?.rows ?? []).map((row) => [memberKey(row.table, row.rowId), row.mergeFields] as const),
+      ),
+    );
+  }
+
   private async reread(ctx: Reader, page: HeldPage) {
     const args = record(page.args) ?? {};
     const order = page.order ?? "asc";
@@ -877,14 +903,7 @@ export class Page {
         row.mergeFields.length > 0 ||
         prior.get(memberKey(row.table, row.rowId))?.hash !== members[index]?.hash,
     );
-    const live = await completeQueryRows(
-      ctx,
-      this.installation.component,
-      runtime,
-      run.rows,
-      run.result,
-      changed,
-    );
+    const live = await completeQueryRows(runtime, run.rows, run.result, changed);
     return {
       pageId,
       ...live,

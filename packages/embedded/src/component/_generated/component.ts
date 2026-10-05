@@ -27,9 +27,29 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       causalRead: FunctionReference<
         "query",
         "internal",
-        { cursor: string | null; field: string; rowId: string; table: string },
-        | { kind: "stale" }
+        {
+          cursor: string | null;
+          field: string;
+          limit?: number;
+          rowId: string;
+          table: string;
+        },
         | {
+            checkpoint?: {
+              bytes: number;
+              hash: string;
+              id: string;
+              throughCursor?: string;
+            };
+            kind: "stale";
+          }
+        | {
+            checkpoint?: {
+              bytes: number;
+              hash: string;
+              id: string;
+              throughCursor?: string;
+            };
             continueCursor: string | null;
             effects: Array<{
               bytes: ArrayBuffer;
@@ -122,7 +142,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:0d21f7ec27a9ed7ecad6300ece8f7ae201908cdd103492c97875d48709cb6a28";
+                  contractId: "sha256:72a1ec0dc2ce4be8cbea7efc458fdd27e25cfc7ebe0391c192b357a5b21fcff2";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -173,7 +193,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:0d21f7ec27a9ed7ecad6300ece8f7ae201908cdd103492c97875d48709cb6a28";
+                  contractId: "sha256:72a1ec0dc2ce4be8cbea7efc458fdd27e25cfc7ebe0391c192b357a5b21fcff2";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -439,11 +459,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             fields: Array<string>;
             rowId: string;
             shapes?: any;
-            structured?: Array<string>;
             table: string;
           }>;
         },
-        Array<{ rowId: string; structures?: any; table: string; values: any }>,
+        Array<{ rowId: string; table: string; values: any }>,
         Name
       >;
       preview: FunctionReference<
@@ -468,63 +487,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
-      pull: FunctionReference<
+      sync: FunctionReference<
         "query",
         "internal",
         {
-          rows: Array<{
-            disclosedFields?: Array<string>;
-            fields: any;
-            mergeFields: Array<string>;
-            mergeKinds: Array<"text" | "count" | "doc" | "set">;
-            rowId: string;
-            table: string;
-          }>;
-          runtime: {
-            contractId: "sha256:0d21f7ec27a9ed7ecad6300ece8f7ae201908cdd103492c97875d48709cb6a28";
-            moduleGraphHash: string;
-            schemaHash: string;
-          };
+          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
         },
-        {
-          changes: Array<
-            | {
-                fields: any;
-                lineage?: string;
-                op: "put";
-                plainHash: string;
-                rowId: string;
-                table: string;
-              }
-            | { op: "del"; plainHash: string; rowId: string; table: string }
-          >;
-          members: Array<{ rowId: string; table: string }>;
-          merge: Array<{
-            checkpoint?: {
-              bytes: number;
-              hash: string;
-              id: string;
-              throughCursor?: string;
-            };
-            field: string;
-            kind: "text" | "count" | "doc" | "set";
-            latestCursor?: string;
-            lazy?: true;
-            lineage: string;
-            recent?: {
-              after: string | null;
-              effects: Array<{
-                bytes: ArrayBuffer;
-                cursor: string;
-                effectId: string;
-                hash: string;
-                learned?: ArrayBuffer;
-              }>;
-            };
-            rowId: string;
-            table: string;
-          }>;
-        },
+        Array<{
+          fields: Array<{ field: string; lineage: string; moved: boolean }>;
+          rowId: string;
+          table: string;
+        }>,
         Name
       >;
       writer: FunctionReference<

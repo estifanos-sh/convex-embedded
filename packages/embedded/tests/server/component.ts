@@ -23,7 +23,7 @@ describe("the component answers every failure with a typed code", () => {
     for (let run = 0; run < 64; run += 1) {
       await host.edit(views, "count", (editor) => editor.add({ delta: 1n }));
     }
-    await host.folds();
+    await host.scheduled();
     // A read renders from the arena alone, so a page that no longer digests to its name breaks it.
     await host.convex.run(async (ctx) => {
       for (const page of await ctx.db.query("arenaPages").collect()) {

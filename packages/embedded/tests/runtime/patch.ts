@@ -322,6 +322,22 @@ const ROW = {
   anything: [],
 };
 
+/** The hosted row with the copy of every field `history` holds, as the field renders now. */
+const held = (history: History): Record<string, unknown> => {
+  const [current] = history.current({
+    rows: [
+      {
+        table: "docs",
+        rowId: HOSTED,
+        fields: Object.keys(KINDS),
+        shapes: { content: { kind: "text", marks: true } },
+      },
+    ],
+  });
+  const copies = Object.entries(current?.values ?? {}).filter(([, value]) => value !== undefined);
+  return { ...ROW, ...Object.fromEntries(copies) };
+};
+
 const effects = (ops: readonly CommitMergeWireOp[]): Effect[] =>
   ops.map((op) => ({
     effectId: op.effectId,
@@ -348,8 +364,9 @@ async function replay(
   const ctx = {
     auth: { getUserIdentity: async () => null },
     db: {
+      // The row keeps each collaborative field's rendered copy, as the deployment's does.
       get: async (_table: string, id?: string) =>
-        (id ?? _table) === HOSTED ? { ...ROW } : (inserted.get(id ?? _table) ?? null),
+        (id ?? _table) === HOSTED ? held(history) : (inserted.get(id ?? _table) ?? null),
       insert: async (table: string, value: Record<string, unknown>) => {
         const id = `${table}:${inserted.size + 2}`;
         inserted.set(id, { ...value, _id: id, _creationTime: 1 });

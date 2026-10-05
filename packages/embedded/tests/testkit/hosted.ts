@@ -1,14 +1,15 @@
 import { performance } from "node:perf_hooks";
-import type { FunctionArgs, FunctionReturnType, GenericMutationCtx } from "convex/server";
+import type { GenericMutationCtx } from "convex/server";
 import type { Infer } from "convex/values";
 import { convexTest, type TestConvex } from "convex-test";
 
-import { api, internal } from "../../src/component/_generated/api";
+import { api } from "../../src/component/_generated/api";
 import type { Id, TableNames } from "../../src/component/_generated/dataModel";
 import { Tree, type TreeRead } from "../../src/component/merge/tree";
 import { View } from "../../src/component/merge/view";
 import type { commitRequestValidator, mergeEffectValidator } from "../../src/component/model";
 import { Effects } from "../../src/component/merge/effect";
+import { Fields } from "../../src/component/merge/field";
 import { FieldEngine, rootKind } from "../../src/component/merge/engine";
 import schema from "../../src/component/schema";
 import type { DataModel } from "../../src/component/server";
@@ -27,7 +28,6 @@ export type Cost = {
   bytesWritten: number;
 };
 export type Address = { table: string; rowId: string; field: string };
-export type FoldWrite = FunctionArgs<typeof internal.protocol.foldWrite>;
 /** The replica a request names unless it names another. */
 const REPLICA = "0123456789abcdef0123456789abcdef";
 
@@ -226,7 +226,8 @@ export class Host {
     });
   }
 
-  async folds() {
+  /** Runs every scheduled function: state images and collection. */
+  async scheduled() {
     await this.#mirror();
     await this.convex.finishAllScheduledFunctions(() => {});
   }
@@ -242,85 +243,6 @@ export class Host {
       if (effect === null) throw new Error("effect missing");
       return Effects.encode(Effects.cursor(effect));
     });
-  }
-
-  /**
-   * Every fold execution due on the field, run as `protocol.fold` runs them until none is due,
-   * each measured under this host's limits.
-   */
-  async fold(
-    at: Address,
-    limit = Number.POSITIVE_INFINITY,
-  ): Promise<{ read: Cost; write: Cost }[]> {
-    const fieldId = await this.fieldId(at);
-    const executions: { read: Cost; write: Cost }[] = [];
-    while (executions.length < limit) {
-      const read = await this.#measured((ctx) =>
-        ctx.runQuery(internal.protocol.foldRead, { fieldId }),
-      );
-      const folded = read.result;
-      if (folded === null) return executions;
-      const args = await this.#folded(fieldId, folded);
-      const write = await this.#measured(async (ctx) =>
-        ctx.runMutation(internal.protocol.foldWrite, args),
-      );
-      if (!write.result) throw new Error("a fold was overtaken");
-      executions.push({ read: read.cost, write: write.cost });
-    }
-    return executions;
-  }
-
-  async #folded(
-    fieldId: Id<"fields">,
-    folded: NonNullable<FunctionReturnType<typeof internal.protocol.foldRead>>,
-  ) {
-    return {
-      fieldId,
-      throughCursor: folded.through,
-      supersedes: folded.supersedes,
-      bytes: folded.bytes,
-      effects: folded.effects,
-      clock: folded.clock,
-      nodes: folded.nodes,
-      arena: folded.arena,
-    };
-  }
-
-  /**
-   * Run the field's next fold execution and kill it inside its transaction once it has written
-   * everything, as a process dying before the commit would; false when none is due. Nothing a
-   * killed execution wrote commits.
-   */
-  async kill(at: Address): Promise<boolean> {
-    const fieldId = await this.fieldId(at);
-    const folded = await this.convex.run((ctx) =>
-      ctx.runQuery(internal.protocol.foldRead, { fieldId }),
-    );
-    if (folded === null) return false;
-    const args = await this.#folded(fieldId, folded);
-    const killed = "killed before its commit";
-    const outcome = await this.convex
-      .run(async (ctx) => {
-        await ctx.runMutation(internal.protocol.foldWrite, args);
-        throw new Error(killed);
-      })
-      .catch((error: unknown) => error);
-    if (!(outcome instanceof Error) || !outcome.message.includes(killed)) throw outcome;
-    return true;
-  }
-
-  /** The arguments of the field's next fold write, read as `protocol.fold` reads them. */
-  async next(at: Address): Promise<FoldWrite | undefined> {
-    const fieldId = await this.fieldId(at);
-    const folded = await this.convex.run((ctx) =>
-      ctx.runQuery(internal.protocol.foldRead, { fieldId }),
-    );
-    return folded === null ? undefined : await this.#folded(fieldId, folded);
-  }
-
-  /** Delivers one fold write; whether it wrote. */
-  async write(args: FoldWrite): Promise<boolean> {
-    return await this.convex.run((ctx) => ctx.runMutation(internal.protocol.foldWrite, args));
   }
 
   /** Every document of every component table, and every scheduled function, by table. */
@@ -374,7 +296,7 @@ export class Host {
         .take(1);
       return {
         root: checkpoint?.arena,
-        through: checkpoint?.throughCursor,
+        through: Fields.through(checkpoint),
         kind: (await ctx.db.get("fields", fieldId))?.kind ?? "doc",
       };
     });

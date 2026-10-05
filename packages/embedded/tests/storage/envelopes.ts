@@ -42,14 +42,15 @@ const refused = (input: Record<string, unknown>): boolean => {
 };
 
 const references = {
-  pull: protocol("pull"),
+  causalRead: protocol("causalRead"),
   checkpointRead: { name: "checkpoint" },
-  causalRead: { name: "causal" },
   replayWrite: { name: "replay" },
   progress: { name: "progress" },
 };
+/** The component's page read, which a history read is authorized through. */
+const pages = { read: { name: "pages" } };
 const embedded = defineEmbedded({
-  component: componentApi({ protocol: references }),
+  component: componentApi({ protocol: references, rows: pages }),
   schema: defineEmbeddedSchema({
     documents: replicatedTable({ owner: v.string(), title: v.string(), body: e.text() }),
     receipts: defineTable({ token: v.string() }),
@@ -88,7 +89,9 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       contractId: CURRENT_WIRE_CONTRACT_ID,
     };
     const owner = tc.draw(word());
-    const common = { runtime, functionName: "documents:list", args: { owner } };
+    const holder = tc.draw(nonzero());
+    const pageId = `pages:${tc.draw(word())}`;
+    const common = { runtime, replicaId: holder, epoch: 0, pageId };
     const row = `documents:${tc.draw(word())}`;
     const cursor = tc.draw(gs.oneOf(gs.just(null), word()));
     const entry = (count: number) =>
@@ -125,10 +128,27 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       runQuery: async (reference: unknown) => {
         if (reference === references.checkpointRead) return checkpointPage;
         if (reference === references.causalRead) return causalPage;
+        // The page the replica holds, which the read runs again to authorize it.
+        if (reference === pages.read)
+          return [
+            {
+              _id: pageId,
+              _creationTime: 1,
+              replicaId: holder,
+              epoch: 0,
+              query: "documents:list",
+              args: { owner },
+              cursor: null,
+              endCursor: null,
+              members: [{ table: "documents", id: row, hash: "hash" }],
+              dirty: false,
+            },
+          ];
         return {
           embeddedResult: "eligible",
-          installation: "components/embedded/protocol:pull",
+          installation: "components/embedded/protocol:causalRead",
           result: { latest: null, total: tc.draw(safe()) },
+          reads: [],
           rows: [
             {
               table: "documents",
@@ -176,7 +196,7 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
     );
     await answered(
       "causal",
-      pull(queryContext, request({ request: "causal", ...common, ...place })),
+      pull(queryContext, request({ request: "causal", ...common, reads: [place] })),
     );
 
     const size = tc.draw(safe());

@@ -1,14 +1,31 @@
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
+import type { Value } from "convex/values";
 
+import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
+import { rich } from "../merge/shape";
+import { SYNC_FIELD, decodeSync, type Sync } from "../schema/sync";
 import type { Installation } from "./installation";
 
 /** A field an edit or insert reached, with the text it starts as when an insert seeds it. */
 type Edited = { table: string; rowId: string; field: string; value?: unknown };
+/** A row this mutation inserted, with the id the replica that inserted it offline minted. */
+type Inserted = { table: string; rowId: string; lineage?: string | undefined };
+type Row = {
+  table: string;
+  rowId: string;
+  /** The collaborative fields whose sync state the row rewrites. */
+  fields: Set<string>;
+  /** Those of them a group moved, whose rendered value the row keeps. */
+  stored: Set<string>;
+  lineage?: string;
+};
+type Synced = { field: string; lineage: string; moved: boolean };
 
 /**
- * The plain copy of a collaborative text that a search index searches, kept in its app row so
- * Convex's own search index covers it: each edit that lands rewrites it with the rendered text, in
- * the mutation's transaction.
+ * The rendered value of every collaborative field and the sync state of its row, kept in its app
+ * row: each group that lands rewrites them in the mutation's transaction, so a hosted read and a
+ * page answer read the row they read anyway and nothing per field, and a searched text is covered
+ * by Convex's own index.
  */
 export class Mirror {
   constructor(
@@ -16,40 +33,127 @@ export class Mirror {
     private readonly installation: Installation,
   ) {}
 
-  /** Rewrites the copy of every edited text a search index of its table searches. */
-  async write(edited: Iterable<Edited>): Promise<void> {
-    const rows = new Map<string, Edited & { fields: string[] }>();
-    for (const at of edited) {
-      if (this.installation.mirrored.get(at.table)?.has(at.field) !== true) continue;
-      if (typeof at.value === "string") {
-        const id = this.ctx.db.normalizeId(at.table, at.rowId);
-        if (id !== null) await this.ctx.db.patch(id, { [at.field]: at.value });
-        continue;
-      }
-      const key = `${at.table}\u0000${at.rowId}`;
-      const row = rows.get(key) ?? {
-        table: at.table,
-        rowId: at.rowId,
-        field: at.field,
-        fields: [],
+  /** Rewrites the copy and sync state of every field `edited` reached and every row inserted. */
+  async write(edited: Iterable<Edited>, inserted: Iterable<Inserted> = []): Promise<void> {
+    const rows = new Map<string, Row>();
+    const row = (table: string, rowId: string) => {
+      const key = `${table}\u0000${rowId}`;
+      const held = rows.get(key) ?? {
+        table,
+        rowId,
+        fields: new Set<string>(),
+        stored: new Set<string>(),
       };
-      if (!row.fields.includes(at.field)) row.fields.push(at.field);
-      rows.set(key, row);
+      rows.set(key, held);
+      return held;
+    };
+    for (const at of edited) {
+      if (this.installation.mergeFields.get(at.table)?.has(at.field) !== true) continue;
+      const held = row(at.table, at.rowId);
+      held.fields.add(at.field);
+      held.stored.add(at.field);
+    }
+    // An inserted row's fields all sync under the lineage its insert gave them, written or not.
+    for (const at of inserted) {
+      const merge = this.installation.mergeFields.get(at.table);
+      const lineage = at.lineage !== undefined && at.lineage !== at.rowId ? at.lineage : undefined;
+      if (lineage === undefined && (merge === undefined || merge.size === 0)) continue;
+      const held = row(at.table, at.rowId);
+      for (const field of merge?.keys() ?? []) held.fields.add(field);
+      if (lineage !== undefined) held.lineage = lineage;
     }
     if (rows.size === 0) return;
-    const rendered = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
-      rows: [...rows.values()].map(({ table, rowId, fields }) => ({ table, rowId, fields })),
-    });
-    for (const { table, rowId, values } of rendered) {
-      const id = this.ctx.db.normalizeId(table, rowId);
-      if (id === null || (await this.ctx.db.get(id)) === null) continue;
-      const fields = rows.get(`${table}\u0000${rowId}`)?.fields ?? [];
-      const patch: Record<string, string> = {};
-      for (const field of fields) {
-        const value: unknown = (values as Record<string, unknown>)[field];
-        if (typeof value === "string") patch[field] = value;
+    const reached = [...rows.values()];
+    const values = await this.#render(reached);
+    const synced = new Map<string, readonly Synced[]>();
+    for (const batch of Mirror.#batches(reached, (at) => at.fields.size)) {
+      const read = await this.ctx.runQuery(this.installation.component.protocol.sync, {
+        rows: batch.map(({ table, rowId, fields }) => ({ table, rowId, fields: [...fields] })),
+      });
+      for (const each of read) synced.set(`${each.table}\u0000${each.rowId}`, each.fields);
+    }
+    for (const at of reached) {
+      const key = `${at.table}\u0000${at.rowId}`;
+      const id = this.ctx.db.normalizeId(at.table, at.rowId);
+      const current = id === null ? null : await this.ctx.db.get(id);
+      if (id === null || current === null) continue;
+      const patch: Record<string, Value> = {};
+      const rendered = values.get(key) ?? {};
+      for (const field of at.stored) {
+        const value = rendered[field];
+        if (value !== undefined) patch[field] = value;
       }
+      patch[SYNC_FIELD] = this.#sync(decodeSync(current[SYNC_FIELD]), at, synced.get(key));
       await this.ctx.db.patch(id, patch);
     }
+  }
+
+  /** The rendered value of each field a row's groups moved, read in bounded batches. */
+  async #render(reached: readonly Row[]): Promise<Map<string, Record<string, Value>>> {
+    const values = new Map<string, Record<string, Value>>();
+    const stored = reached.filter((at) => at.stored.size > 0);
+    for (const batch of Mirror.#batches(stored, (at) => at.stored.size)) {
+      const rendered = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
+        rows: batch.map(({ table, rowId, stored: fields }) => ({
+          table,
+          rowId,
+          fields: [...fields],
+          ...this.#shapes(table, [...fields]),
+        })),
+      });
+      for (const each of rendered) values.set(`${each.table}\u0000${each.rowId}`, each.values);
+    }
+    return values;
+  }
+
+  /** Rows in batches the component reads at once: its row bound, and its field bound per row. */
+  static *#batches(rows: readonly Row[], width: (row: Row) => number): Generator<Row[]> {
+    let batch: Row[] = [];
+    let fields = 0;
+    for (const at of rows) {
+      if (
+        batch.length > 0 &&
+        (batch.length === MAX_MATERIALIZE_ROWS || fields + width(at) > MAX_MATERIALIZE_FIELDS)
+      ) {
+        yield batch;
+        batch = [];
+        fields = 0;
+      }
+      batch.push(at);
+      fields += width(at);
+    }
+    if (batch.length > 0) yield batch;
+  }
+
+  /** The row's sync state with each field `moved` names at this commit, and its lineage. */
+  #sync(previous: Sync | undefined, at: Row, fields: readonly Synced[] = []): Sync {
+    const entries = new Map((previous?.fields ?? []).map((entry) => [entry.field, entry]));
+    for (const { field, lineage, moved } of fields) {
+      const cursor = moved ? this.ctx.db.vars.commitTs : entries.get(field)?.cursor;
+      entries.set(field, { field, lineage, ...(cursor === undefined ? {} : { cursor }) });
+    }
+    const lineage = at.lineage ?? previous?.lineage;
+    return {
+      ...(lineage === undefined ? {} : { lineage }),
+      fields: [...entries.values()].sort((left, right) =>
+        left.field < right.field ? -1 : left.field > right.field ? 1 : 0,
+      ),
+    };
+  }
+
+  /** The shapes a rich text or a document with rich parts renders by. */
+  #shapes(table: string, fields: readonly string[]) {
+    const merge = this.installation.mergeFields.get(table);
+    const shapes = Object.fromEntries(
+      fields.flatMap((field): [string, unknown][] => {
+        const definition = merge?.get(field);
+        if (definition?.kind === "doc" && rich(definition.shape))
+          return [[field, definition.shape]];
+        if (definition?.kind === "text" && definition.marks === true)
+          return [[field, { kind: "text", marks: true }]];
+        return [];
+      }),
+    );
+    return Object.keys(shapes).length > 0 ? { shapes } : {};
   }
 }

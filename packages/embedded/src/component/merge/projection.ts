@@ -8,7 +8,7 @@ import { Finding, Tree } from "./tree";
 
 /**
  * A text field's rendered text without its history: the order its newest checkpoint's arena keeps,
- * with the tail that checkpoint has not folded applied on top in memory. A splice reads the pages
+ * with any frames a cut adds applied on top in memory. A splice reads the pages
  * on the paths to the scalars it names, and the text reads the pages holding what renders; neither
  * reads a hidden scalar's page unless one shares it.
  *
@@ -36,9 +36,10 @@ export class Projection {
       throw error;
     }
     const arenas = new Arena(ctx);
-    const values = arenas.lookup(field._id, tail.checkpoint?.arena.values ?? Tree.empty);
+    const stood = tail.stood?.root ?? tail.checkpoint?.arena;
+    const values = arenas.lookup(field._id, stood?.values ?? Tree.empty, tail.stood?.cursor);
     await values.load(tail.frames.flatMap(({ group }) => group.operations.flatMap(Order.reads)));
-    const order = arenas.order(field._id, values);
+    const order = arenas.order(field._id, values, tail.stood?.cursor);
     const applied = await Projection.#read(async () => {
       for (const { group } of tail.frames) {
         const height = tail.heights.get(group.id);

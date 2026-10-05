@@ -34,7 +34,13 @@ def declared(bounds: tuple[int, int, int]) -> Declaration:
     data: dict[str, Any] = {
         "surface": {"endpoints": {"page": "p", "pull": "l", "push": "s", "upload": "u"}},
         "checkpoint": {"chunkBytes": chunk, "maxBytes": most},
-        "requests": {"pageRows": chunk, "pageBatch": most, "inboxPages": pages, "reasonChars": 1},
+        "requests": {
+            "pageRows": chunk,
+            "pageBatch": most,
+            "inboxPages": pages,
+            "historyFields": 1,
+            "reasonChars": 1,
+        },
     }
     return Declaration(data)
 

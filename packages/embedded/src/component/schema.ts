@@ -291,33 +291,18 @@ export default defineSchema({
     body: v.bytes(),
   }).index("by_fieldid_and_key", ["fieldId", "key"]),
 
-  /**
-   * How much log a field has appended, effects and bytes, counted by the push that appends it, and
-   * how much its newest checkpoint folded, recorded by the fold that writes it: the difference is
-   * the unfolded tail a push bounds, read off this one row.
-   */
-  tails: defineTable({
-    fieldId: v.id("fields"),
-    effects: v.number(),
-    bytes: v.number(),
-    foldedEffects: v.number(),
-    foldedBytes: v.number(),
-  }).index("by_fieldid", ["fieldId"]),
-
   checkpoints: defineTable({
     fieldId: v.id("fields"),
-    throughCursor: v.int64().optional(),
-    /** The bytes of log folded through this checkpoint, which decide when an image is due. */
+    throughCursor: v.optional(v.commitTs()),
+    /** The bytes of log applied through this checkpoint, which decide when an image is due. */
     bytes: v.number(),
-    /** The effects of log folded through this checkpoint, as `tails` counts them appended. */
-    effects: v.optional(v.number()),
-    /** The clock the folds held over the log, restored instead of re-deriving every root. */
+    /** The clock of the groups applied, restored instead of re-deriving every root. */
     clock: v.bytes(),
     /** The field's arena as of this checkpoint: the digest of each tree's directory. */
     arena: arenaValidator,
     /**
      * The newest state image of the field at or before this checkpoint, carried forward by every
-     * fold until a newer one is written: what a replica pulling the field installs instead of its
+     * push until a newer one is written: what a replica pulling the field installs instead of its
      * history. `through` is the image's cut in the log, and `logBytes` the checkpoint's size when
      * it was written, which decides when the next is due.
      */
@@ -356,10 +341,10 @@ export default defineSchema({
   ]),
   /**
    * The C2 arena's pages, per field: each tree's leaves keyed by position, and under `root` its
-   * directories and causal page. Rewritten in place by the fold.
+   * directories and causal page.
    */
   /**
-   * One version of an arena page: written at `since` and, once a later fold or push rewrote or
+   * One version of an arena page: written at `since` and, once a later push rewrote or
    * dropped it, superseded at `until`. The versions live at a cursor are the arena of the root
    * recorded there, so every retained root reads with the same code as the live one.
    */
@@ -373,7 +358,7 @@ export default defineSchema({
   }).index("by_fieldid_and_tree_and_until_and_position", ["fieldId", "tree", "until", "position"]),
 
   /**
-   * The arena root each fold or push published: `cursor` the commit that published it, which the
+   * The arena root each push published: `cursor` the commit that published it, which the
    * page versions live then are read at, and `through` the log it holds. Kept back to the newest
    * image cut, as the log is.
    */

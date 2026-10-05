@@ -97,9 +97,15 @@ export class Pages<Item> {
     const seen = new Set<string>();
     const results: Item[] = [];
     let error: unknown;
+    // As Convex's `usePaginatedQuery`: the pages in order up to the first still loading.
+    let loading = false;
     for (const page of this.#pages) {
       error ??= page.error;
-      for (const item of page.result?.page ?? []) {
+      if (page.result === undefined) {
+        loading = true;
+        break;
+      }
+      for (const item of page.result.page) {
         const key = this.key(item);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -111,7 +117,7 @@ export class Pages<Item> {
     const status: PagesStatus =
       first === undefined
         ? "LoadingFirstPage"
-        : last === undefined
+        : loading || last === undefined
           ? "LoadingMore"
           : last.isDone
             ? "Exhausted"

@@ -104,6 +104,6 @@ export async function grow(host: Host, typist: Typist, count: number) {
     }
     const pushed = await host.push(effects);
     expect(pushed.result.outcome).toBe("applied");
-    await host.folds();
+    await host.scheduled();
   }
 }

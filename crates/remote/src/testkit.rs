@@ -90,8 +90,13 @@ fn refusal(error: crate::RemoteError) -> String {
 
 fn request(kind: &str, input: &JsonValue) -> Result<JsonValue, String> {
     let error = refusal;
-    let function = || text(input, "functionName");
-    let pull_args = || field(input, "args");
+    let held_by = || -> Result<pull::HeldBy<'_>, String> {
+        Ok(pull::HeldBy {
+            replica_id: text(input, "replicaId")?,
+            epoch: integer(input, "epoch")?,
+            page_id: text(input, "pageId")?,
+        })
+    };
     let cursor = || input.get("cursor").and_then(JsonValue::as_str);
     Ok(match kind {
         "identity" => {
@@ -106,8 +111,7 @@ fn request(kind: &str, input: &JsonValue) -> Result<JsonValue, String> {
         "checkpoint" => args(
             pull::checkpoint_args(
                 &runtime(input)?,
-                function()?,
-                pull_args()?,
+                held_by()?,
                 text(input, "table")?,
                 text(input, "rowId")?,
                 text(input, "field")?,
@@ -116,18 +120,23 @@ fn request(kind: &str, input: &JsonValue) -> Result<JsonValue, String> {
             )
             .map_err(error)?,
         ),
-        "causal" => args(
-            pull::causal_args(
-                &runtime(input)?,
-                function()?,
-                pull_args()?,
-                text(input, "table")?,
-                text(input, "rowId")?,
-                text(input, "field")?,
-                cursor(),
-            )
-            .map_err(error)?,
-        ),
+        "causal" => {
+            let named = field(input, "reads")?
+                .as_array()
+                .ok_or("reads is not an array")?;
+            let reads = named
+                .iter()
+                .map(|read| {
+                    Ok(pull::CausalRead {
+                        table: text(read, "table")?,
+                        row_id: text(read, "rowId")?,
+                        field: text(read, "field")?,
+                        cursor: read.get("cursor").and_then(JsonValue::as_str),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            args(pull::causal_args(&runtime(input)?, held_by()?, &reads).map_err(error)?)
+        }
         "progress" => args(
             replica(input)?
                 .progress(integer(input, "consumedSeq")?, &runtime(input)?)
@@ -179,7 +188,7 @@ fn response(kind: &str, input: &JsonValue) -> Result<(), String> {
             pull::CheckpointPage::decode(value(input)?).map_err(error)?;
         }
         "causal" => {
-            pull::CausalPage::decode(value(input)?).map_err(error)?;
+            pull::CausalAnswer::decode_batch(value(input)?).map_err(error)?;
         }
         "push" => {
             PushResponse::decode(&value(input)?).map_err(error)?;

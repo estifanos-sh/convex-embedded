@@ -71,7 +71,7 @@ async function grown(rounds: number) {
       pushes.push(step.effect);
       step.commit();
     }
-    await host.folds();
+    await host.scheduled();
   }
   return { host, at, typist, pushes };
 }
@@ -89,9 +89,9 @@ async function counted(rounds: number) {
   const at: Address = { table: "documents", rowId: "documents:count", field: "views" };
   for (let round = 0; round < rounds; round += 1) {
     for (const delta of [1n, -1n]) await host.edit(at, "count", (editor) => editor.add({ delta }));
-    if (round % 16 === 15) await host.folds();
+    if (round % 16 === 15) await host.scheduled();
   }
-  await host.folds();
+  await host.scheduled();
   return { host, at };
 }
 
@@ -123,14 +123,15 @@ test("the stored log stays within the image floor beside 1x and 10x the history,
 });
 
 /**
- * A replica that reads the log from below what collection took is told `stale`, and installs the
- * image; from the floor on, the log reads whole.
+ * A replica that reads the log from below what collection took is told `stale`, offered the
+ * image it installs instead; from the floor on, the log reads whole.
  */
 test("a causal read from below the collected log is stale", async () => {
   const { host, at } = await grown(400);
   const causal = (cursor: string | null) =>
     host.convex.query(api.protocol.causalRead, { ...at, cursor });
-  expect(await causal(null)).toEqual({ kind: "stale" });
+  const stale = await causal(null);
+  expect(stale).toMatchObject({ kind: "stale", checkpoint: { id: expect.any(String) } });
   const floor = await host.convex.run(async (ctx) => {
     const fieldId = await host.fieldIdIn(ctx, at);
     return (
@@ -141,7 +142,7 @@ test("a causal read from below the collected log is stale", async () => {
     )?.through;
   });
   if (floor === undefined) throw new Error("nothing was collected");
-  expect(await causal(Effects.encode(floor - 1n))).toEqual({ kind: "stale" });
+  expect(await causal(Effects.encode(floor - 1n))).toEqual(stale);
   const from = await causal(Effects.encode(floor));
   expect("kind" in from).toBe(false);
 });
@@ -176,9 +177,9 @@ test("an actor stays bound to its field after its effects were collected", async
     const step = await typist.splice(typist.length, 0, "x");
     expect((await host.push([step.effect])).result.outcome).toBe("applied");
     step.commit();
-    if (round % 16 === 15) await host.folds();
+    if (round % 16 === 15) await host.scheduled();
   }
-  await host.folds();
+  await host.scheduled();
   const held = await host.convex.run(async (ctx) => {
     const fieldId = await host.fieldIdIn(ctx, at);
     const effects = await ctx.db

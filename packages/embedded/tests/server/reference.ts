@@ -3,7 +3,6 @@ import { expect, test } from "vitest";
 import { api } from "../../src/component/_generated/api";
 import { Fields } from "../../src/component/merge/field";
 
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { bytesHash } from "../../src/lib/hash";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
@@ -140,7 +139,7 @@ test("an offline creator's provisional key stays canonical when its insert push 
   );
 });
 
-test("a pull discloses a replica-inserted row's canonical key for a field with no history", async () => {
+test("a replica-inserted row's field with no history syncs under its canonical key", async () => {
   const host = new Host();
   const created: Address = { table: "documents", rowId: "documents:fresh", field: "body" };
   const other: Address = { table: "documents", rowId: "documents:server", field: "body" };
@@ -157,19 +156,8 @@ test("a pull discloses a replica-inserted row's canonical key for a field with n
       },
     }),
   );
-  const pulled = await host.convex.query(api.protocol.pull, {
-    runtime: {
-      schemaHash: "schema",
-      moduleGraphHash: "modules",
-      contractId: CURRENT_WIRE_CONTRACT_ID,
-    },
-    rows: [created, other].map(({ table, rowId }) => ({
-      table,
-      rowId,
-      fields: {},
-      mergeFields: ["body"],
-      mergeKinds: ["text" as const],
-    })),
+  const synced = await host.convex.query(api.protocol.sync, {
+    rows: [created, other].map(({ table, rowId, field }) => ({ table, rowId, fields: [field] })),
   });
   const identity = await identityKeyOf(null);
   const provisional = await provisionalKey(
@@ -179,11 +167,24 @@ test("a pull discloses a replica-inserted row's canonical key for a field with n
     created.table,
     created.field,
   );
-  expect(pulled.merge).toEqual([
+  expect(synced).toEqual([
     {
-      ...created,
-      kind: "text",
-      lineage: await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
+      table: created.table,
+      rowId: created.rowId,
+      fields: [
+        {
+          field: "body",
+          lineage: await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
+          moved: false,
+        },
+      ],
+    },
+    {
+      table: other.table,
+      rowId: other.rowId,
+      fields: [
+        { field: "body", lineage: await lineageKey({ kind: "final", ...other }), moved: false },
+      ],
     },
   ]);
 });

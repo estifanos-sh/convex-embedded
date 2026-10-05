@@ -270,23 +270,6 @@ export class Order {
   }
 
   /**
-   * The order units `operation` touches: a scalar its retraction or mark names, or a run its
-   * insertion places; one for any other operation.
-   */
-  static work(this: void, operation: Operation): number {
-    switch (operation.type) {
-      case "textInsert":
-        return Math.max(1, Math.ceil(Array.from(operation.text).length / CHUNK));
-      case "textRetract":
-      case "textMarkAssign":
-      case "textMarkRetract":
-        return Math.max(1, operation.scalarIds.length);
-      default:
-        return 1;
-    }
-  }
-
-  /**
    * The values entries folding `operation` reads before it learns anything from the order: its
    * container's top, the place and element of what it anchors after or names, and a mark's own
    * entry.

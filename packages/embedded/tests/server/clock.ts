@@ -11,10 +11,10 @@ vi.setConfig({ testTimeout: 1_800_000 });
 const actor = (index: number) => (index + 1).toString(16).padStart(32, "0");
 
 /**
- * A count of `writers` writers, one group each, folded whole; then `slice` of its writers' groups,
- * folded, measured.
+ * A count of `writers` writers, one group each; then `slice` of its writers' groups, each push
+ * measured and summed.
  */
-async function folded(writers: number, slice: number): Promise<Cost> {
+async function pushed(writers: number, slice: number): Promise<Cost> {
   const at: Address = { table: "documents", rowId: `documents:clock-${writers}`, field: "body" };
   const host = new Host();
   const typists = Array.from(
@@ -24,42 +24,43 @@ async function folded(writers: number, slice: number): Promise<Cost> {
   for (const typist of typists) {
     await typist.push(host, () => [{ type: "countAdd", address: null, delta: 1n }]);
   }
-  await host.fold(at);
+  const spent: Cost = {
+    queries: 0,
+    documentsRead: 0,
+    bytesRead: 0,
+    documentsWritten: 0,
+    bytesWritten: 0,
+  };
   for (let index = 0; index < slice; index += 1) {
     const typist = typists[(index * 37) % writers];
     if (typist === undefined) throw new Error("no writer");
-    await typist.push(host, () => [{ type: "countAdd", address: null, delta: -1n }]);
+    const { cost } = await typist.push(host, () => [
+      { type: "countAdd", address: null, delta: -1n },
+    ]);
+    for (const key of Object.keys(spent) as (keyof Cost)[]) spent[key] += cost[key];
   }
-  const [fold] = await host.fold(at);
-  if (fold === undefined) throw new Error("the slice did not fold");
-  return {
-    queries: fold.read.queries + fold.write.queries,
-    documentsRead: fold.read.documentsRead + fold.write.documentsRead,
-    bytesRead: fold.read.bytesRead + fold.write.bytesRead,
-    documentsWritten: fold.write.documentsWritten,
-    bytesWritten: fold.write.bytesWritten,
-  };
+  return spent;
 }
 
 /**
  * A field's clock is a trie filed in pages of the branches that split in one span of actor bits:
- * placing a group opens and rewrites the pages on its actor's path alone. So one group costs a log
- * factor of the field's writers, and a slice of groups no more than that many groups each, never
- * the clock's size. Measured on a count, whose state is one sum whatever its writers, at 1x and
+ * a push places its group by opening and rewriting the pages on its actor's path alone. So one
+ * push costs a log factor of the field's writers, and a run of pushes no more than that each,
+ * never the clock's size. Measured on a count, whose state is one sum whatever its writers, at 1x and
  * 10x writers up to the witness change bound.
  */
-test("a fold places its groups on the field's clock at a log factor of its writers", async () => {
+test("a push places its group on the field's clock at a log factor of its writers", async () => {
   vi.useFakeTimers();
   await hegel.testAsync(async (tc) => {
-    // A fold takes a tail of at least four effects, so four is the smallest slice measured.
     const slice = tc.draw(gs.integers({ minValue: 8, maxValue: 32 }));
-    const one = await folded(96, 4);
-    const ten = await folded(960, 4);
-    const many = await folded(960, slice);
+    const one = await pushed(96, 4);
+    const ten = await pushed(960, 4);
+    const many = await pushed(960, slice);
     console.log(JSON.stringify({ slice, one, ten, many }));
     for (const key of ["queries", "bytesRead", "bytesWritten"] as const) {
       expect(ten[key], key).toBeLessThanOrEqual(2 * one[key]);
-      expect(many[key], key).toBeLessThanOrEqual((slice / 4) * ten[key]);
+      // Each push of the run costs what one of the four did, its path a page deeper at most.
+      expect(many[key], key).toBeLessThanOrEqual((slice / 4) * ten[key] * 1.25);
     }
   }, settings(2));
   vi.useRealTimers();

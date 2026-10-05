@@ -31,7 +31,7 @@ async function add(host: Host) {
 /** A field folded twice, so it holds a superseded checkpoint beside its latest. */
 async function folded(host: Host) {
   for (let run = 0; run < 64; run += 1) await add(host);
-  await host.folds();
+  await host.scheduled();
 }
 
 async function checkpoints(host: Host) {
@@ -80,7 +80,7 @@ describe("history retention", () => {
   test("a device reading a replaced state image is told stale, deterministically", async () => {
     const host = new Host();
     for (let run = 0; run < 32; run += 1) await add(host);
-    await host.folds();
+    await host.scheduled();
     const [first] = await checkpoints(host);
     const image = first?.image;
     if (image === undefined) throw new Error("no first checkpoint image");
@@ -88,7 +88,7 @@ describe("history retention", () => {
     for (let run = 32; run < 4_096; run += 1) {
       await add(host);
       if (run % 32 !== 31) continue;
-      await host.folds();
+      await host.scheduled();
       const [latest] = (await checkpoints(host)).toReversed();
       if (latest?.image !== undefined && latest.image !== image) break;
     }
@@ -127,11 +127,11 @@ describe("scheduled collection and orphan blobs", () => {
     await folded(host);
     const held = await hold(host, "export");
     await add(host);
-    await host.folds();
+    await host.scheduled();
     await host.convex.mutation(internal.protocol.release, { holdId: held });
     const fieldId = await host.fieldId(views);
     await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 1 });
-    await host.folds();
+    await host.scheduled();
     expect(await checkpoints(host)).toHaveLength(1);
     expect(await rows(host, "effects")).toBeLessThan(65);
     expect(await rows(host, "groups")).toBe(65);
@@ -146,7 +146,7 @@ describe("scheduled collection and orphan blobs", () => {
     await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
     await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
     expect((await scheduled(host)) - before).toBe(1);
-    await host.folds();
+    await host.scheduled();
     expect(await passes(host)).toBe(0);
   });
 
@@ -155,9 +155,9 @@ describe("scheduled collection and orphan blobs", () => {
     await folded(host);
     const held = await hold(host, "export");
     await add(host);
-    await host.folds();
+    await host.scheduled();
     await host.convex.mutation(internal.protocol.release, { holdId: held });
-    await host.folds();
+    await host.scheduled();
     expect(await checkpoints(host)).toHaveLength(1);
   });
 
@@ -179,7 +179,7 @@ describe("scheduled collection and orphan blobs", () => {
     const before = await blobs(host);
     const fieldId = await host.fieldId(views);
     await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
-    await host.folds();
+    await host.scheduled();
     expect((await blobs(host)).blobs).toBeLessThanOrEqual(before.blobs - orphaned);
     expect(await host.convex.run(async (ctx) => await ctx.db.query("sweeps").collect())).toEqual(
       [],
@@ -288,9 +288,9 @@ describe("collection passes and orphan sweeps as they scale", () => {
         for (let run = 0; run < adds; run += 1) {
           const delta = BigInt(deltas[run % deltas.length] ?? 1);
           await host.edit(views, "count", (editor) => editor.add({ delta }));
-          if (run % 64 === 63) await host.folds();
+          if (run % 64 === 63) await host.scheduled();
         }
-        await host.folds();
+        await host.scheduled();
         const fieldId = await host.fieldId(views);
         // The pass's own reschedules stay queued, so each step is measured as it runs here.
         vi.useFakeTimers();

@@ -65,7 +65,6 @@ test.each(KINDS)(
       const host = new Host();
       const workload = new Workload(at, kind, tc.draw(gs.integers({ minValue: 1, maxValue: 3 })));
       await workload.seed(host, tc.draw(gs.integers({ minValue: 128, maxValue: 256 })));
-      await host.fold(at);
       const fieldId = await host.fieldId(at);
       const seen = new Map<bigint, Pages>();
       const remember = async () => {
@@ -76,7 +75,6 @@ test.each(KINDS)(
       const rounds = tc.draw(gs.integers({ minValue: 1, maxValue: 6 }));
       for (let round = 0; round < rounds; round += 1) {
         await workload.tail(host, tc, tc.draw(gs.integers({ minValue: 1, maxValue: 64 })), 4);
-        await host.fold(at);
         await remember();
       }
       for (const [cursor, held] of seen) expect(await pages(host, fieldId, cursor)).toEqual(held);
@@ -97,13 +95,11 @@ test("collection keeps every root back to the image floor, and the versions they
     const host = new Host();
     const workload = new Workload(at, "map");
     await workload.seed(host, 512);
-    await host.fold(at);
     const fieldId = await host.fieldId(at);
     const image = () => host.convex.mutation(internal.protocol.image, { fieldId });
     await image();
     for (let round = 0; round < 12; round += 1) {
       await workload.tail(host, tc, 256, 8);
-      await host.fold(at);
       await image();
     }
     const before = await roots(host, fieldId);
@@ -146,13 +142,11 @@ test("a root reads at the cost of what changed since, beside 1x and 10x the hist
       await workload.seed(host, 256);
       for (let round = 0; round < 4 * scale; round += 1) {
         await workload.tail(host, tc, 64, 4);
-        await host.fold(at);
       }
       const fieldId = await host.fieldId(at);
       const root = (await roots(host, fieldId)).at(-1);
       if (root === undefined) throw new Error("no root");
       await workload.tail(host, tc, 64, 4);
-      await host.fold(at);
       const read = await host.measure(async (ctx) => {
         const lookup = new Arena(ctx).at(fieldId, "values", root.cursor);
         return (await lookup([["/", "/"]])).size;
@@ -163,5 +157,46 @@ test("a root reads at the cost of what changed since, beside 1x and 10x the hist
     const [small, large] = spent;
     expect(large).toBeLessThanOrEqual(2 * (small ?? 0));
   }, settings(1));
+  vi.useRealTimers();
+});
+
+/**
+ * A collection slice reads what it deletes and a constant, never the history it keeps: the same
+ * slice beside 1x and 10x the history the field holds.
+ */
+test("a collection slice reads what it deletes, flat beside 1x and 10x the history kept", async () => {
+  vi.useFakeTimers();
+  await hegel.testAsync(async (tc) => {
+    const limit = tc.draw(gs.sampledFrom([4, 8]));
+    const slices: { deleted: number; read: number; queries: number }[] = [];
+    for (const scale of [1, 10]) {
+      const at: Address = { table: "projects", rowId: `projects:slice-${scale}`, field: "board" };
+      const host = new Host();
+      const workload = new Workload(at, "map");
+      await workload.seed(host, 64 * scale);
+      const fieldId = await host.fieldId(at);
+      const image = () => host.convex.mutation(internal.protocol.image, { fieldId });
+      await image();
+      for (let round = 0; round < 4; round += 1) {
+        await workload.tail(host, tc, 128, 8);
+        await image();
+      }
+      const { result, cost } = await host.measure((ctx) =>
+        ctx.runMutation(internal.protocol.collect, { fieldId, limit }),
+      );
+      slices.push({
+        deleted: result.deleted,
+        read: cost.documentsRead,
+        queries: cost.queries,
+      });
+    }
+    console.log(JSON.stringify({ limit, slices }));
+    const [one, ten] = slices;
+    if (one === undefined || ten === undefined) throw new Error("missing measurement");
+    // Each scale has more to collect than one slice takes: both delete exactly `limit`.
+    expect([one.deleted, ten.deleted]).toEqual([limit, limit]);
+    expect(ten.read).toBeLessThanOrEqual(one.read + 4);
+    expect(ten.queries).toBeLessThanOrEqual(one.queries + 4);
+  }, settings(2));
   vi.useRealTimers();
 });

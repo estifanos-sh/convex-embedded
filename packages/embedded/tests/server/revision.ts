@@ -16,7 +16,7 @@ async function added(host: Host, runs: number) {
   for (let run = 0; run < runs; run += 1) {
     await host.edit(views, "count", (editor) => editor.add({ delta: 1n }));
   }
-  await host.folds();
+  await host.scheduled();
 }
 
 describe("revisions", () => {
@@ -36,7 +36,7 @@ describe("revisions", () => {
           await host.edit(views, "count", (editor) => editor.add({ delta }));
           await host.edit(views, "count", (editor) => editor.add({ delta: -delta }));
         }
-        await host.folds();
+        await host.scheduled();
         const value = { owner, views: 0 };
         const saved = await host.measure((ctx) =>
           ctx.runMutation(api.rev.create, { ...row, value, deleted: false }),
