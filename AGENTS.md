@@ -859,8 +859,7 @@ in place at the pin, so pages tile whatever order their loads and the first comp
 in (`tests/runtime/pages.ts`, "a page chained from a provisional end"). The device sends its
 pin with the page's subscription, the deployment's page ends there too, and a pin that moves
 reopens the page in place without a row leaving the store. A page member the device holds no id mapping for is a row to adopt, never
-a desync: the device lands the row the page carries under a mapping again; a page the store refuses even after one whole re-read holds its
-query refused, reported once, and is never reopened on every turn (`crates/remote/tests/driver/rows.rs`). No run of a page's query asks for more
+a desync: the device lands the row the page carries under a mapping again; no refusal is a resting state: a page the deployment refuses, or the store refuses even after one whole re-read, has its refusal reported once and is asked again, each wait twice the last up to 30 s, until it lands, never on every turn (`crates/remote/tests/driver/rows.rs`). No run of a page's query asks for more
 rows than the device asked for. A row in the store is replaced only by a version read at
 a later snapshot: a page's rows carry the snapshot they were read at (the transition or mutation
 response that answered them), never one the turn reached afterwards, so an older page staged after

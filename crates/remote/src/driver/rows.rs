@@ -174,6 +174,17 @@ impl Standing {
     }
 }
 
+/// What falls due: a refused page read again, or a failed entry opened again.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Retry {
+    Page(String),
+    Entry(String),
+}
+
+/// The first wait before asking again, and the longest: each retry waits twice the last.
+const RETRY_FIRST_MS: u64 = 250;
+const RETRY_LONGEST_MS: u64 = 30_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Landed,
@@ -229,6 +240,13 @@ pub struct RowsLane {
     stale: BTreeMap<String, (usize, Vec<pull::PullMerge>)>,
     /// Entries whose page the store refused, read whole again since and not yet landed.
     rereading: BTreeSet<String>,
+    /// Each refused page's retries so far and when it is read again, by page; and each entry
+    /// held back after a failure, by entry. A refusal is never a resting state: what is refused
+    /// is asked again, ever less often, until it lands.
+    retries: BTreeMap<String, (u32, u64)>,
+    reopens: BTreeMap<String, (u32, u64)>,
+    /// The same, in the order they fall due.
+    due: BTreeSet<(u64, Retry)>,
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
     /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
@@ -318,6 +336,7 @@ impl RowsLane {
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> bool {
         self.landed.remove(page_id);
+        self.retried(Retry::Page(page_id.to_owned()));
         let Some(held) = self.pages.remove(page_id) else {
             return false;
         };
@@ -394,6 +413,7 @@ impl RowsLane {
             self.orphans.remove(&key);
             self.stale.remove(&key);
             self.rereading.remove(&key);
+            self.retried(Retry::Entry(key.clone()));
             self.pins.remove(&key);
             self.repinning.remove(&key);
         }
@@ -656,8 +676,8 @@ impl RowsLane {
 
     /// The store refused a page's rows. The deployment believes this replica holds what it
     /// answered, so the page is dropped and its entry reads its pages whole again, every row
-    /// carried; an entry whose page the store refuses again after that read is a contradiction no
-    /// read resolves, held as failed and reported once, never opened again on every turn.
+    /// carried; an entry whose page the store refuses again after that read is held back, its
+    /// refusal reported once, and opened again later, ever less often, until it lands.
     pub fn refuse(
         &mut self,
         session: &Session,
@@ -681,9 +701,78 @@ impl RowsLane {
             self.discard(session, pulls, &page_id)?;
         }
         if self.mark(&scope, Mark::Failed, true) {
-            self.refusals.insert(scope, Some(error.describe()));
+            self.refusals.insert(scope.clone(), Some(error.describe()));
         }
+        self.retry(Retry::Entry(scope), session.clock.monotonic_ms());
         Ok(())
+    }
+
+    /// Schedules `retry` its next attempt from `now`, each wait twice the last.
+    fn retry(&mut self, retry: Retry, now: u64) {
+        let held = match &retry {
+            Retry::Page(page_id) => self.retries.get(page_id),
+            Retry::Entry(scope) => self.reopens.get(scope),
+        };
+        let (attempts, before) = held.copied().unwrap_or((0, 0));
+        if attempts > 0 {
+            self.due.remove(&(before, retry.clone()));
+        }
+        let wait = RETRY_FIRST_MS
+            .saturating_mul(1 << attempts.min(16))
+            .min(RETRY_LONGEST_MS);
+        let at = now.saturating_add(wait);
+        match &retry {
+            Retry::Page(page_id) => self.retries.insert(page_id.clone(), (attempts + 1, at)),
+            Retry::Entry(scope) => self.reopens.insert(scope.clone(), (attempts + 1, at)),
+        };
+        self.due.insert((at, retry));
+    }
+
+    /// Forgets `retry`: what it asked again landed, or left.
+    fn retried(&mut self, retry: Retry) {
+        let held = match &retry {
+            Retry::Page(page_id) => self.retries.remove(page_id),
+            Retry::Entry(scope) => self.reopens.remove(scope),
+        };
+        if let Some((_, at)) = held {
+            self.due.remove(&(at, retry));
+        }
+    }
+
+    /// When the next refused page or failed entry is asked again, if any is.
+    #[must_use]
+    pub fn next_retry(&self) -> Option<u64> {
+        self.due.first().map(|(at, _)| *at)
+    }
+
+    /// Asks again what fell due by `now`: a refused page is read again, a failed entry opened.
+    fn due_retries(&mut self, now: u64) {
+        while let Some((at, retry)) = self.due.first().cloned() {
+            if at > now {
+                break;
+            }
+            self.due.remove(&(at, retry.clone()));
+            match retry {
+                Retry::Page(page_id) => {
+                    if self.pages.contains_key(&page_id)
+                        && !self.backlog.iter().any(|held| *held == page_id)
+                    {
+                        self.backlog.push_back(page_id);
+                    }
+                }
+                Retry::Entry(scope) => {
+                    self.mark(&scope, Mark::Failed, false);
+                    if self
+                        .standings
+                        .get(&scope)
+                        .is_some_and(|standing| standing.opens())
+                        && self.entry_pages(&scope).next().is_none()
+                    {
+                        self.opening.insert(scope);
+                    }
+                }
+            }
+        }
     }
 
     /// A page write committed.
@@ -695,7 +784,9 @@ impl RowsLane {
             return;
         };
         self.rereading.remove(&page.scope);
+        let entry = page.scope.clone();
         let scope = page.primary().then(|| page.scope.clone());
+        self.retried(Retry::Entry(entry));
         self.landed.insert(page_id.to_owned());
         if let Some(scope) = scope {
             self.mark(&scope, Mark::Landed, true);
@@ -798,6 +889,9 @@ impl RowsLane {
         self.orphans.clear();
         self.stale.clear();
         self.rereading.clear();
+        self.retries.clear();
+        self.reopens.clear();
+        self.due.clear();
         self.closing.clear();
         self.opening.clear();
         self.rereads.clear();
@@ -1463,6 +1557,7 @@ impl RowsLane {
         if pulls.writes.holds(PAGE_KEY) {
             return Ok(tick);
         }
+        self.due_retries(session.clock.monotonic_ms());
         let (watched, results) = self.watch_answers(session)?;
         if !watched.is_empty() {
             tick.merge(self.take_up(session, pushes, pulls, watched).await?);
@@ -1705,7 +1800,8 @@ impl RowsLane {
     /// holds what it answered, and none of it was staged. History that went stale is a restart
     /// signal, so those entries open again in the same turn and their rows stay until they do;
     /// any other failure, or a restart that meets the same stale manifest or keeps restarting,
-    /// holds the entry as failed, reported once.
+    /// holds the entry back, its refusal reported once, and opens it again later, ever less
+    /// often, until it lands.
     #[cold]
     #[inline(never)]
     fn abandon(
@@ -1772,8 +1868,9 @@ impl RowsLane {
         }
         self.stale.remove(&scope);
         if self.mark(&scope, Mark::Failed, true) {
-            self.refusals.insert(scope, Some(error.describe()));
+            self.refusals.insert(scope.clone(), Some(error.describe()));
         }
+        self.retry(Retry::Entry(scope), session.clock.monotonic_ms());
         Ok(tick)
     }
 
@@ -1793,6 +1890,7 @@ impl RowsLane {
         for ((answer, mut held), merge) in answers.into_iter().zip(merges) {
             let page = match answer {
                 PageAnswer::Rows { page_id, page, .. } => {
+                    self.retried(Retry::Page(page_id.clone()));
                     if held.primary() {
                         self.mark(&held.scope, Mark::Refused, false);
                         self.stale.remove(&held.scope);
@@ -1803,6 +1901,7 @@ impl RowsLane {
                 PageAnswer::Refused {
                     page_id, refused, ..
                 } => {
+                    self.retry(Retry::Page(page_id.clone()), session.clock.monotonic_ms());
                     if held.primary() && self.mark(&held.scope, Mark::Refused, true) {
                         self.refusals.insert(
                             held.scope.clone(),

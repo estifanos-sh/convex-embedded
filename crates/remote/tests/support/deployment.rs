@@ -104,6 +104,9 @@ pub(crate) struct Model {
     pub(crate) ever: BTreeSet<String>,
     pub(crate) pages: BTreeMap<String, Page>,
     pub(crate) revoked: BTreeSet<u8>,
+    /// Page opens and re-runs to refuse for a reason a retry can change (a read limit), whatever
+    /// their group: the next this many.
+    pub(crate) refusing: usize,
     pub(crate) next_page: usize,
     pub(crate) version: Option<StateVersion>,
     /// The newest commit timestamp, which a new session's versions continue from.
@@ -173,6 +176,7 @@ impl Model {
             ever: BTreeSet::new(),
             pages: BTreeMap::new(),
             revoked: BTreeSet::new(),
+            refusing: 0,
             next_page: 0,
             version: None,
             clock: None,
@@ -616,6 +620,17 @@ impl Model {
     fn run(&mut self, id: &str, cap: usize) -> Vec<JsonValue> {
         let page = self.pages[id].clone();
         let prior = page.members.iter().cloned().collect::<BTreeMap<_, _>>();
+        if self.refusing > 0 {
+            self.refusing -= 1;
+            let held = self.pages.get_mut(id).unwrap();
+            held.members.clear();
+            held.dirty = false;
+            let removed = prior
+                .keys()
+                .map(|row| json!({ "table": self.table, "rowId": row }))
+                .collect::<Vec<_>>();
+            return vec![json!({ "pageId": id, "refused": "too many reads", "removed": removed })];
+        }
         if self.revoked.contains(&page.group) {
             let held = self.pages.get_mut(id).unwrap();
             held.members.clear();

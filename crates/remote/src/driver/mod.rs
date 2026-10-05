@@ -310,6 +310,9 @@ pub struct RemoteDriver {
     /// Set while a page write lost to a crash leaves replay fenced: until the scope is written
     /// and every held query's page has landed again.
     fenced: bool,
+    /// When the host was last asked to wake the actor for a refused page or failed entry due
+    /// again.
+    retry_wake: Option<u64>,
     scope_written: bool,
     /// Set once this store instance could not report a commit's outcome. Its reads may reflect a
     /// commit that never reached disk, so nothing derived from them, progress included, is sent.
@@ -386,6 +389,7 @@ impl RemoteDriver {
             turn_started_at: None,
             attempts_checked: false,
             fenced: false,
+            retry_wake: None,
             scope_written: false,
             indeterminate: false,
         }
@@ -720,6 +724,22 @@ impl RemoteDriver {
         Ok(())
     }
 
+    /// A refused page or failed entry is asked again when it falls due, which no socket event
+    /// announces: the host is asked to wake the actor then.
+    fn arm_retry_wake(&mut self) {
+        let due = self.rows.next_retry();
+        if !self.session.connected || due.is_none() || self.retry_wake == due {
+            return;
+        }
+        let wait = due
+            .unwrap_or_default()
+            .saturating_sub(self.session.clock.monotonic_ms());
+        self.session
+            .transport
+            .arm_wake(std::time::Duration::from_millis(wait));
+        self.retry_wake = due;
+    }
+
     fn turn_begin(&mut self) {
         if self.turn_started_at.is_none() {
             self.turn_started_at = Some(self.session.clock.monotonic_ms());
@@ -866,6 +886,7 @@ impl RemoteDriver {
                 self.session.transport.arm_wake(RECONNECT_RETRY_DELAY);
                 self.session.reconnect_wake_armed = true;
             }
+            self.arm_retry_wake();
 
             let event = self.wait_for_actor_event(Some(commands)).await;
             match event {
@@ -892,6 +913,12 @@ impl RemoteDriver {
                 ActorEvent::Transport(Ok(TransportEvent::Wake)) => {
                     self.session.reconnect_wake_armed = false;
                     if self.session.connected {
+                        self.retry_wake = None;
+                        self.turn_begin();
+                        let tick = self.complete_actor_turn(RemoteTick::default()).await?;
+                        if self.should_observe(&tick) {
+                            observe(tick);
+                        }
                         continue;
                     }
                     if let Some(tick) = self.reconnect_turn().await? {

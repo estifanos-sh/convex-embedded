@@ -2215,11 +2215,11 @@ fn a_row_whose_mapping_was_lost_is_adopted_again_and_converges() {
     .run();
 }
 
-/// A page the store refuses whatever the deployment answers is a contradiction re-reading cannot
-/// resolve: the device reads it whole once more, then holds its query as refused, reported once
-/// as a typed refusal, and settles; it never reopens the page on every turn.
+/// A page the store refuses whatever the deployment answers is read whole once more, then its
+/// query is held back, its refusal reported once as typed, and asked again later, each wait
+/// twice the last: never on every turn, and never held for good.
 #[test]
-fn a_page_the_store_refuses_on_every_read_settles_refused_once() {
+fn a_page_the_store_refuses_on_every_read_is_asked_again_ever_less_often() {
     let mut device = holding("rows-refused-every-read.db", 2);
     let page = device.page_of(0);
     let row = device.model().pages[&page].members[0].0.clone();
@@ -2243,14 +2243,71 @@ fn a_page_the_store_refuses_on_every_read_settles_refused_once() {
         tick.refusals
     );
     let opens = device.model().counters.opens;
-    device.model().write(
-        &row,
-        Some(Row {
-            group: 0,
-            title: "again".to_owned(),
-        }),
-    );
     let again = device.settle();
-    assert_eq!(again.pull_error, None, "a refused query is not read again");
+    assert_eq!(
+        again.pull_error, None,
+        "no time passed, so nothing is asked again"
+    );
     assert_eq!(device.model().counters.opens, opens);
+    for _ in 0..600 {
+        device.model().hand.as_ref().unwrap().advance(1_000);
+        device.settle();
+    }
+    let retried = device.model().counters.opens - opens;
+    // Waits of 0.25 s doubling to 30 s: eight to reach the bound, then one every 30 s.
+    assert!(
+        (8..=30).contains(&retried),
+        "ten minutes ask again {retried} times, each wait twice the last up to 30 s"
+    );
+}
+
+/// A page the deployment refuses for a reason a retry can change (a read limit, a transient
+/// error) is asked again, each wait twice the last up to a bound, until it lands: no refusal is a
+/// resting state. Its refusal is reported once and ends when it lands, and the retries it takes
+/// are bounded by the refusals, never one a turn.
+#[test]
+fn a_refused_page_is_asked_again_until_it_lands() {
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let refusals = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
+        let step = tc.draw(gs::integers::<u64>().min_value(100).max_value(40_000));
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut device = Device::new(&format!("rows-refused-retry-{case}.db"), seeded(1, B));
+        device.model().refusing = refusals;
+        device.scope.push(subscription(0, B));
+        let mut ticks = vec![device.write_scope()];
+        let mut waited = 0;
+        while device.model().refusing > 0 || device.pages().is_empty() {
+            assert!(
+                waited < 64,
+                "refusals={refusals} step={step}: the page never landed"
+            );
+            device.model().hand.as_ref().unwrap().advance(step);
+            ticks.push(device.settle());
+            waited += 1;
+        }
+        ticks.push(device.settle());
+        let page = device.page_of(0);
+        let expected = device.model().pages[&page]
+            .members
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            device.held(&page).keys().cloned().collect::<BTreeSet<_>>(),
+            expected,
+            "refusals={refusals} step={step}: the page lands"
+        );
+        let began = ticks.iter().map(|tick| refused(tick).len()).sum::<usize>();
+        assert_eq!(began, 1, "refusals={refusals}: reported once");
+        let counters = &device.model().counters;
+        assert!(
+            counters.opens + counters.reruns <= refusals + 2,
+            "refusals={refusals}: {} opens and {} re-runs",
+            counters.opens,
+            counters.reruns
+        );
+    })
+    .settings(hegel::Settings::new().test_cases(24).derandomize(true))
+    .run();
 }
