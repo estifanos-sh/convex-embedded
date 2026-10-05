@@ -481,6 +481,44 @@ impl EmbeddedStore {
         })
     }
 
+    /// The projection root `at`'s text holds, encoded, beside the root a projection built whole
+    /// from the field's chunks as it stands encodes; `None` when the field keeps no projection.
+    pub fn projection_canonical(
+        &self,
+        at: &crate::FieldAt<'_>,
+    ) -> Result<Option<(String, String)>, StorageError> {
+        self.read(|txn| {
+            let Some(manifest) = txn.merge_manifest_read(at)? else {
+                return Ok(None);
+            };
+            let Some(stored) =
+                txn.merge_projection_root(&manifest, super::projection::Projected::Root)?
+            else {
+                return Ok(None);
+            };
+            let (doc, _) = txn.merge_repository_hydrate(&manifest)?;
+            doc.materialize(manifest.kind)?;
+            let built = doc.with_materialized_engine(manifest.kind, |engine| {
+                let materialized = engine.materialized();
+                let chunks = materialized.text_chunks("").unwrap_or_default();
+                crate::field::TextRoot::build(
+                    &chunks,
+                    |start, count| {
+                        materialized
+                            .text_scalars("", start)
+                            .into_iter()
+                            .flatten()
+                            .take(count)
+                            .collect()
+                    },
+                    &mut merge::hash::HashMap::default(),
+                    &mut crate::field::Located::default(),
+                )
+            })?;
+            Ok(Some((stored.encode(), built.encode())))
+        })
+    }
+
     /// How many projection pages the store holds.
     pub fn projection_pages_count(&self) -> Result<usize, StorageError> {
         self.read(|txn| txn.driver.keys(&mut |keys| keys.projection_pages_count()))

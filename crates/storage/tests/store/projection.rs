@@ -483,3 +483,57 @@ fn a_point_read_costs_one_chunk_not_the_text() {
         "a point read grew with the text: {rows:?}"
     );
 }
+
+/// The projection's root, and with it every page it names, is a function of the text's chunks
+/// alone: after each drawn edit (an insert anywhere, a deletion, a long paste) the root the
+/// incremental updates leave is the root a projection built whole from the same chunks gives, so
+/// no edit history leaves a boundary where a fresh build would not draw one.
+#[test]
+fn the_projection_root_is_a_function_of_the_chunks_alone() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let path = storage::testkit::Scratch::path("projection_canonical.db");
+        let store = open(&path);
+        let opening = tc.draw(
+            hegel::generators::integers::<usize>()
+                .min_value(1)
+                .max_value(600),
+        );
+        splice(&store, 0, 0, &"x".repeat(opening), true);
+        let mut length = opening;
+        for _ in 0..tc.draw(
+            hegel::generators::integers::<usize>()
+                .min_value(1)
+                .max_value(24),
+        ) {
+            let index = tc.draw(hegel::generators::integers::<usize>().max_value(length));
+            let delete = tc.draw(hegel::generators::integers::<usize>().max_value(length - index));
+            let delete = if tc.draw(hegel::generators::booleans()) {
+                0
+            } else {
+                delete.min(64)
+            };
+            let size = tc.draw(hegel::generators::sampled_from(vec![
+                0, 1, 1, 1, 3, 40, 300,
+            ]));
+            let insert = "ab c".repeat(size).chars().take(size).collect::<String>();
+            if delete == 0 && insert.is_empty() {
+                continue;
+            }
+            splice(
+                &store,
+                i64::try_from(index).expect("index"),
+                i64::try_from(delete).expect("delete"),
+                &insert,
+                false,
+            );
+            length = length - delete + insert.chars().count();
+            let (stored, built) = store
+                .projection_canonical(&AT)
+                .expect("canonical")
+                .expect("a projection");
+            assert_eq!(stored, built, "after an edit at {index} of {length}");
+        }
+    })
+    .settings(support::settings(30))
+    .run();
+}

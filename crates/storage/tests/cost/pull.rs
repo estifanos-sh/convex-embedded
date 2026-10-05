@@ -218,7 +218,9 @@ fn a_pull_imports_merge_effects_at_a_cost_independent_of_history() {
 }
 
 /// Allocations per local keystroke on a pulled field holding `size` groups.
-fn keystroke(size: usize) -> u64 {
+/// Allocations and projection pages touched (read and written) per local keystroke on a pulled
+/// field whose history holds `size` groups.
+fn keystroke(size: usize) -> (u64, usize) {
     let (lineage, logged, _) = history(size);
     let store = open(&format!("pull-merge-keystroke-{size}.db"));
     store
@@ -264,15 +266,22 @@ fn keystroke(size: usize) -> u64 {
             .expect("keystroke");
     };
     commit(0);
+    let touched = || {
+        storage::testkit::PAGE_READS.with(std::cell::Cell::get)
+            + storage::testkit::PAGE_WRITES.with(std::cell::Cell::get)
+    };
     let started = allocations();
+    let pages = touched();
     for index in 1..=EFFECTS {
         commit(i64::try_from(index).expect("index"));
     }
     let per_keystroke = (allocations() - started) / EFFECTS as u64;
+    let pages = (touched() - pages) / EFFECTS;
     println!(
-        "cost matrix: pulled keystroke history={size} allocations_per_keystroke={per_keystroke}"
+        "cost matrix: pulled keystroke history={size} allocations_per_keystroke={per_keystroke} \
+         pages_per_keystroke={pages}"
     );
-    per_keystroke
+    (per_keystroke, pages)
 }
 
 #[test]
@@ -281,9 +290,16 @@ fn a_keystroke_on_a_pulled_field_costs_the_same_whatever_history_it_holds() {
     let small = keystroke(100);
     let medium = keystroke(1_000);
     let large = keystroke(10_000);
+    // The projection rewrites the path of the chunk a keystroke wrote, never the text's other
+    // chunks: a typing session costs each keystroke the same, not the text so far.
     assert!(
-        large <= small.max(1) * 3,
-        "a keystroke grows with the history: 100={small} 1k={medium} 10k={large} allocations"
+        large.0 <= small.0.max(1) * 3 / 2,
+        "a keystroke's allocations grow with the history: 100={small:?} 1k={medium:?} \
+         10k={large:?}"
+    );
+    assert!(
+        large.1 <= small.1.max(1) * 3 / 2,
+        "a keystroke's pages grow with the history: 100={small:?} 1k={medium:?} 10k={large:?}"
     );
 }
 
