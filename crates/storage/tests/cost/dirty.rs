@@ -1,34 +1,44 @@
 //! A device's pending local edits wait for their push; a pull page or a dropped subscription
-//! beside them costs what it names: with 1x and 10x rows edited locally and not yet pushed, a
-//! page of one hosted row and a subscription's delete spend the same engine work.
+//! beside them costs what it names: the hosted rows the page carries, whatever rows the device
+//! has edited locally and not yet pushed.
 
-use crate::support::{commit, doc_writes, issue};
+use crate::support::{self, commit, doc_writes, issue};
 use storage::testkit::schema;
 use storage::{AuthoritativeRow, EmbeddedStore, RemoteMember, RemotePageWrite};
+use testkit::{Dimension, Scaling, Shape, Work};
 
-const SERVER_ID: &str = "j0000001hzf95ze91djp5v26b188xreb";
+fn server_id(row: usize) -> String {
+    format!("j{row:07}hzf95ze91djp5v26b188xreb")
+}
 
-fn page(subscription: &str, clock: f64) -> RemotePageWrite {
+fn page(subscription: &str, rows: usize, clock: f64) -> RemotePageWrite {
     RemotePageWrite {
         subscription: subscription.to_owned(),
-        members: vec![RemoteMember {
-            table: "issues".into(),
-            server_document_id: SERVER_ID.to_owned(),
-        }],
-        projections: vec![AuthoritativeRow {
-            table: "issues".into(),
-            local_document_id: None,
-            server_document_id: SERVER_ID.to_owned(),
-            plain_hash: format!("plain:{clock}"),
-            projection_hash: format!("projection:{clock}"),
-            current_root_id: None,
-            current_node_id: None,
-            row: Some(format!(
-                r#"{{"_id":"{SERVER_ID}","_creationTime":1,"status":"open","title":"at {clock}"}}"#
-            )),
-            logical_clock: Some(clock),
-            received_time: 10,
-        }],
+        members: (0..rows)
+            .map(|row| RemoteMember {
+                table: "issues".into(),
+                server_document_id: server_id(row),
+            })
+            .collect(),
+        projections: (0..rows)
+            .map(|row| {
+                let id = server_id(row);
+                AuthoritativeRow {
+                    table: "issues".into(),
+                    local_document_id: None,
+                    server_document_id: id.clone(),
+                    plain_hash: format!("plain:{clock}"),
+                    projection_hash: format!("projection:{clock}"),
+                    current_root_id: None,
+                    current_node_id: None,
+                    row: Some(format!(
+                        r#"{{"_id":"{id}","_creationTime":1,"status":"open","title":"at {clock}"}}"#
+                    )),
+                    logical_clock: Some(clock),
+                    received_time: 10,
+                }
+            })
+            .collect(),
         merge: Vec::new(),
         blobs: Vec::new(),
         received_time: 10,
@@ -36,8 +46,9 @@ fn page(subscription: &str, clock: f64) -> RemotePageWrite {
     }
 }
 
-fn pending(edits: usize) -> (u64, u64) {
-    let path = storage::testkit::Scratch::path(&format!("dirty_pending_{edits}.db"));
+fn pending(shape: &Shape) -> Work {
+    let (edits, hosted) = (shape.count("edits"), shape.count("rows"));
+    let path = storage::testkit::Scratch::path("dirty_pending.db");
     let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
     store.setup(&schema()).expect("setup");
     let rows = (0..edits)
@@ -51,13 +62,13 @@ fn pending(edits: usize) -> (u64, u64) {
     store
         .remote()
         .page()
-        .write(&page("first", 1.0))
+        .write(&page("first", hosted, 1.0))
         .expect("page");
     let before = store.work();
     store
         .remote()
         .page()
-        .write(&page("first", 2.0))
+        .write(&page("first", hosted, 2.0))
         .expect("page");
     let written = store.work() - before;
     let before = store.work();
@@ -66,27 +77,18 @@ fn pending(edits: usize) -> (u64, u64) {
         .subscription()
         .delete("first", 20)
         .expect("delete");
-    (written, store.work() - before)
+    Work::new()
+        .with("page", written)
+        .with("delete", store.work() - before)
 }
 
 #[test]
-fn a_pull_beside_pending_edits_costs_the_same_at_1x_and_10x() {
-    let small = pending(200);
-    let large = pending(2_000);
-    println!(
-        "dirty: page write 1x={} 10x={}; subscription delete 1x={} 10x={}",
-        small.0, large.0, small.1, large.1
-    );
-    assert!(
-        large.0 <= small.0 + 8,
-        "a page write grows with the pending edits: 1x={} 10x={}",
-        small.0,
-        large.0
-    );
-    assert!(
-        large.1 <= small.1 + 8,
-        "a subscription delete grows with the pending edits: 1x={} 10x={}",
-        small.1,
-        large.1
-    );
+fn a_pull_beside_pending_edits_costs_its_rows_as_it_scales() {
+    Scaling::new(&[
+        Dimension::constant("edits", 1, 200),
+        Dimension::linear("rows", 1, 8),
+    ])
+    .slack("page", 8)
+    .slack("delete", 8)
+    .run(support::settings(6), pending);
 }

@@ -1,8 +1,8 @@
 //! Every tree read the device store answers costs what it returns (AGENTS.md, "Read cost laws"):
-//! a tree of 1x and 10x nodes at its top, beside a drawn parent holding 1x and 10x children, read
-//! right after a one-node edit elsewhere in the tree. A node, a page of the top from a drawn
-//! position, and a page of the parent's children allocate the same blocks within a logarithmic
-//! factor at ten times the nodes.
+//! a tree of nodes at its top, beside a drawn parent holding children of its own, read right after
+//! a one-node edit elsewhere in the tree. A node, a page of the top from a drawn position, and a
+//! page of the parent's children allocate the same blocks within a logarithmic factor however many
+//! nodes and children the tree holds.
 
 use hegel::{generators as gs, Hegel, TestCase};
 use serde_json::{json, Value};
@@ -11,8 +11,9 @@ use storage::{
     MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation,
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
+use testkit::{Dimension, Scaling, Shape, Work};
 
-use crate::support::terminal_options;
+use crate::support::{self, terminal_options};
 use crate::HEAP;
 
 const AT: FieldAt<'static> = FieldAt::new("outlines", "outline-1", "body");
@@ -116,7 +117,7 @@ fn slot(slot: usize, output: &str) -> Value {
     json!({"type": "slot", "slot": slot, "output": output})
 }
 
-/// A doc whose `tree` holds `size` nodes at its top, the `parent`th of which holds `size` / 10
+/// A doc whose `tree` holds `size` nodes at its top, the `parent`th of which holds `children`
 /// children of its own: the tree's token, the parent's, and the `node`th top node's.
 struct Outline {
     store: EmbeddedStore,
@@ -127,7 +128,7 @@ struct Outline {
 }
 
 impl Outline {
-    fn new(name: &str, size: usize, parent: usize, node: usize) -> Self {
+    fn new(name: &str, size: usize, children: usize, parent: usize, node: usize) -> Self {
         let store = store(name);
         let tree = author(
             &store,
@@ -173,7 +174,6 @@ impl Outline {
             written += batch;
         }
         let under = json!({"type": "external", "token": tokens.0});
-        let children = size / 10;
         let mut written = 0;
         while written < children {
             let batch = (children - written).min(BATCH);
@@ -237,13 +237,13 @@ impl Outline {
     }
 
     /// Each read by name with the blocks it allocated, each right after its own edit.
-    fn reads(&mut self, index: usize) -> Vec<(&'static str, u64)> {
+    fn reads(&mut self, index: usize) -> Work {
         let page = json!({"numItems": 16, "cursor": null});
-        let mut costs = Vec::new();
+        let mut costs = Work::new();
         self.edit();
         let (usage, got) = HEAP.measure(|| self.read("get", &json!({"id": self.node})));
         assert!(got.is_object(), "the drawn node is read");
-        costs.push(("get", usage.blocks));
+        costs = costs.with("get", usage.blocks);
         self.edit();
         let (usage, position) = HEAP.measure(|| {
             self.read(
@@ -251,7 +251,7 @@ impl Outline {
                 &json!({"index": index.to_string(), "affinity": "right", "parentNodeId": null}),
             )
         });
-        costs.push(("capture", usage.blocks));
+        costs = costs.with("capture", usage.blocks);
         self.edit();
         let (usage, top) = HEAP.measure(|| {
             self.read(
@@ -260,7 +260,7 @@ impl Outline {
             )
         });
         assert_eq!(top["page"].as_array().map(Vec::len), Some(16));
-        costs.push(("top", usage.blocks));
+        costs = costs.with("top", usage.blocks);
         self.edit();
         let (usage, children) = HEAP.measure(|| {
             self.read(
@@ -269,34 +269,50 @@ impl Outline {
             )
         });
         assert_eq!(children["page"].as_array().map(Vec::len), Some(16));
-        costs.push(("children", usage.blocks));
+        costs = costs.with("children", usage.blocks);
         costs
     }
 }
 
+/// A drawn place in the tree, as thousandths of its nodes.
+struct Places {
+    parent: usize,
+    node: usize,
+    index: usize,
+}
+
+fn outline(shape: &Shape, places: &Places) -> Work {
+    let (nodes, children) = (shape.count("nodes"), shape.count("children"));
+    let at = |thousandths: usize, within: usize| thousandths * within / 1_000;
+    let mut outline = Outline::new(
+        "tree.db",
+        nodes,
+        children,
+        at(places.parent, nodes),
+        at(places.node, nodes),
+    );
+    outline.reads(at(places.index, nodes - 16))
+}
+
 #[test]
-fn every_store_tree_read_costs_its_output_not_ten_times_the_nodes() {
+fn every_store_tree_read_costs_its_output_as_it_scales() {
+    let scaling = Scaling::new(&[
+        Dimension::flat("nodes", 200, 300),
+        Dimension::flat("children", 16, 40),
+    ])
+    .slack("get", 64)
+    .slack("capture", 64)
+    .slack("top", 64)
+    .slack("children", 64);
     Hegel::new(|tc: TestCase| {
-        let parent = tc.draw(gs::integers::<usize>().min_value(0).max_value(199));
-        let node = tc.draw(gs::integers::<usize>().min_value(0).max_value(199));
-        let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(180));
-        let mut small = Outline::new("tree-1.db", 200, parent, node);
-        let mut large = Outline::new("tree-10.db", 2_000, parent * 10, node * 10);
-        let one = small.reads(index);
-        let ten = large.reads(index * 10);
-        for ((name, blocks), (_, grown)) in one.iter().zip(&ten) {
-            eprintln!("STORE_TREE_READ {name} x1={blocks} x10={grown}");
-            assert!(
-                *grown <= blocks + blocks / 4 + 64,
-                "a tree {name} grew with the nodes: {blocks} blocks at 1x, {grown} at 10x"
-            );
-        }
+        let thousandths = || gs::integers::<usize>().max_value(999);
+        let places = Places {
+            parent: tc.draw(thousandths()),
+            node: tc.draw(thousandths()),
+            index: tc.draw(thousandths()),
+        };
+        scaling.check(&tc, &mut |shape| outline(shape, &places));
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(2)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(support::settings(2))
     .run();
 }

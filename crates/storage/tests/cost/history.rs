@@ -1,7 +1,8 @@
 //! A field's history costs its length linearly, never its square: exporting it (the
-//! materialization a revision carries) and pulling it as the deployment's log pages it, from 1x to
-//! 10x drawn history.
+//! materialization a revision carries) and pulling it as the deployment's log pages it, in the
+//! groups it holds and the text each one writes.
 
+use ::testkit::{Dimension, Scaling, Shape, Work};
 use hegel::{generators as gs, tuples, Hegel, TestCase};
 use storage::*;
 
@@ -127,54 +128,53 @@ fn page(effects: Vec<RemoteMergeEffect>) -> RemotePageWrite {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Spent {
-    work: u64,
-    bytes: u64,
-    blocks: u64,
-}
-
-impl Spent {
-    fn measure<R>(store: &EmbeddedStore, run: impl FnOnce() -> R) -> (Self, R) {
-        let before = store.work();
-        let (usage, out) = HEAP.measure(run);
-        let spent = Self {
-            work: store.work() - before,
-            bytes: usage.allocated,
-            blocks: usage.blocks,
-        };
-        (spent, out)
-    }
-
-    /// Ten times the history spends at most a fifth more than ten times as much.
-    fn linear(self, small: Self) -> bool {
-        self.work <= 12 * small.work + 64
-            && self.bytes <= 12 * small.bytes + 65_536
-            && self.blocks <= 12 * small.blocks + 256
-    }
+/// What `run` spent in engine work and heap.
+fn spent<R>(store: &EmbeddedStore, run: impl FnOnce() -> R) -> ((u64, u64, u64), R) {
+    let before = store.work();
+    let (usage, out) = HEAP.measure(run);
+    ((store.work() - before, usage.allocated, usage.blocks), out)
 }
 
 /// What exporting the field, then pulling its history into a fresh store, spends.
-fn exchanged(case: usize, runs: &[(u8, String)], groups: usize) -> (Spent, Spent) {
-    let source = written(&format!("history-source-{case}-{groups}.db"), runs, groups);
-    let (export, materialized) = Spent::measure(&source, || {
+fn exchanged(shape: &Shape, runs: &[(u8, String)]) -> Work {
+    let repeat = shape.count("width");
+    let runs: Vec<(u8, String)> = runs
+        .iter()
+        .map(|(fraction, run)| (*fraction, run.repeat(repeat)))
+        .collect();
+    let source = written("history-source", &runs, shape.count("groups"));
+    let (export, materialized) = spent(&source, || {
         storage::testkit::export(&source, "issues", "source", &[]).expect("materialization")
     });
     let body = materialized
         .into_iter()
         .find(|value| value.field == "body")
         .expect("body");
-    let target = open(&format!("history-target-{case}-{groups}.db"));
+    let target = open("history-target");
     let effects = support::logged(&body.bytes, [0x1c; 32]);
-    let (import, written) =
-        Spent::measure(&target, || target.remote().page().write(&page(effects)));
+    let (import, written) = spent(&target, || target.remote().page().write(&page(effects)));
     written.expect("history page");
-    (export, import)
+    Work::new()
+        .with("export work", export.0)
+        .with("export bytes", export.1)
+        .with("export blocks", export.2)
+        .with("import work", import.0)
+        .with("import bytes", import.1)
+        .with("import blocks", import.2)
 }
 
 #[test]
-fn a_field_exports_and_pulls_its_history_linearly_at_1x_and_10x() {
-    let mut case = 0;
+fn a_field_exports_and_pulls_its_history_linearly_as_it_scales() {
+    let scaling = Scaling::new(&[
+        Dimension::linear("groups", 10, 40),
+        Dimension::linear("width", 1, 4),
+    ])
+    .slack("export work", 64)
+    .slack("export bytes", 65_536)
+    .slack("export blocks", 256)
+    .slack("import work", 64)
+    .slack("import bytes", 65_536)
+    .slack("import blocks", 256);
     Hegel::new(|tc: TestCase| {
         let runs = tc.draw(
             gs::vecs(tuples!(
@@ -184,27 +184,8 @@ fn a_field_exports_and_pulls_its_history_linearly_at_1x_and_10x() {
             .min_size(1)
             .max_size(8),
         );
-        case += 1;
-        let (export_one, import_one) = exchanged(case, &runs, 40);
-        let (export_ten, import_ten) = exchanged(case, &runs, 400);
-        eprintln!(
-            "HISTORY export 40={export_one:?} 400={export_ten:?}; import 40={import_one:?} \
-             400={import_ten:?}"
-        );
-        assert!(
-            export_ten.linear(export_one),
-            "an export grew faster than its history: {export_one:?}, then {export_ten:?}"
-        );
-        assert!(
-            import_ten.linear(import_one),
-            "a history pull grew faster than its history: {import_one:?}, then {import_ten:?}"
-        );
+        scaling.check(&tc, &mut |shape| exchanged(shape, &runs));
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(4)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(support::settings(4))
     .run();
 }

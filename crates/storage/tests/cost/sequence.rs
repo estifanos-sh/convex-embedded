@@ -6,7 +6,9 @@ use storage::{
     MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation,
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
+
 use support::terminal_options;
+use testkit::{Dimension, Scaling, Shape, Work};
 
 use crate::HEAP;
 
@@ -166,9 +168,10 @@ fn read(store: &EmbeddedStore, list: &Value, method: &str, args: &Value) -> Valu
 }
 
 /// After each one-element edit, a list view captures the position halfway down and reads the one
-/// item there: the median microseconds of that first read.
-fn first_read_after_an_edit(size: usize) -> u64 {
-    let (store, list) = list_of(&format!("sequence-read-{size}.db"), size);
+/// item there: the median heap blocks of that first read.
+fn first_read_after_an_edit(shape: &Shape) -> Work {
+    let size = shape.count("length");
+    let (store, list) = list_of("sequence-read.db", size);
     let mut samples = Vec::new();
     for step in 0..9 {
         author(
@@ -205,7 +208,7 @@ fn first_read_after_an_edit(size: usize) -> u64 {
         );
     }
     samples.sort_unstable();
-    samples[samples.len() / 2]
+    Work::new().with("blocks", samples[samples.len() / 2])
 }
 
 #[test]
@@ -213,14 +216,8 @@ fn first_read_after_an_edit(size: usize) -> u64 {
     debug_assertions,
     ignore = "release-only: filling a 32k list authors against the whole sequence each batch"
 )]
-fn the_first_read_after_an_edit_costs_the_same_in_a_sixteen_times_longer_list() {
-    let small = first_read_after_an_edit(2_000);
-    let large = first_read_after_an_edit(32_000);
-    println!(
-        "cost matrix: first capture + one-item page after an edit sequence n=2000 allocations={small} | n=32000 allocations={large}"
-    );
-    assert!(
-        large < small * 4,
-        "reading a list after an edit grew with the list: {small} allocations at 2k, {large} at 32k"
-    );
+fn the_first_read_after_an_edit_costs_the_same_however_long_the_list_as_it_scales() {
+    Scaling::new(&[Dimension::flat("length", 1_000, 2_000)])
+        .factor(16)
+        .run(support::settings(2), first_read_after_an_edit);
 }

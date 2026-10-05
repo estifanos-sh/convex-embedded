@@ -1,9 +1,12 @@
 //! Resetting a store costs the files it deletes, and the reopen after it costs nothing the store
-//! held: from 1x to 10x pulled rows, deleting the store allocates in proportion to the engine files
-//! there were (its segments, logs and manifest), never to the rows in them, and reopening the
-//! deleted path and its first page costs exactly what opening a path never written does.
+//! held: deleting the store allocates in proportion to the engine files there were (its segments,
+//! logs and manifest), never to the rows in them or their size, and reopening the deleted path and
+//! its first page costs exactly what opening a path never written does.
 
 use hegel::{generators as gs, Hegel, TestCase};
+use testkit::{Dimension, Scaling, Shape, Work};
+
+use crate::support;
 use storage::{
     AuthoritativeRow, EmbeddedStore, Order, ReadSpec, RemoteMember, RemotePageWrite, StoreSchema,
     TableDef, TablePlacement,
@@ -156,46 +159,48 @@ fn reset(rows: usize, width: usize, checkpointed: bool) -> Reset {
     }
 }
 
+fn deleted(shape: &Shape, checkpointed: bool) -> Work {
+    let fresh = || {
+        let scratch = storage::testkit::Scratch::new();
+        opened(scratch.join("fresh.db").to_str().expect("utf-8 path"))
+    };
+    // A lazily built process cache lands in whichever open comes first, so a fresh open warms it
+    // before the two compared; a few blocks may still move.
+    fresh();
+    let deleted = reset(
+        shape.count("pages") * PAGE_ROWS,
+        shape.count("width"),
+        checkpointed,
+    );
+    let fresh = fresh();
+    let reopened = &deleted.reopened;
+    assert!(
+        reopened.rows == 0
+            && reopened.work == fresh.work
+            && reopened.blocks.abs_diff(fresh.blocks) <= 4
+            && reopened.bytes.abs_diff(fresh.bytes) <= 1024,
+        "a reset store reopens as a new one: {reopened:?}, new {fresh:?}"
+    );
+    assert!(
+        deleted.blocks <= 8 * deleted.files + 32,
+        "deleting {} files allocated {} blocks",
+        deleted.files,
+        deleted.blocks
+    );
+    Work::new().with("delete", deleted.blocks)
+}
+
 #[test]
-fn a_reset_costs_the_files_it_deletes_and_reopens_as_a_new_store() {
+fn a_reset_costs_the_files_it_deletes_and_reopens_as_a_new_store_as_it_scales() {
+    let scaling = Scaling::new(&[
+        Dimension::flat("pages", 1, 2),
+        Dimension::flat("width", 1, 256),
+    ])
+    .slack("delete", 32);
     Hegel::new(|tc: TestCase| {
-        let width = tc.draw(gs::integers::<usize>().min_value(1).max_value(256));
         let checkpointed = tc.draw(gs::booleans());
-        let one = reset(1_000, width, checkpointed);
-        let ten = reset(10_000, width, checkpointed);
-        let fresh = {
-            let scratch = storage::testkit::Scratch::new();
-            opened(scratch.join("fresh.db").to_str().expect("utf-8 path"))
-        };
-        println!(
-            "cost matrix: reset delete 1k={} blocks/{} files 10k={} blocks/{} files; \
-             reopen 1k={:?} 10k={:?} fresh={fresh:?}",
-            one.blocks, one.files, ten.blocks, ten.files, one.reopened, ten.reopened
-        );
-        for reopened in [&one.reopened, &ten.reopened] {
-            // A lazily built process cache may land in either open, so a few blocks may move.
-            assert!(
-                reopened.rows == 0
-                    && reopened.work == fresh.work
-                    && reopened.blocks.abs_diff(fresh.blocks) <= 4
-                    && reopened.bytes.abs_diff(fresh.bytes) <= 1024,
-                "a reset store reopens as a new one: {reopened:?}, new {fresh:?}"
-            );
-        }
-        for deleted in [&one, &ten] {
-            assert!(
-                deleted.blocks <= 8 * deleted.files + 32,
-                "deleting {} files allocated {} blocks",
-                deleted.files,
-                deleted.blocks
-            );
-        }
+        scaling.check(&tc, &mut |shape| deleted(shape, checkpointed));
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(4)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(support::settings(4))
     .run();
 }

@@ -23,7 +23,7 @@ visibility = { workspace = true, optional = true }
 
 [dev-dependencies]
 merge = { path = ".", features = ["testkit"] }
-testkit = { workspace = true }
+testkit = { workspace = true, features = ["law"] }
 hegeltest = { workspace = true }
 
 

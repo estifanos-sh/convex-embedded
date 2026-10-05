@@ -1,8 +1,9 @@
 //! The store's field receivers cost what they read: a map's get, list page, conflict listing,
 //! activity and inert page, a set's has, get and list page, and a count's get, each dispatched
-//! through the store on a warm field, spend the same beside 1x and 10x drawn entries, and so does
-//! each authoring verb a mutation commits on those roots.
+//! through the store on a warm field, spend the same however many entries the field holds, and so
+//! does each authoring verb a mutation commits on those roots.
 
+use ::testkit::{Dimension, Scaling, Shape, Work};
 use hegel::{generators as gs, Hegel, TestCase};
 use serde_json::{json, Value};
 use storage::{
@@ -92,8 +93,8 @@ fn string(value: &str) -> Value {
 
 /// A row whose outline holds `entries` keys, each assigned once and a drawn share twice, whose
 /// tags hold `entries` members, and whose votes took `entries` drawn adds.
-fn filled(case: usize, entries: usize, values: &[String], again: u8) -> EmbeddedStore {
-    let store = store(&format!("receivers-{case}-{entries}.db"));
+fn filled(entries: usize, values: &[String], again: u8) -> EmbeddedStore {
+    let store = store("receivers.db");
     let value = |index: usize| values[index % values.len()].clone();
     for start in (0..entries).step_by(BATCH) {
         let items = start..(start + BATCH).min(entries);
@@ -187,18 +188,11 @@ fn reads(entries: usize, page: usize) -> Vec<(&'static str, &'static str, Value)
     ]
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Spent {
-    work: u64,
-    bytes: u64,
-    blocks: u64,
-}
-
 /// What each read spends once the field is warm.
-fn spent(store: &EmbeddedStore, entries: usize, page: usize) -> Vec<(&'static str, Spent)> {
+fn spent(store: &EmbeddedStore, entries: usize, page: usize) -> Work {
     reads(entries, page)
         .into_iter()
-        .map(|(name, field, request)| {
+        .fold(Work::new(), |work, (name, field, request)| {
             let at = storage::FieldAt::new("notes", "n1", field);
             let read = || {
                 store
@@ -214,44 +208,39 @@ fn spent(store: &EmbeddedStore, entries: usize, page: usize) -> Vec<(&'static st
             read();
             let before = store.work();
             let (usage, _) = HEAP.measure(read);
-            (
-                name,
-                Spent {
-                    work: store.work() - before,
-                    bytes: usage.allocated,
-                    blocks: usage.blocks,
-                },
-            )
+            work.with(format!("{name} work"), store.work() - before)
+                .with(format!("{name} bytes"), usage.allocated)
+                .with(format!("{name} blocks"), usage.blocks)
         })
-        .collect()
+}
+
+fn scaling(dimensions: &[Dimension]) -> Scaling {
+    Scaling::new(dimensions)
+        .slack("work", 8)
+        .slack("bytes", 4_096)
+        .slack("blocks", 16)
 }
 
 #[test]
-fn every_field_receiver_costs_its_answer_not_ten_times_the_field() {
-    let mut case = 0;
+fn every_field_receiver_costs_its_answer_as_it_scales() {
+    let scaling = scaling(&[
+        Dimension::flat("entries", 500, 1_000),
+        // A page holds at most 64 items.
+        Dimension::linear("page", 1, 6),
+    ]);
     Hegel::new(|tc: TestCase| {
         let values = tc.draw(gs::vecs(gs::text().max_size(24)).min_size(1).max_size(8));
         let again = tc.draw(gs::integers::<u8>());
-        let page = tc.draw(gs::integers::<usize>().min_value(1).max_value(64));
-        case += 1;
-        let small = spent(&filled(case, 1_000, &values, again), 1_000, page);
-        let large = spent(&filled(case, 10_000, &values, again), 10_000, page);
-        for ((name, one), (_, ten)) in small.iter().zip(&large) {
-            eprintln!("RECEIVER {name} page={page} x1={one:?} x10={ten:?}");
-            assert!(
-                ten.work <= one.work + one.work / 4 + 8
-                    && ten.bytes <= one.bytes + one.bytes / 4 + 4_096
-                    && ten.blocks <= one.blocks + one.blocks / 4 + 16,
-                "{name} grew with the field: {one:?}, then {ten:?}"
-            );
-        }
+        scaling.check(&tc, &mut |shape: &Shape| {
+            let entries = shape.count("entries");
+            spent(
+                &filled(entries, &values, again),
+                entries,
+                shape.count("page"),
+            )
+        });
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(4)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(crate::support::settings(4))
     .run();
 }
 
@@ -297,7 +286,7 @@ fn edits(entries: usize) -> Vec<(&'static str, &'static str, Value)> {
 }
 
 /// What each authored edit spends, committed on a warm field one after another.
-fn authored(store: &EmbeddedStore, entries: usize) -> Vec<(&'static str, Spent)> {
+fn authored(store: &EmbeddedStore, entries: usize) -> Work {
     for (_, field, request) in reads(entries, 1).into_iter().take(1) {
         let at = storage::FieldAt::new("notes", "n1", field);
         store
@@ -311,23 +300,18 @@ fn authored(store: &EmbeddedStore, entries: usize) -> Vec<(&'static str, Spent)>
     }
     edits(entries)
         .into_iter()
-        .map(|(name, field, command)| {
+        .fold(Work::new(), |work, (name, field, command)| {
             let before = store.work();
             let (usage, ()) = HEAP.measure(|| edit(store, field, &[command]));
-            (
-                name,
-                Spent {
-                    work: store.work() - before,
-                    bytes: usage.allocated,
-                    blocks: usage.blocks,
-                },
-            )
+            work.with(format!("{name} work"), store.work() - before)
+                .with(format!("{name} bytes"), usage.allocated)
+                .with(format!("{name} blocks"), usage.blocks)
         })
-        .collect()
 }
 
 #[test]
-fn every_authoring_verb_costs_its_edit_not_ten_times_the_field() {
+fn every_authoring_verb_costs_its_edit_as_it_scales() {
+    let scaling = scaling(&[Dimension::flat("entries", 500, 1_000)]);
     let mut case = 0;
     Hegel::new(|tc: TestCase| {
         let values = tc.draw(gs::vecs(gs::text().max_size(24)).min_size(1).max_size(8));
@@ -337,28 +321,15 @@ fn every_authoring_verb_costs_its_edit_not_ten_times_the_field() {
         // its maps take, and the allocations counted here, are the same on every run but for one
         // allocation of about 700 bytes that can land in either of two adjacent edits.
         merge::hash::fix(true);
-        storage::testkit::actors(Some(u64::try_from(case).expect("case")));
-        let small = authored(&filled(case, 1_000, &values, again), 1_000);
-        storage::testkit::actors(Some(u64::try_from(case).expect("case")));
-        let large = authored(&filled(case, 10_000, &values, again), 10_000);
+        scaling.check(&tc, &mut |shape: &Shape| {
+            let entries = shape.count("entries");
+            storage::testkit::actors(Some(u64::try_from(case).expect("case")));
+            authored(&filled(entries, &values, again), entries)
+        });
         storage::testkit::actors(None);
         merge::hash::fix(false);
-        for ((name, one), (_, ten)) in small.iter().zip(&large) {
-            eprintln!("AUTHOR {name} x1={one:?} x10={ten:?}");
-            assert!(
-                ten.work <= one.work + one.work / 4 + 8
-                    && ten.bytes <= one.bytes + one.bytes / 4 + 4_096
-                    && ten.blocks <= one.blocks + one.blocks / 4 + 16,
-                "{name} grew with the field: {one:?}, then {ten:?}"
-            );
-        }
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(3)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(crate::support::settings(3))
     .run();
 }
 

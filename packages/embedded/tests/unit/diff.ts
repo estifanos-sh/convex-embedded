@@ -5,6 +5,7 @@ import { expect, test } from "vitest";
 import { canonicalJson } from "../../src/lib/hash";
 import { DIFF_HUNKS, Diff, type Change } from "../../src/merge/diff";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 const alphabet = ["a", "b", "c", " ", "é", "😀", "\u{10ffff}"] as const;
 const scalar = gs.sampledFrom<string>([...alphabet]);
@@ -68,36 +69,35 @@ test("a text diff changes no more scalars than the splice that wrote it", async 
 });
 
 /**
- * A keystroke anywhere in a text costs one scan of it and one splice: the counted work grows with
- * the text no faster than its length, at 1x and 10x, and a rewrite of the whole text stays linear.
+ * A keystroke anywhere in a text costs one scan of it and one splice, and a rewrite of the whole
+ * text one scan and one hunk: both spend work linear in the text's length.
  */
-test("a keystroke's diff spends work linear in the text and one splice", async () => {
+test("a keystroke's and a rewrite's diff spend work linear in the text as it scales", async () => {
+  const scaling = new Scaling([Scaling.linear("scalars", 20, 400)], {
+    slack: { keystroke: 64, rewrite: 64 },
+  });
   await hegel.testAsync(async (tc) => {
-    const unit = tc.draw(gs.integers({ minValue: 200, maxValue: 400 }));
     const where = tc.draw(gs.integers({ minValue: 0, maxValue: 1000 })) / 1000;
     const typed = tc.draw(scalar);
     const seed = tc.draw(text(16)) || "ab";
-    const cost = (size: number) => {
+    await scaling.check(tc, (shape) => {
+      const size = shape["scalars"] ?? 0;
       const base = Array.from(seed.repeat(Math.ceil(size / Array.from(seed).length))).slice(
         0,
         size,
       );
-      const at = Math.floor(where * size);
-      const diff = new Diff("text", base.join(""), base.toSpliced(at, 0, typed).join(""));
-      expect(diff.changes).toHaveLength(1);
-      return diff.work;
-    };
-    const small = cost(unit);
-    const large = cost(unit * 10);
-    expect(large).toBeLessThanOrEqual(10 * small + 64);
-    const rewrite = (size: number) => {
-      const base = "a".repeat(size);
-      const diff = new Diff("text", base, "b".repeat(size));
-      expect(spliced(base, diff.changes)).toBe("b".repeat(size));
-      return diff.work;
-    };
-    expect(rewrite(unit * 10)).toBeLessThanOrEqual(11 * rewrite(unit));
-    expect(rewrite(unit)).toBeLessThanOrEqual(40 * unit);
+      const keystroke = new Diff(
+        "text",
+        base.join(""),
+        base.toSpliced(Math.floor(where * size), 0, typed).join(""),
+      );
+      expect(keystroke.changes).toHaveLength(1);
+      const plain = "a".repeat(size);
+      const rewrite = new Diff("text", plain, "b".repeat(size));
+      expect(spliced(plain, rewrite.changes)).toBe("b".repeat(size));
+      expect(rewrite.work).toBeLessThanOrEqual(40 * size);
+      return { keystroke: keystroke.work, rewrite: rewrite.work };
+    });
   }, settings(40));
 });
 

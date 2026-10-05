@@ -1,16 +1,16 @@
-//! Pruning the ledger costs what it deletes: beside 1x and 10x mutations the ledger keeps (here
-//! failed ones, which no prune takes), deleting the commits and mutations below a bound spends
-//! the same engine work.
+//! Pruning the ledger costs what it deletes: the commits below its bound, whatever mutations the
+//! ledger keeps beside them (here failed ones, which no prune takes).
 
-use crate::support::{commit, doc_writes, issue};
+use crate::support::{self, commit, doc_writes, issue};
 use storage::testkit::schema;
 use storage::{EmbeddedStore, MutationCall};
+use testkit::{Dimension, Scaling, Shape, Work};
 
-fn kept(failed: usize) -> u64 {
-    let path = storage::testkit::Scratch::path(&format!("ledger_kept_{failed}.db"));
+fn pruned(shape: &Shape) -> Work {
+    let path = storage::testkit::Scratch::path("ledger_kept.db");
     let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
     store.setup(&schema()).expect("setup");
-    for at in 0..failed {
+    for at in 0..shape.count("failed") {
         let call = MutationCall {
             args: "{}".into(),
             mutation_id: format!("failed-{at:06}"),
@@ -22,7 +22,7 @@ fn kept(failed: usize) -> u64 {
             .fail(&call.mutation_id, "handler failed")
             .expect("fail");
     }
-    for at in 0..4 {
+    for at in 0..shape.count("commits") {
         commit(
             &store,
             doc_writes(vec![issue(&store, &format!("i{at}"), "t", "open")]),
@@ -30,16 +30,15 @@ fn kept(failed: usize) -> u64 {
     }
     let before = store.work();
     store.ledger().delete(i64::MAX).expect("delete");
-    store.work() - before
+    Work::new().with("delete", store.work() - before)
 }
 
 #[test]
-fn pruning_the_ledger_costs_the_same_at_1x_and_10x_kept_mutations() {
-    let small = kept(200);
-    let large = kept(2_000);
-    println!("ledger: delete 1x={small} 10x={large}");
-    assert!(
-        large <= small + 8,
-        "a ledger prune grows with the mutations it keeps: 1x={small} 10x={large}"
-    );
+fn pruning_the_ledger_costs_what_it_deletes_as_it_scales() {
+    Scaling::new(&[
+        Dimension::constant("failed", 1, 200),
+        Dimension::linear("commits", 1, 8),
+    ])
+    .slack("delete", 8)
+    .run(support::settings(6), pruned);
 }

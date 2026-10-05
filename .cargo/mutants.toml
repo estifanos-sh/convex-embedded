@@ -23,6 +23,9 @@ exclude_globs = [
   "crates/storage/src/field/corpus.rs",
   # The drawn text builder the read-cost gates write their documents with, behind `testkit`.
   "crates/merge/src/regions.rs",
+  # The Hegel settings every law draws through: which pass runs (the derandomized lane or a
+  # soak's seed, cases and database) is the environment's, judged by every law that draws.
+  "crates/testkit/src/law.rs",
 ]
 exclude_re = [
   # Tantivy's field norm table is identity below 24 and `24 + ((b | 8) << s)` above: at 24 both

@@ -1,8 +1,9 @@
-//! A paged text field grown to 1 MiB in 16 KiB groups, authored and committed the way the browser
-//! worker does it. Each group's transient peak and retained growth are allocation-counted on this
+//! A paged text field grown in large groups, authored and committed the way the browser worker
+//! does it. Each group's transient peak and retained growth are allocation-counted on this
 //! thread, so the gate fails when a group's cost scales with the history before it.
 
 use crate::support;
+use testkit::{Dimension, Scaling, Shape, Work};
 
 use serde_json::{json, Value};
 use storage::{
@@ -97,8 +98,10 @@ fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
         .expect("commit");
 }
 
-#[test]
-fn a_paged_group_costs_its_own_size_not_the_history_before_it() {
+/// The worst peak and retained growth of the last groups' author and commit, after `groups`
+/// groups of `chunk` KiB each.
+fn grown(shape: &Shape) -> Work {
+    let (groups, chunk) = (shape.count("groups"), shape.count("chunk") * 1024);
     let store = store();
     let created = store
         .merge()
@@ -114,9 +117,9 @@ fn a_paged_group_costs_its_own_size_not_the_history_before_it() {
         .expect("create text");
     let text = created.result.clone();
     commit(&store, created.update, "create");
-    let chunk = "x".repeat(CHUNK);
-    let mut samples = Vec::with_capacity(GROUPS);
-    for group in 0..GROUPS {
+    let chunk = "x".repeat(chunk);
+    let mut worst = [0usize; 4];
+    for group in 0..groups {
         let (author_net, author_peak, executed) = measure(|| {
             store
                 .merge()
@@ -136,39 +139,38 @@ fn a_paged_group_costs_its_own_size_not_the_history_before_it() {
         let update = executed.update;
         let (commit_net, commit_peak, ()) =
             measure(|| commit(&store, update, &format!("group-{group}")));
-        eprintln!(
-            "PAGED group={} authorNetKiB={} authorPeakKiB={} commitNetKiB={} commitPeakKiB={}",
-            group + 1,
-            author_net / 1024,
-            author_peak / 1024,
-            commit_net / 1024,
-            commit_peak / 1024
-        );
-        samples.push((author_net, author_peak, commit_net, commit_peak));
+        if group + 4 >= groups {
+            let sample = [
+                author_peak,
+                commit_peak,
+                author_net.max(0).cast_unsigned(),
+                commit_net.max(0).cast_unsigned(),
+            ];
+            for (most, value) in worst.iter_mut().zip(sample) {
+                *most = (*most).max(value);
+            }
+        }
     }
-    let early = &samples[4..12];
-    let late = &samples[GROUPS - 8..];
-    let worst = |rows: &[(isize, usize, isize, usize)],
-                 pick: fn(&(isize, usize, isize, usize)) -> usize| {
-        rows.iter().map(pick).max().unwrap_or(0)
-    };
-    for (name, pick) in [
-        (
-            "author peak",
-            (|row: &(isize, usize, isize, usize)| row.1) as fn(&_) -> usize,
-        ),
-        ("commit peak", |row| row.3),
-        ("author retained", |row| row.0.max(0).cast_unsigned()),
-        ("commit retained", |row| row.2.max(0).cast_unsigned()),
-    ] {
-        let (before, after) = (worst(early, pick), worst(late, pick));
-        assert!(
-            after <= before * 2 + 64 * 1024,
-            "{name} grew with history: {} KiB early, {} KiB at 1 MiB",
-            before / 1024,
-            after / 1024
-        );
-    }
+    let [author_peak, commit_peak, author_retained, commit_retained] =
+        worst.map(|bytes| u64::try_from(bytes).expect("bytes"));
+    Work::new()
+        .with("author peak", author_peak)
+        .with("commit peak", commit_peak)
+        .with("author retained", author_retained)
+        .with("commit retained", commit_retained)
+}
+
+#[test]
+fn a_paged_group_costs_its_own_size_not_the_history_before_it_as_it_scales() {
+    Scaling::new(&[
+        Dimension::flat("groups", 4, 16),
+        Dimension::linear("chunk", 1, 16),
+    ])
+    .slack("author peak", 64 * 1024)
+    .slack("commit peak", 64 * 1024)
+    .slack("author retained", 64 * 1024)
+    .slack("commit retained", 64 * 1024)
+    .run(support::settings(3), grown);
 }
 
 /// Every text run of the field's text container, page by page.
@@ -312,7 +314,8 @@ fn a_paged_field_retains_its_text_not_a_copy_per_character() {
 }
 
 /// Allocations one keystroke's author and commit make, after `groups` single-character groups.
-fn keystroke_allocations(groups: usize) -> (u64, u64) {
+fn keystroke_allocations(shape: &Shape) -> Work {
+    let groups = shape.count("groups");
     let store = store();
     let created = store
         .merge()
@@ -358,22 +361,16 @@ fn keystroke_allocations(groups: usize) -> (u64, u64) {
     }
     // The least of eight: a commit that lands on the WAL's periodic checkpoint allocates for it,
     // and that is the log's cadence, not the field's history.
-    (
-        authored.into_iter().min().unwrap_or(0),
-        committed.into_iter().min().unwrap_or(0),
-    )
+    Work::new()
+        .with("author", authored.into_iter().min().unwrap_or(0))
+        .with("commit", committed.into_iter().min().unwrap_or(0))
 }
 
 /// A keystroke is a run of one scalar. Its author and commit allocate for the keystroke, not for
-/// the single-scalar runs before it: each writes one path through the persistent trees and SQLite
-/// b-trees it touches, whose depth is all that may grow, and across sixty-four times the history
-/// that stays within a tenth.
+/// the single-scalar runs before it: each writes one path through the persistent trees and b-trees
+/// it touches, whose depth is all that may grow.
 #[test]
-fn a_keystroke_allocates_the_same_after_thirty_times_the_groups() {
-    let [small, middle, large] = [50, 400, 3_200].map(keystroke_allocations);
-    eprintln!("PAGED keystroke allocations at 50 {small:?}, 400 {middle:?}, 3200 {large:?}");
-    assert!(
-        large.0 <= small.0 + small.0 / 10 && large.1 <= small.1 + small.1 / 10,
-        "a keystroke's allocations grew with the groups: {small:?}, {middle:?}, {large:?}"
-    );
+fn a_keystroke_allocates_the_same_whatever_the_groups_before_it_as_it_scales() {
+    Scaling::new(&[Dimension::flat("groups", 50, 320)])
+        .run(support::settings(3), keystroke_allocations);
 }

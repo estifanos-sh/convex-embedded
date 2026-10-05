@@ -6,8 +6,9 @@
 use crate::support;
 
 use storage::{EmbeddedStore, WriteBatch};
-use support::linear::{id, issue, load, schema, write, Random, ISSUES};
+use support::linear::{id, issue, load, schema, write, Random};
 use support::{device_options, log_bytes, stored_bytes};
+use testkit::{Dimension, Scaling, Shape, Work};
 
 /// Where a store's bytes go: per file kind, per segment part, and per table the live keys and
 /// values, the documents keyspace split by table ordinal and into rows, order and index entries.
@@ -75,38 +76,40 @@ fn report(store: &EmbeddedStore, path: &std::path::Path) -> String {
     out
 }
 
-/// A Linear load at 1x and 10x, closed as the bench closes it: the bytes stored per byte of its
-/// rows' JSON stay flat, and below half of it, where the rows' JSON alone is the raw OPFS floor.
-#[test]
-fn a_linear_load_is_stored_in_under_half_its_json_at_any_size() {
-    let mut ratios = Vec::new();
-    for issues in [ISSUES / 10, ISSUES] {
-        let path = storage::testkit::Scratch::path("space.db");
-        let store = EmbeddedStore::open(path.to_str().expect("utf-8"), "", "").expect("open");
-        store.setup(&schema()).expect("setup");
-        let app = load(&store, issues);
-        store.close().expect("close");
-        let store = EmbeddedStore::open(path.to_str().expect("utf-8"), "", "").expect("reopen");
-        let origins = store.origin_count(2).expect("count");
-        let stored = stored_bytes(&path);
-        let thousandths = stored * 1000 / app;
-        println!(
-            "SPACE Linear {issues} issues: {stored} bytes stored for {app} bytes of JSON (0.{thousandths:03}x), {origins} origin records\n{}",
-            report(&store, &path)
-        );
-        assert_eq!(origins, 0, "device rows were copied into the origin log");
-        assert!(
-            thousandths < 500,
-            "a Linear load of {issues} issues took {stored} bytes for {app} bytes of JSON"
-        );
-        ratios.push(thousandths);
-    }
-    assert!(
-        ratios[1] * 20 <= ratios[0] * 21,
-        "bytes stored per byte of JSON grew from 0.{:03}x to 0.{:03}x with ten times the rows",
-        ratios[0],
-        ratios[1]
+/// A Linear load closed as the bench closes it: the bytes stored per byte of its rows' JSON stay
+/// flat whatever its size (within a twentieth), and below half of it, where the rows' JSON alone
+/// is the raw OPFS floor.
+fn stored(shape: &Shape) -> Work {
+    let issues = shape.count("issues");
+    let path = storage::testkit::Scratch::path("space.db");
+    let store = EmbeddedStore::open(path.to_str().expect("utf-8"), "", "").expect("open");
+    store.setup(&schema()).expect("setup");
+    let app = load(&store, issues);
+    store.close().expect("close");
+    let store = EmbeddedStore::open(path.to_str().expect("utf-8"), "", "").expect("reopen");
+    let origins = store.origin_count(2).expect("count");
+    let stored = stored_bytes(&path);
+    let thousandths = stored * 1000 / app;
+    println!(
+        "SPACE Linear {issues} issues: {stored} bytes stored for {app} bytes of JSON (0.{thousandths:03}x), {origins} origin records\n{}",
+        report(&store, &path)
     );
+    assert_eq!(origins, 0, "device rows were copied into the origin log");
+    assert!(
+        thousandths < 500,
+        "a Linear load of {issues} issues took {stored} bytes for {app} bytes of JSON"
+    );
+    Work::new()
+        .with("stored", stored)
+        .with("thousandths", thousandths)
+}
+
+#[test]
+fn a_linear_load_is_stored_in_under_half_its_json_as_it_scales() {
+    Scaling::new(&[Dimension::linear("issues", 500, 1_000)])
+        .steady("thousandths")
+        .slack("thousandths", 25)
+        .run(support::settings(2), stored);
 }
 
 /// An update of one field of one row appends one log frame of about the row: no index entry the

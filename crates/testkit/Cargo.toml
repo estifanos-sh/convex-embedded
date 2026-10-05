@@ -11,3 +11,16 @@ workspace = true
 
 [lib]
 doctest = false
+
+[features]
+# The Hegel settings every law shares and the scaling-law harness; the counting allocator alone is
+# what the testkit artifacts link.
+law = ["dep:hegeltest"]
+
+# Hegel does not build for wasm.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+hegeltest = { workspace = true, optional = true }
+
+[dev-dependencies]
+hegeltest = { workspace = true }
+testkit = { path = ".", features = ["law"] }

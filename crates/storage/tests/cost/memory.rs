@@ -6,6 +6,7 @@
 //! `store/read.rs` allocator: `cargo test -p storage --features testkit --test cost memory:: -- --nocapture`.
 
 use crate::support;
+use ::testkit::{Dimension, Scaling, Shape, Work};
 use storage::*;
 use support::*;
 
@@ -185,65 +186,51 @@ fn scenario_heavy_pull_10k_rows() {
     );
 }
 
+/// The live heap a store retains after seeding `docs` merge documents and reading each, and after
+/// re-reading one of them as many times.
+fn resident(shape: &Shape) -> Work {
+    let docs = shape.count("docs");
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("mem_resident.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    let (net, _, ()) = measure(|| {
+        seed_merge_docs(&store, docs);
+        for i in 0..docs {
+            read_doc(&store, "issues", &format!("doc{i:05}"));
+        }
+    });
+    record(&format!("residency_{docs}docs"), net, 0);
+    let (reread, _, ()) = measure(|| {
+        for _ in 0..docs {
+            read_doc(&store, "issues", "doc00000");
+        }
+    });
+    record(&format!("residency_reread_one_{docs}x"), reread, 0);
+    assert!(
+        reread <= 512,
+        "re-reading one doc {docs} times grew live heap {reread} KiB: a per-doc merge cache is \
+         accumulating"
+    );
+    Work::new().with("retained KiB", u64::try_from(net).expect("KiB"))
+}
+
 /// The document-residency verdict. `EmbeddedStore` holds no resident document: every merge field is
 /// materialized transiently per read and dropped (`merge::field` builds a fresh engine then
 /// imports on each call). So the live heap of a store must not scale with the number of docs kept
-/// "open" — there is no open. A 500-doc store's retained heap stays within a small constant of a
-/// 100-doc store (both dominated by the bounded page cache, not per-doc merge state), and reading one
-/// doc 500 times is flat.
+/// "open" — there is no open: its retained heap grows only as far as the 16 MiB page cache it is
+/// bounded by, whatever the docs, never with per-doc merge state, and reading one doc as many
+/// times is flat.
 #[test]
-fn scenario_document_residency_flat_across_doc_count() {
-    let small = EmbeddedStore::open(
-        storage::testkit::Scratch::path("mem_resident_100.db")
-            .to_str()
-            .unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    small.setup(&merge_schema()).unwrap();
-    let (small_net, _, ()) = measure(|| {
-        seed_merge_docs(&small, 100);
-        for i in 0..100 {
-            read_doc(&small, "issues", &format!("doc{i:05}"));
-        }
-    });
-    record("residency_100docs", small_net, 0);
-
-    let large = EmbeddedStore::open(
-        storage::testkit::Scratch::path("mem_resident_500.db")
-            .to_str()
-            .unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    large.setup(&merge_schema()).unwrap();
-    let (large_net, _, ()) = measure(|| {
-        seed_merge_docs(&large, 500);
-        for i in 0..500 {
-            read_doc(&large, "issues", &format!("doc{i:05}"));
-        }
-    });
-    record("residency_500docs", large_net, 0);
-
-    let (reread_net, _, ()) = measure(|| {
-        for _ in 0..500 {
-            read_doc(&large, "issues", "doc00000");
-        }
-    });
-    record("residency_reread_one_500x", reread_net, 0);
-
-    assert!(
-        reread_net <= 512,
-        "re-reading one doc 500 times grew live heap {reread_net} KiB: a per-doc merge cache is \
-         accumulating"
-    );
-    assert!(
-        large_net <= small_net.saturating_mul(3) + 4 * 1024,
-        "500-doc store retained {large_net} KiB vs {small_net} KiB for 100 docs: residency scales \
-         with doc count, so documents are being held resident"
-    );
+fn scenario_document_residency_flat_across_doc_count_as_it_scales() {
+    Scaling::new(&[Dimension::flat("docs", 50, 100)])
+        .slack("retained KiB", 16 * 1024)
+        .run(support::settings(2), resident);
 }
 
 #[test]

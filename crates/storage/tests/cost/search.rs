@@ -1,7 +1,7 @@
 //! A search costs what it matches and returns, never the table: its work is the postings of its
-//! terms, the index's totals and the rows it returns, so a table ten times larger in rows that
-//! hold none of its terms answers at the same work; and a row's write keeps its postings in work
-//! bounded by its own terms. Both are counted in engine keys (`store.work()`) on drawn rows.
+//! terms, the index's totals and the rows it returns, so a table larger in rows that hold none of
+//! its terms answers at the same work; and a row's write keeps its postings in work bounded by its
+//! own terms. Both are counted in engine keys (`store.work()`) on drawn rows.
 
 #![expect(
     clippy::cast_precision_loss,
@@ -16,6 +16,7 @@ use storage::{
     DocWrite, EmbeddedStore, IndexDef, SearchSpec, StoreSchema, TableDef, TablePlacement,
 };
 use support::{device_options, doc_writes};
+use testkit::{Dimension, Scaling, Shape, Work};
 
 const MATCHED: [&str; 4] = ["river", "rivet", "stone", "field"];
 const FILLER: [&str; 6] = ["cloud", "north", "amber", "quiet", "lemon", "pixel"];
@@ -112,35 +113,52 @@ fn steps(store: &EmbeddedStore, query: &str, extra: &str) -> (u64, u64, usize) {
     (search, store.work() - before, read.scores.len())
 }
 
+/// The drawn rows: matching bodies, cycled to the shape's `matched` rows, the filler copied
+/// `copies` times, the query, and one more matching row to write.
+struct Drawn {
+    matched: Vec<String>,
+    filler: Vec<String>,
+    query: String,
+    extra: String,
+}
+
+fn searched(shape: &Shape, drawn: &Drawn) -> Work {
+    let matched: Vec<String> = drawn
+        .matched
+        .iter()
+        .cycle()
+        .take(shape.count("matched"))
+        .cloned()
+        .collect();
+    let store = seeded("search", &matched, &drawn.filler, shape.count("copies"));
+    let prefix = &drawn.query[..drawn.query.len().min(3)];
+    let (search, write, _) = steps(&store, &drawn.query, &drawn.extra);
+    let (prefixed, _, _) = steps(&store, prefix, &drawn.extra);
+    Work::new()
+        .with("search", search)
+        .with("prefix", prefixed)
+        .with("write", write)
+}
+
 #[test]
-fn a_search_costs_its_matches_and_a_write_its_terms_not_the_table() {
+fn a_search_costs_its_matches_and_a_write_its_terms_not_the_table_as_it_scales() {
+    let scaling = Scaling::new(&[
+        Dimension::flat("copies", 1, 10),
+        Dimension::linear("matched", 1, 40),
+    ])
+    .slack("search", 16)
+    .slack("prefix", 16)
+    .slack("write", 16);
     Hegel::new(|tc: TestCase| {
-        let matched: Vec<String> = (0..tc.draw(gs::integers::<usize>().min_value(1).max_value(40)))
-            .map(|_| body(&tc, &MATCHED))
-            .collect();
-        let filler: Vec<String> = (0..50).map(|_| body(&tc, &FILLER)).collect();
-        let query = body(&tc, &MATCHED);
-        let prefix = &query[..query.len().min(3)];
-        let extra = body(&tc, &MATCHED);
-        let small = seeded("search_small.db", &matched, &filler, 10);
-        let large = seeded("search_large.db", &matched, &filler, 100);
-        for query in [query.as_str(), prefix] {
-            let (small_search, small_write, small_found) = steps(&small, query, &extra);
-            let (large_search, large_write, large_found) = steps(&large, query, &extra);
-            println!(
-                "cost matrix: search {query:?} 500 rows={small_search} 5,000={large_search}; \
-                 write 500={small_write} 5,000={large_write}"
-            );
-            assert_eq!(small_found, large_found);
-            assert!(
-                large_search <= small_search + small_search / 2,
-                "a search grows with the table: {small_search} -> {large_search}"
-            );
-            assert!(
-                large_write <= small_write + small_write / 2,
-                "a write grows with the table: {small_write} -> {large_write}"
-            );
-        }
+        let drawn = Drawn {
+            matched: (0..tc.draw(gs::integers::<usize>().min_value(1).max_value(8)))
+                .map(|_| body(&tc, &MATCHED))
+                .collect(),
+            filler: (0..50).map(|_| body(&tc, &FILLER)).collect(),
+            query: body(&tc, &MATCHED),
+            extra: body(&tc, &MATCHED),
+        };
+        scaling.check(&tc, &mut |shape| searched(shape, &drawn));
     })
     .settings(support::settings(5))
     .run();
@@ -278,24 +296,15 @@ fn texts(name: &str, text: &str) -> EmbeddedStore {
 }
 
 /// Indexing an edit of a searched collaborative text costs the edit, not the text: the engine keys
-/// its indexing spends stay level between a text and one ten times longer, with ten times the
-/// terms, that differs only after the edit.
+/// its indexing spends stay level however many distinct words follow the edit.
 #[test]
-fn an_edit_of_a_searched_text_is_indexed_at_the_cost_of_the_edit() {
+fn an_edit_of_a_searched_text_is_indexed_at_the_cost_of_the_edit_as_it_scales() {
+    let scaling = Scaling::new(&[Dimension::constant("filler", 1, 3)]);
     Hegel::new(|tc: TestCase| {
         let words: Vec<&str> = (0..tc.draw(gs::integers::<usize>().min_value(20).max_value(60)))
             .map(|_| MATCHED[tc.draw(gs::integers::<usize>().max_value(MATCHED.len() - 1))])
             .collect();
         let head = words.join(" ");
-        // Distinct words, so the longer text holds ten times the terms.
-        let filler: Vec<String> = (0..words.len() * 10)
-            .map(|at| {
-                let word = FILLER[tc.draw(gs::integers::<usize>().max_value(FILLER.len() - 1))];
-                format!("{word}{at}")
-            })
-            .collect();
-        let short = format!("{head} {}", filler[..words.len()].join(" "));
-        let long = format!("{head} {}", filler.join(" "));
         let word = tc.draw(gs::integers::<usize>().max_value(words.len() - 2));
         let at: usize = words[..word].iter().map(|word| word.len() + 1).sum();
         let (delete, insert) = if tc.draw(gs::booleans()) {
@@ -303,16 +312,17 @@ fn an_edit_of_a_searched_text_is_indexed_at_the_cost_of_the_edit() {
         } else {
             (0, format!("{} ", FILLER[0]))
         };
-        let search = |name: &str, text: &str| {
-            let store = texts(name, text);
+        scaling.check(&tc, &mut |shape| {
+            // Distinct words, so a longer text holds as many more terms.
+            let filler: Vec<String> = (0..words.len() * shape.count("filler"))
+                .map(|at| format!("{}{at}", FILLER[at % FILLER.len()]))
+                .collect();
+            let store = texts("search_edit", &format!("{head} {}", filler.join(" ")));
             assert_eq!(splice_work(&store, "note", at, delete, &insert), 0);
-            splice_work(&store, "body", at, delete, &insert)
-        };
-        let small = search("search_edit_small.db", &short);
-        let large = search("search_edit_large.db", &long);
-        eprintln!("cost matrix: indexing an edit, text x1={small} x10={large}");
-        assert!(small > 0, "an edit of a searched text moves its index");
-        assert_eq!(large, small, "indexing an edit grows with the text");
+            let indexed = splice_work(&store, "body", at, delete, &insert);
+            assert!(indexed > 0, "an edit of a searched text moves its index");
+            Work::new().with("index", indexed)
+        });
     })
     .settings(support::settings(5))
     .run();

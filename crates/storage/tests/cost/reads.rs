@@ -1,8 +1,8 @@
 //! Every text read the device store answers costs what it returns (AGENTS.md, "Read cost laws"):
-//! a drawn round written as one region and as ten (`merge::testkit::Regions`), committed
-//! group by group into a root text field, and read in
-//! its last region right after a keystroke. The store's resolution, tokens, cursors and page
-//! assembly may cost a logarithmic factor more at ten times the history, never the history.
+//! a drawn round written as regions (`merge::testkit::Regions`), committed group by group into a
+//! root text field, and read in its last region right after a keystroke. The store's resolution,
+//! tokens, cursors and page assembly may cost a logarithmic factor more as the history grows,
+//! never the history.
 
 use hegel::{generators as gs, tuples, Hegel, TestCase};
 use merge::decode_group;
@@ -16,8 +16,9 @@ use storage::{
     MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation, MutationCall, RowKey,
     StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
+use testkit::{Dimension, Scaling, Shape, Work};
 
-use crate::support::terminal_options;
+use crate::support::{self, terminal_options};
 use crate::HEAP;
 
 struct Written {
@@ -177,18 +178,21 @@ impl Written {
 
     /// Each read of region `region` by name, with the bytes and blocks it allocated, each after
     /// its own keystroke so no cache an earlier read built answers it.
-    fn reads(&mut self, region: usize, at: u8) -> Vec<(&'static str, (u64, u64))> {
+    fn reads(&mut self, region: usize, at: u8) -> Work {
         let (start, length) = self.start(&self.regions.regions()[region]);
         let index = (start + usize::from(at) * REGION_BASE / 512).min(length.saturating_sub(32));
-        ["capture", "page", "range"]
-            .into_iter()
-            .map(|name| {
-                let frame = self.regions.keystroke(region);
-                commit(&self.store, &frame, &format!("key-{name}"));
-                let (usage, _) = HEAP.measure(|| self.read(name, index, (index + 32).min(length)));
-                (name, (usage.allocated, usage.blocks))
-            })
-            .collect()
+        let mut work = Work::new();
+        for (name, bytes, blocks) in [
+            ("capture", "capture bytes", "capture blocks"),
+            ("page", "page bytes", "page blocks"),
+            ("range", "range bytes", "range blocks"),
+        ] {
+            let frame = self.regions.keystroke(region);
+            commit(&self.store, &frame, &format!("key-{name}"));
+            let (usage, _) = HEAP.measure(|| self.read(name, index, (index + 32).min(length)));
+            work = work.with(bytes, usage.allocated).with(blocks, usage.blocks);
+        }
+        work
     }
 
     fn capture(&self, index: usize) -> Value {
@@ -233,30 +237,25 @@ fn steps(tc: &TestCase) -> Vec<RegionStep> {
     )
 }
 
+fn written(shape: &Shape, steps: &[RegionStep], at: u8) -> Work {
+    let rounds = shape.count("rounds");
+    Written::new(rounds, steps, "reads.db").reads(rounds - 1, at)
+}
+
 #[test]
-fn every_store_text_read_costs_its_output_not_ten_times_the_history() {
+fn every_store_text_read_costs_its_output_as_it_scales() {
+    let mut scaling = Scaling::new(&[Dimension::flat("rounds", 1, 2)]);
+    for counter in ["capture bytes", "page bytes", "range bytes"] {
+        scaling = scaling.slack(counter, 16 * 1024);
+    }
+    for counter in ["capture blocks", "page blocks", "range blocks"] {
+        scaling = scaling.slack(counter, 64);
+    }
     Hegel::new(|tc: TestCase| {
         let steps = steps(&tc);
         let at = tc.draw(gs::integers::<u8>());
-        let mut small = Written::new(1, &steps, "reads-1.db");
-        let mut large = Written::new(10, &steps, "reads-10.db");
-        let one = small.reads(0, at);
-        let ten = large.reads(9, at);
-        for ((name, (bytes, blocks)), (_, (grown_bytes, grown_blocks))) in one.iter().zip(&ten) {
-            eprintln!("STORE_READ {name} x1={bytes}B/{blocks} x10={grown_bytes}B/{grown_blocks}");
-            assert!(
-                *grown_bytes <= bytes + bytes / 4 + 16 * 1024
-                    && *grown_blocks <= blocks + blocks / 4 + 64,
-                "{name} grew with the history: {bytes} B in {blocks} blocks, then \
-                 {grown_bytes} B in {grown_blocks}"
-            );
-        }
+        scaling.check(&tc, &mut |shape| written(shape, &steps, at));
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(2)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(support::settings(2))
     .run();
 }

@@ -11,7 +11,7 @@
 use std::env;
 
 use hegel::generators as gs;
-use hegel::{tuples, Generator, HealthCheck, Settings, TestCase};
+use hegel::{tuples, Generator, TestCase};
 use merge::{
     decode_group,
     protocol::{ContainerKind, Group},
@@ -25,29 +25,9 @@ fn setting(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
-pub(crate) fn settings(cases: u64) -> Settings {
-    let settings = Settings::new().suppress_health_check([
-        HealthCheck::FilterTooMuch,
-        HealthCheck::TooSlow,
-        HealthCheck::TestCasesTooLarge,
-        HealthCheck::LargeInitialTestCase,
-    ]);
-    if env::var_os("HEGEL_SOAK").is_some() {
-        settings
-            .test_cases(setting("HEGEL_CASES", 10_000))
-            .seed(
-                env::var("HEGEL_SEED")
-                    .ok()
-                    .and_then(|seed| seed.parse().ok()),
-            )
-            .derandomize(false)
-            .database(env::var("HEGEL_DB").ok())
-    } else {
-        settings
-            .test_cases(setting("HEGEL_CASES", cases))
-            .derandomize(true)
-            .database(None)
-    }
+/// The Hegel settings every law shares (`testkit::settings`).
+pub(crate) fn settings(cases: u64) -> hegel::Settings {
+    testkit::settings(cases)
 }
 
 /// A history drawn as a collection of steps, so the shrinker removes whole groups and edits.

@@ -1,9 +1,8 @@
 //! Every text read costs what it returns (AGENTS.md, "Read cost laws").
 //!
-//! A drawn round is written as two regions for the small document and twenty for the large
-//! (`merge::testkit::Regions`), so the first and last regions of both hold the same text and a
-//! read there may cost a logarithmic factor more at ten times the history, never the history
-//! itself. Each read is taken right after a keystroke, so no cache an earlier read built answers
+//! A drawn round is written as regions (`merge::testkit::Regions`), as many as `testkit::Scaling`
+//! draws, so the first and last regions of every document hold the same text and a read there may
+//! cost a logarithmic factor more as the history grows, never the history itself. Each read is taken right after a keystroke, so no cache an earlier read built answers
 //! it.
 
 use std::hint::black_box;
@@ -14,6 +13,8 @@ use merge::engine::{Engine, MaterializedPositionAnchor, SlotName, Work};
 use merge::protocol::ContainerKind;
 use merge::testkit::{Region, RegionStep, Regions, REGION_BASE};
 use merge::token::{PositionAffinity, PositionKind};
+
+use testkit::{Dimension, Scaling, Shape, Work as Counted};
 
 use crate::{history, HEAP};
 
@@ -228,75 +229,91 @@ fn steps(tc: &TestCase) -> Vec<RegionStep> {
     )
 }
 
-/// Ten times the history costs an equal-output read a logarithmic factor at most.
-fn within(small: Spent, large: Spent) -> bool {
-    large.work <= small.work + small.work / 4 + 64
-        && large.blocks <= small.blocks + small.blocks / 4 + 16
-        && large.bytes <= small.bytes + small.bytes / 4 + 4_096
+/// Each equal-output read of the first and the last region of a document of the shape's rounds.
+fn region_reads(shape: &Shape, steps: &[RegionStep], at: u8, key: u8) -> Counted {
+    let rounds = shape.count("rounds");
+    let mut document = Document::new(rounds, steps);
+    let mut counted = Counted::new();
+    for (label, region) in [("first", 0), ("last", rounds - 1)] {
+        for (name, spent) in reads(&mut document, region, at, key) {
+            counted = counted
+                .with(
+                    format!("{label} {name} work"),
+                    u64::try_from(spent.work).expect("work"),
+                )
+                .with(format!("{label} {name} blocks"), spent.blocks)
+                .with(format!("{label} {name} bytes"), spent.bytes);
+        }
+    }
+    counted
 }
 
+/// The rounds of history an equal-output read stands beside cost it a logarithmic factor at most.
 #[test]
-fn every_text_read_costs_its_output_not_ten_times_the_history() {
+fn every_text_read_costs_its_output_as_it_scales() {
+    let scaling = Scaling::new(&[Dimension::flat("rounds", 2, 3)])
+        .slack("work", 64)
+        .slack("blocks", 16)
+        .slack("bytes", 4_096);
     Hegel::new(|tc: TestCase| {
         let steps = steps(&tc);
         let at = tc.draw(gs::integers::<u8>());
         let key = tc.draw(gs::integers::<u8>());
-        let mut small = Document::new(2, &steps);
-        let mut large = Document::new(20, &steps);
-        for (label, one, ten) in [("first", 0, 0), ("last", 1, 19)] {
-            let measured = reads(&mut small, one, at, key);
-            let grown = reads(&mut large, ten, at, key);
-            for ((name, one), (_, ten)) in measured.iter().zip(&grown) {
-                eprintln!("TEXT_READ {label} {name} x1={one:?} x10={ten:?}");
-                assert!(
-                    within(*one, *ten),
-                    "{name} in the {label} region grew with the history: {one:?}, then {ten:?}"
-                );
-            }
-        }
+        scaling.check(&tc, &mut |shape| region_reads(shape, &steps, at, key));
     })
     .settings(history::settings(12))
     .run();
 }
 
-/// A whole-value read costs the visible text: the scalars it renders, never the retracted
-/// history between them.
+/// A whole-value read of the last region costs the visible text: the scalars it renders, never
+/// the retracted history between them.
+fn value_reads(shape: &Shape, steps: &[RegionStep]) -> Counted {
+    let rounds = shape.count("rounds");
+    let mut document = Document::new(rounds, steps);
+    let region = rounds - 1;
+    let mut counted = Counted::new();
+    for (name, (spent, length)) in [
+        (
+            "string",
+            read(&mut document, region, |engine| {
+                let text = engine.materialized().text_string(TEXT);
+                text.expect("text").chars().count()
+            }),
+        ),
+        (
+            "scalars",
+            read(&mut document, region, |engine| {
+                engine.materialized().text(TEXT).expect("text").len()
+            }),
+        ),
+        (
+            "plain scalars",
+            read(&mut document, region, |engine| {
+                engine.materialized().plain_text(TEXT).expect("text").len()
+            }),
+        ),
+    ] {
+        eprintln!("TEXT_VALUE rounds={rounds} {name} length={length} {spent:?}");
+        assert!(
+            spent.work <= 3 * length + 256,
+            "a {name} read of {length} visible scalars worked {} at {rounds} rounds",
+            spent.work
+        );
+        counted = counted.with(
+            format!("{name} work"),
+            u64::try_from(spent.work).expect("work"),
+        );
+    }
+    counted
+}
+
 #[test]
-fn a_value_read_costs_the_visible_text_not_the_hidden_history() {
+fn a_value_read_costs_the_visible_text_not_the_hidden_history_as_it_scales() {
+    // Every round leaves visible text of its own, so the value grows with the rounds.
+    let scaling = Scaling::new(&[Dimension::linear("rounds", 2, 3)]).slack("work", 256);
     Hegel::new(|tc: TestCase| {
         let steps = steps(&tc);
-        for rounds in [2, 20] {
-            let mut document = Document::new(rounds, &steps);
-            let region = rounds - 1;
-            for (name, (spent, length)) in [
-                (
-                    "string",
-                    read(&mut document, region, |engine| {
-                        let text = engine.materialized().text_string(TEXT);
-                        text.expect("text").chars().count()
-                    }),
-                ),
-                (
-                    "scalars",
-                    read(&mut document, region, |engine| {
-                        engine.materialized().text(TEXT).expect("text").len()
-                    }),
-                ),
-                (
-                    "plain scalars",
-                    read(&mut document, region, |engine| {
-                        engine.materialized().plain_text(TEXT).expect("text").len()
-                    }),
-                ),
-            ] {
-                eprintln!("TEXT_VALUE rounds={rounds} {name} length={length} {spent:?}");
-                assert!(
-                    spent.work <= 3 * length + 256,
-                    "a {name} read of {length} visible scalars worked {} at {rounds} rounds",
-                    spent.work
-                );
-            }
-        }
+        scaling.check(&tc, &mut |shape| value_reads(shape, &steps));
     })
     .settings(history::settings(8))
     .run();

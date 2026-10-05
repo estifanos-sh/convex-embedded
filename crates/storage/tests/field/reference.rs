@@ -438,9 +438,10 @@ fn row_ids(store: &EmbeddedStore) -> Vec<String> {
 
 /// A store of `rows` pulled rows, every `every`th deleted, reclaimed in slices of `limit`: the
 /// slices it took, the work they spent in all, and the most one spent.
-fn reclaimed(case: usize, rows: usize, every: usize, limit: usize) -> (usize, u64, u64) {
-    let origin = store(&format!("reference_reclaim_cost_origin_{case}_{rows}.db"));
-    let store = store(&format!("reference_reclaim_cost_{case}_{rows}.db"));
+fn reclaimed(shape: &::testkit::Shape, every: usize, limit: usize) -> ::testkit::Work {
+    let rows = shape.count("rows");
+    let origin = store("reference_reclaim_cost_origin.db");
+    let store = store("reference_reclaim_cost.db");
     for index in 0..rows {
         let id = format!("list-{index}");
         origin
@@ -485,35 +486,27 @@ fn reclaimed(case: usize, rows: usize, every: usize, limit: usize) -> (usize, u6
         after = slice.next;
     }
     assert_eq!(cleared, rows.div_ceil(every));
-    (slices, total, widest)
+    ::testkit::Work::new()
+        .with("slices", slices)
+        .with("work", total)
+        .with("widest", widest)
 }
 
 /// Reclaiming deleted rows' fields costs each slice its limit, and a whole sweep the manifests it
-/// visits: ten times the rows takes ten times the slices and work, and no slice spends more.
+/// visits: the slices and work grow with the rows, and no slice with them.
 #[test]
-fn reclaiming_deleted_rows_fields_costs_linear_work_at_1x_and_10x_rows() {
+fn reclaiming_deleted_rows_fields_costs_linear_work_as_it_scales() {
     use hegel::{generators as gs, TestCase};
-    let cases = std::sync::atomic::AtomicUsize::new(0);
+    let scaling = ::testkit::Scaling::new(&[::testkit::Dimension::linear("rows", 8, 40)])
+        .slack("slices", 2)
+        .steady("widest")
+        .slack("widest", 96);
     hegel::Hegel::new(|tc: TestCase| {
-        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let every = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
         let limit = tc.draw(gs::integers::<usize>().min_value(4).max_value(32));
-        let one = reclaimed(case, 40, every, limit);
-        let ten = reclaimed(case, 400, every, limit);
-        eprintln!("RECLAIM every={every} limit={limit} x1={one:?} x10={ten:?}");
-        assert!(ten.0 <= 12 * one.0 + 2, "slices {one:?}, then {ten:?}");
-        assert!(ten.1 <= 12 * one.1, "work {one:?}, then {ten:?}");
-        assert!(
-            ten.2 <= one.2 + one.2 / 4 + 8,
-            "a slice {one:?}, then {ten:?}"
-        );
+        scaling.check(&tc, &mut |shape| reclaimed(shape, every, limit));
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(4)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(crate::support::settings(4))
     .run();
 }
 

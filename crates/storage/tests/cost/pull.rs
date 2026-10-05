@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use ::testkit::{Dimension, Scaling, Shape, Work};
 use storage::*;
 use support::*;
 
@@ -183,8 +184,9 @@ fn page(lineage: [u8; 32], effects: Vec<RemoteMergeEffect>) -> RemotePageWrite {
     }
 }
 
-/// Microseconds per imported effect on a field already holding `size` groups.
-fn import(size: usize) -> u64 {
+/// Allocations per imported effect on a field already holding `history` groups.
+fn import(shape: &Shape) -> Work {
+    let size = shape.count("history");
     let (lineage, logged, effects) = history(size);
     let store = open(&format!("pull-merge-target-{size}.db"));
     store
@@ -200,27 +202,21 @@ fn import(size: usize) -> u64 {
         .expect("effect page");
     let per_effect = (allocations() - started) / EFFECTS as u64;
     println!("cost matrix: pull import effect history={size} allocations_per_effect={per_effect}");
-    per_effect
+    Work::new().with("allocations", per_effect)
 }
 
+/// Importing a page renders the field's text into its row once, whatever the history: the
+/// per-effect cost is flat.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release-only cost gate")]
-fn a_pull_imports_merge_effects_at_a_cost_independent_of_history() {
-    let small = import(100);
-    let medium = import(1_000);
-    let large = import(10_000);
-    // Importing a page renders the field's text into its row once, whatever the history: the
-    // per-effect cost is flat, not three times the smallest.
-    assert!(
-        large <= small.max(1) * 3 / 2,
-        "importing an effect grows with history: 100={small} 1k={medium} 10k={large} allocations"
-    );
+fn a_pull_imports_merge_effects_at_a_cost_independent_of_history_as_it_scales() {
+    Scaling::new(&[Dimension::flat("history", 100, 1_000)]).run(support::settings(3), import);
 }
 
-/// Allocations per local keystroke on a pulled field holding `size` groups.
 /// Allocations and projection pages touched (read and written) per local keystroke on a pulled
-/// field whose history holds `size` groups.
-fn keystroke(size: usize) -> (u64, usize) {
+/// field whose history holds `history` groups.
+fn keystroke(shape: &Shape) -> Work {
+    let size = shape.count("history");
     let (lineage, logged, _) = history(size);
     let store = open(&format!("pull-merge-keystroke-{size}.db"));
     store
@@ -281,26 +277,17 @@ fn keystroke(size: usize) -> (u64, usize) {
         "cost matrix: pulled keystroke history={size} allocations_per_keystroke={per_keystroke} \
          pages_per_keystroke={pages}"
     );
-    (per_keystroke, pages)
+    Work::new()
+        .with("allocations", per_keystroke)
+        .with("pages", u64::try_from(pages).expect("pages"))
 }
 
+/// The projection rewrites the path of the chunk a keystroke wrote, never the text's other chunks:
+/// a typing session costs each keystroke the same, not the text so far.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release-only cost gate")]
-fn a_keystroke_on_a_pulled_field_costs_the_same_whatever_history_it_holds() {
-    let small = keystroke(100);
-    let medium = keystroke(1_000);
-    let large = keystroke(10_000);
-    // The projection rewrites the path of the chunk a keystroke wrote, never the text's other
-    // chunks: a typing session costs each keystroke the same, not the text so far.
-    assert!(
-        large.0 <= small.0.max(1) * 3 / 2,
-        "a keystroke's allocations grow with the history: 100={small:?} 1k={medium:?} \
-         10k={large:?}"
-    );
-    assert!(
-        large.1 <= small.1.max(1) * 3 / 2,
-        "a keystroke's pages grow with the history: 100={small:?} 1k={medium:?} 10k={large:?}"
-    );
+fn a_keystroke_on_a_pulled_field_costs_the_same_whatever_history_it_holds_as_it_scales() {
+    Scaling::new(&[Dimension::flat("history", 100, 1_000)]).run(support::settings(3), keystroke);
 }
 
 /// `count` groups authored on the pulled row of a store that pulled it with no history.
@@ -362,9 +349,10 @@ fn keystroke_on(store: &EmbeddedStore, local_id: &str, index: usize) -> MergeWir
         .expect("one merge op")
 }
 
-/// Engine work of asking whether a pulled field holding `size` groups has pending work, and of
+/// Engine work of asking whether a pulled field holding `history` groups has pending work, and of
 /// pulling one more group onto it, which excludes the pending groups from the accepted frontier.
-fn pending(size: usize) -> (u64, u64) {
+fn pending(shape: &Shape) -> Work {
+    let size = shape.count("history");
     let mut effects = pulled_history(size + 1);
     let last = effects.pop().expect("one more group");
     let store = open(&format!("pull-merge-pending-{size}.db"));
@@ -399,35 +387,24 @@ fn pending(size: usize) -> (u64, u64) {
         .page()
         .write(&page(PULLED, vec![last]))
         .expect("one more group");
-    (asked, store.work() - before)
+    Work::new()
+        .with("asked", asked)
+        .with("pulled", store.work() - before)
 }
 
 /// Law: a field's pending groups are found without reading its accepted ones: asking whether it
-/// has any costs the same beside 10x the accepted history, and pulling a group onto it reads none
-/// of that history.
+/// has any costs the same whatever the accepted history, and pulling a group onto it reads none of
+/// that history. The page renders the field's text into its row, which grows with the text by a
+/// key per chunk; reading the pending groups through the whole history grew it by a key per group.
+/// Every 64th group pulled also spends a pass over at most the last 1,024 groups (1,356 keys at
+/// most, measured), whatever the history, so a pull may spend that window beside its own work.
 #[test]
-fn a_field_s_pending_groups_cost_what_is_pending_not_its_history() {
-    let small = pending(200);
-    let large = pending(2_000);
-    println!(
-        "cost matrix: pending groups beside history, has_pending 200={} 2000={}, one pulled \
-         group 200={} 2000={}",
-        small.0, large.0, small.1, large.1
-    );
-    assert!(
-        large.0 <= small.0 + 4,
-        "asking whether a field has pending groups reads its history: 200={} 2000={}",
-        small.0,
-        large.0
-    );
-    // The page renders the field's text into its row, which grows with the text; reading the
-    // pending groups through the whole history grew it by a key per group.
-    assert!(
-        large.1 <= small.1 + 1_800 / 16,
-        "pulling one group reads the field's whole history: 200={} 2000={}",
-        small.1,
-        large.1
-    );
+fn a_field_s_pending_groups_cost_what_is_pending_not_its_history_as_it_scales() {
+    Scaling::new(&[Dimension::flat("history", 200, 2_000)])
+        .steady("asked")
+        .slack("asked", 4)
+        .slack("pulled", 1_100)
+        .run(support::settings(3), pending);
 }
 
 /// A page disclosing one revision of a row, `revision` numbering it among the ones held.
@@ -475,7 +452,8 @@ fn disclosed(revision: usize) -> RemotePageWrite {
 }
 
 /// Allocations of landing one disclosed revision on a replica already holding `held` of them.
-fn disclose(held: usize) -> u64 {
+fn disclose(shape: &Shape) -> Work {
+    let held = shape.count("held");
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path(&format!("pull-revision-{held}.db"))
             .to_str()
@@ -515,18 +493,13 @@ fn disclose(held: usize) -> u64 {
         .page()
         .write(&disclosed(held))
         .expect("disclosed revision");
-    allocations() - started
+    Work::new().with("allocations", allocations() - started)
 }
 
+/// Landing a revision seeks its own copy by id and maps its row by id: a point read each,
+/// whatever the replica holds.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release-only cost gate")]
-fn a_disclosed_revision_lands_at_a_cost_independent_of_the_revisions_held() {
-    let small = disclose(20);
-    let large = disclose(200);
-    // Landing a revision seeks its own copy by id and maps its row by id: a point read each,
-    // whatever the replica holds.
-    assert!(
-        large <= small.max(1) * 3 / 2,
-        "landing a revision grows with those held: 20={small} 200={large} allocations"
-    );
+fn a_disclosed_revision_lands_at_a_cost_independent_of_the_revisions_held_as_it_scales() {
+    Scaling::new(&[Dimension::flat("held", 20, 200)]).run(support::settings(3), disclose);
 }

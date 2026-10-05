@@ -15,50 +15,9 @@ use storage::{
     MutationCall, Page, ReadSpec, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
-fn setting(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
-}
-
-/// Hegel settings for a law: derandomized in the lane; `HEGEL_SOAK` (set by `tool laws --long`)
-/// draws from `HEGEL_SEED` with `HEGEL_CASES` cases and keeps failures in `HEGEL_DB`.
+/// The Hegel settings every law shares (`testkit::settings`).
 pub(crate) fn settings(cases: u64) -> hegel::Settings {
-    let settings = hegel::Settings::new().suppress_health_check([
-        hegel::HealthCheck::FilterTooMuch,
-        hegel::HealthCheck::TooSlow,
-        hegel::HealthCheck::TestCasesTooLarge,
-        hegel::HealthCheck::LargeInitialTestCase,
-    ]);
-    if std::env::var_os("HEGEL_SOAK").is_some() {
-        settings
-            .test_cases(setting("HEGEL_CASES", 10_000))
-            .seed(
-                std::env::var("HEGEL_SEED")
-                    .ok()
-                    .and_then(|seed| seed.parse().ok()),
-            )
-            .derandomize(false)
-            .database(std::env::var("HEGEL_DB").ok())
-    } else {
-        let settings = settings
-            .test_cases(setting("HEGEL_CASES", cases))
-            .derandomize(true)
-            .database(None);
-        // A mutant needs a witness, not a minimal one: shrinking a failing drawn store history can
-        // outlast the mutant's timeout and report a caught mutant as timed out.
-        if std::env::var("NEXTEST_PROFILE").is_ok_and(|profile| profile.starts_with("mutants")) {
-            settings.phases([
-                hegel::Phase::Explicit,
-                hegel::Phase::Reuse,
-                hegel::Phase::Generate,
-                hegel::Phase::Target,
-            ])
-        } else {
-            settings
-        }
-    }
+    testkit::settings(cases)
 }
 
 /// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.

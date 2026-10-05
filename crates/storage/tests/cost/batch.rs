@@ -1,12 +1,12 @@
 //! A replicated load costs work linear in its batch: a commit looks each row up in the batch's
-//! fresh, data-only and seeded sets once, never by scanning the batch per row. The same rows
-//! land in batches of 50 and of 500, and the counted work of the larger batch stays within ten
-//! times the smaller, plus slack for per-commit work.
+//! fresh, data-only and seeded sets once, never by scanning the batch per row, and authors each
+//! row's text in work linear in the text.
 
 use crate::support;
 
 use storage::{ColValue, DocWrite, EmbeddedStore, MergeOp, RowKey, WriteBatch};
 use support::{inserting, merge_schema};
+use testkit::{Dimension, Scaling, Shape, Work};
 
 fn row(index: usize) -> RowKey {
     RowKey {
@@ -25,9 +25,11 @@ fn write(store: &EmbeddedStore, index: usize, title: &str) -> DocWrite {
     }
 }
 
-/// Counted work of inserting `batch` fresh rows, each authoring its text, in one commit, then
-/// rewriting their data alone in another.
-fn load(batch: usize) -> u64 {
+/// Counted work of inserting `batch` fresh rows, each authoring a text of `words` words, in one
+/// commit, then rewriting their data alone in another.
+fn load(shape: &Shape) -> Work {
+    let (batch, words) = (shape.count("batch"), shape.count("words"));
+    let text = "fox ".repeat(words);
     let store = EmbeddedStore::open(":memory:", "", "").expect("open");
     store.setup(&merge_schema()).expect("setup");
     let before = store.work();
@@ -41,7 +43,7 @@ fn load(batch: usize) -> u64 {
                         row: row(index),
                         field: "body".into(),
                         seed: None,
-                        operation: support::insert_text("start", "the quick brown fox"),
+                        operation: support::insert_text("start", &text),
                     })
                     .collect(),
                 fresh_ids: (0..batch).map(row).collect(),
@@ -61,16 +63,15 @@ fn load(batch: usize) -> u64 {
             &inserting("m-update"),
         )
         .expect("update");
-    store.work() - before
+    Work::new().with("work", store.work() - before)
 }
 
 #[test]
-fn a_replicated_load_costs_work_linear_in_its_batch() {
-    let small = load(50);
-    let large = load(500);
-    println!("cost matrix: replicated load work batch 50={small} 500={large}");
-    assert!(
-        large <= small * 12,
-        "a batch ten times larger cost {large} work against {small}"
-    );
+fn a_replicated_load_costs_work_linear_in_its_batch_as_it_scales() {
+    Scaling::new(&[
+        Dimension::linear("batch", 5, 50),
+        Dimension::linear("words", 1, 16),
+    ])
+    .slack("work", 64)
+    .run(support::settings(6), load);
 }

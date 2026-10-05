@@ -1,5 +1,5 @@
 //! The push lane costs its window, not the queue behind it: dispatching the next window and
-//! settling an answered one spend the same with 1x and 10x durable envelopes queued, so draining
+//! settling an answered one spend the same however many durable envelopes are queued, so draining
 //! a queue is linear in it.
 
 use super::*;
@@ -7,6 +7,7 @@ use super::*;
 use crate::HEAP;
 use hegel::{generators as gs, Hegel, TestCase};
 use remote::driver::testkit::REPLAY_INFLIGHT_LIMIT;
+use testkit::{Dimension, Scaling, Shape, Work};
 
 /// An envelope whose args carry the drawn fields.
 fn envelope(mutation_id: &str, commit_seq: i64, args: &[String]) -> String {
@@ -26,37 +27,17 @@ fn envelope(mutation_id: &str, commit_seq: i64, args: &[String]) -> String {
     json.to_string()
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Spent {
-    work: u64,
-    bytes: u64,
-    blocks: u64,
-}
-
-impl Spent {
-    fn flat(self, small: Self) -> bool {
-        self.work <= small.work + small.work / 4 + 8
-            && self.bytes <= small.bytes + small.bytes / 4 + 4_096
-            && self.blocks <= small.blocks + small.blocks / 4 + 16
-    }
-}
-
-fn spent<R>(store: &storage::EmbeddedStore, run: impl FnOnce() -> R) -> (Spent, R) {
+/// Engine work, heap bytes and heap blocks `run` spends.
+fn spent<R>(store: &storage::EmbeddedStore, run: impl FnOnce() -> R) -> ([u64; 3], R) {
     let before = store.work();
     let (usage, out) = HEAP.measure(run);
-    (
-        Spent {
-            work: store.work() - before,
-            bytes: usage.allocated,
-            blocks: usage.blocks,
-        },
-        out,
-    )
+    ([store.work() - before, usage.allocated, usage.blocks], out)
 }
 
 /// What dispatching the first window, then settling it answered, spends with `queued` envelopes.
-fn window(case: usize, queued: usize, args: &[String]) -> (Spent, Spent) {
-    let store = test_store(&format!("remote-drain-{case}-{queued}.db"));
+fn window(shape: &Shape, args: &[String]) -> Work {
+    let queued = shape.count("queued");
+    let store = test_store("remote-drain.db");
     let mut envelopes = Vec::new();
     for at in 0..queued {
         let id = format!("m{at:06}");
@@ -92,35 +73,28 @@ fn window(case: usize, queued: usize, args: &[String]) -> (Spent, Spent) {
         store.remote().envelope().list(queued).unwrap().len(),
         queued - REPLAY_INFLIGHT_LIMIT
     );
-    (dispatch, settle)
+    Work::new()
+        .with("dispatch work", dispatch[0])
+        .with("dispatch bytes", dispatch[1])
+        .with("dispatch blocks", dispatch[2])
+        .with("settle work", settle[0])
+        .with("settle bytes", settle[1])
+        .with("settle blocks", settle[2])
 }
 
 #[test]
-fn dispatch_and_settlement_cost_the_window_not_the_queue_at_1x_and_10x() {
-    let mut case = 0;
+fn dispatch_and_settlement_cost_the_window_not_the_queue_as_it_scales() {
+    let scaling = Scaling::new(&[Dimension::flat("queued", 100, 200)])
+        .slack("dispatch work", 8)
+        .slack("dispatch bytes", 4_096)
+        .slack("dispatch blocks", 16)
+        .slack("settle work", 8)
+        .slack("settle bytes", 4_096)
+        .slack("settle blocks", 16);
     Hegel::new(|tc: TestCase| {
         let args = tc.draw(gs::vecs(gs::text().max_size(64)).max_size(8));
-        case += 1;
-        let (dispatch_one, settle_one) = window(case, 100, &args);
-        let (dispatch_ten, settle_ten) = window(case, 1_000, &args);
-        eprintln!(
-            "DRAIN dispatch 100={dispatch_one:?} 1000={dispatch_ten:?}; settle 100={settle_one:?} \
-             1000={settle_ten:?}"
-        );
-        assert!(
-            dispatch_ten.flat(dispatch_one),
-            "dispatch grew with the queue: {dispatch_one:?}, then {dispatch_ten:?}"
-        );
-        assert!(
-            settle_ten.flat(settle_one),
-            "settlement grew with the queue: {settle_one:?}, then {settle_ten:?}"
-        );
+        scaling.check(&tc, &mut |shape| window(shape, &args));
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(4)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(testkit::settings(4))
     .run();
 }

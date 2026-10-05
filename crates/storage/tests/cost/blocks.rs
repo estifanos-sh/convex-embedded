@@ -1,8 +1,9 @@
 //! A large document held as rows, as Convex normalizes one (AGENTS.md, "Fields"): each block a
 //! row of its own with its own rich text, read a page at a time over its document's index.
 //! Reopening the store and reading one page of blocks reads that page, its rows and their texts,
-//! never the document: flat in engine work from 1k to 10k blocks, and its decoded blocks within
-//! the log factor the store's levels add.
+//! never the document: flat in engine work and decoded blocks whatever the document's length, but
+//! for the log factor the store's levels add (a key lookup decodes a block per level it reaches),
+//! and linear in the page.
 
 use storage::{
     Bound, ColValue, ColumnDef, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent,
@@ -10,9 +11,9 @@ use storage::{
     TableDef, TablePlacement, WriteBatch,
 };
 
-use crate::support;
+use testkit::{Dimension, Scaling, Shape, Work};
 
-const PAGE: usize = 20;
+use crate::support;
 
 fn schema() -> StoreSchema {
     StoreSchema {
@@ -86,13 +87,9 @@ fn block(store: &EmbeddedStore, index: usize) {
         .expect("write the block");
 }
 
-struct Paged {
-    work: u64,
-    decoded: usize,
-}
-
-fn first_page(blocks: usize) -> Paged {
-    let path = storage::testkit::Scratch::path(&format!("blocks_cost_{blocks}.db"))
+fn first_page(shape: &Shape) -> Work {
+    let (blocks, page_size) = (shape.count("blocks"), shape.count("page"));
+    let path = storage::testkit::Scratch::path("blocks_cost.db")
         .to_str()
         .expect("utf-8 path")
         .to_owned();
@@ -117,44 +114,31 @@ fn first_page(blocks: usize) -> Paged {
                 value: ColValue::Text("d1".to_owned()),
             }]),
             order: Order::Asc,
-            page_size: Some(PAGE),
+            page_size: Some(page_size),
             ..ReadSpec::default()
         })
         .expect("a page of blocks");
     let rows = support::parse_docs(&page);
-    assert_eq!(rows.len(), PAGE);
+    assert_eq!(rows.len(), page_size);
     assert!(
         rows.iter().all(|row| row["content"]
             .as_str()
             .is_some_and(|text| text.ends_with(" text"))),
         "each block of the page reads its text: {rows:?}"
     );
-    Paged {
-        work: store.work() - work,
-        decoded: store.decoded() - decoded,
-    }
+    Work::new().with("work", store.work() - work).with(
+        "decoded",
+        u64::try_from(store.decoded() - decoded).expect("decoded"),
+    )
 }
 
 #[test]
-fn a_reopened_store_reads_one_page_of_a_large_document_s_blocks_and_nothing_more() {
-    let small = first_page(1_000);
-    let large = first_page(10_000);
-    println!(
-        "blocks page after reopen: work 1k={} 10k={}, decoded blocks 1k={} 10k={}",
-        small.work, large.work, small.decoded, large.decoded
-    );
-    assert!(
-        large.work <= small.work + small.work / 4,
-        "a page's work grows with the document: 1k={} 10k={}",
-        small.work,
-        large.work
-    );
-    // A key lookup decodes a block per level it reaches, and levels grow with the log of the
-    // store: so decoded blocks may grow by that factor, never with the document.
-    assert!(
-        large.decoded <= 2 * small.decoded,
-        "a page decodes blocks that grow with the document: 1k={} 10k={}",
-        small.decoded,
-        large.decoded
-    );
+fn a_reopened_store_reads_one_page_of_a_large_document_s_blocks_as_it_scales() {
+    Scaling::new(&[
+        Dimension::flat("blocks", 500, 1_000),
+        Dimension::linear("page", 5, 20),
+    ])
+    .slack("work", 16)
+    .slack("decoded", 4)
+    .run(support::settings(1), first_page);
 }

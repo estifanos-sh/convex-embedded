@@ -1,6 +1,6 @@
-//! A group frame is written and read in work linear in what it carries: ten times the drawn
-//! operations, created containers and context leaves allocate within ten times the bytes and
-//! blocks, encoding and decoding alike, counted by the thread's `testkit::Heap`. Every update a
+//! A group frame is written and read in work linear in what it carries: its bytes and blocks grow
+//! no faster than its operations, created containers and context leaves, encoding and decoding
+//! alike, counted by the thread's `testkit::Heap`. Every update a
 //! field admits is read through this decoder first. Each create's owner is found among the
 //! group's publications in one walk, never one walk of the group per create.
 
@@ -11,14 +11,9 @@ use merge::{
     protocol::{CanonicalValue, ContainerKind, Operation},
     AuthoredOperation, GroupHeader,
 };
+use testkit::{Dimension, Scaling, Shape, Work};
 
 use crate::HEAP;
-
-#[derive(Debug, Clone, Copy)]
-struct Spent {
-    bytes: u64,
-    blocks: u64,
-}
 
 fn operation(kind: u8, text: &str, at: usize) -> AuthoredOperation {
     match kind {
@@ -67,23 +62,19 @@ fn published(pairs: usize, nesting: usize) -> Vec<AuthoredOperation> {
 struct Drawn {
     kinds: Vec<u8>,
     texts: Vec<String>,
-    operations: usize,
-    leaves: usize,
-    pairs: usize,
     nesting: usize,
 }
 
-fn spent(drawn: &Drawn, scale: usize) -> (Spent, Spent) {
+fn spent(drawn: &Drawn, shape: &Shape) -> Work {
     let Drawn {
         kinds,
         texts,
         nesting,
-        ..
     } = drawn;
     let (operations, leaves, pairs) = (
-        drawn.operations * scale,
-        drawn.leaves * scale,
-        drawn.pairs * scale,
+        shape.count("operations"),
+        shape.count("leaves"),
+        shape.count("pairs"),
     );
     let header = GroupHeader {
         lineage: [7; 32],
@@ -122,56 +113,38 @@ fn spent(drawn: &Drawn, scale: usize) -> (Spent, Spent) {
         owned, pairs,
         "every create takes the one operation publishing it"
     );
-    let spent = |usage: testkit::Usage| Spent {
-        bytes: usage.allocated,
-        blocks: usage.blocks,
-    };
-    (spent(written), spent(read))
+    Work::new()
+        .with("encode bytes", written.allocated)
+        .with("encode blocks", written.blocks)
+        .with("decode bytes", read.allocated)
+        .with("decode blocks", read.blocks)
 }
 
 #[test]
-fn a_frame_encodes_and_decodes_linearly_at_1x_and_10x_its_operations_and_containers() {
+fn a_frame_encodes_and_decodes_linearly_as_it_scales() {
+    // Any one dimension ten times larger stays within a group's 256 operations and a witness's
+    // 1024 actors.
+    let scaling = Scaling::new(&[
+        Dimension::linear("operations", 2, 23),
+        Dimension::linear("pairs", 0, 11),
+        Dimension::linear("leaves", 1, 102),
+    ])
+    .slack("encode bytes", 4_096)
+    .slack("encode blocks", 16)
+    .slack("decode bytes", 4_096)
+    .slack("decode blocks", 16);
     Hegel::new(|tc: TestCase| {
-        let kinds = tc.draw(
-            gs::vecs(gs::integers::<u8>().max_value(2))
-                .min_size(1)
-                .max_size(6),
-        );
-        let texts = tc.draw(gs::vecs(gs::text().max_size(24)).min_size(1).max_size(6));
-        // Ten times the group stays within its 256 operations.
-        let pairs = tc.draw(gs::integers::<usize>().min_value(0).max_value(11));
-        let nesting = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
-        let operations = tc.draw(
-            gs::integers::<usize>()
-                .min_value(2)
-                .max_value(25 - 2 * pairs),
-        );
-        let leaves = tc.draw(gs::integers::<usize>().min_value(1).max_value(102));
         let drawn = Drawn {
-            kinds,
-            texts,
-            operations,
-            leaves,
-            pairs,
-            nesting,
+            kinds: tc.draw(
+                gs::vecs(gs::integers::<u8>().max_value(2))
+                    .min_size(1)
+                    .max_size(6),
+            ),
+            texts: tc.draw(gs::vecs(gs::text().max_size(24)).min_size(1).max_size(6)),
+            nesting: tc.draw(gs::integers::<usize>().min_value(0).max_value(3)),
         };
-        let (one_write, one_read) = spent(&drawn, 1);
-        let (ten_write, ten_read) = spent(&drawn, 10);
-        for (name, one, ten) in [
-            ("encode", one_write, ten_write),
-            ("decode", one_read, ten_read),
-        ] {
-            assert!(
-                ten.bytes <= 24 * one.bytes + 4_096 && ten.blocks <= 12 * one.blocks + 16,
-                "{name} grew faster than its frame: {one:?}, then {ten:?}"
-            );
-        }
+        scaling.check(&tc, &mut |shape| spent(&drawn, shape));
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(30)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(crate::history::settings(30))
     .run();
 }

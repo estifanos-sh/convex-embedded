@@ -1,6 +1,7 @@
 //! A migration advances in bounded steps, and each step costs its slice, not the store: copying,
 //! applying the queue policy, materializing and deleting the old generation (its payload sweep
-//! among them) spend the same most work in one step beside 10x the rows and orphaned payloads.
+//! among them) spend the same most work in one step however many rows and orphaned payloads the
+//! store holds.
 
 use crate::support;
 use storage::{
@@ -8,6 +9,7 @@ use storage::{
     TablePlacement,
 };
 use support::{device_options, doc_writes};
+use testkit::{Dimension, Scaling, Shape, Work};
 
 fn schema(indexed: bool) -> StoreSchema {
     StoreSchema {
@@ -51,10 +53,10 @@ fn step(store: &EmbeddedStore, most: &mut u64, run: &mut dyn FnMut() -> bool) {
     }
 }
 
-/// A store of `size` device rows whose `size` files were written and deleted, leaving their
-/// payloads orphaned.
-fn seeded(size: usize) -> EmbeddedStore {
-    let path = storage::testkit::Scratch::path(&format!("migration_steps_{size}.db"));
+/// A store of `size` device rows and `files` files written and deleted, leaving their payloads
+/// orphaned.
+fn seeded(size: usize, files: usize) -> EmbeddedStore {
+    let path = storage::testkit::Scratch::path("migration_steps.db");
     let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
     store.setup(&schema(false)).expect("setup");
     for start in (0..size).step_by(1_000) {
@@ -72,7 +74,7 @@ fn seeded(size: usize) -> EmbeddedStore {
             .commit(doc_writes(writes), &device_options())
             .expect("rows");
     }
-    for index in 0..size {
+    for index in 0..files {
         let storage_id = format!("file-{index:08}");
         let time = i64::try_from(index).expect("time") + 1;
         store
@@ -96,9 +98,10 @@ fn seeded(size: usize) -> EmbeddedStore {
     store
 }
 
-/// `seeded(size)` migrated to an indexed schema and its old generation deleted.
-fn migrate(size: usize) -> Steps {
-    let store = seeded(size);
+/// A seeded store migrated to an indexed schema and its old generation deleted.
+fn migrate(shape: &Shape) -> Work {
+    let files = shape.count("files");
+    let store = seeded(shape.count("rows"), files);
     let target = schema(true);
     let mut steps = Steps::default();
     let candidate = store.migration().prepare(&target).expect("prepare");
@@ -160,7 +163,7 @@ fn migrate(size: usize) -> Steps {
             .filter(|(label, _, _)| label == "OriginPayload")
             .count()
     };
-    assert_eq!(payloads(&store), size);
+    assert_eq!(payloads(&store), files);
     step(&store, &mut steps.delete, &mut || {
         store.migration().delete().step(old).expect("delete").done
     });
@@ -169,23 +172,22 @@ fn migrate(size: usize) -> Steps {
         0,
         "the orphaned payloads outlived the sweep"
     );
-    steps
+    Work::new()
+        .with("copy", steps.copy)
+        .with("policy", steps.policy)
+        .with("materialize", steps.materialize)
+        .with("delete", steps.delete)
 }
 
 #[test]
-fn each_migration_step_costs_its_slice_not_the_store() {
-    let small = migrate(600);
-    let large = migrate(6_000);
-    println!("cost matrix: most work in one migration step 600={small:?} 6000={large:?}");
-    for (phase, small, large) in [
-        ("copy", small.copy, large.copy),
-        ("policy", small.policy, large.policy),
-        ("materialize", small.materialize, large.materialize),
-        ("delete", small.delete, large.delete),
-    ] {
-        assert!(
-            large <= small + small / 4 + 16,
-            "a {phase} step grows with the store: 600={small} 6000={large}"
-        );
-    }
+fn each_migration_step_costs_its_slice_not_the_store_as_it_scales() {
+    Scaling::new(&[
+        Dimension::flat("rows", 600, 700),
+        Dimension::flat("files", 600, 700),
+    ])
+    .slack("copy", 16)
+    .slack("policy", 16)
+    .slack("materialize", 16)
+    .slack("delete", 16)
+    .run(support::settings(2), migrate);
 }

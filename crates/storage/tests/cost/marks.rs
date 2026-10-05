@@ -1,10 +1,12 @@
 //! A rich text renders at the cost of what it shows (AGENTS.md, "Read cost laws"): its row read
-//! at 1x and 10x the history — earlier rounds of marked text, retracted whole — allocates the same
-//! bytes and blocks within a constant, since every round leaves the same visible text and marks.
+//! allocates in proportion to the marked text it renders, and no more as its history grows —
+//! earlier rounds of marked text, each retracted whole.
 
 use crate::support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use testkit::{Dimension, Scaling, Shape, Work};
 
 use serde_json::{json, Value};
 use storage::{
@@ -15,9 +17,6 @@ use storage::{
 use support::terminal_options;
 
 use crate::HEAP;
-
-const SCALARS: u32 = 256;
-const MARKS: u32 = 8;
 
 fn store(name: &str) -> EmbeddedStore {
     let path = storage::testkit::Scratch::path(name);
@@ -141,17 +140,17 @@ fn run(insert: &Value, offset: u32, count: u32) -> Value {
            "count": count})
 }
 
-/// One round: `SCALARS` scalars at the end, `MARKS` marks over runs of them, and, unless it is
-/// the last, the whole round retracted again.
-fn round(store: &EmbeddedStore, last: bool) {
+/// One round: `marks` marks over runs of `span` scalars each at the end, and, unless it is the
+/// last, the whole round retracted again.
+fn round(store: &EmbeddedStore, marks: u32, span: u32, last: bool) {
+    let scalars = marks * span;
     let insert = author(
         store,
         &json!([{"type": "textInsert", "slot": 0, "target": {"type": "root"},
-                "anchor": {"type": "end"}, "text": "x".repeat(SCALARS as usize)}]),
+                "anchor": {"type": "end"}, "text": "x".repeat(scalars as usize)}]),
         &json!({"type": "slot", "slot": 0, "output": "operation"}),
     );
-    let span = SCALARS / MARKS;
-    let marks: Vec<Value> = (0..MARKS)
+    let assigned: Vec<Value> = (0..marks)
         .map(|index| {
             json!({"type": "textMarkAssign", "slot": index, "target": {"type": "root"},
                    "scalars": [run(&insert, index * span, span / 2)],
@@ -160,22 +159,25 @@ fn round(store: &EmbeddedStore, last: bool) {
                    "affinity": {"start": "fixed", "end": "fixed"}})
         })
         .collect();
-    author(store, &Value::Array(marks), &json!({"type": "null"}));
+    author(store, &Value::Array(assigned), &json!({"type": "null"}));
     if !last {
         author(
             store,
             &json!([{"type": "textRetract", "slot": 0, "target": {"type": "root"},
-                    "scalars": [run(&insert, 0, SCALARS)]}]),
+                    "scalars": [run(&insert, 0, scalars)]}]),
             &json!({"type": "null"}),
         );
     }
 }
 
-/// The row as a query reads it, and the bytes and blocks rendering it allocated, warm.
-fn render(rounds: usize) -> (Value, u64, u64) {
-    let store = store(&format!("marks-render-{rounds}.db"));
+/// The bytes and blocks rendering the row allocates, warm, after `rounds` rounds of `marks` marks.
+fn render(shape: &Shape) -> Work {
+    let (rounds, marks, span) = (shape.count("rounds"), shape.get("marks"), shape.get("span"));
+    let marks = u32::try_from(marks).expect("marks");
+    let span = u32::try_from(span).expect("span");
+    let store = store("marks-render.db");
     for index in 0..rounds {
-        round(&store, index + 1 == rounds);
+        round(&store, marks, span, index + 1 == rounds);
     }
     let read = || {
         store
@@ -187,22 +189,29 @@ fn render(rounds: usize) -> (Value, u64, u64) {
     read();
     let (usage, row) = HEAP.measure(read);
     let row: Value = storage::json::encode(&row.document().expect("row"));
-    (row["content"].clone(), usage.allocated, usage.blocks)
+    assert_eq!(
+        row["content"]["text"].as_str().map(str::len),
+        Some((marks * span) as usize),
+        "the last round's text renders"
+    );
+    assert_eq!(
+        row["content"]["marks"].as_array().map(Vec::len),
+        Some(marks as usize),
+        "the last round's marks render"
+    );
+    Work::new()
+        .with("bytes", usage.allocated)
+        .with("blocks", usage.blocks)
 }
 
 #[test]
-fn a_rich_text_renders_its_marks_at_the_cost_of_what_it_shows_at_1x_and_10x_history() {
-    let (one, bytes, blocks) = render(1);
-    let (ten, grown_bytes, grown_blocks) = render(10);
-    assert_eq!(
-        one, ten,
-        "every round leaves the same visible text and marks"
-    );
-    assert_eq!(one["marks"].as_array().map(Vec::len), Some(MARKS as usize));
-    eprintln!("MARK_RENDER x1={bytes}B/{blocks} x10={grown_bytes}B/{grown_blocks}");
-    assert!(
-        grown_bytes <= bytes + bytes / 4 + 16 * 1024 && grown_blocks <= blocks + blocks / 4 + 64,
-        "rendering grew with the history: {bytes} B in {blocks} blocks, then {grown_bytes} B in \
-         {grown_blocks}"
-    );
+fn a_rich_text_renders_its_marks_at_the_cost_of_what_it_shows_as_it_scales() {
+    Scaling::new(&[
+        Dimension::flat("rounds", 1, 4),
+        Dimension::linear("marks", 1, 8),
+        Dimension::linear("span", 2, 32),
+    ])
+    .slack("bytes", 16 * 1024)
+    .slack("blocks", 64)
+    .run(support::settings(6), render);
 }

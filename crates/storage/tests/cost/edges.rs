@@ -1,9 +1,11 @@
 //! A row leaving a live result is kept while a retained result still discloses it. Deciding that
-//! costs the rows that left, not every retained result: one exit beside 10x the results a device
-//! holds does the same work.
+//! costs the rows that left, not every retained result a device holds.
 
 use storage::testkit::schema;
 use storage::{AuthoritativeRow, EmbeddedStore, RemoteMember, RemotePageWrite, ResultEntry};
+use testkit::{Dimension, Scaling, Shape, Work};
+
+use crate::support;
 
 const SUBSCRIPTION: &str = "issues:list";
 const MEMBERS: usize = 10;
@@ -73,16 +75,19 @@ fn result(at: usize, holds: bool) -> ResultEntry {
     }
 }
 
-/// Engine work of the page in which the last member leaves, and of the page in which the first
-/// member, which one retained result still discloses, leaves, beside `results` retained results.
-fn exits(results: usize) -> (u64, u64) {
-    let path = storage::testkit::Scratch::path(&format!("edges_{results}.db"));
+/// Engine work of the page in which the last `left` members leave, and of the page in which the
+/// first member, which one retained result still discloses, leaves, beside `results` retained
+/// results.
+fn exits(shape: &Shape) -> Work {
+    let (results, left) = (shape.count("results"), shape.count("left"));
+    let members = MEMBERS + left;
+    let path = storage::testkit::Scratch::path("edges.db");
     let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
     store.setup(&schema()).expect("setup");
     store
         .remote()
         .page()
-        .write(&page(MEMBERS, (0..MEMBERS).map(projection).collect()))
+        .write(&page(members, (0..members).map(projection).collect()))
         .expect("first page");
     for at in 0..results {
         store
@@ -91,45 +96,35 @@ fn exits(results: usize) -> (u64, u64) {
             .expect("result");
     }
     let before = store.work();
-    let left = store
+    let exited = store
         .remote()
         .page()
-        .write(&page(MEMBERS - 1, Vec::new()))
+        .write(&page(MEMBERS, Vec::new()))
         .expect("an exit");
     let released = store.work() - before;
-    assert_eq!(left.projection_deleted, 1);
-    let mut kept = page(MEMBERS - 1, Vec::new());
+    assert_eq!(exited.projection_deleted, left);
+    let mut kept = page(MEMBERS, Vec::new());
     kept.members.remove(0);
     let before = store.work();
-    let left = store
+    let exited = store
         .remote()
         .page()
         .write(&kept)
         .expect("a disclosed exit");
     let disclosed = store.work() - before;
-    assert_eq!(left.projection_deleted, 0);
-    (released, disclosed)
+    assert_eq!(exited.projection_deleted, 0);
+    Work::new()
+        .with("released", released)
+        .with("disclosed", disclosed)
 }
 
 #[test]
-fn a_member_exit_costs_the_same_beside_10x_the_retained_results() {
-    let small = exits(100);
-    let large = exits(1_000);
-    println!(
-        "cost matrix: member exit beside retained results, released 100={} 1000={}, still \
-         disclosed 100={} 1000={}",
-        small.0, large.0, small.1, large.1
-    );
-    assert!(
-        large.0 <= small.0 + 8,
-        "a member exit reads every retained result: 100={} 1000={}",
-        small.0,
-        large.0
-    );
-    assert!(
-        large.1 <= small.1 + 8,
-        "a disclosed member exit reads every retained result: 100={} 1000={}",
-        small.1,
-        large.1
-    );
+fn a_member_exit_costs_the_rows_that_left_as_it_scales() {
+    Scaling::new(&[
+        Dimension::constant("results", 1, 100),
+        Dimension::linear("left", 1, 4),
+    ])
+    .slack("released", 8)
+    .slack("disclosed", 8)
+    .run(support::settings(6), exits);
 }

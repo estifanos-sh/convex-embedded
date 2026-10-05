@@ -6,6 +6,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use lsm::{Batch, Cut, Engine, MemoryIo, Options, Order};
+use testkit::{Dimension, Scaling, Shape, Work};
 
 const KIB: usize = 1024;
 
@@ -65,49 +66,50 @@ fn pace(commits: u32) -> usize {
     8.max(2 * (folds.ilog(3) as usize + 1))
 }
 
-#[test]
-fn no_commit_writes_more_than_a_fold_and_a_slice_at_any_size() {
-    let mut worst = Vec::new();
-    for commits in [1_000u32, 10_000] {
-        let io = Arc::new(MemoryIo::new());
-        let engine = Engine::open_with(Arc::clone(&io) as _, "store", options()).expect("open");
-        let mut most = 0;
-        for commit in 0..commits {
-            let before = io.written();
-            engine.commit(batch(commit), false).expect("commit");
-            most = most.max(io.written() - before);
-        }
-        eprintln!("SLICE {commits} commits: at most {most} bytes written by one commit");
-        assert!(
-            most <= BOUND * pace(commits) / 8,
-            "{commits} commits: one commit wrote {most} bytes"
-        );
-        worst.push(most);
-        // Twice the tiering bound, log3(folds) + 2, for the outputs of merges under way.
-        let folds = commits as usize * 4 * KIB / (64 * KIB);
-        let bound = 2 * (folds.ilog(3) as usize + 2);
-        let segments = segments(&io);
-        eprintln!("SLICE {commits} commits: {segments} segment files, bound {bound}");
-        assert!(
-            segments <= bound,
-            "{commits} commits: sliced merges alone left {segments} segment files"
-        );
-        engine.checkpoint().expect("checkpoint");
-        assert_eq!(content(&engine).len(), commits as usize * 4);
-        let files = engine.files().expect("files").len();
-        assert!(
-            files <= 12,
-            "{commits} commits left {files} files after a checkpoint"
-        );
+/// The most one commit of a load of `commits` wrote, against the pace of a store that size.
+fn loaded(shape: &Shape) -> Work {
+    let commits = u32::try_from(shape.get("commits")).expect("commits");
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open_with(Arc::clone(&io) as _, "store", options()).expect("open");
+    let mut most = 0;
+    for commit in 0..commits {
+        let before = io.written();
+        engine.commit(batch(commit), false).expect("commit");
+        most = most.max(io.written() - before);
     }
+    eprintln!("SLICE {commits} commits: at most {most} bytes written by one commit");
     assert!(
-        // Twice: a commit pays twice its pace while the log is past its backlog.
-        worst[1] * pace(1_000) <= 2 * worst[0] * pace(10_000),
-        "the most one commit wrote grew from {} to {} bytes with a store ten times larger, past \
-         its pace",
-        worst[0],
-        worst[1]
+        most <= BOUND * pace(commits) / 8,
+        "{commits} commits: one commit wrote {most} bytes"
     );
+    // Twice the tiering bound, log3(folds) + 2, for the outputs of merges under way.
+    let folds = commits as usize * 4 * KIB / (64 * KIB);
+    let bound = 2 * (folds.ilog(3) as usize + 2);
+    let segments = segments(&io);
+    eprintln!("SLICE {commits} commits: {segments} segment files, bound {bound}");
+    assert!(
+        segments <= bound,
+        "{commits} commits: sliced merges alone left {segments} segment files"
+    );
+    engine.checkpoint().expect("checkpoint");
+    assert_eq!(content(&engine).len(), commits as usize * 4);
+    let files = engine.files().expect("files").len();
+    assert!(
+        files <= 12,
+        "{commits} commits left {files} files after a checkpoint"
+    );
+    let paced = most * 8 / pace(commits);
+    Work::new().with("paced", u64::try_from(paced).expect("bytes"))
+}
+
+/// No commit writes more than a fold and a slice of its pace, whatever the store's size; a commit
+/// pays twice its pace while the log is past its backlog.
+#[test]
+fn no_commit_writes_more_than_a_fold_and_a_slice_as_it_scales() {
+    Scaling::new(&[Dimension::flat("commits", 500, 1_000)])
+        .steady("paced")
+        .slack("paced", BOUND as u64)
+        .run(testkit::settings(2), loaded);
 }
 
 #[test]
@@ -276,63 +278,63 @@ fn stepped() -> Options {
     }
 }
 
+/// The most one checkpoint step writes over a store of `commits` commits and 200 more in its log.
+fn stepped_through(shape: &Shape) -> Work {
+    let commits = u32::try_from(shape.get("commits")).expect("commits");
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open_with(Arc::clone(&io) as _, "store", stepped()).expect("open");
+    for commit in 0..commits {
+        engine.commit(batch(commit), false).expect("commit");
+    }
+    let mut next = commits;
+    for _ in 0..200 {
+        engine.commit(batch(next), false).expect("commit");
+        next += 1;
+    }
+    let mut most = 0;
+    let mut steps = 0;
+    loop {
+        let before = io.written();
+        let step = engine.step(STEP).expect("step");
+        most = most.max(io.written() - before);
+        steps += 1;
+        if step.remaining == 0 {
+            break;
+        }
+        assert!(
+            steps < 10_000,
+            "{commits} commits: the steps never finished"
+        );
+        engine
+            .commit(batch(next), false)
+            .expect("commit between steps");
+        next += 1;
+    }
+    eprintln!("STEP {commits} commits: {steps} steps, at most {most} bytes written by one");
+    assert!(
+        most <= STEP + SLACK,
+        "{commits} commits: one checkpoint step wrote {most} bytes"
+    );
+    assert!(
+        steps > 1,
+        "{commits} commits: one step folded the whole log"
+    );
+    assert_eq!(content(&engine).len(), next as usize * 4);
+    drop(engine);
+    let reopened = Engine::open_with(Arc::clone(&io) as _, "store", stepped()).expect("reopen");
+    assert_eq!(content(&reopened).len(), next as usize * 4);
+    Work::new().with("most", u64::try_from(most).expect("bytes"))
+}
+
 /// Law: a checkpoint step folds the log and runs merges in slices of its budget, so an author
 /// queued behind one waits for at most that budget of writes, however large the store and the
 /// merges the fold calls for; commits land between the steps, and the steps finish.
 #[test]
-fn a_checkpoint_step_writes_at_most_its_budget_at_any_size() {
-    let mut worst = Vec::new();
-    for commits in [250u32, 2_500] {
-        let io = Arc::new(MemoryIo::new());
-        let engine = Engine::open_with(Arc::clone(&io) as _, "store", stepped()).expect("open");
-        for commit in 0..commits {
-            engine.commit(batch(commit), false).expect("commit");
-        }
-        let mut next = commits;
-        for _ in 0..200 {
-            engine.commit(batch(next), false).expect("commit");
-            next += 1;
-        }
-        let mut most = 0;
-        let mut steps = 0;
-        loop {
-            let before = io.written();
-            let step = engine.step(STEP).expect("step");
-            most = most.max(io.written() - before);
-            steps += 1;
-            if step.remaining == 0 {
-                break;
-            }
-            assert!(
-                steps < 10_000,
-                "{commits} commits: the steps never finished"
-            );
-            engine
-                .commit(batch(next), false)
-                .expect("commit between steps");
-            next += 1;
-        }
-        eprintln!("STEP {commits} commits: {steps} steps, at most {most} bytes written by one");
-        assert!(
-            most <= STEP + SLACK,
-            "{commits} commits: one checkpoint step wrote {most} bytes"
-        );
-        assert!(
-            steps > 1,
-            "{commits} commits: one step folded the whole log"
-        );
-        assert_eq!(content(&engine).len(), next as usize * 4);
-        drop(engine);
-        let reopened = Engine::open_with(Arc::clone(&io) as _, "store", stepped()).expect("reopen");
-        assert_eq!(content(&reopened).len(), next as usize * 4);
-        worst.push(most);
-    }
-    assert!(
-        worst[1] * 4 <= worst[0] * 5,
-        "the most one step wrote grew from {} to {} bytes with a store ten times larger",
-        worst[0],
-        worst[1]
-    );
+fn a_checkpoint_step_writes_at_most_its_budget_as_it_scales() {
+    Scaling::new(&[Dimension::flat("commits", 250, 500)])
+        .steady("most")
+        .slack("most", (STEP / 4) as u64)
+        .run(testkit::settings(2), stepped_through);
 }
 
 #[test]

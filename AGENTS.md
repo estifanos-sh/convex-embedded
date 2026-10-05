@@ -176,7 +176,7 @@ Tool: insta
 
 Tool: `tool laws`; `tool laws --long`
 
-histories are drawn as step lists, authored once in Rust by `merge::testkit::History` (`testkitMergeAuthor` from TypeScript), and read by both engines, which must agree on value, verdicts and refusal codes. The lane pass is derandomized; `--long` runs parallel workers on distinct seeds (`HEGEL_SOAK`, `HEGEL_SEED`, `HEGEL_CASES`, `HEGEL_DB`). A divergence is an engine bug, reported with its shrunk history; no fixture is added for it
+histories are drawn as step lists, authored once in Rust by `merge::testkit::History` (`testkitMergeAuthor` from TypeScript), and read by both engines, which must agree on value, verdicts and refusal codes. Every scaling gate in both languages runs beside them (see Cost gates). The lane pass is derandomized; `--long` runs parallel workers on distinct seeds (`HEGEL_SOAK`, `HEGEL_SEED`, `HEGEL_CASES`, `HEGEL_DB`), each with a Rust and a TypeScript worker for the laws and another pair for the scaling gates at `--scaling-cases` (50). A divergence is an engine bug, reported with its shrunk history; no fixture is added for it, and a scaling gate a soak breaks is a quadratic, fixed red-first
 
 ### Fuzzing (codec and admission)
 
@@ -204,9 +204,9 @@ only the TypeScript build is a task (`build:ts` in `packages/embedded/vite.confi
 
 ### Cost gates
 
-Tool: work counters and allocation counts
+Tool: work counters and allocation counts, judged by the scaling law (`testkit::Scaling` in `crates/testkit/src/scaling.rs`, `Scaling` in `packages/embedded/tests/testkit/scaling.ts`)
 
-assert on counted work, not wall time; wall-time gates flake under load. No test asserts wall time: protocol timing is asserted in simulated time (fake timers, the tabs model, `StepClock`) or as counts and order, and a test's timeout is only a hang guard; `tool check shape` refuses a wall-time assertion (`.ast-grep/rules/no-wall-time-assert*.yml`), and any clock read in `tools/tests`, whose tests wait on the condition itself (a `select`, a join, a process exit)
+a scaling gate is a Hegel property: it names every dimension the path could multiply (history, writers per field, marks, rows, held pages, watches, tabs, value size), each `constant` (the same work beside any amount of it), `flat` (that times a logarithm) or `linear` (in proportion, times a logarithm); each case draws a size per dimension and one dimension to multiply tenfold (`factor`), runs the path at both shapes with the others held, and fails when a counter outgrows the dimension's law plus its `slack` (a `steady` counter stays level whatever grows), shrinking to the smallest shape and naming the dimension and counter. A slack that covers a bounded effect (a cache that fills to its bound, a window every 64 groups) says what it covers. Every scaling gate's name ends in `as it scales` (Rust `_as_it_scales`), which is how `tool laws` finds them. Assert on counted work, not wall time; wall-time gates flake under load. No test asserts wall time: protocol timing is asserted in simulated time (fake timers, the tabs model, `StepClock`) or as counts and order, and a test's timeout is only a hang guard; `tool check shape` refuses a wall-time assertion (`.ast-grep/rules/no-wall-time-assert*.yml`), and any clock read in `tools/tests`, whose tests wait on the condition itself (a `select`, a join, a process exit)
 
 ### Memory gates
 
@@ -1153,8 +1153,9 @@ and `cost` binaries (`tool test rust --cost`), and process-exclusive gates in `b
 No path is quadratic. Every read, write, sync, fold, admission and recovery path costs work
 bounded by what it touches or returns times a logarithmic factor, never by the product of two
 sizes (history × marks, table × lookups, keys × pages). Each such path carries a counted scaling
-gate: the same drawn workload at 1× and 10× (or 16×), asserting the counted work grows no faster
-than the input, on both engines where both implement it. A scaling gate varies every size the
+gate, a Hegel property over the scaling law (see Cost gates): drawn workload shapes, one dimension
+multiplied tenfold (or sixteenfold), asserting the counted work grows no faster than that
+dimension allows, on both engines where both implement it. A scaling gate varies every size the
 path could multiply, including the distinct writers per field as well as the history. A new path
 lands with its gate, and a quadratic path found in existing code is a bug fixed red-first, never a
 slow test.

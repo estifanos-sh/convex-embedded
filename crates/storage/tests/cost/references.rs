@@ -1,8 +1,11 @@
 //! Localizing a pulled row's references (AGENTS.md, "References") costs the references it holds:
-//! the same row lands for the same counted work beside a table ten times larger, and a row holding
-//! ten times the references costs no more than ten times the work.
+//! a row lands for the same counted work whatever rows its tables hold, and for work linear in the
+//! references it names.
 
 use serde_json::{json, Value};
+use testkit::{Dimension, Scaling, Shape, Work};
+
+use crate::support;
 use storage::{
     AuthoritativeRow, EmbeddedStore, RemoteMember, RemotePageWrite, StoreSchema, TableDef,
     TablePlacement,
@@ -80,14 +83,14 @@ fn write(store: &EmbeddedStore, subscription: &str, projections: Vec<Authoritati
 }
 
 /// The work one row naming `references` documents, half of them held and half not, costs to land
-/// beside `scale` times `HELD` held documents and items.
-fn landing(scale: usize, references: usize) -> u64 {
-    let name = format!("references-{scale}-{references}.db");
-    let path = storage::testkit::Scratch::path(&name);
+/// beside `chunks` times `HELD` held documents and items.
+fn landing(shape: &Shape) -> Work {
+    let (chunks, references) = (shape.count("chunks"), shape.count("references"));
+    let path = storage::testkit::Scratch::path("references.db");
     let store = EmbeddedStore::open(path.to_str().expect("path"), "", "").expect("open");
     store.setup(&schema()).expect("setup");
-    let held = HELD * scale;
-    for chunk in 0..scale {
+    let held = HELD * chunks;
+    for chunk in 0..chunks {
         let documents = (chunk * HELD..(chunk + 1) * HELD)
             .map(|at| row("documents", at, &[]))
             .collect();
@@ -102,20 +105,15 @@ fn landing(scale: usize, references: usize) -> u64 {
         .collect::<Vec<_>>();
     let before = store.work();
     write(&store, "landing", vec![row("items", held, &refs)]);
-    store.work() - before
+    Work::new().with("work", store.work() - before)
 }
 
 #[test]
-fn localizing_a_row_costs_its_references_not_its_tables() {
-    let small = landing(1, 8);
-    let large = landing(10, 8);
-    assert!(
-        large <= small + small / 8,
-        "a row's references cost {small} beside {HELD} rows but {large} beside ten times as many"
-    );
-    let many = landing(1, 80);
-    assert!(
-        many <= 10 * small,
-        "ten times the references cost {many}, more than ten times {small}"
-    );
+fn localizing_a_row_costs_its_references_not_its_tables_as_it_scales() {
+    Scaling::new(&[
+        Dimension::flat("chunks", 1, 2),
+        Dimension::linear("references", 2, 16),
+    ])
+    .slack("work", 16)
+    .run(support::settings(6), landing);
 }

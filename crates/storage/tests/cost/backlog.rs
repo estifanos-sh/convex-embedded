@@ -1,26 +1,26 @@
 //! A read that returns a bounded prefix of an ordered backlog costs what it returns: draining
-//! queued push envelopes in fixed batches, and claiming the next pending upload, spend the same
-//! engine work beside 10x the backlog, and so does reading how much is pending, which the remote
-//! driver does every turn.
+//! queued push envelopes in batches costs the batch, and claiming the next pending upload and
+//! reading how much is pending, which the remote driver does every turn, cost the same whatever
+//! the backlog of envelopes and uploads.
 
 use storage::{EmbeddedStore, PendingUpload, UploadLease, UploadLeaseWrite};
+use testkit::{Dimension, Scaling, Shape, Work};
 
-const BATCH: usize = 16;
+use crate::support;
 
-struct Work {
-    envelopes: Vec<u64>,
-    claim: u64,
-    pending: u64,
-}
-
-fn backlog(size: usize) -> Work {
-    let path = storage::testkit::Scratch::path(&format!("backlog_{size}.db"));
+fn backlog(shape: &Shape) -> Work {
+    let (envelopes, uploads) = (shape.count("envelopes"), shape.count("uploads"));
+    let batch = shape.count("batch");
+    let path = storage::testkit::Scratch::path("backlog.db");
     let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
     store.setup(&storage::testkit::schema()).expect("setup");
-    for at in 0..size {
+    for at in 0..envelopes {
         let ordinal = i64::try_from(at + 1).expect("ordinal");
         storage::testkit::envelope_write(&store, &format!("op-{at:06}"), ordinal, "{}", 10)
             .expect("envelope");
+    }
+    for at in 0..uploads {
+        let ordinal = i64::try_from(at + 1).expect("ordinal");
         store
             .upload()
             .write(&PendingUpload {
@@ -37,18 +37,11 @@ fn backlog(size: usize) -> Work {
     let before = store.work();
     let pending = store.remote().pending().read().expect("pending");
     let pending_work = store.work() - before;
-    assert_eq!((pending.mutations, pending.uploads), (size, size));
-    let mut envelopes = Vec::new();
-    for batch in 1..=4 {
-        let before = store.work();
-        let listed = store
-            .remote()
-            .envelope()
-            .list(BATCH * batch)
-            .expect("envelopes");
-        assert_eq!(listed.len(), BATCH * batch);
-        envelopes.push(store.work() - before);
-    }
+    assert_eq!((pending.mutations, pending.uploads), (envelopes, uploads));
+    let before = store.work();
+    let listed = store.remote().envelope().list(batch).expect("envelopes");
+    assert_eq!(listed.len(), batch.min(envelopes));
+    let list = store.work() - before;
     let before = store.work();
     let claimed = store
         .upload()
@@ -62,38 +55,21 @@ fn backlog(size: usize) -> Work {
         .expect("claim")
         .expect("a pending upload");
     assert_eq!(claimed.local_storage_id, "upload-000000");
-    Work {
-        envelopes,
-        claim: store.work() - before,
-        pending: pending_work,
-    }
+    Work::new()
+        .with("pending", pending_work)
+        .with("list", list)
+        .with("claim", store.work() - before)
 }
 
 #[test]
-fn draining_a_backlog_costs_the_same_at_1x_and_10x() {
-    let small = backlog(200);
-    let large = backlog(2_000);
-    println!(
-        "backlog: envelopes per batch 1x={:?} 10x={:?}; next upload claim 1x={} 10x={}; pending \
-         1x={} 10x={}",
-        small.envelopes, large.envelopes, small.claim, large.claim, small.pending, large.pending
-    );
-    assert!(
-        large.pending <= small.pending + 8,
-        "reading what is pending grows with the backlog: 1x={} 10x={}",
-        small.pending,
-        large.pending
-    );
-    for (small, large) in small.envelopes.iter().zip(&large.envelopes) {
-        assert!(
-            *large <= small + 8,
-            "an envelope batch grows with the backlog: 1x={small} 10x={large}"
-        );
-    }
-    assert!(
-        large.claim <= small.claim + 8,
-        "the next upload claim grows with the backlog: 1x={} 10x={}",
-        small.claim,
-        large.claim
-    );
+fn draining_a_backlog_costs_what_it_returns_as_it_scales() {
+    Scaling::new(&[
+        Dimension::constant("envelopes", 1, 200),
+        Dimension::constant("uploads", 1, 200),
+        Dimension::linear("batch", 1, 16),
+    ])
+    .slack("pending", 8)
+    .slack("list", 8)
+    .slack("claim", 8)
+    .run(support::settings(6), backlog);
 }

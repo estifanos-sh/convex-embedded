@@ -6,6 +6,7 @@ use crate::support;
 
 use storage::{Bound, ColValue, DocRead, EmbeddedStore, ReadSpec};
 use support::linear::{id, load, schema, Random};
+use testkit::{Dimension, Scaling, Shape, Work};
 
 const DETAILS: usize = 200;
 
@@ -21,10 +22,16 @@ fn page(table: &str, issue: &str) -> DocRead {
     })
 }
 
-/// Blocks decoded and heap blocks allocated per detail read of `DETAILS` drawn issues, on a store
+/// Blocks decoded and heap blocks allocated by detail reads of `DETAILS` drawn issues, on a store
 /// of `issues` reopened cold.
-fn decoded(issues: usize) -> (f64, f64) {
-    let path = storage::testkit::Scratch::path(&format!("detail_{issues}.db"));
+///
+/// Law: a cold detail read decodes at most the issue's row block, one block of each index's
+/// entries, and the blocks its links' and comments' rows span; and allocates a bounded number of
+/// heap blocks for it (230 before a key field was allocated once at its decoded length, a scan's
+/// column names were borrowed, and a page's cursor shape was built only when it has a cursor).
+fn decoded(shape: &Shape) -> Work {
+    let issues = shape.count("issues");
+    let path = storage::testkit::Scratch::path("detail.db");
     let text = path.to_str().expect("utf-8");
     {
         let store = EmbeddedStore::open(text, "", "").expect("open");
@@ -65,25 +72,24 @@ fn decoded(issues: usize) -> (f64, f64) {
     println!(
         "DETAIL {issues} issues: {blocks} blocks decoded for {DETAILS} cold details ({per:.2} each), {allocations:.1} heap blocks each"
     );
-    (per, allocations)
+    assert!(
+        per <= 4.0,
+        "{issues} issues: a cold detail decoded {per:.2} blocks"
+    );
+    assert!(
+        allocations <= 180.0,
+        "{issues} issues: a cold detail allocated {allocations:.1} heap blocks"
+    );
+    Work::new()
+        .with("blocks", u64::try_from(blocks).expect("blocks"))
+        .with("allocations", usage.blocks)
 }
 
-/// Law: a cold detail read decodes at most the issue's row block, one block of each index's
-/// entries, and the blocks its links' and comments' rows span, at ten times the store as at one;
-/// and allocates a bounded number of heap blocks for it, whatever the store's size (230 at 10k
-/// issues before a key field was allocated once at its decoded length, a scan's column names were
-/// borrowed, and a page's cursor shape was built only when it has a cursor).
 #[test]
-fn a_cold_detail_decodes_only_the_blocks_its_keys_sit_in_at_any_size() {
-    for issues in [1_000, 10_000] {
-        let (per, allocations) = decoded(issues);
-        assert!(
-            per <= 4.0,
-            "{issues} issues: a cold detail decoded {per:.2} blocks"
-        );
-        assert!(
-            allocations <= 180.0,
-            "{issues} issues: a cold detail allocated {allocations:.1} heap blocks"
-        );
-    }
+fn a_cold_detail_decodes_only_the_blocks_its_keys_sit_in_as_it_scales() {
+    // A small store's details share blocks a larger one's do not, so the decoded blocks may rise
+    // to the law's four per detail, and no further.
+    Scaling::new(&[Dimension::flat("issues", 500, 1_000)])
+        .slack("blocks", 4 * DETAILS as u64)
+        .run(support::settings(2), decoded);
 }

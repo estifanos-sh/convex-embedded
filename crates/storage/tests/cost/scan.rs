@@ -8,7 +8,9 @@ use storage::{
     Bound, ColValue, CountSpec, DocWrite, EmbeddedStore, IndexDef, Order, ReadSpec, StoreSchema,
     TableDef, TablePlacement,
 };
+
 use support::{device_options, doc_writes};
+use testkit::{Dimension, Scaling, Shape, Work};
 
 const PAGE: usize = 100;
 
@@ -53,7 +55,7 @@ fn seeded(rows: usize) -> EmbeddedStore {
 }
 
 fn seeded_with(rows: usize, id: fn(u32) -> String) -> EmbeddedStore {
-    let path = storage::testkit::Scratch::path(&format!("default_scan_{rows}.db"));
+    let path = storage::testkit::Scratch::path("default_scan.db");
     let store = EmbeddedStore::open(path.to_str().expect("path"), "", "").expect("open");
     store.setup(&schema()).expect("setup");
     for chunk in (0..u32::try_from(rows).expect("rows"))
@@ -78,18 +80,19 @@ fn seeded_with(rows: usize, id: fn(u32) -> String) -> EmbeddedStore {
     store
 }
 
-/// engine keys of the first page and of the page after it, which resumes from a cursor.
-fn page_steps(store: &EmbeddedStore) -> (u64, u64) {
+/// engine keys of the first page of `page` rows and of the page after it, which resumes from a
+/// cursor.
+fn page_steps(store: &EmbeddedStore, page: usize) -> (u64, u64) {
     let spec = ReadSpec {
         table: "issues".to_owned(),
         order: Order::Asc,
-        page_size: Some(PAGE),
+        page_size: Some(page),
         ..ReadSpec::default()
     };
     let before = store.work();
     let first = store.doc().page().read(&spec).expect("first page");
     let first_steps = store.work() - before;
-    assert_eq!(support::doc_ids(&first).len(), PAGE);
+    assert_eq!(support::doc_ids(&first).len(), page);
     let before = store.work();
     let second = store
         .doc()
@@ -99,26 +102,26 @@ fn page_steps(store: &EmbeddedStore) -> (u64, u64) {
             ..spec
         })
         .expect("second page");
-    assert_eq!(support::doc_ids(&second).len(), PAGE);
+    assert_eq!(support::doc_ids(&second).len(), page);
     (first_steps, store.work() - before)
 }
 
+/// The table holds `rows` beside the two pages read.
+fn paged(shape: &Shape) -> Work {
+    let page = shape.count("page");
+    let (first, next) = page_steps(&seeded(shape.count("rows") + 2 * page), page);
+    Work::new().with("first", first).with("next", next)
+}
+
 #[test]
-fn a_default_order_page_costs_the_page_not_the_table() {
-    let (small_first, small_next) = page_steps(&seeded(1_000));
-    let (large_first, large_next) = page_steps(&seeded(16_000));
-    println!(
-        "cost matrix: default-order page work first 1k={small_first} 16k={large_first}, \
-         resumed 1k={small_next} 16k={large_next}"
-    );
-    assert!(
-        large_first <= small_first * 2,
-        "a default-order first page grows with the table: 1k={small_first} 16k={large_first}"
-    );
-    assert!(
-        large_next <= small_next * 2,
-        "a resumed default-order page grows with the table: 1k={small_next} 16k={large_next}"
-    );
+fn a_default_order_page_costs_the_page_not_the_table_as_it_scales() {
+    Scaling::new(&[
+        Dimension::flat("rows", 1_000, 1_600),
+        Dimension::linear("page", 10, 100),
+    ])
+    .slack("first", 8)
+    .slack("next", 8)
+    .run(support::settings(4), paged);
 }
 
 /// A page of a device table reads its rows and nothing else: each document's default-order entry,
@@ -128,9 +131,9 @@ fn a_default_order_page_costs_the_page_not_the_table() {
 #[test]
 fn a_device_page_reads_no_projection_versions() {
     let store = seeded_with(1_000, minted);
-    let resident = page_steps(&store);
+    let resident = page_steps(&store, PAGE);
     store.wal().write().expect("checkpoint");
-    let folded = page_steps(&store);
+    let folded = page_steps(&store, PAGE);
     println!(
         "cost matrix: device page of {PAGE} work memtable first={} resumed={}, \
          segments first={} resumed={}",
@@ -144,10 +147,14 @@ fn a_device_page_reads_no_projection_versions() {
     }
 }
 
-/// Hydrating a table, page by page to its end, handing each document over as its stored row: the
-/// engine work and heap blocks per row, the values the read materialized, and the bytes a page
-/// carries beyond each row's own id, creation time and stored fields.
-fn hydrate(store: &EmbeddedStore, rows: usize) -> (u64, u64, u64, usize) {
+/// Law: hydrating a table, page by page to its end, handing each document over as its stored row,
+/// costs each row the same whatever the table's size. A row crosses as the bytes the store holds,
+/// so the read materializes no value and a page carries only the lengths beside them; the scan
+/// keeps each row's key columns, its id among them, and its stored bytes until the page is
+/// written, and the row keys it reads by share one buffer.
+fn hydrate(shape: &Shape) -> Work {
+    let rows = shape.count("rows");
+    let store = &seeded(rows);
     let before = store.work();
     let materialized = value::testkit::materialized();
     let (usage, pages) = crate::HEAP.measure(|| {
@@ -185,56 +192,38 @@ fn hydrate(store: &EmbeddedStore, rows: usize) -> (u64, u64, u64, usize) {
         overhead += page.rows.len() - held;
     }
     assert_eq!(read, rows);
-    let rows = rows as u64;
-    (
-        (store.work() - before) / rows,
-        usage.blocks / rows,
-        materialized,
-        overhead / read,
-    )
+    assert_eq!(materialized, 0, "a page read materialized values");
+    assert!(
+        overhead / read <= 2,
+        "a page frames each row in more than its two lengths: {}",
+        overhead / read
+    );
+    let total = rows as u64;
+    assert!(
+        usage.blocks / total <= 3,
+        "hydrating a row took {} allocations",
+        usage.blocks / total
+    );
+    Work::new()
+        .with("work", store.work() - before)
+        .with("blocks", usage.blocks)
 }
 
-/// Law: hydrating a table costs each row the same whatever the table's size: the engine work and
-/// the allocations per row stay flat from 1k to 10k rows. A row crosses as the bytes the store
-/// holds, so the read materializes no value and a page carries only the lengths beside them.
 #[test]
-fn hydrating_a_table_costs_each_row_the_same_at_any_size() {
-    let (small_work, small_blocks, small_values, small_bytes) = hydrate(&seeded(1_000), 1_000);
-    let (large_work, large_blocks, large_values, large_bytes) = hydrate(&seeded(10_000), 10_000);
-    println!(
-        "cost matrix: hydrate per row work 1k={small_work} 10k={large_work}, \
-         blocks 1k={small_blocks} 10k={large_blocks}, values 1k={small_values} \
-         10k={large_values}, framing bytes 1k={small_bytes} 10k={large_bytes}"
-    );
-    assert!(
-        large_work <= small_work + 1,
-        "hydrate work per row grows with the table: 1k={small_work} 10k={large_work}"
-    );
-    assert!(
-        large_blocks <= small_blocks + small_blocks / 4,
-        "hydrate allocations per row grow with the table: 1k={small_blocks} 10k={large_blocks}"
-    );
-    assert_eq!(
-        (small_values, large_values),
-        (0, 0),
-        "a page read materialized values"
-    );
-    assert!(
-        small_bytes <= 2 && large_bytes <= 2,
-        "a page frames each row in more than its two lengths: 1k={small_bytes} 10k={large_bytes}"
-    );
-    // The scan keeps each row's key columns, its id among them, and its stored bytes until the
-    // page is written; the row keys it reads by share one buffer.
-    assert!(
-        large_blocks <= 3,
-        "hydrating a row took {large_blocks} allocations"
-    );
+fn hydrating_a_table_costs_each_row_the_same_as_it_scales() {
+    Scaling::new(&[Dimension::linear("rows", 1_000, 2_000)])
+        .slack("work", 64)
+        .slack("blocks", 64)
+        .run(support::settings(4), hydrate);
 }
 
-/// Point reads of `reads` ids spread over the table: heap blocks per read, the values the reads
-/// materialized, and the bytes a read's row carries beyond its id, creation time and stored
-/// fields.
-fn points(store: &EmbeddedStore, rows: u32, reads: u32) -> (u64, u64, usize) {
+/// Law: a point read hands its document over as the row its table stores, as a page does: it
+/// materializes no value, frames the row in its two lengths, and allocates the same per read
+/// whatever the table's size. `reads` ids spread over a table of `rows`.
+fn points(shape: &Shape) -> Work {
+    let rows = u32::try_from(shape.get("rows")).expect("rows");
+    let reads = u32::try_from(shape.get("reads")).expect("reads");
+    let store = &seeded(rows as usize);
     let ids: Vec<String> = (0..reads)
         .map(|at| scattered(at * (rows / reads)))
         .collect();
@@ -256,38 +245,23 @@ fn points(store: &EmbeddedStore, rows: u32, reads: u32) -> (u64, u64, usize) {
             overhead += page.rows.len() - (id.len() + 8 + data.len());
         }
     }
-    (
-        usage.blocks / u64::from(reads),
-        materialized,
-        overhead / reads as usize,
-    )
+    assert_eq!(materialized, 0, "a point read materialized values");
+    assert!(
+        overhead / reads as usize <= 2,
+        "a point read frames its row in more than its two lengths: {}",
+        overhead / reads as usize
+    );
+    Work::new().with("blocks", usage.blocks)
 }
 
-/// Law: a point read hands its document over as the row its table stores, as a page does: it
-/// materializes no value, frames the row in its two lengths, and allocates the same per read
-/// whatever the table's size.
 #[test]
-fn a_point_read_answers_the_stored_row() {
-    let (small_blocks, small_values, small_bytes) = points(&seeded(1_000), 1_000, 100);
-    let (large_blocks, large_values, large_bytes) = points(&seeded(10_000), 10_000, 100);
-    println!(
-        "cost matrix: point read blocks 1k={small_blocks} 10k={large_blocks}, values \
-         1k={small_values} 10k={large_values}, framing bytes 1k={small_bytes} 10k={large_bytes}"
-    );
-    assert_eq!(
-        (small_values, large_values),
-        (0, 0),
-        "a point read materialized values"
-    );
-    assert!(
-        small_bytes <= 2 && large_bytes <= 2,
-        "a point read frames its row in more than its two lengths: 1k={small_bytes} \
-         10k={large_bytes}"
-    );
-    assert!(
-        large_blocks <= small_blocks + small_blocks / 4,
-        "point read allocations grow with the table: 1k={small_blocks} 10k={large_blocks}"
-    );
+fn a_point_read_answers_the_stored_row_as_it_scales() {
+    Scaling::new(&[
+        Dimension::flat("rows", 100, 1_000),
+        Dimension::linear("reads", 10, 100),
+    ])
+    .slack("blocks", 16)
+    .run(support::settings(4), points);
 }
 
 const SPAN: usize = 20;
@@ -307,7 +281,11 @@ fn span(rows: u32) -> Bound {
 
 /// Engine work of a default-order page of 5 bounded by `_id` to `SPAN` rows, of the page after
 /// it, of counting those rows by the bound and by `by_id`, and of a page bounded to one id.
-fn bounded(rows: u32) -> (u64, u64, u64, u64, u64) {
+///
+/// Law: a default-order page bounded by `_id` reads the ids within the bound, never the table,
+/// and a count costs the rows it counts.
+fn bounded(shape: &Shape) -> Work {
+    let rows = u32::try_from(shape.get("rows")).expect("rows");
     let store = seeded(rows as usize);
     let spec = ReadSpec {
         table: "issues".to_owned(),
@@ -372,36 +350,28 @@ fn bounded(rows: u32) -> (u64, u64, u64, u64, u64) {
         .expect("point page");
     let point_work = store.work() - before;
     assert_eq!(support::doc_ids(&point).len(), 1);
-    (
-        first_work,
-        next_work,
-        count(None),
-        count(Some("by_id")),
-        point_work,
-    )
-}
-
-/// Law: a default-order page bounded by `_id` reads the ids within the bound, never the table,
-/// and a count costs the rows it counts: the same work beside 10x the table.
-#[test]
-fn an_id_bounded_page_and_count_cost_the_rows_within_the_bound() {
-    let small = bounded(1_000);
-    let large = bounded(10_000);
-    println!(
-        "cost matrix: id-bounded default-order page work 1k={} 10k={}, resumed 1k={} 10k={}; \
-         count of {SPAN} by bound 1k={} 10k={}, by_id 1k={} 10k={}; one id 1k={} 10k={}",
-        small.0, large.0, small.1, large.1, small.2, large.2, small.3, large.3, small.4, large.4
-    );
-    for (label, small, large) in [
-        ("first page", small.0, large.0),
-        ("resumed page", small.1, large.1),
-        ("bounded count", small.2, large.2),
-        ("by_id count", small.3, large.3),
-        ("one-id page", small.4, large.4),
-    ] {
+    let work = Work::new()
+        .with("first", first_work)
+        .with("next", next_work)
+        .with("bounded", count(None))
+        .with("indexed", count(Some("by_id")))
+        .with("point", point_work);
+    for counter in [first_work, next_work, point_work] {
         assert!(
-            large <= small + 8 && large <= 2 * SPAN as u64 + 8,
-            "an id-bounded {label} grows with the table: 1k={small} 10k={large}"
+            counter <= 2 * SPAN as u64 + 8,
+            "an id-bounded read cost {counter} work"
         );
     }
+    work
+}
+
+#[test]
+fn an_id_bounded_page_and_count_cost_the_rows_within_the_bound_as_it_scales() {
+    Scaling::new(&[Dimension::constant("rows", 100, 1_000)])
+        .slack("first", 8)
+        .slack("next", 8)
+        .slack("bounded", 8)
+        .slack("indexed", 8)
+        .slack("point", 8)
+        .run(support::settings(4), bounded);
 }

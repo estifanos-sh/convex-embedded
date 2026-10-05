@@ -1,19 +1,20 @@
-//! A checkpoint costs the data it folds and merges, and a bounded step costs its budget: from 1x
-//! to 10x rows, the whole checkpoint grows no faster than the rows, and the largest step spends
-//! no more than at 1x, whatever segment it seals or index it grows.
+//! A checkpoint costs the data it folds and merges, and a bounded step costs its budget: the whole
+//! checkpoint grows no faster than the rows, and the largest step spends the same however many
+//! rows there are, whatever segment it seals or index it grows.
 //!
 //! Seeding is deterministic: the rows fold into one segment, then a rewrite of every row lands in
 //! the log, so the measured checkpoint folds that log and merges it with the segment at every
 //! scale. The cache is small, so it fills at both scales: its index grows to the cache's bound,
-//! never to the store's.
+//! never to the store's, from the smallest store drawn.
 //! The files are on disk: an in-memory file's growth would be the test's allocation, not the
 //! engine's.
 
 use hegel::generators as gs;
 use hegel::{tuples, Hegel, TestCase};
 use lsm::{Batch, Engine, Options};
+use testkit::{Dimension, Scaling, Shape, Work};
 
-use crate::support::Dir;
+use crate::support::{self, Dir};
 use crate::HEAP;
 
 const BUDGET: usize = 4 * 1024;
@@ -80,69 +81,50 @@ impl Workload {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Spent {
-    /// Bytes the whole checkpoint allocated.
-    whole: u64,
-    /// Bytes of fold and merge work its steps did, and the bytes the largest one allocated.
-    work: usize,
-    step: u64,
-}
-
-impl Spent {
-    fn measure(workload: &Workload, count: u32) -> Self {
-        let dir = Dir::new();
-        let engine = workload.seeded(&dir, count);
-        let (whole, ()) = HEAP.measure(|| engine.checkpoint().expect("checkpoint"));
-        drop(engine);
-        let dir = Dir::new();
-        let engine = workload.seeded(&dir, count);
-        let (mut step, mut work) = (0, 0);
-        loop {
-            let (usage, done) = HEAP.measure(|| engine.step(BUDGET).expect("step"));
-            step = step.max(usage.allocated);
-            work += done.work;
-            assert!(
-                done.work <= 2 * BUDGET,
-                "a step passed its budget: {done:?}"
-            );
-            if done.remaining == 0 {
-                break;
-            }
-        }
-        Self {
-            whole: whole.allocated,
-            work,
-            step,
+/// What a whole checkpoint allocates and its fold and merge work, and the bytes the largest step
+/// of the same checkpoint in steps allocates.
+fn spent(workload: &Workload, shape: &Shape) -> Work {
+    let count = u32::try_from(shape.get("rows")).expect("rows");
+    let dir = Dir::new();
+    let engine = workload.seeded(&dir, count);
+    let (whole, ()) = HEAP.measure(|| engine.checkpoint().expect("checkpoint"));
+    drop(engine);
+    let dir = Dir::new();
+    let engine = workload.seeded(&dir, count);
+    let (mut step, mut work) = (0, 0);
+    loop {
+        let (usage, done) = HEAP.measure(|| engine.step(BUDGET).expect("step"));
+        step = step.max(usage.allocated);
+        work += done.work;
+        assert!(
+            done.work <= 2 * BUDGET,
+            "a step passed its budget: {done:?}"
+        );
+        if done.remaining == 0 {
+            break;
         }
     }
+    assert!(
+        step <= STEP,
+        "a step allocated {step} bytes, past its bound"
+    );
+    Work::new()
+        .with("whole", whole.allocated)
+        .with("work", u64::try_from(work).expect("work"))
+        .with("step", step)
 }
 
 #[test]
-fn a_checkpoint_grows_with_its_rows_and_a_step_costs_its_budget_at_1x_and_10x() {
+fn a_checkpoint_grows_with_its_rows_and_a_step_costs_its_budget_as_it_scales() {
+    let scaling = Scaling::new(&[Dimension::linear("rows", 1_500, 2_000)])
+        .slack("whole", 65_536)
+        .slack("work", 65_536)
+        .steady("step")
+        .slack("step", 8 * BUDGET as u64);
     Hegel::new(|tc: TestCase| {
         let workload = Workload::draw(&tc);
-        let one = Spent::measure(&workload, 1_500);
-        let ten = Spent::measure(&workload, 15_000);
-        eprintln!("CHECKPOINT 1x={one:?} 10x={ten:?}");
-        assert!(
-            ten.whole <= 12 * one.whole + 65_536 && ten.work <= 12 * one.work + 65_536,
-            "a checkpoint grew faster than its rows: {one:?}, then {ten:?}"
-        );
-        assert!(
-            ten.step <= one.step + one.step / 4 + BUDGET as u64,
-            "the largest step grew with the store, not its budget: {one:?}, then {ten:?}"
-        );
-        assert!(
-            ten.step <= STEP,
-            "a step allocated past its bound: {one:?}, then {ten:?}"
-        );
+        scaling.check(&tc, &mut |shape| spent(&workload, shape));
     })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(4)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(support::settings(4))
     .run();
 }

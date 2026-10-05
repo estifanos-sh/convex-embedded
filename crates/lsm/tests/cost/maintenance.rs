@@ -2,7 +2,7 @@
 //! pays toward folds and merges, or a host's step) is counted by the `Meter` in work units:
 //! bytes read and written, and each sync at its weight. A host's queue runs on a `StepClock`
 //! that advances by those units, so an author's wait is the work queued ahead of it, never wall
-//! time. Each law holds at 1x and 10x the store.
+//! time. Each law holds however large the store grows, as `testkit::Scaling` draws it.
 //!
 //! The options are the store's scaled down sixteenfold, so a drawn history makes hundreds of
 //! folds and merges: a 64 KiB backlog, the host's checkpoint due at half of it, and a step of a
@@ -13,6 +13,7 @@ use std::sync::Arc;
 use hegel::generators as gs;
 use hegel::{tuples, Hegel, TestCase};
 use lsm::{Batch, Engine, MemoryIo, Options};
+use testkit::{Dimension, Scaling, Shape, Work};
 
 use crate::support::clock::{Distribution, Job, StepClock};
 use crate::support::meter::{Meter, Occupancy, SYNC};
@@ -285,31 +286,30 @@ fn draw_host(tc: &TestCase) -> Host {
     }
 }
 
-/// L1: no job, commit or step, occupies more than its bound, and the largest job at 10x the
-/// store is no larger than at 1x: no path folds a whole log or runs a merge to its end.
+/// L1: no job, commit or step, occupies more than its bound, and the largest job stays level as
+/// the store grows: no path folds a whole log or runs a merge to its end; more of the store adds
+/// levels a slice reads from, never a pass over the store.
 #[test]
-fn every_job_occupies_one_bounded_step_at_1x_and_10x() {
+fn every_job_occupies_one_bounded_step_as_it_scales() {
     Hegel::new(|tc: TestCase| {
         let workload = Workload::draw(&tc);
         let host = draw_host(&tc);
-        let one = Run::history(&workload, 1, host);
-        let ten = Run::history(&workload, 10, host);
-        let (small, large) = (Distribution::new(&one.jobs), Distribution::new(&ten.jobs));
-        eprintln!(
-            "OCCUPANCY {host:?} files={} 1x={small:?} 10x={large:?}",
-            workload.files
-        );
-        assert!(
-            one.over.is_none() && ten.over.is_none(),
-            "a job passed its bound (job, units, bound): 1x {:?}, 10x {:?}",
-            one.over,
-            ten.over
-        );
-        // Ten times the store adds levels a slice reads from, never a pass over the store.
-        assert!(
-            ten.largest() <= 2 * one.largest() + step_bound(workload.files),
-            "the largest job grew with the store: {small:?}, then {large:?}"
-        );
+        let scaling = Scaling::new(&[Dimension::flat("scale", 1, 2)])
+            .slack("largest", step_bound(workload.files));
+        scaling.check(&tc, &mut |shape| {
+            let run = Run::history(&workload, shape.get("scale"), host);
+            eprintln!(
+                "OCCUPANCY {host:?} files={} {shape}: {:?}",
+                workload.files,
+                Distribution::new(&run.jobs)
+            );
+            assert!(
+                run.over.is_none(),
+                "a job passed its bound (job, units, bound): {:?}",
+                run.over
+            );
+            Work::new().with("largest", run.largest())
+        });
     })
     .settings(settings(4))
     .run();
@@ -317,25 +317,26 @@ fn every_job_occupies_one_bounded_step_at_1x_and_10x() {
 
 /// L2: an author waits behind at most one step, and no commit ahead of it does more than a
 /// step's work past its own frame and pacing, so the maintenance an author waits behind is one
-/// bounded step and the bounded remainders of the commits queued with it, at 1x and 10x. Waits
-/// are counted in the `StepClock`'s units, and their distribution is reported.
+/// bounded step and the bounded remainders of the commits queued with it, however large the
+/// store. Waits are counted in the `StepClock`'s units, and their distribution is reported.
 #[test]
-fn an_author_waits_behind_one_bounded_step_at_1x_and_10x() {
+fn an_author_waits_behind_one_bounded_step_as_it_scales() {
     Hegel::new(|tc: TestCase| {
         let workload = Workload::draw(&tc);
         let host = draw_host(&tc);
-        for scale in [1, 10] {
-            let run = Run::history(&workload, scale, host);
+        let bound = step_bound(workload.files);
+        let scaling = Scaling::new(&[Dimension::flat("scale", 1, 2)]).slack("excess", bound);
+        scaling.check(&tc, &mut |shape| {
+            let run = Run::history(&workload, shape.get("scale"), host);
             let behind = Distribution::new(&run.behind);
             let stepped = Distribution::new(&run.stepped);
             let waits = Distribution::new(&run.waits);
             let excess = Distribution::new(&run.excess);
             eprintln!(
-                "AUTHOR {host:?} files={} scale={scale}x behind={behind:?} steps={stepped:?} \
+                "AUTHOR {host:?} files={} {shape}: behind={behind:?} steps={stepped:?} \
                  waits={waits:?} commit-excess={excess:?}",
                 workload.files
             );
-            let bound = step_bound(workload.files);
             assert!(
                 stepped.max <= 1,
                 "an author waited behind {} steps",
@@ -351,7 +352,8 @@ fn an_author_waits_behind_one_bounded_step_at_1x_and_10x() {
                 "a job passed its bound (job, units, bound): {:?}",
                 run.over
             );
-        }
+            Work::new().with("excess", excess.max)
+        });
     })
     .settings(settings(4))
     .run();
@@ -359,21 +361,24 @@ fn an_author_waits_behind_one_bounded_step_at_1x_and_10x() {
 
 /// L5 and L9: the segments and logs stay within the engine's file bound and three more (the
 /// logs and a fold's segment), and the logs an open replays within three backlogs and two
-/// commits, whether or not the host steps, at 1x and 10x: neither grows with the store. A fold
+/// commits, whether or not the host steps, however large the store: neither grows with it. A fold
 /// at the bound waits on the merges under way while commits pay twice their pace, and the bound
 /// grows to three segments per level of the store, so it never waits on a merge that grows with
 /// the store. An open after a crash reads the logs and the segments' tables alone, and decodes
 /// no block.
 #[test]
-fn the_files_and_the_replayed_log_stay_bounded_at_1x_and_10x() {
+fn the_files_and_the_replayed_log_stay_bounded_as_it_scales() {
     Hegel::new(|tc: TestCase| {
         let workload = Workload::draw(&tc);
         let host = draw_host(&tc);
-        for scale in [1, 10] {
-            let run = Run::history(&workload, scale, host);
+        let scaling = Scaling::new(&[Dimension::flat("scale", 1, 2)])
+            .slack("files", 3)
+            .slack("logged", 2 * COMMIT);
+        scaling.check(&tc, &mut |shape| {
+            let run = Run::history(&workload, shape.get("scale"), host);
             let levels = levels(run.appended);
             eprintln!(
-                "BOUNDS {host:?} files={} scale={scale}x held={} levels={levels} logged={} \
+                "BOUNDS {host:?} files={} {shape}: held={} levels={levels} logged={} \
                  recovery={:?} replayed={}",
                 workload.files, run.files, run.logged, run.recovery, run.replayed
             );
@@ -395,25 +400,30 @@ fn the_files_and_the_replayed_log_stay_bounded_at_1x_and_10x() {
                 run.replayed
             );
             assert_eq!(run.recovery.decoded, 0, "an open decoded a block");
-        }
+            Work::new()
+                .with("files", run.files as u64)
+                .with("logged", run.logged)
+        });
     })
     .settings(settings(4))
     .run();
 }
 
 /// L10: the engine writes each appended byte about once per level of the store and once more to
-/// the log: tiering keeps at most log3(store / fold) + 1 levels.
+/// the log: tiering keeps at most log3(store / fold) + 1 levels, so what it writes grows with the
+/// store times a logarithm.
 #[test]
-fn writes_amplify_by_the_levels_of_the_store_at_1x_and_10x() {
+fn writes_amplify_by_the_levels_of_the_store_as_it_scales() {
     Hegel::new(|tc: TestCase| {
         let workload = Workload::draw(&tc);
         let host = draw_host(&tc);
-        for scale in [1, 10] {
-            let run = Run::history(&workload, scale, host);
+        let scaling = Scaling::new(&[Dimension::linear("scale", 1, 2)]).slack("written", 64 * KIB);
+        scaling.check(&tc, &mut |shape| {
+            let run = Run::history(&workload, shape.get("scale"), host);
             let levels = levels(run.appended);
             let percent = run.written * 100 / run.appended.max(1);
             eprintln!(
-                "AMPLIFICATION {host:?} files={} scale={scale}x appended={} written={} \
+                "AMPLIFICATION {host:?} files={} {shape}: appended={} written={} \
                  written/appended={percent}% levels={levels}",
                 workload.files, run.appended, run.written
             );
@@ -423,7 +433,8 @@ fn writes_amplify_by_the_levels_of_the_store_at_1x_and_10x() {
                 run.written,
                 run.appended
             );
-        }
+            Work::new().with("written", run.written)
+        });
     })
     .settings(settings(4))
     .run();
@@ -510,55 +521,58 @@ fn a_merge_keeps_the_hot_blocks_cached() {
 /// G7: a slice selects its entries by a heap over its sources: the comparisons it makes are a
 /// logarithm of the sources per entry, and its searches of a block index one per source it
 /// reads, never a pass over every source per entry or a scan of a segment. The bounds hold per
-/// step at 1x and 10x the store.
+/// step however large the store.
+fn compared(shape: &Shape, size: usize, every: u32) -> Work {
+    let entry = 13 + size as u64;
+    let io = Arc::new(MemoryIo::new());
+    let meter = Meter::new(Arc::clone(&io));
+    let options = Options {
+        backlog: BACKLOG,
+        cache: 64 * 1024,
+        files: 16,
+    };
+    let engine = Engine::open_with(io, "store", options).expect("open");
+    let scale = u32::try_from(shape.get("scale")).expect("scale");
+    let rows = scale * 8 * u32::try_from(BACKLOG / entry).unwrap_or(1);
+    let mut ratio: u64 = 0;
+    for index in 0..rows {
+        let mut batch = Batch::new();
+        let key = index.wrapping_mul(2_654_435_761);
+        batch.write(format!("k{key:010}").into_bytes(), vec![b'v'; size]);
+        engine.commit(batch, false).expect("commit");
+        if index % every != 0 {
+            continue;
+        }
+        let sources = meter.files(".segment.").len() as u64 + 2;
+        let (compared, seeks) = engine.compared();
+        let step = engine.step(STEP).expect("step");
+        let (after, sought) = engine.compared();
+        let (compared, seeks) = ((after - compared) as u64, (sought - seeks) as u64);
+        let entries = step.work as u64 / entry + 1;
+        let depth = u64::from((sources + 1).next_power_of_two().ilog2()) + 1;
+        assert!(
+            compared <= 2 * entries * depth + 2 * sources,
+            "a step compared {compared} times for {entries} entries over {sources} sources"
+        );
+        assert!(
+            seeks <= 2 * sources,
+            "a step searched {seeks} block indexes over {sources} sources"
+        );
+        ratio = ratio.max(compared / entries);
+    }
+    eprintln!("COMPARED per entry {shape}: {ratio}");
+    Work::new().with("compared per entry", ratio)
+}
+
 #[test]
-fn a_slice_compares_a_logarithm_of_its_sources_per_entry_at_1x_and_10x() {
+fn a_slice_compares_a_logarithm_of_its_sources_per_entry_as_it_scales() {
+    let scaling = Scaling::new(&[Dimension::flat("scale", 1, 2)]).slack("compared per entry", 4);
     Hegel::new(|tc: TestCase| {
         let (size, every) = tc.draw(tuples!(
             gs::integers::<usize>().min_value(16).max_value(512),
             gs::integers::<u32>().min_value(1).max_value(4)
         ));
-        let entry = 13 + size as u64;
-        let mut worst = Vec::new();
-        for scale in [1u32, 10] {
-            let io = Arc::new(MemoryIo::new());
-            let meter = Meter::new(Arc::clone(&io));
-            let options = Options {
-                backlog: BACKLOG,
-                cache: 64 * 1024,
-                files: 16,
-            };
-            let engine = Engine::open_with(io, "store", options).expect("open");
-            let rows = scale * 8 * u32::try_from(BACKLOG / entry).unwrap_or(1);
-            let mut ratio: u64 = 0;
-            for index in 0..rows {
-                let mut batch = Batch::new();
-                let key = index.wrapping_mul(2_654_435_761);
-                batch.write(format!("k{key:010}").into_bytes(), vec![b'v'; size]);
-                engine.commit(batch, false).expect("commit");
-                if index % every != 0 {
-                    continue;
-                }
-                let sources = meter.files(".segment.").len() as u64 + 2;
-                let (compared, seeks) = engine.compared();
-                let step = engine.step(STEP).expect("step");
-                let (after, sought) = engine.compared();
-                let (compared, seeks) = ((after - compared) as u64, (sought - seeks) as u64);
-                let entries = step.work as u64 / entry + 1;
-                let depth = u64::from((sources + 1).next_power_of_two().ilog2()) + 1;
-                assert!(
-                    compared <= 2 * entries * depth + 2 * sources,
-                    "a step compared {compared} times for {entries} entries over {sources} sources"
-                );
-                assert!(
-                    seeks <= 2 * sources,
-                    "a step searched {seeks} block indexes over {sources} sources"
-                );
-                ratio = ratio.max(compared / entries);
-            }
-            worst.push(ratio);
-        }
-        eprintln!("COMPARED per entry 1x={} 10x={}", worst[0], worst[1]);
+        scaling.check(&tc, &mut |shape| compared(shape, size, every));
     })
     .settings(settings(4))
     .run();

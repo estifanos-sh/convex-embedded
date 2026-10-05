@@ -1,5 +1,5 @@
 //! A pull turn costs the pages it re-runs, not the pages it holds: taking up one dirty page
-//! allocates the same with 1x and 10x pages held, and taking up every held page once allocates
+//! allocates the same however many pages are held, and taking up every held page once allocates
 //! linearly. A pulled page carries every member it names but a document only for a row that
 //! changed, so planning one is linear in its rows; each row the store already holds costs one
 //! projection read and one document probe in one snapshot, never a document materialized.
@@ -8,6 +8,7 @@ use super::deployment::*;
 use super::*;
 
 use crate::HEAP;
+use testkit::{Dimension, Scaling, Shape, Work};
 
 fn subscription(index: usize) -> RemoteSubscription {
     RemoteSubscription {
@@ -38,8 +39,9 @@ fn subscribed(count: usize) -> (RemoteDriver, Vec<String>) {
 
 /// Allocations to take up one dirty page, and to take up every held page once, with `pages`
 /// pages held.
-fn taken(pages: u8) -> (u64, u64) {
-    let mut device = Device::new(&format!("remote-scale-pages-{pages}.db"), seeded(pages, B));
+fn taken(shape: &Shape) -> (u64, u64) {
+    let pages = u8::try_from(shape.get("pages")).expect("pages");
+    let mut device = Device::new("remote-scale-pages.db", seeded(pages, B));
     for group in 0..pages {
         device.scope.push(super::deployment::subscription(group, B));
     }
@@ -65,30 +67,18 @@ fn taken(pages: u8) -> (u64, u64) {
     (one.blocks, every.blocks)
 }
 
-/// `large / small` to one decimal, for the cost matrix line.
-fn ratio(small: u64, large: u64) -> String {
-    let tenths = large * 10 / small.max(1);
-    format!("{}.{}x", tenths / 10, tenths % 10)
-}
-
 #[test]
-fn a_pull_turn_costs_the_pages_it_re_runs_not_the_pages_it_holds() {
-    let (one_1, every_1) = taken(20);
-    let (one_10, every_10) = taken(200);
-    println!(
-        "cost matrix: pull lane allocations with 20/200 pages held: one dirty page \
-         {one_1}/{one_10} ({}), every page {every_1}/{every_10} ({})",
-        ratio(one_1, one_10),
-        ratio(every_1, every_10),
-    );
-    assert!(
-        one_10 <= one_1 * 2,
-        "one dirty page costs every page held: 20={one_1} 200={one_10}"
-    );
-    assert!(
-        every_10 <= every_1 * 11,
-        "taking up every page is quadratic in pages: 20={every_1} 200={every_10}"
-    );
+fn a_pull_turn_costs_the_pages_it_re_runs_not_the_pages_it_holds_as_it_scales() {
+    Scaling::new(&[Dimension::flat("pages", 2, 25)])
+        .slack("one", 64)
+        .run(testkit::settings(3), |shape| {
+            Work::new().with("one", taken(shape).0)
+        });
+    Scaling::new(&[Dimension::linear("pages", 2, 25)])
+        .slack("every", 64)
+        .run(testkit::settings(3), |shape| {
+            Work::new().with("every", taken(shape).1)
+        });
 }
 
 fn pulled_row(row: usize) -> storage::AuthoritativeRow {
@@ -108,8 +98,10 @@ fn pulled_row(row: usize) -> storage::AuthoritativeRow {
 }
 
 /// Store work and allocations to plan and write a pulled page of `rows` rows the store already
-/// holds, one of which moved.
-fn one_moved(rows: usize) -> (u64, u64) {
+/// holds, one of which moved: no more than its projection read, document probe and membership
+/// check a row, beside what one page write spends whatever its rows.
+fn one_moved(shape: &Shape) -> Work {
+    let rows = shape.count("rows");
     let (driver, keys) = subscribed(1);
     driver
         .db()
@@ -175,40 +167,27 @@ fn one_moved(rows: usize) -> (u64, u64) {
         vec![true],
         "the moved row lands",
     );
-    (driver.db().work() - before, usage.blocks)
+    let work = driver.db().work() - before;
+    let held = rows as u64;
+    assert!(
+        work <= 10 * held + 64 && usage.blocks <= 150 * held + 1_024,
+        "a held row costs more than its projection read, document probe and membership check: \
+         {rows} rows, work {work}, allocations {}",
+        usage.blocks
+    );
+    Work::new().with("work", work).with("blocks", usage.blocks)
 }
 
 #[test]
-fn a_pulled_page_with_one_moved_row_writes_the_moved_row() {
-    let (work_1, blocks_1) = one_moved(200);
-    let (work_10, blocks_10) = one_moved(2_000);
-    println!(
-        "cost matrix: planning and writing a pulled page with one moved row, 200/2000 rows: work \
-         {work_1}/{work_10} ({}), allocations {blocks_1}/{blocks_10} ({})",
-        ratio(work_1, work_10),
-        ratio(blocks_1, blocks_10),
-    );
-    assert!(
-        work_10 <= work_1 * 11 && blocks_10 <= blocks_1 * 11,
-        "planning and writing a pulled page grows faster than its rows: work {work_1}/{work_10}, \
-         allocations {blocks_1}/{blocks_10}"
-    );
-    for (rows, work, blocks) in [(200, work_1, blocks_1), (2_000, work_10, blocks_10)] {
-        assert!(
-            work <= 10 * rows && blocks <= 150 * rows,
-            "a held row costs more than its projection read, document probe and membership \
-             check: {rows} rows, work {work}, allocations {blocks}"
-        );
-    }
+fn a_pulled_page_with_one_moved_row_writes_the_moved_row_as_it_scales() {
+    Scaling::new(&[Dimension::linear("rows", 20, 200)]).run(testkit::settings(3), one_moved);
 }
 
 /// Scope entries and pages the rows lane visits over the turns that take up one dirty page, with
 /// `queries` queries held and settled.
-fn turn_visits(queries: u8) -> u64 {
-    let mut device = Device::new(
-        &format!("remote-scale-turn-{queries}.db"),
-        seeded(queries, B),
-    );
+fn turn_visits(shape: &Shape) -> Work {
+    let queries = u8::try_from(shape.get("queries")).expect("queries");
+    let mut device = Device::new("remote-scale-turn.db", seeded(queries, B));
     for group in 0..queries {
         device.scope.push(super::deployment::subscription(group, B));
     }
@@ -224,21 +203,16 @@ fn turn_visits(queries: u8) -> u64 {
     let visits = &device.driver().rows.visits;
     let before = visits.load(std::sync::atomic::Ordering::Relaxed);
     device.settle();
-    device
+    let visited = device
         .driver()
         .rows
         .visits
         .load(std::sync::atomic::Ordering::Relaxed)
-        - before
+        - before;
+    Work::new().with("visits", visited)
 }
 
 #[test]
-fn a_turn_visits_what_it_touches_not_the_queries_held() {
-    let small = turn_visits(20);
-    let large = turn_visits(200);
-    println!("cost matrix: rows lane visits taking up one dirty page, 20/200 queries held: {small}/{large}");
-    assert_eq!(
-        small, large,
-        "a turn walks every held query: 20={small} 200={large}"
-    );
+fn a_turn_visits_what_it_touches_not_the_queries_held_as_it_scales() {
+    Scaling::new(&[Dimension::constant("queries", 2, 25)]).run(testkit::settings(3), turn_visits);
 }

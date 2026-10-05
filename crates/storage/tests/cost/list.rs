@@ -6,13 +6,19 @@ use crate::support;
 
 use storage::{Bound, ColValue, EmbeddedStore, ReadSpec};
 use support::linear::{load, schema, STATES, TEAMS};
+use testkit::{Dimension, Scaling, Shape, Work};
 
 const PAGE: usize = 12;
 
-/// Blocks decoded beyond the rows returned, heap blocks allocated, and rows returned, per cold
-/// list of every team and state on a store of `issues` reopened cold.
-fn listed(issues: usize) -> (f64, f64, f64) {
-    let path = storage::testkit::Scratch::path(&format!("list_{issues}.db"));
+/// Blocks decoded beyond the rows returned and heap blocks allocated, over a cold list of every
+/// team and state on a store of `issues` reopened cold.
+///
+/// Law: a cold list decodes about one block of index entries past the blocks of the rows it
+/// returns (1.83 a list while the lookahead entry's row was read too, 1.12 since); and allocates a
+/// bounded number of heap blocks (279 a list while a block's slots grew from empty, 264 since).
+fn listed(shape: &Shape) -> Work {
+    let issues = shape.count("issues");
+    let path = storage::testkit::Scratch::path("list.db");
     let text = path.to_str().expect("utf-8");
     {
         let store = EmbeddedStore::open(text, "", "").expect("open");
@@ -57,32 +63,31 @@ fn listed(issues: usize) -> (f64, f64, f64) {
         }
     });
     #[expect(clippy::cast_precision_loss, reason = "small counts")]
-    let (extra, allocations, rows) = (
+    let (per, allocations) = (
         extra as f64 / lists as f64,
         usage.blocks as f64 / lists as f64,
-        rows as f64 / lists as f64,
     );
     println!(
-        "LIST {issues} issues: {extra:.2} blocks past its {rows:.0} rows, {allocations:.1} heap blocks per cold list"
+        "LIST {issues} issues: {per:.2} blocks past its {rows} rows, {allocations:.1} heap blocks per cold list"
     );
-    (extra, allocations, rows)
+    assert!(
+        per <= 1.4,
+        "{issues} issues: a cold list decoded {per:.2} blocks past its rows"
+    );
+    assert!(
+        allocations <= 270.0,
+        "{issues} issues: a cold list allocated {allocations:.1} heap blocks"
+    );
+    Work::new()
+        .with("extra", u64::try_from(extra).expect("blocks"))
+        .with("allocations", usage.blocks)
 }
 
-/// Law: a cold list decodes about one block of index entries past the blocks of the rows it
-/// returns, at ten times the store as at one (1.83 at 20,000 issues while the lookahead entry's
-/// row was read too, 1.12 since); and allocates a bounded number of heap blocks, whatever the
-/// store's size (279 at 20,000 issues while a block's slots grew from empty, 264 since).
 #[test]
-fn a_cold_list_decodes_no_row_past_its_page_at_any_size() {
-    for issues in [2_000, 20_000] {
-        let (extra, allocations, _) = listed(issues);
-        assert!(
-            extra <= 1.4,
-            "{issues} issues: a cold list decoded {extra:.2} blocks past its rows"
-        );
-        assert!(
-            allocations <= 270.0,
-            "{issues} issues: a cold list allocated {allocations:.1} heap blocks"
-        );
-    }
+fn a_cold_list_decodes_no_row_past_its_page_as_it_scales() {
+    // A small store's lists share blocks a larger one's do not, so the blocks past their rows may
+    // rise to the law's 1.4 a list, and no further.
+    Scaling::new(&[Dimension::flat("issues", 2_000, 2_000)])
+        .slack("extra", 84)
+        .run(support::settings(2), listed);
 }

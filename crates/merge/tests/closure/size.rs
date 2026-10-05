@@ -1,13 +1,15 @@
 //! What a causal context costs as a field's writers and history grow. A frame carries a witness —
 //! a base the receiver holds and the actors past it — so authoring, wire bytes, verifying and
-//! closure cost what changed since the base, never the field's writers or its history. Every gate
-//! here runs the same workload at 1x and 10x writers, or 1x and 10x history, and asserts the
-//! counted work per group does not grow with them.
+//! closure cost what changed since the base, never the field's writers or its history: the counted
+//! work per group does not grow with either, as `testkit::Scaling` draws them.
 
 use merge::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
 use merge::protocol::{CanonicalValue, Container, ContainerKind};
 use merge::witness::{Base, Change, Witness, MAX_CHANGES};
 use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader};
+use testkit::{Dimension, Scaling, Shape, Work};
+
+use crate::history::settings;
 
 const LINEAGE: [u8; 32] = [0x3c; 32];
 
@@ -107,40 +109,31 @@ const fn depth(writers: u64) -> usize {
     (64 - writers.leading_zeros()) as usize
 }
 
-#[test]
-fn a_groups_cost_does_not_grow_with_the_fields_writers() {
-    let narrow = churn(400, 40);
-    let wide = churn(4_000, 40);
-    eprintln!("writers 400: {narrow:?}\nwriters 4,000: {wide:?}");
-    assert_eq!(wide.bytes, narrow.bytes, "a frame grew with the writers");
-    let path = |cost: usize, writers: u64| cost / depth(writers).max(1);
-    assert!(
-        path(wide.receive, 4_000) <= path(narrow.receive, 400) + 2,
-        "receiving hashed {} per group at 4,000 writers and {} at 400",
-        wide.receive,
-        narrow.receive
-    );
-    assert!(
-        path(wide.author, 4_000) <= path(narrow.author, 400) + 2,
-        "authoring hashed {} per group at 4,000 writers and {} at 400",
-        wide.author,
-        narrow.author
-    );
-    assert!(wide.closure <= narrow.closure + 2 * depth(4_000));
+fn churned(shape: &Shape) -> Work {
+    let cost = churn(shape.get("writers"), shape.get("run"));
+    let counted = |value: usize| u64::try_from(value).expect("fits");
+    Work::new()
+        .with("bytes", counted(cost.bytes))
+        .with("receive", counted(cost.receive))
+        .with("author", counted(cost.author))
+        .with("closure", counted(cost.closure))
 }
 
+/// A frame's bytes stay level, and the hashes and trie nodes a group costs grow by a trie path's
+/// logarithm at most, however many writers the field has or groups its history holds.
 #[test]
-fn a_groups_cost_does_not_grow_with_the_fields_history() {
-    let short = churn(200, 30);
-    let long = churn(200, 300);
-    eprintln!("run 30: {short:?}\nrun 300: {long:?}");
-    assert!(
-        long.bytes <= short.bytes + 2,
-        "a frame grew with the history"
-    );
-    assert!(long.receive <= short.receive + 2);
-    assert!(long.author <= short.author + 2);
-    assert!(long.closure <= short.closure + 2);
+fn a_groups_cost_does_not_grow_with_the_fields_writers_or_history_as_it_scales() {
+    let path = 2 * depth(4_000) as u64;
+    Scaling::new(&[
+        Dimension::flat("writers", 40, 400),
+        Dimension::constant("run", 3, 30),
+    ])
+    .steady("bytes")
+    .slack("bytes", 2)
+    .slack("receive", path)
+    .slack("author", path)
+    .slack("closure", path)
+    .run(settings(4), churned);
 }
 
 /// Writers arriving one after another, each having seen the last: a field takes any number of
@@ -162,7 +155,12 @@ fn a_field_takes_more_writers_than_one_witness_changes() {
 /// path-compressed, so 2A - 1 nodes and the context digest, whatever A is.
 #[test]
 fn a_whole_context_hashes_each_node_once() {
-    for writers in [10u64, 100, 1_000, 4_096] {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let writers = tc.draw(
+            hegel::generators::integers::<u64>()
+                .min_value(1)
+                .max_value(4_096),
+        );
         let leaves: Vec<ActorClockLeaf> = (0..writers)
             .map(|index| ActorClockLeaf {
                 actor: actor(index),
@@ -181,7 +179,9 @@ fn a_whole_context_hashes_each_node_once() {
         assert_ne!(digest, [0; 32]);
         let spent = merge::hashing::hashes() - before;
         assert_eq!(spent, 2 * usize::try_from(writers).expect("fits"));
-    }
+    })
+    .settings(settings(8))
+    .run();
 }
 
 /// One witness carries at most `MAX_CHANGES` actors past its base.

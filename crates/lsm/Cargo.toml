@@ -24,4 +24,4 @@ thiserror = { workspace = true }
 [dev-dependencies]
 hegeltest = { workspace = true }
 lsm = { path = ".", features = ["testkit"] }
-testkit = { workspace = true }
+testkit = { workspace = true, features = ["law"] }
