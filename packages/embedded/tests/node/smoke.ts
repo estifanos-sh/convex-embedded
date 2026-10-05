@@ -1,5 +1,5 @@
 import { nativeTarget } from "../config/native.ts";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,9 +32,11 @@ process.env.CONVEX_EMBEDDED_NATIVE = new URL(
   import.meta.url,
 ).pathname;
 
-const path = join(tmpdir(), `embedded_node_entrypoint_smoke_${process.pid}.db`);
-for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
-
-const client = new ConvexEmbeddedClient({ schema, modules: {}, path });
-await client.open();
-await client.close();
+const directory = mkdtempSync(join(tmpdir(), "embedded-smoke-"));
+try {
+  const client = new ConvexEmbeddedClient({ schema, modules: {}, path: join(directory, "store") });
+  await client.open();
+  await client.close();
+} finally {
+  rmSync(directory, { recursive: true, force: true });
+}
