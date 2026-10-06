@@ -5,9 +5,11 @@ import { expect, test, vi } from "vitest";
 import { internal } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
 import { Arena, type ArenaTree } from "../../src/component/merge/arena";
+import { COLLECT_SLICE } from "../../src/component/retention";
 import { KINDS, Workload, type Kind } from "../testkit/fold";
 import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 vi.setConfig({ testTimeout: 1_800_000 });
 
@@ -125,6 +127,63 @@ test("collection keeps every root back to the image floor, and the versions they
     expect(collected.cost.documentsWritten).toBeGreaterThanOrEqual(freed);
   }, settings(2));
   vi.useRealTimers();
+});
+
+/**
+ * Collection only deletes page versions: every version it leaves reads exactly as it did, and
+ * the versions it leaves are the live arena and what the roots back to the image floor read,
+ * level however much history lies behind them. A map's tail rewrites the keys its seed wrote, so
+ * the live arena is the same size at every history.
+ */
+test("collection deletes and never patches, and leaves versions level beside the history, as it scales", async () => {
+  vi.useFakeTimers();
+  try {
+    const scaling = new Scaling([Scaling.constant("rounds", 32, 48)], {
+      factor: 4,
+      slack: { versions: 64, roots: 2 },
+    });
+    await hegel.testAsync(async (tc) => {
+      await scaling.check(tc, async (shape) => {
+        const at: Address = { table: "projects", rowId: "projects:level", field: "board" };
+        const host = new Host();
+        const workload = new Workload(at, "map");
+        await workload.seed(host, 256);
+        const fieldId = await host.fieldId(at);
+        for (let round = 0; round < (shape["rounds"] ?? 0); round += 1) {
+          await workload.tail(host, tc, 64, 4);
+          await host.convex.mutation(internal.protocol.image, { fieldId });
+        }
+        // Read a page of versions a call: every version at once is past one function's reads.
+        const versions = async () => {
+          const out: (readonly [string, string])[] = [];
+          for (let cursor: string | null = null, done = false; !done;) {
+            const page = await host.convex.run(
+              async (ctx) => await ctx.db.query("arenaPages").paginate({ numItems: 256, cursor }),
+            );
+            for (const version of page.page) {
+              out.push([version._id, `${version.until}:${version.since}:${hexOf(version.bytes)}`]);
+            }
+            ({ continueCursor: cursor, isDone: done } = page);
+          }
+          return out;
+        };
+        const before = new Map(await versions());
+        for (let done = false; !done;) {
+          done = (
+            await host.convex.mutation(internal.protocol.collect, { fieldId, limit: COLLECT_SLICE })
+          ).isDone;
+        }
+        const after = await versions();
+        for (const [id, version] of after) expect(version, id).toBe(before.get(id));
+        return {
+          versions: after.length,
+          roots: (await roots(host, fieldId)).length,
+        };
+      });
+    }, settings(2));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 /**

@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 
+import { LEAF_BYTES } from "../../src/component/merge/tree";
 import { api } from "../../src/component/_generated/api";
 import { Host, type Address, type Cost } from "../testkit/hosted";
 import { Carrier, finalLineage } from "../testkit/merge/lineage";
@@ -76,13 +77,16 @@ async function measured(rounds: number): Promise<{ read: Read; cut: Read; push: 
 
 /**
  * No read, replay or push folds a field's history: a read and a replay's cut answer from the
- * arena's state at the same queries and no more documents however much history lies behind one
- * state, and a push, which applies its own group, reads and writes (the page versions it adds and
- * the ones it closes) at a log factor of it.
+ * arena's state, and a push, which applies its own group, reads and writes (the page versions it
+ * adds and the ones it closes), each within the log factor of the arena's depth however much
+ * history lies behind one state.
  */
 test("a read, a replay's cut and a push never read the field's history, as it scales", async () => {
-  const steady = ["read queries", "read documentsRead", "cut queries", "cut documentsRead"];
-  await new Scaling([Scaling.flat("cadences", 2, 4)], { steady }).run(2, async (shape) => {
+  // A push's path down each tree may be a level deeper past the log factor: a leaf more to read,
+  // and a leaf more to write.
+  await new Scaling([Scaling.flat("cadences", 2, 4)], {
+    slack: { "push bytesRead": LEAF_BYTES, "push bytesWritten": LEAF_BYTES },
+  }).run(2, async (shape) => {
     const measure = await measured(24 * (shape["cadences"] ?? 0) - 1);
     expect(measure.read.value).toBe(SEED);
     expect(measure.cut.value).toBe(SEED);

@@ -218,6 +218,13 @@ export class Capture implements HostedWriter {
     return this.project(table, await this.known(table, id));
   }
 
+  /** Keeps the row this capture holds in step with `patch`, written beside it by the mutation. */
+  patched(table: string, id: GenericId<string>, patch: Record<string, Value>): void {
+    const key = memberKey(table, id);
+    const held = this.rows.get(key);
+    if (held !== undefined && held !== null) this.rows.set(key, { ...held, ...patch });
+  }
+
   /** The row as the deployment holds it, read once per transaction until this capture writes it. */
   async row(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     const key = memberKey(table, id);

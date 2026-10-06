@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "../../src/component/_generated/api";
 import { record } from "../../src/lib/record";
 import { Fields } from "../../src/component/merge/field";
+import { LEAF_BYTES } from "../../src/component/merge/tree";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
 import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
@@ -200,9 +201,10 @@ test("a racing replay's cut costs what raced it, flat beside 1x and 10x the hist
     const one = await racingCut(24, racing);
     const ten = await racingCut(240, racing);
     console.log(JSON.stringify({ racing, one, ten }));
-    // The root's pages and the versions the racing groups superseded, a page path deeper at most.
+    // The root's pages and the versions the racing groups superseded, a page path deeper at most:
+    // under ten times the history each racing group's path holds one more leaf version.
     expect(ten.queries).toBeLessThanOrEqual(one.queries + 4);
     expect(ten.documentsRead).toBeLessThanOrEqual(2 * one.documentsRead);
-    expect(ten.bytesRead).toBeLessThanOrEqual(2 * one.bytesRead);
+    expect(ten.bytesRead).toBeLessThanOrEqual(2 * one.bytesRead + racing * LEAF_BYTES);
   }, settings(3));
 });

@@ -1,4 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
+import { commitTsPlaceholder } from "../../src/runtime/value";
 import * as gs from "@hegeldev/hegel/generators";
 import { FieldEngine } from "../../src/component/merge/engine";
 import {
@@ -970,11 +971,19 @@ describe("server surface", () => {
           rows.set(id, { ...value, _id: id, _creationTime: rows.size + 1 });
           return id;
         },
-        patch: async (table: string, id: string, partial: Record<string, unknown>) => {
+        patch: async (
+          table: string,
+          id: string | Record<string, unknown>,
+          partial?: Record<string, unknown>,
+        ) => {
+          // The mirror rewrites a row's copies and sync state by id alone; `patches` are the
+          // handler's own writes.
+          if (typeof id !== "string" || partial === undefined) return;
           patches.push({ table, id, ...partial });
           Object.assign(rows.get(id) ?? {}, partial);
         },
         normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
+        vars: { commitTs: commitTsPlaceholder },
         query: (table: string) => ({
           withIndex: () => ({
             order: () => ({

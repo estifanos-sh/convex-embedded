@@ -82,8 +82,8 @@ class Device {
 /**
  * Law: every group a device authors on what it has seen lands, and the field holds every group
  * it placed. Drawn devices add to one count, or type into one text, a group a push, each standing on the groups delivered
- * to it so far as a witness against a base group, while the deployment's scheduled work (folds,
- * state images, collection) runs between drawn pushes: every push applies, and after it the
+ * to it so far as a witness against a base group, while the deployment's scheduled work (state
+ * images, collection) runs between drawn pushes: every push applies, and after it the
  * hosted value counts every group applied. Before each lands, the cut a replay of it diffs
  * against reads as everything its author had seen.
  */
@@ -113,7 +113,7 @@ test("groups authored as witnesses on a base group all land, whatever runs betwe
       expect(cut.value, `cut of push ${push}`).toEqual(holding(kind, push));
       expect((await host.push([effect])).result.outcome, `push ${push}`).toBe("applied");
       for (const other of devices) if (other !== device) other.see(frame);
-      if (tc.draw(gs.integers({ minValue: 0, maxValue: 7 })) === 0) await host.folds();
+      if (tc.draw(gs.integers({ minValue: 0, maxValue: 7 })) === 0) await host.scheduled();
       const [read] = await host.convex.query(api.protocol.materialize, {
         rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
       });

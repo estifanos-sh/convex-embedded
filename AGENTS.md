@@ -1034,10 +1034,14 @@ whose identity hashes to level `k` starts a page at every level below `k`, so a 
 32 entries, neighbours in order share it, and the shape is a function of the item set alone. A
 page is keyed by the hash of the item that starts it and names its parent; an interior page keeps
 each child's digest, items, rendered items and lowest priority. The values entry of each
-operation that places an item keeps the leaf it sits in (and an insert's, its element's winning
-placement once a move or retraction touches it), and each container's top page is an `o` entry,
-so the values root names the order and a fold rewrites those entries in the leaves it touches
-anyway.
+operation that places an item keeps the leaf it was placed in, its home, written once (and an
+insert's, its element's winning placement once a move or retraction touches it). A split moves
+the items past its start to the page it starts: each keeps its leaf in a spot entry scoped under
+its home (`["s", container/home, item]`), and its page names its home beside it, so a split
+writes the spots of the items it moves, which share the homes they were placed in, and never
+reads or rewrites their own entries (`tests/server/hosted-cost.ts`, a move that splits a leaf at
+1x and 10x the list). Each container's top page is an `o` entry, so the values root names the
+order.
 
 A text run keeps the text of its rendered scalars and, for each retracted offset, the
 retractions that named it, and an insertion is cut into runs of at most `CHUNK` scalars at fixed

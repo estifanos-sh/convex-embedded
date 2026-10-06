@@ -4,6 +4,7 @@ import type { Value } from "convex/values";
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
 import { rich } from "../merge/shape";
 import { SYNC_FIELD, decodeSync, type Sync } from "../schema/sync";
+import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 
 /** A field an edit or insert reached, with the text it starts as when an insert seeds it. */
@@ -31,6 +32,7 @@ export class Mirror {
   constructor(
     private readonly ctx: GenericMutationCtx<GenericDataModel>,
     private readonly installation: Installation,
+    private readonly capture: Capture,
   ) {}
 
   /** Rewrites the copy and sync state of every field `edited` reached and every row inserted. */
@@ -75,7 +77,8 @@ export class Mirror {
     for (const at of reached) {
       const key = `${at.table}\u0000${at.rowId}`;
       const id = this.ctx.db.normalizeId(at.table, at.rowId);
-      const current = id === null ? null : await this.ctx.db.get(id);
+      // The row as the mutation last read or wrote it: its sync state is unchanged since.
+      const current = id === null ? null : await this.capture.row(at.table, id);
       if (id === null || current === null) continue;
       const patch: Record<string, Value> = {};
       const rendered = values.get(key) ?? {};
@@ -85,6 +88,7 @@ export class Mirror {
       }
       patch[SYNC_FIELD] = this.#sync(decodeSync(current[SYNC_FIELD]), at, synced.get(key));
       await this.ctx.db.patch(id, patch);
+      this.capture.patched(at.table, id, patch);
     }
   }
 

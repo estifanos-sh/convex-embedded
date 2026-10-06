@@ -1,15 +1,22 @@
 import { Console } from "node:console";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { afterAll, expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
 import { LEAF_BYTES } from "../../src/component/merge/tree";
+
+/** The text an order page keeps: twice its mean of 32 runs, each of at most 256 scalars. */
+const ORDER_PAGE_TEXT = 2 * 32 * 256;
 import { bytesHash } from "../../src/lib/hash";
+import { sha256Digest } from "../../src/lib/sha";
 import { Clock } from "../../src/merge/clock";
 import { Frame, UNSCOPED_LINEAGE } from "../../src/merge/frame";
 import { unhex } from "../../src/merge/identity";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
 import { KINDS, Writer, encoder } from "../testkit/fold";
+import { settings } from "../testkit/merge/history";
 import { Scaling, type Shape } from "../testkit/scaling";
 import { Typist, grow, groupId } from "../testkit/typist";
 
@@ -100,11 +107,19 @@ test("hosted cost by retained history", async () => {
   }
 });
 
+/**
+ * A witnessed push reads what the log names and never its payloads; applying its group reads the
+ * order page holding its anchor, which keeps a page of the pasted text's runs whatever the paste's
+ * length: the slack is one such page.
+ */
 test("a merge witness reads what the log names, never its payloads, as it scales", async () => {
   // The log stays whole: no scheduled image or collection runs here.
   vi.useFakeTimers();
   const at: Address = { table: "documents", rowId: "documents:witness", field: "body" };
-  await new Scaling([Scaling.flat("length", 240, 3_200)]).run(2, async (shape: Shape) => {
+  const scaling = new Scaling([Scaling.flat("length", 240, 3_200)], {
+    slack: { bytesRead: ORDER_PAGE_TEXT },
+  });
+  await scaling.run(2, async (shape: Shape) => {
     const length = shape["length"] ?? 0;
     const host = new Host();
     const typist = new Typist(at);
@@ -235,6 +250,84 @@ async function sequence(host: Host, at: Address, history: number, visible: numbe
   return survivors.map((_, index) => `v${history - 1 - index}`);
 }
 
+/**
+ * An actor whose first operation's placement starts an order page: its identity hashes to a level
+ * past the leaves, so a move it authors splits the leaf it lands in.
+ */
+function splitter(seed: number): string {
+  for (let index = seed; ; index += 1) {
+    const actor = index.toString(16).padStart(32, "a");
+    if ((sha256Digest(encoder.encode(`order\0${actor}:0:0`))[0] ?? 255) < 8) return actor;
+  }
+}
+
+/**
+ * A push writes pages bounded by its operations and a log factor, whatever leaf it splits: a move
+ * whose placement starts a page splits the leaf it lands in, and the items the split moves keep
+ * their spots under the homes they share, never a values leaf each. Drawn moves of a drawn element
+ * to a drawn place in a list of `items`, each by an actor whose move starts a page.
+ */
+test("a move that splits an order leaf writes pages bounded by the move, as the list scales", async () => {
+  const at: Address = { table: "projects", rowId: "projects:split", field: "board" };
+  // The leaves it writes fill as the list grows: a leaf's bytes more at most.
+  const scaling = new Scaling([Scaling.flat("items", 240, 480)], {
+    slack: { bytesWritten: LEAF_BYTES },
+  });
+  await hegel.testAsync(async (tc) => {
+    const moved = tc.draw(gs.floats({ minValue: 0, maxValue: 1 }));
+    const anchored = tc.draw(gs.floats({ minValue: 0, maxValue: 1 }));
+    const mover = splitter(tc.draw(gs.integers({ minValue: 0, maxValue: 1 << 20 })));
+    await scaling.check(tc, async (shape) => {
+      const items = shape["items"] ?? 0;
+      const host = new Host();
+      const writer = new Writer(at, "doc");
+      const move = new Writer(at, "doc", mover);
+      let container: Uint8Array = new Uint8Array(0);
+      const created = await writer.push(host, (id) => {
+        container = id(0);
+        return [
+          { type: "containerCreate", kind: KINDS.indexOf("sequence") },
+          {
+            type: "mapAssign",
+            address: null,
+            key: encoder.encode("items"),
+            value: { kind: "container", operationId: container },
+          },
+        ];
+      });
+      move.see(created.frame);
+      const elements: Uint8Array[] = [];
+      for (let start = 0; start < items; start += 240) {
+        const pushed = await writer.push(host, (id) =>
+          Array.from({ length: Math.min(240, items - start) }, (_, index): AuthoredOperation => {
+            const after = elements.at(-1) ?? null;
+            elements.push(id(index));
+            return {
+              type: "sequenceInsert",
+              address: container,
+              after,
+              value: { kind: "string", value: `v${start + index}` },
+            };
+          }),
+        );
+        move.see(pushed.frame);
+      }
+      const element = elements[Math.floor(moved * (elements.length - 1))] ?? null;
+      const after = elements[Math.floor(anchored * (elements.length - 1))] ?? null;
+      if (element === null) throw new Error("no element");
+      const { cost } = await move.push(host, () => [
+        {
+          type: "sequenceMove",
+          address: container,
+          elementId: element,
+          after: after === element ? null : after,
+        },
+      ]);
+      return { documentsWritten: cost.documentsWritten, bytesWritten: cost.bytesWritten };
+    });
+  }, settings(4));
+});
+
 // Read cost laws: a doc's hosted value read costs what renders, never the history behind it. A
 // sequence reads the rendered placements its checkpoint's order keeps, which carry their values.
 test("materializing a sequence costs its elements, never the history behind them, as it scales", async () => {
@@ -282,27 +375,27 @@ test.each(["count", "set"] as const)(
   "a %s push reads what it names, not the field's history, as it scales",
   async (kind) => {
     const at: Address = { table: "documents", rowId: `documents:${kind}`, field: kind };
-    await new Scaling([Scaling.flat("height", 256, 384)], { slack: { bytesRead: 4_096 } }).run(
-      2,
-      async (shape: Shape) => {
-        const host = new Host();
-        const adder = new Adder(at, kind);
-        for (let remaining = shape["height"] ?? 0; remaining > 0; remaining -= 16) {
-          const effects: MergeEffect[] = [];
-          for (let index = 0; index < Math.min(16, remaining); index += 1) {
-            const step = await adder.add();
-            effects.push(step.effect);
-            step.commit();
-          }
-          expect((await host.push(effects)).result.outcome).toBe("applied");
-          await host.scheduled();
+    // Applying the group walks the values tree, a level deeper past the log factor: one leaf more.
+    await new Scaling([Scaling.flat("height", 256, 384)], {
+      slack: { bytesRead: 4_096 + LEAF_BYTES },
+    }).run(2, async (shape: Shape) => {
+      const host = new Host();
+      const adder = new Adder(at, kind);
+      for (let remaining = shape["height"] ?? 0; remaining > 0; remaining -= 16) {
+        const effects: MergeEffect[] = [];
+        for (let index = 0; index < Math.min(16, remaining); index += 1) {
+          const step = await adder.add();
+          effects.push(step.effect);
+          step.commit();
         }
-        const step = await adder.add();
-        const pushed = await host.push([step.effect]);
-        expect(pushed.result.outcome).toBe("applied");
-        return { bytesRead: pushed.cost.bytesRead };
-      },
-    );
+        expect((await host.push(effects)).result.outcome).toBe("applied");
+        await host.scheduled();
+      }
+      const step = await adder.add();
+      const pushed = await host.push([step.effect]);
+      expect(pushed.result.outcome).toBe("applied");
+      return { bytesRead: pushed.cost.bytesRead };
+    });
   },
 );
 
@@ -313,8 +406,16 @@ test.each(["count", "set"] as const)(
  */
 test("a device's text splice push reads and writes what it names, flat within a log factor of its history and text, as it scales", async () => {
   const at: Address = { table: "documents", rowId: "documents:splice", field: "body" };
+  // Each tree the push walks (values, order, root, the clock, the directory) may be one level
+  // deeper: a document more each to read, a version more each to write and close, and a leaf's
+  // bytes more on each of the order and values paths it reads and writes.
   const scaling = new Scaling([Scaling.flat("history", 480, 960)], {
-    slack: { bytesRead: LEAF_BYTES, bytesWritten: LEAF_BYTES },
+    slack: {
+      documentsRead: 5,
+      documentsWritten: 10,
+      bytesRead: 2 * LEAF_BYTES,
+      bytesWritten: 2 * LEAF_BYTES,
+    },
   });
   await scaling.run(2, async (shape: Shape) => {
     const history = shape["history"] ?? 0;

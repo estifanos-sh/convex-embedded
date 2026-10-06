@@ -70,6 +70,8 @@ interface Item {
   readonly run?: Run;
   /** The marks whose windows hold this item whole but not the page it sits in, sorted. */
   marks?: string[];
+  /** The leaf this item was placed in, while a split keeps it in another: its spot's scope. */
+  home?: string;
 }
 
 /** One child of an interior page: its key, digest, and subtree totals. */
@@ -104,12 +106,23 @@ interface Element {
 }
 
 /**
- * Where a placement's operation keeps it: the leaf it sits in, and for an insert whose element a
- * move or a retraction has touched, that element's placements.
+ * Where a placement sits: the leaf it was placed in (its home, which its operation's entry keeps),
+ * the leaf it sits in now, and for an insert whose element a move or a retraction has touched,
+ * that element's placements.
  */
 interface Spot {
+  readonly home: string;
   readonly leaf: string;
   readonly element?: Element;
+}
+
+/** Where an item this order placed or moved now sits, and the home its spot is scoped under. */
+interface Moved {
+  readonly container: string;
+  readonly leaf: string;
+  readonly home: string;
+  /** Whether a spot entry held it away from home before this order moved it. */
+  readonly away: boolean;
 }
 
 /** One scalar of a text's walk: the insertion that wrote it, and what retracted it, if anything. */
@@ -245,15 +258,17 @@ const runItem = (
  * page is keyed by a hash of the item that starts it and names its parent; an interior page keeps
  * each child's digest, items, rendered items and lowest priority. The values index holds the
  * rest, so its root names the order too: the entry of each operation that places an item keeps
- * the leaf it sits in (a text insertion, each of its runs'), an insert's entry its element's
- * winning placement once a move or retraction touches it (an `e` entry, for an element no insert
- * in the container introduces), and each container's top level and digest is an `o` entry. A
- * fold touches those in the leaves it touches anyway. A rank costs one leaf and its ancestors; an
- * insertion, a split and a rendered count cost the pages on one path.
+ * the leaf it was placed in, its home (a text insertion, each of its runs'), written once; an item
+ * a split moved out of its home keeps its leaf in an `s` entry scoped under that home, which its
+ * page names beside it; an insert's entry keeps its element's winning placement once a move or
+ * retraction touches it (an `e` entry, for an element no insert in the container introduces), and
+ * each container's top level and digest is an `o` entry. A rank costs one leaf and its
+ * ancestors; an insertion, a split and a rendered count cost the pages on one path and the spots
+ * of the items a split moves, under the homes they share.
  */
 export class Order {
   /** The values-index tags whose entries are the order's, never an operation's. */
-  static readonly tags: ReadonlySet<string> = new Set(["e", "o", "b"]);
+  static readonly tags: ReadonlySet<string> = new Set(["e", "o", "b", "s"]);
 
   /** Whether `operation` changes a container's order. */
   static ordering(this: void, operation: Operation): boolean {
@@ -324,11 +339,13 @@ export class Order {
   readonly #entries = new Map<string, string | undefined>();
   readonly #places = new Map<string, string>();
   /**
-   * The leaf each item this order placed or moved sits in, by item. A place is written back only
-   * when the order is flushed, so a judgment that walks a tail never reads the places a split
+   * The leaf each item this order placed or moved sits in, by item. A spot is written back only
+   * when the order is flushed, so a judgment that walks a tail never reads the spots a split
    * moves.
    */
-  readonly #moved = new Map<string, string>();
+  readonly #moved = new Map<string, Moved>();
+  /** Items this order placed: their entries keep the leaves they were placed in, their homes. */
+  readonly #created = new Set<string>();
   /** Operations whose items this order placed: their values entries hold no place yet. */
   readonly #fresh = new Set<string>();
   /** Each container's top level, and the digest its top page was read at. */
@@ -367,7 +384,8 @@ export class Order {
   }
 
   /**
-   * A page as JSON: `[up, actors, entries, marks?, marked?]`. An operation id an entry names (an
+   * A page as JSON: `[up, actors, entries, marks?, marked?, homed?]`, `homed` naming each item a
+   * split keeps away from its home and that home. An operation id an entry names (an
    * item, an element, a mark) spells its 32-hex actor as its index in the page's `actors`, and a
    * string value is the string itself: the ids and values an order holds, and little beside them.
    */
@@ -419,11 +437,16 @@ export class Order {
         : [[id(item.id), ...item.marks.map(id)]],
     );
     const marks = page.marks.map(id);
+    const homed = page.items.flatMap((item) =>
+      item.home === undefined ? [] : [[id(item.id), item.home]],
+    );
     return encoder.encode(
       JSON.stringify(
-        marks.length === 0 && marked.length === 0
-          ? [page.up, actors, entries]
-          : [page.up, actors, entries, marks, marked],
+        homed.length > 0
+          ? [page.up, actors, entries, marks, marked, homed]
+          : marks.length === 0 && marked.length === 0
+            ? [page.up, actors, entries]
+            : [page.up, actors, entries, marks, marked],
       ),
     );
   }
@@ -500,14 +523,15 @@ export class Order {
   static #decode(container: string, level: number, key: string, bytes: ArrayBuffer): Page {
     const malformed = () => new Finding(`order page ${Order.#position(container, level, key)}`);
     const parsed: unknown = JSON.parse(decoder.decode(bytes));
-    if (!Array.isArray(parsed) || (parsed.length !== 3 && parsed.length !== 5)) throw malformed();
-    const [up, actors, entries, marks = [], marked = []]: unknown[] = parsed;
+    if (!Array.isArray(parsed) || ![3, 5, 6].includes(parsed.length)) throw malformed();
+    const [up, actors, entries, marks = [], marked = [], homed = []]: unknown[] = parsed;
     if (
       (up !== null && typeof up !== "string") ||
       !Array.isArray(actors) ||
       !Array.isArray(entries) ||
       !Array.isArray(marks) ||
-      !Array.isArray(marked)
+      !Array.isArray(marked) ||
+      !Array.isArray(homed)
     ) {
       throw malformed();
     }
@@ -594,6 +618,13 @@ export class Order {
       const item = page.items.find((each) => each.id === id(named));
       if (item === undefined || held.length === 0) throw malformed();
       item.marks = held.map(id);
+    }
+    for (const entry of homed) {
+      if (!Array.isArray(entry)) throw malformed();
+      const [named, home, ...rest]: unknown[] = entry;
+      const item = page.items.find((each) => each.id === id(named));
+      if (item === undefined || rest.length > 0) throw malformed();
+      item.home = text(home);
     }
     return page;
   }
@@ -761,16 +792,40 @@ export class Order {
     return payload === undefined ? undefined : Held.place(payload, id);
   }
 
+  /**
+   * The leaf item `id` of `container` sits in, placed in `home`: where this order moved it, else
+   * its home while that page holds it, else where its spot entry keeps it. Most items sit at home,
+   * and their page is the one a caller reads next, so only an item a split moved reads a spot.
+   */
+  async #leafOf(container: string, id: string, home: string): Promise<string> {
+    const moved = this.#moved.get(id);
+    if (moved !== undefined) return moved.leaf;
+    if ((await this.#found(container, home, id)) !== undefined) return home;
+    const spot = await this.#place(Order.#spotKey(container, home, id));
+    if (spot === undefined) throw new Finding(`order item ${id} left ${home} without a spot`);
+    return spot;
+  }
+
+  /**
+   * An item's spot entry, scoped under its home: the items one split moves out of a leaf share
+   * the homes they were placed in, so their spots share those scopes' leaves.
+   */
+  static #spotKey(this: void, container: string, home: string, id: string): string {
+    return Order.#key("s", `${container}/${home}`, id);
+  }
+
   /** The spot a placement's operation keeps; `undefined` for any other operation. */
-  async #spot(id: string): Promise<Spot | undefined> {
+  async #spot(container: string, id: string): Promise<Spot | undefined> {
     const place = await this.#placeOf(id);
     const moved = this.#moved.get(id);
-    if (place === undefined) return moved === undefined ? undefined : { leaf: moved };
-    if (!place.startsWith("[")) return { leaf: moved ?? place };
+    if (place === undefined)
+      return moved === undefined ? undefined : { home: moved.home, leaf: moved.leaf };
+    if (!place.startsWith("["))
+      return { home: place, leaf: await this.#leafOf(container, id, place) };
     const parsed: unknown = JSON.parse(place);
-    const [leaf, best, height, retracted, ...rest]: unknown[] = Array.isArray(parsed) ? parsed : [];
+    const [home, best, height, retracted, ...rest]: unknown[] = Array.isArray(parsed) ? parsed : [];
     if (
-      typeof leaf !== "string" ||
+      typeof home !== "string" ||
       typeof best !== "string" ||
       typeof height !== "string" ||
       rest.length > 0
@@ -778,23 +833,24 @@ export class Order {
       return undefined;
     }
     return {
-      leaf: moved ?? leaf,
+      home,
+      leaf: await this.#leafOf(container, id, home),
       element: { best, height, inserted: true, retracted: retracted === 1 },
     };
   }
 
-  #setSpot(id: string, { leaf, element }: Spot) {
+  #setSpot(id: string, { home, element }: Omit<Spot, "leaf">) {
     this.#places.set(
       id,
       element === undefined
-        ? leaf
-        : JSON.stringify([leaf, element.best, element.height, element.retracted ? 1 : 0]),
+        ? home
+        : JSON.stringify([home, element.best, element.height, element.retracted ? 1 : 0]),
     );
   }
 
   /** The placement `id` of `container`, if the order holds it. */
   async #placement(container: string, id: string) {
-    const spot = await this.#spot(id);
+    const spot = await this.#spot(container, id);
     const found = spot === undefined ? undefined : await this.#found(container, spot.leaf, id);
     return found?.page.items[found.at]?.run === undefined ? found : undefined;
   }
@@ -813,11 +869,11 @@ export class Order {
     const [length, ...rest]: unknown[] = Array.isArray(parsed) ? parsed : [];
     const starts: [number, string][] = [];
     for (let at = 0; at + 1 < rest.length; at += 2) {
-      const [start, leaf] = [rest[at], rest[at + 1]];
-      if (typeof start !== "number" || typeof leaf !== "string") {
+      const [start, home] = [rest[at], rest[at + 1]];
+      if (typeof start !== "number" || typeof home !== "string") {
         throw new Finding(`order runs of ${op} are malformed`);
       }
-      starts.push([start, this.#moved.get(`${op}/${start}`) ?? leaf]);
+      starts.push([start, home]);
     }
     if (typeof length !== "number") throw new Finding(`order runs of ${op} are malformed`);
     return { length, starts };
@@ -830,9 +886,18 @@ export class Order {
     );
   }
 
-  /** Record that `item` sits in the leaf keyed `leaf`. */
-  #home(item: Item, leaf: string): void {
-    this.#moved.set(item.id, leaf);
+  /**
+   * Record that `item`, which sat in the leaf keyed `from`, now sits in `leaf`. Its home is the
+   * leaf it was placed in, whichever update moves it later, so the index is the same however its
+   * history is cut into updates.
+   */
+  #home(container: string, item: Item, from: string, leaf: string): void {
+    const held = this.#moved.get(item.id);
+    const home = item.home ?? held?.home ?? from;
+    const away = held?.away ?? item.home !== undefined;
+    if (home === leaf) delete item.home;
+    else item.home = home;
+    this.#moved.set(item.id, { container, leaf, home, away });
   }
 
   /**
@@ -893,7 +958,7 @@ export class Order {
       if (depth === 0) {
         right.items = page.items.splice(at);
         for (const moved of right.items) {
-          if (moved !== item) this.#home(moved, name);
+          if (moved !== item) this.#home(container, moved, page.key, name);
         }
       } else {
         right.children = page.children.splice(at);
@@ -921,7 +986,8 @@ export class Order {
       page = parent;
       at = index;
     }
-    this.#home(item, leaf);
+    this.#created.add(item.id);
+    this.#home(container, item, leaf, leaf);
     for (const each of touched) await this.#refresh(each);
     // A split can leave a page whose every item or child a mark holds: it holds the page instead.
     for (const each of touched) await this.#lift(each);
@@ -1480,7 +1546,7 @@ export class Order {
   async #element(container: string, id: string): Promise<Element> {
     const insert = await this.#inserted(container, id);
     if (insert !== undefined) {
-      const spot = await this.#spot(id);
+      const spot = await this.#spot(container, id);
       return spot?.element ?? { best: id, height: insert.height, inserted: true, retracted: false };
     }
     const payload = await this.#place(Order.#key("e", container, id));
@@ -1499,10 +1565,12 @@ export class Order {
 
   async #setElement(container: string, id: string, element: Element) {
     const spot =
-      (await this.#inserted(container, id)) === undefined ? undefined : await this.#spot(id);
+      (await this.#inserted(container, id)) === undefined
+        ? undefined
+        : await this.#spot(container, id);
     if (spot !== undefined) {
       const implicit = element.best === id && !element.retracted;
-      this.#setSpot(id, { leaf: spot.leaf, ...(implicit ? {} : { element }) });
+      this.#setSpot(id, { home: spot.home, ...(implicit ? {} : { element }) });
       return;
     }
     this.#entries.set(
@@ -1546,7 +1614,8 @@ export class Order {
     let home: [number, string] | undefined;
     for (const each of runs.starts) if (each[0] <= offset) home = each;
     if (home === undefined) throw new Finding(`order runs of ${op} start past 0`);
-    const found = await this.#found(container, home[1], `${op}/${home[0]}`);
+    const id = `${op}/${home[0]}`;
+    const found = await this.#found(container, await this.#leafOf(container, id, home[1]), id);
     const item = found?.page.items[found.at];
     const run = item?.run;
     if (found === undefined || item === undefined || run === undefined) return undefined;
@@ -1576,9 +1645,7 @@ export class Order {
     await this.#refresh(found.page);
     this.#setRuns(op, runs.length, [...runs.starts, [cut, ""]]);
     await this.#insert(container, rank + item.items, tail);
-    const again = await this.#runs(op);
-    const leaf = again?.starts.find(([start]) => start === home[0])?.[1] ?? home[1];
-    const moved = await this.#found(container, leaf, item.id);
+    const moved = await this.#found(container, await this.#leafOf(container, id, home[1]), id);
     if (moved === undefined) throw new Finding(`order run ${item.id} left its leaf`);
     return { ...moved, offset };
   }
@@ -1735,24 +1802,28 @@ export class Order {
    * top, and every values entry it changed.
    */
   async flush(): Promise<OrderUpdate> {
-    // A split moves every item past it, each kept in its own values entry: those are read as one
-    // batch, never one range an item.
-    await this.values.load(
-      [...this.#moved.keys()].map((id) => {
-        const slash = id.indexOf("/");
-        return JSON.stringify(["operation", slash < 0 ? id : id.slice(0, slash)]);
-      }),
-    );
-    for (const id of this.#moved.keys()) {
+    // An item a split moved keeps its leaf in a spot under its home, and its own entry is never
+    // read; an item this order placed keeps its home in its own entry.
+    for (const [id, { container, leaf, home, away }] of this.#moved) {
+      if (home !== leaf || away)
+        this.#entries.set(Order.#spotKey(container, home, id), home === leaf ? undefined : leaf);
+      if (!this.#created.has(id)) continue;
       const slash = id.indexOf("/");
       if (slash < 0) {
-        const spot = await this.#spot(id);
-        if (spot !== undefined) this.#setSpot(id, spot);
+        const spot = await this.#spot(container, id);
+        if (spot !== undefined) this.#setSpot(id, { home, element: spot.element });
         continue;
       }
       const op = id.slice(0, slash);
       const runs = await this.#runs(op);
-      if (runs !== undefined) this.#setRuns(op, runs.length, runs.starts);
+      const start = Number(id.slice(slash + 1));
+      if (runs !== undefined) {
+        this.#setRuns(
+          op,
+          runs.length,
+          runs.starts.map(([at, held]): [number, string] => [at, at === start ? home : held]),
+        );
+      }
     }
     const pages = new Map<string, Uint8Array>();
     const tops = new Map<string, string>();

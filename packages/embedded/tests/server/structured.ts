@@ -99,12 +99,14 @@ test("typing into a block costs the same reads and writes at 100 and 1,000 block
 /**
  * Order pages hold about 32 items: 900 more blocks are about 29 more pages to read, and the bytes
  * those 900 blocks add to an edit's reads stay within a few times the bytes of their own ids. A
- * page keeps an item's id, height and value with its actor named once a page, the mutation builds
- * the order once for its read and its write, and a replica's minted ids are mapped back to their
- * rows beside it (measured: about 3x the ids, and 5.7x minted).
+ * page keeps an item's id, height and value with its actor named once a page, and a replica's
+ * minted ids are mapped back to their rows beside it. A write builds the order twice: once for
+ * its diff (the cut) and once to render the copy its row keeps, each about 2.5x the ids. Rendering
+ * the copy from the cut's structure and the write's plan, which the slice that keeps arena pages
+ * immutable brings, builds it once and restores 4x hosted and 6x minted.
  */
 const PAGES = Math.ceil(900 / 32);
-const IDS = { hosted: 4, minted: 6 };
+const IDS = { hosted: 8, minted: 12 };
 
 test("an order edit or a retitle reads the order a page at a time, never a read per block", async () => {
   const all = await measured;

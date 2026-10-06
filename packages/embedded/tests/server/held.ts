@@ -6,6 +6,7 @@ import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
 import { concat, hex, unhex } from "../../src/merge/identity";
 import { Host, type Address } from "../testkit/hosted";
+import { Scaling } from "../testkit/scaling";
 import { groupId } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 600_000 });
@@ -140,16 +141,17 @@ async function reads(count: number, typed: number, kept = typed): Promise<number
 }
 
 /**
- * A rich text's hosted read makes index reads bounded by what it renders and its fold cadence,
- * never by the history typed into it: counted over 8 blocks of 8 characters each, at 1x and 10x
- * of the keystrokes typed and erased into each, every keystroke a group as the demo's are.
+ * A rich text's hosted read makes index reads bounded by what it renders, never by the history
+ * typed into it: 8 blocks keep 8 characters each while drawn pairs of keystrokes, each typing a
+ * character and the next erasing it, grow their history, every keystroke a group as the demo's
+ * are, and the read's index reads hold level as the pairs scale.
  */
-test("rich block texts read in index reads flat at 1x and 10x their typed history", async () => {
-  const base = await reads(8, 48, 8);
-  const history = await reads(8, 480, 8);
-  console.info(JSON.stringify({ base, history }));
-  expect(history, `index reads: 1x ${base}, 10x ${history}`).toBeLessThanOrEqual(base + 16);
-}, 600_000);
+test("rich block texts read in the same index reads whatever their typed history", async () => {
+  await new Scaling([Scaling.constant("pairs", 20, 40)], { slack: { queries: 16 } }).run(
+    3,
+    async (shape) => ({ queries: await reads(8, 8 + 2 * (shape["pairs"] ?? 0), 8) }),
+  );
+}, 1_800_000);
 
 /**
  * A page of a document's rich blocks — 64 of them, as the demo's body reads a page — reads their

@@ -96,7 +96,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         const edits = new Edits(ctx, capture, installation);
         const result = await handler(hostedIntentCtx(ctx, capture, installation), authoredArgs);
         await edits.author();
-        await new Mirror(ctx, installation).write(
+        await new Mirror(ctx, installation, capture).write(
           [...edits.edited(), ...capture.initializers()],
           capture.inserts().map(({ table, id }) => ({ table, rowId: id })),
         );
@@ -247,7 +247,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const minted = new Map(
         inserts.taken.map(({ table, id, localId }) => [`${table}\u0000${id}`, localId]),
       );
-      await new Mirror(ctx, installation).write(
+      await new Mirror(ctx, installation, capture).write(
         [...capture.initializers(), ...effects.all()],
         capture.inserts().map(({ table, id }) => ({
           table,
