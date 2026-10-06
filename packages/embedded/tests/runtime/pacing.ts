@@ -99,16 +99,33 @@ class Writer {
  * behind each local commit: the binding's calls are counted, and timers are faked so any timer
  * pacing held would show.
  */
-async function led(width: number): Promise<{ calls: Calls; writer: Writer; steps: Step[] }> {
+async function led(
+  width: number,
+  lag = 0,
+): Promise<{ calls: Calls; writer: Writer; steps: Step[] }> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const native = await openNativeStore(nativeModule().Store, temporaryPath("pacing"));
   opened.push(native);
   const calls = new Calls();
   const store = new Store(calls.wrap(native.binding));
   await store.setup(schema);
+  const { maintenance } = store;
+  // A store thread slow by `lag` event-loop turns a job: pacing waits on answers, never on turns.
+  const slow = async <T>(answer: Promise<T>): Promise<T> => {
+    const answered = await answer;
+    for (let turn = 0; turn < lag; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    return answered;
+  };
   const worker = withRemote({
     page: workerPage(),
-    store: { wal: store.wal, maintenance: store.maintenance },
+    store: {
+      wal: store.wal,
+      maintenance: {
+        step: (frames: number) => slow(maintenance.step(frames)),
+        wake: (reason: Parameters<typeof maintenance.wake>[0]) => slow(maintenance.wake(reason)),
+        due: () => maintenance.due(),
+      },
+    },
   });
   const steps: Step[] = [];
   worker.trace.subscribe((span) => {
@@ -172,17 +189,21 @@ describe("the maintenance behind each local commit", () => {
   });
 
   test("an idle wake drains what the commits left, in bounded steps, as it scales", async () => {
-    const scaling = new Scaling([Scaling.constant("held", 40, 60)]);
     await hegel.testAsync(async (tc) => {
       const width = tc.draw(gs.integers({ minValue: 2_048, maxValue: 8_192 }));
+      const lag = tc.draw(gs.integers({ minValue: 0, maxValue: 16 }));
+      // A step stops once past its budget, so it may finish the note it was folding.
+      const most = STEP_FRAMES + Math.ceil(width / 2_048) + 1;
+      // A drain of few commits may need no step at all, and one of many a step of any size up to
+      // the machine's largest: the step never grows past that, whatever the commits held.
+      const scaling = new Scaling([Scaling.constant("held", 40, 60)], { slack: { largest: most } });
       await scaling.check(tc, async (shape) => {
-        const { calls, writer, steps } = await led(width);
+        const { writer, steps } = await led(width, lag);
         for (let at = 0; at < (shape["held"] ?? 0); at += 1) await writer.commit();
         await settle();
         writer.worker.recovery?.changed();
-        await until(() => (calls.counts.get("maintenance.wake") ?? 0) > 0);
-        await settle();
-        const most = STEP_FRAMES + Math.ceil(width / 2_048) + 1;
+        // The run holds the WAL lane until its last idle wake answers nothing.
+        await until(() => writer.worker.recovery?.state.kind === "idle");
         const largest = Math.max(0, ...steps.map((step) => step.frames));
         expect(largest).toBeLessThanOrEqual(most);
         expect(await writer.store.maintenance.wake("idle"), "work left after the drain").toBe(0);
