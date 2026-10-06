@@ -118,10 +118,6 @@ export const WIRE_DECLARATION = {
     chunkBytes: 196608,
     maxBytes: 12582912,
   },
-  replay: {
-    owner: "server",
-    windowMs: 60000,
-  },
   /**
    * What one request may carry or ask for, which the device and the deployment each enforce: rows
    * per page, pages per re-run, pages an inbox lists, and the characters of a settlement's reason.

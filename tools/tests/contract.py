@@ -30,12 +30,11 @@ class Emitted:
 
 
 def declared(bounds: tuple[int, int, int]) -> Declaration:
-    chunk, most, window = bounds
+    chunk, most, pages = bounds
     data: dict[str, Any] = {
         "surface": {"endpoints": {"page": "p", "pull": "l", "push": "s", "upload": "u"}},
         "checkpoint": {"chunkBytes": chunk, "maxBytes": most},
-        "replay": {"windowMs": window},
-        "requests": {"pageRows": chunk, "pageBatch": most, "inboxPages": window, "reasonChars": 1},
+        "requests": {"pageRows": chunk, "pageBatch": most, "inboxPages": pages, "reasonChars": 1},
     }
     return Declaration(data)
 

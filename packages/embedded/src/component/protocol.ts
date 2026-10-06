@@ -314,13 +314,3 @@ export const image = internalMutation({
     return null;
   },
 });
-
-/** Retire expired replay envelopes off the push path, where a sweep would conflict with every push. */
-export const replaySweep = internalMutation({
-  args: { pass: v.optional(v.literal(true)) },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    await new Ledger(ctx).sweep(args.pass === true);
-    return null;
-  },
-});

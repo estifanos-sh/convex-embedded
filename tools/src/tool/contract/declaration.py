@@ -54,7 +54,7 @@ class Declaration:
             data = json.loads(text)
             valid = (
                 cls.surface(data["surface"])
-                and cls.bounds(data["checkpoint"], data["replay"])
+                and cls.bounds(data["checkpoint"])
                 and cls.requests(data["requests"])
                 and Binding.decode(data["binding"]) is not None
             )
@@ -80,15 +80,15 @@ class Declaration:
         )
 
     @classmethod
-    def bounds(cls, checkpoint: Json, replay: Json) -> bool:
-        bounds = (checkpoint["chunkBytes"], checkpoint["maxBytes"], replay["windowMs"])
+    def bounds(cls, checkpoint: Json) -> bool:
+        bounds = (checkpoint["chunkBytes"], checkpoint["maxBytes"])
         if not all(type(bound) is int and 0 < bound <= cls.MAX_SAFE_INTEGER for bound in bounds):
             return False
         # The replica bounds a checkpoint's total and its chunk count; a ceiling that is not a
         # whole number of chunks would let one bound refuse a checkpoint the other admits.
         if checkpoint["maxBytes"] % checkpoint["chunkBytes"] != 0:
             return False
-        return checkpoint["owner"] == "server" and replay["owner"] == "server"
+        return checkpoint["owner"] == "server"
 
     @classmethod
     def requests(cls, requests: Json) -> bool:

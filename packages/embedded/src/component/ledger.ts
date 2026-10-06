@@ -1,23 +1,14 @@
 import { ConvexError, type Infer } from "convex/values";
 
-import type { internal } from "./_generated/api";
-import { Reference } from "../lib/reference";
 import type { settlementValidator } from "./model";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { hostedError } from "../lib/error";
-import { WIRE_REPLAY_WINDOW_MS } from "../contract/generated";
-import { read as readTime } from "./time";
 
 type Settlement = Infer<typeof settlementValidator>;
 type Mutation = Doc<"mutations">;
 type Replay = Doc<"replays">;
 
-// By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
-// a replica runs this module in the browser.
-const REPLAY_SWEEP = Reference.make<typeof internal.protocol.replaySweep>("protocol:replaySweep");
-
 const MAX_SETTLEMENT_PRUNE = 64;
-const REPLAY_SWEEP_SLICE = 256;
 
 /** A replica's delivery identity: a nonzero lowercase 32-hex string. */
 export class ReplicaId {
@@ -30,8 +21,8 @@ export class ReplicaId {
 
 /**
  * The settled mutations of every replica a server identity has pushed from, how far each replica
- * has seen and consumed, and the requests the pushes arrived on. A settled mutation is held until
- * its replica reports it consumed; a request's row is held for its replay window.
+ * has seen and consumed, and the requests the pushes arrived on. A settled mutation, and the row
+ * of the request it arrived on, is held until its replica reports it consumed.
  */
 export class Ledger<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
@@ -108,7 +99,6 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
       fingerprint: request.fingerprint,
       replicaId: request.replicaId,
       mutationId: settlement.mutationId,
-      expiresAt: readTime() + WIRE_REPLAY_WINDOW_MS,
     });
   }
 
@@ -187,32 +177,17 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
         q.eq("identity", identity).eq("replicaId", replicaId).lte("commitSeq", nextConsumed),
       )
       .take(MAX_SETTLEMENT_PRUNE);
-    for (const mutation of consumed) await this.ctx.db.delete("mutations", mutation._id);
-  }
-
-  /**
-   * Retire request rows past their window, a slice at a time, off the push path. While a slice
-   * leaves more behind, the sweep reschedules itself as a pass and holds the marker, so the cron
-   * starts no second chain beside it: the sweep keeps up with whatever rate rows lapse at.
-   */
-  async sweep(this: Ledger<MutationCtx>, pass: boolean): Promise<void> {
-    const marker = await this.ctx.db
-      .query("sweeps")
-      .withIndex("by_name", (q) => q.eq("name", "replays"))
-      .first();
-    if ((marker !== null) !== pass) return;
-    const expired = await this.ctx.db
-      .query("replays")
-      .withIndex("by_expiresat", (q) => q.lt("expiresAt", readTime()))
-      .take(REPLAY_SWEEP_SLICE + 1);
-    for (const replay of expired.slice(0, REPLAY_SWEEP_SLICE)) {
-      await this.ctx.db.delete("replays", replay._id);
-    }
-    if (expired.length > REPLAY_SWEEP_SLICE) {
-      if (marker === null) await this.ctx.db.insert("sweeps", { name: "replays" });
-      await this.ctx.scheduler.runAfter(0, REPLAY_SWEEP, { pass: true });
-    } else if (marker !== null) {
-      await this.ctx.db.delete("sweeps", marker._id);
+    for (const mutation of consumed) {
+      await this.ctx.db.delete("mutations", mutation._id);
+      // A consumed mutation's request has ended, and Convex never reuses a request's id, so no
+      // later push can name its token.
+      const tokens = await this.ctx.db
+        .query("replays")
+        .withIndex("by_replicaid_and_mutationid", (q) =>
+          q.eq("replicaId", replicaId).eq("mutationId", mutation.mutationId),
+        )
+        .collect();
+      for (const token of tokens) await this.ctx.db.delete("replays", token._id);
     }
   }
 }

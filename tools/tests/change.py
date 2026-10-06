@@ -12,8 +12,8 @@ DECLARED = """diff --git a/crates/storage/src/contract.rs b/crates/storage/src/c
 --- a/crates/storage/src/contract.rs
 +++ b/crates/storage/src/contract.rs
 @@ -8,1 +8,1 @@
--pub const WIRE_REPLAY_WINDOW_MS: i64 = 60_000;
-+pub const WIRE_REPLAY_WINDOW_MS: i64 = 30_000;
+-pub const WIRE_PAGE_ROWS: usize = 64;
++pub const WIRE_PAGE_ROWS: usize = 32;
 """
 SOURCE = """diff --git a/crates/merge/src/lib.rs b/crates/merge/src/lib.rs
 --- a/crates/merge/src/lib.rs

@@ -35,7 +35,6 @@ export type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
 
 const modules = {
   "./_generated/api.ts": () => import("../../src/component/_generated/api"),
-  "./crons.ts": () => import("../../src/component/crons"),
   "./protocol.ts": () => import("../../src/component/protocol"),
   "./rev.ts": () => import("../../src/component/rev"),
   "./rows.ts": () => import("../../src/component/rows"),

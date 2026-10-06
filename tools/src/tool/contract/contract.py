@@ -115,7 +115,7 @@ class Contract:
         data = self.declaration.data
         match name:
             case "wire":
-                declared: object = {key: data[key] for key in ("surface", "checkpoint", "replay")}
+                declared: object = {key: data[key] for key in ("surface", "checkpoint")}
             case "mobile":
                 declared = {"binding": data["binding"]}
             case "storage":
@@ -155,7 +155,6 @@ class Contract:
         """Every generated output, each identity written as its JSON text in `ids`."""
         data = declaration.data
         surface, checkpoint = data["surface"], data["checkpoint"]
-        window = data["replay"]["windowMs"]
         requests = data["requests"]
         endpoints = surface["endpoints"]
         wire, storage, mobile, browser = (ids[name] for name in cls.NAMES)
@@ -170,7 +169,6 @@ class Contract:
                 f"{header}export const CURRENT_WIRE_CONTRACT_ID = {wire} as const;\n"
                 f"export const WIRE_BLOB_CHUNK_BYTES = {checkpoint['chunkBytes']};\n"
                 f"export const WIRE_CHECKPOINT_MAX_BYTES = {checkpoint['maxBytes']};\n"
-                f"export const WIRE_REPLAY_WINDOW_MS = {window};\n"
                 f"export const WIRE_PAGE_ROWS = {requests['pageRows']};\n"
                 f"export const WIRE_PAGE_BATCH = {requests['pageBatch']};\n"
                 f"export const WIRE_INBOX_PAGES = {requests['inboxPages']};\n"
@@ -185,7 +183,6 @@ class Contract:
                 f"pub const CURRENT_STORAGE_BINDING_CONTRACT_ID: &str =\n    {storage};\n"
                 f"pub const WIRE_BLOB_CHUNK_BYTES: usize = {checkpoint['chunkBytes']:_};\n"
                 f"pub const WIRE_CHECKPOINT_MAX_BYTES: usize = {checkpoint['maxBytes']:_};\n"
-                f"pub const WIRE_REPLAY_WINDOW_MS: i64 = {window:_};\n"
                 f"pub const WIRE_PAGE_ROWS: usize = {requests['pageRows']:_};\n"
                 f"pub const WIRE_PAGE_BATCH: usize = {requests['pageBatch']:_};\n"
                 f"pub const WIRE_INBOX_PAGES: usize = {requests['inboxPages']:_};\n"

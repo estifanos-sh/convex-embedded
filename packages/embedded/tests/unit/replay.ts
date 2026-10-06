@@ -1,9 +1,11 @@
-import { describe, expect, test } from "vitest";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { commit, progress, replaySweep } from "../../src/component/protocol";
+import { commit, progress } from "../../src/component/protocol";
 import { hashValue } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { read as readTime } from "../testkit/time";
+import { settings } from "../testkit/merge/history";
 
 function handler<T>(registered: unknown): (ctx: unknown, args: unknown) => Promise<T> {
   return (registered as { _handler: (ctx: unknown, args: unknown) => Promise<T> })._handler;
@@ -50,8 +52,10 @@ function memory() {
     }
     if (table === "replays") {
       if (index === "by_tokenhash") return all.filter((row) => row.tokenHash === values.tokenHash);
-      if (index === "by_expiresat")
-        return all.filter((row) => Number(row.expiresAt) < Number(values.expiresAt));
+      if (index === "by_replicaid_and_mutationid")
+        return all.filter(
+          (row) => row.replicaId === values.replicaId && row.mutationId === values.mutationId,
+        );
     }
     if (table === "blobs") return all.filter((row) => row.hash === values.hash);
     if (table === "chunks") return all.filter((row) => row.blobId === values.blobId);
@@ -114,6 +118,7 @@ function memory() {
           unique: async () => select(table, index, values)[0] ?? null,
           first: async () => select(table, index, values)[0] ?? null,
           take: async (limit: number) => select(table, index, values).slice(0, limit),
+          collect: async () => select(table, index, values),
           order: () => chain,
         };
         return chain;
@@ -165,25 +170,34 @@ describe("the request ledger", () => {
     ).rejects.toThrow(/reused/);
   });
 
-  test("the sweep retires only rows past their window", async () => {
-    const state = memory();
-    const ctx = { db: state.db };
-    await state.db.insert("replays", {
-      tokenHash: await hashValue({ requestId: "request:expired", functionName: "documents:write" }),
-      fingerprint: "expired",
-      replicaId: "0123456789abcdef0123456789abcdef",
-      mutationId: "expired",
-      expiresAt: 0,
-    });
-    await state.db.insert("replays", {
-      tokenHash: await hashValue({ requestId: "request:live", functionName: "documents:write" }),
-      fingerprint: "live",
-      replicaId: "0123456789abcdef0123456789abcdef",
-      mutationId: "live",
-      expiresAt: readTime() + 60_000,
-    });
-    await handler<null>(replaySweep)(ctx, {});
-    expect(state.table("replays").map((row) => row.mutationId)).toEqual(["live"]);
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Law: a request's token, reused for another mutation, is refused while the mutation it first
+   * settled is unconsumed, however long passes between the two pushes; once the replica reports
+   * that mutation consumed, its token row is retired with it. Time decides nothing.
+   */
+  test("a reused token is refused until its mutation is consumed, however long passes", async () => {
+    await hegel.testAsync(async (tc) => {
+      vi.useFakeTimers();
+      const elapsed = tc.draw(gs.integers({ minValue: 0, maxValue: 24 * 3_600_000 }));
+      const state = memory();
+      const ctx = { db: state.db };
+      await handler(commit)(ctx, { request: await envelope("first", "request:1") });
+      vi.advanceTimersByTime(elapsed);
+      await expect(
+        handler(commit)(ctx, {
+          request: { ...(await envelope("second", "request:1")), commitSeq: 2n },
+        }),
+      ).rejects.toMatchObject({ data: { code: "EMBEDDED_REPLAY_TOKEN_REUSE" } });
+      expect(state.table("replays").map((row) => row.mutationId)).toEqual(["first"]);
+      await handler(commit)(ctx, {
+        request: { ...(await envelope("third", "request:3")), commitSeq: 3n, consumedSeq: 1n },
+      });
+      expect(state.table("replays").map((row) => row.mutationId)).toEqual(["third"]);
+    }, settings(20));
   });
 });
 
@@ -392,22 +406,16 @@ describe("replica settlement progress", () => {
   });
 });
 
-describe("replay identity across reclamation, TTL, and restart", () => {
+describe("replay identity across reclamation and restart", () => {
   const replicaId = "0123456789abcdef0123456789abcdef";
-  const expire = (state: ReturnType<typeof memory>) => {
-    for (const row of state.table("replays")) row.expiresAt = 0;
-  };
   const settled = (state: ReturnType<typeof memory>) =>
     state.table("mutations").map((row) => [row.mutationId, row.commitSeq]);
 
-  test("a replay after its request's TTL is answered from the settled row, never re-applied", async () => {
+  test("a replay on its own request is answered from the settled row, never re-applied", async () => {
     const state = memory();
     const ctx = { db: state.db };
     const first = await envelope("ttl", "request:ttl");
     await handler(commit)(ctx, { request: first });
-    expire(state);
-    await handler<null>(replaySweep)(ctx, {});
-    expect(state.table("replays")).toEqual([]);
 
     await expect(handler(commit)(ctx, { request: first })).rejects.toMatchObject({
       data: { code: "EMBEDDED_DUPLICATE" },
@@ -435,8 +443,7 @@ describe("replay identity across reclamation, TTL, and restart", () => {
       request: { ...(await envelope("later", "request:later")), commitSeq: 2n, consumedSeq: 1n },
     });
     expect(settled(state)).toEqual([["later", 2n]]);
-    expire(state);
-    await handler<null>(replaySweep)(ctx, {});
+    expect(state.table("replays").map((row) => row.mutationId)).toEqual(["later"]);
 
     for (const request of [first, await envelope("reclaimed", "request:reclaimed-again")]) {
       await expect(handler(commit)(ctx, { request })).rejects.toMatchObject({
@@ -459,17 +466,16 @@ describe("replay identity across reclamation, TTL, and restart", () => {
     expect(settled(state)).toEqual([["forged", 1n]]);
   });
 
-  test("the same replay id with other bytes after its token expired is refused", async () => {
+  test("the same replay id with other bytes on another request is refused", async () => {
     const state = memory();
     const ctx = { db: state.db };
     const first = await envelope("rebytes", "request:rebytes");
     await handler(commit)(ctx, { request: first });
-    expire(state);
-    await handler<null>(replaySweep)(ctx, {});
+    const again = await envelope("rebytes", "request:rebytes-again");
 
     for (const request of [
-      { ...first, fingerprint: "other-bytes" },
-      { ...first, fingerprint: "other-bytes", logicalFingerprint: "other-logical" },
+      { ...again, fingerprint: "other-bytes" },
+      { ...again, fingerprint: "other-bytes", logicalFingerprint: "other-logical" },
     ]) {
       await expect(handler(commit)(ctx, { request })).rejects.toMatchObject({
         data: { code: "EMBEDDED_MUTATION_ID_REUSE" },

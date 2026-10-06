@@ -9,7 +9,6 @@ import {
   CURRENT_WIRE_CONTRACT_ID,
   WIRE_BLOB_CHUNK_BYTES,
   WIRE_CHECKPOINT_MAX_BYTES,
-  WIRE_REPLAY_WINDOW_MS,
   WIRE_SURFACE,
 } from "../../src/contract/generated";
 import { BINDING_DECLARATION } from "../../src/contract/binding";
@@ -31,7 +30,6 @@ type Ids = Record<Contract, string>;
 interface Declaration {
   surface: { validators: Record<string, string> } & Record<string, unknown>;
   checkpoint: { chunkBytes: number; maxBytes: number };
-  replay: { windowMs: number };
   binding: { operations: Record<string, unknown> };
 }
 
@@ -100,13 +98,6 @@ const inert = [
 
 const rotations = [
   {
-    name: "the replay window",
-    rotated: ["wire"],
-    text: edited((value) => {
-      value.replay.windowMs += 1;
-    }),
-  },
-  {
     name: "a pinned transport validator",
     rotated: ["wire"],
     text: edited((value) => {
@@ -155,11 +146,10 @@ describe("contract identities", () => {
 
 describe("the declared wire surface", () => {
   test("is what the generated module exports", () => {
-    const { surface, checkpoint, replay } = declaration();
+    const { surface, checkpoint } = declaration();
     expect(WIRE_SURFACE).toEqual(surface);
     expect(WIRE_BLOB_CHUNK_BYTES).toBe(checkpoint.chunkBytes);
     expect(WIRE_CHECKPOINT_MAX_BYTES).toBe(checkpoint.maxBytes);
-    expect(WIRE_REPLAY_WINDOW_MS).toBe(replay.windowMs);
   });
 
   test("is served by the demo backend, one export per endpoint", async () => {

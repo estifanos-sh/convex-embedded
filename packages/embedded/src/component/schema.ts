@@ -78,24 +78,25 @@ export default defineSchema({
     consumedSeq: v.int64(),
   }).index("by_identity_and_replicaid", ["identity", "replicaId"]),
 
-  /** One row per request a push arrived on, so a retry carrying a different mutation is refused. */
+  /**
+   * One row per request a push arrived on, so a retry carrying a different mutation is refused,
+   * held until the replica reports the mutation it settled consumed.
+   */
   replays: defineTable({
     tokenHash: v.string(),
     fingerprint: v.string(),
     replicaId: v.string(),
     mutationId: v.string(),
-    expiresAt: v.number(),
   })
     .index("by_tokenhash", ["tokenHash"])
-    .index("by_expiresat", ["expiresAt"]),
+    .index("by_replicaid_and_mutationid", ["replicaId", "mutationId"]),
 
   /**
-   * Each sweep in flight, so nothing starts a second chain of passes beside it: the replay sweep
-   * the cron starts, and the orphan sweep a finished collection pass starts, at the cursor its
-   * next slice resumes from.
+   * Each sweep in flight, so nothing starts a second chain of passes beside it: the orphan sweep
+   * a finished collection pass starts, at the cursor its next slice resumes from.
    */
   sweeps: defineTable({
-    name: v.union(v.literal("replays"), v.literal("orphans")),
+    name: v.literal("orphans"),
     cursor: v.optional(v.union(v.string(), v.null())),
   }).index("by_name", ["name"]),
 
