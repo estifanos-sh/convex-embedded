@@ -85,7 +85,8 @@ function absent<T>(drawn: T): (tc: hegel.TestCase) => T | undefined {
   return (tc) => (tc.draw(gs.booleans()) ? drawn : undefined);
 }
 
-function spec(tc: hegel.TestCase): ReadSpec {
+/** A drawn read, or `from` with one of its parts drawn again, so near misses are drawn often. */
+function spec(tc: hegel.TestCase, from?: ReadSpec): ReadSpec {
   const column = () => tc.draw(gs.sampledFrom([...columns]));
   const flag = () => tc.draw(gs.sampledFrom([undefined, true, false]));
   const bound = (): Bound =>
@@ -99,18 +100,50 @@ function spec(tc: hegel.TestCase): ReadSpec {
           upperInclusive: flag(),
         };
   const count = (most: number) => tc.draw(gs.integers({ minValue: 0, maxValue: most }));
-  return {
-    table: tc.draw(gs.sampledFrom(["issues", "issue"])),
-    order: tc.draw(gs.sampledFrom(["asc", "desc"] as const)),
-    index: absent(tc.draw(gs.sampledFrom(["by_team", "by_tea"])))(tc),
-    bounds: absent(Array.from({ length: count(2) }, bound))(tc),
-    pageSize: absent(tc.draw(gs.sampledFrom([1, 11])))(tc),
-    cursor: absent(tc.draw(gs.sampledFrom(["", "1", "u"])))(tc),
-    resumeAfterKey: absent(Array.from({ length: count(2) }, column))(tc),
-    merge: absent(
-      Array.from({ length: count(2) }, () => tc.draw(gs.sampledFrom(["body", "bo", "dy"]))),
-    )(tc),
+  const parts = {
+    table: () => tc.draw(gs.sampledFrom(["issues", "issue"])),
+    order: () => tc.draw(gs.sampledFrom(["asc", "desc"] as const)),
+    index: () => absent(tc.draw(gs.sampledFrom(["by_team", "by_tea"])))(tc),
+    bounds: () => absent(Array.from({ length: count(2) }, bound))(tc),
+    pageSize: () => absent(tc.draw(gs.sampledFrom([1, 11])))(tc),
+    cursor: () => absent(tc.draw(gs.sampledFrom(["", "1", "u"])))(tc),
+    resumeAfterKey: () => absent(Array.from({ length: count(2) }, column))(tc),
+    merge: () =>
+      absent(Array.from({ length: count(2) }, () => tc.draw(gs.sampledFrom(["body", "bo", "dy"]))))(
+        tc,
+      ),
   };
+  if (from === undefined) {
+    return {
+      table: parts.table(),
+      order: parts.order(),
+      index: parts.index(),
+      bounds: parts.bounds(),
+      pageSize: parts.pageSize(),
+      cursor: parts.cursor(),
+      resumeAfterKey: parts.resumeAfterKey(),
+      merge: parts.merge(),
+    };
+  }
+  const near = copy(from);
+  switch (tc.draw(gs.sampledFrom(Object.keys(parts)))) {
+    case "table":
+      return { ...near, table: parts.table() };
+    case "order":
+      return { ...near, order: parts.order() };
+    case "index":
+      return { ...near, index: parts.index() };
+    case "bounds":
+      return { ...near, bounds: parts.bounds() };
+    case "pageSize":
+      return { ...near, pageSize: parts.pageSize() };
+    case "cursor":
+      return { ...near, cursor: parts.cursor() };
+    case "resumeAfterKey":
+      return { ...near, resumeAfterKey: parts.resumeAfterKey() };
+    default:
+      return { ...near, merge: parts.merge() };
+  }
 }
 
 /** Whether two parts agree: each leaf the same value (`-0` apart from `0`), a missing key as `undefined`. */
@@ -147,7 +180,9 @@ test("reads share a slot exactly when every part of them agrees", () => {
   const cache = new ReadCache();
   hegel.test((tc) => {
     const left = spec(tc);
-    const right = tc.draw(gs.booleans()) ? copy(left) : spec(tc);
+    const relation = tc.draw(gs.sampledFrom(["same", "near", "apart"] as const));
+    const right =
+      relation === "same" ? copy(left) : relation === "near" ? spec(tc, left) : spec(tc);
     expect(cache.pageSlot(left).key === cache.pageSlot(right).key).toBe(agree(left, right));
     const counted = (read: ReadSpec): CountSpec => ({
       table: read.table,
@@ -157,5 +192,40 @@ test("reads share a slot exactly when every part of them agrees", () => {
     expect(cache.countSlot(counted(left)).key === cache.countSlot(counted(right)).key).toBe(
       agree(counted(left), counted(right)),
     );
+  }, settings(400));
+});
+
+/**
+ * Every index value a read names keys it apart: two values share a key exactly when they are the
+ * same value, `-0` apart from `0`, a number apart from the string spelling it, and the commit
+ * timestamp placeholder the one instance, wherever the value stands in the read.
+ */
+test("two index values share a slot exactly when they are the same value", () => {
+  const cache = new ReadCache();
+  const value = gs.oneOf(
+    gs.sampledFrom([...columns]),
+    gs.text({ maxSize: 3 }),
+    gs.integers({ minValue: -2, maxValue: 2 }),
+    gs.floats(),
+    gs.bigIntegers({ minValue: -2n, maxValue: 2n }),
+  );
+  const placed = (at: ColValue): ReadSpec[] => [
+    { table: "issues", order: "asc", bounds: [{ kind: "eq", value: at }] },
+    { table: "issues", order: "asc", bounds: [{ kind: "range", lower: at }] },
+    { table: "issues", order: "asc", bounds: [{ kind: "range", upper: at }] },
+    { table: "issues", order: "asc", resumeAfterKey: [at] },
+  ];
+  const keyed = (left: ColValue, right: ColValue): void => {
+    const rights = placed(right);
+    for (const [at, read] of placed(left).entries()) {
+      const other = rights[at];
+      if (other === undefined) continue;
+      expect(cache.pageSlot(read).key === cache.pageSlot(other).key).toBe(Object.is(left, right));
+    }
+  };
+  for (const left of columns) for (const right of columns) keyed(left, right);
+  hegel.test((tc) => {
+    const left: ColValue = tc.draw(value);
+    keyed(left, tc.draw(gs.booleans()) ? tc.draw(value) : left);
   }, settings(400));
 });
