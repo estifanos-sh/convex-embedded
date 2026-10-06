@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     codec, protocol,
-    push::{PushEnvelope, PushOutcome, PushResponse},
+    push::{PushEnvelope, PushOutcome, PushResponse, RejectionCode},
     sync::{FunctionResult, SessionRequestSeqNumber, Value},
     RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
@@ -415,7 +415,7 @@ impl PushLane {
             Err(error) => return Err(error),
         }
         for envelope in ready {
-            let (envelope, reason) = match session
+            let (envelope, code, reason) = match session
                 .store
                 .read(move |store| prepare_envelope(store, envelope))?
             {
@@ -425,8 +425,14 @@ impl PushLane {
                     tick.push_attempted += 1;
                     continue;
                 }
-                Prepared::Unresolved(envelope) => (envelope, UNRESOLVED),
-                Prepared::Refused(envelope) => (envelope, REFUSED),
+                Prepared::Unresolved(envelope) => (envelope, RejectionCode::Rejected, UNRESOLVED),
+                // The deployment refuses such a group at admission: its context names a group it
+                // never placed.
+                Prepared::Refused(envelope) => (
+                    envelope,
+                    RejectionCode::Inadmissible(storage::Refusal::ContextMismatch),
+                    REFUSED,
+                ),
                 Prepared::Uploading => break,
             };
             // At the queue front every earlier replay has settled, so a row the envelope names
@@ -439,6 +445,7 @@ impl PushLane {
                 tick.merge(Self::reject(
                     session,
                     &envelope,
+                    code,
                     Some(&cause),
                     RemoteTick::default(),
                     0,

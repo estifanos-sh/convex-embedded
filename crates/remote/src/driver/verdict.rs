@@ -242,18 +242,19 @@ impl PushLane {
         Ok(tick)
     }
 
-    /// Reject one durable replay whose target function produced a terminal Convex application
-    /// error instead of the Embedded settlement envelope. The durable after-image is retained as a
-    /// revision so app code can recover it.
+    /// Reject one durable replay the deployment cannot settle by running it: its target function
+    /// produced a terminal Convex application error instead of the Embedded settlement envelope,
+    /// or the device retires it unsent under `code`, the verdict the deployment would give. The
+    /// durable after-image is retained as a revision so app code can recover it.
     ///
-    /// `cause` is reported, never persisted: the durable disposition stays the closed
-    /// `EMBEDDED_REJECTED` code and untrusted application text never enters the settlement wire
-    /// shape, which stays closed to `code` alone. It rides only on this tick, bounded by
-    /// [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot distinguish the several
-    /// conditions that reach here.
+    /// `cause` is reported, never persisted: the durable disposition stays the closed `code` and
+    /// untrusted application text never enters the settlement wire shape. It rides only on this
+    /// tick, bounded by [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot
+    /// distinguish the several conditions that reach here.
     pub fn reject(
         session: &Session,
         envelope: &PushEnvelope,
+        code: crate::push::RejectionCode,
         cause: Option<&RemoteMutationCause>,
         result_tick: RemoteTick,
         hosted_ms: u64,
@@ -280,7 +281,7 @@ impl PushLane {
                 expected_commit_seq: commit_seq,
                 now_ms,
                 outcome: storage::RemoteSettlementOutcome::Rejected {
-                    rejection: storage::Rejection::Rejected,
+                    rejection: code.rejection(),
                     targets: rejected_write_targets(&queued)
                         .into_iter()
                         .map(|(table, local_document_id)| storage::RemoteRowTarget {
@@ -307,7 +308,7 @@ impl PushLane {
         tick.settlements.push(RemoteMutationSettlement {
             mutation_id: envelope.mutation_id.clone(),
             function: envelope.function.clone(),
-            outcome: RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Rejected),
+            outcome: RemoteMutationOutcome::Rejected(code),
             cause: cause.cloned(),
             retained_revisions,
             hosted_ms,

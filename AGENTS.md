@@ -741,7 +741,8 @@ often as it is answered so; the replica's own groups past its read never move it
 actor's newest cursor at a cost bounded by the replica's own writers of the field, never by the log
 (`tests/server/witness.ts`). Only a replay carrying a group the device holds rejected (one standing
 on a group the deployment refused or reclaimed, which can never be placed) is retired on the device,
-unsent (`crates/remote/tests/driver/write.rs`, `crates/remote/tests/driver/settlement.rs`).
+unsent, with the verdict the deployment gives it: `EMBEDDED_INADMISSIBLE` `contextMismatch`
+(`crates/remote/tests/driver/settlement.rs`, `tests/remote/divergence.ts`).
 Mutations resolve locally;
 nothing waits on a verdict. When a write resolves, every subscribed watch it changed has already
 answered at or after it, and no answer read before it follows, on every runner: in process, and

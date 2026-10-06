@@ -149,11 +149,13 @@ impl Hosted {
             .collect::<Vec<_>>();
         let chained = authored.iter().any(|actor| self.refused.contains(actor));
         let verdict = self.verdicts[&mutation_id];
-        // A group standing on a predecessor the deployment has not applied names a group it does
-        // not hold, so it is deferred: the replay rebases, and nothing is recorded for it.
-        if self.depends[&mutation_id]
+        // A group standing on a predecessor the deployment has yet to receive is deferred: the
+        // replay rebases, and nothing is recorded for it. One standing on a predecessor the
+        // deployment refused names a group it will never place, so admission refuses it.
+        let depends = &self.depends[&mutation_id];
+        if depends
             .iter()
-            .any(|earlier| !self.applied(earlier))
+            .any(|earlier| !self.settled.contains_key(earlier) && !self.unapplied.contains(earlier))
         {
             return if direct {
                 direct_failure("EMBEDDED_REBASE")
@@ -161,7 +163,12 @@ impl Hosted {
                 rebase_push_result(&mutation_id)
             };
         }
-        let result = if chained {
+        let stranded = depends
+            .iter()
+            .any(|earlier| self.unapplied.contains(earlier));
+        let result = if stranded {
+            inadmissible(&mutation_id, "contextMismatch")
+        } else if chained {
             inadmissible(&mutation_id, "actorChain")
         } else {
             match verdict {
@@ -187,10 +194,11 @@ impl Hosted {
                 Verdict::Skipped => applied(&mutation_id, &[]),
             }
         };
-        if direct && (matches!(verdict, Verdict::Rejected) || chained) {
+        let refused = chained || stranded;
+        if direct && (matches!(verdict, Verdict::Rejected) || refused) {
             return direct_failure("EMBEDDED_REJECTED");
         }
-        if !matches!(verdict, Verdict::Applied) || chained {
+        if !matches!(verdict, Verdict::Applied) || refused {
             self.refused.extend(authored);
             self.unapplied.insert(mutation_id.clone());
         }
@@ -638,7 +646,8 @@ impl History {
         panic!("the push queue never drained against a deployment that answers every replay");
     }
 
-    fn code(result: &FunctionResult) -> Option<String> {
+    /// The settlement error's `field` (`code` or `refusal`) a deployment answer carries.
+    fn code(result: &FunctionResult, field: &str) -> Option<String> {
         let data = match result {
             FunctionResult::ConvexError(error) => &error.data,
             FunctionResult::Value(value) => match value {
@@ -648,7 +657,7 @@ impl History {
             FunctionResult::ErrorMessage(_) => return None,
         };
         match data {
-            Value::Object(fields) => match fields.get("code") {
+            Value::Object(fields) => match fields.get(field) {
                 Some(Value::String(code)) => Some(code.clone()),
                 _ => None,
             },
@@ -795,33 +804,42 @@ fn every_write_settles_once_with_the_deployments_verdict() {
                 settled.len()
             );
             let settled = settled[0];
-            let expected =
+            // A replay standing on a refused group is retired on the device, unsent, with the
+            // verdict the deployment gives such a group; every other one lands with the
+            // deployment's verdict, however often it was answered rebase before it did.
+            let (expected, refusal) =
                 if settled.outcome == RemoteMutationOutcome::Rejected(RejectionCode::Reclaimed) {
-                    Some("EMBEDDED_REPLAY_RECLAIMED".to_owned())
+                    (Some("EMBEDDED_REPLAY_RECLAIMED".to_owned()), None)
+                } else if let Some(result) = hosted.settled.get(&authored.mutation_id) {
+                    (History::code(result, "code"), History::code(result, "refusal"))
                 } else {
-                    // A replay standing on a refused group is retired on the device, unsent;
-                    // every other one lands with the deployment's verdict, however often it was
-                    // answered rebase before it did.
-                    hosted.settled.get(&authored.mutation_id).map_or_else(
-                        || {
-                            assert!(
-                                hosted.depends[&authored.mutation_id]
-                                    .iter()
-                                    .any(|earlier| !hosted.applied(earlier)),
-                                "{} was retired without the deployment's verdict though nothing it stands on was refused",
-                                authored.mutation_id
-                            );
-                            Some("EMBEDDED_REJECTED".to_owned())
-                        },
-                        History::code,
+                    assert!(
+                        hosted.depends[&authored.mutation_id]
+                            .iter()
+                            .any(|earlier| !hosted.applied(earlier)),
+                        "{} was retired without the deployment's verdict though nothing it stands on was refused",
+                        authored.mutation_id
+                    );
+                    (
+                        Some("EMBEDDED_INADMISSIBLE".to_owned()),
+                        Some("contextMismatch".to_owned()),
                     )
                 };
             assert_eq!(
-                settled.outcome.code().map(str::to_owned),
-                expected,
+                (
+                    settled.outcome.code().map(str::to_owned),
+                    settled.outcome.refusal().map(|refusal| refusal.code().to_owned())
+                ),
+                (expected.clone(), refusal.clone()),
                 "{} settled apart from the deployment's verdict",
                 authored.mutation_id
             );
+            // The mutation keeps its code, and an inadmissible one its refusal after a colon.
+            let expected = expected.map(|code| {
+                refusal
+                    .as_ref()
+                    .map_or_else(|| code.clone(), |refusal| format!("{code}:{refusal}"))
+            });
             assert!(
                 hosted.received[settled.received..]
                     .iter()
