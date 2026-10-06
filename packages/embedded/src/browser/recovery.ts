@@ -118,8 +118,8 @@ export class Recovery {
     };
   }
 
+  /** Only a listener calls it, and closing removes the listeners first. */
   private trapped(error: Error): void {
-    if (this.state.kind === "closed") return;
     const stderr = this.worker.wasm?.stderr;
     this.fail(
       new EmbeddedError("EMBEDDED_RUNTIME", `embedded store panicked: ${stderr || error.message}`),
@@ -187,7 +187,6 @@ export class Recovery {
    * with that step or an idle wake.
    */
   changed(step = 0): void {
-    if (this.state.kind === "closed") return;
     if (this.pacing) {
       this.changedSince = true;
       return;

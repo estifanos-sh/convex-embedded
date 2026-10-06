@@ -130,6 +130,8 @@ export interface WorkerDrawn {
   opfs?: Opfs;
   page?: WorkerPage;
   pthreads?: Pick<Threads, "close">;
+  /** What the WASM artifact wrote to stderr, read only beside `pthreads`. */
+  stderr?: string;
   recovery?: Recovery;
   runner?: RunnerDrawn;
   store?: StoreDrawn;
@@ -149,7 +151,9 @@ export function withRemote(drawn: WorkerDrawn = {}, remote: Partial<WorkerRemote
     drawn.opfs ?? new Opfs(),
     new FakeRunner({ ...drawn.runner, trace }),
     new FakeStore(drawn.store),
-    drawn.pthreads === undefined ? undefined : { pthreads: drawn.pthreads, stderr: "" },
+    drawn.pthreads === undefined
+      ? undefined
+      : { pthreads: drawn.pthreads, stderr: drawn.stderr ?? "" },
   );
   worker.recovery = drawn.recovery;
   worker.term = drawn.term;
