@@ -1,7 +1,13 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
+
+import { Edit } from "../../../src/component/merge/edit";
+import { EmbeddedInvalidArgumentError } from "../../../src/lib/error";
 
 import { Editor, type EditorPort } from "../../../src/merge/editor";
 import { Token } from "../../../src/merge/token";
+import { settings } from "../../testkit/merge/history";
 
 const scope = { lineage: new Uint8Array(32).fill(7) };
 const group = new Uint8Array(24).fill(5);
@@ -96,4 +102,35 @@ test("one field's edits in one mutation hold at most the commands the device sto
   });
   const plan: { commands: unknown[] } = JSON.parse(doc.plan());
   expect(plan.commands).toHaveLength(256);
+});
+
+/**
+ * A retraction is bounded by the 65,536 scalars it may cover, never by its runs: a selection
+ * typed a character at a time, one run per insertion, is retracted in one verb and one operation;
+ * a selection of nothing is no retraction.
+ */
+test("a retraction of a selection of many runs is one verb and one operation", async () => {
+  await hegel.testAsync(async (tc) => {
+    const runs = tc.draw(gs.integers({ minValue: 4_097, maxValue: 8_192 }));
+    const { editor: text } = editor("text");
+    const scalars = Array.from({ length: runs }, (_, at) => {
+      const operation = new Uint8Array(26).fill(0x33, 0, 16);
+      new DataView(operation.buffer).setUint32(20, at);
+      return {
+        operationId: Token.identity("operation", scope, operation),
+        scalarOffset: 0,
+        count: 1,
+      };
+    });
+    await expect(text.text.retract({ target: text.root, scalars: [] })).rejects.toBeInstanceOf(
+      EmbeddedInvalidArgumentError,
+    );
+    await text.text.retract({ target: text.root, scalars });
+    const operations = await Edit.compile(text.plan(), group, "text", scope, {
+      last: () => Promise.reject(new Error("no order")),
+      preceding: () => Promise.reject(new Error("no order")),
+    });
+    expect(operations).toHaveLength(1);
+    expect(operations[0]?.type === "textRetract" ? operations[0].scalarIds.length : 0).toBe(runs);
+  }, settings(8));
 });

@@ -3,7 +3,6 @@ export type ValueMeter =
   | "valueNesting"
   | "arrayItems"
   | "objectEntries"
-  | "referencedIdsPerOperation"
   | "referencedScalarsPerOperation"
   | "rangeMembers";
 

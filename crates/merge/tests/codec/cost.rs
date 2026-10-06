@@ -148,3 +148,51 @@ fn a_frame_encodes_and_decodes_linearly_as_it_scales() {
     .settings(crate::history::settings(30))
     .run();
 }
+
+/// One retraction naming `runs` scalars, each the one scalar of a distinct insertion.
+fn retracted(shape: &Shape) -> Work {
+    let runs = shape.count("runs");
+    let scalars = (0..runs)
+        .map(|at| {
+            let mut scalar = [0; 28];
+            scalar[..16].fill(0x33);
+            scalar[16..24].copy_from_slice(&u64::try_from(at).expect("counter").to_be_bytes());
+            scalar
+        })
+        .collect::<Vec<_>>();
+    let header = GroupHeader {
+        lineage: [7; 32],
+        actor: [0x11; 16],
+        counter: 0,
+        context_root: [0x22; 32],
+        witness: merge::witness::Witness::default(),
+    };
+    let authored = [AuthoredOperation::TextRetract {
+        container: None,
+        scalars,
+    }];
+    let (written, frame) = HEAP.measure(|| encode_group(&header, &authored).expect("encodes"));
+    let (read, group) = HEAP.measure(|| decode_group(&frame).expect("decodes"));
+    assert!(matches!(
+        &group.operations[..],
+        [Operation::TextRetract { scalar_ids, .. }] if scalar_ids.len() == runs
+    ));
+    // The encoder's output doubles as it grows, so its bytes allocated are linear only up to that
+    // doubling; its blocks are counted instead.
+    Work::new()
+        .with("encode blocks", written.blocks)
+        .with("decode bytes", read.allocated)
+        .with("decode blocks", read.blocks)
+}
+
+/// A retraction's runs are bounded only by the scalars they name, the 65,536 one insertion may
+/// write: a selection typed a character at a time is retracted in one operation whatever its
+/// runs, read and written in work linear in them.
+#[test]
+fn a_retraction_of_many_runs_decodes_linearly_as_it_scales() {
+    Scaling::new(&[Dimension::linear("runs", 500, 1_000)])
+        .slack("encode blocks", 16)
+        .slack("decode bytes", 4_096)
+        .slack("decode blocks", 16)
+        .run(crate::history::settings(4), retracted);
+}

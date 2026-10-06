@@ -669,7 +669,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   }
 
   #scalars(values: readonly PlanScalarRun[]): Wire[] {
-    if (!Array.isArray(values) || values.length === 0 || values.length > 4096)
+    if (!Array.isArray(values) || values.length === 0)
       throw new EmbeddedInvalidArgumentError("Invalid planned scalar selection");
     return values.map((value) => {
       const { count } = value;

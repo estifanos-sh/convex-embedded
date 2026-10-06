@@ -105,3 +105,28 @@ test("decoding a drawn frame costs work linear in the frame as it scales", async
     });
   }, settings(24));
 });
+
+/**
+ * A retraction's runs are bounded only by the scalars they name, the 65,536 one insertion may
+ * write: a selection typed a character at a time is retracted in one operation whatever its
+ * runs, and decoding it visits each byte once and steps in proportion to its runs.
+ */
+test("a retraction of many runs decodes linearly as it scales", async () => {
+  await new Scaling([Scaling.linear("runs", 500, 1_000)], { slack: { steps: 16 } }).run(
+    4,
+    (shape) => {
+      const runs = shape["runs"] ?? 0;
+      const scalarIds = Array.from({ length: runs }, (_, at) => {
+        const scalar = new Uint8Array(28).fill(0x33, 0, 16);
+        new DataView(scalar.buffer).setBigUint64(16, BigInt(at));
+        return scalar;
+      });
+      const bytes = frame(ACTOR, 0n, [], [{ type: "textRetract", address: null, scalarIds }]).bytes;
+      const decoding = decoded(bytes);
+      const [retract] = decoding.frame.operations;
+      expect(retract?.type === "textRetract" ? retract.scalarIds.length : 0).toBe(runs);
+      expect(decoding.bytes).toBeLessThanOrEqual(bytes.length);
+      return { steps: decoding.steps };
+    },
+  );
+});

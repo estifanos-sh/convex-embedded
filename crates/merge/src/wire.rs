@@ -29,7 +29,6 @@ const OPERATION_ID_BYTES: usize = crate::OPERATION_BYTES;
 const SCALAR_ID_BYTES: usize = crate::SCALAR_BYTES;
 /// A text scalar's offset is any `u16`: an insertion holds at most 65,536 scalars.
 const MAX_SCALAR_OFFSET: u16 = u16::MAX;
-const MAX_REFERENCED_RUNS: usize = 4_096;
 /// The scalars one retract or mark may cover: the same bound as one insert may write.
 const MAX_REFERENCED_SCALARS: usize = 65_536;
 /// Arrays and objects nest at most this deep; a scalar may sit inside the deepest of them.
@@ -205,9 +204,6 @@ fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<String>, WireError> {
     let runs = reader.vu32()?;
     if runs == 0 {
         return Err(WireError::NonCanonical);
-    }
-    if runs > MAX_REFERENCED_RUNS {
-        return Err(WireError::LimitExceeded);
     }
     let mut previous: Option<(Vec<u8>, usize)> = None;
     let mut ids = Vec::new();

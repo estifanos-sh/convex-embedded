@@ -107,8 +107,6 @@ export type AuthoredOperation =
       | { readonly type: "treeRetract"; readonly nodeId: Uint8Array }
     ));
 
-/** the rule bounds one operation's referenced runs before any are read. */
-const MAX_REFERENCED_RUNS_PER_OPERATION = 4_096;
 /** The scalars one operation's runs may expand to: what one insert may write. */
 const MAX_REFERENCED_SCALARS_PER_OPERATION = 65_536;
 
@@ -174,11 +172,6 @@ const readString = (reader: ByteReader): Uint8Array => {
  */
 const readScalarIds = (reader: ByteReader): Uint8Array[] => {
   const runs = reader.vu32();
-  // Checked on the declared count, before a single run is read: a push must not be able to make
-  // a decoder allocate for items it never carried.
-  if (runs > MAX_REFERENCED_RUNS_PER_OPERATION) {
-    refuse("limitExceeded", "referencedIdsPerOperation");
-  }
   if (runs === 0) refuse("nonCanonical");
   const scalars: Uint8Array[] = [];
   let previous: Uint8Array | undefined;
