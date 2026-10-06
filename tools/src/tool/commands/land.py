@@ -80,6 +80,7 @@ class Land(Command):
                 if batch.built and (line := self.size()):
                     sizes.append(line)
                 remaining = remaining[len(batch.lanes) :]
+            self.prune()
         for line in sizes:
             self.output.result(line)
         self.output.result(f"landed {' '.join(lanes)}; main is {self.one('main', 'change_id')}")
@@ -363,6 +364,37 @@ class Land(Command):
                 detail=f"validation failed (see {summary})",
             )
         return steps
+
+    def prune(self) -> None:
+        """Delete each `rift/` bookmark (and its `base/`) whose commits main holds, copies included.
+
+        A lane landed by copy (its working copy built on its work) or by another landing keeps its
+        bookmark on the original; once main holds every commit of it, the bookmark is spent.
+        """
+        stack = Stack(self.workspace, self.shell, self.output)
+        named = self.shell.read(
+            "jj",
+            "--ignore-working-copy",
+            "bookmark",
+            "list",
+            "-T",
+            'if(name.starts_with("rift/") && normal_target, name ++ "\\n", "")',
+        ).split()
+        spent = []
+        for bookmark in named:
+            revision = stack.commit(f'bookmarks(exact:"{bookmark}")')
+            nodes = stack.nodes(revision, "main")
+            stacked = stack.stacked(nodes, revision, "main")
+            if len(stacked) == len(nodes) and set(stacked.values()) <= {"main"}:
+                spent.append(bookmark.removeprefix("rift/"))
+        for lane in spent:
+            for bookmark in (f"rift/{lane}", Lane.bookmark(lane)):
+                if self.one(f'present(bookmarks(exact:"{bookmark}"))', "change_id"):
+                    self.shell.run("jj", "bookmark", "delete", "--quiet", f"exact:{bookmark}")
+        if spent:
+            self.output.progress(
+                f"deleted the bookmarks of lanes main already holds: {' '.join(spent)}",
+            )
 
     def size(self) -> str | None:
         """Measure the browser module the landing built against the one main last shipped.

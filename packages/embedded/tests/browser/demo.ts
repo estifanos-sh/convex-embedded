@@ -206,7 +206,7 @@ describe("browser demo durability", () => {
       }
     };
     await Promise.all([typeLines(first, firstLines), typeLines(second, secondLines)]);
-    await first.waitForTimeout(5_000);
+    await Promise.all([waitForDemoSynced(first), waitForDemoSynced(second)]);
 
     const bodyTrace = (page: Page) =>
       page.evaluate(() => (globalThis as { __demoBodyTrace?: unknown[] }).__demoBodyTrace ?? []);
@@ -330,7 +330,7 @@ describe("browser demo durability", () => {
 
     expect(await readDemoTitleDraft(page)).toBe("");
     expect(await waitForDurableTitle(deployment, id, "")).toBe("");
-    await page.waitForTimeout(3_000);
+    await waitForDemoSynced(page);
     expect((await deployment.getDocument(id))?.title).toBe("");
     expect(await readDemoTitleDraft(page)).toBe("");
     await expectNoLoss(page, id);
@@ -772,7 +772,7 @@ describe("browser demo pressure", () => {
     await context.setOffline(true);
     const offline = ` ${runId} offline`;
     await writeDemoBody(page, offline);
-    await page.waitForTimeout(2_000);
+    expect(await waitForDemoBody(page, offline)).toContain(offline);
     await context.setOffline(false);
     await waitForDemoSynced(page);
     const reader = await openDemoPage(await newContext(), host);
@@ -872,7 +872,6 @@ describe("browser demo pressure", () => {
     await page.reload();
     await waitForDemoReady(page);
     await waitForDemoSynced(page);
-    await page.waitForTimeout(1_000);
     const after = (await deployment.listDocuments()).filter((row) => row.title === "Untitled");
     const created = after.filter((row) => !before.some((known) => known._id === row._id));
     createdIds.push(...created.map((row) => row._id));
@@ -915,8 +914,8 @@ describe("browser demo title", () => {
     const others = await Promise.all([openPage(), openPage(), openPage()]);
     const page = await openPage();
     let stop = false;
+    let n = 0;
     const churn = (async () => {
-      let n = 0;
       while (!stop) {
         await Promise.all(
           others.map((other, index) =>
@@ -926,10 +925,21 @@ describe("browser demo title", () => {
         n++;
       }
     })();
-    await page.waitForTimeout(1_000);
+    // The title is typed while the other devices' creations arrive: at least one round of them
+    // before it, and one after.
+    await pollFor(
+      async () => n,
+      (rounds) => rounds >= 1,
+      60_000,
+    );
     const title = titleFor("title-race");
     const id = await create(page, title);
-    await page.waitForTimeout(1_500);
+    const typed = n;
+    await pollFor(
+      async () => n,
+      (rounds) => rounds > typed,
+      60_000,
+    );
     stop = true;
     await churn;
     expect(await readDemoTitleDraft(page)).toBe(title);

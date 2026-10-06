@@ -577,6 +577,23 @@ def test_a_landing_judges_a_lane_by_the_gate_the_lane_itself_changed(
     assert repo.described("main") == ["a"]
 
 
+def test_a_landing_deletes_the_bookmarks_of_lanes_main_already_holds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+    repo, land = _landable(tmp_path, "exit 0\n")
+    repo.jj("bookmark", "set", "rift/old", "-r", "main")
+    repo.jj("bookmark", "set", "base/old", "-r", "main-")
+
+    land.run(["a"])
+
+    bookmarks = repo.jj("bookmark", "list")
+    assert "rift/old" not in bookmarks
+    assert "base/old" not in bookmarks
+    assert "rift/b" in bookmarks
+
+
 def test_a_lane_that_leaves_main_s_failing_gate_alone_does_not_land(tmp_path: Path) -> None:
     repo, land = _landable(tmp_path, "exit 1  # still failing\n")
 

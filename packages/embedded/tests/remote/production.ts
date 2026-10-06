@@ -153,7 +153,19 @@ describe("production pull contract", () => {
         title: `unrelated-${crypto.randomUUID()}`,
       });
       unrelated = unrelatedDocument._id;
-      await new Promise((resolve) => setTimeout(resolve, 750));
+      // Convex answers a new subscription at a state past every earlier write, so once a watch
+      // opened now has pulled the unrelated document, the first watch has had every transition
+      // that write made.
+      const stopUnrelated = embedded
+        .watch(api.documents.read, { prefix: unrelatedDocument.slug })
+        .onUpdate(() => undefined);
+      let seen = await embedded.query(api.documents.read, { slug: unrelatedDocument.slug });
+      while (seen.length === 0 && getTimerTime() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        seen = await embedded.query(api.documents.read, { slug: unrelatedDocument.slug });
+      }
+      stopUnrelated();
+      expect(seen).toHaveLength(1);
       expect(updates).toBe(updatesBeforeUnrelatedWrite);
 
       const hostedUpdatedAt = readTime() + 1_000;

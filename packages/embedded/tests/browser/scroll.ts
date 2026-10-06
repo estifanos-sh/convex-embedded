@@ -139,9 +139,9 @@ async function write(rows: readonly Row[]): Promise<void> {
         };
       }
     ).__convexEmbeddedDemoClient;
-    for (const { title, at } of rows) {
-      await client.mutation("documents:write", { title, updatedAt: at });
-    }
+    await Promise.all(
+      rows.map(({ title, at }) => client.mutation("documents:write", { title, updatedAt: at })),
+    );
   }, rows);
   await waitForDemoSynced(seeder);
 }
@@ -181,7 +181,8 @@ async function scroll(count: number, held: number, place: number): Promise<void>
     expect(before).toEqual(expected.slice(0, before.length));
     phase = "offline";
     await list.offline(true);
-    const kept = await list.until((rows) => rows.length === count, held === count ? 60_000 : 5_000);
+    // Offline, a list that held fewer than every row cannot reach them all; it is read once.
+    const kept = await list.until((rows) => rows.length === count, held === count ? 60_000 : 0);
     listed = kept;
     expect(kept.slice(0, before.length)).toEqual(before);
     expect(kept).toEqual(expected.slice(0, kept.length));
