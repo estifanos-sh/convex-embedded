@@ -34,7 +34,7 @@ import {
   type Timer,
 } from "./protocol";
 
-const ATTACH_RETRY_MS = 1_000;
+const SEEK_PROBE_MS = 1_000;
 
 export interface WorkerGlobalLike {
   close?: () => void;
@@ -54,7 +54,7 @@ export type OpenRuntime = (
 
 type State =
   | { kind: "seeking" }
-  | { kind: "attaching"; term: Term; timer: Timer }
+  | { kind: "attaching"; term: Term }
   | { kind: "follower"; term: Term }
   | { kind: "promoting" }
   | { kind: "leader"; leader: Leader }
@@ -408,7 +408,6 @@ export class Coordinator {
       case "attached":
         if (!this.accept(message.term) || this.state.kind !== "attaching") return;
         if (!sameTerm(message.term, this.state.term)) return;
-        clearInterval(this.state.timer);
         this.state = { kind: "follower", term: message.term };
         this.paused = false;
         for (const id of this.joined) {
@@ -456,11 +455,11 @@ export class Coordinator {
       term,
       workerId: this.workerId,
     };
-    // The attach is re-sent until the term's leader answers, and the term is left only when its
-    // leader's lock or a newer term says so: an answer slower than a retry is still the answer,
-    // and a follower that gave up on it would discard every late one and never attach.
-    const timer = setInterval(() => this.knock(attach), ATTACH_RETRY_MS);
-    this.state = { kind: "attaching", term, timer };
+    // The attach is sent once: a leader holds its state before it opens the door and announces
+    // its term, and this worker's pair was open before it heard the term, so the attach reaches
+    // the leader and the answer reaches this worker. The term is left only when its leader's
+    // lock or a newer term says so, however long the answer takes.
+    this.state = { kind: "attaching", term };
     this.watch(term.leaderId, () => {
       if (this.state.kind !== "attaching" && this.state.kind !== "follower") return;
       if (!sameTerm(this.state.term, term)) return;
@@ -549,7 +548,7 @@ export class Coordinator {
     if (this.highest !== undefined || this.probe !== undefined) return;
     this.probe = setTimeout(() => {
       if (this.state.kind === "seeking" && this.highest === undefined) this.control?.send(seek);
-    }, ATTACH_RETRY_MS);
+    }, SEEK_PROBE_MS);
   }
 
   /** Posts at the door on a handle closed at once, so no later frame is handed to it. */
@@ -561,7 +560,6 @@ export class Coordinator {
 
   /** Back to seeking from an attach or a followed term. */
   private leave(): void {
-    if (this.state.kind === "attaching") clearInterval(this.state.timer);
     if (this.state.kind === "attaching" || this.state.kind === "follower") {
       this.state = { kind: "seeking" };
     }

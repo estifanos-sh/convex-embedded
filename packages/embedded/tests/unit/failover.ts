@@ -2,7 +2,7 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { Counter, Origin, type Tab, type Work } from "../testkit/browser/tabs";
+import { Counter, Drawn, Origin, type Tab, type Work } from "../testkit/browser/tabs";
 import { settings } from "../testkit/merge/history";
 import { Scaling } from "../testkit/scaling";
 
@@ -99,3 +99,58 @@ test("a leader failover spends work linear in its followers and watches as it sc
     });
   }, settings(4));
 });
+
+/**
+ * Law: no worker beacons (AGENTS.md "Tabs": Failover). A follower sends one attach per term,
+ * however slowly the frames between it and the leader travel, and still follows: the attach is
+ * answered because the leader holds its term before announcing it, never because it was sent
+ * again.
+ */
+test("a follower attaches once per term however slowly its frames travel", async () => {
+  await hegel.testAsync(async (tc) => {
+    const origin = new Origin();
+    const attaches = new Map<string, number>();
+    const open = origin.channels.open.bind(origin.channels);
+    origin.channels.open = (agent, name) => {
+      const endpoint = open(agent, name);
+      const post = endpoint.postMessage.bind(endpoint);
+      endpoint.postMessage = (frame) => {
+        if (frame.op === "attach") {
+          const key = `${frame.workerId}@${JSON.stringify(frame.term)}`;
+          attaches.set(key, (attaches.get(key) ?? 0) + 1);
+        }
+        post(frame);
+      };
+      return endpoint;
+    };
+    // Every delay comes from a stream seeded by one draw: the hops happen in whatever order the
+    // delays make, so drawing each as it happens would draw in a different order every run.
+    let seed = tc.draw(gs.integers({ minValue: 1, maxValue: 2 ** 31 - 2 }));
+    const next = (most: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % (most + 1);
+    };
+    let ended = false;
+    origin.schedule = new Drawn(
+      (most) => (ended ? 0 : next(most)),
+      tc.draw(gs.sampledFrom([20, 900, 4_000])),
+      () => Date.now(),
+    );
+    const tabs = Array.from(
+      { length: tc.draw(gs.integers({ minValue: 2, maxValue: 4 })) },
+      (_, at) => origin.tab(`t${at}`),
+    );
+    const probes = tabs.map((tab) => tab.open());
+    const settled = await origin.until(() => probes.every((probe) => probe.settled), 120_000);
+    ended = true;
+    expect(settled).toBe(true);
+    expect(
+      tabs.every((tab) =>
+        ["leader", "follower"].includes(tab.worker?.coordinator?.state.kind ?? ""),
+      ),
+    ).toBe(true);
+    expect([...attaches.entries()].filter(([, sent]) => sent !== 1)).toEqual([]);
+    expect(origin.faults).toEqual([]);
+    vi.clearAllTimers();
+  }, settings(20));
+}, 600_000);
