@@ -250,16 +250,21 @@ class History {
     }));
   }
 
+  /** The cut `update`'s group was authored from, or the field as it stands when there is none. */
   cut(
     field: string,
     kind: MergeKind,
-    update: ArrayBuffer,
+    update: ArrayBuffer | undefined,
     indexes: readonly number[],
     shape?: unknown,
   ) {
-    const frame = Frame.decode(new Uint8Array(update));
-    const engine = new FieldEngine(frame.lineage);
-    for (const bytes of this.#updates.get(field) ?? []) engine.import(bytes, kind);
+    const updates = this.#updates.get(field) ?? [];
+    const named = update ?? updates[0];
+    const frame = update === undefined ? undefined : Frame.decode(new Uint8Array(update));
+    const lineage =
+      named === undefined ? new Uint8Array(32) : Frame.decode(new Uint8Array(named)).lineage;
+    const engine = new FieldEngine(lineage);
+    for (const bytes of updates) engine.import(bytes, kind);
     const at = engine.at(kind, frame, shape);
     if (at === undefined) throw new Error("the cut names work the history does not hold");
     return {
@@ -268,7 +273,7 @@ class History {
             structure: {
               table: at.table,
               placements: at.placements,
-              lineage: frame.lineage.slice().buffer,
+              lineage: lineage.slice().buffer,
             },
           }
         : {}),
@@ -369,7 +374,7 @@ async function replay(
       request: {
         field: string;
         kind: MergeKind;
-        update: ArrayBuffer;
+        update: ArrayBuffer | undefined;
         indexes: number[];
         shape?: unknown;
       },

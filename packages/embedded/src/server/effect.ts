@@ -215,9 +215,10 @@ export class EffectCursor {
 
   /**
    * Every carried group consumed; answers whether each is exactly the group the handler's write
-   * compiles to against the cut its author held. A group that is not is refused unless the
-   * handler's own reads moved (`mismatch`). A write no group carries changed nothing on the
-   * device, and a device can only withhold its own write, so it authors nothing.
+   * compiles to against the cut its author held, and whether every collaborative write no group
+   * carries leaves its field as it stands. Either kind of mismatch is refused unless the
+   * handler's own reads moved (`mismatch`): a write the device committed without its group would
+   * otherwise settle applied and land nowhere.
    */
   async finish(): Promise<boolean> {
     this.faulted();
@@ -228,6 +229,8 @@ export class EffectCursor {
         .merged()
         .map((write) => [JSON.stringify([write.table, write.id, write.field]), write]),
     );
+    for (const [key, write] of written)
+      if (!this.#carried.has(key) && (await this.#moves(write))) return false;
     for (const [key, carried] of this.#carried) {
       const write = written.get(key);
       // The run wins: a group whose field the run does not write is not admitted, and the
@@ -294,6 +297,53 @@ export class EffectCursor {
       if (!(await Edit.verify(editor.plan(), frame, rootKind(kind)))) return false;
     }
     return true;
+  }
+
+  /**
+   * Whether a write no group carries changes its field from what the deployment holds: whether
+   * it compiles, against the field as it stands, to any operation at all.
+   */
+  async #moves(write: { table: string; id: string; field: string; value: Value }) {
+    const declared = this.mergeFields.get(write.table)?.get(write.field);
+    if (declared === undefined) return false;
+    const { kind } = declared;
+    const marked = kind === "text" && declared.marks === true;
+    const at = { table: write.table, rowId: write.id, field: write.field, kind };
+    const cut = await this.#admitted(
+      this.ctx.runQuery(this.installation.component.protocol.cut, {
+        ...at,
+        indexes: [],
+        ...(kind === "doc" && declared.shape !== undefined ? { shape: declared.shape } : {}),
+        ...(marked ? { shape: { kind: "text", marks: true } } : {}),
+      }),
+    );
+    const value = await this.capture.lineages.lineage(write.table, write.field, write.value);
+    if (kind !== "doc" && !marked) return !diffed(kind, cut.value, value).empty;
+    const lineage = cut.structure?.lineage;
+    const scope = { lineage: new Uint8Array(lineage ?? new ArrayBuffer(0)) };
+    const editor = new Editor(kind, {
+      open: () => Promise.resolve({ group: new Uint8Array(24), scope }),
+      read: () => Promise.reject(refused("A field's cut answers its diff's reads.")),
+    });
+    const structure = new Structure(
+      record(cut.structure?.table) ?? {},
+      placements(cut.structure?.placements),
+      scope,
+    );
+    const nested = new Nested(editor, structure);
+    await hostedWrite(() =>
+      marked
+        ? nested.text(cut.value, value)
+        : nested.write(
+            documentShape(
+              { mergeFields: [...(this.mergeFields.get(write.table)?.values() ?? [])] },
+              write.field,
+            ),
+            cut.value,
+            value,
+          ),
+    );
+    return !editor.empty;
   }
 
   /** The refusal of a carried group the handler's write does not author, its reads unmoved. */

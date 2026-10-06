@@ -1249,11 +1249,15 @@ describe("server surface", () => {
         }
         if (reference === cut) {
           // Every carried group here names an empty context: its cut is the empty field.
-          const { kind, update, indexes } = forged<{
+          const { kind, update, indexes, rowId, field } = forged<{
             kind: "count" | "doc" | "set" | "text";
-            update: ArrayBuffer;
+            update: ArrayBuffer | undefined;
             indexes: number[];
+            rowId: string;
+            field: string;
           }>(args);
+          // A write no group carries is judged against the field as the deployment holds it.
+          if (update === undefined) return { value: rows.get(rowId)?.[field], scalars: [] };
           const carried = Frame.decode(new Uint8Array(update));
           const base = new FieldEngine(carried.lineage).at(kind, carried);
           return {
@@ -1436,13 +1440,52 @@ describe("server surface", () => {
     expect(commits).toHaveLength(1);
   });
 
-  test("a replayed write no group carries authors nothing: a device withholds only its own write, and never authors as the hosted writer", async () => {
-    const rowId = "counters:1";
-    const { commits } = await replayHarness([], async (ctx) => {
-      await ctx.db.patch("counters", rowId, { value: 1 });
-      return null;
-    });
-    expect(fields(at(commits, 0, "request")).merge).toHaveLength(0);
+  /**
+   * A collaborative write the device committed without carrying its group would settle applied
+   * and land nowhere: the deployment authors no group for a replay. So a replayed write no group
+   * carries is refused `EMBEDDED_MERGE_EFFECT` when it changes the field from what the deployment
+   * holds, and applies, authoring nothing, when it leaves the field as it stands.
+   */
+  test("a replayed collaborative write no group carries is refused unless it leaves the field as it stands", async () => {
+    await hegel.testAsync(async (tc) => {
+      const field = tc.draw(gs.sampledFrom(["count", "text", "set"] as const));
+      const held = {
+        count: tc.draw(gs.integers({ minValue: -3, maxValue: 3 })),
+        text: tc.draw(gs.text({ alphabet: "ab", maxSize: 3 })),
+        set: [...new Set(tc.draw(gs.arrays(gs.sampledFrom(["a", "b", "c"]), { maxSize: 3 })))],
+      };
+      const keeps = tc.draw(gs.booleans());
+      const written = keeps
+        ? held[field]
+        : field === "count"
+          ? held.count + tc.draw(gs.sampledFrom([-2, -1, 1, 2]))
+          : field === "text"
+            ? `${held.text}${tc.draw(gs.text({ alphabet: "xy", minSize: 1, maxSize: 2 }))}`
+            : [...held.set, "d"];
+      const rowId = "roots:1";
+      const seed = [{ _id: rowId, _creationTime: 1, owner: "owner", doc: {}, ...held }];
+      const replay = replayHarness(
+        [],
+        async (ctx) => {
+          await ctx.db.patch("roots", rowId, { [field]: written });
+          return null;
+        },
+        null,
+        seed,
+        [],
+        [],
+        opaqueRootSchema,
+      );
+      if (keeps) {
+        const { commits } = await replay;
+        expect(commits).toHaveLength(1);
+        expect(fields(at(commits, 0, "request")).merge).toHaveLength(0);
+      } else
+        await expect(replay).rejects.toSatisfy(
+          (error: unknown) =>
+            error instanceof ConvexError && error.data.code === "EMBEDDED_MERGE_EFFECT",
+        );
+    }, settings(40));
   });
 
   test("a carried group must be the one the handler's verbs author: any other is refused, typed", async () => {
