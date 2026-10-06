@@ -1,6 +1,11 @@
 import { ConvexError, type Infer, type Value } from "convex/values";
 
-import { hostedError } from "../lib/error";
+import { EmbeddedError, hostedError, hostedFailure } from "../lib/error";
+import { record } from "../lib/record";
+import { Editor } from "../merge/editor";
+import { Nested } from "../merge/nested";
+import { Structure } from "../merge/structure";
+import { Arena } from "./merge/arena";
 import { bytesHash } from "../lib/hash";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
@@ -13,7 +18,7 @@ import { Slots } from "./merge/slots";
 import { Materialize } from "./materialize";
 import { fits } from "../merge/limits";
 import { Writer } from "./merge/writer";
-import { FieldEngine, Update, rootKind } from "./merge/engine";
+import { FieldEngine, Update, groupId, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
 import { Fields } from "./merge/field";
 import type {
@@ -22,6 +27,8 @@ import type {
   editedValidator,
   mergeEffectValidator,
   settlementValidator,
+  writeRequestValidator,
+  writtenValidator,
 } from "./model";
 import type { Doc, Id, MutationCtx } from "./server";
 import { MAX_MATERIALIZE_FIELDS, MAX_ROWS, MAX_SOURCE_EFFECTS } from "./bounds";
@@ -32,6 +39,8 @@ type Settlement = Infer<typeof settlementValidator>;
 type MergeEffect = Infer<typeof mergeEffectValidator>;
 type EditRequest = Infer<typeof editRequestValidator>;
 type Edited = Infer<typeof editedValidator>;
+type WriteRequest = Infer<typeof writeRequestValidator>;
+type Written = Infer<typeof writtenValidator>;
 
 type Target = { table: string; rowId: string };
 type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
@@ -65,9 +74,12 @@ export class Commit {
     { field: Field; bytes: number; frames: Frame[]; placed: Placed[] }
   >();
   readonly #ledger: Ledger<MutationCtx>;
+  /** The arena pages this call read and wrote, so it reads each one once. */
+  readonly #arena: Arena<MutationCtx>;
 
   constructor(private readonly ctx: MutationCtx) {
-    this.#fields = new Fields(ctx);
+    this.#arena = new Arena(ctx);
+    this.#fields = new Fields(ctx, this.#arena);
     this.#effects = new Effects(ctx);
     this.#ledger = new Ledger(ctx);
   }
@@ -188,7 +200,7 @@ export class Commit {
    * as a device's, all in the mutation's transaction. The group is the one `writer` named.
    */
   async edit(request: EditRequest): Promise<Edited> {
-    const { next, frame } = await new Writer(this.ctx).author(
+    const { next, frame } = await new Writer(this.ctx, this.#arena).author(
       request,
       request.plan,
       new Uint8Array(request.group),
@@ -216,6 +228,47 @@ export class Commit {
     );
     await this.#apply();
     return { update: payload };
+  }
+
+  /**
+   * A hosted write of a document or a rich text, in one call: the value written is diffed against
+   * the field as it stands, compiled and authored as the hosted writer's next group, applied, and
+   * the field read back as it now renders, for the copy its row keeps. The cut, the apply and the
+   * read share one arena, so the call reads the field's pages once and the pages it wrote.
+   */
+  async write(request: WriteRequest): Promise<Written> {
+    const { value, shape, document, ...at } = request;
+    const writer = new Writer(this.ctx, this.#arena);
+    const cut = await writer.cut(at, undefined, [], shape);
+    const next = await writer.next(at);
+    const group = groupId(next.actor, next.counter);
+    const scope = { lineage: next.lineage };
+    const editor = new Editor(at.kind, {
+      open: () => Promise.resolve({ group, scope }),
+      read: () =>
+        Promise.reject(
+          hostedError("EMBEDDED_INVARIANT", "A write's cut answers its diff's reads."),
+        ),
+    });
+    const nested = new Nested(editor, Structure.decode(cut.structure, scope));
+    try {
+      await (document === undefined
+        ? nested.text(cut.value, value)
+        : nested.write(document, cut.value, value));
+    } catch (error) {
+      if (error instanceof EmbeddedError) throw hostedFailure(error);
+      throw error;
+    }
+    if (editor.empty) return {};
+    const { update } = await this.edit({ ...at, plan: editor.plan(), group: group.slice().buffer });
+    const [read] = await new Materialize(this.ctx, this.#arena).read([
+      {
+        ...at,
+        fields: [at.field],
+        ...(shape === undefined ? {} : { shapes: { [at.field]: shape } }),
+      },
+    ]);
+    return { update, value: record(read?.values)?.[at.field] };
   }
 
   /**
@@ -444,7 +497,11 @@ export class Commit {
     // Rows bound the projection from above; only a field they cannot clear is measured exactly,
     // with every group this commit places on it before this one.
     if (slots instanceof Slots && !slots.within) {
-      const value = await new Materialize(this.ctx).placed(field, pending.frames, pending.placed);
+      const value = await new Materialize(this.ctx, this.#arena).placed(
+        field,
+        pending.frames,
+        pending.placed,
+      );
       if (!fits(value)) throw inadmissible("limitExceeded");
     }
     this.#pending.set(field._id, pending);

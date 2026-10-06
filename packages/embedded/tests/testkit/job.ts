@@ -12,6 +12,7 @@ export const jobComponent = componentApi({
     locate: protocol("locate"),
     preview: protocol("preview"),
     edit: protocol("edit"),
+    write: protocol("write"),
     detach: protocol("detach"),
     materialize: protocol("materialize"),
     causalRead: protocol("causalRead"),
@@ -103,6 +104,7 @@ export class Job {
           return null;
         }
         if (at.endsWith("protocol:edit")) return await ctx.runMutation(api.protocol.edit, args);
+        if (at.endsWith("protocol:write")) return await ctx.runMutation(api.protocol.write, args);
         if (at.endsWith("protocol:detach")) return await ctx.runMutation(api.protocol.detach, args);
         throw new Error(`unexpected ${at}`);
       },

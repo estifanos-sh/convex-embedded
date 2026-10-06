@@ -1,12 +1,11 @@
 import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";
+import type { Value } from "convex/values";
 
 import { EmbeddedError, hostedError, hostedFailure } from "../lib/error";
 import type { ContainerRef } from "../merge/binding";
 import { Diff } from "../merge/diff";
 import { Editor, type FieldKind, type LocatedScalar } from "../merge/editor";
 import { Patch } from "../merge/patch";
-import { Nested } from "../merge/nested";
-import { Structure } from "../merge/structure";
 import { documentShape } from "../schema/shape";
 import { record } from "../lib/record";
 import { emptyMergeValue } from "../schema/field";
@@ -18,6 +17,8 @@ import type { Installation } from "./installation";
 import { memberCheck } from "./effect";
 
 type At = { table: string; rowId: string; field: string; kind: "count" | "doc" | "set" | "text" };
+/** A document or rich text a mutation wrote: the value, its shape, and a document's nested kinds. */
+type Document = { at: At; value: unknown; shape?: unknown; document?: unknown };
 
 /**
  * One field as the deployment reads it for an editor: the group its hosted writer authors next,
@@ -102,6 +103,9 @@ export class HostedField {
  */
 export class Edits {
   readonly #edits = new Map<string, { at: At; editor: Editor }>();
+  readonly #documents = new Map<string, Document>();
+  /** Each document or rich text this mutation's write moved, with the value it now renders. */
+  readonly #rendered = new Map<string, { at: At; rendered: Value | undefined }>();
 
   constructor(
     private readonly ctx: GenericMutationCtx<GenericDataModel>,
@@ -109,9 +113,12 @@ export class Edits {
     private readonly installation: Installation,
   ) {}
 
-  /** The fields this mutation's editors edited. */
-  edited(): At[] {
-    return [...this.#edits.values()].flatMap(({ at, editor }) => (editor.empty ? [] : [at]));
+  /** The fields this mutation edited, a document or rich text with the value it now renders. */
+  edited(): (At & { rendered?: Value | undefined })[] {
+    return [
+      ...[...this.#edits.values()].flatMap(({ at, editor }) => (editor.empty ? [] : [at])),
+      ...[...this.#rendered.values()].map(({ at, rendered }) => ({ ...at, rendered })),
+    ];
   }
 
   /**
@@ -148,7 +155,21 @@ export class Edits {
       const value = await this.capture.lineages.lineage(table, field, written);
       const at: At = { table, rowId: id, field, kind: declared.kind };
       if (declared.kind === "doc" || (declared.kind === "text" && declared.marks === true)) {
-        await this.#document(at, value);
+        // A later write of the field replaces an earlier one: its group runs from the base to the
+        // last value written.
+        this.#documents.set(JSON.stringify([table, id, field]), {
+          at,
+          value,
+          ...(declared.kind === "doc"
+            ? {
+                ...(declared.shape === undefined ? {} : { shape: declared.shape }),
+                document: documentShape(
+                  { mergeFields: [...(this.installation.mergeFields.get(table)?.values() ?? [])] },
+                  field,
+                ),
+              }
+            : { shape: { kind: "text", marks: true } }),
+        });
         continue;
       }
       const stored = this.capture.inserted(table, id) ? undefined : await this.#stored(at);
@@ -175,6 +196,18 @@ export class Edits {
       if (declared?.kind === "set") memberCheck(declared.member, edited.update, at.table, at.rowId);
       await this.capture.writeMerge({ table: at.table, rowId: at.rowId });
     }
+    for (const [key, { at, ...write }] of this.#documents) {
+      if ((await this.capture.known(at.table, at.rowId)) === null)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${at.rowId}`);
+      const written = await this.ctx.runMutation(this.installation.component.protocol.write, {
+        ...at,
+        ...write,
+      });
+      this.#documents.delete(key);
+      if (written.update === undefined) continue;
+      this.#rendered.set(key, { at, rendered: written.value });
+      await this.capture.writeMerge({ table: at.table, rowId: at.rowId });
+    }
   }
 
   /** The field's value as the transaction reads it, `undefined` while it holds none. */
@@ -183,39 +216,6 @@ export class Edits {
       rows: [{ table, rowId, fields: [field] }],
     });
     return record(read?.values)?.[field];
-  }
-
-  /** A document's write diffed against the field as the transaction reads it. */
-  async #document(at: At, value: unknown): Promise<void> {
-    const declared = this.installation.mergeFields.get(at.table)?.get(at.field);
-    const cut = await this.ctx.runQuery(this.installation.component.protocol.cut, {
-      ...at,
-      indexes: [],
-      ...(declared?.kind === "doc" && declared.shape !== undefined
-        ? { shape: declared.shape }
-        : {}),
-      ...(declared?.kind === "text" && declared.marks === true
-        ? { shape: { kind: "text", marks: true } }
-        : {}),
-    });
-    const key = JSON.stringify([at.table, at.rowId, at.field]);
-    const editor = this.#edits.get(key)?.editor ?? this.#editor(at);
-    this.#edits.set(key, { at, editor });
-    const structure = cut.structure;
-    const scope = { lineage: new Uint8Array(structure?.lineage ?? new ArrayBuffer(0)) };
-    const shape = documentShape(
-      { mergeFields: [...(this.installation.mergeFields.get(at.table)?.values() ?? [])] },
-      at.field,
-    );
-    const nested = new Nested(
-      editor,
-      new Structure(record(structure?.table) ?? {}, placements(structure?.placements), scope),
-    );
-    await hostedWrite(() =>
-      declared?.kind === "text"
-        ? nested.text(cut.value, value)
-        : nested.write(shape, cut.value, value),
-    );
   }
 
   /** An editor whose group is the field's hosted writer's next, its reads the field as it is. */
@@ -258,12 +258,4 @@ export async function hostedWrite(write: () => Promise<void>): Promise<void> {
     if (error instanceof EmbeddedError) throw hostedFailure(error);
     throw error;
   }
-}
-
-/** The placements a cut carries, element id to the placement it renders at. */
-export function placements(value: unknown): Readonly<Record<string, string>> {
-  const found: Record<string, string> = {};
-  for (const [element, placement] of Object.entries(record(value) ?? {}))
-    if (typeof placement === "string") found[element] = placement;
-  return found;
 }

@@ -100,13 +100,14 @@ test("typing into a block costs the same reads and writes at 100 and 1,000 block
  * Order pages hold about 32 items: 900 more blocks are about 29 more pages to read, and the bytes
  * those 900 blocks add to an edit's reads stay within a few times the bytes of their own ids. A
  * page keeps an item's id, height and value with its actor named once a page, and a replica's
- * minted ids are mapped back to their rows beside it. A write builds the order twice: once for
- * its diff (the cut) and once to render the copy its row keeps, each about 2.5x the ids. Rendering
- * the copy from the cut's structure and the write's plan, which the slice that keeps arena pages
- * immutable brings, builds it once and restores 4x hosted and 6x minted.
+ * minted ids are mapped back to their rows beside it. A write diffs, authors, applies and
+ * renders the copy its row keeps in one component call, which reads each page once, so the order
+ * is built once for the write (measured: 3.9x the ids). Writing that copy patches the row, which
+ * reads it again (about 1x), and the handler's read of a copy naming minted ids maps each back to
+ * its row (about 2.3x), so a minted document reads about 7.3x.
  */
 const PAGES = Math.ceil(900 / 32);
-const IDS = { hosted: 8, minted: 12 };
+const IDS = { hosted: 4, minted: 7.5 };
 
 test("an order edit or a retitle reads the order a page at a time, never a read per block", async () => {
   const all = await measured;
@@ -189,3 +190,30 @@ test("an order read maps every minted id to its row, ranged or one by one", asyn
     expect(await app.query<string[]>("order", { id })).toEqual(blocks);
   }, settings(12));
 }, 600_000);
+
+/**
+ * A hosted write of a document renders the copy its row keeps in the same call that authors its
+ * group: after drawn moves, splits and merges of drawn blocks, the copy is what the field renders.
+ */
+test("a hosted document write keeps the copy its row holds what the field renders", async () => {
+  await hegel.testAsync(async (tc) => {
+    const app = new Structured();
+    const id = await app.document(tc.draw(gs.integers({ minValue: 2, maxValue: 24 })), false);
+    for (let step = 0; step < tc.draw(gs.integers({ minValue: 1, maxValue: 6 })); step += 1) {
+      const order = await app.query<string[]>("order", { id });
+      const at = (index: number) => order[index % order.length];
+      const block = at(tc.draw(gs.integers({ minValue: 0, maxValue: order.length - 1 })));
+      const other = at(tc.draw(gs.integers({ minValue: 0, maxValue: order.length - 1 })));
+      const edit = tc.draw(gs.sampledFrom(["move", "split", "merge"] as const));
+      if (edit === "move" && block !== other)
+        await app.mutation("move", { id, block, after: other });
+      if (edit === "split") await app.mutation("split", { id, block, at: 1 });
+      if (edit === "merge" && block !== other && order.length > 1)
+        await app.mutation("merge", { id, block, next: other });
+      const { kept, rendered } = await app.query<{ kept: unknown; rendered: unknown }>("copies", {
+        id,
+      });
+      expect(kept).toEqual(rendered);
+    }
+  }, settings(8));
+}, 1_200_000);

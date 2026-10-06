@@ -56,7 +56,10 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   /** The root each field's last publish in this transaction recorded. */
   readonly #published = new Map<Id<"fields">, Id<"roots">>();
 
-  constructor(private readonly ctx: Ctx) {}
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly arena: Arena<Ctx> = new Arena(ctx),
+  ) {}
 
   read(at: Address): Promise<Field | null> {
     return this.ctx.db
@@ -220,7 +223,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const trie = await Fields.#trie(checkpoint, Fields.#placed(frames, heights), nodes);
     await nodes.file(await nodes.fresh(trie));
     const clock = trie.summary.slice().buffer;
-    const arena = await new Arena(this.ctx).fold(field, checkpoint, frames, heights, clock, {
+    const arena = await this.arena.fold(field, checkpoint, frames, heights, clock, {
       heights,
       contexts,
     });
@@ -247,7 +250,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const retention = new Retention(this.ctx);
     // A superseded checkpoint someone still reads stays, with the image it names.
     const kept = current !== undefined && (await retention.protects(current));
-    const arena = await new Arena(this.ctx).write(field, args.arena);
+    const arena = await this.arena.write(field, args.arena);
     // One root per commit: a later push of the same commit to the field supersedes its root.
     const published = this.#published.get(field._id);
     const root = { cursor: this.ctx.db.vars.commitTs, through: args.throughCursor, root: arena };
@@ -342,7 +345,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const bytes = await Image.encode({
       lineage,
       root: arena.values,
-      read: new Arena(this.ctx).read(field._id, "values"),
+      read: this.arena.read(field._id, "values"),
       facts,
       contexts,
       nodes: [...bodies.values()],

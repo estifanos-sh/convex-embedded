@@ -27,15 +27,15 @@ export class Projection {
     ctx: QueryCtx,
     field: Doc<"fields">,
     read?: Tail,
+    arenas = new Arena(ctx),
   ): Promise<Projection | undefined> {
     let tail = read;
     try {
-      tail ??= await new Fields(ctx).tail(field);
+      tail ??= await new Fields(ctx, arenas).tail(field);
     } catch (error) {
       if (error instanceof Refusal) return undefined;
       throw error;
     }
-    const arenas = new Arena(ctx);
     const stood = tail.stood?.root ?? tail.checkpoint?.arena;
     const values = arenas.lookup(field._id, stood?.values ?? Tree.empty, tail.stood?.cursor);
     await values.load(tail.frames.flatMap(({ group }) => group.operations.flatMap(Order.reads)));

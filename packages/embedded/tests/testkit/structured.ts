@@ -3,6 +3,7 @@ import {
   defineSchema,
   makeFunctionReference,
   mutationGeneric,
+  queryGeneric,
 } from "convex/server";
 import { v, type GenericId } from "convex/values";
 import { convexTest, type TestConvex } from "convex-test";
@@ -180,6 +181,20 @@ export const retitle = mutation({
 export const order = embedded.replicated.query({
   args: { id: v.id("documents") },
   handler: async (ctx, { id }) => (await ctx.db.get(id))?.body?.blocks ?? [],
+});
+
+/** The document's body as its row keeps it, and as the component renders the field. */
+export const copies = queryGeneric({
+  args: { id: v.id("documents") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    const [read] = forged<{ values: Record<string, unknown> }[]>(
+      await ctx.runQuery(child<"query">("protocol/materialize"), {
+        rows: [{ table: "documents", rowId: id, fields: ["body"] }],
+      }),
+    );
+    return { kept: row?.["body"], rendered: read?.values["body"] };
+  },
 });
 
 /** The component's insertion rows, written as a replay records a replica's insert. */

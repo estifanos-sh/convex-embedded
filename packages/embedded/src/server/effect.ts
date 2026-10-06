@@ -18,10 +18,9 @@ import type { Installation } from "./installation";
 import type { MergeField } from "../schema/define";
 import { Frame } from "../merge/frame";
 import { Edit } from "../component/merge/edit";
-import { diffed, hostedWrite, placements } from "./edits";
+import { diffed, hostedWrite } from "./edits";
 import { Nested } from "../merge/nested";
 import { Structure } from "../merge/structure";
-import { record } from "../lib/record";
 import { documentShape } from "../schema/shape";
 import { rootKind } from "../component/merge/engine";
 
@@ -260,11 +259,7 @@ export class EffectCursor {
           open: () => Promise.resolve(opened),
           read: () => Promise.reject(refused("A document's cut answers its diff's reads.")),
         });
-        const structure = new Structure(
-          record(cut.structure?.table) ?? {},
-          placements(cut.structure?.placements),
-          scope,
-        );
+        const structure = Structure.decode(cut.structure, scope);
         const nested = new Nested(editor, structure);
         await hostedWrite(() =>
           marked
@@ -325,11 +320,7 @@ export class EffectCursor {
       open: () => Promise.resolve({ group: new Uint8Array(24), scope }),
       read: () => Promise.reject(refused("A field's cut answers its diff's reads.")),
     });
-    const structure = new Structure(
-      record(cut.structure?.table) ?? {},
-      placements(cut.structure?.placements),
-      scope,
-    );
+    const structure = Structure.decode(cut.structure, scope);
     const nested = new Nested(editor, structure);
     await hostedWrite(() =>
       marked

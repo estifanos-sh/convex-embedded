@@ -2,6 +2,7 @@ import { hostedError } from "../../lib/error";
 import type { Doc, QueryCtx } from "../server";
 import type { Anchors } from "./edit";
 import type { Tail } from "./field";
+import { Arena } from "./arena";
 import { Projection } from "./projection";
 
 /**
@@ -16,6 +17,7 @@ export class Walk implements Anchors {
     private readonly ctx: QueryCtx,
     private readonly field: Doc<"fields"> | null,
     private readonly tail: Tail | undefined,
+    private readonly arena = new Arena(ctx),
   ) {}
 
   async last(container: string): Promise<string | null> {
@@ -37,10 +39,12 @@ export class Walk implements Anchors {
   #open(): Promise<Projection> {
     const field = this.field;
     if (field === null) throw hostedError("EMBEDDED_INVARIANT", "An empty field has no order.");
-    this.#projection ??= Projection.open(this.ctx, field, this.tail).then((projection) => {
-      if (projection === undefined) throw Walk.#unanswered();
-      return projection;
-    });
+    this.#projection ??= Projection.open(this.ctx, field, this.tail, this.arena).then(
+      (projection) => {
+        if (projection === undefined) throw Walk.#unanswered();
+        return projection;
+      },
+    );
     return this.#projection;
   }
 

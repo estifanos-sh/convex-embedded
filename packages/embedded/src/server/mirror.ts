@@ -7,8 +7,17 @@ import { SYNC_FIELD, decodeSync, type Sync } from "../schema/sync";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 
-/** A field an edit or insert reached, with the text it starts as when an insert seeds it. */
-type Edited = { table: string; rowId: string; field: string; value?: unknown };
+/**
+ * A field an edit or insert reached, with the text it starts as when an insert seeds it, and the
+ * value it renders when the write that moved it already read it back.
+ */
+type Edited = {
+  table: string;
+  rowId: string;
+  field: string;
+  value?: unknown;
+  rendered?: Value | undefined;
+};
 /** A row this mutation inserted, with the id the replica that inserted it offline minted. */
 type Inserted = { table: string; rowId: string; lineage?: string | undefined };
 type Row = {
@@ -18,6 +27,8 @@ type Row = {
   fields: Set<string>;
   /** Those of them a group moved, whose rendered value the row keeps. */
   stored: Set<string>;
+  /** Those of them whose write read back what they render. */
+  rendered: Map<string, Value | undefined>;
   lineage?: string;
 };
 type Synced = { field: string; lineage: string; moved: boolean };
@@ -45,6 +56,7 @@ export class Mirror {
         rowId,
         fields: new Set<string>(),
         stored: new Set<string>(),
+        rendered: new Map<string, Value | undefined>(),
       };
       rows.set(key, held);
       return held;
@@ -54,6 +66,7 @@ export class Mirror {
       const held = row(at.table, at.rowId);
       held.fields.add(at.field);
       held.stored.add(at.field);
+      if ("rendered" in at) held.rendered.set(at.field, at.rendered);
     }
     // An inserted row's fields all sync under the lineage its insert gave them, written or not.
     for (const at of inserted) {
@@ -83,7 +96,7 @@ export class Mirror {
       const patch: Record<string, Value> = {};
       const rendered = values.get(key) ?? {};
       for (const field of at.stored) {
-        const value = rendered[field];
+        const value = at.rendered.has(field) ? at.rendered.get(field) : rendered[field];
         if (value !== undefined) patch[field] = value;
       }
       patch[SYNC_FIELD] = this.#sync(decodeSync(current[SYNC_FIELD]), at, synced.get(key));
@@ -92,11 +105,17 @@ export class Mirror {
     }
   }
 
-  /** The rendered value of each field a row's groups moved, read in bounded batches. */
+  /**
+   * The rendered value of each field a row's groups moved that its write did not read back, read
+   * in bounded batches.
+   */
   async #render(reached: readonly Row[]): Promise<Map<string, Record<string, Value>>> {
     const values = new Map<string, Record<string, Value>>();
-    const stored = reached.filter((at) => at.stored.size > 0);
-    for (const batch of Mirror.#batches(stored, (at) => at.stored.size)) {
+    const unread = reached.flatMap((at) => {
+      const stored = new Set([...at.stored].filter((field) => !at.rendered.has(field)));
+      return stored.size === 0 ? [] : [{ ...at, stored }];
+    });
+    for (const batch of Mirror.#batches(unread, (at) => at.stored.size)) {
       const rendered = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
         rows: batch.map(({ table, rowId, stored: fields }) => ({
           table,

@@ -124,6 +124,23 @@ export const previewRequestValidator = v.object({
 /** The group a hosted edit authored, for the schema only the application holds. */
 export const editedValidator = v.object({ update: v.bytes() });
 
+/**
+ * A hosted mutation's write of a document or a rich text: the value it wrote, in lineage ids, the
+ * shape the field renders in, and for a document the nested kinds its projection declares.
+ */
+export const writeRequestValidator = v.object({
+  ...writerRequestValidator.fields,
+  value: v.any(),
+  shape: v.optional(v.any()),
+  document: v.optional(v.any()),
+});
+
+/** The group a write authored and the field's value with it; neither when it changed nothing. */
+export const writtenValidator = v.object({
+  update: v.optional(v.bytes()),
+  value: v.optional(v.any()),
+});
+
 /** A text container of a field (`null` for its root) and the index a read locates in it. */
 export const locateRequestValidator = v.object({
   ...writerRequestValidator.fields,

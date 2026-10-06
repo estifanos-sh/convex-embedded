@@ -16,6 +16,7 @@ import { Order, Unindexable } from "./order";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { hostedError } from "../../lib/error";
 import { inadmissible } from "../../merge/inadmissible";
+import { Live, type LivePage } from "./live";
 
 /** One frame placed: the height its witness resolved to and the context it rebuilt. */
 export interface Placement {
@@ -53,7 +54,11 @@ export interface ArenaPage {
 export interface ArenaFold {
   readonly root: ArenaRoot;
   readonly pages: ArenaPage[];
-  readonly removed: Id<"arenaPages">[];
+  readonly removed: {
+    readonly tree: ArenaTree;
+    readonly position: string;
+    readonly id: Id<"arenaPages">;
+  }[];
 }
 
 const DIGITS = /^(0|[1-9][0-9]*)$/;
@@ -81,7 +86,10 @@ const identity = (id: string) => {
  */
 
 export class Arena<Ctx extends QueryCtx = QueryCtx> {
-  constructor(private readonly ctx: Ctx) {}
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly live = new Live(),
+  ) {}
 
   /**
    * The placement `frame` would take on the field, unplaced: its witness rebuilt against the rows
@@ -615,9 +623,16 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return async (ranges) => {
       const pages = new Map<string, ArrayBuffer>();
       for (const span of ranges) {
-        for (const page of await this.#range(fieldId, tree, span).collect()) {
-          pages.set(page.position, page.bytes);
-          rows.set(page.position, page._id);
+        let held = this.live.held(fieldId, tree, span);
+        if (held === undefined) {
+          held = (await this.#range(fieldId, tree, span).collect()).map(
+            (page): [string, LivePage] => [page.position, { bytes: page.bytes, id: page._id }],
+          );
+          this.live.read(fieldId, tree, span, held);
+        }
+        for (const [position, page] of held) {
+          pages.set(position, page.bytes);
+          rows.set(position, page.id);
         }
       }
       return pages;
@@ -705,7 +720,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         nodes,
       );
       const pages: ArenaPage[] = [];
-      const removed: Id<"arenaPages">[] = [];
+      const removed: ArenaFold["removed"] = [];
       const page = (tree: ArenaTree, position: string, bytes: Uint8Array | ArrayBuffer) => {
         const id = (tree === "root" ? causalRow?._id : rows[tree].get(position)) ?? undefined;
         pages.push({
@@ -719,7 +734,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       for (const position of values.update.removed) {
         const id = rows.values.get(position);
         if (id === undefined) throw new Finding(`arena page ${position} is missing`);
-        removed.push(id);
+        removed.push({ tree: "values", position, id });
       }
       for (const [position, bytes] of values.order) page("order", position, bytes);
       const causal = Arena.causal(clock);
@@ -750,16 +765,20 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     arena: ArenaFold,
   ): Promise<ArenaRoot> {
     const now = this.ctx.db.vars.commitTs;
-    for (const id of arena.removed) await this.ctx.db.patch("arenaPages", id, { until: now });
+    for (const { tree, position, id } of arena.removed) {
+      await this.ctx.db.patch("arenaPages", id, { until: now });
+      this.live.write(field._id, tree, position, undefined);
+    }
     for (const page of arena.pages) {
       if (page.id !== undefined) await this.ctx.db.patch("arenaPages", page.id, { until: now });
-      await this.ctx.db.insert("arenaPages", {
+      const id = await this.ctx.db.insert("arenaPages", {
         fieldId: field._id,
         tree: page.tree,
         position: page.position,
         bytes: page.bytes,
         since: now,
       });
+      this.live.write(field._id, page.tree, page.position, { bytes: page.bytes, id });
     }
     return arena.root;
   }

@@ -500,6 +500,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         }>,
         Name
       >;
+      write: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          document?: any;
+          field: string;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          shape?: any;
+          table: string;
+          value: any;
+        },
+        { update?: ArrayBuffer; value?: any },
+        Name
+      >;
       writer: FunctionReference<
         "query",
         "internal",

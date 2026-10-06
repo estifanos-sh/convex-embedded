@@ -99,16 +99,20 @@ export class View {
     this.order = new Order(this.values, order);
   }
 
-  static async open(ctx: QueryCtx, field: Doc<"fields">, given?: Tail): Promise<View | undefined> {
+  static async open(
+    ctx: QueryCtx,
+    field: Doc<"fields">,
+    given?: Tail,
+    arenas = new Arena(ctx),
+  ): Promise<View | undefined> {
     let tail: Tail;
     try {
-      tail = given ?? (await new Fields(ctx).tail(field));
+      tail = given ?? (await new Fields(ctx, arenas).tail(field));
     } catch (error) {
       if (error instanceof Refusal) return undefined;
       throw error;
     }
     const stood = tail.stood?.root ?? tail.checkpoint?.arena;
-    const arenas = new Arena(ctx);
     const nodes = new Nodes(ctx, field, new Paths());
     const placed = await View.#answer(() => arenas.placements(field, tail.frames, nodes, tail));
     if (placed === undefined) return undefined;

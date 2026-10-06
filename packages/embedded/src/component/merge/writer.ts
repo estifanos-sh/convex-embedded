@@ -29,8 +29,11 @@ type At = { table: string; rowId: string; field: string; kind: MergeKind };
 export class Writer {
   readonly #fields: Fields;
 
-  constructor(private readonly ctx: QueryCtx) {
-    this.#fields = new Fields(ctx);
+  constructor(
+    private readonly ctx: QueryCtx,
+    private readonly arena = new Arena(ctx),
+  ) {
+    this.#fields = new Fields(ctx, arena);
   }
 
   /** The group the writer authors next, and the field its identities name. */
@@ -57,7 +60,7 @@ export class Writer {
     ) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A located container is not the field's.");
     }
-    const found = await new Walk(this.ctx, next.found, next.tail).locate(
+    const found = await new Walk(this.ctx, next.found, next.tail, this.arena).locate(
       named === undefined ? ROOT : operationText(named.raw),
       index,
     );
@@ -82,7 +85,7 @@ export class Writer {
       group,
       rootKind(at.kind),
       { lineage: next.lineage },
-      new Walk(this.ctx, next.found, next.tail),
+      new Walk(this.ctx, next.found, next.tail, this.arena),
     );
     const frame = FieldEngine.frame(
       next.clock,
@@ -107,7 +110,7 @@ export class Writer {
       | { readonly plan: string; readonly group: ArrayBuffer }
       | { readonly update: ArrayBuffer; readonly operations: number },
   ): Promise<unknown> {
-    const materialize = new Materialize(this.ctx);
+    const materialize = new Materialize(this.ctx, this.arena);
     if ("plan" in source) {
       const { next, frame } = await this.author(at, source.plan, new Uint8Array(source.group));
       return await materialize.preview(next.found, at.kind, frame);
@@ -165,11 +168,11 @@ export class Writer {
       };
     }
     const seen =
-      frame === undefined
-        ? await this.#fields.tail(found)
-        : await new Arena(this.ctx).cut(found, frame);
+      frame === undefined ? await this.#fields.tail(found) : await this.arena.cut(found, frame);
     if (seen === undefined) {
-      const [read] = await new Materialize(this.ctx).read([{ ...at, fields: [at.field] }]);
+      const [read] = await new Materialize(this.ctx, this.arena).read([
+        { ...at, fields: [at.field] },
+      ]);
       const values: unknown = read?.values;
       const value =
         typeof values === "object" && values !== null && at.field in values
@@ -177,13 +180,15 @@ export class Writer {
           : null;
       return { value, scalars: indexes.map(() => null), stale: true };
     }
-    const structure = await (await View.open(this.ctx, found, seen))?.structured(rootKind(at.kind));
+    const structure = await (
+      await View.open(this.ctx, found, seen, this.arena)
+    )?.structured(rootKind(at.kind));
     if (structure === undefined)
       throw hostedError(
         "EMBEDDED_INVARIANT",
         "A field's arena cannot render the cut a replay stands on.",
       );
-    const walk = new Walk(this.ctx, found, seen);
+    const walk = new Walk(this.ctx, found, seen, this.arena);
     const scalars = await Promise.all(
       indexes.map(async (index) => {
         const located = await walk.locate(ROOT, index);

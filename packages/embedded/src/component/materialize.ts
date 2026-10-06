@@ -31,8 +31,11 @@ interface Extra {
 export class Materialize {
   readonly #fields: Fields;
 
-  constructor(private readonly ctx: QueryCtx) {
-    this.#fields = new Fields(ctx);
+  constructor(
+    private readonly ctx: QueryCtx,
+    private readonly arena = new Arena(ctx),
+  ) {
+    this.#fields = new Fields(ctx, arena);
   }
 
   /**
@@ -44,13 +47,13 @@ export class Materialize {
     const tail = extra === undefined ? undefined : await this.#extended(field, extra);
     // A projection renders a text's characters; its marks are the view's.
     if (field.kind === "text" && !rich(shape)) {
-      const projection = await Projection.open(this.ctx, field, tail);
+      const projection = await Projection.open(this.ctx, field, tail, this.arena);
       const value = await projection?.value();
       if (projection !== undefined && value !== undefined) {
         return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
       }
     }
-    const view = await View.open(this.ctx, field, tail);
+    const view = await View.open(this.ctx, field, tail, this.arena);
     const value = await view?.value(rootKind(field.kind), shape);
     if (view === undefined || value === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A field's arena cannot render its value.");
@@ -68,7 +71,7 @@ export class Materialize {
     const frames = [...tail.frames];
     for (const frame of extra.frames) {
       let placed: { readonly height: bigint; readonly context: Context } | undefined;
-      if (extra.placed === undefined) placed = await new Arena(this.ctx).resolved(field, frame);
+      if (extra.placed === undefined) placed = await this.arena.resolved(field, frame);
       else placed = extra.placed.find(({ groupId }) => groupId === frame.group.id);
       if (placed === undefined) continue;
       heights.set(frame.group.id, placed.height);

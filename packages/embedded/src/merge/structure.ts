@@ -3,6 +3,7 @@ import type { LocatedScalar } from "./editor";
 import { decodeScalarText, itemId, operationText, ROOT } from "./frame";
 import type { Base, BaseElement, BaseNode } from "./nested";
 import type { ContainerKind } from "./operation";
+import { record } from "../lib/record";
 import { Token, type Scope } from "./token";
 
 type Ref<K extends ContainerKind = ContainerKind> = ContainerRef<unknown, K>;
@@ -19,6 +20,15 @@ export class Structure implements Base {
     private readonly placements: Readonly<Record<string, string>>,
     private readonly scope: Scope,
   ) {}
+
+  /** The structure a field's cut carries, under `scope`: its table and each element's placement. */
+  static decode(this: void, structure: unknown, scope: Scope): Structure {
+    const carried = record(structure);
+    const placements: Record<string, string> = {};
+    for (const [element, placement] of Object.entries(record(carried?.["placements"]) ?? {}))
+      if (typeof placement === "string") placements[element] = placement;
+    return new Structure(record(carried?.["table"]) ?? {}, placements, scope);
+  }
 
   containers(target: Ref<"map"> | null): Promise<ReadonlyMap<string, Ref>> {
     const found = new Map<string, Ref>();

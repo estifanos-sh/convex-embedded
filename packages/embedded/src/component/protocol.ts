@@ -10,6 +10,8 @@ import {
   editRequestValidator,
   previewRequestValidator,
   editedValidator,
+  writeRequestValidator,
+  writtenValidator,
   locateRequestValidator,
   locatedValidator,
   cutRequestValidator,
@@ -89,6 +91,12 @@ export const edit = mutation({
   args: editRequestValidator.fields,
   returns: editedValidator,
   handler: (ctx, args) => new Commit(ctx).edit(args),
+});
+
+export const write = mutation({
+  args: writeRequestValidator.fields,
+  returns: writtenValidator,
+  handler: (ctx, args) => new Commit(ctx).write(args),
 });
 
 export const hold = internalMutation({
