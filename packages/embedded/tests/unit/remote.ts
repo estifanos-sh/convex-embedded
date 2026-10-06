@@ -1,6 +1,6 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { commitSpan, withRemote, workerPage } from "../testkit/runtime";
+import { commitSpan, until, withRemote, workerPage } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import { Change } from "../../src/runtime/change";
@@ -282,6 +282,57 @@ describe("remote transport over a real websocket", () => {
 
   // The fake never fired `onclose` at all, so a server-initiated drop and the reconnect after it
   // were both unreachable from this file.
+  /**
+   * Law: an upload ends by its answer or by its socket going, never by how long it takes: its
+   * request carries no deadline, and it is aborted as a replication failure exactly when the
+   * socket it rode beside goes, whichever way it goes.
+   */
+  test("an upload is aborted by its socket's end and by nothing else", async () => {
+    await hegel.testAsync(async (tc) => {
+      const how = tc.draw(gs.sampledFrom(["server", "close", "answer"] as const));
+      await withScriptedSocketServer(async (server) => {
+        let signal: AbortSignal | undefined;
+        let answer: (response: Response) => void = () => undefined;
+        vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+          signal = init.signal ?? undefined;
+          return new Promise<Response>((resolve, reject) => {
+            answer = resolve;
+            init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          });
+        });
+        try {
+          const ingress = new RecordingIngress();
+          const transport = createTestTransport(ingress);
+          await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
+          const connection = await server.connection(0);
+          const upload = transport.upload({
+            bytes: new Uint8Array([1]),
+            localStorageId: "_storage|1",
+            sha256: "",
+            size: 1,
+            uploadUrl: "http://u",
+          });
+          await until(() => signal !== undefined);
+          expect(signal?.aborted, "no deadline aborts an upload").toBe(false);
+          if (how === "answer") {
+            answer(new Response(JSON.stringify({ storageId: "kg2" }), { status: 200 }));
+            await expect(upload).resolves.toEqual({ storageId: "kg2" });
+            await transport.close();
+            return;
+          }
+          if (how === "server") {
+            connection.terminate(4_100, "deployment restarted");
+            await ingress.settled(1);
+          } else await transport.close();
+          expect(signal?.aborted, "the socket's end aborts the upload").toBe(true);
+          await expect(upload).rejects.toMatchObject({ code: "EMBEDDED_REPLICATION" });
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
+    }, settings(6));
+  });
+
   test("recovers a working connection after the server drops it", async () => {
     await withScriptedSocketServer(async (server) => {
       const ingress = new RecordingIngress();

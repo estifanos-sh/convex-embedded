@@ -25,6 +25,11 @@ export class SocketTransport implements RemoteTransportHost {
   private pending?: (error: Error) => void;
   private wakeTimer?: ReturnType<typeof setTimeout>;
   private tail: Promise<void> = Promise.resolve();
+  /**
+   * Aborts the uploads in flight when the socket they ride beside goes: an upload ends by its
+   * answer or that event, never by how long it takes, so a large file on a slow link still lands.
+   */
+  private uploads = new AbortController();
 
   constructor(
     private readonly ingress: SocketIngress,
@@ -68,6 +73,7 @@ export class SocketTransport implements RemoteTransportHost {
       const gone = (reason: string) => {
         if (this.socket !== socket) return;
         this.socket = undefined;
+        this.abort(new EmbeddedError("EMBEDDED_REPLICATION", reason));
         if (this.pending !== undefined)
           this.pending(new EmbeddedError("EMBEDDED_REPLICATION", reason));
         else this.deliver(() => this.ingress.closed(reason));
@@ -144,7 +150,7 @@ export class SocketTransport implements RemoteTransportHost {
       body,
       headers: contentType === undefined ? undefined : { "content-type": contentType },
       method: "POST",
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: this.uploads.signal,
     });
     const reply = await response.text();
     if (!response.ok) {
@@ -177,10 +183,16 @@ export class SocketTransport implements RemoteTransportHost {
   }
 
   /** Lets go of the held socket without reporting it, settling a connect awaiting it with `error`. */
+  private abort(error: Error): void {
+    this.uploads.abort(error);
+    this.uploads = new AbortController();
+  }
+
   private drop(error: Error, code?: number, reason?: string): void {
     const socket = this.socket;
     this.socket = undefined;
     this.pending?.(error);
+    this.abort(error);
     if (socket === undefined) return;
     socket.onopen = null;
     socket.onclose = null;

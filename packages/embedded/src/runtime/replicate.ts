@@ -1,4 +1,5 @@
 import { errorMessage } from "../lib/error";
+import { Backoff } from "../lib/backoff";
 import { getTimerTime } from "../lib/time";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
 import {
@@ -11,7 +12,7 @@ import type { Attributes, Live, Trace } from "./trace";
 import type { RemoteSurface, RemoteTick } from "../storage/types";
 
 export const REMOTE_REPLICATE_ERROR_DELAY_MS = 5_000;
-const REMOTE_REPLICATE_ERROR_MAX_DELAY_MS = 60_000;
+const REPLICATE_BACKOFF = new Backoff(REMOTE_REPLICATE_ERROR_DELAY_MS, 60_000);
 
 interface ReplicationOptions {
   paused?: () => boolean;
@@ -176,10 +177,7 @@ export class Replication {
   }
 
   private backoff(): number {
-    return Math.min(
-      REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (this.errors - 1),
-      REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
-    );
+    return REPLICATE_BACKOFF.wait(this.errors - 1);
   }
 
   private run(): void {

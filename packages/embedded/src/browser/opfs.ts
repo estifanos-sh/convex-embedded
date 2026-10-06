@@ -1,4 +1,5 @@
 import { EmbeddedError, EmbeddedInvariantError } from "../lib/error";
+import { Backoff } from "../lib/backoff";
 import { record } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import type { Attributes } from "../runtime/trace";
@@ -33,9 +34,7 @@ declare const navigator:
 declare const DedicatedWorkerGlobalScope: undefined | (new () => unknown);
 declare const self: unknown;
 
-const ACCESS_HANDLE_RETRY_BASE_MS = 10;
-const ACCESS_HANDLE_RETRY_MAX_MS = 250;
-const ACCESS_HANDLE_RETRY_BUDGET_MS = 5_000;
+const ACCESS_HANDLE_BACKOFF = new Backoff(10, 250);
 /**
  * Every file either store artifact keeps beside its storage path: the SQL database's log and
  * shared memory, or the log-structured engine's pool. A reset removes all of them, whichever
@@ -72,7 +71,6 @@ export class Opfs {
   private nextHandle = 0;
   private readonly byHandle = new Map<number, SyncAccessHandle>();
   private readonly byPath = new Map<string, { handle: number; sync: SyncAccessHandle }>();
-  private deadline: number | undefined;
 
   constructor(
     /** Where a degraded acquisition is reported; the runtime that takes this root sets it. */
@@ -144,7 +142,6 @@ export class Opfs {
     for (const sync of this.byHandle.values()) closeQuietly(sync);
     this.byPath.clear();
     this.byHandle.clear();
-    this.deadline = undefined;
   }
 
   /** The `env` imports the WASM store reaches this root through; a failed call answers -1. */
@@ -193,8 +190,7 @@ export class Opfs {
 
   private async sync(path: string): Promise<SyncAccessHandle> {
     const root = await this.root();
-    this.deadline ??= getTimerTime() + ACCESS_HANDLE_RETRY_BUDGET_MS;
-    return await this.acquire(root, path, this.deadline);
+    return await this.acquire(root, path);
   }
 
   private hold(path: string, sync: SyncAccessHandle): SyncAccessHandle {
@@ -233,11 +229,12 @@ export class Opfs {
     return sync;
   }
 
-  private async acquire(
-    root: DirectoryHandle,
-    path: string,
-    deadline: number,
-  ): Promise<SyncAccessHandle> {
+  /**
+   * Takes the file's exclusive handle, retrying a refusal another context's hold or a reclaim
+   * explains, each wait twice the last up to a cap, until it is granted: the holder letting go is
+   * what ends the wait, never how long it took.
+   */
+  private async acquire(root: DirectoryHandle, path: string): Promise<SyncAccessHandle> {
     const startedAt = getTimerTime();
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -252,18 +249,7 @@ export class Opfs {
         return sync;
       } catch (error) {
         if (!RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
-        if (getTimerTime() >= deadline) {
-          throw new EmbeddedError(
-            "EMBEDDED_STORAGE",
-            "ConvexEmbeddedClient browser storage could not acquire OPFS. Close or reload other contexts using this embedded database, then try again.",
-            { cause: error },
-          );
-        }
-        const delay = Math.min(
-          Math.max(0, deadline - getTimerTime()),
-          ACCESS_HANDLE_RETRY_MAX_MS,
-          ACCESS_HANDLE_RETRY_BASE_MS * 2 ** attempt,
-        );
+        const delay = ACCESS_HANDLE_BACKOFF.wait(attempt);
         this.debug?.("degraded", {
           kind: "opfs-acquire-retry",
           attempt,

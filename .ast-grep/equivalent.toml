@@ -117,3 +117,10 @@ file = "packages/embedded/src/runtime/watch.ts"
 rule = "if-true"
 line = "if (subscriber.onError) callSafely(() => subscriber.onError?.(error));"
 reason = "the call is optional-chained, so making it unconditional calls nothing for a subscriber with no onError"
+
+[[equivalent]]
+file = "packages/embedded/src/browser/remote.ts"
+rule = "number-down"
+line = "const delayMs = immediate ? 0 : START_BACKOFF.wait(attempt - 1);"
+match = "0"
+reason = "a timer's delay below zero is clamped to zero, so an immediate retry is scheduled the same"

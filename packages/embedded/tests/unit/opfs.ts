@@ -1,7 +1,10 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 
 import { Opfs, type DirectoryHandle, type OpfsDebug } from "../../src/browser/opfs";
 import { storageFault } from "../../src/browser/runtime";
+import { settings } from "../testkit/merge/history";
 import { forged } from "../testkit/value";
 
 describe("OPFS ownership", () => {
@@ -210,27 +213,41 @@ describe("OPFS ownership", () => {
     opfs.close();
   });
 
-  test("a store file that stays unreachable fails the open, never as unavailable storage", async () => {
-    vi.useFakeTimers();
-    try {
-      const opfs = new Opfs(undefined, async () => ({
-        getFileHandle: async () => {
-          throw new DOMException("transient", "UnknownError");
-        },
-      }));
-      const opened = opfs.database("documents.db", ["", "-1"]).then(
-        () => undefined,
-        (error: unknown) => error,
+  /**
+   * Law: an access handle another context holds, or one being reclaimed, is waited for until it
+   * is granted, however many refusals and however long that takes: the holder letting go ends the
+   * wait, and elapsed time never fails the open.
+   */
+  test("a refused access handle is waited for until it is granted, however long that takes", async () => {
+    await hegel.testAsync(async (tc) => {
+      const refusals = tc.draw(gs.integers({ minValue: 0, maxValue: 120 }));
+      const type = tc.draw(
+        gs.sampledFrom(["NoModificationAllowedError", "InvalidStateError", "UnknownError"]),
       );
-      await vi.runAllTimersAsync();
-      const error = await opened;
-
-      expect(error).toBeInstanceOf(Error);
-      expect(storageFault(error)).toBeUndefined();
-      expect(opfs.file("documents.db")).toBeUndefined();
-    } finally {
-      vi.useRealTimers();
-    }
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        const database = accessHandle();
+        let attempts = 0;
+        const opfs = directory({
+          "documents.db": async () => {
+            attempts += 1;
+            if (attempts <= refusals) throw new DOMException("held", type);
+            return database.handle;
+          },
+        });
+        let outcome: unknown = "pending";
+        void opfs.open("documents.db").then(
+          () => (outcome = "opened"),
+          (error: unknown) => (outcome = error),
+        );
+        while (outcome === "pending") await vi.advanceTimersToNextTimerAsync();
+        expect(outcome).toBe("opened");
+        expect(attempts).toBe(refusals + 1);
+        opfs.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }, settings(30));
   });
 
   test("does not retry a deterministic quota failure", async () => {

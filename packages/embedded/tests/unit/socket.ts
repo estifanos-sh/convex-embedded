@@ -1,8 +1,11 @@
-import { describe, expect, test } from "vitest";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { describe, expect, test, vi } from "vitest";
 
 import { Host } from "../../src/storage/host";
 import { SocketTransport, type SocketIngress } from "../../src/storage/socket";
 import { RecordingIngress } from "../testkit/ingress";
+import { settings } from "../testkit/merge/history";
 import { withScriptedSocketServer } from "../testkit/socket";
 
 /** The recording ingress behind a bridge's asynchronous calls, the first frame answered last. */
@@ -120,6 +123,58 @@ describe("SocketTransport", () => {
     await expect(recorded.settled(1)).resolves.toEqual([{ kind: "wake" }]);
     transport.armWake({ delayMs: 60_000 });
     await transport.close();
+  });
+
+  /**
+   * Law: an upload ends by its answer or by its socket going, never by how long it takes. However
+   * far past the operation timeout its answer comes, it lands; a socket that goes first ends it as
+   * a replication failure, which the upload lane releases for a later turn.
+   */
+  test("an upload ends by its answer or its socket's end, however long it takes", async () => {
+    await hegel.testAsync(async (tc) => {
+      const operationTimeoutMs = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+      const how = tc.draw(gs.sampledFrom(["answer", "close", "server"] as const));
+      let signal: AbortSignal | undefined;
+      let answer: (response: Response) => void = () => undefined;
+      vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+        signal = init.signal ?? undefined;
+        return new Promise<Response>((resolve, reject) => {
+          answer = resolve;
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        });
+      });
+      try {
+        const recorded = new RecordingIngress();
+        if (how === "server") {
+          await withScriptedSocketServer(async (server) => {
+            const transport = new SocketTransport(new SlowIngress(recorded), {});
+            await transport.connect({
+              url: server.url,
+              convexClientHeader: "convex-embedded-test",
+            });
+            const connection = await server.connection(0);
+            const upload = transport.upload({ bytes: new Uint8Array([1]), uploadUrl: "http://u" });
+            connection.terminate(4_100, "deployment restarted");
+            await recorded.settled(1);
+            await expect(upload).rejects.toMatchObject({ code: "EMBEDDED_REPLICATION" });
+          });
+          return;
+        }
+        const transport = new SocketTransport(new SlowIngress(recorded), { operationTimeoutMs });
+        const upload = transport.upload({ bytes: new Uint8Array([1]), uploadUrl: "http://u" });
+        await new Promise((resolve) => setTimeout(resolve, 10 * operationTimeoutMs));
+        expect(signal?.aborted, "no deadline aborts an upload").toBe(false);
+        if (how === "answer") {
+          answer(new Response(JSON.stringify({ storageId: "kg2" }), { status: 200 }));
+          await expect(upload).resolves.toEqual({ storageId: "kg2" });
+        } else {
+          await transport.close();
+          await expect(upload).rejects.toMatchObject({ code: "EMBEDDED_REPLICATION" });
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }, settings(12));
   });
 
   test("a send without an open socket is a replication failure", async () => {

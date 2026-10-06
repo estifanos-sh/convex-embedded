@@ -16,6 +16,7 @@ import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { Leader } from "../../src/browser/coordinator/leader";
 import type { WorkerResponse } from "../../src/browser/protocol";
+import type { WorkerRemote } from "../../src/browser/remote";
 import type { Worker } from "../../src/browser/runtime";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { forged } from "../testkit/value";
@@ -729,6 +730,61 @@ describe("stale-generation start continuation", () => {
 
     expect(calls).not.toContain("close");
     expect(state.remote.retrying).toBe(false);
+  });
+
+  /**
+   * Law: a start that keeps failing is tried again after the base wait doubled for each failure
+   * before it, capped, and nothing else decides when: the waits between drawn runs of failed
+   * starts are 0.5 s, 1 s, 2 s and so on up to 30 s.
+   */
+  test("failed starts are retried after waits that double from the base up to the cap", async () => {
+    await hegel.testAsync(async (tc) => {
+      const failures = tc.draw(gs.integers({ minValue: 2, maxValue: 9 }));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+      try {
+        const calls: string[] = [];
+        const starts: number[] = [];
+        const refused = Promise.reject(new Error("network unavailable"));
+        refused.catch(() => undefined);
+        const state = remoteStartState(calls, refused);
+        const start = state.store.remote?.start;
+        if (state.store.remote !== undefined && start !== undefined)
+          state.store.remote.start = async (...args) => {
+            starts.push(Date.now());
+            return await start(...args);
+          };
+        const remote: WorkerRemote = state.remote;
+        await remote.ensure(remoteOptions, () => undefined);
+        while (starts.length < failures) await vi.advanceTimersToNextTimerAsync();
+        const waits = starts.slice(1).map((at, index) => at - (starts[index] ?? at));
+        expect(waits).toEqual(waits.map((_, index) => Math.min(30_000, 500 * 2 ** index)));
+        await remote.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }, settings(10));
+  });
+
+  test("a start that fails after the network came back is tried again at once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    try {
+      const calls: string[] = [];
+      const gate = Promise.withResolvers<void>();
+      gate.promise.catch(() => undefined);
+      const state = remoteStartState(calls, gate.promise);
+      const remote: WorkerRemote = state.remote;
+      const ready = remote.ensure(remoteOptions, () => undefined);
+      remote.network.write(false);
+      remote.network.write(true);
+      gate.reject(new Error("network unavailable"));
+      await ready;
+      const before = calls.filter((call) => call === "start").length;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.filter((call) => call === "start").length).toBe(before + 1);
+      await remote.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("a retryable startup failure reports connecting backoff instead of terminal error", async () => {

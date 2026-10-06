@@ -1,4 +1,5 @@
 import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
+import { Backoff } from "../lib/backoff";
 import { connectionError } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
 import { Trace } from "../runtime/trace";
@@ -32,6 +33,7 @@ import type { Worker } from "./runtime";
 
 const INPUT_ERROR = "websocket transport input limit exceeded";
 const START_DELAY_MS = 500;
+const START_BACKOFF = new Backoff(START_DELAY_MS, 30_000);
 
 /**
  * The one socket lifecycle. `idle` holds no socket; `connect` holds one that has not opened and
@@ -102,6 +104,11 @@ export class WorkerRemote {
   /** Whether the loop's last turn failed and it now waits out the backoff before the next. */
   private backoff = false;
   private wakeTimer?: ReturnType<typeof setTimeout>;
+  /**
+   * Aborts the uploads in flight when the socket goes: an upload ends by its answer or that event,
+   * never by how long it takes, so a large file on a slow link still lands.
+   */
+  private uploads = new AbortController();
   private startImmediate = false;
   private startAttempt = 0;
   private startTimer?: ReturnType<typeof setTimeout>;
@@ -371,9 +378,7 @@ export class WorkerRemote {
     const attempt = ++this.startAttempt;
     const immediate = this.startImmediate;
     this.startImmediate = false;
-    const delayMs = immediate
-      ? 0
-      : Math.min(30_000, START_DELAY_MS * 2 ** Math.min(attempt - 1, 6));
+    const delayMs = immediate ? 0 : START_BACKOFF.wait(attempt - 1);
     this.startTimer = setTimeout(() => {
       this.startTimer = undefined;
       void this.ensure(attached.init, attached.post);
@@ -571,6 +576,8 @@ export class WorkerRemote {
   private gone(socket: WebSocket, error: Error): void {
     const previous = this.socket;
     if (previous.kind === "idle" || previous.socket !== socket) return;
+    this.uploads.abort(error);
+    this.uploads = new AbortController();
     this.socket =
       previous.kind === "invalidated" ? { kind: "invalidated", refused: false } : { kind: "idle" };
     if (previous.kind === "connect") previous.reject(error);
@@ -632,7 +639,7 @@ export class WorkerRemote {
       body: blob,
       headers: contentType ? { "content-type": contentType } : undefined,
       method: "POST",
-      signal: AbortSignal.timeout(60_000),
+      signal: this.uploads.signal,
     });
     const body = await response.text();
     this.host.recovery?.active();
