@@ -486,6 +486,8 @@ pub struct WriteBatch {
     pub data_only_ids: Vec<RowKey>,
     pub id_mappings: Vec<IdMapping>,
     pub schedules: Vec<super::ScheduledJob>,
+    /// The scheduled job this batch is the mutation of, completed in the batch's own commit.
+    pub completes: Option<super::JobCompletion>,
     /// Payload ordinals whose encoded document/column values require commit timestamp resolution.
     pub commit_ts_doc_writes: Vec<usize>,
 }
@@ -512,6 +514,8 @@ impl<'de> Deserialize<'de> for WriteBatch {
             id_mappings: Vec<IdMapping>,
             #[serde(default)]
             schedules: Vec<super::ScheduledJob>,
+            #[serde(default)]
+            completes: Option<super::JobCompletion>,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -531,6 +535,7 @@ impl<'de> Deserialize<'de> for WriteBatch {
             data_only_ids: wire.data_only_ids,
             id_mappings: wire.id_mappings,
             schedules: wire.schedules,
+            completes: wire.completes,
         })
     }
 }

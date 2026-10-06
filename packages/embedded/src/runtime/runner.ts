@@ -402,8 +402,14 @@ export class LocalRunner implements Runner {
   private calls(scope: RuntimeScope, options: RunOptions): RuntimeCalls {
     return {
       kind: (ref) => this.kind(ref),
-      mutation: (ref, args = {}) =>
-        this.core.queue(() => this.mutations.run(ref, args, { ...options, scope })),
+      mutation: (ref, args = {}, job) =>
+        this.core.queue(() =>
+          this.mutations.run(ref, args, {
+            ...options,
+            scope,
+            ...(job === undefined ? {} : { job }),
+          }),
+        ),
       query: (ref, args = {}) => this.queries.run(ref, args, { ...options, scope }),
     };
   }

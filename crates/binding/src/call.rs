@@ -878,6 +878,7 @@ pub struct WriteBatch {
     pub data_only_ids: Vec<RowRef>,
     pub id_mappings: Vec<IdMapping>,
     pub schedules: Vec<ScheduledJob>,
+    pub completes: Option<JobCompletion>,
 }
 
 impl WriteBatch {
@@ -906,6 +907,9 @@ impl WriteBatch {
         out.list(&self.schedules, &mut |out, v0| {
             v0.encode(out);
         });
+        out.option(self.completes.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -918,6 +922,7 @@ impl WriteBatch {
             data_only_ids: input.list(&mut |input| RowRef::decode(input))?,
             id_mappings: input.list(&mut |input| IdMapping::decode(input))?,
             schedules: input.list(&mut |input| ScheduledJob::decode(input))?,
+            completes: input.option(&mut |input| JobCompletion::decode(input))?,
         })
     }
 
@@ -934,6 +939,35 @@ impl WriteBatch {
             schedules: (0..tc.draw(count()))
                 .map(|_| ScheduledJob::draw(tc))
                 .collect(),
+            completes: tc.draw(gs::booleans()).then(|| JobCompletion::draw(tc)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobCompletion {
+    pub job_id: String,
+    pub now_ms: i64,
+}
+
+impl JobCompletion {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.job_id);
+        out.i64(self.now_ms);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            job_id: input.str()?,
+            now_ms: input.i64()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            job_id: tc.draw(gs::text().max_size(12)),
+            now_ms: tc.draw(gs::integers::<i64>()),
         }
     }
 }
@@ -6067,6 +6101,7 @@ macro_rules! types {
             ScheduledState,
             ScheduledJob,
             WriteBatch,
+            JobCompletion,
             Source,
             CommitOptions,
             ChangeOp,

@@ -247,6 +247,7 @@ pub(crate) fn doc_writes(rows: Vec<DocWrite>) -> WriteBatch {
         deletes: vec![],
         fresh_ids: vec![],
         data_only_ids: vec![],
+        completes: None,
         commit_ts_doc_writes: vec![],
         id_mappings: vec![],
         schedules: vec![],

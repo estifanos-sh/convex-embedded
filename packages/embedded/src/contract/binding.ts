@@ -133,8 +133,10 @@ export const BINDING_DECLARATION = {
         dataOnlyIds: "RowRef[]",
         idMappings: "IdMapping[]",
         schedules: "ScheduledJob[]",
+        completes: "JobCompletion?",
       },
     },
+    JobCompletion: { fields: { jobId: "str", nowMs: "i64" } },
     Source: { values: ["local", "remote", "device"] },
     CommitOptions: {
       fields: {

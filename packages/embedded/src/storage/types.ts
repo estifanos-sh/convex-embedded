@@ -100,7 +100,14 @@ export interface WriteBatch {
   dataOnlyIds?: DeleteIn[];
   idMappings?: IdMapping[];
   schedules?: ScheduledJob[];
+  /** The scheduled job this batch is the mutation of, completed in the batch's own commit. */
+  completes?: JobCompletion;
   pendingCommitTs?: boolean;
+}
+
+export interface JobCompletion {
+  jobId: string;
+  nowMs: number;
 }
 
 type CommitChanges = { changes: "include" | "omit" };

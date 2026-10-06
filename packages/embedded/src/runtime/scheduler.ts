@@ -224,9 +224,9 @@ export class Pump {
           throw new EmbeddedInvariantError("scheduled job arguments must be an object");
         if (job.kind !== "mutation")
           throw new EmbeddedUnsupportedError("scheduled actions run on the deployment");
-        await calls.mutation(job.name, args);
-        const completed = await schedule.complete(job.jobId, core.now());
-        if (completed) jobSpan(core.trace);
+        // The run's own commit completes the job, so a crash leaves it unrun or complete.
+        await calls.mutation(job.name, args, job.jobId);
+        jobSpan(core.trace);
       } catch {
         const failed = await schedule.fail(job.jobId, core.now());
         if (failed) jobSpan(core.trace);

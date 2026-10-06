@@ -7,7 +7,8 @@ import { EmbeddedInvalidArgumentError } from "../lib/error";
 
 export interface RuntimeCalls {
   kind(ref: FunctionReference): Promise<ScheduledFunctionKind>;
-  mutation(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
+  /** Runs a mutation; as scheduled job `job`, its commit completes the job. */
+  mutation(ref: FunctionReference, args?: Record<string, unknown>, job?: string): Promise<unknown>;
   query(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
 }
 

@@ -127,6 +127,7 @@ pub(crate) fn batch() -> WriteBatch {
         data_only_ids: vec![],
         id_mappings: vec![],
         schedules: vec![],
+        completes: None,
     }
 }
 

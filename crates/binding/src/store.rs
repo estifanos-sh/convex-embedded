@@ -365,6 +365,10 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                 .into_iter()
                 .map(TryInto::try_into)
                 .collect::<Result<_, Failure>>()?,
+            completes: batch.completes.map(|completion| storage::JobCompletion {
+                job_id: completion.job_id,
+                now_ms: completion.now_ms,
+            }),
             commit_ts_doc_writes,
         })
     }

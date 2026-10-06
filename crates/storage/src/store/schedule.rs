@@ -17,6 +17,34 @@ impl Txn<'_> {
         })
     }
 
+    /// Completes the job a commit is the mutation of. It must be running under this store
+    /// instance: a job another instance took is not this commit's to complete, and running it
+    /// would run it twice.
+    pub(super) fn schedule_complete_held(
+        &self,
+        completion: &crate::types::JobCompletion,
+    ) -> Result<(), StorageError> {
+        let held = self
+            .schedule_read(&completion.job_id)?
+            .is_some_and(|job| job.state.owner() == Some(self.store().open_id));
+        if !held {
+            return Err(StorageError::Unsatisfiable(format!(
+                "scheduled job {} is not running under this store",
+                completion.job_id
+            )));
+        }
+        let completed = self.schedule_state(
+            &completion.job_id,
+            ScheduledState::RUNNING,
+            ScheduledState::Complete,
+            completion.now_ms,
+        )?;
+        if let Some(completed) = &completed {
+            self.origin_schedule_write(completed)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver

@@ -758,6 +758,9 @@ impl Txn<'_> {
             self.schedule_write(job)?;
             self.origin_schedule_write(job)?;
         }
+        if let Some(completion) = &batch.completes {
+            self.schedule_complete_held(completion)?;
+        }
         let mut result = self.write_commit(changed_tables, changes, options)?;
         if options.is_local() {
             self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;

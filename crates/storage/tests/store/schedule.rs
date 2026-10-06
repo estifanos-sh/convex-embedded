@@ -268,3 +268,120 @@ fn an_instance_leases_each_job_once_whatever_time_passes() {
     .settings(support::settings(40))
     .run();
 }
+
+/// Law: a scheduled job's mutation commits its effects exactly once, wherever the process dies
+/// while running it. The job's completion is written in its mutation's own commit, so a kill
+/// before that commit leaves the job unrun, and the next instance runs it, and a kill after it
+/// leaves the job complete, never to run again.
+#[test]
+fn a_job_commits_its_effects_once_wherever_the_process_dies() {
+    use hegel::generators as gs;
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let jobs = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+        // Each run dies (0) before it leases, (1) after its lease, (2) after its commit, or (3)
+        // not at all; once the drawn kills are spent, nothing dies.
+        let mut kills = tc
+            .draw(gs::vecs(gs::integers::<u8>().max_value(3)).max_size(12))
+            .into_iter();
+        let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = storage::testkit::Scratch::path(&format!("schedule_kill_law_{case}.db"));
+        let open = || {
+            let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+            store.setup(&schema()).unwrap();
+            store
+        };
+        let mut store = open();
+        for job in 0..jobs {
+            store
+                .schedule()
+                .write(&ScheduledJob {
+                    job_id: format!("job:{job}"),
+                    kind: ScheduledFunctionKind::Mutation,
+                    name: "tasks:run".into(),
+                    args: "{}".into(),
+                    due_time: 100,
+                    state: ScheduledState::Pending,
+                    created_time: 80,
+                    updated_time: 80,
+                })
+                .unwrap();
+        }
+        let mut runs: Vec<(String, String)> = Vec::new();
+        loop {
+            let kill = kills.next().unwrap_or(3);
+            if kill == 0 {
+                drop(store);
+                store = open();
+                continue;
+            }
+            let Some(job) = store.schedule().lease().write(200).unwrap() else {
+                break;
+            };
+            if kill == 1 {
+                drop(store);
+                store = open();
+                continue;
+            }
+            let effect = format!("effect-{}", runs.len());
+            runs.push((job.job_id.clone(), effect.clone()));
+            store
+                .doc()
+                .commit(
+                    WriteBatch {
+                        doc_writes: vec![DocWrite {
+                            table: "t".into(),
+                            id: effect,
+                            data: storage::testkit::data(&format!(r#"{{"job":"{}"}}"#, job.job_id)),
+                            cols: vec![],
+                            creation_time: 1.0,
+                        }],
+                        completes: Some(JobCompletion {
+                            job_id: job.job_id,
+                            now_ms: 300,
+                        }),
+                        ..WriteBatch::default()
+                    },
+                    &CommitOptions::default(),
+                )
+                .unwrap();
+            if kill == 2 {
+                drop(store);
+                store = open();
+            }
+        }
+        for job in 0..jobs {
+            let job_id = format!("job:{job}");
+            let effects = runs
+                .iter()
+                .filter(|(of, effect)| *of == job_id && read_doc(&store, "t", effect).is_some())
+                .count();
+            assert_eq!(effects, 1, "{job_id} committed its effects {effects} times");
+        }
+        assert!(store
+            .schedule()
+            .list()
+            .unwrap()
+            .iter()
+            .all(|job| job.state == ScheduledState::Complete));
+    })
+    .settings(support::settings(40))
+    .run();
+}
+
+/// A batch read from the binding's JSON keeps the job it completes beside its rows.
+#[test]
+fn a_batch_read_from_json_keeps_the_job_it_completes() {
+    let batch: WriteBatch = serde_json::from_str(
+        r#"{"docWrites":[{"table":"t","id":"row","data":"{}","cols":[],"creationTime":1}],
+            "deletes":[],"completes":{"jobId":"job:1","nowMs":9}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        batch.completes,
+        Some(JobCompletion {
+            job_id: "job:1".into(),
+            now_ms: 9,
+        })
+    );
+    assert_eq!(batch.doc_writes.len(), 1);
+}

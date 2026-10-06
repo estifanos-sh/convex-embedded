@@ -117,6 +117,11 @@ export interface WriteBatch {
   dataOnlyIds: RowRef[];
   idMappings: IdMapping[];
   schedules: ScheduledJob[];
+  completes?: JobCompletion;
+}
+export interface JobCompletion {
+  jobId: string;
+  nowMs: number;
 }
 export type Source = "local" | "remote" | "device";
 export interface CommitOptions {
@@ -981,6 +986,11 @@ function writeWriteBatch(out: Writer, value: WriteBatch): void {
   for (const v0 of value.schedules) {
     writeScheduledJob(out, v0);
   }
+  if (value.completes === undefined || value.completes === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeJobCompletion(out, value.completes);
+  }
 }
 function readWriteBatch(input: Reader): WriteBatch {
   const $docWrites = input.list(() => readDocWrite(input));
@@ -991,6 +1001,7 @@ function readWriteBatch(input: Reader): WriteBatch {
   const $dataOnlyIds = input.list(() => readRowRef(input));
   const $idMappings = input.list(() => readIdMapping(input));
   const $schedules = input.list(() => readScheduledJob(input));
+  const $completes = input.bool() ? readJobCompletion(input) : undefined;
   const result: WriteBatch = {
     docWrites: $docWrites,
     deletes: $deletes,
@@ -1001,6 +1012,17 @@ function readWriteBatch(input: Reader): WriteBatch {
     idMappings: $idMappings,
     schedules: $schedules,
   };
+  if ($completes !== undefined) result.completes = $completes;
+  return result;
+}
+function writeJobCompletion(out: Writer, value: JobCompletion): void {
+  out.str(value.jobId);
+  out.i64(value.nowMs);
+}
+function readJobCompletion(input: Reader): JobCompletion {
+  const $jobId = input.str();
+  const $nowMs = input.i64();
+  const result: JobCompletion = { jobId: $jobId, nowMs: $nowMs };
   return result;
 }
 function writeSource(out: Writer, value: Source): void {
@@ -3680,6 +3702,7 @@ export interface Types {
   ScheduledState: ScheduledState;
   ScheduledJob: ScheduledJob;
   WriteBatch: WriteBatch;
+  JobCompletion: JobCompletion;
   Source: Source;
   CommitOptions: CommitOptions;
   ChangeOp: ChangeOp;
@@ -3838,6 +3861,7 @@ const CODECS: Codecs = {
   ScheduledState: [writeScheduledState, readScheduledState],
   ScheduledJob: [writeScheduledJob, readScheduledJob],
   WriteBatch: [writeWriteBatch, readWriteBatch],
+  JobCompletion: [writeJobCompletion, readJobCompletion],
   Source: [writeSource, readSource],
   CommitOptions: [writeCommitOptions, readCommitOptions],
   ChangeOp: [writeChangeOp, readChangeOp],

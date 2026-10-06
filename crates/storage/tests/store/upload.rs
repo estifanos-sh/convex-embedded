@@ -91,6 +91,7 @@ fn an_upload_an_ended_instance_claimed_is_claimed_by_the_next() {
         .upload()
         .complete("_storage|local", "_storage|server", 45)
         .unwrap());
+    assert_eq!(store.upload().lease().held("_storage|local").unwrap(), None);
     let claimed = store
         .upload()
         .lease()
@@ -100,6 +101,32 @@ fn an_upload_an_ended_instance_claimed_is_claimed_by_the_next() {
     assert_eq!(claimed.local_storage_id, "_storage|local");
     assert!(claimed.lease.owner().is_some_and(|owner| owner != ended));
     assert_eq!(claimed.updated_time, 50);
+    assert_eq!(
+        store.upload().lease().held("_storage|local").unwrap(),
+        Some(claimed)
+    );
+
+    // Released, it is pending again: this instance holds it no longer, and claims it again.
+    store
+        .upload()
+        .lease()
+        .write(UploadLeaseWrite::Pending {
+            local_storage_id: "_storage|local".into(),
+            now_ms: 60,
+        })
+        .unwrap();
+    assert_eq!(store.upload().lease().held("_storage|local").unwrap(), None);
+    assert_eq!(
+        store.upload().list().unwrap()[0].lease,
+        UploadLease::Pending
+    );
+    let again = store
+        .upload()
+        .lease()
+        .write(UploadLeaseWrite::Claimed { now_ms: 70 })
+        .unwrap()
+        .expect("a released upload is claimed again");
+    assert_eq!(again.local_storage_id, "_storage|local");
 }
 
 static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

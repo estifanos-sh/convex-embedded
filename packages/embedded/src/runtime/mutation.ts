@@ -67,6 +67,8 @@ export interface RunMutationOptions {
   /** The client span this mutation runs under, when one is open. */
   parent?: string;
   pushCall?: RunMutationPushCall;
+  /** The scheduled job this run is: its commit completes the job, so it runs at most once. */
+  job?: string;
 }
 
 interface MutationRun extends RunMutationOptions {
@@ -366,6 +368,7 @@ export class Mutations {
         !!store.doc.commit &&
         !pushCall &&
         !localSchedules &&
+        options.job === undefined &&
         !Value.pending(validated);
       const oneDocWrite = canCommitOneDocWrite ? root.oneDocWrite() : undefined;
       const batchInfo = oneDocWrite ? undefined : root.batch(watching);
@@ -470,6 +473,8 @@ export class Mutations {
                   ...(push === undefined ? {} : { push }),
                 };
       if (localSchedules) batched().batch.schedules = pendingScheduleRows;
+      if (options.job !== undefined)
+        batched().batch.completes = { jobId: options.job, nowMs: core.now() };
       const commit =
         oneDocWrite && store.doc.commit
           ? await store.doc.commit(oneDocWrite, commitOptions)

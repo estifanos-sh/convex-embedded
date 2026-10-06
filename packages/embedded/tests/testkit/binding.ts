@@ -24,6 +24,7 @@ import type {
   ScheduledState,
   ScheduledJob,
   WriteBatch,
+  JobCompletion,
   Source,
   CommitOptions,
   ChangeOp,
@@ -354,6 +355,7 @@ export function drawWriteBatch(tc: TestCase): WriteBatch {
   const $dataOnlyIds = Array.from({ length: tc.draw(COUNT) }, () => drawRowRef(tc));
   const $idMappings = Array.from({ length: tc.draw(COUNT) }, () => drawIdMapping(tc));
   const $schedules = Array.from({ length: tc.draw(COUNT) }, () => drawScheduledJob(tc));
+  const $completes = tc.draw(gs.booleans()) ? drawJobCompletion(tc) : undefined;
   const result: WriteBatch = {
     docWrites: $docWrites,
     deletes: $deletes,
@@ -364,6 +366,13 @@ export function drawWriteBatch(tc: TestCase): WriteBatch {
     idMappings: $idMappings,
     schedules: $schedules,
   };
+  if ($completes !== undefined) result.completes = $completes;
+  return result;
+}
+export function drawJobCompletion(tc: TestCase): JobCompletion {
+  const $jobId = tc.draw(TEXT);
+  const $nowMs = tc.draw(SAFE);
+  const result: JobCompletion = { jobId: $jobId, nowMs: $nowMs };
   return result;
 }
 export function drawSource(tc: TestCase): Source {
@@ -1127,6 +1136,7 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   ScheduledState: drawScheduledState,
   ScheduledJob: drawScheduledJob,
   WriteBatch: drawWriteBatch,
+  JobCompletion: drawJobCompletion,
   Source: drawSource,
   CommitOptions: drawCommitOptions,
   ChangeOp: drawChangeOp,

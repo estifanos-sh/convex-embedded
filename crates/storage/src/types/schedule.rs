@@ -53,6 +53,15 @@ impl<'de> Deserialize<'de> for ScheduledJob {
     }
 }
 
+/// The scheduled job a commit completes: the job whose mutation the commit's batch is, completed
+/// at `now_ms` in the same transaction, so a crash leaves the job either unrun or complete.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobCompletion {
+    pub job_id: String,
+    pub now_ms: i64,
+}
+
 /// Convex function kind supported by the local scheduler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduledFunctionKind {
