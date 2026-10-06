@@ -1,9 +1,8 @@
 import time
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from tool.core.budget import Budget
 from tool.core.command import Command
-from tool.core.lock import Lock
 from tool.core.screen import Screen
 from tool.core.table import Table
 
@@ -23,8 +22,6 @@ class Status(Command):
         ("tool budget", "what every lane holds right now"),
         ("tool budget | grep w-toolux", "one lane's holds"),
     )
-    # Machine-wide locks beside the slots, by file, and what each serializes.
-    LOCKS: ClassVar[tuple[tuple[str, str], ...]] = (("codegen.lock", "codegen"),)
 
     @Command.line
     def run(self) -> None:
@@ -54,19 +51,6 @@ class Status(Command):
             (("jobserver", "label"), served),
             (("slots", "label"), slots),
         ]
-        for file, what in self.LOCKS:
-            fields = Lock.holder(budget.directory / file)
-            rows.append(
-                (
-                    (what, "label"),
-                    ("free", "dim")
-                    if fields is None
-                    else (
-                        f"held by {fields.get('lane', '?')} (pid {fields.get('pid', '?')})",
-                        "warn",
-                    ),
-                ),
-            )
         return Table(("", ""), tuple(rows))
 
     @staticmethod

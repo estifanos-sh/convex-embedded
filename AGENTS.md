@@ -120,7 +120,7 @@ Tool: cargo-mutants
 
 Tool: `tool generate`
 
-one step regenerates the contracts, runs Convex component codegen (against the package's local anonymous backend, one lane at a time, never the shared cloud deployment), and rebuilds `dist` through the cached `build:ts` task. Run it after any change to package source; never hand-edit `_generated/`, `src/contract/generated.ts`, or other generated files. `uv run tool contract` alone regenerates the contracts (see Contracts) and `uv run tool check contract` verifies
+one step regenerates the contracts, runs Convex component codegen (against a private local backend of its own on free ports, `core/backend.py`, never a fixed port or the shared cloud deployment), and rebuilds `dist` through the cached `build:ts` task. Run it after any change to package source; never hand-edit `_generated/`, `src/contract/generated.ts`, or other generated files. `uv run tool contract` alone regenerates the contracts (see Contracts) and `uv run tool check contract` verifies
 
 ### Release packaging
 
