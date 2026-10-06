@@ -710,14 +710,23 @@ describe("browser demo pressure", () => {
     expect(body).not.toContain("lost");
     expect(await readDemoBody(typist)).toContain(settled);
     // A write the deployment's handler refuses on what the restore left (a block it deleted), or
-    // one naming a block only a refused write inserted, settles `EMBEDDED_REJECTED`. None of them
-    // rewrites the restored document, and none is kept on the deployment.
+    // one naming a block only a refused write inserted, settles `EMBEDDED_REJECTED`; a later write
+    // whose group stands on a refused one settles `EMBEDDED_INADMISSIBLE` `contextMismatch`, since
+    // the refused group is never placed. None of them rewrites the restored document, and none is
+    // kept on the deployment.
     const probe = await readDemoProbe(typist);
     const displaced = probe.settlements.filter((settlement) => settlement.outcome !== "applied");
-    for (const settlement of displaced) {
-      expect(settlement.functionName, JSON.stringify(displaced)).toBe("documents:saveBody");
-      expect(settlement.code).toBe("EMBEDDED_REJECTED");
-      expect(settlement.cause ?? "").not.toContain("EMBEDDED_MERGE_EFFECT");
+    for (const [at, settlement] of displaced.entries()) {
+      const shown = JSON.stringify(displaced);
+      expect(settlement.functionName, shown).toBe("documents:saveBody");
+      if (settlement.code === "EMBEDDED_INADMISSIBLE") {
+        expect(settlement.refusal, shown).toBe("contextMismatch");
+        expect(
+          displaced.slice(0, at).some((earlier) => earlier.code === "EMBEDDED_REJECTED"),
+          shown,
+        ).toBe(true);
+      } else expect(settlement.code, shown).toBe("EMBEDDED_REJECTED");
+      expect(settlement.cause ?? "", shown).not.toContain("EMBEDDED_MERGE_EFFECT");
     }
     expect(last(probe.settlements, "settlement").outcome).toBe("applied");
     expect(pageFailures(typist)).toEqual([]);
