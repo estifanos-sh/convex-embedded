@@ -44,47 +44,43 @@ export class Edit {
   readonly #operations: AuthoredOperation[] = [];
   /** The last unit of each container and parent this plan wrote into, once known. */
   readonly #ends = new Map<string, Uint8Array | null>();
+  /** Each insertion into a container whose end is not read yet: its anchor and its last unit. */
+  readonly #unread = new Map<string, [Uint8Array | null, Uint8Array][]>();
 
   private constructor(
     private readonly group: Uint8Array,
     private readonly root: ContainerKind,
     private readonly scope: Scope,
     private readonly anchors: Anchors,
-    /**
-     * The operations a device authored from the same plan, when this edit checks them: an anchor
-     * the device read from its own order (a container's end, the unit before another) is taken
-     * from them, and a mark or a move, which the deployment cannot compile, stands as carried.
-     */
-    private readonly carried?: readonly AuthoredOperation[],
   ) {}
 
   /**
-   * Whether `frame` is the group `plan` authors: every operation the deployment can compile is
-   * compiled from the plan and must be the carried one byte for byte, in order. What the device
-   * read from its own order (a
-   * container's end, the unit before another) and the marks and moves it placed are taken as
-   * carried; everything else a verb names — targets, values, keys, texts, explicit anchors,
-   * retractions — is the plan's.
+   * Whether `frame` is the group `plan` authors: every operation, marks, moves and anchors
+   * included, is compiled from the plan and must be the carried one byte for byte, in order.
+   * Nothing is taken from the frame but its identity and its field. A replay's plan names every
+   * anchor it places after, read from the cut its group stands on, so compiling it reads no order.
    */
   static async verify(plan: string, frame: Frame, root: ContainerKind): Promise<boolean> {
-    const carried = frame.operations;
-    const scope = { lineage: frame.lineage };
-    const unread: Anchors = {
-      last: () =>
-        Promise.reject(hostedError("EMBEDDED_INVARIANT", "A checked edit reads no order.")),
-      preceding: () =>
-        Promise.reject(hostedError("EMBEDDED_INVARIANT", "A checked edit reads no order.")),
-    };
-    const edit = new Edit(frame.groupId, root, scope, unread, carried);
+    const unread = () =>
+      Promise.reject(hostedError("EMBEDDED_INVARIANT", "A replay's plan reads no order."));
+    let compiled: AuthoredOperation[];
     try {
-      await edit.#run(plan);
+      compiled = await Edit.compile(
+        plan,
+        frame.groupId,
+        root,
+        { lineage: frame.lineage },
+        { last: unread, preceding: unread },
+      );
     } catch (error) {
-      if (error instanceof ConvexError) return false;
+      if (error instanceof ConvexError && record(error.data)?.["code"] !== "EMBEDDED_INVARIANT")
+        return false;
       throw error;
     }
+    const carried = frame.operations;
     return (
-      edit.#operations.length === carried.length &&
-      edit.#operations.every((operation, index) => {
+      compiled.length === carried.length &&
+      compiled.every((operation, index) => {
         const arrived = carried[index];
         return arrived !== undefined && operationAdmits(operation, arrived);
       })
@@ -109,19 +105,6 @@ export class Edit {
     const commands = parsed?.commands;
     if (!Array.isArray(commands)) throw invalid("An edit's plan holds its commands.");
     for (const command of commands) await this.#command(record(command) ?? {});
-  }
-
-  /** The carried operation this edit places next, when it checks a device's group. */
-  #next(): AuthoredOperation | undefined {
-    return this.carried?.[this.#operations.length];
-  }
-
-  /** The anchor the device read for the insertion this edit places next. */
-  #read(): Uint8Array | null {
-    const next = this.#next();
-    if (next === undefined || !("after" in next))
-      throw invalid("The carried group places no insertion here.");
-    return next.after;
   }
 
   async #command(command: Wire): Promise<void> {
@@ -407,14 +390,12 @@ export class Edit {
   ): Promise<Uint8Array | null> {
     const anchor = record(wire);
     const container = address === null ? ROOT : operationText(address);
-    const end = await this.#end(at, container, family, anchor?.type === "end");
     if (anchor?.type === "start") return null;
-    if (anchor?.type === "end") return end;
+    if (anchor?.type === "end") return await this.#end(at, container, family);
     const text = family === "text";
     const named = text ? this.#scalar(anchor?.ref) : this.#placement(anchor?.ref);
     if (anchor?.type === "after") return named;
     if (anchor?.type !== "before") throw invalid("An anchor is start, end, before or after.");
-    if (this.carried !== undefined) return this.#read();
     if (family === "tree") throw unsupported("an insertion before a tree node");
     if (compareBytes(named.subarray(0, 24), this.group) === 0) {
       if (text && offsetOf(named) > 0) return scalar(named, offsetOf(named) - 1);
@@ -428,27 +409,16 @@ export class Edit {
   }
 
   /**
-   * The container's last unit, read from the field's order the first time an insertion lands in
-   * it and kept as the plan writes. A tree's is read only for an insertion at its end.
+   * The container's last unit, read from the field's order only when an insertion lands at its
+   * end, with the plan's earlier insertions into it applied. A plan whose every anchor it names
+   * itself reads no order.
    */
-  async #end(
-    at: string,
-    container: string,
-    family: Family,
-    needed: boolean,
-  ): Promise<Uint8Array | null> {
+  async #end(at: string, container: string, family: Family): Promise<Uint8Array | null> {
     if (!this.#ends.has(at)) {
-      if (this.carried !== undefined) {
-        if (!needed) return null;
-        this.#ends.set(at, this.#read());
-        return this.#ends.get(at) ?? null;
-      }
-      if (family === "tree") {
-        if (needed) throw unsupported("the end of a tree the edit did not create");
-        return null;
-      }
+      if (family === "tree") throw unsupported("the end of a tree the edit did not create");
       const last = await this.anchors.last(container);
       this.#ends.set(at, last === null ? null : unit(last, family === "text"));
+      for (const [after, placed] of this.#unread.get(at) ?? []) this.#placed(at, after, placed);
     }
     return this.#ends.get(at) ?? null;
   }
@@ -458,7 +428,12 @@ export class Edit {
    * placed after any other stands before that one's successors, so the end moves only then.
    */
   #placed(at: string, after: Uint8Array | null, last: Uint8Array): void {
-    if (!this.#ends.has(at)) return;
+    if (!this.#ends.has(at)) {
+      const unread = this.#unread.get(at) ?? [];
+      unread.push([after, last]);
+      this.#unread.set(at, unread);
+      return;
+    }
     const known = this.#ends.get(at) ?? null;
     if (known === null ? after === null : after !== null && compareBytes(known, after) === 0)
       this.#ends.set(at, last);
