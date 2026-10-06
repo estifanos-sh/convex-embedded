@@ -39,9 +39,10 @@ fn require_held(manifest: &crate::types::MergeFieldManifest) -> Result<(), Stora
     if manifest.held {
         return Ok(());
     }
-    Err(StorageError::Unsatisfiable(
-        "CRDT field history is not held by this replica yet".to_owned(),
-    ))
+    Err(StorageError::FieldPending(format!(
+        "{}.{} of {}",
+        manifest.table, manifest.field, manifest.row_id
+    )))
 }
 
 impl Txn<'_> {

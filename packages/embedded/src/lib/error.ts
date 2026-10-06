@@ -44,6 +44,8 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_UNSUPPORTED: "a local-capable function used a primitive the server cannot reproduce",
   EMBEDDED_LINEAGE_PENDING:
     "a field awaits its canonical lineage from a pull before it can be authored",
+  EMBEDDED_FIELD_PENDING:
+    "a collaborative field's state has not reached this device; it is read or written once it has",
   EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",
   EMBEDDED_INVARIANT: "an internal engine or binding assumption broke; this is a bug",
   EMBEDDED_DEFINITION: "a schema or function definition is invalid, or could not be bundled",
@@ -375,4 +377,15 @@ export function storeReopen(error: unknown): boolean {
     message.startsWith("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]") ||
     message.startsWith("[convex-embedded:EMBEDDED_STORE_ENDED]")
   );
+}
+
+/**
+ * The error names a collaborative field this device holds only as a manifest: its state has not
+ * reached the device, so nothing read or wrote it.
+ *
+ * @internal
+ */
+export function fieldPending(error: unknown): boolean {
+  if (error instanceof EmbeddedError) return error.code === "EMBEDDED_FIELD_PENDING";
+  return errorMessage(error).includes("[convex-embedded:EMBEDDED_FIELD_PENDING]");
 }

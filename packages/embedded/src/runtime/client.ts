@@ -28,7 +28,7 @@ import type {
   PublicLocalQuery,
 } from "../local/types";
 import { EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
-import { storeReopen, remoteDeploymentMismatch } from "../lib/error";
+import { fieldPending, storeReopen, remoteDeploymentMismatch } from "../lib/error";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
@@ -377,7 +377,34 @@ export class EmbeddedClient {
           client.query(Reference.make<FunctionReference<"query">>(name), route.args),
         );
       }
-      return runner.query(target, checked, { auth: await this.currentAuth() });
+      try {
+        return await runner.query(target, checked, { auth: await this.currentAuth() });
+      } catch (error) {
+        if (!fieldPending(error)) throw error;
+        return await this.loaded(query, checked);
+      }
+    });
+  }
+
+  /**
+   * The query's first answer once every collaborative field it reads has reached the device: its
+   * watch's page discloses each field the device holds only as a manifest, and loads it while
+   * connected; offline the watch answers `EMBEDDED_FIELD_PENDING`.
+   */
+  private async loaded(query: QueryReference, args: Record<string, unknown>): Promise<unknown> {
+    const watch = new QueryWatch(this, query, args);
+    return await new Promise((resolve, reject) => {
+      const stop = watch.onUpdate(() => {
+        try {
+          const value = watch.localQueryResult();
+          if (value === undefined) return;
+          stop();
+          resolve(value);
+        } catch (error) {
+          stop();
+          reject(error);
+        }
+      });
     });
   }
 

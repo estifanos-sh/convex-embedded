@@ -42,6 +42,11 @@ pub enum StorageError {
     #[error("merge field {0} awaits its canonical lineage from a pull")]
     LineagePending(String),
 
+    /// A field whose row this replica holds while it holds only the manifest a pull disclosed,
+    /// not the field's state: a read or a write of it would see the empty field, never its value.
+    #[error("merge field {0} is held as a manifest; its state has not been loaded")]
+    FieldPending(String),
+
     /// Input the caller passed that the API does not accept: a plan naming an identity outside
     /// the field it edits.
     #[error("invalid argument: {0}")]
@@ -97,6 +102,7 @@ impl StorageError {
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
             Self::InvalidArgument(_) | Self::Token(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::LineagePending(_) => "EMBEDDED_LINEAGE_PENDING",
+            Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
             Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             _ => "EMBEDDED_STORAGE",
         }
@@ -126,6 +132,7 @@ impl StorageError {
             | Self::InvalidCursor(_)
             | Self::InvalidIdent(_)
             | Self::LineagePending(_)
+            | Self::FieldPending(_)
             | Self::ReservedColumn(_)
             | Self::Unsatisfiable(_) => false,
         }

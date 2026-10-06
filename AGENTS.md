@@ -363,7 +363,9 @@ device that is the field's value when the mutation commits, which is exactly the
 context names. A mutation that writes a field more than once authors one group, from the base to
 the last value written, and a read of the row later in the same mutation returns the value written
 (Convex's read-your-writes, with no preview). A write that leaves the value equal to its base
-authors nothing. A `replace` names every collaborative field (`EMBEDDED_INVALID_ARGUMENT`
+authors nothing. A field the device holds only as a manifest, which no held query discloses, has
+no base on the device, so a write to it is refused `EMBEDDED_FIELD_PENDING` ("Disclosure"): the
+query that reads it is what authorizes the device to hold it. A `replace` names every collaborative field (`EMBEDDED_INVALID_ARGUMENT`
 otherwise, as Convex refuses a missing field), so no field is dropped by a writer that never read
 it. A row's insert carries its initial values as its seed; a write in the mutation that inserts
 the row replaces the value it seeds. A group holds at most 256 commands on the device
@@ -647,7 +649,15 @@ misses none answers, its paginated read reused from the first run since Convex a
 function. A field no run reads is never built and replicates as a lazy manifest, so its edits never
 re-run the query, and a list page's work does not grow with the fields it never reads
 (`tests/server/disclosure.ts`, `tests/runtime/disclosure.ts`, and the parity property
-`tests/unit/disclosure.ts`). A mutation cannot run twice without discarding its effects, so it
+`tests/unit/disclosure.ts`). Disclosure is the field's authorization: a device reads a field's
+history only through a page whose run reads it, so a field the application's queries withhold
+never reaches a device. A device loads every field its pages disclose as the rows land, and holds
+a field no held page discloses only as its manifest, never as its empty value: a query or watch
+reading it loads while connected, its own page disclosing the field, and answers once it lands;
+offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind
+`patch` included, is refused `EMBEDDED_FIELD_PENDING` with nothing committed, online or offline,
+since no page authorizes its history and its group would stand on a state the device never held
+(`tests/remote/reload.ts`, `crates/storage/tests/replication/membership.rs`). A mutation cannot run twice without discarding its effects, so it
 builds every field of a row it reads (never of a row it only patches), and its merge read witnesses
 name only the collaborative fields its handler read without writing.
 
@@ -692,6 +702,11 @@ storage, replication and settlement codes, three name who is at fault:
   message names what broke. It is a bug to report, never a condition to handle.
 - `EMBEDDED_DEFINITION`: a schema or function definition the runtime cannot use, or an
   application the bundler cannot build.
+
+`EMBEDDED_FIELD_PENDING` names a collaborative field whose row the device holds while it holds
+only the field's manifest, because no page the device holds discloses it ("Disclosure"): a query
+reading it is refused only offline, and a mutation reading or writing it always, with nothing
+committed. A query that reads the field (online) loads it, after which both succeed.
 
 Two codes name an outcome the caller cannot learn from the call itself:
 

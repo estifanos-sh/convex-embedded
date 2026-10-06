@@ -69,3 +69,51 @@ file = "packages/embedded/src/browser/recovery.ts"
 rule = "false-true"
 line = "private changedSince = false;"
 reason = "a run clears it before every idle wake, the only place it is read"
+
+[[equivalent]]
+file = "packages/embedded/src/runtime/watch.ts"
+rule = "false-true"
+line = "pending = false;"
+reason = "a watcher marked pending is only run again on a move between connected and offline, and a run answers what it reads whatever made it run"
+
+[[equivalent]]
+file = "packages/embedded/src/runtime/watch.ts"
+rule = "false-true"
+line = "watcher.pending = false;"
+reason = "a watcher marked pending is only run again on a move between connected and offline, and a run answers what it reads whatever made it run"
+
+[[equivalent]]
+file = "packages/embedded/src/runtime/watch.ts"
+rule = "if-true"
+line = "else if (watcher.pending) this.rerun(watcher);"
+reason = "running every other watcher again on a move between connected and offline answers what each reads, as it already answered"
+
+[[equivalent]]
+file = "packages/embedded/src/runtime/watch.ts"
+rule = "if-true"
+line = "if (subscriber.onError) callSafely(() => subscriber.onError?.(error));"
+reason = "the optional call does nothing for a subscriber without an error callback, which is all the guard skips"
+
+[[equivalent]]
+file = "packages/embedded/src/runtime/watch.ts"
+rule = "false-true"
+line = "watcher.pending = false;"
+reason = "the flag only makes a connect toggle rerun the watch, and a rerun answers what the watch already answers"
+
+[[equivalent]]
+file = "packages/embedded/src/runtime/watch.ts"
+rule = "false-true"
+line = "pending = false;"
+reason = "the flag only makes a connect toggle rerun the watch, and a rerun answers what the watch already answers"
+
+[[equivalent]]
+file = "packages/embedded/src/runtime/watch.ts"
+rule = "if-true"
+line = "else if (watcher.pending) this.rerun(watcher);"
+reason = "a watch rerun on a connect toggle answers what it already answers"
+
+[[equivalent]]
+file = "packages/embedded/src/runtime/watch.ts"
+rule = "if-true"
+line = "if (subscriber.onError) callSafely(() => subscriber.onError?.(error));"
+reason = "the call is optional-chained, so making it unconditional calls nothing for a subscriber with no onError"

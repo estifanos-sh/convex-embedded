@@ -3,7 +3,7 @@ import { randomId } from "../lib/random";
 import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
 import { canonicalJson, hashValue } from "../lib/hash";
-import { EmbeddedError, errorMessage } from "../lib/error";
+import { EmbeddedError, errorMessage, fieldPending } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type { RemoteQueryRefusal, RemoteSubscription, ResultEntry } from "../storage/types";
 import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
@@ -75,6 +75,8 @@ class Watcher {
   missed = false;
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
   coveredMemo: string | undefined;
+  /** The last run read a collaborative field the device holds only as a manifest. */
+  pending = false;
   unresolved?: { key: string; skeletonHash: string; reported: boolean };
   /**
    * The end each paginated read's first answer that was not done fixed, by read: Convex's query
@@ -332,6 +334,7 @@ export class Watch {
               tracker: reads,
             });
             if (!watchers.has(watcher.key)) return;
+            watcher.pending = false;
             const key = watcher.described?.descriptor?.resultCacheKey;
             const refusal = key === undefined ? undefined : this.refusals.get(key);
             if (refusal !== undefined) throw refusal;
@@ -369,14 +372,32 @@ export class Watch {
         if (!watchers.has(watcher.key)) return;
         if (reads.tables.size === 0) for (const key of core.tables) reads.table(key);
         this.track(watcher, reads);
-        watcher.last = { kind: "error", error };
-        for (const subscriber of watcher.subscribers) {
-          if (subscriber.onError) callSafely(() => subscriber.onError?.(error));
+        // A field the device holds only as a manifest is loaded by this watch's own page, which
+        // discloses it: while connected the watch loads until the field lands and its table's
+        // change runs it again; offline nothing can load it, and the watch answers why.
+        watcher.pending = fieldPending(error);
+        if (watcher.pending && this.connected) this.load(watcher);
+        else {
+          watcher.last = { kind: "error", error };
+          for (const subscriber of watcher.subscribers) {
+            if (subscriber.onError) callSafely(() => subscriber.onError?.(error));
+          }
         }
         if (!watcher.dirty) this.paid(watcher);
         if (watcher.dirty || watcher.missed) this.rerun(watcher);
       }
     });
+  }
+
+  /** `watcher` loads: its page is published, and it answers `undefined` unless it already does. */
+  private load(watcher: Watcher): void {
+    void this.publish();
+    if (watcher.last?.kind === "value" && watcher.last.value === undefined) return;
+    watcher.last = { kind: "value", value: undefined };
+    for (const subscriber of watcher.subscribers)
+      callSafely(() =>
+        subscriber.callback(undefined, { at: { run: this.run, seq: this.sequence } }),
+      );
   }
 
   /** `watcher` owes an answer for the changes from `from` on. */
@@ -648,6 +669,7 @@ export class Watch {
     this.connected = connected;
     for (const watcher of this.watchers.values())
       if (watcher.reads.pages.length > 0) this.rerun(watcher);
+      else if (watcher.pending) this.rerun(watcher);
   }
 
   private async serve(watcher: Watcher, value: unknown, reads: Reads): Promise<Served> {

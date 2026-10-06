@@ -38,13 +38,13 @@ class Device {
   /** Who the device is signed in as: a reopened device signs in again before it opens, as the demo does. */
   subject: string | null = null;
 
-  async open(): Promise<ConvexEmbeddedClient> {
+  async open(online = true): Promise<ConvexEmbeddedClient> {
     await this.client?.close();
     const client = new ConvexEmbeddedClient({
       modules: { documents, structured },
       path: join(this.directory, "embedded.sqlite3"),
       schema,
-      url: remoteUrl,
+      ...(online ? { url: remoteUrl } : {}),
     });
     const subject = this.subject;
     if (subject !== null) client.auth.set(async () => await new SignIn(subject).token(readTime()));
@@ -609,4 +609,82 @@ test("a save made the moment a reopened device's blocks page answers patches the
       await a.close();
     }
   }, settings(24));
+}, 1_800_000);
+
+/**
+ * A row held through a page that does not disclose its collaborative field holds that field only
+ * as a manifest: a query reading it waits, online, for its own page to load the field and answers
+ * its real state; offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing
+ * it is refused `EMBEDDED_FIELD_PENDING` with nothing committed, online or offline. None of them
+ * sees the field's empty value.
+ */
+test("a field held only as a manifest is read in full, waited for, or refused, never empty", async () => {
+  await hegel.testAsync(async (tc) => {
+    const step = tc.draw(
+      gs.sampledFrom(["query", "mutation", "offline-query", "offline-mutation"] as const),
+    );
+    const hosted = new ConvexHttpClient(remoteUrl);
+    const [writer, reader] = [new Device(), new Device()];
+    try {
+      const slug = `manifest-${crypto.randomUUID()}`;
+      const left = await writer.open();
+      const created = await left.mutation(api.documents.write, { slug });
+      const document = created._id as Id<"documents">;
+      await left.mutation(api.documents.saveBody, {
+        id: document,
+        base: [],
+        removed: [],
+        blocks: ["one ", "two "].map((text, index) => ({
+          key: `new${index}`,
+          type: "paragraph",
+          props: PROPS,
+          content: { text, marks: [] },
+          children: [],
+        })),
+      });
+      const order = await waitUntil(
+        async () => {
+          const id = (await hosted.query(api.documents.read, { slug }))[0]?._id;
+          return id === undefined ? [] : await hosted.query(api.documents.outline, { id });
+        },
+        (ids) => ids.length === 2,
+        "the order on the deployment",
+        SETTLE,
+      );
+      // The reader holds the row through the list, which never reads the document's body.
+      let client = await reader.open();
+      reader.stops.push(client.watch(api.documents.read, { slug }).onUpdate(() => undefined));
+      const theirs = await waitUntil(
+        async () => (await client.query(api.documents.read, { slug }))[0]?._id,
+        (id) => id !== undefined,
+        "the row on the reader",
+        SETTLE,
+      );
+      if (theirs === undefined) throw new Error("unheld");
+      if (step.startsWith("offline")) client = await reader.open(false);
+      const pending = (error: unknown) =>
+        error instanceof Error && "code" in error && error.code === "EMBEDDED_FIELD_PENDING";
+      if (step === "query") {
+        const read = await client.query(api.documents.outline, { id: theirs });
+        expect(read).toHaveLength(order.length);
+      } else if (step === "offline-query") {
+        await expect(client.query(api.documents.outline, { id: theirs })).rejects.toSatisfy(
+          pending,
+        );
+      } else {
+        await expect(
+          client.mutation(api.documents.saveBody, {
+            id: theirs,
+            base: [],
+            removed: [],
+            blocks: [],
+          }),
+        ).rejects.toSatisfy(pending);
+        const rows = await client.query(api.documents.read, { slug });
+        expect(rows).toHaveLength(1);
+      }
+    } finally {
+      await Promise.all([writer.close(), reader.close()]);
+    }
+  }, settings(16));
 }, 1_800_000);

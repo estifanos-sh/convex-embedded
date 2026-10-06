@@ -879,10 +879,31 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
         .is_some());
 }
 
-/// A list subscription that does not disclose a field lands its manifest alone; the subscription
-/// that discloses it then brings the field's effects into that held, empty field.
+/// A read of `local_id`'s body, alone or in a page, is refused `EMBEDDED_FIELD_PENDING`: the
+/// field is held as a manifest, and there is no value to answer.
+fn assert_field_pending(store: &EmbeddedStore, local_id: &str) {
+    let refused = store
+        .doc()
+        .read_fields("issues", local_id, None)
+        .expect_err("a field held as a manifest has no value to read");
+    assert_eq!(refused.code(), "EMBEDDED_FIELD_PENDING", "{refused}");
+    let refused = store
+        .doc()
+        .page()
+        .read(&ReadSpec {
+            table: "issues".into(),
+            ..ReadSpec::default()
+        })
+        .expect_err("a page reading a field held as a manifest");
+    assert_eq!(refused.code(), "EMBEDDED_FIELD_PENDING", "{refused}");
+}
+
+/// A list subscription that does not disclose a field lands its manifest alone, and the field's
+/// state is not on this replica: a read or a write of it is refused `EMBEDDED_FIELD_PENDING`,
+/// never answered with the empty field, until the subscription that discloses it brings its
+/// effects.
 #[test]
-fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
+fn a_lazy_manifest_refuses_reads_and_writes_until_a_disclosing_page_brings_its_effects() {
     let history = text_history("remote");
     let update = text_increment(&history);
 
@@ -909,7 +930,13 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         lazy: true,
     }];
     store.remote().page().write(&lazy).unwrap();
-    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let local_id = store
+        .id()
+        .local()
+        .read("issues", SERVER_ID)
+        .unwrap()
+        .expect("the pulled row is held");
+    assert_field_pending(&store, &local_id);
     let manifest = store
         .merge()
         .manifest()
@@ -938,7 +965,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     ) else {
         panic!("a field whose history is not held cannot be authored into");
     };
-    assert!(refused.to_string().contains("not held"), "{refused}");
+    assert_eq!(refused.code(), "EMBEDDED_FIELD_PENDING", "{refused}");
 
     let mut disclosed = merge_pull(SERVER_ID, &history, 2.0);
     disclosed.received_time = 20;

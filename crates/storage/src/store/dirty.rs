@@ -231,6 +231,14 @@ impl Txn<'_> {
         let by_field = manifests.get(id);
         for field in fields {
             let manifest = by_field.and_then(|fields| fields.get(&field.field));
+            if let (Reader::Caller, Some(manifest)) = (reader, manifest) {
+                if !manifest.held {
+                    return Err(StorageError::FieldPending(format!(
+                        "{}.{} of {id}",
+                        table.name, field.field
+                    )));
+                }
+            }
             let value = manifest
                 .map(|manifest| {
                     self.merge_repository_value_for_manifest(

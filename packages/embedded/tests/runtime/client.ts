@@ -220,6 +220,76 @@ const getPagedDocument = makeFunctionReference<
 >("documents:get");
 
 describe("current embedded client", () => {
+  /**
+   * A one-shot query that reads a field the device holds only as a manifest waits on that query's
+   * own watch: it answers the watch's first loaded value, never the loading `undefined` before it,
+   * and rejects with the watch's error, ending the watch either way.
+   */
+  test("a query meeting a pending field answers its watch's first loaded value or its error", async () => {
+    await hegel.testAsync(async (tc) => {
+      const loads = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+      const fails = tc.draw(gs.booleans());
+      let delivered:
+        | { value: (value: unknown) => void; error: (error: unknown) => void }
+        | undefined;
+      let stops = 0;
+      const client = new EmbeddedClient({
+        runner: {
+          ...prebuiltRunner(false),
+          query: async () => {
+            throw new EmbeddedError("EMBEDDED_FIELD_PENDING");
+          },
+          watch: (_ref, _args, callback, onError) => {
+            delivered = { value: callback, error: (error) => onError?.(error) };
+            return () => {
+              stops += 1;
+            };
+          },
+        },
+      });
+      await client.open();
+      try {
+        const answered = client.query(makeFunctionReference<"query">("notes:read"));
+        await until(() => delivered !== undefined);
+        for (let load = 0; load < loads; load += 1) delivered?.value(undefined);
+        const failure = new EmbeddedError("EMBEDDED_FIELD_PENDING");
+        if (fails) delivered?.error(failure);
+        else delivered?.value(["loaded"]);
+        if (fails) await expect(answered).rejects.toBe(failure);
+        else expect(await answered).toEqual(["loaded"]);
+        await until(() => stops === 1);
+      } finally {
+        await client.close();
+      }
+    }, settings(16));
+  });
+
+  test("a query whose run fails on anything but a pending field fails as itself", async () => {
+    const failure = new EmbeddedError("EMBEDDED_INVALID_ARGUMENT");
+    let watched = false;
+    const client = new EmbeddedClient({
+      runner: {
+        ...prebuiltRunner(false),
+        query: async () => {
+          throw failure;
+        },
+        watch: () => {
+          watched = true;
+          return () => undefined;
+        },
+      },
+    });
+    await client.open();
+    try {
+      await expect(client.query(makeFunctionReference<"query">("notes:read"))).rejects.toBe(
+        failure,
+      );
+      expect(watched).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
   test("a reset of a failed local store shares one deletion and reopens the client", async () => {
     let starts = 0;
     let resets = 0;
