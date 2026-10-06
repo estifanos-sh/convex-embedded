@@ -1230,8 +1230,6 @@ impl Handler for EmbeddedStore {
                     "claimed" => crate::UploadState::Claimed,
                     _ => crate::UploadState::Pending,
                 },
-                owner: upload.lease.owner().map(str::to_owned),
-                lease_until: upload.lease.lease_until(),
                 local_storage_id: upload.local_storage_id,
                 sha256: upload.sha256,
                 size: upload.size,

@@ -147,8 +147,7 @@ impl Origin {
                 .int(upload.size)
                 .opt_text(upload.content_type.as_deref())
                 .text(upload.lease.as_str())
-                .opt_text(upload.lease.owner())
-                .opt_int(upload.lease.lease_until())
+                .opt_bytes(upload.lease.owner().as_ref().map(<[u8; 16]>::as_slice))
                 .int(upload.created_time)
                 .int(upload.updated_time),
             Self::Blob {
@@ -302,8 +301,7 @@ impl Origin {
             content_type: values.opt_text()?,
             lease: {
                 let state = values.text_ref()?;
-                let owner = values.opt_text()?;
-                UploadLease::decode(state, owner, values.opt_int()?)
+                UploadLease::decode(state, values.opt_bytes()?)
                     .ok_or_else(|| invalid("upload lease"))?
             },
             created_time: values.int()?,

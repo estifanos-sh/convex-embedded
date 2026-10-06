@@ -46,12 +46,7 @@ fn backlog(shape: &Shape) -> Work {
     let claimed = store
         .upload()
         .lease()
-        .write(UploadLeaseWrite::Claimed {
-            local_storage_id: None,
-            owner: "worker".to_owned(),
-            now_ms: 100,
-            lease_until: 200,
-        })
+        .write(UploadLeaseWrite::Claimed { now_ms: 100 })
         .expect("claim")
         .expect("a pending upload");
     assert_eq!(claimed.local_storage_id, "upload-000000");

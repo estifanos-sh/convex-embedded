@@ -37,8 +37,7 @@ fn upload_encode(upload: &PendingUpload) -> Vec<u8> {
         .int(upload.size)
         .opt_text(upload.content_type.as_deref())
         .text(upload.lease.as_str())
-        .opt_text(upload.lease.owner())
-        .opt_int(upload.lease.lease_until())
+        .opt_bytes(upload.lease.owner().as_ref().map(<[u8; 16]>::as_slice))
         .int(upload.created_time)
         .int(upload.updated_time)
         .into_bytes()
@@ -50,9 +49,8 @@ fn upload_decode(local_storage_id: String, bytes: &[u8]) -> Result<PendingUpload
     let size = values.int()?;
     let content_type = values.opt_text()?;
     let state = values.text()?;
-    let owner = values.opt_text()?;
-    let lease_until = values.opt_int()?;
-    let lease = UploadLease::decode(&state, owner, lease_until).ok_or(StorageError::Decode {
+    let owner = values.opt_bytes()?;
+    let lease = UploadLease::decode(&state, owner).ok_or(StorageError::Decode {
         expected: "upload state",
         index: 0,
         got: state,
@@ -246,13 +244,11 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         storage_id: &str,
-        owner: &str,
+        owner: [u8; 16],
     ) -> Result<bool, StorageError> {
         let claimed = self
             .upload_read(identity, storage_id)?
-            .is_some_and(|upload| {
-                matches!(upload.lease, UploadLease::Claimed { owner: ref held, .. } if held == owner)
-            });
+            .is_some_and(|upload| upload.lease.owner() == Some(owner));
         if claimed {
             self.upload_delete(identity, storage_id)?;
         }

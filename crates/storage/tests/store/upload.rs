@@ -42,30 +42,12 @@ fn upload_complete_sets_storage_mapping_and_removes_upload() {
     store
         .upload()
         .lease()
-        .write(UploadLeaseWrite::Claimed {
-            local_storage_id: None,
-            owner: "worker".into(),
-            now_ms: 50,
-            lease_until: 150,
-        })
+        .write(UploadLeaseWrite::Claimed { now_ms: 50 })
         .unwrap()
         .unwrap();
-    assert!(!store
-        .upload()
-        .complete("_storage|local", "other", "_storage|server", 60)
-        .unwrap());
-    assert_eq!(
-        store
-            .id()
-            .read("_storage", "_storage|local")
-            .unwrap()
-            .unwrap()
-            .mapping,
-        IdMappingContent::Local
-    );
     assert!(store
         .upload()
-        .complete("_storage|local", "worker", "_storage|server", 70)
+        .complete("_storage|local", "_storage|server", 70)
         .unwrap());
     assert_eq!(store.upload().list().unwrap(), []);
     assert_eq!(store.remote().pending().read().unwrap().uploads, 0);
@@ -79,10 +61,12 @@ fn upload_complete_sets_storage_mapping_and_removes_upload() {
     assert_eq!(uploaded.updated_time, 70);
 }
 
+/// An upload a store instance claimed and never settled is neither completed nor claimed again by
+/// that instance's claim of its own, and the next instance claims it.
 #[test]
-fn upload_lease_write_reclaims_expired_claimed_upload() {
+fn an_upload_an_ended_instance_claimed_is_claimed_by_the_next() {
     let store = EmbeddedStore::open(
-        storage::testkit::Scratch::path("embedded_upload_missing_lease.db")
+        storage::testkit::Scratch::path("embedded_upload_ended_owner.db")
             .to_str()
             .unwrap(),
         "",
@@ -90,6 +74,7 @@ fn upload_lease_write_reclaims_expired_claimed_upload() {
     )
     .unwrap();
     store.setup(&schema()).unwrap();
+    let ended = [9; 16];
     store
         .upload()
         .write(&PendingUpload {
@@ -97,36 +82,94 @@ fn upload_lease_write_reclaims_expired_claimed_upload() {
             sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81".into(),
             size: 3,
             content_type: Some("text/plain".into()),
-            lease: UploadLease::Claimed {
-                owner: "dead-worker".into(),
-                lease_until: 49,
-            },
+            lease: UploadLease::Claimed { owner: ended },
             created_time: 40,
             updated_time: 40,
         })
         .unwrap();
-
+    assert!(!store
+        .upload()
+        .complete("_storage|local", "_storage|server", 45)
+        .unwrap());
     let claimed = store
         .upload()
         .lease()
-        .write(UploadLeaseWrite::Claimed {
-            local_storage_id: None,
-            owner: "worker".into(),
-            now_ms: 50,
-            lease_until: 150,
-        })
+        .write(UploadLeaseWrite::Claimed { now_ms: 50 })
         .unwrap()
-        .expect("expired claimed upload must be recoverable");
-
+        .expect("an upload an ended instance claimed is claimed again");
     assert_eq!(claimed.local_storage_id, "_storage|local");
-    assert_eq!(
-        claimed.lease,
-        UploadLease::Claimed {
-            owner: "worker".into(),
-            lease_until: 150,
-        }
-    );
+    assert!(claimed.lease.owner().is_some_and(|owner| owner != ended));
     assert_eq!(claimed.updated_time, 50);
+}
+
+static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Law: a store instance claims each upload at most once, however long the upload takes between
+/// its claims, and an upload an instance claimed and never settled is claimed once by the next
+/// instance: time decides no claim.
+#[test]
+fn a_slow_upload_is_never_claimed_twice_by_one_instance() {
+    use hegel::generators as gs;
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let uploads = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+        // Each step claims at that many milliseconds after the uploads were stored, or, when
+        // negative, closes the store and opens it again, so a new instance holds it.
+        let steps = tc.draw(
+            gs::vecs(
+                gs::integers::<i64>()
+                    .min_value(-1)
+                    .max_value(7 * 24 * 3_600_000),
+            )
+            .max_size(16),
+        );
+        let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = storage::testkit::Scratch::path(&format!("upload_claim_law_{case}.db"));
+        let open = || {
+            let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+            store.setup(&schema()).unwrap();
+            store
+        };
+        let mut store = open();
+        for at in 0..uploads {
+            store
+                .upload()
+                .write(&PendingUpload {
+                    local_storage_id: format!("_storage|{at}"),
+                    sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"
+                        .into(),
+                    size: 3,
+                    content_type: None,
+                    lease: UploadLease::Pending,
+                    created_time: 40,
+                    updated_time: 40,
+                })
+                .unwrap();
+        }
+        let mut claimed = std::collections::BTreeSet::new();
+        for step in steps {
+            if step >= 0 {
+                match store
+                    .upload()
+                    .lease()
+                    .write(UploadLeaseWrite::Claimed { now_ms: 40 + step })
+                    .unwrap()
+                {
+                    Some(upload) => assert!(
+                        claimed.insert(upload.local_storage_id.clone()),
+                        "{} claimed twice by one instance",
+                        upload.local_storage_id
+                    ),
+                    None => assert_eq!(claimed.len(), uploads, "a pending upload was not claimed"),
+                }
+            } else {
+                drop(store);
+                store = open();
+                claimed.clear();
+            }
+        }
+    })
+    .settings(support::settings(40))
+    .run();
 }
 
 /// One file of the model: its bytes, whether a delete took it, and its upload's state.
@@ -226,12 +269,7 @@ fn claim(store: &EmbeddedStore, files: &mut [Held], now: i64) {
     let claimed = store
         .upload()
         .lease()
-        .write(UploadLeaseWrite::Claimed {
-            local_storage_id: None,
-            owner: "worker".into(),
-            now_ms: now,
-            lease_until: i64::MAX,
-        })
+        .write(UploadLeaseWrite::Claimed { now_ms: now })
         .unwrap();
     let expected = files.iter().position(|file| file.upload == Upload::Pending);
     assert_eq!(
@@ -287,13 +325,19 @@ fn a_file_keeps_its_bytes_until_its_upload_maps_it_whatever_deletes_and_reopens_
                     let hosted = format!("kg{step:030}");
                     assert!(store
                         .upload()
-                        .complete(&files[at].id, "worker", &hosted, now)
+                        .complete(&files[at].id, &hosted, now)
                         .unwrap());
                     files[at].upload = Upload::Mapped(hosted);
                 }
                 _ => {
                     drop(store);
                     store = open();
+                    // A claim the ended instance held is the next instance's to take again.
+                    for file in &mut files {
+                        if file.upload == Upload::Claimed {
+                            file.upload = Upload::Pending;
+                        }
+                    }
                 }
             }
             for file in &files {

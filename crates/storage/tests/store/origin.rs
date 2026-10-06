@@ -82,8 +82,10 @@ fn upload(tc: &TestCase) -> PendingUpload {
             UploadLease::Pending
         } else {
             UploadLease::Claimed {
-                owner: text(tc),
-                lease_until: int(tc),
+                owner: <[u8; 16]>::try_from(
+                    tc.draw(gs::vecs(gs::integers::<u8>()).min_size(16).max_size(16)),
+                )
+                .expect("16 bytes"),
             }
         },
         created_time: int(tc),

@@ -524,12 +524,7 @@ pub(crate) fn file_uploaded(store: &EmbeddedStore, storage_id: &str, hosted: &st
     let claimed = store
         .upload()
         .lease()
-        .write(storage::UploadLeaseWrite::Claimed {
-            local_storage_id: None,
-            owner: "uploader".to_owned(),
-            now_ms: 1,
-            lease_until: i64::MAX,
-        })
+        .write(storage::UploadLeaseWrite::Claimed { now_ms: 1 })
         .expect("claim")
         .expect("a pending upload");
     assert_eq!(
@@ -538,7 +533,7 @@ pub(crate) fn file_uploaded(store: &EmbeddedStore, storage_id: &str, hosted: &st
     );
     assert!(store
         .upload()
-        .complete(storage_id, "uploader", hosted, 1)
+        .complete(storage_id, hosted, 1)
         .expect("complete"));
 }
 

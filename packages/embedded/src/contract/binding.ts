@@ -351,8 +351,6 @@ export const BINDING_DECLARATION = {
         size: "i64",
         contentType: "str?",
         state: "UploadState",
-        owner: "str?",
-        leaseUntil: "i64?",
         createdTime: "i64",
         updatedTime: "i64",
       },

@@ -40,10 +40,11 @@ impl Upload<'_> {
         })
     }
 
+    /// Records the hosted id of an upload this store instance holds claimed, and deletes the
+    /// upload; answers whether it held it.
     pub fn complete(
         &self,
         local_storage_id: &str,
-        owner: &str,
         convex_id: &str,
         now_ms: i64,
     ) -> Result<bool, StorageError> {
@@ -57,6 +58,7 @@ impl Upload<'_> {
             txn.atomic(|| {
                 let existing = txn.id_read("_storage", local_storage_id)?;
                 let identity = txn.identity_key.read();
+                let owner = txn.store().open_id;
                 let completed = txn
                     .driver
                     .keys(&mut |keys| keys.upload_complete(&identity, local_storage_id, owner))?;
@@ -102,24 +104,18 @@ impl Lease<'_> {
     pub fn write(&self, args: UploadLeaseWrite) -> Result<Option<PendingUpload>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| match args {
-                UploadLeaseWrite::Claimed {
-                    local_storage_id: None,
-                    owner,
-                    now_ms,
-                    lease_until,
-                } => txn.upload_lease_claim_next(owner, now_ms, lease_until),
+                UploadLeaseWrite::Claimed { now_ms } => txn.upload_lease_claim_next(now_ms),
                 UploadLeaseWrite::Pending {
                     local_storage_id,
-                    owner,
                     now_ms,
-                } => txn.upload_lease_release(&local_storage_id, &owner, now_ms),
-                UploadLeaseWrite::Claimed {
-                    local_storage_id: Some(local_storage_id),
-                    owner,
-                    now_ms,
-                    lease_until,
-                } => txn.upload_lease_claim(&local_storage_id, &owner, now_ms, lease_until),
+                } => txn.upload_lease_release(&local_storage_id, now_ms),
             })
         })
+    }
+
+    /// The upload of `local_storage_id` while this store instance holds it claimed.
+    pub fn held(&self, local_storage_id: &str) -> Result<Option<PendingUpload>, StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.upload_lease_held(local_storage_id)))
     }
 }

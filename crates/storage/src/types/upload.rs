@@ -38,16 +38,10 @@ pub struct PendingUpload {
 /// Exact target states for an upload-lease lifecycle write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadLeaseWrite {
-    Claimed {
-        /// `None` selects the next pending or expired upload; `Some` rewrites that owned lease.
-        local_storage_id: Option<String>,
-        owner: String,
-        now_ms: i64,
-        lease_until: i64,
-    },
+    /// Claims the next pending upload, or one an ended store instance claimed.
+    Claimed { now_ms: i64 },
     Pending {
         local_storage_id: String,
-        owner: String,
         now_ms: i64,
     },
 }
@@ -56,7 +50,11 @@ pub enum UploadLeaseWrite {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadLease {
     Pending,
-    Claimed { owner: String, lease_until: i64 },
+    /// Claimed by the store instance `owner` names: no later claim takes it while that instance
+    /// holds the store, and the next instance does, since the one that claimed it ended.
+    Claimed {
+        owner: [u8; 16],
+    },
 }
 
 impl UploadLease {
@@ -71,30 +69,23 @@ impl UploadLease {
         }
     }
 
-    #[must_use]
-    pub fn decode(state: &str, owner: Option<String>, lease_until: Option<i64>) -> Option<Self> {
-        match (state, owner, lease_until) {
-            ("pending", None, None) => Some(Self::Pending),
-            ("claimed", Some(owner), Some(lease_until)) => {
-                Some(Self::Claimed { owner, lease_until })
-            }
+    /// The lease as the store keeps it: its state, and a claim's owner.
+    pub(crate) fn decode(state: &str, owner: Option<&[u8]>) -> Option<Self> {
+        match (state, owner) {
+            (Self::PENDING, None) => Some(Self::Pending),
+            (Self::CLAIMED, Some(owner)) => Some(Self::Claimed {
+                owner: <[u8; 16]>::try_from(owner).ok()?,
+            }),
             _ => None,
         }
     }
 
+    /// The store instance that holds the upload claimed.
     #[must_use]
-    pub fn owner(&self) -> Option<&str> {
+    pub fn owner(&self) -> Option<[u8; 16]> {
         match self {
             Self::Pending => None,
-            Self::Claimed { owner, .. } => Some(owner),
-        }
-    }
-
-    #[must_use]
-    pub fn lease_until(&self) -> Option<i64> {
-        match self {
-            Self::Pending => None,
-            Self::Claimed { lease_until, .. } => Some(*lease_until),
+            Self::Claimed { owner } => Some(*owner),
         }
     }
 }

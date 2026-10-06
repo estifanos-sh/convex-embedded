@@ -264,8 +264,6 @@ export interface PendingUpload {
   size: number;
   contentType?: string;
   state: "pending" | "claimed";
-  owner?: string;
-  leaseUntil?: number;
   createdTime: number;
   updatedTime: number;
 }

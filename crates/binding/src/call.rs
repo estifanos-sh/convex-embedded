@@ -2909,8 +2909,6 @@ pub struct PendingUpload {
     pub size: i64,
     pub content_type: Option<String>,
     pub state: UploadState,
-    pub owner: Option<String>,
-    pub lease_until: Option<i64>,
     pub created_time: i64,
     pub updated_time: i64,
 }
@@ -2924,12 +2922,6 @@ impl PendingUpload {
             out.str(v0);
         });
         self.state.encode(out);
-        out.option(self.owner.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.lease_until.as_ref(), &mut |out, v0| {
-            out.i64(*v0);
-        });
         out.i64(self.created_time);
         out.i64(self.updated_time);
     }
@@ -2941,8 +2933,6 @@ impl PendingUpload {
             size: input.i64()?,
             content_type: input.option(&mut |input| input.str())?,
             state: UploadState::decode(input)?,
-            owner: input.option(&mut |input| input.str())?,
-            lease_until: input.option(&mut |input| input.i64())?,
             created_time: input.i64()?,
             updated_time: input.i64()?,
         })
@@ -2958,12 +2948,6 @@ impl PendingUpload {
                 .draw(gs::booleans())
                 .then(|| tc.draw(gs::text().max_size(12))),
             state: UploadState::draw(tc),
-            owner: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            lease_until: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<i64>())),
             created_time: tc.draw(gs::integers::<i64>()),
             updated_time: tc.draw(gs::integers::<i64>()),
         }

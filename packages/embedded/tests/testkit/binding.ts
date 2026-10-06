@@ -914,8 +914,6 @@ export function drawPendingUpload(tc: TestCase): PendingUpload {
   const $size = tc.draw(SAFE);
   const $contentType = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
   const $state = drawUploadState(tc);
-  const $owner = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
-  const $leaseUntil = tc.draw(gs.booleans()) ? tc.draw(SAFE) : undefined;
   const $createdTime = tc.draw(SAFE);
   const $updatedTime = tc.draw(SAFE);
   const result: PendingUpload = {
@@ -927,8 +925,6 @@ export function drawPendingUpload(tc: TestCase): PendingUpload {
     updatedTime: $updatedTime,
   };
   if ($contentType !== undefined) result.contentType = $contentType;
-  if ($owner !== undefined) result.owner = $owner;
-  if ($leaseUntil !== undefined) result.leaseUntil = $leaseUntil;
   return result;
 }
 export function drawRemoteOptions(tc: TestCase): RemoteOptions {

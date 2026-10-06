@@ -356,8 +356,6 @@ export interface PendingUpload {
   size: number;
   contentType?: string;
   state: UploadState;
-  owner?: string;
-  leaseUntil?: number;
   createdTime: number;
   updatedTime: number;
 }
@@ -2140,16 +2138,6 @@ function writePendingUpload(out: Writer, value: PendingUpload): void {
     out.str(value.contentType);
   }
   writeUploadState(out, value.state);
-  if (value.owner === undefined || value.owner === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.owner);
-  }
-  if (value.leaseUntil === undefined || value.leaseUntil === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.i64(value.leaseUntil);
-  }
   out.i64(value.createdTime);
   out.i64(value.updatedTime);
 }
@@ -2159,8 +2147,6 @@ function readPendingUpload(input: Reader): PendingUpload {
   const $size = input.i64();
   const $contentType = input.bool() ? input.str() : undefined;
   const $state = readUploadState(input);
-  const $owner = input.bool() ? input.str() : undefined;
-  const $leaseUntil = input.bool() ? input.i64() : undefined;
   const $createdTime = input.i64();
   const $updatedTime = input.i64();
   const result: PendingUpload = {
@@ -2172,8 +2158,6 @@ function readPendingUpload(input: Reader): PendingUpload {
     updatedTime: $updatedTime,
   };
   if ($contentType !== undefined) result.contentType = $contentType;
-  if ($owner !== undefined) result.owner = $owner;
-  if ($leaseUntil !== undefined) result.leaseUntil = $leaseUntil;
   return result;
 }
 function writeRemoteOptions(out: Writer, value: RemoteOptions): void {
