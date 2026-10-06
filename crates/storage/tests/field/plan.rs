@@ -106,11 +106,11 @@ fn a_plan_nested_past_the_parser_s_depth_is_refused() {
     .run();
 }
 
-/// A plan is decoded while it holds at most 256 commands in at most 256 KiB of JSON, and refused
-/// as an invalid argument one command or one byte past either bound.
+/// A plan is decoded while it holds at most 256 commands, however many bytes of JSON carry them
+/// (its values are bounded by the row they land in, never by the plan), and refused as an invalid
+/// argument one command past.
 #[test]
-fn a_plan_decodes_up_to_its_command_and_byte_bounds_and_refuses_past_them() {
-    const BYTES: usize = 262_144;
+fn a_plan_decodes_up_to_its_command_bound_at_any_length_and_refuses_past_it() {
     const COMMANDS: usize = 256;
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let commands = tc.draw(gs::integers::<usize>().min_value(250).max_value(262));
@@ -118,12 +118,12 @@ fn a_plan_decodes_up_to_its_command_and_byte_bounds_and_refuses_past_them() {
         let mut plan = String::from(r#"{"result":{"type":"null"},"commands":["#);
         plan.push_str(&vec![command; commands].join(","));
         plan.push(']');
-        let length = BYTES - 2 + tc.draw(gs::integers::<usize>().max_value(4));
+        let length = tc.draw(gs::integers::<usize>().min_value(32_768).max_value(1_048_576));
         plan.push_str(&" ".repeat(length - plan.len() - 1));
         plan.push('}');
         assert_eq!(plan.len(), length);
         let decoded = MergeAuthorPlan::from_json(&plan);
-        if commands <= COMMANDS && length <= BYTES {
+        if commands <= COMMANDS {
             decoded.expect("a plan within its bounds");
         } else {
             assert!(

@@ -1034,3 +1034,32 @@ test("a row inserted with a document of every nested kind seeds it whole, alike 
     ).toBe("admitted");
   }, settings(40));
 }, 300_000);
+
+/**
+ * A document's plain value is bounded by the row it lives in (a Convex document's 1 MiB, `fits`),
+ * never by a read's page: a value past a page's bytes is written, written again over a base the
+ * device reads back whole, and replayed to the same group on the deployment.
+ */
+test("a document holding a plain value larger than a read page is written, written again and read whole", async () => {
+  await hegel.testAsync(async (tc) => {
+    const { runner, commits, id, history } = await device("patch_large.db");
+    const large = "v".repeat(tc.draw(gs.integers({ minValue: 270_000, maxValue: 400_000 })));
+    for (const key of ["a", "b"]) {
+      const written = { outline: { large, key }, anything: [], values: [large], cell: key };
+      const before = commits.length;
+      await runner.mutation("docs:values", { id, ...written });
+      const ops = commits.slice(before).flatMap((result) => result.mergeOps ?? []);
+      const replayed = await replay(docs.values, { id: HOSTED, ...written }, effects(ops), history);
+      expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual(
+        ops.map((op) => unbase64(op.payload)),
+      );
+      history.add(ops);
+      const row = forged<{ outline: unknown; plan: { values?: unknown[]; cell?: unknown } }>(
+        await runner.query("docs:get", { id }),
+      );
+      expect(row.outline).toEqual({ large, key });
+      expect(items(row.plan.values ?? [])).toEqual([large]);
+      expect(row.plan.cell).toBe(key);
+    }
+  }, settings(3));
+}, 300_000);

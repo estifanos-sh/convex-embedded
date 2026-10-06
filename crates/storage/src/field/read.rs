@@ -22,7 +22,6 @@ const RANGE_MEMBERS: usize = 64;
 
 const MAX_PAGE_ITEMS: usize = 64;
 pub(crate) const MAX_PAGE_BYTES: usize = 262_144;
-const MAX_VALUE_BYTES: usize = 196_608;
 const MAX_CURSOR_BYTES: usize = 256;
 const CURSOR_DOMAIN: &[u8] = b"convex-embedded/merge/materialized-read-cursor\0";
 
@@ -550,9 +549,6 @@ impl<'a> MergeMaterializedReader<'a> {
                 .ok_or_else(|| read_error("cell is not active"))?
                 .map(|entry| {
                     let value = self.value(Some(engine), entry.value)?;
-                    if 26 + value.binding_bytes()?.len() > MAX_PAGE_BYTES {
-                        return Err(read_error("materialized result exceeds its byte bound"));
-                    }
                     Ok((
                         self.operation_token(&required(
                             entry.production_operation_id,
@@ -654,7 +650,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 .materialized()
                 .map_entry(container, key)
                 .ok_or_else(|| read_error("map is not active"))?
-                .map(|entry| self.map_entry(engine, entry).and_then(checked_result))
+                .map(|entry| self.map_entry(engine, entry))
                 .transpose()
         })
     }
@@ -706,7 +702,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 .materialized()
                 .sequence_entry(container, element)
                 .ok_or_else(|| read_error("sequence is not active"))?
-                .map(|entry| self.sequence_entry(engine, entry).and_then(checked_result))
+                .map(|entry| self.sequence_entry(engine, entry))
                 .transpose()
         })
     }
@@ -834,10 +830,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 .tree_read(container)
                 .ok_or_else(|| read_error("tree is not active"))?;
             tree.get(&wanted)
-                .map(|entry| {
-                    self.tree_entry(engine, entry.into_owned())
-                        .and_then(checked_result)
-                })
+                .map(|entry| self.tree_entry(engine, entry.into_owned()))
                 .transpose()
         })
     }
@@ -919,9 +912,7 @@ impl<'a> MergeMaterializedReader<'a> {
                     .ok_or_else(|| read_error("text is not active"))
             })?,
         };
-        scalar
-            .map(|scalar| self.text_scalar(&scalar).and_then(checked_result))
-            .transpose()
+        scalar.map(|scalar| self.text_scalar(&scalar)).transpose()
     }
 
     /// The element the sequence renders at `index`, with the placement it renders at.
@@ -938,7 +929,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 .ok_or_else(|| read_error("sequence is not active"))?;
             page.into_iter()
                 .next()
-                .map(|entry| self.sequence_entry(engine, entry).and_then(checked_result))
+                .map(|entry| self.sequence_entry(engine, entry))
                 .transpose()
         })
     }
@@ -959,9 +950,7 @@ impl<'a> MergeMaterializedReader<'a> {
                     .ok_or_else(|| read_error("text is not active"))
             })?,
         };
-        scalar
-            .map(|scalar| self.text_scalar(&scalar).and_then(checked_result))
-            .transpose()
+        scalar.map(|scalar| self.text_scalar(&scalar)).transpose()
     }
 
     pub(crate) fn text_list(
@@ -1081,7 +1070,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 } else {
                     MergeReadScalarRun::BINDING_BYTES
                 };
-            if bytes + cost > MAX_PAGE_BYTES {
+            if bytes + cost > MAX_PAGE_BYTES && !(runs.is_empty() && run.text.is_empty()) {
                 break;
             }
             bytes += cost;
@@ -1438,9 +1427,6 @@ impl<'a> MergeMaterializedReader<'a> {
                     .collect::<Result<_, StorageError>>()?,
             },
         };
-        if value.binding_bytes()?.len() > MAX_VALUE_BYTES {
-            return Err(read_error("one materialized value exceeds its byte bound"));
-        }
         Ok(value)
     }
 
@@ -1640,7 +1626,9 @@ impl<'a> MergeMaterializedReader<'a> {
         for value in values.take(num_items) {
             let value = value?;
             let item_bytes = value.binding_bytes()?.len();
-            if encoded_bytes.saturating_add(item_bytes) > MAX_PAGE_BYTES {
+            // A page always holds its first item, however large: an item is bounded by the row
+            // it lives in, never by a page.
+            if !page.is_empty() && encoded_bytes.saturating_add(item_bytes) > MAX_PAGE_BYTES {
                 break;
             }
             encoded_bytes += item_bytes;
@@ -1648,11 +1636,6 @@ impl<'a> MergeMaterializedReader<'a> {
             next += 1;
         }
         let is_done = next == length;
-        if !is_done && page.is_empty() {
-            return Err(read_error(
-                "one materialized item exceeds the page byte bound",
-            ));
-        }
         Ok(MergeReadPage {
             page,
             is_done,
@@ -1857,13 +1840,6 @@ impl BindingResult for MergeReadTextMark {
         push_identity(output, &self.operation_id, 26)?;
         self.value.encode_binding(output)
     }
-}
-
-fn checked_result<T: BindingResult>(value: T) -> Result<T, StorageError> {
-    if value.binding_bytes()?.len() > MAX_PAGE_BYTES {
-        return Err(read_error("materialized result exceeds its byte bound"));
-    }
-    Ok(value)
 }
 
 fn push_vu32(output: &mut Vec<u8>, value: usize) -> Result<(), StorageError> {

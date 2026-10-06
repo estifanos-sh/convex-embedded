@@ -121,7 +121,6 @@ pub struct MergeFieldAuthorRequest {
     pub kind: MergeFieldKind,
 }
 
-const AUTHOR_PLAN_MAX_BYTES: usize = 262_144;
 const AUTHOR_PLAN_MAX_COMMANDS: usize = 256;
 /// The scalars one insert may write, and so the furthest a run into it may reach.
 const MAX_RUN_SCALARS: usize = 65_536;
@@ -134,9 +133,6 @@ pub struct MergeAuthorPlan {
 
 impl MergeAuthorPlan {
     pub fn from_json(json: &str) -> Result<Self, StorageError> {
-        if json.len() > AUTHOR_PLAN_MAX_BYTES {
-            return Err(author_error("plan exceeds its byte limit"));
-        }
         let value = serde_json::from_str::<serde_json::Value>(json)
             .map_err(|error| author_error(format!("invalid author plan: {error}")))?;
         let serde_json::Value::Object(map) = value else {

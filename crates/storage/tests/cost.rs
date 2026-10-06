@@ -63,3 +63,6 @@ mod space;
 mod stress;
 #[path = "cost/tree.rs"]
 mod tree;
+
+#[path = "cost/values.rs"]
+mod values;
