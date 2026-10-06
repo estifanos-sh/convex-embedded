@@ -72,12 +72,16 @@ def test_a_whole_file_scope_is_every_line_of_a_source_and_nothing_generated() ->
 def test_a_mutant_rewrites_its_bytes_and_is_named_as_cargo_mutants_names_one() -> None:
     match = {
         "replacement": "a <= b",
-        "range": {"byteOffset": {"start": 4, "end": 9}, "start": {"line": 2, "column": 4}},
+        "range": {
+            "byteOffset": {"start": 4, "end": 9},
+            "start": {"line": 2, "column": 4},
+            "end": {"line": 2, "column": 9},
+        },
     }
     mutant = Mutant.decode(match, SOURCE, "replace < with <=")
     assert mutant is not None
     assert mutant.apply(b"x = a < b;") == b"x = a <= b;"
-    assert mutant.name == f"{SOURCE}:3:5: replace < with <="
+    assert mutant.name == f"{SOURCE}:3:5-3:10: replace < with <="
     assert Mutant.decode({"range": match["range"]}, SOURCE, "") is None
 
 
@@ -107,6 +111,14 @@ def test_the_rules_make_mutants_only_on_the_lines_in_scope(tmp_path: Path) -> No
     source = (tmp_path / SOURCE).read_bytes()
     for mutant in second:
         assert mutant.apply(source) != source
+
+
+def test_nested_expressions_starting_at_one_column_name_distinct_mutants(tmp_path: Path) -> None:
+    workspace = _checkout(tmp_path, "const all = a && b && c;\n")
+    every = Catalog(workspace, Shell(tmp_path)).list(Scope.whole([SOURCE]))
+    swaps = [mutant.until for mutant in every if mutant.what == "replace && with ||"]
+    assert sorted(swaps) == [(1, 19), (1, 24)]
+    assert len({mutant.name for mutant in every}) == len(every)
 
 
 def test_a_copy_rewrites_only_itself_and_links_what_it_never_mutates(tmp_path: Path) -> None:
