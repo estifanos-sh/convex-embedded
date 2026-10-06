@@ -45,6 +45,7 @@ type Written = Infer<typeof writtenValidator>;
 type Target = { table: string; rowId: string };
 type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
 
+/** An effect is stored as one Convex document, which holds at most 1 MiB. */
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
 const MAX_MERGE_WITNESSES = 8192;
 
@@ -313,7 +314,6 @@ export class Commit {
         );
       targets.add(target);
     }
-    let bytes = 0;
     const ids = new Set<string>();
     const fields = new Set<string>();
     const actors = new Set<string>();
@@ -326,16 +326,11 @@ export class Commit {
       ids.add(effect.effectId);
       fields.add(JSON.stringify([effect.table, effect.rowId, effect.field]));
       actors.add(effect.actorId);
-      bytes += effect.payload.byteLength;
     }
-    if (
-      bytes > MAX_MERGE_PAYLOAD_BYTES ||
-      fields.size > MAX_MATERIALIZE_FIELDS ||
-      actors.size > MAX_MATERIALIZE_FIELDS
-    ) {
+    if (fields.size > MAX_MATERIALIZE_FIELDS || actors.size > MAX_MATERIALIZE_FIELDS) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        "Embedded commit exceeds its merge payload, field, or actor bounds.",
+        "Embedded commit exceeds its merge field or actor bounds.",
       );
     }
   }
