@@ -1,4 +1,6 @@
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
+
+import typer
 
 from tool.commands.bisect import Bisect, Probe
 from tool.commands.validate import Validate
@@ -17,25 +19,38 @@ class Main(Command):
     reads = False
     summary = "Certify main's head with the slow suites; bisect failures."
     panel = "Integrate"
-    examples = (("tool main", "certify main's head, or name the commit each failure began at"),)
+    examples = (
+        ("tool main", "main's head against private local backends"),
+        ("tool main --cloud", "against the shared dev and fixture deployments"),
+    )
     # The scratch workspace main's head is built and tested in; main itself never moves.
     CHECKOUT = "main"
-    # What a landing leaves to main: everything deployed, hosted, in a browser or counted at
-    # certification size, and the packaged builds' own checks.
-    SLOW = ("deploy", "remote", "demo", *Validate.BROWSER, "cost", "smoke", "expo-export")
+    # What a landing leaves to main: everything hosted, in a browser or counted at certification
+    # size, and the packaged builds' own checks.
+    SLOW = frozenset({"remote", "demo", *Validate.BROWSER, "cost", "smoke", "expo-export"})
 
     @Command.line
-    def run(self) -> None:
+    def run(
+        self,
+        *,
+        cloud: Annotated[
+            bool,
+            typer.Option(
+                "--cloud",
+                help="Deploy to the shared dev and fixture deployments under the lease instead.",
+            ),
+        ] = False,
+    ) -> None:
         """Run the slow suites at main's head; on failure bisect each failing step from green."""
         head = self.one("main", "commit_id")
         checkout, shell = Checkout(self.workspace, self.shell, self.output).at(self.CHECKOUT, head)
-        validate = Validate(checkout, shell, self.output)
-        report = validate.execute(
-            validate.closure(set(self.SLOW)),
-            Validate.NEEDS,
+        out = self.workspace.scratch / "main" / head[:12]
+        report = Validate(checkout, shell, self.output).hosted(
+            set(self.SLOW),
             "main",
             head[:12],
-            self.workspace.scratch / "main" / head[:12],
+            out,
+            cloud=cloud,
         )
         if report.ok:
             self.green.parent.mkdir(parents=True, exist_ok=True)
@@ -51,6 +66,7 @@ class Main(Command):
                         green,
                         head,
                         lane=Probe(step),
+                        cloud=cloud,
                     )
         else:
             self.output.warning("no earlier green main to bisect from")

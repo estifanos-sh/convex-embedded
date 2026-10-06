@@ -48,7 +48,7 @@ On success it moves `main` (onto the regenerated change, `land: regenerate for .
 
 Tool: `tool main` over `tool validate` and `tool bisect`
 
-`uv run tool main` certifies main's head with what a landing leaves out: it puts the scratch workspace `w-main` on main's head, deploys under the dev lease (wiping the dev and fixture deployments first), and runs `remote`, `demo`, the browser and WebKit projects, `cost`, smoke and the Expo export. When they pass it records main's head in `target/tool/main/green`. When one fails it names the failing steps and runs `tool bisect <green> <head> --lane <step>` for each, printing the first failing commit. It never moves or rewrites `main`.
+`uv run tool main` certifies main's head with what a landing leaves out: `remote`, `demo`, the browser and WebKit projects, `cost`, smoke and the Expo export, run in the scratch workspace `w-main` on main's head. By default each hosted lane runs against a private local backend of its own (`core/backend.py`: the Convex CLI's cached `convex-local-backend` on free ports, the fixture or the demo app deployed to it from that tree, stopped after), as a child `tool test` beside the others (`suite/private.py`), with no dev lease and nothing shared touched; that certifies the tree's component and sync path against Convex's own backend, not the cloud deployments' configuration or network. `--cloud` instead deploys to the shared dev and fixture deployments under the dev lease, wiping them first, and runs the lanes there, for a periodic check of the real cloud. When every lane passes it records main's head in `target/tool/main/green`; when one fails it names the failing steps and runs `tool bisect <green> <head> --lane <step>` (with `--cloud` when it ran so) for each, printing the first failing commit. It never moves or rewrites `main`.
 
 ### Lane workspace
 
@@ -150,7 +150,7 @@ a deploy rotates the wire contract under every hosted test, so the deploy step, 
 
 Tool: `tool bisect`
 
-`uv run tool bisect <good> <bad> --lane <lane>` finds the first commit of a line `good..bad` at which a test step fails (`unit`, `storage`, `server`, `surface`, `runtime`, `remote`, `demo-unit`, `demo`, `browser`, `webkit`, `paged-chromium`, `paged-webkit`, `smoke`, `rust`). Each midpoint is put on a fresh change in the scratch workspace `w-bisect`, installed, its `dist` built; the lane runs with only the builds it needs (`Validate.closure`), deployed first under the dev lease when it is hosted, uncached; the midpoint passes only when every step does. Each trial's report and `steps.json` land in `target/tool/bisect/<time>`
+`uv run tool bisect <good> <bad> --lane <lane>` finds the first commit of a line `good..bad` at which a test step fails (`unit`, `storage`, `server`, `surface`, `runtime`, `remote`, `demo-unit`, `demo`, `browser`, `webkit`, `paged-chromium`, `paged-webkit`, `smoke`, `cost`, `expo-export`, `rust`). Each midpoint is put on a fresh change in the scratch workspace `w-bisect`, installed, its `dist` built; the lane runs with only the builds it needs (`Validate.hosted`), a hosted one against a private local backend deployed from the midpoint (under `--cloud`, the shared deployments, deployed first under the dev lease), uncached; the midpoint passes only when every step does. Each trial's report and `steps.json` land in `target/tool/bisect/<time>`
 
 ### Demos
 

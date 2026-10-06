@@ -153,12 +153,15 @@ class Demo(Command):
         """Bundle the browser demo against the package's `dist` as it is."""
         self.shell.run(self.workspace.vp, "build", cwd=self.browser)
 
-    def export(self) -> None:
+    def export(self, *, build: bool = True) -> None:
         """Bundle the Expo demo for iOS and Android into `demos/expo/dist/<platform>`.
 
         Metro reads the package's `dist`, so a rebuild waits for it, and its workers take a slot.
+        A graph that built `dist` already passes `build=False`: a rebuild takes `dist` alone, so
+        it would wait for every test run reading it.
         """
-        self.package()
+        if build:
+            self.package()
         with (
             Dist.open(self.workspace).read(self.shell, "expo export") as held,
             Budget.open(held.env).acquire(held, "expo export") as reading,

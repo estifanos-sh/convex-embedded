@@ -29,6 +29,7 @@ from tool.core.scoring import Scoring
 from tool.core.tally import Tally
 from tool.core.tree import Tree
 from tool.core.verdicts import Verdicts
+from tool.suite.private import Private
 from tool.suite.rust import Rust
 from tool.suite.vitest import Vitest
 
@@ -125,7 +126,7 @@ class Validate(Command):
         **dict.fromkeys(BROWSER, ("wasm", "wasm-testkit", "deploy")),
         "smoke": ("native",),
         # Metro bundles the package's `dist`, which the generation step builds.
-        "expo-export": ("generate",),
+        "expo-export": ("generate", "dist"),
         # The demo bundles against the package's `dist`, which the generation step builds.
         "dist": ("generate",),
         "demo": ("dist", "wasm", "deploy"),
@@ -373,14 +374,42 @@ class Validate(Command):
             if "mutants" not in chosen:
                 shell = held.enter_context(tree.read(shell, scope))
             # A deploy and the hosted steps that test it hold the dev lease as one, so no other
-            # lane's deploy rotates the contract between them.
-            if chosen.keys() & self.DEPLOYED:
+            # lane's deploy rotates the contract between them; private backends need none.
+            if chosen.keys() & self.DEPLOYED and not Deployments.local(shell):
                 lease = Deployments.open(shell.env).hold(shell, scope)
                 shell = held.enter_context(lease)
             report.run(chosen, shell, needs, cache, refresh=refresh, stop=stop)
         self.show(report)
         self.output.result(f"report: {directory / 'report.json'}")
         return report
+
+    def hosted(  # noqa: PLR0913 -- a run's steps, its name and where it reports
+        self,
+        steps: set[str],
+        scope: str,
+        name: str,
+        out: Path,
+        *,
+        cloud: bool = False,
+        refresh: bool = False,
+    ) -> Report:
+        """Run `steps` and what they need; hosted ones against private backends unless `cloud`.
+
+        In the cloud the deploy and the hosted lanes run under the dev lease against the shared dev
+        and fixture deployments; otherwise each hosted lane gets a backend of its own, deployed
+        from this tree, and nothing shared is touched.
+        """
+        if cloud:
+            return self.execute(self.closure(steps), self.NEEDS, scope, name, out, refresh=refresh)
+        hosted = steps & {"deploy", "remote", "demo", *self.BROWSER}
+        lanes = {"browser" if step in self.BROWSER else step for step in hosted - {"deploy"}}
+        builds = {need for lane in lanes for need in Private.NEEDS[lane]}
+        shell = self.shell.with_env({"CONVEX_EMBEDDED_HOSTED": "local"})
+        validate = Validate(self.workspace, shell, self.output)
+        with Private(self.workspace, shell, self.output).bodies(lanes) as bodies:
+            chosen = {**validate.closure((steps - hosted) | builds), **bodies}
+            needs = {**self.NEEDS, **Private.NEEDS}
+            return validate.execute(chosen, needs, scope, name, out, refresh=refresh)
 
     @staticmethod
     def reading(tree: Tree, step: str, body: Body) -> Body:
@@ -450,7 +479,7 @@ class Validate(Command):
             **{lane: self.lane(lane) for lane in self.LANES},
             **{name: self.project(name) for name in self.BROWSER},
             "smoke": lambda shell: Test(workspace, shell, self.output).smoke(),
-            "expo-export": lambda shell: Demo(workspace, shell, self.output).export(),
+            "expo-export": lambda shell: Demo(workspace, shell, self.output).export(build=False),
         }
         return {step: bodies[step] for step in self.STEPS}
 

@@ -27,7 +27,8 @@ def test_bisection_finds_the_first_failing_commit_and_records_each_trial(
     broken = commits.index(repo.field('description(exact:"f\\n")', "commit_id"))
     tried: list[str] = []
 
-    def trial(_self: Bisect, commit: str, lane: str, _out: Path) -> Trial:
+    def trial(_self: Bisect, commit: str, lane: str, _out: Path, *, cloud: bool) -> Trial:
+        assert not cloud
         tried.append(commit)
         assert lane == "demo"
         passed = commits.index(commit) < broken

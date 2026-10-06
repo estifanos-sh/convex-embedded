@@ -146,7 +146,7 @@ def test_an_expo_demo_change_bundles_the_expo_demo(
 ) -> None:
     planned = _planned(tmp_path, monkeypatch, "demos/expo/metro.config.ts")
 
-    assert planned["expo-export"] == ("generate",)
+    assert planned["expo-export"] == ("generate", "dist")
 
 
 def test_a_rust_only_change_bundles_no_expo_demo(

@@ -78,6 +78,13 @@ class Bisect(Command):
                 help="The test step that judges each revision.",
             ),
         ],
+        cloud: Annotated[
+            bool,
+            typer.Option(
+                "--cloud",
+                help="Judge hosted lanes on the shared deployments under the lease instead.",
+            ),
+        ] = False,
     ) -> None:
         """Halve `good..bad` until one commit separates a pass from a failure."""
         commits = self.range(good, bad)
@@ -89,7 +96,12 @@ class Bisect(Command):
             self.output.progress(
                 f"bisect: {high - low - 1} revisions left; trying {commits[middle][:12]}",
             )
-            trial = self.trial(commits[middle], lane, directory / f"{len(trials) + 1}")
+            trial = self.trial(
+                commits[middle],
+                lane,
+                directory / f"{len(trials) + 1}",
+                cloud=cloud,
+            )
             trials.append(trial)
             self.record(directory, trials)
             if trial.passed:
@@ -119,20 +131,22 @@ class Bisect(Command):
             raise InvalidError(what=f"{good}..{bad}", expected="a line of commits, no merge")
         return listed
 
-    def trial(self, commit: str, lane: str, out: Path) -> Trial:
-        """Build what `lane` needs at `commit`, deploy if it is hosted, run it, and judge it."""
+    def trial(self, commit: str, lane: str, out: Path, *, cloud: bool) -> Trial:
+        """Build what `lane` needs at `commit`, run it, and judge it.
+
+        A hosted lane runs against a private backend deployed from `commit`, or under `cloud` on
+        the shared deployments, deployed first under the lease.
+        """
         checkout, shell = Checkout(self.workspace, self.shell, self.output).at(
             self.CHECKOUT,
             commit,
         )
-        validate = Validate(checkout, shell, self.output)
-        bodies = validate.closure({lane})
-        report = validate.execute(
-            bodies,
-            Validate.NEEDS,
+        report = Validate(checkout, shell, self.output).hosted(
+            {lane},
             f"bisect {lane}",
             commit[:12],
             out,
+            cloud=cloud,
             refresh=True,
         )
         failed = tuple(step.name for step in report.steps if step.state == "failed")
