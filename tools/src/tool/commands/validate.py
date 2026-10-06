@@ -462,8 +462,8 @@ class Validate(Command):
     ) -> dict[str, Body]:
         """Return the definition of done's steps, with `lanes` and the builds they need.
 
-        A change to any of `paths` that Metro bundles adds the Expo export, and one fallow reads
-        the dead-code gate.
+        A change to any of `paths` that Metro bundles adds the Expo export, one fallow reads the
+        dead-code gate, and one under `tools/` the Python gate.
         """
         workspace = self.workspace
         bodies: dict[str, Body] = {
@@ -476,7 +476,16 @@ class Validate(Command):
         ]
         exported = ("expo-export",) if any(map(self.EXPORTED.match, paths or ())) else ()
         dead = ("dead",) if any(map(self.FALLOW.match, paths or ())) else ()
-        steps = (*self.CHANGED[:-1], *dead, *sorted(builds), *lanes, *exported, self.CHANGED[-1])
+        python = ("py",) if any(path.startswith("tools/") for path in paths or ()) else ()
+        steps = (
+            *self.CHANGED[:-1],
+            *dead,
+            *python,
+            *sorted(builds),
+            *lanes,
+            *exported,
+            self.CHANGED[-1],
+        )
         return {step: bodies[step] for step in steps}
 
     def landing(self, paths: list[str]) -> dict[str, Body]:

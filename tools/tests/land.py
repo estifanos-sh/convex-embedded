@@ -15,7 +15,7 @@ from tool.commands.validate import Validate
 from tool.core.budget import LEASE
 from tool.core.deployments import LEASED, Deployments
 from tool.core.dist import HELD
-from tool.core.error import ConflictError, FailureError, RefusalError, ToolError
+from tool.core.error import FailureError, RefusalError, ToolError
 from tool.core.output import Output
 from tool.core.report import Report
 from tool.core.shell import Shell
@@ -171,7 +171,7 @@ def test_a_runtime_landing_runs_the_node_lanes_it_can_break(tmp_path: Path) -> N
     assert {"runtime", "unit", "native"} <= steps
 
 
-def test_lanes_whose_stacks_resolve_land_as_one_batch_and_a_conflicting_one_is_refused(
+def test_lanes_whose_stacks_resolve_land_as_one_batch_and_one_conflicting_with_main_is_passed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -182,22 +182,65 @@ def test_lanes_whose_stacks_resolve_land_as_one_batch_and_a_conflicting_one_is_r
     repo.jj("commit", "--quiet", "-m", "shared")
     repo.jj("bookmark", "set", "main", "-r", "@-")
     # Every lane edits the one shared file; `z` and `d` edit the same line of it.
-    for lane, line in (("x", 8), ("y", 4), ("z", 0), ("d", 0)):
+    for lane, line in (("x", 8), ("y", 4), ("z", 0), ("d", 0), ("e", 2)):
         repo.lane(lane, "main")
         edited = list(lines)
         edited[line] = f"{lane} writes line {line}"
         (tmp_path / lane / "shared").write_text("\n".join(edited) + "\n")
         repo.jj("bookmark", "set", f"rift/{lane}", "-r", f"{lane}@", cwd=tmp_path / lane)
 
-    with pytest.raises(ConflictError) as refused:
-        land.run(["a", "x", "y", "z", "d"])
+    with pytest.raises(FailureError, match="landing d failed: d refused, needs a rebase onto main"):
+        land.run(["a", "x", "y", "z", "d", "e"])
 
-    assert refused.value.lane == "d"
     calls = (tmp_path / "calls").read_text().splitlines()
     assert "validate land-a-x-y-z --landing main" in calls
+    assert "validate land-e --landing main" in calls
     landed = set(repo.described("::main"))
-    assert {"a", "x", "y", "z"} <= landed
+    assert {"a", "x", "y", "z", "e"} <= landed
     assert "d" not in landed
+
+
+class Failing(Land):
+    """A landing whose validation fails every batch holding lane `z`."""
+
+    def validate(self, batch: list[str], *, full: bool) -> list[str]:
+        if "z" in batch:
+            raise FailureError(what=f"landing {' '.join(batch)}", detail="validation failed")
+        return super().validate(batch, full=full)
+
+
+def test_a_batch_that_fails_validation_is_reported_and_the_lanes_after_it_land(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+    repo, land = _landable(tmp_path, "exit 0\n")
+    land = Failing(land.workspace, land.shell, land.output)
+    lines = [f"line {at}" for at in range(9)]
+    (repo.root / "shared").write_text("\n".join(lines) + "\n")
+    (repo.root / "tools/gate").write_text("exit 0\n")
+    repo.jj("commit", "--quiet", "-m", "shared")
+    repo.jj("bookmark", "set", "main", "-r", "@-")
+    # `z` and `d` edit the same line, so `d` starts a batch of its own after `z`'s.
+    for lane, line in (("x", 8), ("z", 0), ("d", 0), ("e", 2)):
+        repo.lane(lane, "main")
+        edited = list(lines)
+        edited[line] = f"{lane} writes line {line}"
+        (tmp_path / lane / "shared").write_text("\n".join(edited) + "\n")
+        repo.jj("bookmark", "set", f"rift/{lane}", "-r", f"{lane}@", cwd=tmp_path / lane)
+
+    with pytest.raises(FailureError) as raised:
+        land.run(["a", "x", "z", "d", "e"])
+
+    assert (
+        "landing a x z failed: a failed validation; x failed validation; z failed validation"
+        in str(
+            raised.value,
+        )
+    )
+    landed = set(repo.described("::main"))
+    assert {"d", "e"} <= landed
+    assert not {"a", "x", "z"} & landed
 
 
 # The landing's `uv run tool ...` runs the stacked checkout's own `tools/tool`: it generates

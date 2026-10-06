@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from contender import Contender
 import pytest
 
-from tool.core.budget import Budget, Lease
+from tool.core.budget import LANDING, Budget, Lease
 from tool.core.deployments import Deployments
 from tool.core.error import RefusalError
 from tool.core.lock import Lock
@@ -200,6 +200,29 @@ def test_a_share_leaves_the_other_slots_to_other_lanes(env: dict[str, str], tmp_
         assert len(budget.holders(Shell(tmp_path, env))) == share
     with budget.acquire(Shell(tmp_path, wide), "everything", slots=99) as leased:
         assert Lease.decode(leased.env) == Lease(2 * share * CORES)
+
+
+def test_a_landing_takes_reserved_slots_while_lane_work_holds_every_shared_one(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    budget = Budget.open(env)
+    lanes = [Contender(env, "slot", tmp_path / "lanes.jsonl").held() for _ in range(SLOTS)]
+    log = tmp_path / "log.txt"
+    log.write_text("")
+    landing = {**env, LANDING: "1"}
+    with budget.acquire(Shell(tmp_path, landing, log), "land", slots=budget.reserved) as leased:
+        assert Lease.decode(leased.env) == Lease(budget.reserved * CORES)
+        mine = {
+            holder.slot
+            for holder in budget.holders(Shell(tmp_path, env))
+            if holder.pid == os.getpid()
+        }
+        assert mine == set(range(SLOTS, SLOTS + budget.reserved))
+    assert log.read_text() == "", "the landing waited for lane work"
+    for lane in lanes:
+        lane.release()
+    assert budget.candidates(env) == list(range(SLOTS))
 
 
 def test_an_exclusive_hold_keeps_every_slot_and_token_from_other_work(

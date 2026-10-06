@@ -40,10 +40,12 @@ class Status(Command):
             if owner is None
             else (f"{owner.tokens} tokens, served by pid {owner.pid}", "")
         )
-        held = len(holders)
+        held = sum(holder.slot < budget.slots for holder in holders)
+        landing = len(holders) - held
         free = budget.slots - held
+        shared = f"{held} of {budget.slots} held, {free} free, {budget.cores} cores each"
         slots = (
-            f"{held} of {budget.slots} held, {free} free, {budget.cores} cores each",
+            f"{shared}; {landing} of {budget.reserved} landing slots held",
             "warn" if free == 0 else "",
         )
         rows = [

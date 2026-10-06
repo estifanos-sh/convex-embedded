@@ -3,6 +3,8 @@ import io
 import re
 from typing import TYPE_CHECKING
 
+import pytest
+
 from tool.core.error import MissingError
 from tool.core.excerpt import Excerpt
 from tool.core.meter import Meter
@@ -15,6 +17,26 @@ from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+# What rich's Console reads from the process environment, beside the env a Screen is handed.
+INHERITED = (
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "TERM",
+    "COLORTERM",
+    "COLUMNS",
+    "LINES",
+    "TTY_COMPATIBLE",
+    "TTY_INTERACTIVE",
+    "TOOL_VERBOSE",
+)
+
+
+@pytest.fixture(autouse=True)
+def bare(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in INHERITED:
+        monkeypatch.delenv(name, raising=False)
 
 
 class Terminal(io.StringIO):

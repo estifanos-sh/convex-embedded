@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 # nested in a leased one runs inside that lease instead of waiting on the budget it holds.
 LEASE = "CONVEX_EMBEDDED_BUDGET_LEASE"
 COMMAND = "CONVEX_EMBEDDED_BUDGET_COMMAND"
+# Set by `tool land` for its children: their steps may take the slots reserved for landings.
+LANDING = "CONVEX_EMBEDDED_LANDING"
 POLL = 0.25
 # How long an exclusive hold waits for tokens builds still hold before it refuses to measure: a
 # release build or a mutant's rebuild ends well within it.
@@ -98,6 +100,9 @@ class Budget:
     slots: int
     cores: int
     jobserver: Jobserver
+    # Slots past `slots` that only a landing takes, ahead of the shared ones, so lane work holding
+    # every shared slot never delays a landing.
+    reserved: int = 2
 
     @classmethod
     def open(cls, env: Mapping[str, str]) -> Budget:
@@ -127,6 +132,7 @@ class Budget:
             slots,
             setting("cores", max(1, machine // slots)),
             Jobserver.open(directory, setting("tokens", machine)),
+            setting("reserved", 2),
         )
 
     def _path(self, slot: int) -> Path:
@@ -170,10 +176,22 @@ class Budget:
             lock.write({"slot": slot, **record, "since": time.time()})
         return lock
 
-    def _one(self, wait: Callable[[], None], record: Mapping[str, object]) -> dict[int, Lock]:
+    def candidates(self, env: Mapping[str, str]) -> list[int]:
+        """Return the slots a process with `env` may take, in the order it tries them."""
+        shared = list(range(self.slots))
+        if env.get(LANDING):
+            return [*range(self.slots, self.slots + self.reserved), *shared]
+        return shared
+
+    def _one(
+        self,
+        wait: Callable[[], None],
+        record: Mapping[str, object],
+        candidates: list[int],
+    ) -> dict[int, Lock]:
         while True:
             with self._gate(wait, shared=True):
-                for slot in range(self.slots):
+                for slot in candidates:
                     lock = self._take(slot, record)
                     if lock is not None:
                         return {slot: lock}
@@ -185,13 +203,14 @@ class Budget:
         wait: Callable[[], None],
         count: int,
         record: Mapping[str, object],
+        candidates: list[int],
     ) -> dict[int, Lock]:
         """Collect `count` slots, keeping each as it frees until all are held."""
         locks: dict[int, Lock] = {}
         try:
             with self._gate(wait, shared=False):
                 while True:
-                    for slot in range(self.slots):
+                    for slot in candidates:
                         if slot in locks or len(locks) == count:
                             continue
                         lock = self._take(slot, record)
@@ -218,7 +237,8 @@ class Budget:
         if Lease.decode(shell.env) is not None:
             yield shell
             return
-        count = self.granted(slots)
+        candidates = self.candidates(shell.env)
+        count = min(self.granted(slots), len(candidates))
         record = {
             "pid": os.getpid(),
             "lane": shell.env.get("CONVEX_EMBEDDED_BUDGET_LANE") or shell.cwd.name,
@@ -226,7 +246,11 @@ class Budget:
         }
         with contextlib.ExitStack() as waits:
             wait = self._waiting(shell, what, waits)
-            locks = self._one(wait, record) if count == 1 else self._many(wait, count, record)
+            locks = (
+                self._one(wait, record, candidates)
+                if count == 1
+                else self._many(wait, count, record, candidates)
+            )
         try:
             cores = str(self.cores * len(locks))
             yield shell.with_env({LEASE: cores, "NEXTEST_TEST_THREADS": cores})
@@ -300,7 +324,7 @@ class Budget:
         """Return the slots held right now, each by the process whose descriptor holds it."""
         recorded = [
             Holder.decode(slot, fields)
-            for slot in range(self.slots)
+            for slot in range(self.slots + self.reserved)
             if (fields := Lock.holder(self._path(slot))) is not None
         ]
         if not recorded:

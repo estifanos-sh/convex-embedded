@@ -271,3 +271,20 @@ def test_the_cost_lane_never_runs_in_a_lanes_definition_of_done(
 
     assert "server" in planned
     assert "cost" not in planned
+
+
+@given(
+    tool=st.from_regex(r"tools/(src/tool|tests)/[a-z]{1,8}\.py", fullmatch=True),
+    others=st.lists(st.sampled_from(("crates/merge/src/a.rs", "AGENTS.md")), max_size=2),
+)
+@settings(max_examples=20, derandomize=True, database=None, deadline=None)
+def test_a_change_to_the_tool_runs_the_python_gate(
+    tmp_path_factory: pytest.TempPathFactory,
+    tool: str,
+    others: list[str],
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("tool")
+    validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
+
+    assert "py" in validate.changed((), [*others, tool])
+    assert "py" not in validate.changed((), others)

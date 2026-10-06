@@ -13,7 +13,7 @@ import typer
 from tool.commands.lane import Lane
 from tool.commands.stack import Stack
 from tool.conflicts import Conflicts
-from tool.core.budget import COMMAND, Budget, Holder
+from tool.core.budget import COMMAND, LANDING, Budget, Holder
 from tool.core.command import Command
 from tool.core.copies import Copies
 from tool.core.error import ConflictError, FailureError, RefusalError
@@ -28,9 +28,10 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Batch:
-    """The lanes one landing attempt moved main to, and whether it built the browser module."""
+    """The lanes one landing attempt took, whether it moved main, and whether it built WASM."""
 
     lanes: tuple[str, ...]
+    landed: bool
     built: bool
 
 
@@ -70,20 +71,42 @@ class Land(Command):
             typer.Option("--full", help="Run every validate step, not only what the diff affects."),
         ] = False,
     ) -> None:
-        """Land each batch in turn; a batch that fails is rolled back, leaving main as it was."""
+        """Land each batch in turn, carrying on past a lane that cannot land, then say each fate.
+
+        A batch that fails validation is rolled back, leaving main as it was, and its lanes are
+        reported failed; a lane that conflicts with main by hand is refused for a rebase.
+        """
+        fates: dict[str, str] = {}
+        sizes = []
         with self.hold(" ".join(lanes)):
             self.start()
-            sizes = []
             remaining = list(lanes)
             while remaining:
-                batch = self.batch(remaining, full=full)
+                try:
+                    batch = self.batch(remaining, full=full)
+                except ConflictError as conflict:
+                    if conflict.lane not in remaining:
+                        raise
+                    fates[conflict.lane] = f"refused, needs a rebase onto main: {conflict}"
+                    remaining.remove(conflict.lane)
+                    continue
+                for lane in batch.lanes:
+                    fates[lane] = "landed" if batch.landed else "failed validation"
                 if batch.built and (line := self.size()):
                     sizes.append(line)
                 remaining = remaining[len(batch.lanes) :]
             self.prune()
         for line in sizes:
             self.output.result(line)
-        self.output.result(f"landed {' '.join(lanes)}; main is {self.one('main', 'change_id')}")
+        for lane in lanes:
+            self.output.result(f"{lane}: {fates[lane]}")
+        self.output.result(f"main is {self.one('main', 'change_id')}")
+        unlanded = [lane for lane in lanes if fates[lane] != "landed"]
+        if unlanded:
+            raise FailureError(
+                what=f"landing {' '.join(unlanded)}",
+                detail="; ".join(f"{lane} {fates[lane]}" for lane in unlanded),
+            )
 
     @property
     def lock(self) -> Path:
@@ -159,7 +182,7 @@ class Land(Command):
         with one before it starts the next batch, and one that conflicts with main is refused.
         """
         try:
-            return Batch(tuple(lanes), self.attempt(lanes, full=full))
+            return self.tried(tuple(lanes), full=full)
         except ConflictError as conflict:
             if conflict.lane not in lanes[1:]:
                 raise
@@ -167,7 +190,15 @@ class Land(Command):
             self.output.progress(
                 f"{conflict.lane} conflicts with {' '.join(ahead)}; landing those first",
             )
-            return Batch(tuple(ahead), self.attempt(ahead, full=full))
+            return self.tried(tuple(ahead), full=full)
+
+    def tried(self, lanes: tuple[str, ...], *, full: bool) -> Batch:
+        """Attempt `lanes` as one batch; a failed generate or validate leaves it unlanded."""
+        try:
+            return Batch(lanes, landed=True, built=self.attempt(list(lanes), full=full))
+        except FailureError as failure:
+            self.output.warning(f"land: {' '.join(lanes)} did not land: {failure}")
+            return Batch(lanes, landed=False, built=False)
 
     def attempt(self, batch: list[str], *, full: bool) -> bool:
         """Land `batch`, or roll the repository back to where it started, whatever stopped it.
@@ -356,7 +387,18 @@ class Land(Command):
         if not steps:
             return steps
         name = f"land-{'-'.join(batch)}"
-        code = self.shell.run("uv", "run", "tool", "validate", name, *chosen, tty=True, check=False)
+        # The child's steps take the budget's landing slots ahead of lane work.
+        code = self.shell.run(
+            "uv",
+            "run",
+            "tool",
+            "validate",
+            name,
+            *chosen,
+            tty=True,
+            check=False,
+            env={LANDING: "1"},
+        )
         if code:
             summary = self.workspace.scratch / "validate" / name / "summary.txt"
             raise FailureError(
