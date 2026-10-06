@@ -73,7 +73,7 @@ class Bisect(Command):
         lane: Annotated[
             Probe,
             typer.Option(
-                metavar="LANE",
+                "--lane",
                 click_type=Choice("lane", Probe),
                 help="The test step that judges each revision.",
             ),
