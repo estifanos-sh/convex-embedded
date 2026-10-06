@@ -20,6 +20,7 @@ import {
   pageFailures,
   readDemoProbe,
   readDemoBody,
+  readDemoState,
   readDemoTitleDraft,
   requireDemoDeployment,
   selectDemoDocument,
@@ -899,7 +900,16 @@ describe("browser demo pressure", () => {
     for (const [index, title] of titles.entries()) {
       await selectDemoDocument(reader, title);
       const body = await waitForDemoBody(reader, `${runId} r2`);
-      for (let round = 0; round < 3; round++) expect(body).toContain(`${runId} r${round}`);
+      const missing = [0, 1, 2].filter((round) => !body.includes(`${runId} r${round}`));
+      if (missing.length > 0)
+        throw new Error(
+          `${title} lost rounds ${missing.join(", ")}: ${JSON.stringify({
+            body,
+            hosted: await deployment.blockTexts(ids[index] ?? ""),
+            writer: await readDemoState(page),
+            reader: await readDemoState(reader),
+          })}`,
+        );
       await expectNoLoss(reader, text(at(ids, index)));
     }
     await expectNoLoss(page, text(at(ids, 0)));

@@ -87,6 +87,8 @@ export interface DemoProbe {
   commits: DemoCommit[];
   /** The last few ticks, newest last. */
   ticks: DemoTick[];
+  /** Each replication sync state the page's connection moved to, with when it did. */
+  syncs: Array<{ at: number; sync: string }>;
 }
 
 /**
@@ -335,6 +337,7 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
       settlements: [] as unknown[],
       commits: [] as unknown[],
       ticks: [] as unknown[],
+      syncs: [] as Array<{ at: number; sync: string }>,
     };
     (globalThis as unknown as { __demoProbe: unknown }).__demoProbe = probe;
     (globalThis as unknown as { __demoBodyTrace: unknown[] }).__demoBodyTrace = [];
@@ -412,6 +415,11 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
         if (probe.replication.at(-1) !== state.replication.status) {
           probe.replication.push(state.replication.status);
         }
+        const sync =
+          "sync" in state.replication && typeof state.replication.sync === "string"
+            ? state.replication.sync
+            : state.replication.status;
+        if (probe.syncs.at(-1)?.sync !== sync) probe.syncs.push({ at: Date.now(), sync });
         const failure = state.local.error?.message ?? state.replication.error?.message;
         if (failure !== undefined && !probe.errors.includes(failure)) probe.errors.push(failure);
       };
@@ -641,21 +649,19 @@ export async function readDemoBody(page: Page): Promise<string> {
 }
 
 /**
- * Whether `state` has nothing left to push: a tick that closed after the page's last mutation
- * reported an empty queue, and every replicated mutation id but those a throwing mutation spent
- * has a settlement. A mutation that throws spends its id and settles nothing.
+ * Whether `state` has nothing left to push. The tab whose worker leads the store traces the ticks
+ * that push and settle: one that closed after the page's last mutation and reported an empty
+ * queue answers for every tab of the store. A tab whose worker follows traces no tick, and a
+ * settlement of its write is traced in the leading tab, so it waits for its connection to move to
+ * `idle` after its last mutation instead.
  */
 function synced(state: DemoState): boolean {
   const { lastCommit, lastTick } = state;
-  const thrown = state.probe.commits.filter((commit) => commit.error !== undefined).length;
-  return (
-    state.sync === "Synced" &&
-    state.unsettled.length <= thrown &&
-    lastTick !== null &&
-    (lastCommit === null || lastTick.end > lastCommit.end) &&
-    lastTick.mutations === 0 &&
-    lastTick.inflight === 0
-  );
+  if (state.sync !== "Synced") return false;
+  if (lastCommit === null) return true;
+  if (lastTick !== null && lastTick.end > lastCommit.end)
+    return lastTick.mutations === 0 && lastTick.inflight === 0;
+  return state.probe.syncs.some((sync) => sync.at >= lastCommit.end && sync.sync === "idle");
 }
 
 /**
