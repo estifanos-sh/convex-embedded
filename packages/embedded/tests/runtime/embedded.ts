@@ -2729,7 +2729,7 @@ describe("runtime", () => {
     await store.close();
   });
 
-  test("scheduler reclaims expired running jobs after restart", async () => {
+  test("scheduler reclaims a running job an earlier store instance left", async () => {
     const store = await openNativeStore(
       nativeModule().Store,
       tmp("rt_scheduler_running_resume.db"),
@@ -2742,13 +2742,12 @@ describe("runtime", () => {
       dueTime: now - 10,
       jobId: "job:running-resume",
       kind: "mutation",
-      leaseUntil: now + 30,
       name: "messages:childInsert",
       state: "running",
       updatedTime: now - 5,
     });
     expect(await store.schedule.read()).toMatchObject([
-      { jobId: "job:running-resume", leaseUntil: now + 30, state: "running" },
+      { jobId: "job:running-resume", state: "running" },
     ]);
     const r = new LocalRunner({ messages }, store, runtimeSchema);
 

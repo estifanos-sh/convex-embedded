@@ -2,8 +2,9 @@ use serde::{de, Deserialize, Deserializer};
 
 /// A scheduled local runtime job.
 ///
-/// Running jobs carry `lease_until`; another runtime may reclaim and re-run them after the lease
-/// expires if the prior owner crashed before completing/failing/canceling the job.
+/// A running job names the store instance that leased it: no later lease takes it while that
+/// instance holds the store, and any later instance takes it, since the one that leased it ended
+/// before it could complete, fail or cancel the job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledJob {
     pub job_id: String,
@@ -30,13 +31,12 @@ impl<'de> Deserialize<'de> for ScheduledJob {
             args: String,
             due_time: i64,
             state: String,
-            lease_until: Option<i64>,
             created_time: i64,
             updated_time: i64,
         }
 
         let wire = Wire::deserialize(deserializer)?;
-        let state = ScheduledState::decode(&wire.state, wire.lease_until)
+        let state = ScheduledState::decode(&wire.state)
             .ok_or_else(|| de::Error::custom(format!("invalid schedule state {}", wire.state)))?;
         let kind = ScheduledFunctionKind::decode(&wire.kind)
             .ok_or_else(|| de::Error::custom(format!("invalid schedule kind {}", wire.kind)))?;
@@ -83,7 +83,11 @@ impl ScheduledFunctionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduledState {
     Pending,
-    Running { lease_until: i64 },
+    /// Leased by the store instance `owner` names; a job written running by no lease (`None`) is
+    /// owned by no instance that holds the store.
+    Running {
+        owner: Option<[u8; 16]>,
+    },
     Complete,
     Canceled,
     Failed,
@@ -107,22 +111,35 @@ impl ScheduledState {
         }
     }
 
+    /// The state `value` names; a running one is owned by no store instance.
     #[must_use]
-    pub fn decode(value: &str, lease_until: Option<i64>) -> Option<Self> {
-        match (value, lease_until) {
-            (Self::PENDING, None) => Some(Self::Pending),
-            (Self::RUNNING, Some(lease_until)) => Some(Self::Running { lease_until }),
-            (Self::COMPLETE, None) => Some(Self::Complete),
-            (Self::CANCELED, None) => Some(Self::Canceled),
-            (Self::FAILED, None) => Some(Self::Failed),
+    pub fn decode(value: &str) -> Option<Self> {
+        match value {
+            Self::PENDING => Some(Self::Pending),
+            Self::RUNNING => Some(Self::Running { owner: None }),
+            Self::COMPLETE => Some(Self::Complete),
+            Self::CANCELED => Some(Self::Canceled),
+            Self::FAILED => Some(Self::Failed),
             _ => None,
         }
     }
 
+    /// The state as the store keeps it: its name, and a running job's owner.
+    pub(crate) fn decode_stored(value: &str, owner: Option<&[u8]>) -> Option<Self> {
+        match (Self::decode(value)?, owner) {
+            (Self::Running { .. }, owner) => Some(Self::Running {
+                owner: owner.map(<[u8; 16]>::try_from).transpose().ok()?,
+            }),
+            (state, None) => Some(state),
+            (_, Some(_)) => None,
+        }
+    }
+
+    /// The store instance a running job is leased to.
     #[must_use]
-    pub fn lease_until(&self) -> Option<i64> {
+    pub fn owner(&self) -> Option<[u8; 16]> {
         match self {
-            Self::Running { lease_until } => Some(*lease_until),
+            Self::Running { owner } => *owner,
             _ => None,
         }
     }

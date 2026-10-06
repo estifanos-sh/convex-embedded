@@ -29,10 +29,10 @@ fn due(shape: &Shape) -> Work {
         store.schedule().write(&job(at, due_time)).expect("job");
     }
     let expired = ScheduledJob {
-        state: ScheduledState::Running { lease_until: 5 },
+        state: ScheduledState::Running { owner: None },
         ..job(size, 3)
     };
-    store.schedule().write(&expired).expect("expired lease");
+    store.schedule().write(&expired).expect("an orphaned job");
     let now = i64::try_from(size + 10).expect("now");
     let mut lease = 0;
     for expected in ["job-000000", "job-000001", "job-000002"] {
@@ -52,7 +52,7 @@ fn due(shape: &Shape) -> Work {
         .lease()
         .write(now)
         .expect("lease")
-        .expect("the expired job");
+        .expect("the orphaned job");
     lease += store.work() - before;
     assert_eq!(leased.job_id, format!("job-{size:06}"));
     let before = store.work();

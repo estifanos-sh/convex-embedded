@@ -331,7 +331,6 @@ export function drawScheduledJob(tc: TestCase): ScheduledJob {
   const $args = drawValue(tc, 2);
   const $dueTime = tc.draw(SAFE);
   const $state = drawScheduledState(tc);
-  const $leaseUntil = tc.draw(gs.booleans()) ? tc.draw(SAFE) : undefined;
   const $createdTime = tc.draw(SAFE);
   const $updatedTime = tc.draw(SAFE);
   const result: ScheduledJob = {
@@ -344,7 +343,6 @@ export function drawScheduledJob(tc: TestCase): ScheduledJob {
     createdTime: $createdTime,
     updatedTime: $updatedTime,
   };
-  if ($leaseUntil !== undefined) result.leaseUntil = $leaseUntil;
   return result;
 }
 export function drawWriteBatch(tc: TestCase): WriteBatch {

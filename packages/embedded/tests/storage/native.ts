@@ -251,26 +251,6 @@ describe("native storage details", () => {
     await store.close();
   });
 
-  test("native schedule writes reject running jobs without a lease", async () => {
-    const store = await open(tmp("native_schedule_exact_state.db"));
-    await store.setup(schema);
-    await expect(
-      store.schedule.write(
-        forged({
-          jobId: "_scheduled_functions|local",
-          kind: "mutation",
-          name: "tasks:run",
-          args: {},
-          dueTime: 1,
-          state: "running",
-          createdTime: 1,
-          updatedTime: 1,
-        }),
-      ),
-    ).rejects.toThrow("invalid scheduled job state: running");
-    await store.close();
-  });
-
   test("native commits reject partial terminal metadata", async () => {
     const store = await open(tmp("native_commit_exact_metadata.db"));
     await store.setup(schema);

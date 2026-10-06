@@ -141,8 +141,6 @@ fn contract_matches_current_layout(contract: &StoreContract) -> bool {
     contract.has_exact_current_layout()
 }
 
-pub(crate) const SCHEDULE_LEASE_MS: i64 = 60_000;
-
 struct ProjectionRemoteIdMapping {
     local_id: String,
     stale_document_ids: FxHashSet<String>,

@@ -281,7 +281,6 @@ export interface ScheduledJob {
   args: ConvexValue;
   dueTime: number;
   state: ScheduledState;
-  leaseUntil?: number;
   createdTime: number;
   updatedTime: number;
 }

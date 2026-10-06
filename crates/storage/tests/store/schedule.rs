@@ -74,11 +74,12 @@ fn schedule_cancel_returns_canceled_row() {
 }
 
 #[test]
-fn scheduled_state_rejects_impossible_lease_combinations() {
-    assert_eq!(ScheduledState::decode("pending", Some(1)), None);
-    assert_eq!(ScheduledState::decode("running", None), None);
-    assert_eq!(ScheduledState::decode("complete", Some(1)), None);
-    assert_eq!(ScheduledState::decode("unknown", None), None);
+fn a_scheduled_state_decodes_only_its_names() {
+    assert_eq!(
+        ScheduledState::decode("running"),
+        Some(ScheduledState::Running { owner: None })
+    );
+    assert_eq!(ScheduledState::decode("unknown"), None);
 }
 
 #[test]
@@ -130,23 +131,26 @@ fn the_next_due_instant_ignores_terminal_jobs() {
         .unwrap();
     assert_eq!(store.schedule().wake().unwrap(), Some(500));
 
-    // A running job is actionable one millisecond after its lease expires, which is exactly when
-    // `schedule_lease_read` will reclaim it.
+    // A running job no live instance leased is actionable from its due time; one this instance
+    // leased wakes nothing.
     store
         .schedule()
         .write(&job(
             "job:running",
             10,
-            ScheduledState::Running { lease_until: 300 },
+            ScheduledState::Running { owner: None },
         ))
         .unwrap();
-    assert_eq!(store.schedule().wake().unwrap(), Some(301));
+    assert_eq!(store.schedule().wake().unwrap(), Some(10));
+    let leased = store.schedule().lease().write(20).unwrap().unwrap();
+    assert_eq!(leased.job_id, "job:running");
+    assert_eq!(store.schedule().wake().unwrap(), Some(500));
 
-    // Finishing the pending jobs leaves only the lease, and finishing that leaves nothing.
+    // Finishing the pending jobs leaves only the one this instance runs, which wakes nothing.
     for job_id in ["job:soon", "job:later"] {
         store.schedule().complete(job_id, 600).unwrap();
     }
-    assert_eq!(store.schedule().wake().unwrap(), Some(301));
+    assert_eq!(store.schedule().wake().unwrap(), None);
     store.schedule().complete("job:running", 600).unwrap();
     assert_eq!(store.schedule().wake().unwrap(), None);
 }
@@ -167,7 +171,7 @@ fn the_next_due_instant_matches_the_row_scan_it_replaces() {
         ScheduledState::Failed,
         ScheduledState::Canceled,
         ScheduledState::Pending,
-        ScheduledState::Running { lease_until: 777 },
+        ScheduledState::Running { owner: None },
     ];
     for (i, state) in states.into_iter().enumerate() {
         store
@@ -192,11 +196,75 @@ fn the_next_due_instant_matches_the_row_scan_it_replaces() {
         .unwrap()
         .into_iter()
         .filter_map(|job| match job.state {
-            ScheduledState::Pending => Some(job.due_time),
-            ScheduledState::Running { lease_until } => Some(lease_until + 1),
+            ScheduledState::Pending | ScheduledState::Running { .. } => Some(job.due_time),
             _ => None,
         })
         .min();
     assert_eq!(scanned, Some(403));
     assert_eq!(store.schedule().wake().unwrap(), scanned);
+}
+
+static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Law: a store instance leases a scheduled job at most once, however much time passes between
+/// its leases, and a job an instance leased and never settled is leased again by the next
+/// instance, once: time decides no lease.
+#[test]
+fn an_instance_leases_each_job_once_whatever_time_passes() {
+    use hegel::generators as gs;
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let jobs = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+        // Each step leases at that many milliseconds past the jobs' due time, or, when negative,
+        // closes the store and opens it again, so a new instance holds it.
+        let steps = tc.draw(
+            gs::vecs(
+                gs::integers::<i64>()
+                    .min_value(-1)
+                    .max_value(7 * 24 * 3_600_000),
+            )
+            .max_size(16),
+        );
+        let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = storage::testkit::Scratch::path(&format!("schedule_lease_law_{case}.db"));
+        let open = || {
+            let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+            store.setup(&schema()).unwrap();
+            store
+        };
+        let mut store = open();
+        for job in 0..jobs {
+            store
+                .schedule()
+                .write(&ScheduledJob {
+                    job_id: format!("job:{job}"),
+                    kind: ScheduledFunctionKind::Mutation,
+                    name: "tasks:run".into(),
+                    args: "{}".into(),
+                    due_time: 100,
+                    state: ScheduledState::Pending,
+                    created_time: 80,
+                    updated_time: 80,
+                })
+                .unwrap();
+        }
+        let mut leased = std::collections::BTreeSet::new();
+        for step in steps {
+            if step >= 0 {
+                match store.schedule().lease().write(100 + step).unwrap() {
+                    Some(job) => assert!(
+                        leased.insert(job.job_id.clone()),
+                        "{} leased twice by one instance",
+                        job.job_id
+                    ),
+                    None => assert_eq!(leased.len(), jobs, "a due job was not leased"),
+                }
+            } else {
+                drop(store);
+                store = open();
+                leased.clear();
+            }
+        }
+    })
+    .settings(support::settings(40))
+    .run();
 }

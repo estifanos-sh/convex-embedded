@@ -119,7 +119,6 @@ export const BINDING_DECLARATION = {
         args: "value",
         dueTime: "i64",
         state: "ScheduledState",
-        leaseUntil: "i64?",
         createdTime: "i64",
         updatedTime: "i64",
       },

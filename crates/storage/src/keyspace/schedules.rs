@@ -1,7 +1,5 @@
 //! Scheduled jobs: `[schedules][identity][job]` → the job, and `[by state][identity][state]
-//! [bound][job]` → empty, where the bound is a running job's lease and any other job's due time,
-//! so the earliest pending due time and the earliest running lease are each the first entry of
-//! their state.
+//! [due time][job]` → empty, so the earliest pending due time is the first entry of its state.
 
 use super::key::Key;
 use super::record::{Record, Values};
@@ -27,7 +25,7 @@ fn encode(job: &ScheduledJob) -> Vec<u8> {
         .text(&job.args)
         .int(job.due_time)
         .text(job.state.as_str())
-        .opt_int(job.state.lease_until())
+        .opt_bytes(job.state.owner().as_ref().map(<[u8; 16]>::as_slice))
         .int(job.created_time)
         .int(job.updated_time)
         .into_bytes()
@@ -42,8 +40,7 @@ fn decode(job_id: String, bytes: &[u8]) -> Result<ScheduledJob, StorageError> {
     let args = values.text()?;
     let due_time = values.int()?;
     let state = values.text_ref()?;
-    let lease_until = values.opt_int()?;
-    let state = ScheduledState::decode(state, lease_until)
+    let state = ScheduledState::decode_stored(state, values.opt_bytes()?)
         .ok_or_else(|| undecodable("scheduled job state", state))?;
     Ok(ScheduledJob {
         job_id,
@@ -57,10 +54,6 @@ fn decode(job_id: String, bytes: &[u8]) -> Result<ScheduledJob, StorageError> {
     })
 }
 
-fn bound(job: &ScheduledJob) -> i64 {
-    job.state.lease_until().unwrap_or(job.due_time)
-}
-
 impl Keys<'_> {
     fn schedule_key(&self, identity: &str, job_id: &str) -> Vec<u8> {
         self.key(Table::Schedules, &[identity, job_id]).into_bytes()
@@ -72,7 +65,7 @@ impl Keys<'_> {
 
     fn schedule_index_key(&self, identity: &str, job: &ScheduledJob) -> Vec<u8> {
         self.schedule_state_prefix(identity, job.state.as_str())
-            .int(bound(job))
+            .int(job.due_time)
             .text(&job.job_id)
             .into_bytes()
     }
@@ -128,14 +121,9 @@ impl Keys<'_> {
         Ok(Some(job))
     }
 
-    /// The least bound of the jobs in `state`: the earliest due time of pending jobs, the
-    /// earliest lease of running ones.
-    pub(crate) fn schedule_next(
-        &mut self,
-        identity: &str,
-        state: &str,
-    ) -> Result<Option<i64>, StorageError> {
-        let prefix = self.schedule_state_prefix(identity, state);
+    /// The earliest due time of a pending job.
+    pub(crate) fn schedule_next(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
+        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING);
         let mut next = None;
         self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             next = Some(fields.int()?);
@@ -169,49 +157,59 @@ impl Keys<'_> {
         Ok(jobs)
     }
 
-    /// The job a lease takes at `now_ms`, the least by due time and then id among the pending
-    /// jobs due by then and the running jobs whose lease ended before it. Pending jobs are indexed
-    /// by due time, so only the first is read; expired leases are indexed by lease, so each is.
+    /// The running jobs `owner` did not lease: each was leased by a store instance that ended
+    /// before it settled the job. A store runs one job at a time, so there are few.
+    pub(crate) fn schedule_orphaned(
+        &mut self,
+        identity: &str,
+        owner: [u8; 16],
+    ) -> Result<Vec<ScheduledJob>, StorageError> {
+        let prefix = self.schedule_state_prefix(identity, ScheduledState::RUNNING);
+        let mut ids = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                fields.int()?;
+                ids.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
+        let mut orphaned = Vec::new();
+        for id in ids {
+            if let Some(job) = self.schedule_read(identity, &id)? {
+                if job.state.owner() != Some(owner) {
+                    orphaned.push(job);
+                }
+            }
+        }
+        Ok(orphaned)
+    }
+
+    /// The job a lease by `owner` takes at `now_ms`: the least by due time and then id among the
+    /// pending jobs due by then and the running jobs an ended instance leased.
     pub(crate) fn schedule_leasable(
         &mut self,
         identity: &str,
         now_ms: i64,
+        owner: [u8; 16],
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        let mut ids = Vec::new();
-        for (state, last, limit) in [
-            (ScheduledState::PENDING, now_ms, 1),
-            (
-                ScheduledState::RUNNING,
-                now_ms.saturating_sub(1),
-                usize::MAX,
-            ),
-        ] {
-            let prefix = self.schedule_state_prefix(identity, state);
-            self.range(
-                &prefix,
-                None,
-                lsm::Order::Asc,
-                limit,
-                &mut |mut fields, _| {
-                    if fields.int()? > last {
-                        return Ok(false);
-                    }
-                    ids.push(fields.text()?);
-                    Ok(true)
-                },
-            )?;
-        }
-        let mut next: Option<ScheduledJob> = None;
-        for id in ids {
-            if let Some(job) = self.schedule_read(identity, &id)? {
-                if next
-                    .as_ref()
-                    .is_none_or(|held| (job.due_time, &job.job_id) < (held.due_time, &held.job_id))
-                {
-                    next = Some(job);
-                }
+        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING);
+        let mut due = None;
+        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+            if fields.int()? <= now_ms {
+                due = Some(fields.text()?);
             }
+            Ok(false)
+        })?;
+        let mut candidates = self.schedule_orphaned(identity, owner)?;
+        if let Some(id) = due {
+            candidates.extend(self.schedule_read(identity, &id)?);
         }
-        Ok(next)
+        Ok(candidates.into_iter().min_by(|left, right| {
+            (left.due_time, &left.job_id).cmp(&(right.due_time, &right.job_id))
+        }))
     }
 }

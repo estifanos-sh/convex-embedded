@@ -58,7 +58,10 @@ fn schedule(tc: &TestCase) -> ScheduledJob {
         state: match tc.draw(gs::integers::<u8>().max_value(4)) {
             0 => ScheduledState::Pending,
             1 => ScheduledState::Running {
-                lease_until: int(tc),
+                owner: tc
+                    .draw(gs::booleans())
+                    .then(|| tc.draw(gs::vecs(gs::integers::<u8>()).min_size(16).max_size(16)))
+                    .map(|bytes| <[u8; 16]>::try_from(bytes).expect("16 bytes")),
             },
             2 => ScheduledState::Complete,
             3 => ScheduledState::Canceled,

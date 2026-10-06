@@ -138,7 +138,7 @@ impl Origin {
                 .text(&job.args)
                 .int(job.due_time)
                 .text(job.state.as_str())
-                .opt_int(job.state.lease_until())
+                .opt_bytes(job.state.owner().as_ref().map(<[u8; 16]>::as_slice))
                 .int(job.created_time)
                 .int(job.updated_time),
             Self::Upload(upload) => record
@@ -286,7 +286,7 @@ impl Origin {
             due_time: values.int()?,
             state: {
                 let state = values.text_ref()?;
-                ScheduledState::decode(state, values.opt_int()?)
+                ScheduledState::decode_stored(state, values.opt_bytes()?)
                     .ok_or_else(|| invalid("scheduled state"))?
             },
             created_time: values.int()?,

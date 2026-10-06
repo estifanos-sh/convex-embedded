@@ -105,7 +105,6 @@ export interface ScheduledJob {
   args: ConvexValue;
   dueTime: number;
   state: ScheduledState;
-  leaseUntil?: number;
   createdTime: number;
   updatedTime: number;
 }
@@ -927,11 +926,6 @@ function writeScheduledJob(out: Writer, value: ScheduledJob): void {
   out.value(value.args);
   out.i64(value.dueTime);
   writeScheduledState(out, value.state);
-  if (value.leaseUntil === undefined || value.leaseUntil === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.i64(value.leaseUntil);
-  }
   out.i64(value.createdTime);
   out.i64(value.updatedTime);
 }
@@ -942,7 +936,6 @@ function readScheduledJob(input: Reader): ScheduledJob {
   const $args = input.value();
   const $dueTime = input.i64();
   const $state = readScheduledState(input);
-  const $leaseUntil = input.bool() ? input.i64() : undefined;
   const $createdTime = input.i64();
   const $updatedTime = input.i64();
   const result: ScheduledJob = {
@@ -955,7 +948,6 @@ function readScheduledJob(input: Reader): ScheduledJob {
     createdTime: $createdTime,
     updatedTime: $updatedTime,
   };
-  if ($leaseUntil !== undefined) result.leaseUntil = $leaseUntil;
   return result;
 }
 function writeWriteBatch(out: Writer, value: WriteBatch): void {

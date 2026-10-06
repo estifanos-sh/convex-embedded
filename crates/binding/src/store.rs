@@ -259,7 +259,7 @@ impl TryFrom<ScheduledJob> for storage::ScheduledJob {
 
     fn try_from(job: ScheduledJob) -> Result<Self, Failure> {
         Ok(Self {
-            state: storage::ScheduledState::decode(job.state.text(), job.lease_until)
+            state: storage::ScheduledState::decode(job.state.text())
                 .ok_or_else(|| invalid(&format!("scheduled job state: {}", job.state.text())))?,
             kind: storage::ScheduledFunctionKind::decode(job.kind.text())
                 .ok_or_else(|| invalid(&format!("scheduled function kind: {}", job.kind.text())))?,
@@ -277,7 +277,6 @@ impl TryFrom<storage::ScheduledJob> for ScheduledJob {
     type Error = Failure;
 
     fn try_from(job: storage::ScheduledJob) -> Result<Self, Failure> {
-        let lease_until = job.state.lease_until();
         let kind = match job.kind {
             storage::ScheduledFunctionKind::Mutation => crate::FunctionKind::Mutation,
             storage::ScheduledFunctionKind::Action => crate::FunctionKind::Action,
@@ -296,7 +295,6 @@ impl TryFrom<storage::ScheduledJob> for ScheduledJob {
             args: json::parse_pending(&job.args)?,
             due_time: job.due_time,
             state,
-            lease_until,
             created_time: job.created_time,
             updated_time: job.updated_time,
         })

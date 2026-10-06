@@ -1,5 +1,5 @@
 use super::{scoped, subviews};
-use crate::store::{ScheduledJob, ScheduledState, StorageError, SCHEDULE_LEASE_MS};
+use crate::store::{ScheduledJob, ScheduledState, StorageError};
 
 scoped! { Schedule, Lease }
 
@@ -15,19 +15,16 @@ impl Schedule<'_> {
         })
     }
 
+    /// When the next lease takes a job: the earliest due time of a pending job or of a running
+    /// one an ended store instance leased. A job this instance runs wakes nothing.
     pub fn wake(&self) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            let (pending, running) = txn.driver.keys(&mut |keys| {
-                Ok((
-                    keys.schedule_next(&identity, ScheduledState::PENDING)?,
-                    keys.schedule_next(&identity, ScheduledState::RUNNING)?,
-                ))
-            })?;
-            let running = running.map(|lease| lease.saturating_add(1));
-            Ok(match (pending, running) {
-                (Some(pending), Some(running)) => Some(pending.min(running)),
-                (pending, running) => pending.or(running),
+            let owner = txn.store().open_id;
+            txn.driver.keys(&mut |keys| {
+                let orphaned = keys.schedule_orphaned(&identity, owner)?;
+                let pending = keys.schedule_next(&identity)?;
+                Ok(orphaned.iter().map(|job| job.due_time).chain(pending).min())
             })
         })
     }
@@ -113,13 +110,13 @@ impl Lease<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
-                let lease_until = now_ms.saturating_add(SCHEDULE_LEASE_MS);
+                let owner = txn.store().open_id;
                 let leased = txn.driver.keys(&mut |keys| {
-                    let Some(candidate) = keys.schedule_leasable(&identity, now_ms)? else {
+                    let Some(candidate) = keys.schedule_leasable(&identity, now_ms, owner)? else {
                         return Ok(None);
                     };
                     let updated = ScheduledJob {
-                        state: ScheduledState::Running { lease_until },
+                        state: ScheduledState::Running { owner: Some(owner) },
                         updated_time: now_ms,
                         ..candidate
                     };

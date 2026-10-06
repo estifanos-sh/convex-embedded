@@ -824,7 +824,6 @@ pub struct ScheduledJob {
     pub args: Value,
     pub due_time: i64,
     pub state: ScheduledState,
-    pub lease_until: Option<i64>,
     pub created_time: i64,
     pub updated_time: i64,
 }
@@ -837,9 +836,6 @@ impl ScheduledJob {
         Value::write(&self.args, out);
         out.i64(self.due_time);
         self.state.encode(out);
-        out.option(self.lease_until.as_ref(), &mut |out, v0| {
-            out.i64(*v0);
-        });
         out.i64(self.created_time);
         out.i64(self.updated_time);
     }
@@ -852,7 +848,6 @@ impl ScheduledJob {
             args: Value::read(input)?,
             due_time: input.i64()?,
             state: ScheduledState::decode(input)?,
-            lease_until: input.option(&mut |input| input.i64())?,
             created_time: input.i64()?,
             updated_time: input.i64()?,
         })
@@ -867,9 +862,6 @@ impl ScheduledJob {
             args: Value::draw(tc, 2),
             due_time: tc.draw(gs::integers::<i64>()),
             state: ScheduledState::draw(tc),
-            lease_until: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<i64>())),
             created_time: tc.draw(gs::integers::<i64>()),
             updated_time: tc.draw(gs::integers::<i64>()),
         }
