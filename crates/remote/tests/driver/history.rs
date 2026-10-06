@@ -576,9 +576,9 @@ fn a_checkpoint_transfer_completes_exactly_when_every_page_and_chunk_is_whole() 
             checkpoint: Some(serde_json::from_value(manifest.clone()).unwrap()),
             cursor: None,
             bytes: Vec::new(),
-            chunk_count: 0,
             ordinal: 0,
             effects: Vec::new(),
+            effect_ids: std::collections::BTreeSet::new(),
         };
         let last = groups.len() - 1;
         let mut outcome = Ok(false);
@@ -630,13 +630,12 @@ fn a_checkpoint_transfer_completes_exactly_when_every_page_and_chunk_is_whole() 
     .run();
 }
 
-/// A replica installs a hosted checkpoint only up to the compaction maximum the deployment folds
-/// to: one byte past it is refused, and any checkpoint within it is planned.
+/// A replica plans a hosted checkpoint of any size: it is paged in chunks, so nothing refuses
+/// it for its length.
 #[test]
-fn a_checkpoint_past_the_compaction_maximum_is_refused_and_any_other_is_planned() {
+fn a_checkpoint_of_any_size_is_planned() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
-        let bytes =
-            storage::WIRE_CHECKPOINT_MAX_BYTES - 2 + tc.draw(gs::integers::<usize>().max_value(4));
+        let bytes = tc.draw(gs::integers::<usize>().max_value(1 << 40));
         let merge = remote::pull::PullMerge {
             table: "documents".to_owned(),
             id: "srv1".to_owned(),
@@ -656,10 +655,8 @@ fn a_checkpoint_past_the_compaction_maximum_is_refused_and_any_other_is_planned(
             latest_cursor: Some("cursor-1".to_owned()),
             recent: None,
         };
-        let planned = remote::driver::history::plan(&merge, None);
-        assert_eq!(
-            planned.is_err(),
-            bytes > storage::WIRE_CHECKPOINT_MAX_BYTES,
+        assert!(
+            remote::driver::history::plan(&merge, None).is_ok(),
             "a checkpoint of {bytes} bytes"
         );
     })
@@ -889,9 +886,9 @@ fn a_causal_read_below_the_collected_floor_installs_the_offered_image() {
             checkpoint: None,
             cursor: Some("cursor-1".to_owned()),
             bytes: Vec::new(),
-            chunk_count: 0,
             ordinal: 0,
             effects: Vec::new(),
+            effect_ids: std::collections::BTreeSet::new(),
         };
         let offer = offered.then_some(&checkpoint);
         for page in 0..earlier {

@@ -1076,7 +1076,11 @@ when a newer image arrives rebases: it installs the image and admits each held g
 having learned what that group's witness names from its own clock, at the cost of the image and
 those groups, never the history it held. A checkpoint holds no history: it is the arena, the clock,
 its cut in the log and how much log it has folded, beside the newest image. A field before its first
-image is pulled as its log, which is kept whole until an image stands on it.
+image is pulled as its log, which is kept whole until an image stands on it. A device reads a
+field's history whole however long it grows: hydration reads its effects a bounded page at a
+time, and a pulled checkpoint arrives in hash-verified chunks up to the size it declares, so
+neither is refused for its length (`crates/storage/tests/field/history.rs`, counted at 1x and
+10x; `crates/remote/tests/driver/merge.rs`).
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
 patches them over the row, and the field's history keeps every group that ever landed. Nothing a

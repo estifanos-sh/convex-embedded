@@ -27,15 +27,7 @@ pub(crate) fn hydrate_field(
     lineage: [u8; 32],
     checkpoint: Option<&MergeCheckpoint>,
     effects: &[MergeEffectRecord],
-    max_effects: usize,
-    max_bytes: usize,
 ) -> Result<MergeField, StorageError> {
-    if effects.len() > max_effects {
-        return Err(StorageError::Unsatisfiable(
-            "merge hydration exceeds its effect bound".to_owned(),
-        ));
-    }
-    let mut bytes = 0usize;
     let mut field = MergeField::default().scoped(lineage);
     if let Some(checkpoint) = checkpoint {
         if hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash {
@@ -43,7 +35,6 @@ pub(crate) fn hydrate_field(
                 "merge checkpoint hash mismatch".to_owned(),
             ));
         }
-        bytes = checkpoint.bytes.len();
         if !checkpoint.bytes.is_empty() {
             field.admit_hydrated(manifest.kind, &checkpoint.bytes)?;
         }
@@ -87,12 +78,6 @@ pub(crate) fn hydrate_field(
                     "rejected merge effect cannot be hydrated".to_owned(),
                 ));
             }
-        }
-        bytes = bytes.saturating_add(effect.payload.len());
-        if bytes > max_bytes {
-            return Err(StorageError::Unsatisfiable(
-                "merge hydration exceeds its byte bound".to_owned(),
-            ));
         }
         field.admit_hydrated(manifest.kind, &effect.payload)?;
     }

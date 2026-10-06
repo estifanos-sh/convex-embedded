@@ -290,9 +290,9 @@ fn a_causal_fetch_that_overruns_a_page_switches_to_the_offered_fold() {
         checkpoint: None,
         cursor: Some("cursor-5".to_owned()),
         bytes: Vec::new(),
-        chunk_count: 0,
         ordinal: 0,
         effects: Vec::new(),
+        effect_ids: std::collections::BTreeSet::new(),
     };
     let page = Value::try_from(serde_json::json!({
         "effects": [{ "effectId": "e6", "cursor": "cursor-6", "bytes": { "$bytes": "AQ==" },
@@ -454,4 +454,47 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         matches!(plan(&driver, &hosted).unwrap(), MergePlan::Fetch(_)),
         "a replica behind the window still fetches its history"
     );
+}
+
+/// A fetch is planned as matching the field's latest cursor only for a replica that holds the
+/// field at exactly that cursor: a disclosed manifest, or one behind, fetches as any other.
+#[test]
+fn a_fetch_matches_the_latest_cursor_only_for_a_field_held_there() {
+    let merge = pull::PullMerge {
+        table: "documents".to_owned(),
+        id: "srv1".to_owned(),
+        field: "body".to_owned(),
+        kind: storage::MergeFieldKind::Text,
+        lineage: canonical("srv1"),
+        lazy: false,
+        checkpoint: None,
+        latest_cursor: Some("cursor-2".to_owned()),
+        recent: None,
+    };
+    for (held, accepted, matches) in [
+        (false, "cursor-2", false),
+        (true, "cursor-1", false),
+        (false, "cursor-1", false),
+    ] {
+        let local = storage::MergeFieldManifest {
+            table: "documents".to_owned(),
+            row_id: "local".to_owned(),
+            field: "body".to_owned(),
+            kind: storage::MergeFieldKind::Text,
+            version: 1,
+            frontier: Vec::new(),
+            accepted_frontier: Vec::new(),
+            accepted_cursor: Some(accepted.to_owned()),
+            checkpoint: None,
+            held,
+        };
+        let Ok(MergePlan::Fetch(fetch)) = remote::driver::history::plan(&merge, Some(&local))
+        else {
+            panic!("a field held at {accepted} (held: {held}) fetches");
+        };
+        assert_eq!(
+            fetch.accepted_matches_latest, matches,
+            "{held} at {accepted}"
+        );
+    }
 }

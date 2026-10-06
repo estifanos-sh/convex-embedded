@@ -65,19 +65,7 @@ const UPLOAD_DRAIN_LIMIT: usize = 4;
 /// How long the push lane stays idle before a standalone consumed-progress report is sent. Every
 /// push carries the sequence itself, so a report only prunes what the last push left behind.
 const PROGRESS_IDLE_MS: u64 = 1_000;
-/// A replica must accept every checkpoint the deployment is entitled to write, so this tracks the
-/// wire ceiling the server's fold clamps its export to and is never set below it. The fold rewrites
-/// one field's whole history into each checkpoint, so a checkpoint only grows; refusing one is
-/// therefore permanent, and it latches the entire pull lane rather than the single field. A bound
-/// below the ceiling would not delay that field's history, it would strand it.
-const MAX_CHECKPOINT_BYTES: usize = storage::WIRE_CHECKPOINT_MAX_BYTES;
 const MAX_CHECKPOINT_CHUNK_BYTES: usize = storage::WIRE_BLOB_CHUNK_BYTES;
-const MAX_CHECKPOINT_CHUNKS: usize = MAX_CHECKPOINT_BYTES.div_ceil(MAX_CHECKPOINT_CHUNK_BYTES);
-/// A field's tail past its checkpoint, across every page that carries it. The deployment pages
-/// the tail 512 effects at a time but folds it only once it has paid for the rewrite, so a large
-/// document's tail spans pages; this is the most effects one fold imports on the deployment.
-const MAX_CHECKPOINT_PAYLOADS: usize = 8_191;
-const _: () = assert!(MAX_CHECKPOINT_CHUNKS * MAX_CHECKPOINT_CHUNK_BYTES >= MAX_CHECKPOINT_BYTES);
 /// How many merge history pulls a single page may hold open at once. Serially a page costs one
 /// hosted round trip per field, so a fresh replica's first pull could not finish inside any tick.
 const MAX_CONCURRENT_HISTORY_REQUESTS: usize = 8;

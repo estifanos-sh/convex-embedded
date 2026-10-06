@@ -1,9 +1,11 @@
 use super::{
     merge_hydrated_field_key, merge_hydration_effects, millis, wall_ms, FieldAt, MergeField,
-    MergeOp, StorageError, Txn, MERGE_MATERIALIZED_CURSOR_KEY, READ_CAP,
-    REPOSITORY_HYDRATE_MAX_BYTES,
+    MergeOp, StorageError, Txn, MERGE_MATERIALIZED_CURSOR_KEY,
 };
 use crate::keyspace::merge::Place;
+
+/// The effects one read of a field's history takes while it is hydrated.
+const HYDRATE_PAGE: usize = 1_024;
 
 /// Whether a checkpoint folded through `incoming` covers strictly more than one folded through
 /// `existing`; a checkpoint without a cursor never advances.
@@ -375,17 +377,23 @@ impl Txn<'_> {
         }
     }
 
+    /// Every effect the field holds, read a page at a time: each read is bounded, and the field's
+    /// history is read once whatever its length.
     pub(super) fn merge_effects_for_manifest(
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
-        let page = self.merge_effect_page_read(&manifest.at(), None, READ_CAP)?;
-        if !page.is_done {
-            return Err(StorageError::Unsatisfiable(
-                "merge repository hydration exceeds its effect bound".to_owned(),
-            ));
+        let at = manifest.at();
+        let mut effects = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self.merge_effect_page_read(&at, after.as_ref(), HYDRATE_PAGE)?;
+            effects.extend(page.entries);
+            if page.is_done {
+                return Ok(effects);
+            }
+            after = page.cursor;
         }
-        Ok(page.entries)
     }
 
     pub(super) fn merge_repository_hydrate(
@@ -511,8 +519,6 @@ impl Txn<'_> {
             self.merge_lineage_key(&manifest.at())?,
             checkpoint.as_ref(),
             &effects,
-            READ_CAP,
-            REPOSITORY_HYDRATE_MAX_BYTES,
         )?;
         Ok((doc, bytes))
     }

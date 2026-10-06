@@ -22,19 +22,20 @@ fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
         hash: remote::codec::sha256_hex(&[1]),
     };
     let mut effects = Vec::new();
-    append_causal_effects(vec![first.clone()], &mut effects).unwrap();
+    let mut ids = std::collections::BTreeSet::new();
+    append_causal_effects(vec![first.clone()], &mut effects, &mut ids).unwrap();
     let reordered = remote::pull::PullEffect {
         learned: None,
         cursor: "cursor-0".to_owned(),
         ..first.clone()
     };
-    assert!(append_causal_effects(vec![reordered], &mut effects).is_err());
+    assert!(append_causal_effects(vec![reordered], &mut effects, &mut ids).is_err());
     let duplicate = remote::pull::PullEffect {
         learned: None,
         cursor: "cursor-2".to_owned(),
         ..first
     };
-    assert!(append_causal_effects(vec![duplicate], &mut effects).is_err());
+    assert!(append_causal_effects(vec![duplicate], &mut effects, &mut ids).is_err());
     let same_commit = remote::pull::PullEffect {
         learned: None,
         effect_id: "effect-2".to_owned(),
@@ -42,17 +43,18 @@ fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
         bytes: vec![2],
         hash: remote::codec::sha256_hex(&[2]),
     };
-    append_causal_effects(vec![same_commit], &mut effects)
+    append_causal_effects(vec![same_commit], &mut effects, &mut ids)
         .expect("the effects one commit applied share its cursor");
     assert_eq!(effects.len(), 2);
 }
 
-/// The deployment pages a tail 512 effects at a time and folds it only once the rewrite is paid
-/// for, so the tail of a large document spans pages; the fetch accumulates them all.
+/// The deployment pages a tail 512 effects at a time, so the tail of a large document spans
+/// pages; the fetch accumulates them all, however many there are.
 #[test]
-fn a_tail_spanning_several_hosted_pages_is_accumulated() {
+fn a_tail_spanning_any_number_of_hosted_pages_is_accumulated() {
     let mut effects = Vec::new();
-    for page in 0..2 {
+    let mut ids = std::collections::BTreeSet::new();
+    for page in 0..20 {
         let incoming = (0..512)
             .map(|index| remote::pull::PullEffect {
                 learned: None,
@@ -62,89 +64,65 @@ fn a_tail_spanning_several_hosted_pages_is_accumulated() {
                 hash: remote::codec::sha256_hex(&[1]),
             })
             .collect();
-        append_causal_effects(incoming, &mut effects).expect("a tail spanning pages");
+        append_causal_effects(incoming, &mut effects, &mut ids).expect("a tail spanning pages");
     }
-    assert_eq!(effects.len(), 1_024);
+    assert_eq!(effects.len(), 20 * 512);
 }
 
 #[test]
-fn checkpoint_chunks_span_17_33_and_hosted_maximum_boundaries() {
-    let chunks = u8::try_from(remote::driver::testkit::MAX_CHECKPOINT_CHUNKS).unwrap();
-    let expected = (0..chunks).collect::<Vec<_>>();
+fn checkpoint_chunks_span_pages_and_never_pass_the_declared_size() {
+    let expected = (0..=u8::MAX).collect::<Vec<_>>();
     let mut assembled = Vec::new();
     let mut ordinal = 0;
-    let mut chunk_count = 0;
-
-    append_checkpoint_chunks(
-        checkpoint_chunks(&expected[..17], 0),
-        &mut assembled,
-        &mut ordinal,
-        &mut chunk_count,
-    )
-    .unwrap();
-    assert_eq!(ordinal, 17);
-
-    append_checkpoint_chunks(
-        checkpoint_chunks(&expected[17..33], 17),
-        &mut assembled,
-        &mut ordinal,
-        &mut chunk_count,
-    )
-    .unwrap();
-    assert_eq!(ordinal, 33);
-
-    append_checkpoint_chunks(
-        checkpoint_chunks(&expected[33..], 33),
-        &mut assembled,
-        &mut ordinal,
-        &mut chunk_count,
-    )
-    .unwrap();
-    assert_eq!(ordinal, remote::driver::testkit::MAX_CHECKPOINT_CHUNKS);
+    for (from, to) in [(0, 17), (17, 33), (33, expected.len())] {
+        append_checkpoint_chunks(
+            checkpoint_chunks(&expected[from..to], from),
+            expected.len(),
+            &mut assembled,
+            &mut ordinal,
+        )
+        .unwrap();
+        assert_eq!(ordinal, to);
+    }
     assert_eq!(assembled, expected);
 
-    let mut overflow_bytes = Vec::new();
+    let mut overflow = Vec::new();
     let mut overflow_ordinal = 0;
-    let mut overflow_count = 0;
     assert!(append_checkpoint_chunks(
-        checkpoint_chunks(
-            &(0..=u8::try_from(remote::driver::testkit::MAX_CHECKPOINT_CHUNKS).unwrap())
-                .collect::<Vec<_>>(),
-            0,
-        ),
-        &mut overflow_bytes,
+        checkpoint_chunks(&expected, 0),
+        expected.len() - 1,
+        &mut overflow,
         &mut overflow_ordinal,
-        &mut overflow_count,
     )
     .is_err());
 }
 
+/// A checkpoint is taken whole whatever its size: past what one Convex value holds, it is paged in
+/// chunks, and nothing refuses it for its length.
 #[test]
-fn checkpoint_chunks_accept_the_full_hosted_compaction_limit() {
-    let mut remaining = remote::driver::testkit::MAX_CHECKPOINT_BYTES;
-    let chunks = (0..remote::driver::testkit::MAX_CHECKPOINT_CHUNKS)
-        .map(|ordinal| {
-            let size = remaining.min(remote::driver::testkit::MAX_CHECKPOINT_CHUNK_BYTES);
-            remaining -= size;
-            let bytes = vec![u8::try_from(ordinal).unwrap(); size];
-            remote::pull::CheckpointChunk {
-                ordinal,
-                hash: remote::codec::sha256_hex(&bytes),
-                bytes,
-            }
+fn checkpoint_chunks_assemble_a_checkpoint_of_any_size() {
+    let size = 13 * 1024 * 1024 + 17;
+    let mut remaining = size;
+    let chunks = (0..)
+        .map_while(|ordinal: usize| {
+            (remaining > 0).then(|| {
+                let length = remaining.min(remote::driver::testkit::MAX_CHECKPOINT_CHUNK_BYTES);
+                remaining -= length;
+                let bytes = vec![u8::try_from(ordinal % 251).unwrap(); length];
+                remote::pull::CheckpointChunk {
+                    ordinal,
+                    hash: remote::codec::sha256_hex(&bytes),
+                    bytes,
+                }
+            })
         })
         .collect::<Vec<_>>();
-    assert_eq!(remaining, 0);
-
+    let count = chunks.len();
     let mut assembled = Vec::new();
     let mut ordinal = 0;
-    let mut chunk_count = 0;
-    append_checkpoint_chunks(chunks, &mut assembled, &mut ordinal, &mut chunk_count).unwrap();
-    assert_eq!(ordinal, remote::driver::testkit::MAX_CHECKPOINT_CHUNKS);
-    assert_eq!(
-        assembled.len(),
-        remote::driver::testkit::MAX_CHECKPOINT_BYTES
-    );
+    append_checkpoint_chunks(chunks, size, &mut assembled, &mut ordinal).unwrap();
+    assert_eq!(ordinal, count);
+    assert_eq!(assembled.len(), size);
 }
 
 #[test]

@@ -13,6 +13,8 @@ mod divergence;
 mod edit;
 #[path = "field/fork.rs"]
 mod fork;
+#[path = "field/history.rs"]
+mod history;
 #[path = "field/image.rs"]
 mod image;
 #[path = "field/pages.rs"]

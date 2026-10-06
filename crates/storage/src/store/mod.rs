@@ -85,7 +85,6 @@ const MERGE_MATERIALIZED_CURSOR_KEY: &str = "merge_materialized_cursor_key";
 const ORIGIN_FLAGS_NONE: i64 = 0;
 /// Manifests for one page's rows, keyed by row id then field.
 type MergeManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::MergeFieldManifest>>;
-const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
 
 struct MergeWriterReservation {
     actor_id: String,

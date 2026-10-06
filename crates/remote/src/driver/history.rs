@@ -1,14 +1,13 @@
 //! Merge history for a pull page: the manifest read that settles convergence and the bounded fetch window.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use storage::WIRE_ENDPOINT_PULL;
 
 use super::{
     dispatch::PushLane,
     session::{function_result_error, Session},
-    MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_CHUNKS, MAX_CHECKPOINT_CHUNK_BYTES,
-    MAX_CHECKPOINT_PAYLOADS, MAX_CONCURRENT_HISTORY_REQUESTS,
+    MAX_CHECKPOINT_CHUNK_BYTES, MAX_CONCURRENT_HISTORY_REQUESTS,
 };
 use crate::{
     codec, protocol, pull,
@@ -34,9 +33,10 @@ pub struct MergeFetch {
     pub checkpoint: Option<pull::PullCheckpoint>,
     pub cursor: Option<String>,
     pub bytes: Vec<u8>,
-    pub chunk_count: usize,
     pub ordinal: usize,
     pub effects: Vec<storage::RemoteMergeEffect>,
+    /// The ids of `effects`, so a page reusing one is refused at the cost of its own effects.
+    pub effect_ids: BTreeSet<String>,
 }
 
 /// The arguments that distinguish one merge history request from another within a page.
@@ -344,13 +344,6 @@ pub fn plan(
     {
         return Ok(MergePlan::Converged);
     }
-    if let Some(checkpoint) = install_checkpoint {
-        if checkpoint.bytes > MAX_CHECKPOINT_BYTES {
-            return Err(RemoteError::protocol(
-                "checkpoint exceeds the hosted compaction maximum",
-            ));
-        }
-    }
     // The result carries the field's newest effects. When this replica's observation reaches
     // the cursor that window follows, the window is exactly the tail it lacks, and the page is
     // prepared from the result alone — the common case while two editors type, where every
@@ -375,6 +368,7 @@ pub fn plan(
                     .cloned()
                     .collect(),
                 &mut effects,
+                &mut BTreeSet::new(),
             )?;
             return Ok(MergePlan::Inline(change(
                 merge,
@@ -395,13 +389,12 @@ pub fn plan(
         accepted_matches_latest: local
             .as_ref()
             .is_some_and(|local| local.held && local.accepted_cursor == merge.latest_cursor),
-        bytes: install_checkpoint
-            .map_or_else(Vec::new, |checkpoint| Vec::with_capacity(checkpoint.bytes)),
+        bytes: Vec::new(),
         checkpoint: install_checkpoint.cloned(),
         cursor: start.map(str::to_owned),
-        chunk_count: 0,
         ordinal: 0,
         effects: Vec::new(),
+        effect_ids: BTreeSet::new(),
     }))
 }
 
@@ -453,9 +446,9 @@ pub fn apply_merge_history_page(
         checkpoint,
         cursor,
         bytes,
-        chunk_count,
         ordinal,
         effects,
+        effect_ids,
         ..
     } = fetch;
     let Some(checkpoint) = checkpoint.as_ref() else {
@@ -466,7 +459,8 @@ pub fn apply_merge_history_page(
                 return Err(RemoteError::StaleCheckpoint);
             };
             effects.clear();
-            *bytes = Vec::with_capacity(fold.bytes);
+            effect_ids.clear();
+            bytes.clear();
             *checkpoint = Some(fold);
             *cursor = None;
             return Ok(false);
@@ -475,13 +469,13 @@ pub fn apply_merge_history_page(
         // fold, one checkpoint is cheaper than paging the rest of the tail.
         if !page.is_done && effects.is_empty() {
             if let Some(fold) = offered.cloned() {
-                *bytes = Vec::with_capacity(fold.bytes);
+                bytes.clear();
                 *checkpoint = Some(fold);
                 *cursor = None;
                 return Ok(false);
             }
         }
-        append_causal_effects(page.effects, effects)?;
+        append_causal_effects(page.effects, effects, effect_ids)?;
         if page.is_done {
             if page.continue_cursor.is_some() {
                 return Err(RemoteError::protocol(
@@ -509,8 +503,8 @@ pub fn apply_merge_history_page(
             "checkpoint changed during immutable transfer",
         ));
     }
-    append_checkpoint_chunks(page.chunks, bytes, ordinal, chunk_count)?;
-    append_causal_effects(page.effects, effects)?;
+    append_checkpoint_chunks(page.chunks, checkpoint.bytes, bytes, ordinal)?;
+    append_causal_effects(page.effects, effects, effect_ids)?;
     if page.is_done {
         if page.continue_cursor.is_some() {
             return Err(RemoteError::protocol(
@@ -593,17 +587,17 @@ fn change(
     }
 }
 
+/// Appends a page's chunks of a checkpoint of `size` bytes: each in sequence, hash-verified, and
+/// never past the size the checkpoint declares.
 pub fn append_checkpoint_chunks(
     chunks: Vec<pull::CheckpointChunk>,
+    size: usize,
     bytes: &mut Vec<u8>,
     ordinal: &mut usize,
-    chunk_count: &mut usize,
 ) -> RemoteResult<()> {
     for chunk in chunks {
-        *chunk_count = chunk_count.saturating_add(1);
-        if *chunk_count > MAX_CHECKPOINT_CHUNKS
-            || chunk.bytes.len() > MAX_CHECKPOINT_CHUNK_BYTES
-            || bytes.len().saturating_add(chunk.bytes.len()) > MAX_CHECKPOINT_BYTES
+        if chunk.bytes.len() > MAX_CHECKPOINT_CHUNK_BYTES
+            || bytes.len().saturating_add(chunk.bytes.len()) > size
         {
             return Err(RemoteError::protocol(
                 "checkpoint pull returned unexpected or excessive chunks",
@@ -620,22 +614,22 @@ pub fn append_checkpoint_chunks(
     Ok(())
 }
 
+/// Appends a page's effects of a field's tail: each hash-verified, in cursor order, and none
+/// reusing an id `ids` already holds.
 pub fn append_causal_effects(
     incoming: Vec<pull::PullEffect>,
     effects: &mut Vec<storage::RemoteMergeEffect>,
+    ids: &mut BTreeSet<String>,
 ) -> RemoteResult<()> {
     for effect in incoming {
-        if effects.len() >= MAX_CHECKPOINT_PAYLOADS
-            || codec::sha256_hex(&effect.bytes) != effect.hash
+        if codec::sha256_hex(&effect.bytes) != effect.hash
             || effects
                 .last()
                 .is_some_and(|last| effect.cursor < last.cursor)
-            || effects
-                .iter()
-                .any(|existing| existing.effect_id == effect.effect_id)
+            || !ids.insert(effect.effect_id.clone())
         {
             return Err(RemoteError::protocol(
-                "causal effect failed cursor, bound, or hash verification",
+                "causal effect failed cursor, identity, or hash verification",
             ));
         }
         effects.push(storage::RemoteMergeEffect {
