@@ -12,6 +12,7 @@ import {
   pollFor,
   readDemoBody,
   readDemoProbe,
+  readDemoState,
   requireDemoDeployment,
   selectDemoDocument,
   startDemoBrowser,
@@ -24,6 +25,8 @@ import {
 const deployment = requireDemoDeployment();
 const contexts: BrowserContext[] = [];
 const created: string[] = [];
+/** Every device the test opened, by name, so a failure shows each one's state. */
+const devices = new Map<string, Page>();
 let browser: Browser;
 let host: DemoHost;
 
@@ -39,10 +42,12 @@ afterAll(async () => {
   await host?.close();
 }, 120_000);
 
-async function device(): Promise<Page> {
+async function device(name: string): Promise<Page> {
   const context = await browser.newContext();
   contexts.push(context);
-  return await openDemoPage(context, host);
+  const page = await openDemoPage(context, host);
+  devices.set(name, page);
+  return page;
 }
 
 async function signIn(page: Page, name: string): Promise<void> {
@@ -58,13 +63,14 @@ async function holds(page: Page, id: string, words: string[], what: string): Pro
     60_000,
   );
   if (!words.every((word) => body.includes(word))) {
-    const probe = await readDemoProbe(page);
+    const states: Record<string, unknown> = {};
+    for (const [name, held] of devices) states[name] = await readDemoState(held);
     throw new Error(
       `${what}: ${JSON.stringify({
         body,
         alert: await page.locator(".sidebarError").allInnerTexts(),
         hosted: await deployment.blockTexts(id),
-        probe,
+        devices: states,
       })}`,
     );
   }
@@ -78,7 +84,7 @@ async function refused(page: Page): Promise<string[]> {
 }
 
 test("signing in after the device holds data keeps every field replicating", async () => {
-  const a = await device();
+  const a = await device("a");
   const title = `signlater ${Date.now().toString(36)}`;
   const id = await createDemoDocument(a, deployment, title);
   created.push(id);
@@ -92,7 +98,7 @@ test("signing in after the device holds data keeps every field replicating", asy
   await waitForDemoSynced(a);
   await holds(a, id, ["before", "after"], "a after writing signed in");
 
-  const b = await device();
+  const b = await device("b");
   await selectDemoDocument(b, title);
   await holds(b, id, ["before", "after"], "b after a signed in");
   await writeDemoBody(b, "fromb ");

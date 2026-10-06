@@ -54,6 +54,28 @@ export interface DemoSettlement {
   refusal?: string;
 }
 
+/** One mutation the page's client ran, as its `client.mutation` span closed. */
+export interface DemoCommit {
+  functionName: string;
+  /** Where it ran: `local` (committed on the device) or `hosted`. */
+  route?: string;
+  start: number;
+  end: number;
+  error?: string;
+  /** The arguments, as the client traced them while observed: a body save's blocks. */
+  args?: string;
+}
+
+/** The pending queue a `remote.tick` reported when it closed. */
+export interface DemoTick {
+  end: number;
+  inflight?: number;
+  mutations?: number;
+  settlements?: number;
+  pushed?: number;
+  pushError?: string;
+}
+
 /** Everything one page load observed through public client channels. */
 export interface DemoProbe {
   /** Distinct client instances this page load opened; a second one is a duplicate runtime boot. */
@@ -62,6 +84,26 @@ export interface DemoProbe {
   local: string[];
   replication: string[];
   settlements: DemoSettlement[];
+  commits: DemoCommit[];
+  /** The last few ticks, newest last. */
+  ticks: DemoTick[];
+}
+
+/**
+ * What a page holds when a test fails: its probe, its editor's body, the identity its client
+ * negotiated, and each replicated mutation of this page load that has no settlement yet.
+ */
+export interface DemoState {
+  body: string;
+  sync: string | null;
+  identity: unknown;
+  connection: unknown;
+  /** This page load's replicated mutation ids the deployment has not settled. */
+  unsettled: string[];
+  lastCommit: DemoCommit | null;
+  lastSettlement: DemoSettlement | null;
+  lastTick: DemoTick | null;
+  probe: DemoProbe;
 }
 
 /** A static host for the built demo, bound to an ephemeral port so it never collides with 5173. */
@@ -291,6 +333,8 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
       local: [] as string[],
       replication: [] as string[],
       settlements: [] as unknown[],
+      commits: [] as unknown[],
+      ticks: [] as unknown[],
     };
     (globalThis as unknown as { __demoProbe: unknown }).__demoProbe = probe;
     (globalThis as unknown as { __demoBodyTrace: unknown[] }).__demoBodyTrace = [];
@@ -309,9 +353,12 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
             trace: {
               subscribe(
                 callback: (span: {
+                  attributes?: Record<string, unknown>;
                   end?: number;
+                  error?: string;
                   events: Array<{ attributes?: Record<string, unknown>; name: string }>;
                   name: string;
+                  start: number;
                 }) => void,
               ): () => void;
             };
@@ -322,7 +369,29 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
       seen.add(client);
       probe.clients += 1;
       client.trace.subscribe((span) => {
-        if (span.name !== "remote.tick" || span.end === undefined) return;
+        if (span.end === undefined) return;
+        if (span.name === "client.mutation") {
+          probe.commits.push({
+            functionName: span.attributes?.function,
+            route: span.attributes?.route,
+            args: span.attributes?.args,
+            start: span.start,
+            end: span.end,
+            error: span.error,
+          });
+          return;
+        }
+        if (span.name !== "remote.tick") return;
+        const attributes = span.attributes ?? {};
+        probe.ticks.push({
+          end: span.end,
+          inflight: attributes["queued.inflight"],
+          mutations: attributes["queued.mutations"],
+          settlements: attributes["queued.settlements"],
+          pushed: attributes.pushed,
+          pushError: attributes["push.error"],
+        });
+        if (probe.ticks.length > 8) probe.ticks.shift();
         for (const event of span.events) {
           if (event.name !== "settled") continue;
           const attributes = event.attributes ?? {};
@@ -494,26 +563,110 @@ export async function readDemoTitleDraft(page: Page): Promise<string> {
   return await page.locator('input[aria-label="Document title"]').inputValue();
 }
 
+/**
+ * Type `text` into the body and wait until the body's save of it has committed on the device: a
+ * `documents.saveBody` that started after the last keystroke, which the body's pause starts.
+ */
 export async function writeDemoBody(page: Page, text: string): Promise<void> {
   const editor = page.locator(".bn-editor").first();
   await editor.waitFor({ state: "visible", timeout: 60_000 });
   await editor.click();
   await page.keyboard.type(text);
+  const typed = await page.evaluate(() => Date.now());
+  const saved = (commits: DemoCommit[]): DemoCommit | undefined =>
+    commits.find((commit) => commit.functionName === "documents:saveBody" && commit.start >= typed);
+  const commits = await pollFor(
+    async () => (await readDemoProbe(page)).commits,
+    (commits) => saved(commits) !== undefined,
+    60_000,
+  );
+  const commit = saved(commits);
+  if (commit === undefined || commit.error !== undefined) {
+    throw new Error(
+      `The body never saved ${JSON.stringify(text)}: ${JSON.stringify({
+        commit,
+        state: await readDemoState(page),
+      })}`,
+    );
+  }
+}
+
+/** What `page` holds now; see {@link DemoState}. */
+export async function readDemoState(page: Page): Promise<DemoState> {
+  const probe = await readDemoProbe(page);
+  const held = await page.evaluate(() => {
+    const client = (
+      globalThis as unknown as {
+        __convexEmbeddedDemoClient?: {
+          runnerId?: string;
+          nextMutationId?: number;
+          authState?: { identity?: unknown };
+          connection: { get(): unknown };
+        };
+      }
+    ).__convexEmbeddedDemoClient;
+    return {
+      runner: client?.runnerId ?? null,
+      next: client?.nextMutationId ?? 1,
+      identity: client?.authState?.identity ?? null,
+      connection: client?.connection.get() ?? null,
+    };
+  });
+  const settled = new Set(probe.settlements.map((settlement) => settlement.mutationId));
+  const unsettled: string[] = [];
+  if (held.runner !== null) {
+    for (let ordinal = 1; ordinal < held.next; ordinal += 1) {
+      const id = `${held.runner}:${ordinal}`;
+      if (!settled.has(id)) unsettled.push(id);
+    }
+  }
+  return {
+    body: await readDemoBody(page).catch(() => ""),
+    sync: await page
+      .locator(".syncStatus")
+      .getAttribute("aria-label")
+      .catch(() => null),
+    identity: held.identity,
+    connection: held.connection,
+    unsettled,
+    lastCommit: probe.commits.at(-1) ?? null,
+    lastSettlement: probe.settlements.at(-1) ?? null,
+    lastTick: probe.ticks.at(-1) ?? null,
+    probe,
+  };
 }
 
 export async function readDemoBody(page: Page): Promise<string> {
   return await page.locator(".bn-editor").first().innerText();
 }
 
-/** Wait until the page reports every local edit pushed and the connection idle. */
-export async function waitForDemoSynced(page: Page): Promise<void> {
-  const label = await pollFor(
-    async () => await page.locator(".syncStatus").getAttribute("aria-label"),
-    (label) => label === "Synced",
-    60_000,
+/**
+ * Whether `state` has nothing left to push: a tick that closed after the page's last mutation
+ * reported an empty queue, and every replicated mutation id but those a throwing mutation spent
+ * has a settlement. A mutation that throws spends its id and settles nothing.
+ */
+function synced(state: DemoState): boolean {
+  const { lastCommit, lastTick } = state;
+  const thrown = state.probe.commits.filter((commit) => commit.error !== undefined).length;
+  return (
+    state.sync === "Synced" &&
+    state.unsettled.length <= thrown &&
+    lastTick !== null &&
+    (lastCommit === null || lastTick.end > lastCommit.end) &&
+    lastTick.mutations === 0 &&
+    lastTick.inflight === 0
   );
-  if (label !== "Synced") {
-    throw new Error(`Timed out waiting for the page to sync; status is ${JSON.stringify(label)}`);
+}
+
+/**
+ * Wait until the deployment has settled every replicated mutation this page load committed, and
+ * the page reports itself synced. The label alone can read "Synced" before a write
+ * just typed has queued, so the settlements are what this waits on.
+ */
+export async function waitForDemoSynced(page: Page): Promise<void> {
+  const state = await pollFor(async () => await readDemoState(page), synced, 60_000);
+  if (!synced(state)) {
+    throw new Error(`The page never synced: ${JSON.stringify(state)}`);
   }
 }
 
