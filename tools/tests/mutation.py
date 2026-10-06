@@ -15,8 +15,9 @@ from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 from tool.mutation.catalog import Catalog
 from tool.mutation.copy import Copy
+from tool.mutation.coverage import Coverage
 from tool.mutation.equivalents import Equivalents
-from tool.mutation.judge import Judge
+from tool.mutation.judge import Judge, Stage
 from tool.mutation.mutant import Mutant
 from tool.mutation.scope import Scope
 from tool.mutation.typescript import Typescript
@@ -205,18 +206,14 @@ class Scripted(Judge):
         return 0 if len(selection) > 1 else 2
 
     @override
-    def judge(
-        self,
-        mutant: Mutant,
-        lanes: tuple[str, ...],
-        report: Path,
-        *,
-        timeout: float,
-        selection: tuple[str, ...],
-    ) -> str:
-        judged = self.judged(selection)
-        self.calls.append((mutant.name, lanes, judged))
-        return self.verdicts[mutant.name, judged]
+    def judge(self, mutant: Mutant, stages: tuple[Stage, ...], report: Path) -> str:
+        for stage in stages:
+            judged = self.judged(stage.selection)
+            self.calls.append((mutant.name, stage.lanes, judged))
+            verdict = self.verdicts[mutant.name, judged]
+            if verdict != "missed":
+                return verdict
+        return "missed"
 
     @override
     def typed(self) -> bool:
@@ -238,12 +235,21 @@ def _mutant(line: int, path: str = SOURCE) -> Mutant:
     return Mutant(path, line, 1, 0, 1, "x", f"rule {line}")
 
 
+# Lines 1 to 4 of SOURCE: 1 run by a.ts, 2 by a.ts and b.ts, 3 by b.ts, 4 by none; OTHER by none.
+COVERAGE = Coverage(
+    {
+        "src/lib/a.ts": {
+            1: ("tests/unit/a.ts",),
+            2: ("tests/unit/a.ts", "tests/unit/b.ts"),
+            3: ("tests/unit/b.ts",),
+        },
+    },
+    {"tests/unit/a.ts": 1.0, "tests/unit/b.ts": 2.0},
+)
+
+
 def test_each_deep_pass_judges_only_what_the_one_before_missed(tmp_path: Path) -> None:
     workspace = Workspace(tmp_path)
-    tests = workspace.package / "tests/unit"
-    tests.mkdir(parents=True)
-    (tests / "a.ts").write_text('import { a } from "../../src/lib/a";\n')
-    (tests / "b.ts").write_text('import { b } from "../../src/lib/b";\n')
     copy = Copy(tmp_path / "copy")
     mutants = (*(_mutant(line) for line in range(1, 5)), _mutant(1, OTHER))
     names = [mutant.name for mutant in mutants]
@@ -254,16 +260,22 @@ def test_each_deep_pass_judges_only_what_the_one_before_missed(tmp_path: Path) -
         (names[2], 0): "missed",
         (names[2], 1): "missed",
         (names[2], 2): "missed",
-        (names[3], 0): "unviable",
+        (names[3], 1): "unviable",
         (names[4], 1): "missed",
         (names[4], 2): "caught",
     }
     judges = [Scripted(workspace, Shell(tmp_path), copy, 1, script) for _ in range(2)]
     typescript = Typescript(workspace, Shell(tmp_path), Output(), deep=True)
-    passes = typescript.judge(list(judges), mutants)
-    called = sorted((name, judged) for judge in judges for name, _, judged in judge.calls)
+    passes = typescript.judge(list(judges), mutants, COVERAGE)
+    called = sorted({(name, judged) for judge in judges for name, _, judged in judge.calls})
     assert called == sorted((name, judged) for name, judged in script)
-    assert all(lanes == Vitest.NODE for judge in judges for _, lanes, _ in judge.calls)
+    # Line 2 is executed by a.ts and b.ts: a.ts, the faster, runs first and b.ts after it.
+    first = [stage for judge in judges for name, stage, judged in judge.calls if name == names[1]]
+    assert len(first) == len(("a.ts", "b.ts", "related"))
+    # A mutant judged by named test files starts only the lanes holding them.
+    for judge in judges:
+        for _, lanes, judged in judge.calls:
+            assert lanes == (("unit",) if judged == 0 else Vitest.NODE)
     scoring = typescript.settle(mutants, passes)
     assert scoring.missed == (names[2],)
     assert scoring.scored == tuple(names)
@@ -274,40 +286,40 @@ def test_each_deep_pass_judges_only_what_the_one_before_missed(tmp_path: Path) -
     assert typescript.survivors() == (names[2],)
 
 
-def test_by_default_importing_tests_judge_and_an_unimported_file_its_related_files(
+def test_by_default_the_tests_executing_a_line_judge_it_and_one_no_test_runs_is_missed(
     tmp_path: Path,
 ) -> None:
     workspace = Workspace(tmp_path)
-    tests = workspace.package / "tests/unit"
-    tests.mkdir(parents=True)
-    (tests / "a.ts").write_text('import { a } from "../../src/lib/a";\n')
     copy = Copy(tmp_path / "copy")
-    mutants = (_mutant(1), _mutant(2), _mutant(1, OTHER))
+    mutants = (_mutant(1), _mutant(3), _mutant(4), _mutant(1, OTHER))
     names = [mutant.name for mutant in mutants]
-    script = {(names[0], 0): "caught", (names[1], 0): "missed", (names[2], 1): "missed"}
+    script = {(names[0], 0): "caught", (names[1], 0): "missed"}
     judge = Scripted(workspace, Shell(tmp_path), copy, 1, script)
     typescript = Typescript(workspace, Shell(tmp_path), Output())
-    passes = typescript.judge([judge], mutants)
+    passes = typescript.judge([judge], mutants, COVERAGE)
     assert sorted((name, judged) for name, _, judged in judge.calls) == sorted(script)
     assert len(passes) == 1
     assert typescript.settle(mutants, passes).missed == tuple(sorted(names[1:]))
 
 
-def test_the_first_pass_runs_the_test_files_that_import_the_source(tmp_path: Path) -> None:
+def test_a_mutant_is_judged_by_exactly_the_tests_that_execute_its_span(tmp_path: Path) -> None:
     workspace = Workspace(tmp_path)
-    tests = workspace.package / "tests"
-    (tests / "unit/cache").mkdir(parents=True)
-    (tests / "unit/cache/slots.ts").write_text('vi.mock("../../../src/lib/a", async () => ({}));\n')
-    (tests / "unit/b.ts").write_text('import * as a from "../../src/lib/a.js";\n')
-    (tests / "unit/c.ts").write_text('import { ab } from "../../src/lib/ab";\n')
     typescript = Typescript(workspace, Shell(tmp_path), Output())
-    importing = ("run", "tests/unit/b.ts", "tests/unit/cache/slots.ts")
-    assert typescript.ladder(SOURCE) == (importing,)
-    assert typescript.ladder(OTHER) == (("related", "src/lib/c.ts", "--run"),)
+    spanning = Mutant(SOURCE, 1, 1, 0, 1, "x", "span", until=(3, 1))
+    assert typescript.ladder(_mutant(1), COVERAGE) == (("run", "tests/unit/a.ts"),)
+    assert typescript.ladder(spanning, COVERAGE) == (("run", "tests/unit/a.ts", "tests/unit/b.ts"),)
+    assert typescript.ladder(_mutant(4), COVERAGE) == ((),)
     deep = Typescript(workspace, Shell(tmp_path), Output(), deep=True)
     related = ("related", "src/lib/a.ts", "--run")
-    assert deep.ladder(SOURCE) == (importing, related, ("run",))
-    assert deep.ladder(OTHER) == (("related", "src/lib/c.ts", "--run"), ("run",))
+    assert deep.ladder(_mutant(2), COVERAGE) == (
+        ("run", "tests/unit/a.ts", "tests/unit/b.ts"),
+        related,
+        ("run",),
+    )
+    assert COVERAGE.seconds(("tests/unit/a.ts", "tests/unit/b.ts")) == sum(
+        COVERAGE.durations.values(),
+    )
+    assert Coverage.decode(COVERAGE.encode()) == COVERAGE
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,13 +349,7 @@ def test_a_judging_run_that_executes_no_test_is_an_error_never_a_verdict(tmp_pat
     source.write_text("const one = a < b;\n")
     judge = Empty(Workspace(tmp_path), Shell(tmp_path), copy, 1)
     with pytest.raises(FailureError, match="executed no test"):
-        judge.judge(
-            _mutant(1),
-            Vitest.NODE,
-            tmp_path / "report.json",
-            timeout=1.0,
-            selection=("run",),
-        )
+        judge.judge(_mutant(1), (Stage(Vitest.NODE, ("run",), 1.0),), tmp_path / "report.json")
     assert source.read_text() == "const one = a < b;\n"
 
 
@@ -361,7 +367,7 @@ def test_a_package_tsc_refuses_unmutated_is_never_scored(tmp_path: Path) -> None
     judge = Untyped(workspace, Shell(tmp_path), Copy(tmp_path / "copy"), 1)
     typescript = Typescript(workspace, Shell(tmp_path), Output())
     with pytest.raises(FailureError, match="unmutated"):
-        typescript.judge([judge], (_mutant(1),))
+        typescript.judge([judge], (_mutant(1),), None)
     assert judge.calls == []
 
 
@@ -374,8 +380,8 @@ def test_named_tests_alone_judge_in_one_pass(tmp_path: Path) -> None:
     script = {(names[0], 0): "caught", (names[1], 0): "missed"}
     judge = Scripted(workspace, Shell(tmp_path), copy, 1, script)
     typescript = Typescript(workspace, Shell(tmp_path), Output(), named)
-    assert typescript.ladder(SOURCE) == (("run", *named),)
-    passes = typescript.judge([judge], mutants)
+    assert typescript.ladder(_mutant(1), None) == (("run", *named),)
+    passes = typescript.judge([judge], mutants, None)
     assert [name for name, _, _ in judge.calls] == names
     assert typescript.settle(mutants, passes).missed == (names[1],)
 
@@ -391,7 +397,16 @@ class Held(Typescript):
         assert Tree.HELD not in self.shell.env
 
     @override
-    def judge(self, judges: list[Judge], mutants: tuple[Mutant, ...]) -> list[dict[str, list[str]]]:
+    def coverage(self, lanes: set[str]) -> Coverage | None:
+        return None
+
+    @override
+    def judge(
+        self,
+        judges: list[Judge],
+        mutants: tuple[Mutant, ...],
+        coverage: Coverage | None,
+    ) -> list[dict[str, list[str]]]:
         self.seen.append((dict(judges[0].shell.env), len(judges)))
         assert all(judge.copy.root.is_dir() for judge in judges)
         return [
@@ -428,3 +443,25 @@ def test_the_copies_are_made_under_the_tree_and_judged_under_dist_and_budget_slo
     assert lease is not None
     assert lease.cores == COPIES * 2
     assert not list(workspace.outside.glob("mutants-*"))
+
+
+def test_a_mutant_s_executing_files_run_fastest_first_in_doubling_runs(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    files = {f"tests/unit/t{index}.ts": float(7 - index) for index in range(7)}
+    coverage = Coverage({"src/lib/a.ts": {1: tuple(files)}}, files)
+    typescript = Typescript(workspace, Shell(tmp_path), Output())
+    judge = Scripted(workspace, Shell(tmp_path), Copy(tmp_path / "copy"), 1)
+    mutant = _mutant(1)
+    [ladder] = typescript.ladder(mutant, coverage)
+    stages = typescript.stages(judge, [mutant], {mutant.name: ladder}, coverage)[mutant.name]
+    fastest = sorted(files, key=files.__getitem__)
+    assert [stage.selection[1:] for stage in stages] == [
+        tuple(fastest[:1]),
+        tuple(fastest[1:3]),
+        tuple(fastest[3:7]),
+    ]
+    assert all(stage.lanes == ("unit",) for stage in stages)
+    assert [stage.timeout for stage in stages] == [
+        Typescript.PATIENCE * coverage.seconds(stage.selection[1:]) + Typescript.MARGIN
+        for stage in stages
+    ]

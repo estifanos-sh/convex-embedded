@@ -18,6 +18,8 @@ catalog:
   playwright: ^1.63.0
   # A subject of the Linear bench alone (tests/bench); shipped code never imports it.
   "@tursodatabase/database-wasm": ^0.8.1
+  # Maps a test run's V8 coverage back to source lines for the mutant judges (tests/testkit).
+  "@jridgewell/trace-mapping": ^0.3.31
   ws: ^8.22.0
   "@types/ws": ^8.18.2
   convex: ^1.46.0

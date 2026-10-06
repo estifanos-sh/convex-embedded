@@ -14,6 +14,15 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
+class Stage:
+    """One run judging a mutant: the lanes it starts, the vitest selection, and its patience."""
+
+    lanes: tuple[str, ...]
+    selection: tuple[str, ...]
+    timeout: float
+
+
+@dataclass(frozen=True, slots=True)
 class Judge:
     """Judges mutants in one copy, one at a time, by the Node vitest lanes that cover them.
 
@@ -21,7 +30,9 @@ class Judge:
     written, and their JSON report decides: a failed test, or a run that failed without one (a
     file that no longer loads), catches it; a run that passes misses it; a run past its time is
     stopped and counted as a timeout, since it cannot be told from a mutant the tests caught by
-    looping. A pass's `selection` narrows the lanes: named test files, `vitest related`, or none.
+    looping. A stage's `selection` narrows the lanes: named test files, `vitest related`, or
+    none. A mutant's stages run in order with it written once, and the first stage that does not
+    miss it decides.
     """
 
     workspace: Workspace
@@ -72,19 +83,23 @@ class Judge:
         )
         return checked.returncode == 0
 
-    def judge(
-        self,
-        mutant: Mutant,
-        lanes: tuple[str, ...],
-        report: Path,
-        *,
-        timeout: float,
-        selection: tuple[str, ...],
-    ) -> str:
+    def judge(self, mutant: Mutant, stages: tuple[Stage, ...], report: Path) -> str:
         with self.copy.mutated(mutant):
             if not self.typed():
                 return "unviable"
-            code, tally = self.run(lanes, report, timeout=timeout, selection=selection)
+            for stage in stages:
+                verdict = self.stage(mutant, stage, report)
+                if verdict != "missed":
+                    return verdict
+        return "missed"
+
+    def stage(self, mutant: Mutant, stage: Stage, report: Path) -> str:
+        code, tally = self.run(
+            stage.lanes,
+            report,
+            timeout=stage.timeout,
+            selection=stage.selection,
+        )
         if code is None:
             return "timeout"
         if tally is None or tally.failed > 0 or tally.errors > 0 or code != 0:

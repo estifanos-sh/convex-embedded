@@ -52,6 +52,7 @@
     "packages/embedded/src/contract/declaration.ts",
     "packages/embedded/src/contract/binding.ts",
     "packages/embedded/tests/browser/demo.setup.ts",
+    "packages/embedded/tests/testkit/coverage.setup.ts",
     "packages/embedded/tests/browser/artifact.ts",
     "packages/embedded/tests/browser/devtools.ts",
     "packages/embedded/tests/browser/{coordination,demo,details,field-author,gauntlet,handles,memory,offline,protocol,recovery,reset,runtime,scroll,search,signlater,stress,trap,webkit}.ts",

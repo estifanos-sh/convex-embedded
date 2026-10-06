@@ -2,6 +2,9 @@ import { fileURLToPath } from "node:url";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
 const shuffledSequence = { shuffle: true } as const;
+// `tool mutants --ts` maps each source line to the test files that execute it with this setup.
+const coverage =
+  process.env["EMBEDDED_COVERAGE"] === undefined ? [] : ["tests/testkit/coverage.setup.ts"];
 const browserDemoRoot = fileURLToPath(new URL("../../../../demos/browser/vite", import.meta.url));
 
 const unitProject = {
@@ -11,7 +14,7 @@ const unitProject = {
     include: ["tests/unit/**/*.ts"],
     name: "unit",
     sequence: shuffledSequence,
-    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts", ...coverage],
   },
 } satisfies TestProjectInlineConfiguration;
 
@@ -33,7 +36,7 @@ const storageProject = {
     include: ["tests/storage/**/*.ts"],
     name: "storage",
     sequence: shuffledSequence,
-    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts", ...coverage],
     testTimeout: 15_000,
   },
 } satisfies TestProjectInlineConfiguration;
@@ -44,7 +47,7 @@ const runtimeProject = {
     include: ["tests/runtime/**/*.ts"],
     name: "runtime",
     sequence: shuffledSequence,
-    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts", ...coverage],
     testTimeout: 15_000,
   },
 } satisfies TestProjectInlineConfiguration;
@@ -55,7 +58,7 @@ const serverProject = {
     include: ["tests/server/**/*.ts"],
     name: "server",
     sequence: shuffledSequence,
-    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts", ...coverage],
   },
 } satisfies TestProjectInlineConfiguration;
 
@@ -65,7 +68,7 @@ const surfaceProject = {
     include: ["tests/surface/**/*.ts"],
     name: "surface",
     sequence: shuffledSequence,
-    setupFiles: ["tests/testkit/scratch.setup.ts"],
+    setupFiles: ["tests/testkit/scratch.setup.ts", ...coverage],
   },
 } satisfies TestProjectInlineConfiguration;
 

@@ -213,6 +213,7 @@
   "devDependencies": {
     "@convex-dev/migrations": "catalog:",
     "@hegeldev/hegel": "catalog:",
+    "@jridgewell/trace-mapping": "catalog:",
     "@napi-rs/cli": "catalog:",
     "@rspack/core": "catalog:",
     "@tursodatabase/database-wasm": "catalog:",
