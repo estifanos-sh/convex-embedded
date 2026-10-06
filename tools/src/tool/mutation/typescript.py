@@ -34,12 +34,12 @@ class Typescript:
     Each mutant is judged in a copy of the tree (`Copy`), one copy per budget slot it holds, by
     the Node vitest lanes `Vitest.affected` selects for its file, narrowed to the test files that
     import the mutated file (`Importers`): a mutant only a distant test catches is not covered by
-    its file's own tests, so it is missed, as is every mutant of a file no test imports. Named
-    `tests` judge in their place. A `deep` run judges what that missed again by what `vitest
-    related` reaches through the import graph, then by the whole lanes, each pass only what the
-    one before it missed; those passes run every test file a widely imported source reaches, so
-    they are never the default. The verdicts, and each pass's, are kept under
-    `target/tool/mutants/ts/`.
+    its file's own tests, so it is missed. A file no test imports is judged by what `vitest
+    related` reaches instead, and a judging run that executes no test is an error, never a
+    verdict. Named `tests` judge in their place. A `deep` run judges what that missed again by
+    what `vitest related` reaches, then by the whole lanes, each pass only what the one before it
+    missed; those passes run every test file a widely imported source reaches, so they are never
+    the default. The verdicts, and each pass's, are kept under `target/tool/mutants/ts/`.
     """
 
     workspace: Workspace
@@ -49,7 +49,9 @@ class Typescript:
     deep: bool = False
 
     REPORT: ClassVar[str] = "target/tool/mutants/ts"
-    JUDGES: ClassVar[tuple[str, ...]] = ("importing tests", "related files", "whole lanes")
+    # A file's passes judge by its importing tests, then related files, then whole lanes, and a
+    # file no test imports starts at related files, so a pass is named by its place alone.
+    JUDGES: ClassVar[tuple[str, ...]] = ("pass 1", "pass 2", "pass 3")
     # A run past this many times its unmutated run's length, plus the margin, is stopped: a hang
     # guard, never a measurement.
     PATIENCE: ClassVar[int] = 3
@@ -127,17 +129,15 @@ class Typescript:
         """Return the Node lanes `Vitest.affected` selects for a mutated file."""
         return tuple(lane for lane in Vitest.affected([path]) if lane in Vitest.NODE)
 
-    def selection(self, path: str, judged: int) -> tuple[str, ...] | None:
-        """Return the vitest selection pass `judged` runs for `path`, or `None` to skip it."""
-        relative = path.removeprefix(f"{Copy.PACKAGE}/")
+    def ladder(self, path: str) -> tuple[tuple[str, ...], ...]:
+        """Return the vitest selections that judge `path`'s mutants, one per pass, in order."""
         if self.tests:
-            return ("run", *self.tests)
-        if judged == 0:
-            files = Importers(self.workspace.package).of(relative)
-            return ("run", *files) if files else None
-        if judged == 1:
-            return ("related", relative, "--run")
-        return ("run",)
+            return (("run", *self.tests),)
+        relative = path.removeprefix(f"{Copy.PACKAGE}/")
+        files = Importers(self.workspace.package).of(relative)
+        importing: tuple[tuple[str, ...], ...] = (("run", *files),) if files else ()
+        ladder = (*importing, ("related", relative, "--run"), ("run",))
+        return ladder if self.deep else ladder[:1]
 
     def judge(
         self,
@@ -152,40 +152,38 @@ class Typescript:
                 "what `vp check` reports",
             )
         self.shell.say(f"{len(mutants)} TypeScript mutants across {len(judges)} copies")
+        ladders = {path: self.ladder(path) for path in {mutant.path for mutant in mutants}}
         passes: list[dict[str, list[str]]] = []
         remaining = list(mutants)
-        for judged in range(len(self.JUDGES) if self.deep and not self.tests else 1):
-            paths = {mutant.path for mutant in remaining}
-            selections = {path: self.selection(path, judged) for path in paths}
-            due = [mutant for mutant in remaining if selections[mutant.path] is not None]
+        for judged in range(max(len(ladder) for ladder in ladders.values())):
+            due = [mutant for mutant in remaining if len(ladders[mutant.path]) > judged]
+            if not due:
+                break
+            selections = {
+                path: ladder[judged] for path, ladder in ladders.items() if len(ladder) > judged
+            }
             timeouts = self.timeouts(judges[0], due, selections)
             verdicts = self.parallel(judges, due, timeouts, selections)
             passes.append(verdicts)
             (self.report / f"pass-{judged}.json").write_text(json.dumps(verdicts, indent=1) + "\n")
-            remaining = [
-                mutant
-                for mutant in remaining
-                if mutant not in due or mutant.name in verdicts["missed"]
-            ]
-            if not remaining:
-                break
+            remaining = [mutant for mutant in due if mutant.name in verdicts["missed"]]
         return passes
 
     def timeouts(
         self,
         judge: Judge,
         mutants: list[Mutant],
-        selections: dict[str, tuple[str, ...] | None],
+        selections: dict[str, tuple[str, ...]],
     ) -> dict[str, float]:
         """Time each file's unmutated run once: the patience every mutant of it gets in a pass."""
         patience: dict[str, float] = {}
         for path in sorted({mutant.path for mutant in mutants}):
             lanes = self.lanes(path)
             report = self.report / "baseline.json"
-            selection = selections[path] or ("run",)
+            selection = selections[path]
             began = time.monotonic()
             code, tally = judge.run(lanes, report, timeout=3_600.0, selection=selection)
-            if code != 0 or tally is None or tally.failed:
+            if code != 0 or tally is None or tally.failed or tally.executed == 0:
                 raise FailureError(
                     what=f"the unmutated {', '.join(lanes)} lanes for {path}",
                     code=code,
@@ -199,7 +197,7 @@ class Typescript:
         judges: list[Judge],
         mutants: list[Mutant],
         timeouts: dict[str, float],
-        selections: dict[str, tuple[str, ...] | None],
+        selections: dict[str, tuple[str, ...]],
     ) -> dict[str, list[str]]:
         """Judge `mutants` across the judges, each its own copy, one mutant at a time."""
         verdicts: dict[str, list[str]] = {verdict: [] for verdict in Judge.VERDICTS}
@@ -216,7 +214,7 @@ class Typescript:
                         self.lanes(mutant.path),
                         report,
                         timeout=timeouts[mutant.path],
-                        selection=selections[mutant.path] or ("run",),
+                        selection=selections[mutant.path],
                     ),
                 )
                 for mutant in shares[index]

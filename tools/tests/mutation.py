@@ -221,7 +221,7 @@ def test_each_deep_pass_judges_only_what_the_one_before_missed(tmp_path: Path) -
     assert typescript.survivors() == (names[2],)
 
 
-def test_by_default_the_importing_tests_alone_judge_and_an_unimported_file_is_missed(
+def test_by_default_importing_tests_judge_and_an_unimported_file_its_related_files(
     tmp_path: Path,
 ) -> None:
     workspace = Workspace(tmp_path)
@@ -231,11 +231,12 @@ def test_by_default_the_importing_tests_alone_judge_and_an_unimported_file_is_mi
     copy = Copy(tmp_path / "copy")
     mutants = (_mutant(1), _mutant(2), _mutant(1, OTHER))
     names = [mutant.name for mutant in mutants]
-    script = {(names[0], 0): "caught", (names[1], 0): "missed"}
+    script = {(names[0], 0): "caught", (names[1], 0): "missed", (names[2], 1): "missed"}
     judge = Scripted(workspace, Shell(tmp_path), copy, 1, script)
     typescript = Typescript(workspace, Shell(tmp_path), Output())
     passes = typescript.judge([judge], mutants)
-    assert sorted(name for name, _, _ in judge.calls) == sorted(names[:2])
+    assert sorted((name, judged) for name, _, judged in judge.calls) == sorted(script)
+    assert len(passes) == 1
     assert typescript.settle(mutants, passes).missed == tuple(sorted(names[1:]))
 
 
@@ -247,14 +248,50 @@ def test_the_first_pass_runs_the_test_files_that_import_the_source(tmp_path: Pat
     (tests / "unit/b.ts").write_text('import * as a from "../../src/lib/a.js";\n')
     (tests / "unit/c.ts").write_text('import { ab } from "../../src/lib/ab";\n')
     typescript = Typescript(workspace, Shell(tmp_path), Output())
-    assert typescript.selection(SOURCE, 0) == (
-        "run",
-        "tests/unit/b.ts",
-        "tests/unit/cache/slots.ts",
-    )
-    assert typescript.selection(OTHER, 0) is None
-    assert typescript.selection(SOURCE, 1) == ("related", "src/lib/a.ts", "--run")
-    assert typescript.selection(SOURCE, 2) == ("run",)
+    importing = ("run", "tests/unit/b.ts", "tests/unit/cache/slots.ts")
+    assert typescript.ladder(SOURCE) == (importing,)
+    assert typescript.ladder(OTHER) == (("related", "src/lib/c.ts", "--run"),)
+    deep = Typescript(workspace, Shell(tmp_path), Output(), deep=True)
+    related = ("related", "src/lib/a.ts", "--run")
+    assert deep.ladder(SOURCE) == (importing, related, ("run",))
+    assert deep.ladder(OTHER) == (("related", "src/lib/c.ts", "--run"), ("run",))
+
+
+@dataclass(frozen=True, slots=True)
+class Empty(Judge):
+    """A judge whose every run passes having executed no test, as a selection matching none does."""
+
+    @override
+    def typed(self) -> bool:
+        return True
+
+    @override
+    def run(
+        self,
+        lanes: tuple[str, ...],
+        report: Path,
+        *,
+        timeout: float,
+        selection: tuple[str, ...] = ("run",),
+    ) -> tuple[int | None, Tally | None]:
+        return 0, Tally()
+
+
+def test_a_judging_run_that_executes_no_test_is_an_error_never_a_verdict(tmp_path: Path) -> None:
+    copy = Copy(tmp_path / "copy")
+    source = copy.root / SOURCE
+    source.parent.mkdir(parents=True)
+    source.write_text("const one = a < b;\n")
+    judge = Empty(Workspace(tmp_path), Shell(tmp_path), copy, 1)
+    with pytest.raises(FailureError, match="executed no test"):
+        judge.judge(
+            _mutant(1),
+            Vitest.NODE,
+            tmp_path / "report.json",
+            timeout=1.0,
+            selection=("run",),
+        )
+    assert source.read_text() == "const one = a < b;\n"
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,7 +321,7 @@ def test_named_tests_alone_judge_in_one_pass(tmp_path: Path) -> None:
     script = {(names[0], 0): "caught", (names[1], 0): "missed"}
     judge = Scripted(workspace, Shell(tmp_path), copy, 1, script)
     typescript = Typescript(workspace, Shell(tmp_path), Output(), named)
-    assert typescript.selection(SOURCE, 0) == ("run", *named)
+    assert typescript.ladder(SOURCE) == (("run", *named),)
     passes = typescript.judge([judge], mutants)
     assert [name for name, _, _ in judge.calls] == names
     assert typescript.settle(mutants, passes).missed == (names[1],)

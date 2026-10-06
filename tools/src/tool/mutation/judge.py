@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
+from tool.core.error import FailureError
 from tool.core.tally import Tally
 
 if TYPE_CHECKING:
@@ -88,4 +89,9 @@ class Judge:
             return "timeout"
         if tally is None or tally.failed > 0 or tally.errors > 0 or code != 0:
             return "caught"
+        if tally.executed == 0:
+            raise FailureError(
+                what=f"judging {mutant.name}",
+                detail=f"the run executed no test, so it judged nothing; see {report}",
+            )
         return "missed"
