@@ -242,3 +242,21 @@ def test_every_workflow_spelling_parses(
         ]
     if line.startswith("setup --browsers chromium webkit"):
         assert values["browsers"] == ["chromium", "webkit"]
+
+
+def test_a_sigterm_while_a_command_runs_unwinds_as_an_interrupt() -> None:
+    import os  # noqa: PLC0415 -- this law alone signals the process
+    import signal  # noqa: PLC0415 -- this law alone signals the process
+
+    previous = signal.getsignal(signal.SIGTERM)
+    unwound = []
+    try:
+        with Commands.interruptible():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+            finally:
+                unwound.append("finally")
+    except KeyboardInterrupt:
+        unwound.append("interrupted")
+    assert unwound == ["finally", "interrupted"]
+    assert signal.getsignal(signal.SIGTERM) == previous

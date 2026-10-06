@@ -9,7 +9,7 @@ from tool.commands.lane import Lane
 from tool.commands.stack import Stack
 from tool.core.budget import Budget, Lease
 from tool.core.command import Command
-from tool.core.error import FailureError
+from tool.core.error import FailureError, MissingError
 from tool.core.scoring import Scoring
 from tool.core.table import Table
 from tool.core.tree import Tree
@@ -90,9 +90,8 @@ class Mutants(Command):
         test: Annotated[
             list[Path] | None,
             typer.Option(
-                exists=True,
-                dir_okay=False,
-                help="With --ts, judge by this test file alone; repeatable.",
+                help="With --ts, judge by this test file alone (from the package or the "
+                "checkout); repeatable.",
                 show_default=False,
             ),
         ] = None,
@@ -105,8 +104,7 @@ class Mutants(Command):
         ] = False,
     ) -> None:
         if ts:
-            package = self.workspace.package
-            tests = tuple(each.resolve().relative_to(package).as_posix() for each in test or ())
+            tests = tuple(self.test(each) for each in test or ())
             typescript = Typescript(self.workspace, self.shell, self.output, tests, deep=deep)
             again = typescript.survivors() if missed else None
             scope = (
@@ -123,6 +121,14 @@ class Mutants(Command):
             self.settle(self.score(scope, extra, jobs, missed=again))
         else:
             self.settle(self.diff(extra, jobs, missed=again))
+
+    def test(self, path: Path) -> str:
+        """Return a test file named from the package or the checkout, relative to the package."""
+        package = self.workspace.package.resolve()
+        for found in (package / path, self.workspace.root / path):
+            if found.is_file():
+                return found.resolve().relative_to(package).as_posix()
+        raise MissingError(what=f"test file {path} in {package} or {self.workspace.root}")
 
     def relative(self, path: Path) -> str:
         """Return a `--file` path as the checkout names it."""

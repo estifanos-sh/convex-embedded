@@ -1,8 +1,6 @@
 import re
 from typing import TYPE_CHECKING, ClassVar
 
-from tool.commands.generate import Generate
-
 if TYPE_CHECKING:
     from tool.core.shell import Shell
     from tool.core.workspace import Workspace
@@ -40,4 +38,7 @@ class Conflicts:
             self.shell.run("pnpm", "install", "--offline", "--silent")
         if "Cargo.lock" in files:
             self.shell.read("cargo", "metadata", "--format-version", "1")
-        Generate(self.workspace, self.shell, self.shell.output).write()
+        # The tree's own generator, as a child process: a lane that adds a declared constant also
+        # teaches the generator to write it, and this process's generator predates that, so it
+        # would render the contracts without it and the crates naming it could not compile.
+        self.shell.run("uv", "run", "tool", "generate")

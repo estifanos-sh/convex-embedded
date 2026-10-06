@@ -303,3 +303,47 @@ def test_abandoning_originals_skips_one_already_gone(repo: Repo) -> None:
 
     assert command.abandon(commits) == commits[:1]
     assert repo.described("all() ~ root() ~ @") == ["trunk"]
+
+
+def test_a_generated_conflict_is_regenerated_by_the_stacked_tree_s_own_generator(
+    repo: Repo,
+    tmp_path: Path,
+) -> None:
+    contract = "crates/storage/src/contract.rs"
+    generator = f'cp declared "{contract}"\necho generated >> "$CALLS"\n'
+
+    def tree(parent: str, name: str, declared: str, generated: str) -> str:
+        repo.jj("new", "--quiet", parent, "-m", name)
+        (repo.root / "tools").mkdir(exist_ok=True)
+        (repo.root / "tools/tool").write_text(generator)
+        (repo.root / "declared").write_text(declared)
+        (repo.root / contract).parent.mkdir(parents=True, exist_ok=True)
+        (repo.root / contract).write_text(generated)
+        return repo.field("@", "change_id")
+
+    base = "pub const A: usize = 1;\n"
+    trunk = tree("root()", "trunk", base, base)
+    # The lane declares a constant its own generator writes; main's generator predates it.
+    lane = tree(
+        trunk,
+        "lane",
+        f"{base}pub const LANE: usize = 2;\n",
+        f"{base}pub const LANE: usize = 2;\n",
+    )
+    target = tree(trunk, "target", base, "pub const A: usize = 1; // rotated\n")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "uv").write_text('#!/bin/sh\nshift 2\nexec sh tools/tool "$@"\n')
+    (bin_ / "uv").chmod(0o755)
+    repo.env = {
+        **repo.env,
+        "PATH": f"{bin_}:{repo.env['PATH']}",
+        "CALLS": str(tmp_path / "calls"),
+    }
+    repo.jj("new", "--quiet", target)
+
+    repo.stack(lane, onto=target)
+
+    assert (tmp_path / "calls").read_text().splitlines() == ["generated"]
+    stacked = repo.jj("file", "show", "-r", lane, contract)
+    assert stacked == f"{base}pub const LANE: usize = 2;\n"

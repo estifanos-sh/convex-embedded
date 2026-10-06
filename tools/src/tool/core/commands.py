@@ -1,9 +1,11 @@
+import contextlib
 import importlib
 import inspect
 from inspect import Parameter
+import signal
 import sys
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from rich.markup import escape
 import typer
@@ -17,7 +19,8 @@ from tool.core.session import Session
 from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
+    from types import FrameType
 
     from typer._click import Command as Click
 
@@ -91,7 +94,27 @@ class Commands:
             self.register(app, command, session, trailing)
             if len(chosen) == 1:
                 words = self.spread(words, command.greedy)
-        return self.parse(typer.main.get_command(app), words, screen or Screen())
+        with self.interruptible():
+            return self.parse(typer.main.get_command(app), words, screen or Screen())
+
+    @classmethod
+    @contextlib.contextmanager
+    def interruptible(cls) -> Iterator[None]:
+        """Take a SIGTERM as an interrupt while a command runs.
+
+        Python ends on SIGTERM without unwinding, so a private backend, a held lock's owner or a
+        landing's rollback would be left as the signal found them; as an interrupt, every `finally`
+        and context manager runs, as it does on Ctrl-C.
+        """
+        previous = signal.signal(signal.SIGTERM, cls.interrupt)
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+    @staticmethod
+    def interrupt(_signal: int, _frame: FrameType | None) -> NoReturn:
+        raise KeyboardInterrupt
 
     @staticmethod
     def interactive(screen: Screen) -> bool:
