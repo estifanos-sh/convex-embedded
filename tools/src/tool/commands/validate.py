@@ -312,8 +312,7 @@ class Validate(Command):
             {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})} if changed else self.NEEDS
         )
         if plan:
-            # A landing needs no lease; main's `tool land` reads the field until this lands.
-            self.output.result(json.dumps({"steps": list(chosen), "lease": False}))
+            self.output.result(json.dumps({"steps": list(chosen)}))
             return Outcome()
         scope = "validate --changed" if changed else "land" if landing else "validate"
         stop = fail_fast or landing is not None
