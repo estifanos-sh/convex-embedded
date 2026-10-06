@@ -377,14 +377,16 @@ describe("a refused query is its own watch's, never the connection's", () => {
       await settled(r.trace, () => r.invalidate(["messages"], "remote"));
       expect(errors.length).toBeGreaterThan(1);
       expect(updates).toHaveLength(1);
-      expect(others).toHaveLength(1);
+      // Connected, the other query loads until the deployment's copy lands; it is never refused.
+      expect(others.at(-1)).toBeUndefined();
 
       loop.tick({
         ...emptyRemoteTick(),
         pending: { ...EMPTY, refused: 0 },
         refusals: [{ resultCacheKey: key }],
       });
-      expect(await nextUpdate(updates, 1)).toEqual({ total: 0, label: "local" });
+      await until(() => updates.length > 1);
+      expect(updates.at(-1)).toBeUndefined();
       expect(frames.every((frame) => frame.status !== "error")).toBe(true);
     } finally {
       off();

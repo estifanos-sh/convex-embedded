@@ -884,9 +884,12 @@ subscribers, and a handoff under drawn schedules.
 A paginated query reads as Convex's does, online and offline. A page watch's first complete answer
 pins the page's end, as Convex's query journal does: a page not done at its `continueCursor`, a
 done page at the end of the range, which then grows with every row written past its start. While
-the device is connected, a paginated watch answers only from the deployment's copy of its page
-(loading until it lands); while it is offline, it answers from the store, which is then the
-device's whole truth. So a list read as `usePaginatedQuery` reads one, its pages in order up to the
+the device is connected, every watch with a hosted subscription, paginated or not, answers only
+once the deployment's copy of what it reads has landed, and is loading (`undefined`, as Convex's
+`useQuery`) until then; while it is offline, it answers from the store, which is then the device's
+whole truth. A query with no hosted subscription (local-only) answers from the store as ever. So no
+application renders, or saves against, an answer the store holds only part of online, however its
+queries subscribe, drop and subscribe again (`tests/runtime/loading.ts`). So a list read as `usePaginatedQuery` reads one, its pages in order up to the
 first still loading (`LoadingMore`), is a gapless prefix of the deployment's order while
 connected and of the store's while offline, and a connectivity flip moves it between the two,
 never to a mixture (`tests/runtime/pages.ts`, "pages read up to the first loading one are the

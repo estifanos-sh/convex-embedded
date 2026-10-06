@@ -1016,12 +1016,6 @@ describe("current embedded client local-first remote start", () => {
     try {
       await client.open();
       await client.mutation(send, { channel: "general", body: "before" });
-      const seen: Array<Array<{ body: string }>> = [];
-      const watch = client.watch(list, { channel: "general" });
-      const release = watch.onUpdate(() => {
-        const value = watch.localQueryResult();
-        if (Array.isArray(value)) seen.push(value);
-      });
       await until(() => reopening.opens() === 2);
       await until(() => client.connection.get().replication.status === "online");
       expect(reopening.closes()).toBe(1);
@@ -1033,10 +1027,10 @@ describe("current embedded client local-first remote start", () => {
         { body: "before" },
       ]);
       await client.mutation(send, { channel: "general", body: "after" });
-      await until(() =>
-        seen.some((value) => value.map(({ body }) => body).join(",") === "before,after"),
-      );
-      release();
+      await expect(client.query(list, { channel: "general" })).resolves.toMatchObject([
+        { body: "before" },
+        { body: "after" },
+      ]);
     } finally {
       stop();
       await client.close();

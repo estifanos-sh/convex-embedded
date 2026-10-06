@@ -338,7 +338,7 @@ export class Watch {
             const key = watcher.described?.descriptor?.resultCacheKey;
             const refusal = key === undefined ? undefined : this.refusals.get(key);
             if (refusal !== undefined) throw refusal;
-            const served = this.shown(watcher, reads, await this.serve(watcher, value, reads));
+            const served = this.shown(watcher, await this.serve(watcher, value, reads));
             this.pin(watcher, reads, served);
             const changedDocIds =
               change && !watcher.dirty ? watcher.reads.changed(change) : undefined;
@@ -552,11 +552,17 @@ export class Watch {
     );
   }
 
-  /** Asks every watcher its scope again and drops every formed subscription. */
+  /**
+   * Asks every watcher its scope again and drops every formed subscription. A watcher it scopes
+   * anew runs again: one that answered before the device had a remote read with no hosted copy,
+   * and connected it would otherwise stay loading though its copy is already held.
+   */
   private forget(): void {
     for (const watcher of this.watchers.values()) {
+      const was = this.scoped.has(watcher);
       if (this.core.store.remote !== undefined) this.enroll(watcher, watcher.remoteScope());
       this.keep(watcher, undefined);
+      if (!was && this.scoped.has(watcher)) this.rerun(watcher);
     }
   }
 
@@ -648,28 +654,25 @@ export class Watch {
   }
 
   /**
-   * What a watch shows of `served`: while the device is connected, a paginated watch answers only
-   * from the deployment's copy of its page, loading (`undefined`) until it lands; while it is
-   * offline, it answers from the store, which is then the device's whole truth. A page no hosted
-   * copy stands for (one chained from a page's provisional end before that page pins, which starts
-   * at the end of the range) has nothing to wait for, and the store answers it.
+   * What a watch shows of `served`: while the device is connected, a watch with a hosted
+   * subscription answers only once the deployment's copy of what it reads has landed, loading
+   * (`undefined`, as Convex's `useQuery`) until then, so no app renders or saves against an answer
+   * the store holds only part of; while it is offline, it answers from the store, which is then the
+   * device's whole truth. A query with no hosted subscription (local-only, or a page chained from a
+   * page's provisional end before that page pins) has nothing to wait for, and the store answers
+   * it.
    */
-  private shown(watcher: Watcher, reads: Reads, served: Served): Served & { shown: unknown } {
+  private shown(watcher: Watcher, served: Served): Served & { shown: unknown } {
     const loading =
-      this.connected &&
-      reads.pages.length > 0 &&
-      !served.complete &&
-      watcher.described?.descriptor !== undefined;
+      this.connected && !served.complete && watcher.described?.descriptor !== undefined;
     return { ...served, shown: loading ? undefined : served.value };
   }
 
-  /** Moves the device between connected and offline: every paginated watch answers again. */
+  /** Moves the device between connected and offline: every watch answers again. */
   connect(connected: boolean): void {
     if (connected === this.connected) return;
     this.connected = connected;
-    for (const watcher of this.watchers.values())
-      if (watcher.reads.pages.length > 0) this.rerun(watcher);
-      else if (watcher.pending) this.rerun(watcher);
+    for (const watcher of this.watchers.values()) this.rerun(watcher);
   }
 
   private async serve(watcher: Watcher, value: unknown, reads: Reads): Promise<Served> {
