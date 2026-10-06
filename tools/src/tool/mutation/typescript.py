@@ -145,6 +145,12 @@ class Typescript:
         mutants: tuple[Mutant, ...],
     ) -> list[dict[str, list[str]]]:
         """Judge every mutant pass by pass, each pass only what the one before it missed."""
+        if not judges[0].typed():
+            raise FailureError(
+                what="tsc over the unmutated package",
+                detail="every mutant would be unviable; run `uv run tool generate`, then fix "
+                "what `vp check` reports",
+            )
         self.shell.say(f"{len(mutants)} TypeScript mutants across {len(judges)} copies")
         passes: list[dict[str, list[str]]] = []
         remaining = list(mutants)

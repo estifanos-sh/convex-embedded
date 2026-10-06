@@ -60,6 +60,17 @@ class Judge:
         )
         return code, Tally.open(report)
 
+    def typed(self) -> bool:
+        """Whether `tsc` accepts the copy as it stands."""
+        checked = self.shell.capture(
+            self.workspace.bin("tsc"),
+            "--noEmit",
+            "-p",
+            "tsconfig.json",
+            cwd=self.copy.package,
+        )
+        return checked.returncode == 0
+
     def judge(
         self,
         mutant: Mutant,
@@ -70,14 +81,7 @@ class Judge:
         selection: tuple[str, ...],
     ) -> str:
         with self.copy.mutated(mutant):
-            typed = self.shell.capture(
-                self.workspace.bin("tsc"),
-                "--noEmit",
-                "-p",
-                "tsconfig.json",
-                cwd=self.copy.package,
-            )
-            if typed.returncode != 0:
+            if not self.typed():
                 return "unviable"
             code, tally = self.run(lanes, report, timeout=timeout, selection=selection)
         if code is None:

@@ -2,9 +2,12 @@ from dataclasses import dataclass, field
 import os
 from typing import TYPE_CHECKING, override
 
+import pytest
+
 from tool.core.budget import Lease
 from tool.core.dist import HELD as DIST
 from tool.core.dist import Dist
+from tool.core.error import FailureError
 from tool.core.output import Output
 from tool.core.shell import Shell
 from tool.core.tally import Tally
@@ -151,6 +154,10 @@ class Scripted(Judge):
         return self.verdicts[mutant.name, judged]
 
     @override
+    def typed(self) -> bool:
+        return True
+
+    @override
     def run(
         self,
         lanes: tuple[str, ...],
@@ -236,6 +243,24 @@ def test_the_first_pass_runs_the_test_files_that_import_the_source(tmp_path: Pat
     assert typescript.selection(OTHER, 0) is None
     assert typescript.selection(SOURCE, 1) == ("related", "src/lib/a.ts", "--run")
     assert typescript.selection(SOURCE, 2) == ("run",)
+
+
+@dataclass(frozen=True, slots=True)
+class Untyped(Scripted):
+    """A judge whose copy `tsc` refuses before any mutant is written."""
+
+    @override
+    def typed(self) -> bool:
+        return False
+
+
+def test_a_package_tsc_refuses_unmutated_is_never_scored(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    judge = Untyped(workspace, Shell(tmp_path), Copy(tmp_path / "copy"), 1)
+    typescript = Typescript(workspace, Shell(tmp_path), Output())
+    with pytest.raises(FailureError, match="unmutated"):
+        typescript.judge([judge], (_mutant(1),))
+    assert judge.calls == []
 
 
 def test_named_tests_alone_judge_in_one_pass(tmp_path: Path) -> None:
