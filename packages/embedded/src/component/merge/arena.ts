@@ -1,11 +1,4 @@
-import {
-  type Clock,
-  ClockTrie,
-  Context,
-  MissingNode,
-  Paths,
-  resolveWitness,
-} from "../../merge/clock";
+import { ClockTrie, Context, MissingNode, Paths, resolveWitness } from "../../merge/clock";
 import type { Tail } from "./field";
 import { Unanswerable } from "./history";
 import { Rows } from "./rows";
@@ -122,7 +115,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * The tail frames `frame`'s author had seen, when its context holds the cut the field's
-   * checkpoint `folded` stands at: the cut its group was authored from is then that state and
+   * `checkpoint` stands at: the cut its group was authored from is then that state and
    * those frames. `undefined` when the context predates the checkpoint, whose state no longer
    * holds the history that cut would read. Refuses the frame, typed, when it does not resolve on
    * the field.
@@ -130,7 +123,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   async seen(
     field: Doc<"fields">,
     frame: Frame,
-    folded: Clock,
+    checkpoint: Doc<"checkpoints"> | undefined,
     frames: readonly Frame[],
   ): Promise<readonly Frame[] | undefined> {
     const rows = await Rows.open(this.ctx, field, hex(frame.lineage), [frame]);
@@ -146,7 +139,13 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         );
         if ("refused" in resolved) throw inadmissible(resolved.refused);
         const trie = resolved.context.trie();
-        if (!folded.context.trie().within(trie)) return undefined;
+        // The checkpoint's clock opens through the same nodes the walk loads into: a trie read
+        // through another reader's nodes would ask for branches this one loads in vain.
+        const folded = ClockTrie.stored(
+          new Uint8Array(checkpoint?.clock ?? new ArrayBuffer(0)),
+          rows.paths,
+        );
+        if (!folded.within(trie)) return undefined;
         return frames.filter(({ actor, counter }) => (trie.get(actor)?.counter ?? -1n) >= counter);
       });
     } catch (error) {

@@ -165,10 +165,9 @@ export class Writer {
       };
     }
     const tail = await this.#fields.tail(found);
-    const folded = await this.#fields.clock(found, { ...tail, frames: [], heights: new Map() });
     let frames: readonly Frame[] | undefined = tail.frames;
     if (frame !== undefined)
-      frames = await new Arena(this.ctx).seen(found, frame, folded, tail.frames);
+      frames = await new Arena(this.ctx).seen(found, frame, tail.checkpoint, tail.frames);
     if (frames === undefined) {
       const [read] = await new Materialize(this.ctx).read([{ ...at, fields: [at.field] }]);
       const values: unknown = read?.values;
