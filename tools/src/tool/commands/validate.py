@@ -80,6 +80,8 @@ class Validate(Command):
     reads = False
     LANES = ("unit", "storage", "server", "surface", "runtime", "remote", "demo-unit", "cost")
     BROWSER = Test.BROWSER
+    # The steps a test filter narrows: the vitest lanes and projects.
+    FILTERED: ClassVar[frozenset[str]] = frozenset({*LANES, "demo", *BROWSER})
     STEPS = (
         "install",
         "generate",
@@ -392,22 +394,29 @@ class Validate(Command):
         *,
         cloud: bool = False,
         refresh: bool = False,
+        filters: tuple[str, ...] = (),
     ) -> Report:
         """Run `steps` and what they need; hosted ones against private backends unless `cloud`.
 
         In the cloud the deploy and the hosted lanes run under the dev lease against the shared dev
         and fixture deployments; otherwise each hosted lane gets a backend of its own, deployed
-        from this tree, and nothing shared is touched.
+        from this tree, and nothing shared is touched. `filters` narrow every vitest step.
         """
+        narrowed = (
+            {step: self.lane(step, filters) for step in steps & self.FILTERED} if filters else {}
+        )
         if cloud:
-            return self.execute(self.closure(steps), self.NEEDS, scope, name, out, refresh=refresh)
+            chosen = {**self.closure(steps), **narrowed}
+            return self.execute(chosen, self.NEEDS, scope, name, out, refresh=refresh)
         hosted = steps & {"deploy", "remote", "demo", *self.BROWSER}
         lanes = {"browser" if step in self.BROWSER else step for step in hosted - {"deploy"}}
         builds = {need for lane in lanes for need in Private.NEEDS[lane]}
         shell = self.shell.with_env({"CONVEX_EMBEDDED_HOSTED": "local"})
         validate = Validate(self.workspace, shell, self.output)
-        with Private(self.workspace, shell, self.output).bodies(lanes) as bodies:
-            chosen = {**validate.closure((steps - hosted) | builds), **bodies}
+        with Private(self.workspace, shell, self.output).bodies(lanes, filters) as bodies:
+            closure = validate.closure((steps - hosted) | builds)
+            chosen = {**closure, **{step: narrowed[step] for step in closure if step in narrowed}}
+            chosen |= bodies
             needs = {**self.NEEDS, **Private.NEEDS}
             return validate.execute(chosen, needs, scope, name, out, refresh=refresh)
 
@@ -597,8 +606,14 @@ class Validate(Command):
     def project(self, name: str) -> Body:
         return lambda shell: Test(self.workspace, shell, self.output).project(name)
 
-    def lane(self, name: str) -> Body:
-        return lambda shell: Test(self.workspace, shell, self.output).lane(name)
+    def lane(self, name: str, filters: tuple[str, ...] = ()) -> Body:
+        if name in self.BROWSER:
+            return lambda shell: Test(self.workspace, shell, self.output).project(
+                name,
+                filters=filters,
+                pack=False,
+            )
+        return lambda shell: Test(self.workspace, shell, self.output).lane(name, filters=filters)
 
     def generate(self) -> None:
         Generate(self.workspace, self.shell, self.output).write()

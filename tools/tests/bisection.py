@@ -1,18 +1,18 @@
 import json
 from typing import TYPE_CHECKING
 
+import pytest
 from repo import Repo
 
 from tool.commands.bisect import Bisect, Probe, Trial
 from tool.commands.validate import Validate
+from tool.core.error import InvalidError
 from tool.core.output import Output
 from tool.core.shell import Shell
 from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def test_bisection_finds_the_first_failing_commit_and_records_each_trial(
@@ -27,8 +27,17 @@ def test_bisection_finds_the_first_failing_commit_and_records_each_trial(
     broken = commits.index(repo.field('description(exact:"f\\n")', "commit_id"))
     tried: list[str] = []
 
-    def trial(_self: Bisect, commit: str, lane: str, _out: Path, *, cloud: bool) -> Trial:
+    def trial(
+        _self: Bisect,
+        commit: str,
+        lane: str,
+        _out: Path,
+        *,
+        cloud: bool,
+        filters: tuple[str, ...] = (),
+    ) -> Trial:
         assert not cloud
+        assert filters == ("tests/browser/signlater.ts", "-t", "keeps every field")
         tried.append(commit)
         assert lane == "demo"
         passed = commits.index(commit) < broken
@@ -37,7 +46,13 @@ def test_bisection_finds_the_first_failing_commit_and_records_each_trial(
     monkeypatch.setattr(Bisect, "trial", trial)
     bisect = Bisect(Workspace(repo.root), Shell(repo.root, repo.env, output=Output()), Output())
 
-    bisect.run(commits[0], commits[-1], lane=Probe.DEMO)
+    bisect.run(
+        commits[0],
+        commits[-1],
+        lane=Probe.DEMO,
+        file=["tests/browser/signlater.ts"],
+        name="keeps every field",
+    )
 
     assert len(tried) <= (len(commits) - 1).bit_length()
     assert commits[broken] in tried
@@ -50,3 +65,10 @@ def test_a_hosted_lane_is_judged_on_its_own_build_and_deploy(tmp_path: Path) -> 
 
     assert set(validate.closure({"demo"})) == {"demo", "dist", "wasm", "deploy"}
     assert set(validate.closure({"runtime"})) == {"runtime", "native"}
+
+
+def test_a_test_filter_judges_only_a_vitest_lane(tmp_path: Path) -> None:
+    bisect = Bisect(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
+
+    with pytest.raises(InvalidError, match="--file and --name"):
+        bisect.run("a", "b", lane=Probe.RUST, name="anything")

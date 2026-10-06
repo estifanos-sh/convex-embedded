@@ -65,7 +65,7 @@ class Bisect(Command):
     CHECKOUT = "bisect"
 
     @Command.line
-    def run(
+    def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
         self,
         good: Annotated[str, typer.Argument(metavar="GOOD", help="A revision the lane passes at.")],
         bad: Annotated[str, typer.Argument(metavar="BAD", help="A later one it fails at.")],
@@ -85,8 +85,33 @@ class Bisect(Command):
                 help="Judge hosted lanes on the shared deployments under the lease instead.",
             ),
         ] = False,
+        file: Annotated[
+            list[str] | None,
+            typer.Option(
+                help="Judge by the test files matching this filter alone; repeatable.",
+                show_default=False,
+            ),
+        ] = None,
+        name: Annotated[
+            str | None,
+            typer.Option(
+                help="Judge by the tests whose name matches alone.",
+                show_default=False,
+            ),
+        ] = None,
     ) -> None:
-        """Halve `good..bad` until one commit separates a pass from a failure."""
+        """Halve `good..bad` until one commit separates a pass from a failure.
+
+        With `file` or `name`, a revision passes when the tests they name pass, so another failing
+        test in the lane does not steer the bisection.
+        """
+        filters = (*(file or ()), *(("-t", name) if name else ()))
+        if filters and lane not in Validate.FILTERED:
+            raise InvalidError(
+                what="--file and --name",
+                expected=f"with a vitest lane ({', '.join(sorted(Validate.FILTERED))})",
+                received=lane,
+            )
         commits = self.range(good, bad)
         directory = self.workspace.scratch / "bisect" / time.strftime("%Y%m%d-%H%M%S")
         trials: list[Trial] = []
@@ -101,6 +126,7 @@ class Bisect(Command):
                 lane,
                 directory / f"{len(trials) + 1}",
                 cloud=cloud,
+                filters=filters,
             )
             trials.append(trial)
             self.record(directory, trials)
@@ -131,7 +157,15 @@ class Bisect(Command):
             raise InvalidError(what=f"{good}..{bad}", expected="a line of commits, no merge")
         return listed
 
-    def trial(self, commit: str, lane: str, out: Path, *, cloud: bool) -> Trial:
+    def trial(
+        self,
+        commit: str,
+        lane: str,
+        out: Path,
+        *,
+        cloud: bool,
+        filters: tuple[str, ...] = (),
+    ) -> Trial:
         """Build what `lane` needs at `commit`, run it, and judge it.
 
         A hosted lane runs against a private backend deployed from `commit`, or under `cloud` on
@@ -148,6 +182,7 @@ class Bisect(Command):
             out,
             cloud=cloud,
             refresh=True,
+            filters=filters,
         )
         failed = tuple(step.name for step in report.steps if step.state == "failed")
         return Trial(

@@ -336,7 +336,7 @@ class Test(Command):
         if name in self.PLAIN:
             failed = tally is None or tally.failed > 0
             return Outcome(tally, (f"The {name} lane failed.",) if failed else ())
-        return Vitest.evidenced(name, tally)
+        return Vitest.evidenced(name, tally, skips=bool(filters))
 
     def demo(self, filters: tuple[str, ...], *, wipe: bool = True) -> Outcome:
         """Bundle the demo over a `dist` no build swaps under it, wipe dev, and run the lane.
@@ -354,7 +354,7 @@ class Test(Command):
                 Deployments.open(reading.env).wipe(reading, self.workspace, fixture=False)
             tally = Vitest(self.workspace, reading).run(Lane.DEMO, *filters)
         self.shell.output.tally(Lane.DEMO, tally)
-        return Vitest.evidenced(Lane.DEMO, tally)
+        return Vitest.evidenced(Lane.DEMO, tally, skips=bool(filters))
 
     def default(self) -> Outcome:
         self.pack()

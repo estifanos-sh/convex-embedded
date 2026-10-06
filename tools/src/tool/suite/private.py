@@ -49,7 +49,11 @@ class Private:
         self.output = output
 
     @contextlib.contextmanager
-    def bodies(self, lanes: set[str]) -> Iterator[dict[str, Body]]:
+    def bodies(
+        self,
+        lanes: set[str],
+        filters: tuple[str, ...] = (),
+    ) -> Iterator[dict[str, Body]]:
         """Start a backend for each of `lanes` this runs, and yield their steps; stop them after."""
         with contextlib.ExitStack() as held:
             bodies: dict[str, Body] = {}
@@ -62,10 +66,14 @@ class Private:
                         (self.workspace.root / self.APPS[lane]).resolve(),
                     ),
                 )
-                bodies[lane] = self.body(lane, backend)
+                bodies[lane] = self.body(lane, backend, filters)
             yield bodies
 
-    def body(self, lane: str, backend: Backend) -> Body:
+    def body(self, lane: str, backend: Backend, filters: tuple[str, ...] = ()) -> Body:
+        """Run `lane`'s projects against `backend`; with `filters`, only the tests they match.
+
+        A narrowed project that matches nothing passes over, as long as one project ran a test.
+        """
         env: Env = {
             "CONVEX_EMBEDDED_HOSTED": "local",
             "VITE_CONVEX_URL": backend.url,
@@ -82,11 +90,18 @@ class Private:
                 # The demo's bundle names its deployment, so it is built for this backend.
                 if lane == "demo":
                     Demo(self.workspace, reading, self.output).bundle()
+                narrowed = (*filters, "--passWithNoTests") if filters else ()
                 outcome = Outcome()
+                ran = 0
                 for project in self.PROJECTS[lane]:
-                    tally = Vitest(self.workspace, reading).run(project, env=env)
+                    tally = Vitest(self.workspace, reading).run(project, *narrowed, env=env)
                     self.output.tally(project, tally)
-                    outcome += Vitest.evidenced(project, tally)
+                    if filters and tally is not None and tally.executed == 0:
+                        continue
+                    ran += 1
+                    outcome += Vitest.evidenced(project, tally, skips=bool(filters))
+                if not ran:
+                    return Outcome(problems=(f"No {lane} test matches {' '.join(filters)}.",))
                 return outcome
 
         return run

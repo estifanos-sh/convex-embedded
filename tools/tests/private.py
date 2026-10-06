@@ -6,8 +6,10 @@ from tool.core.backend import Backend
 from tool.core.output import Output
 from tool.core.report import Report
 from tool.core.shell import Shell
+from tool.core.tally import Tally
 from tool.core.workspace import Workspace
 from tool.suite.private import Private
+from tool.suite.vitest import Vitest
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -63,3 +65,34 @@ def test_a_cloud_run_deploys_under_the_shared_deployments(tmp_path: Path) -> Non
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
 
     assert "deploy" in validate.closure({"remote", "demo"})
+
+
+def test_a_narrowed_lane_passes_when_the_tests_it_names_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs: list[tuple[str, tuple[str, ...]]] = []
+    tallies = {"browser": Tally(), "webkit": Tally(executed=1, skipped=7)}
+
+    def run(_vitest: Vitest, project: str, *extra: str, **_: object) -> Tally:
+        runs.append((project, extra))
+        return tallies[project]
+
+    monkeypatch.setattr(Vitest, "run", run)
+    shell = Shell(tmp_path, output=Output())
+    private = Private(Workspace(tmp_path), shell, Output())
+    narrowed = ("-t", "a signed-out device")
+    body = private.body("browser", Backend("http://127.0.0.1:1", "key"), narrowed)
+
+    outcome = body(shell)
+
+    assert outcome is not None
+    assert not outcome.problems
+    assert runs == [
+        (project, (*narrowed, "--passWithNoTests")) for project in ("browser", "webkit")
+    ]
+
+    tallies["webkit"] = Tally()
+    outcome = body(shell)
+    assert outcome is not None
+    assert outcome.problems
