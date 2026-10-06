@@ -355,7 +355,7 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// The settled rows written at or before `through`, oldest first, at most `limit` of them.
+    /// The settled rows written strictly before `through`, oldest first, at most `limit` of them.
     pub(crate) fn settled_through(
         &mut self,
         identity: &str,
@@ -371,7 +371,7 @@ impl Keys<'_> {
             limit,
             &mut |mut fields, _| {
                 let at = fields.int()?;
-                if at > through {
+                if at >= through {
                     return Ok(false);
                 }
                 out.push((at, fields.text()?, fields.text()?));

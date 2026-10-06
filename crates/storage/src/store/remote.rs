@@ -1592,7 +1592,7 @@ impl Txn<'_> {
 
     /// Records each live row an applied settlement wrote at the deployment's commit time: the
     /// device keeps it only while a held query lists it, so it waits until one does or every held
-    /// page has answered at or after that time without it.
+    /// page has answered after that time without it.
     fn remote_settled_write(&self, projections: &[AuthoritativeRow]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         for projection in projections
@@ -1615,17 +1615,14 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// A deployment time in milliseconds as the microseconds a settled row is keyed by.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "deployment times are milliseconds well inside i64 microseconds"
-    )]
+    /// A deployment time in milliseconds as the key a settled row is ordered by: its bits, which
+    /// order as the times do for every time at or after zero, so no two distinct times share one.
     fn settled_at(at: f64) -> Option<i64> {
-        at.is_finite().then(|| (at * 1000.0).floor() as i64)
+        at.is_finite().then(|| at.max(0.0).to_bits().cast_signed())
     }
 
-    /// Releases the settled rows written at or before `through`, the deployment time every held
-    /// page has answered at or after: one a held query lists, or the device's own pending write
+    /// Releases the settled rows written before `through`, the deployment time every held page
+    /// has answered at or after: one a held query lists, or the device's own pending write
     /// still holds, stays; every other leaves the device. A release reads at most `limit` of
     /// them; whether any wait still is returned beside what it changed.
     pub(super) fn remote_settled_release(

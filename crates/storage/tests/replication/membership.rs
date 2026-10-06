@@ -1648,13 +1648,16 @@ fn queued_write(store: &EmbeddedStore, mutation_id: &str, local_id: &str, title:
 }
 
 /// A row an applied settlement wrote stays on the device only while a held query lists it or
-/// the device's own write to it is pending: once every held page has answered at or after the
-/// settlement's deployment time without it, it leaves (AGENTS.md, "Pages" and "References").
+/// the device's own write to it is pending: once every held page has answered after the
+/// settlement's deployment time without it, it leaves. An answer at the very time the settlement
+/// committed is no proof it was read after, so the row stays (AGENTS.md, "Pages" and
+/// "References").
 #[test]
 fn a_settled_row_no_held_query_lists_leaves_once_every_page_answered_after_it() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let listed = tc.draw(hegel::generators::booleans());
-        let early = tc.draw(hegel::generators::booleans());
+        let through = tc.draw(hegel::generators::sampled_from(vec![5.0, 10.0, 20.0]));
+        let early = through <= 10.0;
         let pending = tc.draw(hegel::generators::booleans());
         let store = reopen(&storage::testkit::Scratch::path("membership_settled.db"));
         let local = "issues|00000000000000000000000000000001";
@@ -1705,13 +1708,12 @@ fn a_settled_row_no_held_query_lists_leaves_once_every_page_answered_after_it() 
         if pending {
             queued_write(&store, "edit", local, "edited");
         }
-        let through = if early { 5.0 } else { 20.0 };
         store.remote().settled().release(through, 256, 30).unwrap();
         let held = store.doc().read("issues", local).unwrap().is_some();
         assert_eq!(
             held,
             listed || early || pending,
-            "listed={listed} early={early} pending={pending}"
+            "listed={listed} through={through} pending={pending}"
         );
     })
     .settings(support::settings(16))

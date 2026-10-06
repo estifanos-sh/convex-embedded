@@ -227,8 +227,12 @@ pub struct RowsLane {
     /// Held pages still pending their first answer, by `function` and page id: a later page of
     /// the same query waits on one rather than being orphaned.
     pendings: BTreeSet<(String, String)>,
-    /// Whether the scope was ever written, so a restored page no entry names is released.
+    /// Whether the scope was ever written.
     scoped: bool,
+    /// The entries a scope written this session named. Only such an entry's leaving closes its
+    /// pages: a page restored at open stays held, its rows kept, until the app subscribes to its
+    /// query and drops it again.
+    subscribed: BTreeSet<String>,
     /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
     refusals: BTreeMap<String, Option<String>>,
     /// Each held page a later page can open after, by `function \0 continue cursor`.
@@ -404,9 +408,11 @@ impl RowsLane {
     }
 
     /// Takes up a written scope: entries that left it release their pages, and entries it took on
-    /// open theirs. Costs the scope written and the entries holding pages, never a turn.
+    /// open theirs. An entry no scope of this session named, restored at open, is not one that
+    /// left. Costs the scope written and the entries holding pages, never a turn.
     pub fn rescope(&mut self, scope: &BTreeMap<String, RemoteSubscription>) {
         self.scoped = true;
+        self.subscribed.extend(scope.keys().cloned());
         let left = self
             .standings
             .keys()
@@ -463,7 +469,7 @@ impl RowsLane {
             .map(|(entry, _)| entry.clone())
         {
             let held = entry.split('\0').next().unwrap_or_default();
-            if !scope.contains_key(held) {
+            if !scope.contains_key(held) && self.subscribed.remove(held) {
                 let pages = self
                     .entry_pages(held)
                     .map(|(_, page_id)| page_id.clone())
@@ -624,7 +630,7 @@ impl RowsLane {
             }
             let result = page.result.as_deref().map(Self::decode).transpose()?;
             let page_id = page_id.to_owned();
-            if self.scoped && !self.standings.contains_key(&page.scope) {
+            if !self.standings.contains_key(&page.scope) && self.subscribed.contains(&page.scope) {
                 self.closing.insert(page_id.clone());
             }
             self.landed.insert(page_id.clone());
@@ -2090,9 +2096,28 @@ impl RowsLane {
             .pages
             .get(page_id)
             .ok_or_else(|| RemoteError::protocol("a staged page is held"))?;
+        // A page restored at open whose query no scope of this session names keeps its retained
+        // result current from what the page itself records.
+        let first = self
+            .entry_pages(&held.scope)
+            .next()
+            .and_then(|(_, first)| self.pages.get(first))
+            .unwrap_or(held);
+        let restored = RemoteSubscription {
+            pull_fn: held.function.clone(),
+            pull_args: first.args.clone(),
+            result_cache_key: held.result_key.clone(),
+            cursor: None,
+            end: None,
+        };
         let descriptor = result
             .is_some()
-            .then(|| pulls.scope.get(&held.scope))
+            .then(|| {
+                pulls
+                    .scope
+                    .get(&held.scope)
+                    .or((!held.result_key.is_empty()).then_some(&restored))
+            })
             .flatten();
         page.result = result.filter(|_| descriptor.is_some());
         let record = storage::RemoteHeldPage {

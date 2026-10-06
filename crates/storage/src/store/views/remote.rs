@@ -641,7 +641,7 @@ impl Retired<'_> {
 }
 
 impl Settled<'_> {
-    /// Releases the rows applied settlements wrote at or before `through` that no held query
+    /// Releases the rows applied settlements wrote before `through` that no held query
     /// lists and no pending write of the device holds, reading at most `limit` of them; answers
     /// what it changed and whether any still wait.
     pub fn release(

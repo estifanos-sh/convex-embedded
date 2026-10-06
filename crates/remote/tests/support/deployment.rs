@@ -1121,6 +1121,12 @@ impl Device {
     }
 
     pub(crate) fn start(&mut self, store: Arc<storage::EmbeddedStore>) {
+        self.begin(store);
+        self.settle();
+    }
+
+    /// Opens an actor over `store` and writes the app's scope, running no turn.
+    pub(crate) fn begin(&mut self, store: Arc<storage::EmbeddedStore>) {
         // The clock never moves: every answer is queued before the driver waits for it, so no
         // deadline is ever reached, and a turn under load cannot time out where it did not before.
         let mut config = test_config();
@@ -1140,23 +1146,33 @@ impl Device {
             })
             .unwrap();
         self.driver = Some(driver);
-        self.settle();
     }
 
     /// Closes the device and opens it again over the same store; the deployment kept everything.
     pub(crate) fn restart(&mut self) {
+        self.close();
+        self.restart_closed();
+    }
+
+    /// Closes the actor and its store.
+    pub(crate) fn close(&mut self) {
         let driver = self.driver.take().unwrap();
         let store = driver.db();
         drop(driver);
         store.close().unwrap();
-        drop(store);
-        self.restart_closed();
     }
 
     /// Opens the device again over its closed store.
     pub(crate) fn restart_closed(&mut self) {
+        self.reopen();
+        self.settle();
+    }
+
+    /// Opens a fresh actor over the device's closed store, running no turn.
+    pub(crate) fn reopen(&mut self) {
         let store = Self::open(&self.path, &self.schema);
-        self.restart_on(store);
+        self.model().connected();
+        self.begin(store);
     }
 
     /// Starts a fresh actor over `store`, as a host does once its actor exits.

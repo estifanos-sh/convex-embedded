@@ -659,7 +659,7 @@ fn step(device: &mut Device, tc: &hegel::TestCase) {
             if model.offline {
                 model.online();
             } else {
-                model.offline = true;
+                model.offline = false;
             }
         }
         Step::Settle if !offline => {
@@ -1712,7 +1712,7 @@ fn a_query_dropped_offline_keeps_its_rows_until_its_page_is_released() {
         device.driver().session.connected = false;
         {
             let mut model = device.model();
-            model.offline = true;
+            model.offline = false;
             model.connect_failures = usize::MAX;
         }
         let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
@@ -2050,45 +2050,53 @@ fn a_rebased_replay_waits_for_a_re_read_of_the_pages_holding_its_rows() {
 }
 
 /// A query the app stopped watching in the instant its store crashed (its scope write never ran)
-/// is not watched by the reopened device: the restart's scope leaves its page out, so the page is
-/// released on the deployment and its rows leave the store, and a row a page still held keeps
-/// tracking the deployment, a removal included (AGENTS.md, "Pages": Catch-up and Converge).
+/// was never dropped in the reopened session: its page stays held and its rows stay, every held
+/// page keeps tracking the deployment, a removal included, and the page is released once a scope
+/// of the session names its query and a later one drops it (AGENTS.md, "Pages": Held, Catch-up
+/// and Converge).
 #[test]
 fn a_query_dropped_across_a_crash_is_released_after_the_reopen() {
     let mut device = holding("rows-crash-scope.db", 2);
     let dropped = device.page_of(1);
     let kept = device.page_of(0);
-    // The crash: the app's watch closed, but its scope never reached the store.
-    device.scope.remove(1);
-    let driver = device.driver.take().unwrap();
-    let store = driver.db();
-    drop(driver);
-    store.close().unwrap();
-    drop(store);
-    device.model().counters = Counters::default();
-    device.restart_closed();
-    assert!(
-        !device.model().pages.contains_key(&dropped),
-        "the dropped query's page is released on the deployment"
-    );
-    assert_eq!(
+    let entry = device.scope.remove(1);
+    device.restart();
+    let members = |device: &mut Device| {
         device
             .driver()
             .db()
             .remote()
             .member()
             .list(&RowsLane::key(&dropped))
-            .unwrap(),
-        [],
-        "the dropped query's rows leave the store"
+            .unwrap()
+    };
+    assert!(
+        device.model().pages.contains_key(&dropped),
+        "the page the session never dropped stays held on the deployment"
     );
+    assert_ne!(members(&mut device), [], "and its rows stay in the store");
     let row = device.model().pages[&kept].members[0].0.clone();
     device.model().write(&row, None);
     device.settle();
     assert!(
         !device.held(&kept).contains_key(&row),
-        "a removal reaches the page still held"
+        "a removal reaches the page the session holds"
     );
+    let row = device.model().pages[&dropped].members[0].0.clone();
+    device.model().write(&row, Some(Row::new(1, "renamed")));
+    device.settle();
+    assert_eq!(
+        device.held(&dropped)[&row].title,
+        "renamed",
+        "an edit reaches the page restored at open"
+    );
+    device.watch(entry);
+    device.drop_query(1);
+    assert!(
+        !device.model().pages.contains_key(&dropped),
+        "a query the session names and drops is released on the deployment"
+    );
+    assert_eq!(members(&mut device), [], "and its rows leave the store");
 }
 
 /// Crashes the device's store: its next job panics and ends the instance, the driver goes with
@@ -2312,6 +2320,55 @@ fn a_refused_page_is_asked_again_until_it_lands() {
     .run();
 }
 
+/// The envelope of a device insert of one `t` row, `local`, by `mutation`.
+fn insert_envelope(mutation: &str, local: &str, fingerprint: &str) -> JsonValue {
+    serde_json::json!({
+        "mutationId": mutation,
+        "replayId": mutation,
+        "logicalFingerprint": fingerprint,
+        "commitSeq": 1_000,
+        "clientRuntime": {
+            "schemaHash": "local",
+            "moduleGraphHash": "local",
+            "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+        },
+        "functionName": "t:insert",
+        "args": {},
+        "idPaths": [],
+        "mutationTime": 1,
+        "randomSeed": "seed",
+        "localInserts": [local],
+        "localSchedules": [],
+        "inserts": [{ "mutationId": mutation, "ordinal": 0, "table": "t" }],
+        "reads": [],
+        "schedules": [],
+        "uploads": [],
+        "afterImages": [],
+        "merge": [],
+        "revisionCheckpoints": [],
+    })
+}
+
+/// The applied settlement of [`insert_envelope`]'s insert, mapped to `hosted` and holding `row`.
+fn insert_settlement(mutation: &str, hosted: &str, row: &Row) -> JsonValue {
+    serde_json::json!({
+        "mutationId": mutation,
+        "outcome": "applied",
+        "result": null,
+        "inserts": [{ "ordinal": 0, "table": "t", "id": hosted }],
+        "schedules": [],
+        "uploads": [],
+        "merge": [],
+        "authoritative": [{
+            "op": "put",
+            "table": "t",
+            "rowId": hosted,
+            "plainHash": row.hash(),
+            "fields": { "group": row.group.to_string(), "title": row.title },
+        }],
+    })
+}
+
 /// A row the device's own insert settled, which no query the device holds lists, leaves the
 /// device once every held page has answered after the settlement: a device keeps a row only while
 /// a held query lists it or its own write to it is pending. A row a held page lists stays
@@ -2327,53 +2384,14 @@ fn a_settled_insert_no_held_query_lists_leaves_the_device() {
         let hosted = "rsettled";
         let mutation = "client:settled:1";
         let store = device.driver().db();
-        let envelope = serde_json::json!({
-            "mutationId": mutation,
-            "replayId": mutation,
-            "logicalFingerprint": "logical:settled",
-            "commitSeq": 1_000,
-            "clientRuntime": {
-                "schemaHash": "local",
-                "moduleGraphHash": "local",
-                "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
-            },
-            "functionName": "t:insert",
-            "args": {},
-            "idPaths": [],
-            "mutationTime": 1,
-            "randomSeed": "seed",
-            "localInserts": [local],
-            "localSchedules": [],
-            "inserts": [{ "mutationId": mutation, "ordinal": 0, "table": "t" }],
-            "reads": [],
-            "schedules": [],
-            "uploads": [],
-            "afterImages": [],
-            "merge": [],
-            "revisionCheckpoints": [],
-        });
+        let envelope = insert_envelope(mutation, local, "logical:settled");
         storage::testkit::envelope_write(&store, mutation, 1_000, &envelope.to_string(), 1)
             .unwrap();
         let row = Row::new(0, "settled");
         if listed {
             device.model().rows.insert(hosted.to_owned(), row.clone());
         }
-        let settlement = serde_json::json!({
-            "mutationId": mutation,
-            "outcome": "applied",
-            "result": null,
-            "inserts": [{ "ordinal": 0, "table": "t", "id": hosted }],
-            "schedules": [],
-            "uploads": [],
-            "merge": [],
-            "authoritative": [{
-                "op": "put",
-                "table": "t",
-                "rowId": hosted,
-                "plainHash": row.hash(),
-                "fields": { "group": "0", "title": "settled" },
-            }],
-        });
+        let settlement = insert_settlement(mutation, hosted, &row);
         device
             .model()
             .settlements
@@ -2382,6 +2400,11 @@ fn a_settled_insert_no_held_query_lists_leaves_the_device() {
         if listed {
             ticks.push(device.hold(0, 8));
         }
+        ticks.push(device.settle());
+        // A page answer after the settlement committed, which every held page then gives.
+        device
+            .model()
+            .write("r000000", Some(Row::new(0, "answered")));
         ticks.push(device.settle());
         for tick in &ticks {
             assert_eq!(tick.pull_error, None, "listed={listed}");
@@ -2394,5 +2417,152 @@ fn a_settled_insert_no_held_query_lists_leaves_the_device() {
         );
     })
     .settings(hegel::Settings::new().test_cases(8).derandomize(true))
+    .run();
+}
+
+/// A row the device's own insert settled stays until a held page answers after the deployment
+/// committed it, however close the commit follows the page's last answer, and across a reopen
+/// before that answer lands: the reopen takes up the pages the store holds before any turn can let
+/// a settled row go (AGENTS.md, "Pages").
+#[test]
+fn a_settled_insert_stays_until_its_page_answers_after_it() {
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let turns = tc.draw(gs::integers::<usize>().min_value(0).max_value(4));
+        let gap = tc.draw(gs::sampled_from(vec![0_u64, 1, 999, 1_000, 1_000_000]));
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut device = Device::new(&format!("rows-settled-reopen-{case}.db"), seeded(1, B));
+        device.hold(0, 8);
+        let local = "t|00000000000000000000000000000abd";
+        let hosted = "rreopen";
+        let mutation = "client:reopen:1";
+        let store = device.driver().db();
+        let envelope = insert_envelope(mutation, local, "logical:reopen");
+        storage::testkit::envelope_write(&store, mutation, 1_000, &envelope.to_string(), 1)
+            .unwrap();
+        drop(store);
+        let row = Row::new(0, "reopened");
+        let settlement = insert_settlement(mutation, hosted, &row);
+        {
+            let mut model = device.model();
+            let now = u64::from(model.clock.unwrap());
+            model.clock = Some(remote::sync::Timestamp::decode(now + gap).unwrap());
+            model.offline = true;
+            model.write(hosted, Some(row));
+            model
+                .settlements
+                .push_back(FunctionResult::Value(Value::try_from(settlement).unwrap()));
+        }
+        device.settle();
+        let store = device.driver().db();
+        assert_eq!(
+            Device::row(&store, hosted).map(|held| held.title),
+            Some("reopened".to_owned()),
+            "turns={turns} gap={gap}: the settlement lands the row"
+        );
+        drop(store);
+        for turn in 0..turns {
+            task::block_on(device.driver().pull(|| false)).unwrap();
+            let store = device.driver().db();
+            assert_eq!(
+                Device::row(&store, hosted).map(|held| held.title),
+                Some("reopened".to_owned()),
+                "turns={turns} gap={gap}, turn {turn} before the reopen: the row stays"
+            );
+        }
+        device.close();
+        device.model().online();
+        device.reopen();
+        for turn in 0.. {
+            assert!(turn < 2_000, "turns={turns} gap={gap}: the device settles");
+            task::block_on(device.driver().pull(|| false)).unwrap();
+            let store = device.driver().db();
+            assert_eq!(
+                Device::row(&store, hosted).map(|held| held.title),
+                Some("reopened".to_owned()),
+                "turns={turns} gap={gap}, turn {turn}: the row stays while its held page lists it"
+            );
+            if device.settled() {
+                break;
+            }
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(16).derandomize(true))
+    .run();
+}
+
+/// Law: only an unsubscribe drops a query. A reopened device whose app writes its scope a piece at
+/// a time, in any order, online or offline, keeps every row of every page it restored at open
+/// while it serves and mutates, until a scope of this session names the page's query and a later
+/// one drops it; a query subscribed and then dropped in the session releases its rows as before
+/// (AGENTS.md, "Pages").
+#[test]
+fn a_restored_page_leaves_only_once_its_query_is_dropped_in_the_session() {
+    const GROUPS: u8 = 3;
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offline = tc.draw(gs::booleans());
+        let draw_scope = |tc: &hegel::TestCase| {
+            (0..GROUPS)
+                .filter(|_| tc.draw(gs::booleans()))
+                .collect::<BTreeSet<u8>>()
+        };
+        let mut device = holding(&format!("rows-restored-scope-{case}.db"), GROUPS);
+        device.close();
+        device.model().offline = offline;
+        let first = draw_scope(&tc);
+        device.scope = first.iter().map(|group| subscription(*group, B)).collect();
+        device.reopen();
+        let mut named = first;
+        let mut dropped = BTreeSet::new();
+        let steps = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
+        for step in 0..=steps {
+            if step > 0 {
+                if tc.draw(gs::booleans()) {
+                    let scope = draw_scope(&tc);
+                    dropped.extend(named.difference(&scope).copied());
+                    named.extend(scope.iter().copied());
+                    let subscriptions = scope
+                        .iter()
+                        .map(|group| subscription(*group, B))
+                        .collect::<Vec<_>>();
+                    device.scope.clone_from(&subscriptions);
+                    device
+                        .driver()
+                        .scope(RemoteScope { subscriptions })
+                        .unwrap();
+                } else {
+                    task::block_on(device.driver().pull(|| false)).unwrap();
+                }
+            }
+            let store = device.driver().db();
+            for group in (0..GROUPS).filter(|group| !dropped.contains(group)) {
+                let row = format!("r{:06}", usize::from(group));
+                assert!(
+                    Device::row(&store, &row).is_some(),
+                    "offline={offline} step {step}: group {group}'s row stays until its query \
+                     is dropped"
+                );
+            }
+        }
+        let last = draw_scope(&tc);
+        dropped.extend(named.difference(&last).copied());
+        named.extend(last.iter().copied());
+        device.scope = last.iter().map(|group| subscription(*group, B)).collect();
+        device.write_scope();
+        let store = device.driver().db();
+        for group in 0..GROUPS {
+            let row = format!("r{:06}", usize::from(group));
+            let held = last.contains(&group) || !named.contains(&group);
+            assert_eq!(
+                Device::row(&store, &row).is_some(),
+                held,
+                "offline={offline}: group {group}'s row stays only while its query is held or \
+                 was never named this session"
+            );
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(48).derandomize(true))
     .run();
 }
