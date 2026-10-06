@@ -12,8 +12,9 @@ export interface Commit {
 
 /**
  * What one commit changed, at the granularity the watchers can use. A table in `tables` changed
- * wholesale; a row in `rows` maps to its after image, or `undefined` when no image is known: it
- * was deleted, or only its unindexed local fields or merge history moved.
+ * wholesale and has no entry in `rows`, which a reader of either relies on; a row in `rows` maps
+ * to its after image, or `undefined` when no image is known: it was deleted, or only its
+ * unindexed local fields or merge history moved.
  */
 export class Change {
   readonly tables = new Set<InvalidationKey>();

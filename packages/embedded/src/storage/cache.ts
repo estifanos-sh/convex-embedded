@@ -49,8 +49,11 @@ class CacheStore<T> {
 
   constructor(private readonly index?: CacheIndex<T>) {}
 
+  /** Counted through the per-table index, so an entry it kept after dropping counts too. */
   get size(): number {
-    return this.entries.size;
+    let size = 0;
+    for (const table of this.byTable.values()) size += table.size;
+    return size;
   }
 
   add(key: string, entry: CachedValue<T>): void {
@@ -72,10 +75,7 @@ class CacheStore<T> {
     if (!entry) return undefined;
     this.entries.delete(key);
     this.index?.drop(key);
-    const table = this.byTable.get(entry.table);
-    if (!table) return entry;
-    table.delete(key);
-    if (table.size === 0) this.byTable.delete(entry.table);
+    this.byTable.get(entry.table)?.delete(key);
     return entry;
   }
 
@@ -84,8 +84,7 @@ class CacheStore<T> {
   }
 
   oldestKey(): string | undefined {
-    const first = this.entries.keys().next();
-    return first.done ? undefined : first.value;
+    return this.entries.keys().next().value;
   }
 
   read(key: string): CachedValue<T> | undefined {
@@ -170,7 +169,6 @@ export class ReadCache {
       this.dropTable(this.page, table);
     }
     for (const [table, rows] of change.rows) {
-      if (change.tables.has(table)) continue;
       this.epochs.set(table, this.epoch(table) + 1);
       this.dropTable(this.count, table);
       const reached = new Set<string>();
@@ -192,7 +190,6 @@ export class ReadCache {
     this.count.clear();
     this.doc.clear();
     this.page.clear();
-    this.epochs.clear();
     this.cleared += 1;
   }
 
