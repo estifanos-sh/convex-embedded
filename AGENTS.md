@@ -781,7 +781,13 @@ mobile library's store thread catch it at the job boundary (`EmbeddedStore::job`
 the browser module aborts, so the call traps and the worker's `WasmInstance` answers in its place,
 never entering the module again, and settles every call still waiting on it
 (`tests/runtime/panic.ts`, `crates/mobile/tests/bridge/panic.rs`, `tests/unit/trap.ts`,
-`tests/browser/trap.ts`).
+`tests/browser/trap.ts`). A store instance ends only by an event: a
+failed durable sync, a panic or trap, a thread of the browser module raising `error` or
+`messageerror`, or its owner's close. Elapsed time never ends one: a store slow by any amount is
+waited for, and one that stops with no event hangs, as a page's own infinite loop would; a socket
+silent under a hosted lane is closed once and reconnected, a retry that changes no outcome
+(`tests/unit/recovery.ts`, `tests/browser/runtime.ts` "waits for a silent store and fails
+terminally on its trap").
 
 Maintenance (folding the log, merging segments) is the engine's one state machine
 (`lsm::Maintenance`), which keeps its debt (work commits paid for and not yet done) and extent (work

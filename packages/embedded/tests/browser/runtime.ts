@@ -1203,6 +1203,7 @@ describe("browser boot stress", () => {
 });
 
 interface RecoverResult {
+  endedSilent: boolean;
   rebuilt: boolean;
   degraded: boolean;
   ready: boolean;
@@ -1214,10 +1215,11 @@ interface RecoverResult {
 type RecoverMessage = { error: string; ok: false } | { ok: true; result: RecoverResult };
 
 describe("browser store-instance recovery", () => {
-  // A genuinely wedged WASM instance cannot be reclaimed by reopening another WASM instance in
-  // the same worker: the unresolved promise may retain the old linear memory forever. The safe
+  // Elapsed time never ends a store instance: one whose thread pool went silent is waited for.
+  // An event does: a trapped WASM instance cannot be reclaimed by reopening another in the same
+  // worker, since the unresolved promise may retain the old linear memory forever, so the safe
   // boundary is terminal worker disposal; the page/coordinator can then create a fresh worker.
-  test("fails terminally after the pthread pool is killed", async () => {
+  test("waits for a silent store and fails terminally on its trap", async () => {
     const storageId = `recover-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const worker = new Worker(new URL("./recovery.ts", import.meta.url), { type: "module" });
     try {
@@ -1232,8 +1234,9 @@ describe("browser store-instance recovery", () => {
       );
       if (!message.ok) throw new Error(message.error);
       const result = message.result;
-      // The watchdog detects the wedge and refuses to allocate a second WASM instance in the same
-      // worker. The seeded rows were durable before the terminal boundary.
+      // Silence alone ended nothing; the trap ends the instance, which refuses to allocate a
+      // second WASM instance in the same worker. The seeded rows were durable before it.
+      expect(result.endedSilent).toBe(false);
       expect(result.degraded).toBe(true);
       expect(result.rebuilt).toBe(false);
       expect(result.ready).toBe(false);

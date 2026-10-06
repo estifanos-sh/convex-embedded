@@ -1,16 +1,15 @@
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /**
- * Dedicated worker for the store-instance recovery harness. It exercises terminal detection of a
- * genuinely wedged WASM store against its real thread workers, with no server and no coordinator.
+ * Dedicated worker for the store-instance recovery harness, against its real thread workers, with
+ * no server and no coordinator: elapsed time never ends a store instance, and an event does.
  *
  * Flow (`op: "recover"`):
- * - opens a runtime, seeds rows, and installs a {@link Recovery} with short deadlines;
- * - arms a lane and `terminate()`s the whole pthread pool mid-flight, wedging the instance so the
- *   progress-based watchdog fires;
- * - proves the controller marks the instance dead instead of allocating a second WASM linear memory
- *   inside the same worker while the first promise may still retain the old one.
- *
- * Transparent recovery requires page-level dedicated-worker rotation and is outside this harness.
+ * - opens a runtime, seeds rows, and installs a {@link Recovery} with a short idle interval;
+ * - arms a lane and closes the whole pthread pool mid-flight, silently: no event says so, and the
+ *   instance is waited for across many idle intervals, never ended;
+ * - raises a WASM trap on the worker global, the event a panicking store raises, and proves the
+ *   controller marks the instance dead instead of allocating a second WASM linear memory inside
+ *   the same worker while the first promise may still retain the old one.
  */
 import { makeFunctionReference } from "convex/server";
 
@@ -30,6 +29,8 @@ interface RecoverRequest {
 }
 
 interface RecoverResult {
+  /** Whether the instance was ended while it was only silent, before any event. */
+  endedSilent: boolean;
   rebuilt: boolean;
   degraded: boolean;
   ready: boolean;
@@ -63,7 +64,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
     wasm,
   });
 
-  // Short deadlines keep the harness fast.
+  // A short idle interval keeps the harness fast.
   const recovery = new Recovery(
     state,
     () => {
@@ -83,6 +84,9 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
     recovery.arm("pull");
     const liveness = setInterval(() => recovery.active(), 100);
     state.wasm?.pthreads.close();
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const endedSilent = dead;
+    self.dispatchEvent(new ErrorEvent("error", { message: "RuntimeError: unreachable executed" }));
 
     try {
       await withTimeout(readyGate.promise, 15_000, "store-instance terminal detection");
@@ -91,6 +95,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
     }
     if (dead) {
       return {
+        endedSilent,
         dead,
         degraded,
         rebuilt: false,
@@ -104,6 +109,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
     const rowsAfter = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
 
     return {
+      endedSilent,
       dead,
       degraded,
       rebuilt: ready,

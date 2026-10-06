@@ -6,7 +6,6 @@ import { until, withRemote, workerPage } from "../testkit/runtime";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
-  RECOVERY_CALL_MS,
   RECOVERY_POLL_MS,
   Recovery,
   RECOVERY_IDLE_MS,
@@ -61,134 +60,71 @@ function recoveryLeader(runtime: Worker, onDead: (error: Error) => void = () => 
   );
 }
 
-type Lane = "pull" | "remote-start" | "wal-write";
-
-/**
- * What the poll at `now` tells, as the watchdog's laws say, moving each lane a call holds as
- * progressing: the first lane in order that is wedged, a reconnect when it is not the WAL lane and
- * the transport is silent for the idle deadline, else a dead instance; `undefined` when none is.
- */
-function poll(
-  now: number,
-  held: ReadonlyMap<Lane, { since: number }>,
-  open: ReadonlyMap<number, number>,
-  transport: number,
-): string[] | undefined {
-  const due = open.size === 0 ? undefined : Math.min(...open.values());
-  const waiting = due !== undefined && now < due;
-  const silent = now - transport >= RECOVERY_IDLE_MS;
-  for (const name of ["pull", "remote-start", "wal-write"] as const) {
-    const kept = held.get(name);
-    if (kept === undefined) continue;
-    if (name !== "wal-write" && waiting) {
-      if (silent) return ["reconnect"];
-      kept.since = now;
-      continue;
-    }
-    if (now - kept.since >= RECOVERY_IDLE_MS)
-      return name !== "wal-write" && silent ? ["reconnect"] : ["degraded", "dead"];
-  }
-  return undefined;
-}
-
 describe("recovery lanes", () => {
   fakeTimers();
 
   /**
-   * Under any drawn arms, disarms, progress, frames sent and received, dropped sockets and seconds
-   * passing: no wedge is told while every held lane made progress (or was armed) within the idle
-   * deadline, a lane silent for it is told at the poll that finds it — the first of the lanes in
-   * order — as a reconnect when it is not the WAL lane and the transport was silent as long, else
-   * as a dead instance; and once no lane is held the poller stops. A hosted call in flight, until
-   * its own deadline, holds every lane but the WAL lane as progressing, unless the transport went
-   * silent for the idle deadline, which reconnects; a response ends the call and a dropped socket
-   * every call. Every frame either way is transport activity. Arming a held lane keeps its older
-   * deadline, and only its own disarm drops it: an earlier hold's disarm drops nothing.
+   * Law: elapsed time never ends the instance. Under any drawn arms, disarms, progress and waits
+   * up to many idle intervals, no lane is ever abandoned; a socket silent for the idle interval
+   * under a held hosted lane is closed once for that hold, the first held of them in order, and
+   * the WAL lane never reconnects; once no lane is held the poller stops.
    */
-  test("a lane is told a wedge exactly when it has been silent for the idle deadline", () => {
+  test("elapsed time never ends the instance, and a silent socket under a hosted lane reconnects once", () => {
     const lanes = ["pull", "remote-start", "wal-write"] as const;
+    type Lane = (typeof lanes)[number];
     hegel.test((tc) => {
       vi.useFakeTimers({
         toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"],
       });
       try {
-        // A call's deadline drawn shorter than the idle deadline, so calls end while lanes wait.
-        const callMs = tc.draw(gs.sampledFrom([3_000, 7_000, RECOVERY_CALL_MS]));
-        const { calls, recovery, timer } = recordingRecovery({ callMs });
-        const seconds = RECOVERY_IDLE_MS / 1_000;
+        const { calls, recovery, timer } = recordingRecovery();
         let now = 0;
         let transport = 0;
-        const held = new Map<Lane, { since: number; disarm: () => void }>();
-        const stale = new Map<Lane, (() => void)[]>();
-        const open = new Map<number, number>();
-        let requests = 0;
+        const held = new Map<Lane, { reconnected: boolean; disarm: () => void }>();
+        let reconnects = 0;
         const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 24 }));
         for (let step = 0; step < steps; step += 1) {
           const lane = tc.draw(gs.sampledFrom(lanes));
-          const kinds = ["arm", "disarm", "progress", "send", "receive", "drop", "wait"] as const;
-          switch (tc.draw(gs.sampledFrom(kinds))) {
+          switch (tc.draw(gs.sampledFrom(["arm", "disarm", "progress", "wait"] as const))) {
             case "arm": {
               const disarm = recovery.arm(lane);
-              if (!held.has(lane)) held.set(lane, { since: now, disarm });
+              if (!held.has(lane)) held.set(lane, { reconnected: false, disarm });
               break;
             }
-            case "disarm": {
-              const kept = held.get(lane);
-              const earlier = stale.get(lane) ?? [];
-              if (earlier.length > 0 && tc.draw(gs.booleans())) {
-                tc.draw(gs.sampledFrom(earlier))();
-                break;
-              }
-              kept?.disarm();
-              if (kept !== undefined) stale.set(lane, [...earlier, kept.disarm]);
+            case "disarm":
+              held.get(lane)?.disarm();
               held.delete(lane);
               if (held.size === 0) {
                 expect(timer.activeIntervals).toBe(0);
                 expect(recovery.state.kind).toBe("idle");
               }
               break;
-            }
-            case "send":
-              if (tc.draw(gs.booleans())) {
-                requests += 1;
-                recovery.sent(`{"type":"Mutation","requestId":${requests},"udfPath":"a:b"}`);
-                open.set(requests, now + callMs);
-              } else recovery.sent('{"type":"Connect"}');
-              transport = now;
-              break;
-            case "receive": {
-              const id = tc.draw(gs.sampledFrom([0, ...open.keys()]));
-              recovery.received(`{"type":"MutationResponse","requestId":${id},"success":true}`);
-              open.delete(id);
-              transport = now;
-              break;
-            }
-            case "drop":
-              recovery.dropped();
-              open.clear();
-              break;
-            case "progress": {
+            case "progress":
               recovery.progress(lane);
               transport = now;
-              const kept = held.get(lane);
-              if (kept !== undefined) kept.since = now;
               break;
-            }
             case "wait":
               for (
-                let left = tc.draw(gs.integers({ minValue: 1, maxValue: seconds + 4 }));
+                let left = tc.draw(
+                  gs.integers({ minValue: 1, maxValue: 10 * (RECOVERY_IDLE_MS / 1_000) }),
+                );
                 left > 0;
                 left -= 1
               ) {
                 timer.advance(1_000);
                 now += 1_000;
-                const told = poll(now, held, open, transport);
-                expect(calls).toEqual(told ?? []);
-                if (told !== undefined) return;
+                if (now - transport < RECOVERY_IDLE_MS) continue;
+                const silent = lanes.find(
+                  (name) => name !== "wal-write" && held.get(name)?.reconnected === false,
+                );
+                const kept = silent === undefined ? undefined : held.get(silent);
+                if (kept !== undefined) {
+                  kept.reconnected = true;
+                  reconnects += 1;
+                }
               }
           }
-          expect(recovery.state.kind).toBe(held.size > 0 ? "armed" : "idle");
-          expect(timer.activeIntervals).toBe(held.size > 0 ? 1 : 0);
+          expect(calls).toEqual(Array.from({ length: reconnects }, () => "reconnect"));
         }
       } finally {
         vi.useRealTimers();
@@ -367,51 +303,6 @@ describe("recovery pacing", () => {
   });
 });
 
-describe("a lane waiting on a call", () => {
-  fakeTimers();
-
-  /**
-   * A lane held while one hosted call is in flight is told nothing before the call's deadline
-   * unless the transport goes silent for the idle deadline, which reconnects at that poll; from
-   * the deadline on it is judged from the last poll the call held it at. Drawn: the call's
-   * deadline and when the transport speaks, so both boundaries fall on a poll.
-   */
-  test("is held until its call's deadline, unless the transport falls silent first", () => {
-    hegel.test((tc) => {
-      vi.useFakeTimers({
-        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"],
-      });
-      try {
-        const seconds = tc.draw(gs.integers({ minValue: 1, maxValue: 40 }));
-        const callMs = seconds * 1_000;
-        const { calls, recovery, timer } = recordingRecovery({ callMs });
-        const lane = tc.draw(gs.sampledFrom(["pull", "remote-start"] as const));
-        const held = new Map<Lane, { since: number }>([[lane, { since: 0 }]]);
-        recovery.arm(lane);
-        recovery.sent('{"type":"Mutation","requestId":1,"udfPath":"a:b"}');
-        const open = new Map([[1, callMs]]);
-        const spoken = new Set(
-          tc.draw(gs.arrays(gs.integers({ minValue: 1, maxValue: 60 }), { maxSize: 4 })),
-        );
-        let transport = 0;
-        for (let now = 1_000; now <= 90_000; now += 1_000) {
-          timer.advance(1_000);
-          const told = poll(now, held, open, transport);
-          expect(calls).toEqual(told ?? []);
-          if (told !== undefined) return;
-          if (spoken.has(now / 1_000)) {
-            recovery.active();
-            transport = now;
-          }
-        }
-        expect.unreachable("a held lane is told by the time its call and idle deadline pass");
-      } finally {
-        vi.useRealTimers();
-      }
-    }, settings(300));
-  });
-});
-
 describe("remoteTickChangesStore", () => {
   const base = emptyRemoteTick();
 
@@ -525,115 +416,6 @@ function pacingRecovery(script: {
   return { calls, recovery: new Recovery(worker, () => undefined), spans };
 }
 
-/**
- * One step of the actor's pull turn as the watchdog sees it: a hosted call answered after a drawn
- * wait over a socket that keeps speaking (a mutation, or a one-shot query the actor removes once
- * answered), local work that reports progress within the idle deadline, a local job that never
- * returns, a call the actor keeps past its own deadline, or a call on a socket gone silent.
- */
-type Step =
-  | { kind: "mutation" | "query"; ms: number }
-  | { kind: "work"; ms: number }
-  | { kind: "hang" }
-  | { kind: "stuck" }
-  | { kind: "silent" };
-
-describe("the pull lane's watchdog", () => {
-  fakeTimers();
-
-  /**
-   * Law: the watchdog judges only local progress. Over drawn turns of hosted calls (each answered
-   * within the actor's deadline for it, however long past the idle deadline), local work and the
-   * replica's inbox subscription, the store is judged exactly when the actor made no local
-   * progress for the idle deadline with no call in flight, kept a call past its own deadline, or
-   * waited on a socket silent for the idle deadline.
-   */
-  test("a hosted call in flight is transport; only a silent local job or an overdue call is judged", () => {
-    hegel.test((tc) => {
-      const { calls, recovery, timer } = recordingRecovery();
-      const disarm = recovery.arm("pull");
-      recovery.sent(
-        '{"type":"ModifyQuerySet","baseVersion":0,"newVersion":1,"modifications":[{"type":"Add","queryId":0,"udfPath":"embedded:pull","args":[{"request":{"epoch":0,"kind":"inbox","replicaId":"r"}}]}]}',
-      );
-      const steps = tc.draw(
-        gs.arrays(
-          gs.oneOf<Step>(
-            gs
-              .tuples(
-                gs.sampledFrom(["mutation", "query"] as const),
-                gs.integers({ minValue: 1, maxValue: RECOVERY_CALL_MS / RECOVERY_POLL_MS - 2 }),
-              )
-              .map(([kind, polls]): Step => ({ kind, ms: polls * RECOVERY_POLL_MS })),
-            gs
-              .integers({ minValue: 0, maxValue: RECOVERY_IDLE_MS / RECOVERY_POLL_MS - 2 })
-              .map((polls): Step => ({ kind: "work", ms: polls * RECOVERY_POLL_MS })),
-            gs.just<Step>({ kind: "hang" }),
-            gs.just<Step>({ kind: "stuck" }),
-            gs.just<Step>({ kind: "silent" }),
-          ),
-          { minSize: 1, maxSize: 8 },
-        ),
-      );
-      /** Waits `ms` on a socket that speaks well within every idle deadline. */
-      const speaking = (ms: number) => {
-        for (let left = ms; left > 0; left -= RECOVERY_IDLE_MS / 4) {
-          timer.advance(Math.min(left, RECOVERY_IDLE_MS / 4));
-          recovery.received('{"type":"Ping"}');
-        }
-      };
-      let id = 0;
-      let judged = false;
-      for (const step of steps) {
-        id += 1;
-        if (step.kind === "hang") {
-          timer.advance(RECOVERY_IDLE_MS + 2 * RECOVERY_POLL_MS);
-          judged = true;
-          break;
-        }
-        if (step.kind === "silent") {
-          recovery.sent(
-            `{"type":"Mutation","requestId":${id},"udfPath":"embedded:page","args":[{}]}`,
-          );
-          timer.advance(RECOVERY_IDLE_MS + 2 * RECOVERY_POLL_MS);
-          judged = true;
-          break;
-        }
-        if (step.kind === "stuck") {
-          recovery.sent(
-            `{"type":"Mutation","requestId":${id},"udfPath":"embedded:page","args":[{}]}`,
-          );
-          timer.advance(RECOVERY_CALL_MS + RECOVERY_IDLE_MS + 2 * RECOVERY_POLL_MS);
-          judged = true;
-          break;
-        }
-        if (step.kind === "work") timer.advance(step.ms);
-        else if (step.kind === "mutation") {
-          recovery.sent(
-            `{"type":"Mutation","requestId":${id},"udfPath":"embedded:page","args":[{}]}`,
-          );
-          speaking(step.ms);
-          recovery.received(
-            `{"logLines":[],"requestId":${id},"result":null,"success":true,"ts":"AAAA","type":"MutationResponse"}`,
-          );
-        } else {
-          recovery.sent(
-            `{"type":"ModifyQuerySet","baseVersion":${id},"newVersion":${id + 1},"modifications":[{"type":"Add","queryId":${id},"udfPath":"embedded:pull","args":[{"request":{"kind":"open"}}]}]}`,
-          );
-          speaking(step.ms);
-          recovery.sent(
-            `{"type":"ModifyQuerySet","baseVersion":${id + 1},"newVersion":${id + 2},"modifications":[{"type":"Remove","queryId":${id}}]}`,
-          );
-        }
-        expect(calls, JSON.stringify(steps)).toEqual([]);
-        recovery.progress("pull");
-      }
-      expect(calls.length > 0, JSON.stringify(steps)).toBe(judged);
-      disarm();
-      recovery.close();
-    }, settings(200));
-  });
-});
-
 describe("Recovery", () => {
   fakeTimers();
 
@@ -729,58 +511,48 @@ describe("Recovery", () => {
     expect(timer.activeIntervals).toBe(0);
   });
 
-  test("a wedged lane terminates instead of opening a second store in the same worker", async () => {
-    const { calls, recovery, timer } = recordingRecovery();
-
-    recovery.arm("pull");
-    timer.advance(RECOVERY_IDLE_MS - 1);
-    recovery.active();
-    timer.advance(1);
-    await drainMicrotasks();
-
-    expect(calls).toEqual(["degraded", "dead"]);
-    expect(calls).not.toContain("reconnect");
-    recovery.close();
-  });
-
-  test("an offline transport-silent lane is still supervised after reconnect interruption", async () => {
-    const { calls, recovery, timer } = recordingRecovery();
-
-    recovery.arm("pull");
-    timer.advance(RECOVERY_IDLE_MS);
-    await drainMicrotasks();
-
-    expect(calls).toContain("reconnect");
-    expect(calls).not.toContain("degraded");
-    expect(calls).not.toContain("dead");
-
-    timer.advance(RECOVERY_IDLE_MS);
-    await drainMicrotasks();
-    expect(calls).toContain("degraded");
-    expect(calls).toContain("dead");
-    recovery.close();
-  });
-
-  test("a terminal instance ignores later watchdog activity", async () => {
+  test("a store slow on its WAL lane by any amount is waited for, never ended", async () => {
     const { calls, recovery, timer } = recordingRecovery();
 
     recovery.arm("wal-write");
-    timer.advance(RECOVERY_IDLE_MS);
+    timer.advance(100 * RECOVERY_IDLE_MS);
     await drainMicrotasks();
+
+    expect(calls).toEqual([]);
+    recovery.close();
+  });
+
+  test("a thread's crash ends the instance at once, and once", async () => {
+    const { calls, recovery, timer } = recordingRecovery();
+
+    recovery.arm("wal-write");
     recovery.crashed();
     timer.advance(RECOVERY_IDLE_MS);
+    recovery.crashed();
     await drainMicrotasks();
 
     expect(calls.filter((call) => call === "dead")).toHaveLength(1);
     recovery.close();
   });
 
-  test("re-arming the lane per turn resets its deadline so it could never expire", async () => {
+  test("a socket silent for exactly the idle interval under a held hosted lane reconnects", async () => {
+    const { calls, recovery, timer } = recordingRecovery();
+
+    recovery.arm("pull");
+    timer.advance(RECOVERY_IDLE_MS);
+    await drainMicrotasks();
+
+    expect(calls).toEqual(["reconnect"]);
+    recovery.close();
+  });
+
+  test("a lane held turn after turn over a speaking socket is told nothing", async () => {
     const { calls, recovery, timer } = recordingRecovery();
 
     for (let turn = 0; turn < 6; turn += 1) {
       const disarmTurn = recovery.arm("pull");
       timer.advance(8_000);
+      recovery.active();
       disarmTurn();
     }
     await drainMicrotasks();
@@ -1107,7 +879,7 @@ describe("dead-instance fast-fail", () => {
       const result = responses.find(
         (response) => response.op === "result" && response.id === id,
       ) as Extract<WorkerResponse, { op: "result" }> | undefined;
-      expect(result?.error?.message).toBe("embedded store instance wedged on wal-write lane");
+      expect(result?.error?.message).toBe("embedded store thread crashed");
       expect(ran).not.toContain(kind);
       await leader.close();
     },

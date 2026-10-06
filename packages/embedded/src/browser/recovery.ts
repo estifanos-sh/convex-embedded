@@ -2,36 +2,27 @@ import { EmbeddedError } from "../lib/error";
 import { record } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import { failed } from "../runtime/connection";
-import { Calls } from "./calls";
 import type { Worker } from "./runtime";
 
+/** How long a socket under a held lane may stay silent before it is closed and reconnected. */
 export const RECOVERY_IDLE_MS = 20_000;
-/** The actor's own deadline for one hosted call, unless its remote client names another. */
-export const RECOVERY_CALL_MS = 30_000;
 export const RECOVERY_POLL_MS = 1_000;
 
 export type RecoveryLane = "pull" | "remote-start" | "wal-write";
 
 export interface RecoveryOptions {
   idleMs?: number;
-  callMs?: number;
   pollMs?: number;
 }
 
 interface Lane {
-  armedAt: number;
-  progressAt: number;
-  /** Whether a silent transport already reconnected once for this hold; the next wedge is terminal. */
+  /** Whether a silent transport already reconnected once for this hold. */
   reconnected: boolean;
 }
 
 type Interval = ReturnType<typeof setInterval>;
 
-type RecoveryState =
-  | { kind: "idle" }
-  | { kind: "armed"; poll: Interval }
-  | { kind: "suspect"; poll: Interval }
-  | { kind: "closed" };
+type RecoveryState = { kind: "idle" } | { kind: "armed"; poll: Interval } | { kind: "closed" };
 
 const LANES: readonly RecoveryLane[] = ["pull", "remote-start", "wal-write"];
 
@@ -57,28 +48,28 @@ function trap(candidate: unknown): Error | undefined {
 }
 
 /**
- * One store instance's supervisor. `idle` holds no lane; `armed` polls while any lane is held;
- * `suspect` has told one wedge and stays quiet until that lane retries. A wedge behind a silent
- * transport reconnects once; any other wedge fails the page's local connection, abandons the
- * instance through `abandon`, and closes the recovery.
+ * One store instance's supervisor. `idle` holds no lane; `armed` polls while any lane is held,
+ * and closes a socket silent under a hosted lane once, so the actor reconnects: a retry, whose
+ * outcome is the same whenever it runs. Elapsed time never ends the instance. Only an event does:
+ * a trap on the worker global, a thread's `error` or `messageerror`, which fail the page's local
+ * connection, abandon the instance through `abandon` and close the recovery. A store slow by
+ * any amount is waited for, and one that stops with no event (a deadlock) hangs, as a page's own
+ * infinite loop would.
  *
  * It runs the store's maintenance as the store's own machine asks, with no timer: each step it
  * asks for is one store job, issued after the jobs already queued, so an author's job waits
  * behind at most one step. A commit's result names the first step; each step names the next;
  * and once a run of steps ends, one idle wake asks whether more work is worth a step.
  *
- * A Rust panic traps the wasm instance: the job that panicked never reports back, and the lanes
- * would read the silence as a wedge twenty seconds later. The trap surfaces on the worker global
- * first — on `error` or `unhandledrejection`, since the napi lane delivers store jobs on either
- * path — and is failed the moment it does, with the panic message the artifact wrote to stderr.
+ * A Rust panic traps the wasm instance, and the job that panicked never reports back. The trap
+ * surfaces on the worker global — on `error` or `unhandledrejection`, since the napi lane
+ * delivers store jobs on either path — and is failed the moment it does, with the panic message
+ * the artifact wrote to stderr.
  */
 export class Recovery {
   state: RecoveryState = { kind: "idle" };
-  /** The hosted calls in flight: transport, which a lane waits on without being wedged. */
-  readonly calls = new Calls();
   private readonly lanes: { [L in RecoveryLane]?: Lane } = {};
   private readonly idleMs: number;
-  private callMs: number;
   private readonly pollMs: number;
   /** Whether a run of maintenance steps is under way, and whether the store changed since. */
   private pacing = false;
@@ -92,7 +83,6 @@ export class Recovery {
     options: RecoveryOptions = {},
   ) {
     this.idleMs = options.idleMs ?? RECOVERY_IDLE_MS;
-    this.callMs = options.callMs ?? RECOVERY_CALL_MS;
     this.pollMs = options.pollMs ?? RECOVERY_POLL_MS;
     this.lastTransportActivityAt = getTimerTime();
     this.unwatch = this.watch();
@@ -126,11 +116,10 @@ export class Recovery {
     );
   }
 
-  /** Holds `lane` until the returned disarm runs; a lane already held keeps its older deadline. */
+  /** Holds `lane` until the returned disarm runs; a lane already held stays held as it was. */
   arm(lane: RecoveryLane): () => void {
     if (this.state.kind === "closed" || this.lanes[lane] !== undefined) return () => undefined;
-    const at = getTimerTime();
-    const held: Lane = { armedAt: at, progressAt: at, reconnected: false };
+    const held: Lane = { reconnected: false };
     this.lanes[lane] = held;
     if (this.state.kind === "idle") {
       this.state = { kind: "armed", poll: setInterval(() => this.check(), this.pollMs) };
@@ -142,10 +131,8 @@ export class Recovery {
     };
   }
 
-  /** Ingress on `lane`: its deadline and the transport's liveness both move. */
-  progress(lane: RecoveryLane): void {
-    const held = this.lanes[lane];
-    if (held !== undefined) held.progressAt = getTimerTime();
+  /** Ingress on `lane`, which the transport carried. */
+  progress(_lane: RecoveryLane): void {
     this.active();
   }
 
@@ -154,31 +141,16 @@ export class Recovery {
     this.lastTransportActivityAt = getTimerTime();
   }
 
-  /** The actor sent `message`; a call it opens ends by the actor's own deadline for it. */
-  sent(message: string): void {
-    this.calls.sent(message, getTimerTime() + this.callMs);
-    this.active();
-  }
-
-  /** The deployment sent `message`. */
-  received(message: string): void {
-    this.calls.received(message);
-    this.active();
-  }
-
-  /** The socket went away with every call on it. */
-  dropped(): void {
-    this.calls.reset();
-  }
-
-  /** The actor's deadline for one hosted call, as its remote client was started with. */
-  bound(callMs: number): void {
-    this.callMs = callMs;
-  }
-
-  /** A WASM thread died: the instance is wedged wherever it was. */
+  /** A WASM thread died, by its own `error` or `messageerror`: the instance is ended. */
   crashed(): void {
-    this.suspect("wal-write");
+    if (this.state.kind === "closed") return;
+    const context = this.worker.wasm?.stderr;
+    this.fail(
+      new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        `embedded store thread crashed${context ? `: ${context}` : ""}`,
+      ),
+    );
   }
 
   /**
@@ -203,32 +175,9 @@ export class Recovery {
     this.unwatch();
   }
 
-  private suspect(lane: RecoveryLane): void {
-    if (this.state.kind === "closed") return;
-    const held = this.lanes[lane];
-    if (
-      lane !== "wal-write" &&
-      held !== undefined &&
-      !held.reconnected &&
-      getTimerTime() - this.lastTransportActivityAt >= this.idleMs
-    ) {
-      this.reconnect(held);
-      return;
-    }
-    const context = this.worker.wasm?.stderr;
-    this.fail(
-      new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        `embedded store instance wedged on ${lane} lane${context ? `: ${context}` : ""}`,
-      ),
-    );
-  }
-
   /** Closes a silent socket once for `held`; the actor reconnects, and the lane starts afresh. */
   private reconnect(held: Lane): void {
     held.reconnected = true;
-    held.armedAt = held.progressAt = getTimerTime();
-    if (this.state.kind === "suspect") this.state = { kind: "armed", poll: this.state.poll };
     this.worker.remote.error("embedded remote replication offline; reconnecting");
     void this.worker.remote.transport.close();
   }
@@ -247,35 +196,15 @@ export class Recovery {
     this.state = { kind: "idle" };
   }
 
-  /**
-   * Tells a wedge on a lane that made no local progress for the idle deadline. A lane waiting on
-   * a hosted call is waiting on the transport, which the actor's own deadline for the call bounds
-   * and the connection reports; its idle deadline counts from the call's end. A call the actor
-   * keeps past its own deadline is a dead actor's, and the lane is judged from that deadline.
-   */
+  /** Closes a socket silent for the idle interval under a held hosted lane, once per hold. */
   private check(): void {
     if (this.state.kind !== "armed") return;
-    const now = getTimerTime();
-    const cutoff = now - this.idleMs;
-    const due = this.calls.due;
-    const waiting = due !== undefined && now < due;
+    if (getTimerTime() - this.lastTransportActivityAt < this.idleMs) return;
     for (const lane of LANES) {
       const held = this.lanes[lane];
-      if (held !== undefined && lane !== "wal-write" && waiting) {
-        // A call waits on the transport, but a socket silent for the idle deadline is dead
-        // whatever it carries: it reconnects, as a silent socket under any lane does.
-        if (now - this.lastTransportActivityAt >= this.idleMs && !held.reconnected) {
-          this.reconnect(held);
-          return;
-        }
-        held.progressAt = now;
-        continue;
-      }
-      if (held !== undefined && Math.max(held.armedAt, held.progressAt) <= cutoff) {
-        this.state = { kind: "suspect", poll: this.state.poll };
-        this.suspect(lane);
-        return;
-      }
+      if (held === undefined || lane === "wal-write" || held.reconnected) continue;
+      this.reconnect(held);
+      return;
     }
   }
 

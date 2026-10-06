@@ -4,6 +4,7 @@ import { commitSpan, withRemote, workerPage } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import { Change } from "../../src/runtime/change";
+import type { WorkerRemote } from "../../src/browser/remote";
 import type { Worker } from "../../src/browser/runtime";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Commit } from "../../src/runtime/change";
@@ -107,7 +108,9 @@ function fakeSocket(): WebSocket & { closes: number } {
  * gives up on its connection: the offline frame it reports when its open socket goes, which is
  * the one deterministic point at which a refused frame has landed and the socket is torn down.
  */
-function createTestTransport(ingress: RecordingIngress) {
+function createTestTransport(
+  ingress: RecordingIngress,
+): WorkerRemote["transport"] & { disconnected: Promise<void>; state: Worker } {
   let announce: (() => void) | undefined;
   const disconnected = new Promise<void>((resolve) => {
     announce = resolve;
@@ -222,6 +225,27 @@ describe("remote transport over a real websocket", () => {
         { kind: "frame", message: '{"type":"Ping","n":4}' },
       ]);
       await reconnected.close();
+    });
+  });
+
+  test("a frame received and a frame sent each tell recovery the socket is speaking", async () => {
+    await withScriptedSocketServer(async (server) => {
+      const ingress = new RecordingIngress();
+      const transport = createTestTransport(ingress);
+      const active: string[] = [];
+      transport.state.recovery = new FakeRecovery(transport.state, {
+        active: () => void active.push("active"),
+      });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
+      const connection = await server.connection(0);
+      active.length = 0;
+
+      connection.send('{"type":"Ping","n":1}');
+      await ingress.settled(1);
+      expect(active).toEqual(["active"]);
+      await transport.send({ message: '{"type":"Connect"}' });
+      expect(active).toEqual(["active", "active"]);
+      await transport.close();
     });
   });
 
@@ -1038,8 +1062,8 @@ describe("the remote replication loop", () => {
 describe("the browser loop over the shared remote schedule", () => {
   // A deployment that answers every turn with an error (a page mutation that keeps failing on
   // OCC under a burst of writes) leaves the loop backing off with the error on the connection;
-  // only a turn that never answers is a wedged store instance.
-  test("a store whose pull turns keep failing backs off in error and is never declared wedged; a turn that never answers is", async () => {
+  // a turn that never answers is waited for: no elapsed time ends the instance.
+  test("a store whose pull turns keep failing backs off in error, and one that never answers is waited for; neither is ended", async () => {
     await hegel.testAsync(
       async (tc) => {
         const failures = tc.draw(gs.integers({ minValue: 1, maxValue: 6 }));
@@ -1075,13 +1099,9 @@ describe("the browser loop over the shared remote schedule", () => {
         } finally {
           vi.useRealTimers();
         }
-        if (hangs) {
-          expect(dead.map(({ message }) => message)).toEqual([
-            "embedded store instance wedged on pull lane",
-          ]);
-          return;
-        }
+        // A pull that never returns is waited for: no elapsed time ends the instance.
         expect(dead).toEqual([]);
+        if (hangs) return;
         expect(rested?.replication?.status).toBe("error");
       },
       { testCases: 30, derandomize: true, database: hegel.Database.disabled },
