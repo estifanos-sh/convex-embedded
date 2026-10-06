@@ -807,47 +807,6 @@ describe("browser deployment coordination", () => {
     });
   });
 
-  test("routes change journal pages through the browser leader", async () => {
-    const responses: WorkerResponse[] = [];
-    const mergeChangeList = vi.fn(async () => ({
-      page: [{ type: "reset", version: "9" }],
-      isDone: true,
-      continueCursor: "",
-    }));
-    const runtime = withRemote({
-      runner: {
-        local: { configured: false },
-        changes: { subscribe: () => () => undefined },
-        merge: { change: { list: mergeChangeList } },
-      },
-      store: { close: async () => undefined },
-    });
-    const leader = testLeader(runtime);
-    const runner = { ...testClient(responses), remoteConfigured: false };
-
-    await leader.handle(runner, {
-      args: [
-        { field: "body", rowId: "documents:1", table: "documents" },
-        { cursor: "sealed-change", limit: 2 },
-      ],
-      id: 1,
-      op: "call",
-      path: "merge.change.list",
-      runnerId: "runner",
-    });
-
-    expect(mergeChangeList).toHaveBeenCalledWith(
-      { field: "body", rowId: "documents:1", table: "documents" },
-      { cursor: "sealed-change", limit: 2 },
-    );
-    expect(result(responses, 1)?.result).toEqual({
-      page: [{ type: "reset", version: "9" }],
-      isDone: true,
-      continueCursor: "",
-    });
-    await leader.close();
-  });
-
   // A field read changes nothing, so the next leader answers it again; an upload may have
   // completed on the dead leader, so it is refused rather than run again.
   test("a follower's reset deletes the store once and answers every tab on the fresh one", async () => {

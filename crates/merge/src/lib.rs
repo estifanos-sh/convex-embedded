@@ -12,7 +12,6 @@ mod author_sequence;
 mod author_text;
 mod author_tree;
 pub mod bytes;
-pub mod change;
 pub mod checkpoint;
 mod encode;
 pub mod engine;

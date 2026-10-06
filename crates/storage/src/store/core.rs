@@ -108,8 +108,6 @@ impl EmbeddedStore {
             merge_writer_reserved: Guarded::new(FxHashMap::default()),
             merge_writer_staged: Guarded::new(Vec::new()),
             hydrated_field_staged: Guarded::new(Vec::new()),
-            change_baseline_cache: Guarded::new(None),
-            change_baseline_active: Guarded::new(FxHashMap::default()),
             candidate_seed_source: Guarded::new(None),
             maintenance_due: std::sync::atomic::AtomicU64::new(0),
             closed: super::AtomicBool::new(false),
@@ -250,8 +248,6 @@ impl EmbeddedStore {
     pub(super) fn partition_forget(&self) {
         self.merge_writer_reserved.lock().clear();
         self.hydrated_field_cache.lock().clear();
-        *self.change_baseline_cache.lock() = None;
-        self.change_baseline_active.lock().clear();
     }
 
     pub(super) fn reset_commit_seq_cache(&self, max_seq: i64) {

@@ -22,7 +22,7 @@ pub use error::StorageError;
 pub use field::SEED_ACTOR_ID;
 pub use field::{
     MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeMaterializedReadRequest,
-    MergeMaterializedReadResult, MergeToken, MergeTokenizedChangePage,
+    MergeMaterializedReadResult, MergeToken,
 };
 pub use merge::Refusal;
 #[cfg(feature = "testkit")]

@@ -677,7 +677,7 @@ impl Txn<'_> {
             if self.merge_repository_has_pending(&manifest)? {
                 continue;
             }
-            self.merge_field_end(&at, manifest.kind)?;
+            self.merge_field_end(&at)?;
             cleared += 1;
         }
         let is_done = keys.len() < limit;
@@ -688,29 +688,9 @@ impl Txn<'_> {
         })
     }
 
-    // Clearing a field drops its history and manifest; the tombstone journals what readers held,
-    // and the lineage stays, so the field names the same scope if its row comes back.
-    fn merge_field_end(
-        &self,
-        at: &FieldAt<'_>,
-        kind: crate::types::MergeFieldKind,
-    ) -> Result<(), StorageError> {
-        let existing = self.merge_manifest_read(at)?;
-        if let Some(existing) = existing {
-            let (before, _) = self.merge_repository_hydrate(&existing)?;
-            let version = existing.version.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
-            })?;
-            let change = crate::field::MergeChangeVersion::tombstone(
-                &before,
-                kind,
-                version,
-                merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
-                    tag: merge::change::RestoreTag::Restore,
-                }),
-            )?;
-            self.merge_change_version_write(at, kind, &change)?;
-        }
+    // Clearing a field drops its history and manifest; the lineage stays, so the field names the
+    // same scope if its row comes back.
+    fn merge_field_end(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.history_clear(crate::keyspace::merge::Place::new(&identity, at));

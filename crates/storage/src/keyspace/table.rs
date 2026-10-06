@@ -38,7 +38,6 @@ pub(crate) enum Table {
     DirtyHeads = 16,
     DirtyHeadsBySeq = 17,
     MergeManifest = 18,
-    MergeChangeVersions = 19,
     MergeEffects = 20,
     MergeCheckpoint = 21,
     ProjectionRoots = 23,
@@ -84,7 +83,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    const GENERATION: [Self; 43] = [
+    const GENERATION: [Self; 42] = [
         Self::Meta,
         Self::Commits,
         Self::CommitsByMutation,
@@ -94,7 +93,6 @@ impl Table {
         Self::DirtyHeads,
         Self::DirtyHeadsBySeq,
         Self::MergeManifest,
-        Self::MergeChangeVersions,
         Self::MergeEffects,
         Self::MergeCheckpoint,
         Self::ProjectionRoots,

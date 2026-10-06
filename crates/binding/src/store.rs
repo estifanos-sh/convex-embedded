@@ -1082,31 +1082,6 @@ impl Handler for EmbeddedStore {
             }))
     }
 
-    fn merge_change_cursor(&self, field: FieldRef) -> Result<String, Failure> {
-        Ok(self.merge().change().cursor(&field.at())?)
-    }
-
-    fn merge_change_list(
-        &self,
-        request: crate::ChangeRequest,
-    ) -> Result<crate::ChangePage, Failure> {
-        let limit = usize::try_from(request.limit).map_err(|_| invalid("change page limit"))?;
-        let page = self.merge().change().list_tokenized(
-            &FieldAt::new(&request.table, &request.row_id, &request.field),
-            limit,
-            request.cursor.as_deref(),
-        )?;
-        Ok(crate::ChangePage {
-            page: page
-                .page
-                .iter()
-                .map(|item| serde_json::to_string(item).map_err(|_| invalid("merge change")))
-                .collect::<Result<_, _>>()?,
-            is_done: page.is_done,
-            continue_cursor: page.continue_cursor,
-        })
-    }
-
     fn merge_value_read(
         &self,
         field: FieldRef,

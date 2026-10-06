@@ -1025,38 +1025,6 @@ impl MergeField {
         self.materialized(kind).map(drop)
     }
 
-    /// What deriving the change of admitting `update` reads of this field, kept before it is
-    /// admitted: the containers the update touches, not the field.
-    pub(crate) fn change_baseline(
-        &self,
-        kind: MergeFieldKind,
-        update: &[u8],
-    ) -> Result<merge::engine::ChangeBaseline, StorageError> {
-        let groups = super::change::update_groups(update)?;
-        self.with_materialized_engine(kind, |engine| {
-            engine
-                .changes()
-                .baseline(&groups)
-                .map_err(StorageError::Unsatisfiable)
-        })
-    }
-
-    /// Every container of this field kept, for a change whose update is not known ahead of
-    /// admitting it. What a change is derived from is the materialized state, not the groups
-    /// and frames behind it, and copying those is what made a keystroke's commit grow with the
-    /// document.
-    pub(crate) fn change_baseline_whole(
-        &self,
-        kind: MergeFieldKind,
-    ) -> Result<merge::engine::ChangeBaseline, StorageError> {
-        self.with_materialized_engine(kind, |engine| {
-            engine
-                .changes()
-                .whole()
-                .map_err(StorageError::Unsatisfiable)
-        })
-    }
-
     pub(crate) fn with_materialized_engine<T>(
         &self,
         kind: MergeFieldKind,

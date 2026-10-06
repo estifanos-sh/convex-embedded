@@ -317,19 +317,6 @@ impl<'a> Materialized<'a> {
         Some(state.entry(element_id))
     }
 
-    /// The rendered elements either side of `element_id`'s place in the sequence.
-    pub(super) fn sequence_visible_neighbours(
-        self,
-        container_id: &str,
-        element_id: &str,
-    ) -> Option<(Option<String>, Option<String>)> {
-        let slot = self.slot(container_id, ContainerKind::Sequence)?;
-        let KindState::Sequence(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        state.visible_neighbours(element_id)
-    }
-
     #[must_use]
     pub fn sequence_page(
         self,
@@ -360,28 +347,6 @@ impl<'a> Materialized<'a> {
             unreachable!("the slot kind was checked")
         };
         Some(state.entries())
-    }
-
-    /// Where a change derivation starts reading the tree's journal.
-    pub(super) fn tree_mark(self, container_id: &str) -> Option<super::tree::Mark> {
-        let slot = self.slot(container_id, ContainerKind::Tree)?;
-        let KindState::Tree(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.mark())
-    }
-
-    /// The tree's entry changes since `mark`, as they were and as they are.
-    pub(super) fn tree_changes(
-        self,
-        container_id: &str,
-        mark: &super::tree::Mark,
-    ) -> Option<Vec<super::tree::TreeChange>> {
-        let slot = self.slot(container_id, ContainerKind::Tree)?;
-        let KindState::Tree(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        state.changes_since(mark)
     }
 
     /// Every tree operation of an active container that holds no place, and every mark of an active
@@ -518,39 +483,6 @@ impl<'a> Materialized<'a> {
     #[must_use]
     pub fn text_cursor(self, container_id: &str, start: usize) -> Option<super::TextCursor<'a>> {
         Some(self.text_state(container_id)?.cursor(start))
-    }
-
-    /// Whether `scalar` renders in `container_id` as this engine stands.
-    pub(super) fn text_scalar_visible(self, container_id: &str, scalar: &str) -> bool {
-        self.text_state(container_id)
-            .is_some_and(|state| state.renders_scalar(scalar))
-    }
-
-    /// Where `scalar` renders among the visible scalars of `container_id`.
-    pub(super) fn text_visible_rank(self, container_id: &str, scalar: &str) -> Option<usize> {
-        self.text_state(container_id)?.visible_rank(scalar)
-    }
-
-    /// The visible scalars with their marks across the span `scalars` names in `container_id`.
-    pub(super) fn text_marked_span(
-        self,
-        container_id: &str,
-        scalars: &[String],
-    ) -> Vec<MaterializedTextScalar> {
-        self.text_state(container_id)
-            .map_or_default(|state| state.marked_span(scalars))
-    }
-
-    /// The rendered scalars either side of the run `first..=last` in `container_id`, or `None`
-    /// when the run is not in the order.
-    pub(super) fn text_visible_neighbours(
-        self,
-        container_id: &str,
-        first: &str,
-        last: &str,
-    ) -> Option<(Option<String>, Option<String>)> {
-        self.text_state(container_id)?
-            .visible_neighbours(first, last)
     }
 
     fn text_state(self, container_id: &str) -> Option<&'a TextState> {

@@ -17,8 +17,6 @@ mod hashing;
 mod identity;
 #[path = "codec/laws.rs"]
 mod laws;
-#[path = "codec/runs.rs"]
-mod runs;
 #[path = "codec/token.rs"]
 mod token;
 #[path = "codec/wire.rs"]

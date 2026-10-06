@@ -229,13 +229,6 @@ export class NativeStore implements StoreBinding {
       },
       field: (at) => new NativeMergeField(merge, at),
       wal: this.wal,
-      change: {
-        list: async (at, page) => {
-          const changes = await merge.changeList({ ...at, ...page });
-          return { ...changes, page: changes.page.map((item) => decodeJson(item)) };
-        },
-        cursor: async (at) => merge.changeCursor(at),
-      },
     };
     this.ledger = native.ledger();
     this.blob = native.blob();

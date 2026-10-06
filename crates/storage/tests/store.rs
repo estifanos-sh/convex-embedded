@@ -7,14 +7,14 @@ mod support;
 mod batch;
 #[path = "store/blob.rs"]
 mod blob;
+#[path = "store/canonical.rs"]
+mod canonical;
 #[path = "store/clock.rs"]
 mod clock;
 #[path = "store/doc.rs"]
 mod doc;
 #[path = "store/identity.rs"]
 mod identity;
-#[path = "store/items.rs"]
-mod items;
 #[path = "store/json.rs"]
 mod json;
 #[path = "store/key.rs"]

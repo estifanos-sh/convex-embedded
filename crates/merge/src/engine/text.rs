@@ -589,31 +589,6 @@ impl TextState {
             .at(&insert.source, usize::from(key.offset))
     }
 
-    pub(super) fn renders_scalar(&self, id: &str) -> bool {
-        self.key(id).is_some_and(|key| self.shown(&key))
-    }
-
-    /// How many visible scalars render before `id`.
-    pub(super) fn visible_rank(&self, id: &str) -> Option<usize> {
-        self.order.visible_before(&self.key(id)?)
-    }
-
-    /// The visible scalars, with their marks, from the first to the last rank `scalars` span:
-    /// what a mark over them can change, read by rank rather than by rendering the text.
-    pub(super) fn marked_span(&self, scalars: &[String]) -> Vec<MaterializedTextScalar> {
-        let ranks = scalars.iter().filter_map(|scalar| {
-            let key = self.key(scalar)?;
-            let rank = self.order.visible_before(&key)?;
-            Some((rank, rank + usize::from(self.shown(&key))))
-        });
-        let Some((start, end)) =
-            ranks.reduce(|(start, end), (from, to)| (start.min(from), end.max(to)))
-        else {
-            return Vec::new();
-        };
-        self.marked(start).take(end.saturating_sub(start)).collect()
-    }
-
     pub(super) fn visible_neighbours(
         &self,
         first: &str,

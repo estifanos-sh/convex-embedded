@@ -584,8 +584,7 @@ fn a_group_delivered_again_is_not_judged_again() {
 
 /// An image drops the operation that published a container once a later assignment replaced it,
 /// keeping the container's create and contents: installed, the container is dormant, its owner
-/// path ends at the dropped publication, and the field renders and derives its changes as the
-/// history does.
+/// path ends at the dropped publication, and the field renders as the history does.
 #[test]
 fn a_container_whose_publication_an_image_dropped_is_dormant() {
     let frames: Vec<Vec<u8>> = History::new(ContainerKind::Map)
@@ -603,11 +602,4 @@ fn a_container_whose_publication_an_image_dropped_is_dormant() {
     let image = whole.image_eliding(&carried(&frames), true, &[format!("{}:1", published.id)]);
     let installed = Engine::install(&root(ContainerKind::Map), &image).expect("an image installs");
     assert_eq!(installed.observe(), whole.observe());
-    let derived = |engine: &Engine| engine.changes().whole().map(|_| ());
-    assert_eq!(
-        derived(&installed),
-        Ok(()),
-        "a dormant container's owner path failed"
-    );
-    assert_eq!(derived(&whole), Ok(()));
 }

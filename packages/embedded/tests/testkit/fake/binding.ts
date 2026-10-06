@@ -104,8 +104,6 @@ export class FakeBinding implements NativeBinding {
   merge(): NativeMerge {
     return {
       manifestRead: undrawn("merge.manifestRead"),
-      changeCursor: undrawn("merge.changeCursor"),
-      changeList: undrawn("merge.changeList"),
       valueRead: undrawn("merge.valueRead"),
       fieldHas: undrawn("merge.fieldHas"),
       fieldReadBatch: undrawn("merge.fieldReadBatch"),

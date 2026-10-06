@@ -395,10 +395,6 @@ export interface MergeFieldPort {
   manifest: { read(at: FieldRef): Promise<MergeManifest | undefined> };
   field(at: FieldRef): MergeField;
   wal: { fence: { write(): Promise<void> } };
-  change: {
-    list(at: FieldRef, page: MergeChangePageRequest): Promise<MergeChangePage>;
-    cursor(at: FieldRef): Promise<string>;
-  };
 }
 
 export interface MergeSurface extends MergeReads, MergeFieldPort {}
@@ -689,17 +685,6 @@ export interface RuntimeStorageCapabilities {
   hasExactBounds?: boolean;
 }
 
-export type MergeChangePage = {
-  page: unknown[];
-  isDone: boolean;
-  continueCursor: string;
-};
-
-export type MergeChangePageRequest = {
-  limit: number;
-  cursor?: string;
-};
-
 export interface RuntimeStorage {
   readonly capabilities?: RuntimeStorageCapabilities;
   readonly identity?: {
@@ -708,7 +693,7 @@ export interface RuntimeStorage {
   };
   readonly doc: DocSurface;
   /** A store without the field slice opens no collaborative field handles. */
-  readonly merge: MergeReads & Partial<Pick<MergeFieldPort, "field" | "change" | "wal">>;
+  readonly merge: MergeReads & Partial<Pick<MergeFieldPort, "field" | "wal">>;
   readonly clock: ClockSurface;
   readonly id: IdSurface;
   readonly result?: ResultSurface;

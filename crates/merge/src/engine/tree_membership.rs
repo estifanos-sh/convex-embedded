@@ -23,10 +23,6 @@ use std::sync::Arc;
 use super::super::order::{Chunk, Item, Order};
 use super::{after_of, CycleForest, MaterializedTreeEntry, OpRef, Operation, Priority};
 
-/// How many entry changes the journal keeps; a change derivation reaching further back than
-/// this has more changes than one change version carries, so it collapses to a reset anyway.
-const JOURNAL_MAX: usize = 8_192;
-
 #[derive(Default, Clone)]
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(in crate::engine) struct Membership {
@@ -52,65 +48,9 @@ pub(in crate::engine) struct Membership {
     /// Nodes every candidate of which the cycle law refused, unretracted: they render at the top,
     /// after the walked roots, in id order.
     pub(super) fallback: Fallback,
-    /// Each node's entry as it stood before each change to it, so a change derivation reads
-    /// what changed rather than diffing the tree.
-    pub(super) journal: Journal,
     /// Cycle-law work, so gates count it.
     #[cfg(any(test, feature = "testkit"))]
     pub cycles: CycleWork,
-}
-
-/// Entry changes in the order they happened, numbered from `start`; a mark before `start` fell
-/// out of the kept notes and cannot be answered.
-#[derive(Clone, Default)]
-pub(super) struct Journal {
-    /// Shared by every copy of one engine's tree and no other, so a mark is only ever read
-    /// against the journal it was taken from.
-    lineage: Arc<()>,
-    start: u64,
-    notes: Vec<(usize, Option<MaterializedTreeEntry>)>,
-}
-
-/// A position in one tree's journal.
-#[derive(Clone)]
-pub(in crate::engine) struct Mark {
-    lineage: Arc<()>,
-    at: u64,
-}
-
-impl Journal {
-    fn position(&self) -> u64 {
-        self.start + u64::try_from(self.notes.len()).expect("journal length fits")
-    }
-
-    pub(super) fn mark(&self) -> Mark {
-        Mark {
-            lineage: Arc::clone(&self.lineage),
-            at: self.position(),
-        }
-    }
-
-    /// The first note of each node since `mark`, or `None` when the journal no longer reaches it.
-    pub(super) fn since(
-        &self,
-        mark: &Mark,
-    ) -> Option<Vec<(usize, Option<&MaterializedTreeEntry>)>> {
-        if !Arc::ptr_eq(&mark.lineage, &self.lineage)
-            || mark.at < self.start
-            || mark.at > self.position()
-        {
-            return None;
-        }
-        let from = usize::try_from(mark.at - self.start).ok()?;
-        let mut seen = HashSet::default();
-        Some(
-            self.notes[from..]
-                .iter()
-                .filter(|(node, _)| seen.insert(*node))
-                .map(|(node, entry)| (*node, entry.as_ref()))
-                .collect(),
-        )
-    }
 }
 
 /// What the cycle law cost: cycle searches started, chain steps walked, placements demoted, and
@@ -794,9 +734,6 @@ impl Membership {
     /// selected, then subtree counts and rendering recomputed from the new tops down.
     fn apply(&mut self, nodes: &[usize], selection: &HashMap<usize, Priority>) {
         for node in nodes {
-            self.note(*node);
-        }
-        for node in nodes {
             let old = self.records[*node].selected.clone();
             let new = selection.get(node).cloned();
             if old != new {
@@ -849,7 +786,6 @@ impl Membership {
 
     /// Change a node's selection, relinking it and reweighting its placements.
     fn adopt(&mut self, node: usize, selection: Option<Priority>) {
-        self.note(node);
         if self.records[node].selected != selection {
             self.show(node, false);
         }
@@ -1011,7 +947,6 @@ impl Membership {
     }
 
     fn flip(&mut self, node: usize, rendered: bool) {
-        self.note(node);
         if let Some(insert) = &self.records[node].insert {
             let insert: Arc<str> = Arc::from(insert.id());
             if rendered {
@@ -1029,18 +964,6 @@ impl Membership {
     fn refresh(&mut self, node: usize) {
         let entry = self.records[node].rendered.then(|| self.entry(node));
         self.records[node].entry = entry;
-    }
-
-    /// Keep the node's entry as it stands, before a change that may move it.
-    fn note(&mut self, node: usize) {
-        let entry = self.records[node].entry.clone();
-        let journal = &mut self.journal;
-        if journal.notes.len() == JOURNAL_MAX {
-            let dropped = JOURNAL_MAX / 2;
-            journal.notes.drain(..dropped);
-            journal.start += u64::try_from(dropped).expect("journal length fits");
-        }
-        journal.notes.push((node, entry));
     }
 
     /// A rendered node's entry, built from its insert and the placement it renders at.

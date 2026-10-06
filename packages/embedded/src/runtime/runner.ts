@@ -35,11 +35,7 @@ import {
   type OnUpdateErrorCallback,
   type StopOnUpdate,
 } from "./watch";
-import {
-  EmbeddedInvalidArgumentError,
-  EmbeddedInvariantError,
-  EmbeddedUnsupportedError,
-} from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
@@ -179,8 +175,6 @@ export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
 export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "identity.read",
   "identity.write",
-  "merge.change.cursor",
-  "merge.change.list",
   "merge.field.has",
   "merge.field.read",
   "merge.manifest.read",
@@ -233,10 +227,8 @@ export class LocalRunner implements Runner {
     const calls = this.calls(core.scope, { allowInternal: true, auth: null });
     this.pump = core.remoteEnabled ? undefined : new Pump(core, calls);
     this.pump?.wake(0);
-    const { manifest, field, change, wal } = store.merge;
-    if (field && change && !wal)
-      throw new EmbeddedInvariantError("Merge field has no WAL durability port");
-    const port = field && change && wal ? { manifest, field, change, wal } : undefined;
+    const { manifest, field, wal } = store.merge;
+    const port = field && wal ? { manifest, field, wal } : undefined;
     this.merge = port;
   }
 

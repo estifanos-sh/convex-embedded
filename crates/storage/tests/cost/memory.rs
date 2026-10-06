@@ -233,69 +233,6 @@ fn scenario_document_residency_flat_across_doc_count_as_it_scales() {
         .run(support::settings(2), resident);
 }
 
-#[test]
-#[ignore = "release text-journal memory measurement"]
-fn text_journal_neighbour_allocations_do_not_materialize_history() {
-    use merge::{
-        change::{ChangeOrigin, OrdinaryKindTag, OrdinaryOrigin, OriginSource},
-        protocol::{Container, ContainerKind, Group, Operation},
-        Engine,
-    };
-
-    let actor = "a1".repeat(16);
-    let edit = |counter: usize| Group {
-        lineage: [0; 32],
-        id: format!("{actor}:{counter}"),
-        actor_id: actor.clone(),
-        counter: counter.to_string(),
-        dependency_group_ids: counter
-            .checked_sub(1)
-            .map(|previous| format!("{actor}:{previous}"))
-            .into_iter()
-            .collect(),
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations: vec![Operation::TextInsert {
-            id: format!("{actor}:{counter}:0"),
-            container_id: "text".to_owned(),
-            after_scalar_id: counter
-                .checked_sub(1)
-                .map(|previous| format!("{actor}:{previous}:0/0")),
-            text: "x".to_owned(),
-        }],
-    };
-    for groups in [4_000, 100_000] {
-        let mut engine = Engine::new(&[Container {
-            id: "text".to_owned(),
-            kind: ContainerKind::Text,
-        }])
-        .expect("open engine");
-        for counter in 0..groups {
-            engine.deliver(&edit(counter)).expect("seed history");
-        }
-        let group = edit(groups);
-        let baseline = engine
-            .changes()
-            .baseline(std::slice::from_ref(&group))
-            .expect("baseline");
-        engine.deliver(&group).expect("append");
-        let origin = ChangeOrigin::Ordinary(OrdinaryOrigin {
-            source: OriginSource::Authoring,
-            group_kind: OrdinaryKindTag::Ordinary,
-            group_id: group.id,
-        });
-        let (net, peak, change) = measure(|| {
-            engine
-                .changes()
-                .since(&baseline, origin, 1, None)
-                .expect("text journal")
-        });
-        record(&format!("text_journal_{groups}"), net, peak);
-        assert_eq!(change.len(), 1);
-        assert!(peak < 8, "journal at {groups} groups allocated {peak} KiB");
-    }
-}
-
 /// A store reopened on one path keeps the live heap flat: whatever one open and close leaves
 /// behind, every later one adds to, and in the browser that growth is linear memory never returned.
 #[test]

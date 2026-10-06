@@ -4,8 +4,8 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use storage::{
     EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef, MergeFieldKind,
-    MergeMaterializedReadRequest, MergeOp, MergeOperation, MergeTokenizedChangePage, MutationCall,
-    RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    MergeMaterializedReadRequest, MergeOp, MergeOperation, MutationCall, RowKey, StoreSchema,
+    TableDef, TablePlacement, WriteBatch,
 };
 use support::{plan, request, terminal_options};
 
@@ -202,14 +202,6 @@ fn page_text(page: &Value) -> String {
         .collect()
 }
 
-fn journal_page(store: &EmbeddedStore, cursor: Option<&str>) -> MergeTokenizedChangePage {
-    store
-        .merge()
-        .change()
-        .list_tokenized(&AT, 64, cursor)
-        .expect("journal page")
-}
-
 fn retract_runs(store: &EmbeddedStore, text: &Value, runs: &[(&Value, u16, u32)]) -> Vec<u8> {
     let scalars: Vec<Value> = runs
         .iter()
@@ -240,7 +232,6 @@ fn retract_runs(store: &EmbeddedStore, text: &Value, runs: &[(&Value, u16, u32)]
 fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
     let store = store("merge-author-bench.db");
     let text = text_field(&store);
-    journal_page(&store, None);
 
     let mut authoring = Vec::new();
     let mut committing = Vec::new();
@@ -352,8 +343,8 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
     );
 }
 
-/// One keystroke into a text, one page of it, and one journal page must cost the same whether the
-/// text holds a thousand scalars or sixteen thousand: what grows with the text is read once per
+/// One keystroke into a text and one page of it must cost the same whether the text holds a
+/// thousand scalars or sixteen thousand: what grows with the text is read once per
 /// state, not once per operation.
 #[test]
 fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
@@ -368,12 +359,9 @@ fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
             written += chunk;
             index += 1;
         }
-        journal_page(&store, None);
         let mut authoring = Vec::new();
         let mut committing = Vec::new();
         let mut page = Vec::new();
-        let mut journal = Vec::new();
-        let mut cursor: Option<String> = None;
         for step in 0..12 {
             let (cost, update) = counted(|| keystroke(&store, &text));
             authoring.push(cost.allocations);
@@ -388,22 +376,18 @@ fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
             );
             let (cost, _) = counted(|| text_page(&store, &text, None));
             page.push(cost.allocations);
-            let (cost, changes) = counted(|| journal_page(&store, cursor.as_deref()));
-            journal.push(cost.allocations);
-            cursor = Some(changes.continue_cursor);
         }
         (
             median(&mut authoring),
             median(&mut page),
-            median(&mut journal),
             median(&mut committing),
         )
     };
     let small = measure(1_000);
     let large = measure(16_000);
     println!(
-        "cost matrix: keystroke text scalars=1000 author={} commit={} page={} journal={} | scalars=16000 author={} commit={} page={} journal={} (allocations)",
-        small.0, small.3, small.1, small.2, large.0, large.3, large.1, large.2
+        "cost matrix: keystroke text scalars=1000 author={} commit={} page={} | scalars=16000 author={} commit={} page={} (allocations)",
+        small.0, small.2, small.1, large.0, large.2, large.1
     );
     assert!(
         large.0 < small.0 * 2,
@@ -412,10 +396,10 @@ fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
         large.0
     );
     assert!(
-        large.3 < small.3 * 2,
+        large.2 < small.2 * 2,
         "committing a keystroke grew with the text: {} allocations at 1k, {} at 16k",
-        small.3,
-        large.3
+        small.2,
+        large.2
     );
     // The page lists every run of the text, so it costs its scalars; what must hold is the cost
     // per scalar listed.
@@ -424,12 +408,6 @@ fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
         "a page read grew faster than the text it lists: {} allocations at 1k, {} at 16k",
         small.1,
         large.1
-    );
-    assert!(
-        large.2 < small.2 * 2,
-        "a journal page grew with the text: {} allocations at 1k, {} at 16k",
-        small.2,
-        large.2
     );
 }
 
@@ -443,7 +421,6 @@ fn a_keystroke_costs_the_same_after_thirty_times_the_groups() {
         for index in 0..groups {
             insert_at_end(&store, &text, "y", &format!("fill{index}"));
         }
-        journal_page(&store, None);
         let mut authoring = Vec::new();
         let mut committing = Vec::new();
         let mut page = Vec::new();

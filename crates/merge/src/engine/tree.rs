@@ -34,15 +34,7 @@ pub use view::{TreeList, TreeView};
 mod membership;
 #[cfg(feature = "testkit")]
 pub use membership::CycleWork;
-pub(in crate::engine) use membership::Mark;
 use membership::{Membership, Parent, Placed, Siblings};
-
-/// One node's entry as it was at a mark and as it is: absent where it did not render.
-pub(in crate::engine) type TreeChange = (
-    String,
-    Option<MaterializedTreeEntry>,
-    Option<MaterializedTreeEntry>,
-);
 
 /// Every placement, insert, and retraction the container holds, keyed by the priority that both
 /// orders siblings and identifies the operation for retraction.
@@ -239,39 +231,6 @@ impl TreeState {
         self.work
             .fetch_add(entries.len(), std::sync::atomic::Ordering::Relaxed);
         entries
-    }
-
-    /// Where a change derivation starts reading this tree's journal.
-    pub(super) fn mark(&self) -> Mark {
-        self.membership.journal.mark()
-    }
-
-    /// Every node whose entry differs from what it was at `mark`, in id order, as it was and as
-    /// it is; `None` when the journal no longer reaches `mark`.
-    pub(super) fn changes_since(&self, mark: &Mark) -> Option<Vec<TreeChange>> {
-        let mut changes: Vec<_> = self
-            .membership
-            .journal
-            .since(mark)?
-            .into_iter()
-            .filter_map(|(node, before)| {
-                let after = self.membership.records[node]
-                    .rendered
-                    .then(|| self.membership.entry(node));
-                (before != after.as_ref()).then(|| {
-                    (
-                        self.membership.records[node].id.to_string(),
-                        before.cloned(),
-                        after,
-                    )
-                })
-            })
-            .collect();
-        #[cfg(any(test, feature = "testkit"))]
-        self.work
-            .fetch_add(changes.len(), std::sync::atomic::Ordering::Relaxed);
-        changes.sort_by(|left, right| left.0.cmp(&right.0));
-        Some(changes)
     }
 
     /// Every tree operation that holds no place: a move of a node retracted or never introduced,

@@ -484,7 +484,7 @@ impl Paged for Run {
             out.text(&mark.key);
             out.text(&mark.operation);
             out.maybe(mark.production.as_deref());
-            out.bytes(&super::items::Canonical::encode(&mark.value));
+            out.bytes(&super::canonical::Canonical::encode(&mark.value));
         }
     }
 
@@ -505,7 +505,7 @@ impl Paged for Run {
                 key,
                 operation,
                 production,
-                value: super::items::Canonical::decode(input.bytes()?).ok()?,
+                value: super::canonical::Canonical::decode(input.bytes()?).ok()?,
             });
         }
         Some(Self {

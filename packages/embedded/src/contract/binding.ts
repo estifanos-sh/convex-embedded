@@ -310,10 +310,6 @@ export const BINDING_DECLARATION = {
         held: "bool",
       },
     },
-    ChangeRequest: {
-      fields: { table: "str", rowId: "str", field: "str", limit: "u32", cursor: "str?" },
-    },
-    ChangePage: { fields: { page: "json[]", isDone: "bool", continueCursor: "str" } },
     ReadAnswer: { tag: "kind", variants: { value: { value: "json" }, error: { error: "str" } } },
     Token: { fields: { bytes: "bytes", key: "str" } },
     AuthorRequest: {
@@ -484,8 +480,6 @@ export const BINDING_DECLARATION = {
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     "doc.commit": { args: { commit: "DocCommit" }, returns: "i64" },
     "merge.manifestRead": { args: { field: "FieldRef" }, returns: "Manifest?" },
-    "merge.changeCursor": { args: { field: "FieldRef" }, returns: "str" },
-    "merge.changeList": { args: { request: "ChangeRequest" }, returns: "ChangePage" },
     "merge.valueRead": { args: { field: "FieldRef", ops: "MergeOp[]" }, returns: "json?" },
     "merge.fieldHas": { args: { field: "FieldRef" }, returns: "bool" },
     "merge.fieldReadBatch": {

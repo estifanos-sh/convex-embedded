@@ -386,30 +386,6 @@ pub(crate) fn update_actor(update: &[u8]) -> Result<String, StorageError> {
     })
 }
 
-pub(crate) fn update_change_origin(
-    update: &[u8],
-    source: merge::change::OriginSource,
-) -> Result<merge::change::ChangeOrigin, StorageError> {
-    let group = update_frames(update)?
-        .into_iter()
-        .next_back()
-        .ok_or_else(|| {
-            StorageError::Unsatisfiable("a merge update must carry at least one group".to_owned())
-        })
-        .and_then(|frame| {
-            merge::decode_group(frame).map_err(|error| {
-                StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
-            })
-        })?;
-    Ok(merge::change::ChangeOrigin::Ordinary(
-        merge::change::OrdinaryOrigin {
-            source,
-            group_kind: merge::change::OrdinaryKindTag::Ordinary,
-            group_id: group.id,
-        },
-    ))
-}
-
 /// The frames one update carries: itself, or each frame a length-prefixed container holds.
 ///
 /// A complete group is structurally distinct from a length-delimited container.

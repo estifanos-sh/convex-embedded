@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 pub use super::migration::policy::QueuePolicyCursor;
 pub use super::projection::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
-pub use crate::field::items::{Canonical, ChangeItems};
+pub use crate::field::canonical::Canonical;
 pub use crate::field::testkit as field;
 pub use crate::keyspace::search::TEXT_INDEX_WORK;
 pub use crate::types::origin::{IdentityState, Origin, OriginDisposition};

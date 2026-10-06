@@ -20,7 +20,7 @@ export interface RunnerDrawn extends Partial<
     identity?: Partial<Remote["identity"]>;
     scope?: Partial<Remote["scope"]>;
   };
-  merge?: Partial<Omit<MergeFieldPort, "change">> & { change?: Partial<MergeFieldPort["change"]> };
+  merge?: Partial<MergeFieldPort>;
   trace?: Trace;
   changes?: Pick<Signal<Commit>, "subscribe">;
   connection?: Pick<Signal<ConnectionFrame>, "subscribe">;
@@ -70,11 +70,6 @@ export class FakeRunner implements Runner {
       field: undrawn("merge.field"),
       wal: { fence: { write: undrawn("merge.wal.fence.write") } },
       ...drawn.merge,
-      change: {
-        list: undrawn("merge.change.list"),
-        cursor: undrawn("merge.change.cursor"),
-        ...drawn.merge.change,
-      },
     };
     this.schema = drawn.schema ?? { read: undrawn("schema.read") };
     this.rows = drawn.rows ?? {

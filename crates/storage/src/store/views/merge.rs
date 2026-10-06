@@ -7,7 +7,6 @@ scoped! {
     Manifest,
     Checkpoint,
     Effect,
-    Change,
     Author,
     ProjectedValue,
     Observation,
@@ -18,7 +17,6 @@ subviews!(Merge {
     manifest: Manifest,
     checkpoint: Checkpoint,
     effect: Effect,
-    change: Change,
     author: Author,
     value: ProjectedValue,
     observation: Observation,
@@ -80,27 +78,6 @@ impl Effect<'_> {
     ) -> Result<crate::types::MergeEffectPage, StorageError> {
         self.store
             .read(|txn| txn.merge_effect_page_read(at, after, limit))
-    }
-}
-
-impl Change<'_> {
-    pub fn cursor(&self, at: &FieldAt<'_>) -> Result<String, StorageError> {
-        self.store.read(|txn| {
-            FieldAt::decode(at)?;
-            txn.atomic(|| txn.merge_change_cursor_read(at))
-        })
-    }
-
-    pub fn list_tokenized(
-        &self,
-        at: &FieldAt<'_>,
-        limit: usize,
-        cursor: Option<&str>,
-    ) -> Result<crate::MergeTokenizedChangePage, StorageError> {
-        self.store.read(|txn| {
-            FieldAt::decode(at)?;
-            txn.atomic(|| txn.merge_tokenized_change_page_read(at, limit, cursor))
-        })
     }
 }
 

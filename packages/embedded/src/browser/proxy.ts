@@ -322,10 +322,6 @@ export class WorkerRunner implements EmbeddedRunner {
   readonly merge: MergeFieldPort = {
     manifest: { read: (at) => this.invoke("merge.manifest.read", [at]) },
     wal: { fence: { write: () => this.invoke("merge.wal.fence.write", []) } },
-    change: {
-      list: (at, page) => this.invoke("merge.change.list", [at, page]),
-      cursor: (at) => this.invoke("merge.change.cursor", [at]),
-    },
     field: (at) => new WorkerMergeField(this, at),
   };
 

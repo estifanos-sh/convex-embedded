@@ -3,11 +3,10 @@ use super::{
     merge_effect_reference_encode, merge_hydrated_field_key, origin_key, result_disclosed_rows,
     result_paths_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, CommitOptions,
     CommitResult, CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet,
-    IdMapping, IdMappingContent, Ident, MergeChangeField, MutationStatus, OriginKind,
-    ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    RowChangeOp, RowHead, Sha256, StorageError, SubscriptionState, TableDef, Txn, WriteBatch,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    IdMapping, IdMappingContent, Ident, MutationStatus, OriginKind, ProjectionRemoteIdMapping,
+    RemoteMember, RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChangeOp, RowHead, Sha256,
+    StorageError, SubscriptionState, TableDef, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
@@ -470,8 +469,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    // A checkpoint the manifest does not already reference replaces the materialized field, and
-    // the journal records the replacement as a baseline for a new field or a restore otherwise.
+    // A checkpoint the manifest does not already reference replaces the materialized field.
     fn admit_pull_checkpoint(
         &self,
         change: &crate::types::RemoteMergeChange,
@@ -503,7 +501,6 @@ impl Txn<'_> {
         if manifest.checkpoint.as_ref() == Some(&reference) {
             return Ok(false);
         }
-        let before = materialized.fork();
         materialized.admit_image(manifest.kind, &checkpoint.bytes)?;
         self.merge_checkpoint_learn(&checkpoint.at(), materialized)?;
         manifest.checkpoint = Some(reference);
@@ -514,36 +511,12 @@ impl Txn<'_> {
         manifest.accepted_frontier =
             materialized.frontier_without(&self.merge_pending_group_ids(manifest)?);
         self.merge_manifest_write(manifest)?;
-        let origin = if state.new {
-            merge::change::ChangeOrigin::Baseline(merge::change::BaselineOrigin {
-                tag: merge::change::BaselineTag::Baseline,
-            })
-        } else {
-            merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
-                tag: merge::change::RestoreTag::Restore,
-            })
-        };
-        let journal = crate::field::MergeChangeVersion::derive(
-            &before,
-            materialized,
-            change.kind,
-            manifest.version,
-            origin,
-        )?;
-        if !journal.items.is_empty() {
-            self.merge_change_version_write(
-                &FieldAt::new(&change.table, local_id, &change.field),
-                change.kind,
-                &journal,
-            )?;
-        }
         Ok(true)
     }
 
     /// Imports the admitted effects of a page into the field; whether any wrote an import group.
     fn import_pull_effects(
         &self,
-        field: MergeChangeField<'_>,
         change: &crate::types::RemoteMergeChange,
         admit_effect: &[bool],
         manifest: &mut crate::types::MergeFieldManifest,
@@ -563,7 +536,7 @@ impl Txn<'_> {
                 learned = true;
             }
             wrote_import_group |=
-                self.merge_import_update_changes(field, manifest, materialized, &effect.payload)?;
+                Self::merge_import_update(manifest, materialized, &effect.payload)?;
         }
         if learned {
             self.merge_checkpoint_learn(&manifest.at(), materialized)?;
@@ -574,6 +547,33 @@ impl Txn<'_> {
             self.merge_manifest_write(manifest)?;
         }
         Ok(wrote_import_group)
+    }
+
+    /// Admits each group of `update` the field does not already hold, advancing its version once
+    /// per group; whether any was admitted.
+    fn merge_import_update(
+        manifest: &mut crate::types::MergeFieldManifest,
+        materialized: &mut crate::field::MergeField,
+        update: &[u8],
+    ) -> Result<bool, StorageError> {
+        let mut admitted = false;
+        let frames = crate::field::update_frames(update)?;
+        let positions = crate::field::update_positions(&frames);
+        for (at, frame) in frames.iter().copied().enumerate() {
+            // A group this replica already holds — its own, echoed back at its server cursor —
+            // changes nothing it materializes, so it moves no version and wakes no reader.
+            if materialized.holds(frame)? {
+                continue;
+            }
+            materialized.admit_among(
+                manifest.kind,
+                frame,
+                merge::engine::Later::new(&positions, at),
+            )?;
+            manifest.advance()?;
+            admitted = true;
+        }
+        Ok(admitted)
     }
 
     // Each effect is written at its server cursor; the ones already applied locally are this
@@ -2127,14 +2127,7 @@ impl Txn<'_> {
         // Every own effect this page settled has been marked above, so the pending set is final
         // for the imports that follow.
         let pending = self.merge_pending_group_ids(&manifest)?;
-        let field = MergeChangeField {
-            table: &change.table,
-            row_id: &local_id,
-            field: &change.field,
-            kind: change.kind,
-        };
         let wrote_import_group = self.import_pull_effects(
-            field,
             change,
             &admit_effect,
             &mut manifest,

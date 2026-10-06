@@ -5,8 +5,7 @@
 //! - effects: `[MergeEffects]…[created time][effect id]` → the effect, in append order,
 //!   and `[MergeEffectsById]…[effect id]` → its created time, so an effect is found by id;
 //!   `[MergeEffectsPending]…[created time][effect id]` → empty, for each pending effect, so
-//!   the pending ones are found without reading the settled history;
-//! - change versions: `[MergeChangeVersions]…[version]` → the version's items and image.
+//!   the pending ones are found without reading the settled history.
 
 use super::key::Key;
 use super::record::{Record, Values};
@@ -37,17 +36,6 @@ impl<'a> Place<'a> {
             field: at.field,
         }
     }
-}
-
-/// A stored change version, as `store::change` reads it back.
-pub(crate) struct ChangeRecord {
-    pub(crate) kind: MergeFieldKind,
-    pub(crate) version: i64,
-    pub(crate) after_image: Option<Vec<u8>>,
-    pub(crate) items: Vec<u8>,
-    pub(crate) item_count: i64,
-    pub(crate) item_bytes: i64,
-    pub(crate) reset: bool,
 }
 
 #[cold]
@@ -200,30 +188,6 @@ fn effect_pending(bytes: &[u8]) -> Result<Option<&[u8]>, StorageError> {
     }
     values.opt_text()?;
     values.bytes().map(Some)
-}
-
-fn change_decode(version: i64, bytes: &[u8]) -> Result<ChangeRecord, StorageError> {
-    let mut values = Values::new(bytes);
-    Ok(ChangeRecord {
-        kind: kind(&mut values)?,
-        version,
-        after_image: values.opt_bytes()?.map(<[u8]>::to_vec),
-        items: values.bytes()?.to_vec(),
-        item_count: values.int()?,
-        item_bytes: values.int()?,
-        reset: values.flag()?,
-    })
-}
-
-fn change_encode(change: &ChangeRecord) -> Vec<u8> {
-    Record::default()
-        .text(change.kind.as_wire())
-        .opt_bytes(change.after_image.as_deref())
-        .bytes(&change.items)
-        .int(change.item_count)
-        .int(change.item_bytes)
-        .flag(change.reset)
-        .into_bytes()
 }
 
 #[cold]
@@ -660,7 +624,7 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Drops the field's checkpoint and every effect it holds, leaving its change versions.
+    /// Drops the field's checkpoint and every effect it holds.
     pub(crate) fn history_clear(&mut self, place: Place<'_>) {
         for table in [
             Table::MergeCheckpoint,
@@ -671,117 +635,5 @@ impl Keys<'_> {
             let prefix = self.field_key(table, place);
             self.clear(&prefix);
         }
-    }
-
-    pub(crate) fn change_insert(
-        &mut self,
-        place: Place<'_>,
-        change: &ChangeRecord,
-    ) -> Result<(), StorageError> {
-        let key = self
-            .field_key(Table::MergeChangeVersions, place)
-            .int(change.version)
-            .into_bytes();
-        if self.read(&key)?.is_some() {
-            return Err(duplicate("merge change version"));
-        }
-        self.write(key, change_encode(change));
-        Ok(())
-    }
-
-    pub(crate) fn change_after_image_write(
-        &mut self,
-        place: Place<'_>,
-        version: i64,
-        image: Vec<u8>,
-    ) -> Result<(), StorageError> {
-        let key = self
-            .field_key(Table::MergeChangeVersions, place)
-            .int(version)
-            .into_bytes();
-        let Some(bytes) = self.read(&key)? else {
-            return Ok(());
-        };
-        let mut change = change_decode(version, &bytes)?;
-        change.after_image = Some(image);
-        self.write(key, change_encode(&change));
-        Ok(())
-    }
-
-    /// Whether any retained version of the field holds an after image.
-    pub(crate) fn change_baseline_has(&mut self, place: Place<'_>) -> Result<bool, StorageError> {
-        let prefix = self.field_key(Table::MergeChangeVersions, place);
-        let mut held = false;
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |_, value| {
-                let mut values = Values::new(value);
-                values.text_ref()?;
-                held = values.opt_bytes()?.is_some();
-                Ok(!held)
-            },
-        )?;
-        Ok(held)
-    }
-
-    /// Up to `limit` versions of the field from `from` on, ascending.
-    pub(crate) fn changes_read(
-        &mut self,
-        place: Place<'_>,
-        from: i64,
-        limit: usize,
-    ) -> Result<Vec<ChangeRecord>, StorageError> {
-        let prefix = self.field_key(Table::MergeChangeVersions, place);
-        let after = from
-            .checked_sub(1)
-            .map(|before| prefix.clone().int(before).into_bytes());
-        let mut out = Vec::new();
-        self.range(
-            &prefix,
-            after.as_deref(),
-            lsm::Order::Asc,
-            limit,
-            &mut |mut fields, value| {
-                out.push(change_decode(fields.int()?, value)?);
-                Ok(true)
-            },
-        )?;
-        Ok(out)
-    }
-
-    /// Up to `limit` of the field's newest versions from `from` on, descending, as (version,
-    /// item bytes).
-    pub(crate) fn changes_retained(
-        &mut self,
-        place: Place<'_>,
-        from: i64,
-        limit: usize,
-    ) -> Result<Vec<(i64, i64)>, StorageError> {
-        let prefix = self.field_key(Table::MergeChangeVersions, place);
-        let mut out = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Desc,
-            limit,
-            &mut |mut fields, value| {
-                let version = fields.int()?;
-                if version < from {
-                    return Ok(false);
-                }
-                out.push((version, change_decode(version, value)?.item_bytes));
-                Ok(true)
-            },
-        )?;
-        Ok(out)
-    }
-
-    pub(crate) fn changes_delete_before(&mut self, place: Place<'_>, floor: i64) {
-        let prefix = self.field_key(Table::MergeChangeVersions, place);
-        let upper = prefix.clone().int(floor).into_bytes();
-        self.delete_range(prefix.into_bytes(), upper);
     }
 }

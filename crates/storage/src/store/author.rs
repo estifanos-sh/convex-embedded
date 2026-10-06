@@ -32,20 +32,6 @@ impl EmbeddedStore {
     }
 }
 
-/// The field before `request` applies, as its change is derived: what an update known ahead
-/// will read of it, or the whole engine when the intent authors its update on the way in.
-fn change_before(
-    doc: &MergeField,
-    request: &crate::types::MergeRepositoryIntent,
-) -> Result<merge::engine::ChangeBaseline, StorageError> {
-    match &request.intent {
-        crate::types::MergeRepositoryIntentKind::Operation(
-            crate::types::MergeOperation::FieldMerge { update },
-        ) => doc.change_baseline(request.kind, update),
-        _ => doc.change_baseline_whole(request.kind),
-    }
-}
-
 /// A group is authored against the field's history; a replica that has only a disclosed
 /// manifest would author against the empty field and stand its group on a lineage it has never
 /// seen.
@@ -427,7 +413,6 @@ impl Txn<'_> {
         StorageError,
     > {
         let manifest = self.merge_intent_manifest(request)?;
-        let change_baseline_active = self.merge_change_baseline_active(&request.at())?;
         let cache_key = merge_hydrated_field_key(&manifest);
         let (doc, prior_bytes) = self
             .store()
@@ -435,9 +420,6 @@ impl Txn<'_> {
             .lock()
             .remove(&cache_key)
             .map_or_else(|| self.merge_repository_hydrate(&manifest), Ok)?;
-        let before = change_baseline_active
-            .then(|| change_before(&doc, request))
-            .transpose()?;
         let author_actor_id =
             reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
         let effect_actor_id = self.merge_effect_actor(request)?;
@@ -480,8 +462,7 @@ impl Txn<'_> {
             append_cursor: None,
             created_time: request.created_time,
         };
-        let next_manifest =
-            self.merge_intent_publish(request, manifest, &doc, before.as_ref(), &effect)?;
+        let next_manifest = self.merge_intent_publish(manifest, &doc, &effect)?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((Some(effect), next_manifest, doc, bytes))
     }
@@ -522,10 +503,8 @@ impl Txn<'_> {
 
     fn merge_intent_publish(
         &self,
-        request: &crate::types::MergeRepositoryIntent,
         manifest: crate::types::MergeFieldManifest,
         doc: &MergeField,
-        before: Option<&merge::engine::ChangeBaseline>,
         effect: &crate::types::MergeEffectRecord,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
         self.merge_effect_append(effect)?;
@@ -533,23 +512,6 @@ impl Txn<'_> {
         next_manifest.advance()?;
         next_manifest.frontier = doc.frontier();
         self.merge_manifest_write(&next_manifest)?;
-        let change = before.map_or_else(
-            || crate::field::MergeChangeVersion::deferred(next_manifest.version),
-            |before| {
-                crate::field::MergeChangeVersion::derive_delivery(
-                    before,
-                    doc,
-                    &effect.payload,
-                    request.kind,
-                    next_manifest.version,
-                    crate::field::update_change_origin(
-                        &effect.payload,
-                        merge::change::OriginSource::Authoring,
-                    )?,
-                )
-            },
-        )?;
-        self.merge_change_version_write(&request.at(), request.kind, &change)?;
         Ok(next_manifest)
     }
 }

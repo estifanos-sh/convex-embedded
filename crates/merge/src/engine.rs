@@ -27,8 +27,6 @@ mod admission;
 mod group;
 pub use admission::Refusal;
 mod bind;
-mod change;
-pub use change::{touched_containers, ChangeBaseline, Changes};
 mod clock_tree;
 mod container;
 pub(crate) mod context;
@@ -714,12 +712,6 @@ impl Engine {
     #[must_use]
     pub const fn names(&self) -> names::Names<'_> {
         names::Names { engine: self }
-    }
-
-    /// The change journal derivation from a kept baseline or an earlier engine.
-    #[must_use]
-    pub const fn changes(&self) -> Changes<'_> {
-        Changes { engine: self }
     }
 
     /// Fold one delivered group into the materialized state.

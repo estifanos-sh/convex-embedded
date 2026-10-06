@@ -1048,11 +1048,6 @@ fn a_fresh_local_row_reads_its_empty_field_before_any_group() {
     note_insert(&store, "create-n1");
 
     assert_eq!(body_title(&store).unwrap(), serde_json::Value::Null);
-    assert!(store
-        .merge()
-        .change()
-        .list_tokenized(&FieldAt::new("notes", "n1", "body"), 8, None)
-        .is_ok());
 }
 
 #[test]
@@ -1127,11 +1122,6 @@ fn a_fresh_mapped_row_reads_its_empty_field_before_any_group() {
         .unwrap();
 
     assert_eq!(body_title(&store).unwrap(), serde_json::Value::Null);
-    assert!(store
-        .merge()
-        .change()
-        .list_tokenized(&FieldAt::new("notes", "n1", "body"), 8, None)
-        .is_ok());
 }
 
 fn tag_store(name: &str, member: Option<serde_json::Value>) -> EmbeddedStore {

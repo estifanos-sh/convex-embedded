@@ -54,8 +54,6 @@ import type {
   MutationRecord,
   Checkpoint,
   Manifest,
-  ChangeRequest,
-  ChangePage,
   ReadAnswer,
   Token,
   AuthorRequest,
@@ -808,23 +806,6 @@ export function drawManifest(tc: TestCase): Manifest {
   if ($checkpoint !== undefined) result.checkpoint = $checkpoint;
   return result;
 }
-export function drawChangeRequest(tc: TestCase): ChangeRequest {
-  const $table = tc.draw(TEXT);
-  const $rowId = tc.draw(TEXT);
-  const $field = tc.draw(TEXT);
-  const $limit = tc.draw(U32);
-  const $cursor = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
-  const result: ChangeRequest = { table: $table, rowId: $rowId, field: $field, limit: $limit };
-  if ($cursor !== undefined) result.cursor = $cursor;
-  return result;
-}
-export function drawChangePage(tc: TestCase): ChangePage {
-  const $page = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
-  const $isDone = tc.draw(gs.booleans());
-  const $continueCursor = tc.draw(TEXT);
-  const result: ChangePage = { page: $page, isDone: $isDone, continueCursor: $continueCursor };
-  return result;
-}
 export function drawReadAnswer(tc: TestCase): ReadAnswer {
   switch (tc.draw(gs.integers({ minValue: 0, maxValue: 1 }))) {
     case 0: {
@@ -1182,8 +1163,6 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   MutationRecord: drawMutationRecord,
   Checkpoint: drawCheckpoint,
   Manifest: drawManifest,
-  ChangeRequest: drawChangeRequest,
-  ChangePage: drawChangePage,
   ReadAnswer: drawReadAnswer,
   Token: drawToken,
   AuthorRequest: drawAuthorRequest,
@@ -1252,8 +1231,6 @@ export const OPERATIONS: {
   "doc.baseRead": (tc) => [tc.draw(TEXT), tc.draw(TEXT)],
   "doc.commit": (tc) => [drawDocCommit(tc)],
   "merge.manifestRead": (tc) => [drawFieldRef(tc)],
-  "merge.changeCursor": (tc) => [drawFieldRef(tc)],
-  "merge.changeList": (tc) => [drawChangeRequest(tc)],
   "merge.valueRead": (tc) => [
     drawFieldRef(tc),
     Array.from({ length: tc.draw(COUNT) }, () => drawMergeOp(tc)),

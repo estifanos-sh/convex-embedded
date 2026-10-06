@@ -32,7 +32,6 @@ use crate::types::{
 mod author;
 mod batch;
 mod blob;
-mod change;
 mod core;
 pub(crate) mod cursor;
 mod dirty;
@@ -68,7 +67,6 @@ pub use views::{
     FieldAt,
 };
 
-use change::MergeChangeField;
 #[cfg(not(target_arch = "wasm32"))]
 use lease::owner_lease;
 use result::{result_disclosed_rows, result_paths_encode};
@@ -248,27 +246,10 @@ pub struct EmbeddedStore {
     /// visible to the rest of the transaction and stay if it commits; a rollback removes exactly
     /// them, so the cache only ever describes durable versions.
     hydrated_field_staged: Guarded<Vec<crate::field::HydratedFieldKey>>,
-    /// The last change baseline derived, by field and version: a reader pages through one
-    /// baseline in several reads, and deriving it once per page would cost the whole field each
-    /// time.
-    change_baseline_cache: Guarded<Option<(ChangeBaselineKey, Arc<[merge::change::ChangeItem]>)>>,
-    /// Whether each field's journal holds a baseline, as the last scan of its retained versions
-    /// found it. Every commit asks; scanning the window each time would charge a keystroke the
-    /// window's length. An entry is dropped when the window is cut or a baseline is written.
-    change_baseline_active: Guarded<FxHashMap<(String, String, String), bool>>,
     candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
     /// The last commit's wake: the step's budget in frames, or 0.
     maintenance_due: std::sync::atomic::AtomicU64,
     closed: AtomicBool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ChangeBaselineKey {
-    table: String,
-    row_id: String,
-    field: String,
-    kind: crate::types::MergeFieldKind,
-    version: i64,
 }
 
 fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<String, StorageError> {

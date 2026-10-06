@@ -363,19 +363,14 @@ const textScalar = <S>(input: unknown): TextScalar<S> => {
   return Object.freeze({ id: scalarId<S>(object.id), value: string(object.value, "text") });
 };
 const textMark = <S>(input: unknown): TextMark<S> => mapEntry<S>(input);
-// The journal records a run's text and scalars; a materialized read also carries its marks.
-const changedText = <S>(input: unknown): Omit<TextRun<S>, "marks"> => {
+const textRun = <S>(input: unknown): TextRun<S> => {
   const object = fields(input, "text run");
   return Object.freeze({
     text: string(object.text, "text"),
     scalars: list(scalarRun<S>, "scalar runs")(object.scalars),
+    marks: list(textMark<S>, "text marks")(object.marks),
   });
 };
-const textRun = <S>(input: unknown): TextRun<S> =>
-  Object.freeze({
-    ...changedText<S>(input),
-    marks: list(textMark<S>, "text marks")(fields(input, "text run").marks),
-  });
 
 const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Result<S, K, M>> } } => {
   const position = { "position.capture": (id: unknown) => decodeIdentity<S, never>(id) };
