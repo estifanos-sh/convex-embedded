@@ -15,6 +15,7 @@ from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 from tool.mutation.catalog import Catalog
 from tool.mutation.copy import Copy
+from tool.mutation.equivalents import Equivalents
 from tool.mutation.judge import Judge
 from tool.mutation.mutant import Mutant
 from tool.mutation.scope import Scope
@@ -88,7 +89,9 @@ def test_a_mutant_rewrites_its_bytes_and_is_named_as_cargo_mutants_names_one() -
 def _checkout(tmp_path: Path, source: str) -> Workspace:
     """Make a checkout holding `source` as the package's one source, beside this one's rules."""
     real = Workspace.open().root
-    (tmp_path / ".ast-grep").symlink_to(real / ".ast-grep")
+    (tmp_path / ".ast-grep").mkdir()
+    for rules in ("mutants.yml", "mutants"):
+        (tmp_path / ".ast-grep" / rules).symlink_to(real / ".ast-grep" / rules)
     (tmp_path / "node_modules").symlink_to(real / "node_modules")
     path = tmp_path / SOURCE
     path.parent.mkdir(parents=True)
@@ -119,6 +122,56 @@ def test_nested_expressions_starting_at_one_column_name_distinct_mutants(tmp_pat
     swaps = [mutant.until for mutant in every if mutant.what == "replace && with ||"]
     assert sorted(swaps) == [(1, 19), (1, 24)]
     assert len({mutant.name for mutant in every}) == len(every)
+
+
+def test_a_listed_equivalent_is_named_by_its_line_text_wherever_the_line_moves(
+    tmp_path: Path,
+) -> None:
+    workspace = _checkout(tmp_path, "const one = a < b;\nconst two = a < b && c < d;\n")
+    (tmp_path / Equivalents.PATH).write_text(
+        "[[equivalent]]\n"
+        f'file = "{SOURCE}"\n'
+        'rule = "lt-le"\n'
+        'line = "const two = a < b && c < d;"\n'
+        'match = "c < d"\n'
+        'reason = "c is never d"\n',
+    )
+    equivalents = Equivalents.open(workspace)
+    catalog = Catalog(workspace, Shell(tmp_path))
+    for prefix in ("", "// a line above moves it\n"):
+        source = tmp_path / SOURCE
+        source.write_text(prefix + source.read_text().removeprefix("// a line above moves it\n"))
+        listed = [
+            mutant
+            for mutant in catalog.list(Scope.whole([SOURCE]))
+            if equivalents.reason(mutant, source.read_bytes()) is not None
+        ]
+        assert [(mutant.rule, mutant.line - prefix.count("\n")) for mutant in listed] == [
+            ("lt-le", 2),
+        ]
+    typescript = Typescript(workspace, Shell(tmp_path), Output())
+    every = catalog.list(Scope.whole([SOURCE]))
+    named = typescript.equivalent(every)
+    assert list(named.values()) == ["c is never d"]
+    scoring = typescript.settle(tuple(m for m in every if m.name not in named), [], named)
+    assert set(named) <= set(scoring.scored)
+    assert not set(named) & set(scoring.missed)
+    report = tmp_path / Typescript.REPORT
+    assert (report / "equivalent.txt").read_text() == "".join(
+        f"{name}: {reason}\n" for name, reason in named.items()
+    )
+
+
+def test_an_entry_naming_no_mutant_is_said(tmp_path: Path) -> None:
+    workspace = _checkout(tmp_path, "const one = a < b;\n")
+    (tmp_path / Equivalents.PATH).write_text(
+        f'[[equivalent]]\nfile = "{SOURCE}"\nrule = "lt-le"\nline = "gone"\nreason = "r"\n',
+    )
+    said = tmp_path / "said.log"
+    typescript = Typescript(workspace, Shell(tmp_path, log=said), Output())
+    every = Catalog(workspace, Shell(tmp_path)).list(Scope.whole([SOURCE]))
+    assert typescript.equivalent(every) == {}
+    assert "no lt-le mutant" in said.read_text()
 
 
 def test_a_copy_rewrites_only_itself_and_links_what_it_never_mutates(tmp_path: Path) -> None:

@@ -19,6 +19,7 @@ class Mutant:
     replacement: str
     what: str
     until: tuple[int, int] = (0, 0)
+    rule: str = ""
 
     @property
     def name(self) -> str:
@@ -45,7 +46,8 @@ class Mutant:
         if not all(isinstance(value, int) for value in (begin, end, line, column, last, after)):
             return None
         until = (last + 1, after + 1)
-        return cls(path, line + 1, column + 1, begin, end, replacement, what, until)
+        rule = str(match.get("ruleId") or "")
+        return cls(path, line + 1, column + 1, begin, end, replacement, what, until, rule)
 
     def apply(self, source: bytes) -> bytes:
         """Return `source` with this mutant's bytes replaced."""

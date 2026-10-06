@@ -13,6 +13,7 @@ from tool.core.table import Table
 from tool.core.tree import Tree
 from tool.mutation.catalog import Catalog
 from tool.mutation.copy import Copy
+from tool.mutation.equivalents import Equivalents
 from tool.mutation.importers import Importers
 from tool.mutation.judge import Judge
 from tool.suite.vitest import Vitest
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from tool.core.output import Output
     from tool.core.shell import Shell
     from tool.core.workspace import Workspace
+    from tool.mutation.equivalents import Equivalence
     from tool.mutation.mutant import Mutant
     from tool.mutation.scope import Scope
 
@@ -83,6 +85,10 @@ class Typescript:
         if not mutants:
             self.shell.say("No TypeScript mutants in scope.")
             return None
+        equivalent = self.equivalent(mutants)
+        mutants = tuple(mutant for mutant in mutants if mutant.name not in equivalent)
+        if not mutants:
+            return self.settle((), [], equivalent)
         if missed is not None and not missed:
             self.shell.say("The last TypeScript mutants run missed none; nothing to re-score.")
             return Scoring((), ())
@@ -112,7 +118,30 @@ class Typescript:
         finally:
             for copy in copies:
                 copy.close()
-        return self.settle(mutants, passes)
+        return self.settle(mutants, passes, equivalent)
+
+    def equivalent(self, mutants: tuple[Mutant, ...]) -> dict[str, str]:
+        """Name each mutant `Equivalents` lists, with its reason; say which entries name none."""
+        equivalents = Equivalents.open(self.workspace)
+        sources = {
+            path: (self.workspace.root / path).read_bytes() for path in {m.path for m in mutants}
+        }
+        named: dict[str, str] = {}
+        used: set[Equivalence] = set()
+        for mutant in mutants:
+            entry = equivalents.reason(mutant, sources[mutant.path])
+            if entry is not None:
+                named[mutant.name] = entry.reason
+                used.add(entry)
+        unused = [
+            entry for entry in equivalents.entries if entry.file in sources and entry not in used
+        ]
+        for entry in unused:
+            self.shell.say(
+                f"{Equivalents.PATH}: no {entry.rule} mutant of {entry.file} on `{entry.line}`; "
+                "drop the entry or name the line as it now reads.",
+            )
+        return named
 
     def build(self, lanes: set[str]) -> None:
         """Build what the judging lanes load, as `tool validate` builds it before them.
@@ -226,8 +255,17 @@ class Typescript:
                     verdicts[verdict].append(name)
         return {verdict: sorted(names) for verdict, names in verdicts.items()}
 
-    def settle(self, mutants: tuple[Mutant, ...], passes: list[dict[str, list[str]]]) -> Scoring:
-        """Write the verdicts, show each pass's counts, and answer what every pass missed."""
+    def settle(
+        self,
+        mutants: tuple[Mutant, ...],
+        passes: list[dict[str, list[str]]],
+        equivalent: dict[str, str] | None = None,
+    ) -> Scoring:
+        """Write the verdicts, show each pass's counts, and answer what every pass missed.
+
+        A listed equivalent mutant was never judged: it is shown with its reason and never missed.
+        """
+        equivalent = equivalent or {}
         final = {
             verdict: sorted({name for judged in passes for name in judged[verdict]})
             for verdict in Judge.VERDICTS
@@ -237,11 +275,21 @@ class Typescript:
         final["missed"] = sorted(mutant.name for mutant in mutants if mutant.name not in settled)
         for verdict, names in final.items():
             (self.report / f"{verdict}.txt").write_text("".join(f"{name}\n" for name in names))
-        scored = tuple(mutant.name for mutant in mutants)
-        (self.report / "report.json").write_text(
-            json.dumps({"scored": scored, "passes": passes, **final}, indent=1) + "\n",
+        (self.report / "equivalent.txt").write_text(
+            "".join(f"{name}: {reason}\n" for name, reason in sorted(equivalent.items())),
         )
-        self.output.table(self.table(passes))
+        scored = tuple(mutant.name for mutant in mutants) + tuple(sorted(equivalent))
+        (self.report / "report.json").write_text(
+            json.dumps(
+                {"scored": scored, "passes": passes, **final, "equivalent": equivalent},
+                indent=1,
+            )
+            + "\n",
+        )
+        if passes:
+            self.output.table(self.table(passes))
+        for name, reason in sorted(equivalent.items()):
+            self.output.result(f"  equivalent  {name}: {reason}")
         for name in final["timeout"]:
             self.output.result(f"  timeout  {name}")
         for name in final["missed"]:

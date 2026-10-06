@@ -1,0 +1,71 @@
+# TypeScript mutants no test can catch, because the program each makes behaves as the source does.
+# `tool mutants --ts` judges none of them and shows each with its reason. An entry names its
+# mutant by file, rule and the trimmed text of the line it starts on (with `match`, the matched
+# text, when that line holds more than one match of the rule), never by line number. A mutant in
+# code no input reaches is not an entry: that code is deleted.
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "number-up"
+line = "private cleared = 0;"
+reason = "a slot is stale exactly when its clear count differs from the cache's; the count's start is never read otherwise"
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "number-down"
+line = "private cleared = 0;"
+reason = "a slot is stale exactly when its clear count differs from the cache's; the count's start is never read otherwise"
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "number-up"
+line = "this.cleared += 1;"
+reason = "any step keeps every count a clear leaves behind different from the new one"
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "plus-minus"
+line = "this.epochs.set(table, this.epoch(table) + 1);"
+reason = "epochs are only compared for equality, and stepping down moves them apart as stepping up does"
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "number-up"
+line = "this.epochs.set(table, this.epoch(table) + 1);"
+reason = "epochs are only compared for equality, and a step of two moves them apart as a step of one does"
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "number-up"
+line = "return this.epochs.get(table) ?? 0;"
+reason = "a table's first epoch is only compared with later reads of the same default"
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "number-down"
+line = "return this.epochs.get(table) ?? 0;"
+reason = "a table's first epoch is only compared with later reads of the same default"
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "eq-ne"
+line = 'let key = ReadCache.scan(spec) + (spec.order === "asc" ? "a" : "d");'
+reason = "swapping the two order tags maps keys one to one, so reads still share a key exactly when they agree"
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "eq-ne"
+line = 'return value === null ? "z" : "p";'
+reason = "swapping the null and placeholder tags maps keys one to one, so values still key apart"
+
+[[equivalent]]
+file = "packages/embedded/src/storage/cache.ts"
+rule = "ternary-then"
+line = "...(window ? { window } : {}),"
+reason = "an entry holding `window: undefined` reads as one with no window everywhere it is read"
+
+[[equivalent]]
+file = "packages/embedded/src/browser/recovery.ts"
+rule = "false-true"
+line = "private changedSince = false;"
+reason = "a run clears it before every idle wake, the only place it is read"
