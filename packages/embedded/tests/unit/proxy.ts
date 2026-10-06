@@ -1,3 +1,5 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 
 import type { ConnectionFrame } from "../../src/runtime/connection";
@@ -6,6 +8,7 @@ import { WorkerRunner, type WorkerRunnerInit } from "../../src/browser/proxy";
 import type { EmbeddedWorker, WorkerRequest } from "../../src/browser/protocol";
 import { BundleIdentity } from "../../src/browser/identity";
 import { Program } from "../../src/browser/program";
+import { settings } from "../testkit/merge/history";
 import { commitSpan, until } from "../testkit/runtime";
 import { locks as pageLocks, type PageLocks } from "../testkit/browser/locks";
 
@@ -280,12 +283,7 @@ describe("worker runner death surfacing", () => {
         }
       },
     });
-    const runner = new WorkerRunner(
-      { bundle, requestTimeoutMs: 100 },
-      undefined,
-      { navigator: { locks } },
-      () => worker,
-    );
+    const runner = new WorkerRunner({ bundle }, undefined, { navigator: { locks } }, () => worker);
     const frames: ConnectionFrame[] = [];
     runner.connection.subscribe((frame) => frames.push(frame));
     const opened = runner.open();
@@ -294,6 +292,10 @@ describe("worker runner death surfacing", () => {
     await opened;
     await until(() => worker.requests.some((request) => request.op === "owner"));
     expect(held).toBe(true);
+    const owner = worker.requests.find((request) => request.op === "owner");
+    worker.emit("message", {
+      data: { error: { message: "owner refused", name: "Error" }, id: owner?.id, op: "result" },
+    });
 
     await until(() => worker.terminated);
 
@@ -372,11 +374,11 @@ describe("worker runner death surfacing", () => {
     await expect(opened).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
   });
 
-  test("uses the dedicated initialization timeout instead of the ordinary request timeout", async () => {
+  test("an init that makes no progress for its interval ends its worker", async () => {
     vi.useFakeTimers();
     try {
       const worker = fakeWorker();
-      const { opened } = runnerOver(worker, { initTimeoutMs: 40, requestTimeoutMs: 5 });
+      const { opened } = runnerOver(worker, { initTimeoutMs: 40 });
       const refused = expect(opened).rejects.toMatchObject({ code: "EMBEDDED_RUNTIME" });
 
       await vi.advanceTimersByTimeAsync(39);
@@ -414,47 +416,61 @@ describe("worker runner death surfacing", () => {
     }
   });
 
-  test("does not refresh ordinary request timeouts from runtime progress", async () => {
-    vi.useFakeTimers();
-    try {
-      const worker = fakeWorker();
-      const { opened, runner } = runnerOver(worker, { initTimeoutMs: 1_000, requestTimeoutMs: 50 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(worker.requests).toHaveLength(1);
-      worker.emit("message", {
-        data: { id: worker.requests[0]?.id, op: "result" },
-      });
-      await opened;
-
-      const read = runner.identity.read();
-      const rejected = expect(read).rejects.toThrow(
-        expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      expect(worker.requests).toHaveLength(2);
-      await vi.advanceTimersByTimeAsync(49);
-      worker.emit("message", {
-        data: { frame: { local: { status: "starting" } }, op: "connection" },
-      });
-      await vi.advanceTimersByTimeAsync(1);
-
-      await rejected;
-      expect(worker.terminated).toBe(false);
-      runner.terminate();
-    } finally {
-      vi.useRealTimers();
-    }
+  /**
+   * Law: a request settles by its answer or by its worker's end, never by how long it took. A
+   * read answered after a drawn delay resolves; one whose worker errors first rejects with the
+   * error, and a mutation the worker accepted rejects as indeterminate, since it may have run.
+   */
+  test("a request settles by its answer or its worker's end, however long it takes", async () => {
+    await hegel.testAsync(async (tc) => {
+      vi.useFakeTimers();
+      try {
+        const delay =
+          tc.draw(gs.sampledFrom([0, 1_000, 31_000, 301_000, 3_600_000, 86_400_000])) +
+          tc.draw(gs.integers({ minValue: 0, maxValue: 1_000 }));
+        const ending = tc.draw(gs.sampledFrom(["answer", "error"] as const));
+        const write = tc.draw(gs.booleans());
+        const worker = fakeWorker();
+        const { opened, runner } = runnerOver(worker, { initTimeoutMs: 1_000 });
+        await vi.advanceTimersByTimeAsync(0);
+        worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
+        await opened;
+        const sent = worker.requests.length;
+        const call = write ? runner.mutation("messages:send", {}) : runner.identity.read();
+        const outcome = call.then(
+          (value) => ({ settled: "resolved" as const, value }),
+          (error: unknown) => ({ settled: "rejected" as const, error }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        const request = worker.requests[sent];
+        if (write)
+          worker.emit("message", { data: { id: request?.id, mutationId: "m", op: "accepted" } });
+        await vi.advanceTimersByTimeAsync(delay);
+        expect(worker.terminated).toBe(false);
+        if (ending === "answer") {
+          worker.emit("message", { data: { id: request?.id, op: "result", result: "done" } });
+          expect(await outcome).toEqual({ settled: "resolved", value: "done" });
+        } else {
+          worker.emit("error", { message: "worker failed", type: "error" });
+          const settled = await outcome;
+          expect(settled.settled).toBe("rejected");
+          expect(settled).toMatchObject({
+            error: { code: write ? "EMBEDDED_COMMIT_INDETERMINATE" : "EMBEDDED_RUNTIME" },
+          });
+        }
+        runner.terminate();
+      } finally {
+        vi.useRealTimers();
+      }
+    }, settings(20));
   });
 
-  test("requests in flight hold one timeout timer, at 10 and at 100", async () => {
+  test("requests in flight arm no timer, at 10 and at 100", async () => {
     vi.useFakeTimers();
     try {
       const armed = async (count: number): Promise<number> => {
         const worker = fakeWorker();
-        const { opened, runner } = runnerOver(worker, {
-          initTimeoutMs: 1_000,
-          requestTimeoutMs: 50,
-        });
+        const { opened, runner } = runnerOver(worker, { initTimeoutMs: 1_000 });
         await vi.advanceTimersByTimeAsync(0);
         worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
         await opened;
@@ -470,9 +486,8 @@ describe("worker runner death surfacing", () => {
         runner.terminate();
         return timers;
       };
-      const small = await armed(10);
-      expect(small).toBeLessThanOrEqual(1);
-      expect(await armed(100)).toBe(small);
+      expect(await armed(10)).toBe(0);
+      expect(await armed(100)).toBe(0);
     } finally {
       vi.useRealTimers();
     }

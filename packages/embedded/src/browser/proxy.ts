@@ -43,7 +43,6 @@ export interface WorkerRunnerInit {
   bundle: BundleIdentity;
   initTimeoutMs?: number;
   remote?: ConvexEmbeddedRemoteOptions;
-  requestTimeoutMs?: number;
 }
 
 /** The Web Locks manager as the page requests its storage-owner lock: at once, or queued. */
@@ -88,13 +87,16 @@ interface PendingRequest {
   accepted: boolean;
   onAccepted: ((this: void, mutationId: string) => void) | undefined;
   reject(error: unknown): void;
-  /** When the request times out, by {@link getTimerTime}; the one watchdog timer enforces it. */
+  /**
+   * When an init without progress ends its worker, by {@link getTimerTime}: the hang guard of a
+   * worker that never opens, which the one watchdog timer enforces. No other request has one: it
+   * settles by its answer or by its worker's end.
+   */
   deadline: number | undefined;
   link: Link;
   request: WorkerRequest;
   resolve(value: unknown): void;
   timeoutMs: number | undefined;
-  timeoutPolicy: "fatal" | "reject" | undefined;
 }
 
 interface Watch {
@@ -116,9 +118,7 @@ type Frame = WorkerRequest extends infer R
     : never
   : never;
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_INIT_TIMEOUT_MS = 15_000;
-const ACCEPTED_RESULT_TIMEOUT_MS = 300_000;
 const CLOSE_TIMEOUT_MS = 1_000;
 const OFFLINE_HINT_PROBE_MS = 5_000;
 const OFFLINE_HINT_RELEASE_MS = 60_000;
@@ -151,7 +151,6 @@ export class WorkerRunner implements EmbeddedRunner {
   private networkOnline: boolean | undefined;
   private memory = false;
   private readonly initTimeoutMs: number;
-  private readonly requestTimeoutMs: number;
   private readonly pending = new Map<number, PendingRequest>();
   /**
    * One timer for every pending request's deadline, armed for the earliest: a request settles
@@ -201,8 +200,7 @@ export class WorkerRunner implements EmbeddedRunner {
       this.started = source();
     } catch {}
     this.compiled = compile?.().catch(() => undefined);
-    this.requestTimeoutMs = init.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    this.initTimeoutMs = init.initTimeoutMs ?? init.requestTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
+    this.initTimeoutMs = init.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
     const suspend = () => this.suspend();
     const resume = () => void this.resume();
     this.listeners.set("freeze", suspend);
@@ -278,8 +276,9 @@ export class WorkerRunner implements EmbeddedRunner {
 
   /**
    * One port call, answered by the leader's runner. The frame around the result crossed the
-   * worker boundary typed by this build; the value inside is the port's own. A mutation that
-   * timed out is not rejected but fatal: the worker may have run it.
+   * worker boundary typed by this build; the value inside is the port's own. It settles by its
+   * answer or by its worker's end, however long it takes; a mutation the worker accepted settles
+   * indeterminate when the worker ends, since the worker may have run it.
    */
   async invoke<P extends RunnerPath>(
     path: P,
@@ -288,15 +287,7 @@ export class WorkerRunner implements EmbeddedRunner {
   ): Promise<RunnerCall<P>["result"]> {
     const link = this.current();
     await link.ready;
-    const result = await this.request(
-      link,
-      { args, op: "call", path },
-      {
-        onAccepted,
-        timeoutMs: this.requestTimeoutMs,
-        timeoutPolicy: path === "mutation" ? undefined : "reject",
-      },
-    );
+    const result = await this.request(link, { args, op: "call", path }, { onAccepted });
     return result as RunnerCall<P>["result"];
   }
 
@@ -705,7 +696,7 @@ export class WorkerRunner implements EmbeddedRunner {
   }
 
   private send(link: Link, frame: Frame): Promise<unknown> {
-    return this.request(link, frame, { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" });
+    return this.request(link, frame, {});
   }
 
   private request(
@@ -714,7 +705,6 @@ export class WorkerRunner implements EmbeddedRunner {
     options: {
       onAccepted?(this: void, mutationId: string): void;
       timeoutMs?: number;
-      timeoutPolicy?: "fatal" | "reject";
     },
   ): Promise<unknown> {
     if (link.ended) return Promise.reject(link.ended);
@@ -729,7 +719,6 @@ export class WorkerRunner implements EmbeddedRunner {
         request,
         resolve,
         timeoutMs: options.timeoutMs,
-        timeoutPolicy: options.timeoutPolicy,
       };
       this.pending.set(request.id, pending);
       if (options.timeoutMs !== undefined) this.expireAfter(pending, options.timeoutMs);
@@ -755,11 +744,11 @@ export class WorkerRunner implements EmbeddedRunner {
     this.watchdog = undefined;
     const now = getTimerTime();
     let next: PendingRequest | undefined;
-    for (const [id, pending] of this.pending) {
+    for (const pending of this.pending.values()) {
       if (pending.deadline === undefined) continue;
       if (pending.deadline <= now) {
         pending.deadline = undefined;
-        this.expire(id, pending);
+        this.expire(pending);
       } else if (next === undefined || pending.deadline < (next.deadline ?? Infinity)) {
         next = pending;
       }
@@ -769,25 +758,14 @@ export class WorkerRunner implements EmbeddedRunner {
     }
   }
 
-  private expire(id: number, pending: PendingRequest): void {
-    if (mutation(pending.request) && pending.accepted) {
-      this.rejectAcceptedMutation(id);
-      return;
-    }
-    const { link, request } = pending;
-    const name = request.op === "call" ? request.path : request.op;
-    const timeout = new EmbeddedError(
-      "EMBEDDED_RUNTIME",
-      `ConvexEmbeddedClient worker request "${name}" timed out after ${pending.timeoutMs}ms${request.op === "init" ? " without progress" : ""}.`,
-    );
-    if (pending.timeoutPolicy === "reject" || this.link !== link) {
-      this.pending.delete(id);
-      pending.reject(timeout);
-      return;
-    }
+  /** An init that made no progress for its interval ends its worker: the one hang guard. */
+  private expire(pending: PendingRequest): void {
     this.fail(
-      link,
-      new EmbeddedError("EMBEDDED_RUNTIME", `${timeout.message} Worker was terminated.`),
+      pending.link,
+      new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        `ConvexEmbeddedClient worker request "init" timed out after ${pending.timeoutMs}ms without progress. Worker was terminated.`,
+      ),
     );
   }
 
@@ -907,7 +885,6 @@ export class WorkerRunner implements EmbeddedRunner {
     if (!pending || !mutation(pending.request) || pending.accepted) return;
     pending.accepted = true;
     pending.onAccepted?.(mutationId);
-    this.expireAfter(pending, ACCEPTED_RESULT_TIMEOUT_MS);
   }
 
   /**
@@ -986,17 +963,6 @@ export class WorkerRunner implements EmbeddedRunner {
           ),
         (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
       );
-  }
-
-  private rejectAcceptedMutation(id: number): void {
-    const pending = this.pending.get(id);
-    if (!pending || !mutation(pending.request) || !pending.accepted) return;
-    this.pending.delete(id);
-    pending.reject(
-      new IndeterminateMutationError(
-        `Mutation was accepted but did not return a final result within ${ACCEPTED_RESULT_TIMEOUT_MS}ms.`,
-      ),
-    );
   }
 }
 
