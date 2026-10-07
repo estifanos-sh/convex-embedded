@@ -284,6 +284,46 @@ release. Add a tool name to select part of the graph. For example, run
 
 <!--VITE PLUS END-->
 
+## Principles
+
+Every design question is decided by these, in order; the laws below are their consequences. A
+question one of them answers is decided, not asked: only a new public API shape, a new error code
+no existing one fits, a paid service or credential, or shared infrastructure goes to the owner.
+
+1. Convex is the specification. An application reads and writes plain Convex: queries, mutations,
+   `ctx.db`, pagination, file storage and their errors behave as Convex's do, and where the device
+   must differ (offline) it differs in the one way stated in the law, never by a mode or option.
+2. One clean path. Each behaviour has one implementation and one rule. No arbitrary number, no
+   threshold that switches algorithms, no fallback, no second read path. A bound exists only where
+   something outside us imposes it (a Convex transaction or document limit, an approved protocol
+   law such as 256 commands a group or 65,536 scalars an insertion), and crossing it is a typed
+   refusal (`EMBEDDED_INADMISSIBLE` `limitExceeded`, naming the bound) that writes nothing. Code no
+   product path reaches is deleted, not tested or excused.
+3. Events, never elapsed time. An outcome is decided by causal facts, counts or explicit state:
+   a store ends by a failure event, a request by its answer or its worker's end, a lease by its
+   owner. Timers only schedule retries and wakes whose result does not depend on when they ran.
+   A wait with no event ends when its event comes, however long that is.
+4. Reads are deterministic. Online, an answer is the deployment's copy of what it reads, and
+   loading (`undefined`) until it lands; offline, it is the store, the device's whole truth. A
+   page appears whole, a list is the in-order prefix of loaded pages, and nothing renders a stand-in
+   that later swaps. A field the device holds only as a manifest is waited for online and refused
+   `EMBEDDED_FIELD_PENDING` offline, never read as empty.
+5. No write is lost. A write is applied, or refused with a typed code and kept on its device as a
+   `rejected` revision; it never vanishes, never applies silently partial, and never retries
+   forever. A replay the deployment cannot run (a bound crossed, a group it cannot place) settles
+   with the deployment's own verdict.
+6. Authorization is the application's code. A query discloses exactly what its handler returns
+   and a mutation checks access again; the device holds only what a held query disclosed, and a
+   held query keeps its rows until the application drops it.
+7. Cost is what is touched. Every path costs what it reads, writes or returns times a logarithmic
+   factor, proven by a counted scaling gate over every size it could multiply; a quadratic is a
+   bug fixed red-first.
+8. Typed, tested, measured. Every visible failure is a typed lexicon code; every law is a Hegel
+   property, red before its fix; mutants are caught or listed as true equivalences; size is
+   reported, never gated.
+9. Nothing ships for compatibility before release. A protocol or layout change rotates its
+   contract and the old path is deleted; there are no aliases or translation paths.
+
 ## Lexicon
 
 The naming contract for public APIs, component functions, storage interfaces, and bindings. A
