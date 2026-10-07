@@ -437,7 +437,6 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
             envelope: Arc::new(staged),
-            direct: false,
             result: edit_result,
             answered: None,
             sent_at: 0,

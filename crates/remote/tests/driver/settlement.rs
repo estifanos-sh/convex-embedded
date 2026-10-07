@@ -122,11 +122,9 @@ impl Hosted {
         FunctionResult::Value(Value::try_from(serde_json::json!({ "pages": [] })).unwrap())
     }
 
-    /// The deployment's answer to one replay: the settlement it already recorded for the id, or
-    /// its verdict now. A direct call to the replicated mutation commits only an applied replay:
-    /// any other verdict, and a replay of a settled id, fails the call and records nothing, as the
-    /// mutation's own transaction rolls back; only the push endpoint settles those.
-    fn answer(&mut self, request: &serde_json::Value, direct: bool) -> FunctionResult {
+    /// The deployment's answer to one replay through the push endpoint: the settlement it already
+    /// recorded for the id, or its verdict now.
+    fn answer(&mut self, request: &serde_json::Value) -> FunctionResult {
         let mutation_id = request["mutationId"].as_str().unwrap().to_owned();
         let replica = request["replicaId"].as_str().unwrap().to_owned();
         self.received.push((mutation_id.clone(), replica.clone()));
@@ -136,9 +134,6 @@ impl Hosted {
             }
         }
         if let Some(settled) = self.settled.get(&mutation_id) {
-            if direct {
-                return direct_failure("EMBEDDED_DUPLICATE");
-            }
             return settled.clone();
         }
         let merge = request["merge"].as_array().unwrap();
@@ -157,11 +152,7 @@ impl Hosted {
             .iter()
             .any(|earlier| !self.settled.contains_key(earlier) && !self.unapplied.contains(earlier))
         {
-            return if direct {
-                direct_failure("EMBEDDED_REBASE")
-            } else {
-                rebase_push_result(&mutation_id)
-            };
+            return rebase_push_result(&mutation_id);
         }
         let stranded = depends
             .iter()
@@ -195,9 +186,6 @@ impl Hosted {
             }
         };
         let refused = chained || stranded;
-        if direct && (matches!(verdict, Verdict::Rejected) || refused) {
-            return direct_failure("EMBEDDED_REJECTED");
-        }
         if !matches!(verdict, Verdict::Applied) || refused {
             self.refused.extend(authored);
             self.unapplied.insert(mutation_id.clone());
@@ -211,13 +199,6 @@ impl Hosted {
     fn applied(&self, mutation_id: &str) -> bool {
         self.settled.contains_key(mutation_id) && !self.unapplied.contains(mutation_id)
     }
-}
-
-fn direct_failure(code: &str) -> FunctionResult {
-    FunctionResult::ConvexError(ConvexError {
-        message: format!("{code} failed the replicated mutation"),
-        data: settlement_error(code),
-    })
 }
 
 fn applied(mutation_id: &str, merge: &[serde_json::Value]) -> FunctionResult {
@@ -314,10 +295,8 @@ impl RemoteTransport for Deployment {
                 udf_path,
             } => {
                 let args = serde_json::from_str::<serde_json::Value>(args.get()).unwrap();
-                let direct = args[0].get("embeddedReplay").is_some();
                 let request = args[0]
                     .get("request")
-                    .or_else(|| args[0].get("embeddedReplay"))
                     .filter(|request| request.get("mutationId").is_some());
                 let fault = hosted.faults.pop_front().unwrap_or(Fault::Deliver);
                 if matches!(fault, Fault::LoseRequest) {
@@ -330,7 +309,7 @@ impl RemoteTransport for Deployment {
                     hosted.page(&args[0]["request"])
                 } else {
                     request.map_or(FunctionResult::Value(Value::Null), |request| {
-                        hosted.answer(request, direct)
+                        hosted.answer(request)
                     })
                 };
                 if matches!(fault, Fault::LoseResponse) {

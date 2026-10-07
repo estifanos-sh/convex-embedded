@@ -19,7 +19,6 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
         InflightPush {
             request_id: 0,
             envelope: Arc::new(edit),
-            direct: false,
             result: edit_result,
             answered: None,
             sent_at: 0,
@@ -28,7 +27,6 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
         InflightPush {
             request_id: 0,
             envelope: Arc::new(suffix),
-            direct: false,
             result: suffix_result,
             answered: None,
             sent_at: 0,
@@ -93,7 +91,6 @@ fn a_rejection_drains_the_invalidated_inflight_window_before_dispatching_again()
             InflightPush {
                 request_id: 0,
                 envelope: Arc::new(first),
-                direct: false,
                 result: first_result,
                 answered: None,
                 sent_at: 0,
@@ -102,7 +99,6 @@ fn a_rejection_drains_the_invalidated_inflight_window_before_dispatching_again()
             InflightPush {
                 request_id: 0,
                 envelope: Arc::new(suffix),
-                direct: false,
                 result: suffix_result,
                 answered: None,
                 sent_at: 0,
@@ -171,7 +167,6 @@ fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suf
             InflightPush {
                 request_id: 0,
                 envelope: Arc::new(front),
-                direct: false,
                 result: front_result,
                 answered: None,
                 sent_at: 0,
@@ -180,7 +175,6 @@ fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suf
             InflightPush {
                 request_id: 0,
                 envelope: Arc::new(suffix),
-                direct: false,
                 result: suffix_result,
                 answered: None,
                 sent_at: 0,
@@ -234,7 +228,6 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Arc::new(envelope),
-        direct: false,
         result,
         answered: None,
         sent_at: 0,

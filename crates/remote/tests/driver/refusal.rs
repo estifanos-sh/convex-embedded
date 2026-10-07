@@ -57,14 +57,13 @@ fn commit_seq(index: usize) -> i64 {
     i64::try_from(index).unwrap() + 1
 }
 
-/// What the deployment holds: the replays it settled, and every replay it received, by id and
-/// whether the call was direct.
+/// What the deployment holds: the replays it settled, and every replay it received.
 #[derive(Default)]
 struct Hosted {
     queue: Vec<Drawn>,
     settled: BTreeMap<String, FunctionResult>,
-    /// Every replay received: its id, whether the call was direct, and the actor that sent it.
-    received: Vec<(String, bool, usize)>,
+    /// Every replay received: its id and the actor that sent it.
+    received: Vec<(String, usize)>,
     /// The actor sending now: each restart of the device starts the next.
     actor: usize,
     /// Store writes to fail, armed as a refused replay's settlement is answered.
@@ -75,30 +74,19 @@ struct Hosted {
     version: Option<StateVersion>,
     /// The device's clock, which each message the deployment receives moves by one.
     clock: StepClock,
-    /// When the deployment first received each replay, by id and whether the call was direct.
-    first: BTreeMap<(String, bool), u64>,
 }
 
 impl Hosted {
-    /// `authored` is the mutation's own arguments: the push endpoint's request carries them, and a
-    /// direct call is them, with the replay beside them.
+    /// `authored` is the mutation's own arguments, which the push endpoint's request carries.
     fn answer(
         &mut self,
         request: &serde_json::Value,
         authored: &serde_json::Value,
-        direct: bool,
     ) -> FunctionResult {
         let id = request["mutationId"].as_str().unwrap().to_owned();
-        self.received.push((id.clone(), direct, self.actor));
-        self.first
-            .entry((id.clone(), direct))
-            .or_insert_with(|| remote::RemoteClock::monotonic_ms(&self.clock));
+        self.received.push((id.clone(), self.actor));
         if let Some(settled) = self.settled.get(&id) {
-            return if direct {
-                failure("EMBEDDED_DUPLICATE")
-            } else {
-                settled.clone()
-            };
+            return settled.clone();
         }
         let index = id[1..].parse::<usize>().unwrap();
         let drawn = &self.queue[index];
@@ -110,9 +98,6 @@ impl Hosted {
             );
         }
         if matches!(drawn.kind, Kind::Refused) {
-            if direct {
-                return failure("EMBEDDED_REJECTED");
-            }
             let refused = rejected_push_result(&id, "EMBEDDED_REJECTED");
             if let Some(arm) = self.arms.remove(&id) {
                 self.faults
@@ -147,13 +132,6 @@ impl Hosted {
     }
 }
 
-fn failure(code: &str) -> FunctionResult {
-    FunctionResult::ConvexError(ConvexError {
-        message: format!("{code} failed the replicated mutation"),
-        data: settlement_error(code),
-    })
-}
-
 struct Deployment {
     hosted: Arc<Mutex<Hosted>>,
 }
@@ -179,18 +157,12 @@ impl RemoteTransport for Deployment {
         } = message
         {
             let args = serde_json::from_str::<serde_json::Value>(args.get()).unwrap();
-            let direct = args[0].get("embeddedReplay").is_some();
             let request = args[0]
                 .get("request")
-                .or_else(|| args[0].get("embeddedReplay"))
                 .filter(|request| request.get("mutationId").is_some());
-            let authored = if direct {
-                &args[0]
-            } else {
-                &args[0]["request"]["args"]
-            };
+            let authored = &args[0]["request"]["args"];
             let result = request.map_or(FunctionResult::Value(Value::Null), |request| {
-                hosted.answer(request, authored, direct)
+                hosted.answer(request, authored)
             });
             let start = hosted.version.unwrap_or_else(StateVersion::initial);
             let end = StateVersion {
@@ -322,25 +294,6 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
             let tick = crate::task::block_on(driver.ready(false, || false)).unwrap();
             for settlement in tick.settlements {
                 let code = settlement.outcome.code();
-                let deployment = hosted
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let first = |direct| {
-                    deployment
-                        .first
-                        .get(&(settlement.mutation_id.clone(), direct))
-                };
-                if let (Some(direct), Some(push)) = (first(true), first(false)) {
-                    // A replay sent again through the push endpoint was in flight from its first
-                    // call: its hosted time spans both.
-                    assert!(
-                        settlement.hosted_ms > push - direct,
-                        "{} took {} ms hosted, sent at {direct} and again at {push}",
-                        settlement.mutation_id,
-                        settlement.hosted_ms
-                    );
-                }
-                drop(deployment);
                 assert!(
                     settled
                         .insert(settlement.mutation_id.clone(), code)
@@ -367,20 +320,19 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
             let calls = hosted
                 .received
                 .iter()
-                .filter(|(received, _, _)| *received == id)
-                .map(|(_, direct, _)| *direct)
-                .collect::<Vec<_>>();
-            // A replay refused on its own runs is sent and retried; one naming a row whose insert
-            // never applied is settled without being sent.
-            let cascaded = queue[index]
-                .names
-                .is_some_and(|named| codes[named].is_some());
-            let sent = match code {
-                None => vec![true],
-                Some(_) if !cascaded => vec![true, false],
-                Some(_) => Vec::new(),
-            };
-            assert_eq!(calls, sent, "{id} of {queue:?} went out as {calls:?}");
+                .filter(|(received, _)| *received == id)
+                .count();
+            // A replay is sent once through the push endpoint, which settles it whatever its
+            // outcome; one naming a row whose insert never applied is settled without being sent.
+            let cascaded = code.is_some()
+                && queue[index]
+                    .names
+                    .is_some_and(|named| codes[named].is_some());
+            assert_eq!(
+                calls,
+                usize::from(!cascaded),
+                "{id} of {queue:?} went out {calls} times"
+            );
         }
     })
     .settings(
@@ -471,35 +423,22 @@ fn draw_arms(tc: &hegel::TestCase, queue: &[Drawn]) -> BTreeMap<String, Vec<Stor
     arms
 }
 
-/// Each actor sent each replay at most once, direct and then through the push endpoint only when
-/// the direct call failed, and a replay the deployment applies went out direct first.
+/// Each actor sent each replay at most once, through the push endpoint.
 fn sent_once_per_actor(queue: &[Drawn], hosted: &Mutex<Hosted>, actors: usize) {
     let hosted = hosted
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for (index, code) in expected(queue).into_iter().enumerate() {
+    for index in 0..queue.len() {
         let id = Drawn::id(index);
-        let calls = hosted
-            .received
-            .iter()
-            .filter(|(received, _, _)| *received == id)
-            .collect::<Vec<_>>();
         for actor in 0..actors {
-            let sent = calls
+            let sent = hosted
+                .received
                 .iter()
-                .filter(|(_, _, by)| *by == actor)
-                .map(|(_, direct, _)| *direct)
-                .collect::<Vec<_>>();
+                .filter(|(received, by)| *received == id && *by == actor)
+                .count();
             assert!(
-                sent.is_empty() || sent == [true] || sent == [true, false],
-                "actor {actor} sent {id} of {queue:?} as {sent:?}"
-            );
-        }
-        if code != Some("EMBEDDED_REJECTED") {
-            assert_eq!(
-                calls.first().map(|(_, direct, _)| *direct),
-                Some(true),
-                "{id} of {queue:?}"
+                sent <= 1,
+                "actor {actor} sent {id} of {queue:?} {sent} times"
             );
         }
     }

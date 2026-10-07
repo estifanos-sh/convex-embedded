@@ -577,7 +577,6 @@ fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lane() {
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
             envelope: Arc::new(staged),
-            direct: false,
             result: edit_result,
             answered: None,
             sent_at: 0,
@@ -632,7 +631,6 @@ fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_push_lane
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
             envelope: Arc::new(staged),
-            direct: false,
             result: edit_result,
             answered: None,
             sent_at: 0,
@@ -700,7 +698,6 @@ fn every_rebase_of_an_envelope_waits_and_it_lands_once_the_deployment_applies_it
                 driver.pushes.inflight.push_back(InflightPush {
                     request_id: 0,
                     envelope: Arc::new(staged),
-                    direct: false,
                     result,
                     answered: None,
                     sent_at: 0,
@@ -757,7 +754,6 @@ fn retained_replay_pauses_the_remote_write_lane() {
     driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Arc::new(envelope),
-        direct: false,
         result,
         answered: None,
         sent_at: 0,

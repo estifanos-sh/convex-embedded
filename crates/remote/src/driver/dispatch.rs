@@ -113,10 +113,6 @@ impl ReplayLane {
 
 pub struct InflightPush {
     pub envelope: Arc<PushEnvelope>,
-    /// Sent straight to the replicated mutation, which replays and settles it in one hosted call.
-    /// A direct call that fails rolled its replay back and settled nothing; the push endpoint then
-    /// replays it again under a call that survives the failure and settles it.
-    pub direct: bool,
     pub request_id: SessionRequestSeqNumber,
     pub result: oneshot::Receiver<FunctionResult>,
     /// The deployment's answer, held when writing its settlement failed: the next turn writes it
@@ -205,21 +201,6 @@ impl PushLane {
         inflight: &InflightPush,
         result: &FunctionResult,
     ) -> RemoteResult<()> {
-        if inflight.direct && !matches!(result, FunctionResult::Value(_)) {
-            // Re-send a failed direct replay through the push endpoint, which settles the
-            // failure. It keeps its place at the window's front and its original dispatch time.
-            let resent = send(
-                session,
-                Arc::clone(&inflight.envelope),
-                false,
-                inflight.consumed_seq,
-            )?;
-            self.inflight.push_front(InflightPush {
-                sent_at: inflight.sent_at,
-                ..resent
-            });
-            return Ok(());
-        }
         let settled_at = session.clock.monotonic_ms();
         let hosted_ms = settled_at.saturating_sub(inflight.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
@@ -420,7 +401,7 @@ impl PushLane {
                 .read(move |store| prepare_envelope(store, envelope))?
             {
                 Prepared::Ready(envelope) => {
-                    let sent = send(session, Arc::new(envelope), true, consumed_seq)?;
+                    let sent = send(session, Arc::new(envelope), consumed_seq)?;
                     self.inflight.push_back(sent);
                     tick.push_attempted += 1;
                     continue;
@@ -820,27 +801,19 @@ pub fn mutation_push_response(
     }
 }
 
-/// Put one envelope on the wire: straight to its replicated mutation, or through the push
-/// endpoint that settles a failed direct call.
+/// Put one envelope on the wire, through the push endpoint: it replays the mutation and settles
+/// it in one hosted call, its failure included, which rolls the replay back and settles there.
 fn send(
     session: &mut Session,
     envelope: Arc<PushEnvelope>,
-    direct: bool,
     consumed_seq: i64,
 ) -> RemoteResult<InflightPush> {
     let replica = session.replica()?;
-    let (path, args) = if direct {
-        envelope.direct_args(&replica, consumed_seq)?
-    } else {
-        (
-            protocol::push_function()?.into_udf_path(),
-            envelope.args(&replica, consumed_seq)?,
-        )
-    };
+    let path = protocol::push_function()?.into_udf_path();
+    let args = envelope.args(&replica, consumed_seq)?;
     let (request_id, result) = session.base.mutation_with_request_id(path, args);
     Ok(InflightPush {
         envelope,
-        direct,
         request_id,
         result,
         answered: None,

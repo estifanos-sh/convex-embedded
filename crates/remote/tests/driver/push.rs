@@ -152,88 +152,65 @@ fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
     });
 }
 
-/// A replay goes straight to its replicated mutation, which settles it in one hosted call. When
-/// that call fails it settled nothing, so the same envelope is re-sent through the push endpoint,
-/// whose call survives the failure and settles it; the hosted round trip spans both.
+/// A replay takes one path: the push endpoint, which replays the mutation and settles it in one
+/// hosted call, its failure included. Whether the handler applies or throws, the envelope is sent
+/// once and settles from that one answer.
 #[test]
-fn a_direct_replay_that_fails_is_settled_through_the_push_endpoint() {
-    crate::task::block_on(async move {
-        let store = test_store("remote-direct-replay-fallback.db");
-        storage::testkit::envelope_write(
-            &store,
-            "settled",
-            1,
-            &replay_envelope_json("settled", 1),
-            1,
-        )
-        .unwrap();
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            auto_respond_to_mutations: true,
-            mutation_settlements: VecDeque::from([
-                FunctionResult::ConvexError(remote::sync::ConvexError {
-                    message: "witness moved".to_owned(),
-                    data: Value::Null,
-                }),
-                applied_push_result("settled"),
-            ]),
-            ..TransportTrace::default()
-        }));
-        let clock = StepClock::default();
-        let mut driver = RemoteDriver::open(
-            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            NativeStore::new(store),
-            TraceTransport {
-                trace: Arc::clone(&trace),
-            },
-            clock.clone(),
-            remote::testkit::Unreachable,
-        );
-        driver.session.connected = true;
-        let pushed = driver.ready(false, || false).await.unwrap();
-        assert_eq!(pushed.push_attempted, 1);
-        clock.advance(40);
+fn a_replay_is_sent_once_through_the_push_endpoint_whatever_its_outcome() {
+    for applied in [true, false] {
+        crate::task::block_on(async move {
+            let store = test_store(&format!("remote-replay-one-path-{applied}.db"));
+            storage::testkit::envelope_write(
+                &store,
+                "settled",
+                1,
+                &replay_envelope_json("settled", 1),
+                1,
+            )
+            .unwrap();
+            let settlement = if applied {
+                applied_push_result("settled")
+            } else {
+                rejected_push_result("settled", "EMBEDDED_REJECTED")
+            };
+            let trace = Arc::new(Mutex::new(TransportTrace {
+                auto_respond_to_mutations: true,
+                mutation_settlements: VecDeque::from([settlement]),
+                ..TransportTrace::default()
+            }));
+            let mut driver = RemoteDriver::open(
+                RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+                NativeStore::new(store),
+                TraceTransport {
+                    trace: Arc::clone(&trace),
+                },
+                StepClock::default(),
+                remote::testkit::Unreachable,
+            );
+            driver.session.connected = true;
+            let pushed = driver.ready(false, || false).await.unwrap();
+            assert_eq!(pushed.push_attempted, 1, "applied={applied}");
+            let tick = driver.ready(false, || false).await.unwrap();
+            assert_eq!(tick.settlements.len(), 1, "applied={applied}");
 
-        let tick = driver.ready(false, || false).await.unwrap();
-        assert_eq!(tick.push_accepted, 1);
-        assert_eq!(tick.settlements.len(), 1);
-        assert!(
-            tick.push_hosted_ms_max >= 40,
-            "the round trip is measured from the direct dispatch"
-        );
-
-        let sent = trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sent
-            .iter()
-            .filter_map(|message| match message {
-                ClientMessage::Mutation {
-                    request_id,
-                    udf_path,
-                    args,
-                    ..
-                } => Some((
-                    *request_id,
-                    udf_path.to_string(),
-                    serde_json::from_str::<serde_json::Value>(args.get()).unwrap(),
-                )),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0].0, 0);
-        assert_eq!(sent[0].1, "documents:write");
-        let replay = &sent[0].2[0]["embeddedReplay"];
-        assert!(
-            replay.is_object(),
-            "the direct call carries the replay under the reserved argument"
-        );
-        assert!(replay.get("kind").is_none() && replay.get("functionName").is_none());
-        assert!(replay.get("args").is_none() && replay.get("afterImages").is_some());
-        assert_eq!(sent[1].0, 1);
-        assert_eq!(sent[1].1, "embedded:push");
-        assert_eq!(sent[1].2[0]["request"]["kind"], "mutation");
-    });
+            let sent = trace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sent
+                .iter()
+                .filter_map(|message| match message {
+                    ClientMessage::Mutation { udf_path, args, .. } => Some((
+                        udf_path.to_string(),
+                        serde_json::from_str::<serde_json::Value>(args.get()).unwrap(),
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(sent.len(), 1, "applied={applied}: sent once");
+            assert_eq!(sent[0].0, "embedded:push");
+            assert_eq!(sent[0].1[0]["request"]["kind"], "mutation");
+        });
+    }
 }
 
 #[test]
@@ -447,7 +424,6 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
         InflightPush {
             request_id: 0,
             envelope: Arc::new(first),
-            direct: false,
             result: first_result,
             answered: None,
             sent_at: 0,
@@ -456,7 +432,6 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
         InflightPush {
             request_id: 0,
             envelope: Arc::new(second),
-            direct: false,
             result: second_result,
             answered: None,
             sent_at: 0,
@@ -576,7 +551,6 @@ fn changed_durable_prefix_drains_then_replays_without_deleting_local_work() {
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
             envelope: Arc::new(second),
-            direct: false,
             result: second_result,
             answered: None,
             sent_at: 0,
@@ -634,7 +608,6 @@ fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
             envelope: Arc::new(second),
-            direct: false,
             result: second_result,
             answered: None,
             sent_at: 0,

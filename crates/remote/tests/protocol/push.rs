@@ -182,27 +182,6 @@ fn the_request_carries_replica_progress_as_int64_and_nothing_else() {
 }
 
 #[test]
-fn a_direct_replay_rides_under_the_reserved_argument() {
-    let envelope = PushEnvelope::decode(&stored(|value| {
-        value["args"] = json!({ "title": "hello" });
-    }))
-    .unwrap();
-    let (path, args) = envelope.direct_args(&replica(), 0).unwrap();
-    assert_eq!(path.to_string(), "documents:write");
-    let args = serde_json::Value::from(Value::Object(args));
-    assert_eq!(args["title"], "hello");
-    assert_eq!(args["embeddedReplay"]["mutationId"], "m1");
-    assert!(args["embeddedReplay"].get("kind").is_none());
-    assert!(args["embeddedReplay"].get("args").is_none());
-
-    let reserved = PushEnvelope::decode(&stored(|value| {
-        value["args"] = json!({ "embeddedReplay": {} });
-    }))
-    .unwrap();
-    assert!(reserved.direct_args(&replica(), 0).is_err());
-}
-
-#[test]
 fn progress_request_carries_the_current_runtime_contract() {
     let runtime = RuntimeWireIdentity {
         schema_hash: "local".to_owned(),

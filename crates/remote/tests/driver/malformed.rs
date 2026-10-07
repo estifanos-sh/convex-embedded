@@ -229,7 +229,6 @@ fn a_push_that_can_never_be_answered_fails_unless_its_window_is_discarded() {
             driver.pushes.inflight.push_back(InflightPush {
                 request_id: 0,
                 envelope: PushEnvelope::decode(&text).unwrap().into(),
-                direct: false,
                 result,
                 answered: None,
                 sent_at: 0,

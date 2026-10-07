@@ -4,7 +4,7 @@ use storage::MergeFieldKind;
 
 use crate::{
     codec::{self, ActorId, Bytes, Index, Present, Seq, Sha256Hex},
-    sync::{UdfPath, Value},
+    sync::Value,
     ConvexArgs, RemoteError, RemoteResult,
 };
 
@@ -106,9 +106,6 @@ pub struct PushEnvelope {
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
 }
 
-/// The reserved argument a replicated mutation reads its replay from.
-const REPLAY_FIELD: &str = "embeddedReplay";
-
 /// The replay as the push endpoint takes it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,31 +191,6 @@ impl PushEnvelope {
     /// The replay as the push endpoint takes it.
     pub fn args(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<ConvexArgs> {
         codec::object(serde_json::json!({ "request": self.request(replica, consumed_seq)? }))
-    }
-
-    /// The replay as the replicated mutation itself takes it: the mutation's own arguments with
-    /// the replay request under the reserved argument, addressed to the mutation, not the push.
-    pub fn direct_args(
-        &self,
-        replica: &ReplicaId,
-        consumed_seq: i64,
-    ) -> RemoteResult<(UdfPath, ConvexArgs)> {
-        let JsonValue::Object(mut request) = self.request(replica, consumed_seq)? else {
-            unreachable!("a request serializes as an object")
-        };
-        request.remove("kind");
-        request.remove("functionName");
-        let Some(JsonValue::Object(mut authored)) = request.remove("args") else {
-            unreachable!("request checked the arguments are an object")
-        };
-        if authored.contains_key(REPLAY_FIELD) {
-            return Err(RemoteError::Protocol(format!(
-                "Embedded mutation argument {REPLAY_FIELD} is reserved"
-            )));
-        }
-        authored.insert(REPLAY_FIELD.to_owned(), JsonValue::Object(request));
-        let path = crate::config::RemoteFunction::parse(&self.function)?.into_udf_path();
-        Ok((path, codec::object(JsonValue::Object(authored))?))
     }
 }
 

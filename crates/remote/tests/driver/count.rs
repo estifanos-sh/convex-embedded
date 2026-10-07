@@ -55,21 +55,14 @@ fn turns(device: &mut Device, tc: &hegel::TestCase) {
     }
 }
 
-/// Queues a replay the deployment refuses on its direct call, and dirties a held page the
-/// deployment lists only once it has answered that call: the replay's resend is then still on
-/// the socket's outbound queue when the page's re-run reconnects the lane and flushes it.
+/// Queues a replay the deployment refuses, and dirties a held page the deployment lists only once
+/// it has answered that replay, so the page's re-run and the settlement meet in one turn.
 fn refused_behind_a_rerun(device: &mut Device, seq: i64, row: &str) {
     let id = format!("m{seq}");
     let store = device.driver().db();
     storage::testkit::envelope_write(&store, &id, seq, &replay_envelope_json(&id, seq), seq)
         .unwrap();
     let mut model = device.model();
-    model
-        .settlements
-        .push_back(FunctionResult::ConvexError(ConvexError {
-            message: "EMBEDDED_REJECTED failed the replicated mutation".to_owned(),
-            data: settlement_error("EMBEDDED_REJECTED"),
-        }));
     model
         .settlements
         .push_back(rejected_push_result(&id, "EMBEDDED_REJECTED"));
