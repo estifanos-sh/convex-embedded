@@ -104,7 +104,7 @@ const emptyValue = (kind: MergeKind, shape?: unknown): unknown =>
  * `null` is a seed the kind cannot carry; an empty list is a value that seeds nothing, which is not
  * a group — a group with an identity and nothing to say would spend a counter to record that.
  */
-/** The scalars one insertion may hold: its last scalar's offset is a 16-bit value of at most 32,767. */
+/** The scalars one insertion may hold: its last scalar's offset is a 16-bit value of at most 65,535. */
 const MAX_INSERTED_SCALARS = 65_536;
 
 /**

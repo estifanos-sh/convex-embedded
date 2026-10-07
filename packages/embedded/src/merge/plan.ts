@@ -61,7 +61,7 @@ type RootContainer<RootKind extends ContainerKind, RootSetMember> = RootKind ext
  * Selects one scalar produced by a text write.
  *
  * @remarks `scalarOffset` is zero-based and must be less than the write's returned
- * `scalarCount`; native authoring currently limits it to 32,767. The selector is valid only for
+ * `scalarCount`, which is at most 65,536. The selector is valid only for
  * this plan or a copied token from a prior receipt.
  */
 export type PlanScalar = {

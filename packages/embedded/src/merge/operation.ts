@@ -20,7 +20,7 @@ import {
 
 const OPERATION_ID_BYTES = 26;
 const ACTOR_BYTES = 16;
-/** A `ScalarId` is an `OperationId` plus its `u16` offset; protocol caps the offset at 32,767. */
+/** A `ScalarId` is an `OperationId` plus its `u16` offset; protocol caps the offset at 65,535. */
 const SCALAR_ID_BYTES = OPERATION_ID_BYTES + 2;
 const MAX_SCALAR_OFFSET = 65_535;
 /** Seven container kinds, in the order the rule registers them. */

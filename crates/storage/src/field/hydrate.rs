@@ -149,7 +149,7 @@ fn tagged(encoded: &str) -> Option<[u8; 8]> {
         .ok()
 }
 
-/// The scalars one insertion may hold: its last scalar's offset is a `u16` of at most 32,767.
+/// The scalars one insertion may hold: its last scalar's offset is a `u16` of at most 65,535.
 const MAX_INSERTED_SCALARS: usize = 65_536;
 
 /// A text seed as consecutive insertions of the seed group, each anchored after the last scalar of
