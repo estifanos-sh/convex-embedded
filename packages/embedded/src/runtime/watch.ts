@@ -56,7 +56,8 @@ interface Described {
   identity: string;
   descriptor: RemoteSubscription | undefined;
   canonical: string;
-  mapped: boolean;
+  /** The tables of the ids it mapped: a remote change to one of them may move it. */
+  tables: ReadonlySet<string>;
   /**
    * Whether it names everything the watch pins. One whose pinned end's row has no hosted twin yet
    * is held without the end and formed again on every publish, since a push acknowledgement maps
@@ -86,12 +87,14 @@ class Watcher {
   ends = new Map<string, string>();
   /**
    * The hosted subscription last formed for this watcher under `identity`. A resolved one reads only
-   * mapped ids, which only a remote change or a forced refresh can move, so a local turn reuses it;
-   * one still waiting on an unmapped id is never kept, because a push acknowledgement maps it
-   * without any change reaching the watchers. One that read no id at all (`mapped` false) is a
-   * function of its arguments and identity alone, so no remote change moves it either.
+   * mapped ids, which only a remote change to their tables or a forced refresh can move, so a
+   * local turn reuses it, and a remote change to other tables does too; one still waiting on an
+   * unmapped id is never kept, because a push acknowledgement maps it without any change reaching
+   * the watchers. One that read no id at all names no table, so no remote change moves it.
    */
   described?: Described;
+  /** The tables this watcher is filed under for remote changes that may move its subscription. */
+  readonly filed = new Set<string>();
 
   readonly remoteScope: () => boolean;
 
@@ -146,7 +149,8 @@ export class Watch {
   /** Scoped watchers with no subscription kept, formed again on every publish. */
   private readonly pending = new Set<Watcher>();
   /** Watchers whose kept subscription read an id mapping, which a remote change can move. */
-  private readonly mapped = new Set<Watcher>();
+  /** The watchers whose kept subscription a remote change may move, by the tables it can. */
+  private readonly moving = new Map<string, Set<Watcher>>();
   private readonly scope = new Scope<Watcher>();
   /**
    * Where each watched page pinned its end, by `PageCursor.page`: the start of every page chained
@@ -230,7 +234,7 @@ export class Watch {
           if (!this.anchored.has(page)) this.starts.delete(page);
         }
         this.enroll(watcher, false);
-        this.mapped.delete(watcher);
+        this.unfile(watcher);
         void this.deleteResult(watcher);
         void this.publish();
       }
@@ -239,7 +243,12 @@ export class Watch {
 
   invalidate(change: Change, source: CommitSource = "local"): void {
     if (change.empty) return;
-    if (source === "remote") for (const watcher of this.mapped) this.keep(watcher, undefined);
+    if (source === "remote") {
+      const moved = new Set<Watcher>();
+      for (const table of [...change.tables, ...change.rows.keys()])
+        for (const watcher of this.moving.get(table) ?? []) moved.add(watcher);
+      for (const watcher of moved) this.keep(watcher, undefined);
+    }
     this.sequence += 1;
     // Judged at the commit, before its write resolves: a run in flight that read what the commit
     // changed must never answer, however late the notification below runs.
@@ -513,6 +522,11 @@ export class Watch {
       this.scope.release(watcher, kept.canonical, kept.descriptor);
   }
 
+  /** Takes `watcher` out of every table it was filed under. */
+  private unfile(watcher: Watcher): void {
+    for (const table of watcher.filed) this.moving.get(table)?.delete(watcher);
+  }
+
   /** Replaces the subscription kept for `watcher`, keeping the scope and its indexes in step. */
   private keep(watcher: Watcher, described: Described | undefined): void {
     const scoped = this.scoped.has(watcher);
@@ -520,9 +534,18 @@ export class Watch {
     if (scoped && old?.descriptor !== undefined)
       this.scope.release(watcher, old.canonical, old.descriptor);
     watcher.described = described;
-    this.mapped.delete(watcher);
-    if (described?.mapped === true && this.watchers.get(watcher.key) === watcher)
-      this.mapped.add(watcher);
+    // A watcher's arguments and boundary name the same tables whatever their mappings, so it stays
+    // filed under them until it closes; a table's set is kept once empty, one per table at most.
+    if (described !== undefined && this.watchers.get(watcher.key) === watcher)
+      for (const table of described.tables) {
+        let watchers = this.moving.get(table);
+        if (!watchers) {
+          watchers = new Set();
+          this.moving.set(table, watchers);
+        }
+        watchers.add(watcher);
+        watcher.filed.add(table);
+      }
     if (!scoped) return;
     if (described === undefined) {
       this.pending.add(watcher);
@@ -578,10 +601,11 @@ export class Watch {
       const resolved = core.registry.address(watcher.ref, core.scope);
       const watched = await core.registry.resolve(resolved.scope, resolved.name);
       const idPaths = watched.idPaths(watcher.args);
-      const subscription =
+      const formed =
         watched.placement === "local"
           ? undefined
           : await hostedPullArgs(core.store, idPaths, watcher.args, watcher.ends, this.starts);
+      const subscription = formed?.subscription;
       const fn = functionName(watcher.ref);
       const descriptor =
         subscription === undefined
@@ -608,10 +632,7 @@ export class Watch {
           canonical: descriptor === undefined ? "" : canonicalJson(descriptor),
           whole:
             descriptor === undefined || watcher.ends.size === 0 || descriptor.end !== undefined,
-          mapped:
-            idPaths.length > 0 ||
-            subscription?.cursor !== undefined ||
-            (subscription?.end?.boundary ?? null) !== null,
+          tables: formed?.tables ?? new Set(),
         });
       }
       return descriptor;

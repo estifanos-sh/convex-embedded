@@ -9,7 +9,7 @@ import { Queries } from "../../src/runtime/execute";
 import { Watch } from "../../src/runtime/watch";
 import type { StoredDoc } from "../../src/storage/types";
 import { defineFunctions } from "../testkit/functions";
-import { localIdForKey } from "../testkit/id";
+import { hostedIdNamed, localIdForKey } from "../testkit/id";
 import { RetainedResultStore } from "../testkit/result";
 import { embedded } from "../testkit/schema";
 import { until } from "../testkit/runtime";
@@ -55,6 +55,9 @@ vi.mock("../../src/lib/hash", async (importOriginal) => {
 });
 
 const appSchema = defineSchema({
+  channels: defineTable({ name: v.string() }),
+  people: defineTable({ name: v.string() }),
+  posts: defineTable({ owner: v.id("people") }).index("by_owner", ["owner"]),
   messages: defineTable({ channel: v.string(), title: v.string() }).index("by_channel", [
     "channel",
   ]),
@@ -71,6 +74,15 @@ const functions = {
         .query("messages")
         .withIndex("by_channel", (q) => q.eq("channel", channel))
         .collect(),
+  }),
+  posts: query({
+    args: { page: v.object({ numItems: v.number(), cursor: v.union(v.string(), v.null()) }) },
+    handler: async (ctx, { page }) =>
+      await ctx.db.query("posts").withIndex("by_owner").paginate(page),
+  }),
+  one: query({
+    args: { id: v.id("messages") },
+    handler: async (ctx, { id }) => await ctx.db.get(id),
   }),
 };
 
@@ -218,4 +230,150 @@ test("one write costs the watches it touches, not every open watch, as it scales
   } finally {
     restore();
   }
+});
+
+/**
+ * A hosted subscription formed from ids the device had mapped moves only with a remote change to
+ * their table: a remote change to another table re-derives none of the subscriptions whose
+ * arguments name rows, however many are open.
+ */
+test("a remote change re-derives no subscription whose mapped ids it cannot move, as it scales", async () => {
+  await new Scaling([Scaling.linear("watches", 10, 20)], { steady: ["remoteHashes"] }).run(
+    3,
+    async (shape) => {
+      const watches = shape["watches"] ?? 0;
+      const store = new RetainedResultStore(runtimeSchema, true);
+      const ids = Array.from({ length: watches }, (_, at) => {
+        const doc = message(`row${at}`, "c", at + 1);
+        store.docs.set(doc._id, doc);
+        store.ids.set(`messages\0${doc._id}`, {
+          table: "messages",
+          localId: doc._id,
+          mapping: "mapped",
+          convexId: hostedIdNamed(`row${at}`),
+          createdTime: 1,
+          updatedTime: 1,
+        });
+        return doc._id;
+      });
+      const core = new Core({ reactivity: functions }, store, runtimeSchema, { remote: true });
+      const watch = new Watch(core, new Queries(core));
+      const values = new Map<string, unknown>();
+      for (const id of ids)
+        watch.open("reactivity:one", { id }, (value) => values.set(id, value), undefined, {
+          remoteScope: () => true,
+        });
+      await until(() => values.size >= watches);
+      await watch.publish();
+      await quiet();
+      const channel: StoredDoc = {
+        _id: localIdForKey("channels", "pulled"),
+        _creationTime: watches + 1,
+        name: "pulled",
+      };
+      store.docs.set(channel._id, channel);
+      counted.hashes = 0;
+      watch.invalidate(
+        Change.batch({
+          docWrites: [
+            {
+              table: "channels",
+              id: channel._id,
+              data: { name: channel.name },
+              cols: [],
+              creationTime: channel._creationTime,
+            },
+          ],
+          deletes: [],
+        }),
+        "remote",
+      );
+      await watch.publish();
+      await quiet();
+      const remoteHashes = counted.hashes;
+      // A remote change to the rows' table re-forms every one of them under its new mapping.
+      for (const [at, id] of ids.entries())
+        store.ids.set(`messages\0${id}`, {
+          table: "messages",
+          localId: id,
+          mapping: "mapped",
+          convexId: hostedIdNamed(`moved${at}q`),
+          createdTime: 1,
+          updatedTime: 1,
+        });
+      watch.invalidate(Change.wholesale(["messages"]), "remote");
+      await watch.publish();
+      await quiet();
+      expect(
+        store.scope?.subscriptions.map((entry) => (entry.args as { id: string }).id).toSorted(),
+      ).toEqual(ids.map((_, at) => hostedIdNamed(`moved${at}q`)).toSorted());
+      return { remoteHashes };
+    },
+  );
+});
+
+/**
+ * A page's hosted subscription names its cursor's boundary row and the ids among the index values
+ * it stands at by their hosted twins: a remote change to the table of either, which may map it
+ * anew, forms the subscription again, and the scope names the new twin.
+ */
+test("a page past a cursor is formed again when a remote change moves its boundary's ids", async () => {
+  const store = new RetainedResultStore(runtimeSchema, true);
+  const mapped = (table: string, localId: string, convexId: string) =>
+    store.ids.set(`${table}\0${localId}`, {
+      table,
+      localId,
+      mapping: "mapped",
+      convexId,
+      createdTime: 1,
+      updatedTime: 1,
+    });
+  const people = Array.from({ length: 4 }, (_, at) => localIdForKey("people", `p${at}`));
+  for (const [at, id] of people.entries()) {
+    store.docs.set(id, { _id: id, _creationTime: at + 1, name: `p${at}` });
+    mapped("people", id, hostedIdNamed(`person${at}`));
+  }
+  const posts = people.map((owner, at) => {
+    const id = localIdForKey("posts", `post${at}`);
+    store.docs.set(id, { _id: id, _creationTime: at + 10, owner });
+    mapped("posts", id, hostedIdNamed(`post${at}`));
+    return id;
+  });
+  const core = new Core({ reactivity: functions }, store, runtimeSchema, { remote: true });
+  const watch = new Watch(core, new Queries(core));
+  let first: { continueCursor: string } | undefined;
+  const stop = watch.open("reactivity:posts", { page: { numItems: 2, cursor: null } }, (value) => {
+    first = value as { continueCursor: string };
+  });
+  await until(() => first !== undefined);
+  let second: unknown;
+  const next = watch.open(
+    "reactivity:posts",
+    { page: { numItems: 2, cursor: first?.continueCursor ?? null } },
+    (value) => {
+      second = value;
+    },
+    undefined,
+    { remoteScope: () => true },
+  );
+  await until(() => second !== undefined);
+  const boundary = async () => {
+    await watch.publish();
+    await quiet();
+    return store.scope?.subscriptions.find((entry) => entry.cursor !== undefined)?.cursor?.boundary;
+  };
+  expect((await boundary())?.rowId).toBe(hostedIdNamed("post1"));
+
+  mapped("posts", posts[1] ?? "", hostedIdNamed("moved"));
+  watch.invalidate(Change.wholesale(["posts"]), "remote");
+  expect((await boundary())?.rowId).toBe(hostedIdNamed("moved"));
+
+  mapped("people", people[1] ?? "", hostedIdNamed("owner"));
+  watch.invalidate(Change.wholesale(["people"]), "remote");
+  expect((await boundary())?.values).toContainEqual({
+    field: "owner",
+    value: hostedIdNamed("owner"),
+  });
+  next();
+  stop();
 });

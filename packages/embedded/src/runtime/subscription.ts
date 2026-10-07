@@ -13,7 +13,8 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/err
  * paginated read at (`ends`): the range's end, or the boundary row it stands after. A cursor at
  * a page's provisional end starts where that page pinned its end (`starts`). `undefined`
  * while an id or cursor row they name has no hosted twin yet; a pinned end whose row has none is
- * left out until it does.
+ * left out until it does. `tables` names the table of every id it mapped or left as the device's,
+ * since only a change to that table's rows can move one of them.
  */
 export async function hostedPullArgs(
   store: RuntimeStorageWriter,
@@ -21,8 +22,15 @@ export async function hostedPullArgs(
   args: Record<string, unknown>,
   ends: ReadonlyMap<string, string> = new Map(),
   starts: ReadonlyMap<string, string> = new Map(),
-): Promise<Pick<RemoteSubscription, "args" | "cursor" | "end"> | undefined> {
+): Promise<
+  | {
+      subscription: Pick<RemoteSubscription, "args" | "cursor" | "end">;
+      tables: ReadonlySet<string>;
+    }
+  | undefined
+> {
   const encoded = Value.json(args);
+  const tables = new Set<string>();
   for (const pointer of idPaths) {
     const localId = Pointer.read(encoded, pointer);
     if (typeof localId !== "string") {
@@ -30,6 +38,7 @@ export async function hostedPullArgs(
     }
     const table = owner(localId);
     if (!table) continue;
+    tables.add(table);
     const mapping = await store.id.read(table, localId);
     if (mapping?.mapping === "mapped") Pointer.write(encoded, pointer, mapping.convexId);
     else if (mapping?.mapping === "deleted" && mapping.convexId !== undefined) {
@@ -44,17 +53,19 @@ export async function hostedPullArgs(
   }
   const [pinned, ...others] = ends.values();
   if (others.length > 0) return undefined;
-  const end = pinned === undefined ? undefined : await hostedBoundary(store, pinned);
-  const bounded =
-    end === undefined || end === null ? {} : { end: { boundary: end === "end" ? null : end } };
+  const end = await hostedBoundary(store, pinned, tables);
+  const bounded = end === null ? {} : { end: { boundary: end === "end" ? null : end } };
   const cursor = cursors[0];
-  if (!cursor) return { args: encoded, ...bounded };
+  if (!cursor) return { subscription: { args: encoded, ...bounded }, tables };
   const page = PageCursor.decode(cursor.value)?.page;
   const start = page === undefined ? cursor.value : (starts.get(page) ?? cursor.value);
-  const boundary = await hostedBoundary(store, start);
+  const boundary = await hostedBoundary(store, start, tables);
   if (boundary === null || boundary === "end") return undefined;
   Pointer.write(encoded, cursor.path, null);
-  return { args: encoded, cursor: { path: cursor.path, boundary }, ...bounded };
+  return {
+    subscription: { args: encoded, cursor: { path: cursor.path, boundary }, ...bounded },
+    tables,
+  };
 }
 
 type HostedBoundary = NonNullable<RemoteSubscription["cursor"]>["boundary"];
@@ -62,11 +73,12 @@ type HostedBoundary = NonNullable<RemoteSubscription["cursor"]>["boundary"];
 /**
  * The hosted boundary a device cursor stands after: its row and the index values it read there,
  * mapped to hosted ids, or `"end"` for the end of the range. `null` while the row has no hosted
- * twin, or for a text that is no cursor of ours.
+ * twin, or for no text or one that is no cursor of ours.
  */
 async function hostedBoundary(
   store: RuntimeStorageWriter,
-  text: string,
+  text: string | undefined,
+  tables: Set<string>,
 ): Promise<HostedBoundary | "end" | null> {
   const cursor = PageCursor.decode(text);
   if (cursor === undefined) return null;
@@ -86,6 +98,7 @@ async function hostedBoundary(
         if (!("value" in entry) || typeof entry.value !== "string") return entry;
         const valueTable = owner(entry.value);
         if (!valueTable) return entry;
+        tables.add(valueTable);
         const valueMapping = await store.id.read(valueTable, entry.value);
         return valueMapping?.mapping === "mapped"
           ? { field: entry.field, value: valueMapping.convexId }
