@@ -2,7 +2,7 @@
 
 It says `held` on stdout once it holds, and holds until its stdin closes. `hosted` takes the dev
 lease, says `leased`, and takes a slot only once it reads a line; `inverted` takes a slot, then
-the lease.
+the lease; `share` asks for every slot, and `exclusive` holds every slot and token.
 """
 
 from dataclasses import dataclass
@@ -28,7 +28,17 @@ class Holder:
     def decode(cls, argv: list[str]) -> Holder | None:
         match argv:
             case [
-                ("compile" | "slot" | "read" | "write" | "mutate" | "hosted" | "inverted") as kind,
+                (
+                    "compile"
+                    | "slot"
+                    | "share"
+                    | "exclusive"
+                    | "read"
+                    | "write"
+                    | "mutate"
+                    | "hosted"
+                    | "inverted"
+                ) as kind,
                 record,
             ]:
                 return cls(kind, Path(record))
@@ -47,6 +57,10 @@ class Holder:
                 acquire = budget.jobserver.acquire(shell)
             case "slot":
                 acquire = budget.acquire(shell)
+            case "share":
+                acquire = budget.acquire(shell, "a share", slots=budget.slots)
+            case "exclusive":
+                acquire = budget.exclusive(shell, "a measurement")
             case "read":
                 acquire = dist.read(shell, "a test run")
             case "write":
@@ -79,5 +93,8 @@ class Holder:
 if __name__ == "__main__":
     holder = Holder.decode(sys.argv[1:])
     if holder is None:
-        sys.exit("usage: holder.py compile|slot|read|write|mutate|hosted|inverted <record>")
+        sys.exit(
+            "usage: holder.py "
+            "compile|slot|share|exclusive|read|write|mutate|hosted|inverted <record>",
+        )
     holder.run()

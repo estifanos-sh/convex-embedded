@@ -3,10 +3,13 @@ from typing import TYPE_CHECKING
 
 from tool.core.budget import Budget
 from tool.core.command import Command
+from tool.core.lock import Lock
 from tool.core.screen import Screen
 from tool.core.table import Table
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from tool.core.budget import Holder
 
 
@@ -52,8 +55,38 @@ class Status(Command):
             (("budget", "label"), (str(budget.directory), "dim")),
             (("jobserver", "label"), served),
             (("slots", "label"), slots),
+            (("gate", "label"), self.gate(budget)),
         ]
         return Table(("", ""), tuple(rows))
+
+    def gate(self, budget: Budget) -> tuple[str, str]:
+        fields = Lock.holder(budget.gate)
+        if fields is None:
+            return self.collector(None, [], time.time())
+        opened = Lock.owners(self.shell, [budget.gate]).get(budget.gate.name, [])
+        return self.collector(fields, sorted({pid for pid, _ in opened}), time.time())
+
+    @staticmethod
+    def collector(
+        fields: Mapping[str, object] | None,
+        opened: list[int],
+        now: float,
+    ) -> tuple[str, str]:
+        """Who holds `gate.lock` exclusively while it collects every slot, and who waits on it."""
+        if fields is None:
+            return ("free", "dim")
+        pid = fields.get("pid")
+        since = fields.get("since")
+        held = Screen.span(now - since) if isinstance(since, (int, float)) else "?"
+        waiting = ", ".join(str(each) for each in opened if each != pid) or "none"
+        return (
+            (
+                f"held by {fields.get('lane', '?')} `{fields.get('command', '?')}` "
+                f"(pid {pid or '?'}, {held}) collecting {fields.get('collecting', '?')} slots; "
+                f"waiting: {waiting}"
+            ),
+            "warn",
+        )
 
     @staticmethod
     def holders(holders: list[Holder]) -> Table:

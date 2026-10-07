@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from contender import Contender
 import pytest
 
+from tool.commands.budget import Status
 from tool.core.budget import LANDING, Budget, Lease
 from tool.core.deployments import Deployments
 from tool.core.error import RefusalError
@@ -121,8 +122,11 @@ def test_a_killed_holder_frees_its_slot(env: dict[str, str], tmp_path: Path) -> 
     assert budget.holders(Shell(tmp_path, env)) == []
 
 
-def test_a_share_waits_for_its_slots_and_says_so_once(env: dict[str, str], tmp_path: Path) -> None:
-    holder = Contender(env, "slot", tmp_path / "one.jsonl").held()
+def test_a_share_waits_only_while_no_slot_is_free_and_says_so_once(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    holders = [Contender(env, "slot", tmp_path / "held.jsonl").held() for _ in range(SLOTS)]
     log = tmp_path / "log.txt"
     log.write_text("")
     seen: dict[str, object] = {}
@@ -137,13 +141,13 @@ def test_a_share_waits_for_its_slots_and_says_so_once(env: dict[str, str], tmp_p
     thread = Contender.thread(share)
     Contender.until(log.read_text, thread)
     assert "lease" not in seen
-    holder.release()
+    holders[0].release()
     Contender.joined(thread)
-    assert seen == {"lease": Lease(CORES * SLOTS), "holders": SLOTS, "nested": True}
+    assert seen == {"lease": Lease(CORES), "holders": SLOTS, "nested": True}
     said = log.read_text().splitlines()
     assert len(said) == 1
     assert said[0].startswith("budget: mutants waits for ")
-    assert f"(pid {holder.pid}, 1 slot)" in said[0]
+    holders[1].release()
 
 
 def test_builds_draw_from_one_jobserver(env: dict[str, str], tmp_path: Path) -> None:
@@ -333,23 +337,60 @@ def test_a_slot_names_the_process_holding_it_not_a_dead_one_its_file_records(
     assert budget.holders(shell) == []
 
 
-def test_a_share_names_itself_on_each_slot_it_holds_while_it_waits_for_the_rest(
+def test_a_share_takes_the_slots_free_and_runs_narrower_rather_than_wait_for_held_ones(
     env: dict[str, str],
     tmp_path: Path,
 ) -> None:
-    shell = Shell(tmp_path, env)
-    budget = Budget.open(env)
-    before = Contender(env, "slot", tmp_path / "before.jsonl").held()
     holder = Contender(env, "slot", tmp_path / "held.jsonl").held()
-    before.release()
-
-    def share() -> None:
-        with Budget.open(env).acquire(shell, "bench", slots=SLOTS):
-            pass
-
-    thread = Contender.thread(share)
-    Contender.until(lambda: len(budget.holders(shell)) == SLOTS, thread)
-    seen = {h.pid: h.lane for h in budget.holders(shell)}
+    log = tmp_path / "log.txt"
+    log.write_text("")
+    with Budget.open(env).acquire(Shell(tmp_path, env, log), "mutants", slots=SLOTS) as leased:
+        assert Lease.decode(leased.env) == Lease(CORES)
+    assert log.read_text() == "", "it waited for a slot another step held"
     holder.release()
-    Contender.joined(thread)
-    assert seen == {holder.pid: tmp_path.name, os.getpid(): tmp_path.name}
+
+
+def test_no_step_waits_on_the_gate_while_a_slot_it_may_take_is_free(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """Two validates' steps: one runs long on a slot, the other's wide step and a landing follow.
+
+    A wide step once held `gate.lock` exclusively while it waited for the long step's slot, and
+    every step behind it, a landing with free reserved slots among them, waited on the gate with
+    no holder making progress for as long as the long step ran.
+    """
+    record = tmp_path / "held.jsonl"
+    long = Contender(env, "slot", record).held()
+    wide = Contender(env, "share", record).held()
+    landing = Contender({**env, LANDING: "1"}, "slot", record).held()
+    wide.release()
+    after = Contender(env, "slot", record).held()
+    for contender in (landing, after, long):
+        contender.release()
+
+
+def test_a_landing_takes_a_reserved_slot_while_an_exclusive_hold_collects_the_shared_ones(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    record = tmp_path / "held.jsonl"
+    long = Contender(env, "slot", record).held()
+    exclusive = Contender(env, "exclusive", record)
+    assert "waits" in exclusive.said()
+    budget = Budget.open(env)
+    fields = Lock.holder(budget.gate)
+    assert fields is not None
+    assert (fields["pid"], fields["collecting"]) == (exclusive.pid, SLOTS)
+    landing = Contender({**env, LANDING: "1"}, "slot", record).held()
+    landing.release()
+    long.release()
+    exclusive.held().release()
+
+
+def test_budget_names_the_gate_holder_and_who_waits_on_it() -> None:
+    fields = {"pid": 7, "lane": "w-a", "command": "tool bench", "collecting": 2, "since": 100.0}
+    text, style = Status.collector(fields, [7, 8, 9], 130.0)
+    assert text == "held by w-a `tool bench` (pid 7, 30.0s) collecting 2 slots; waiting: 8, 9"
+    assert style == "warn"
+    assert Status.collector(None, [8], 130.0) == ("free", "dim")

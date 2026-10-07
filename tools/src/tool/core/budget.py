@@ -3,8 +3,11 @@
 Builds draw their jobs from its `Jobserver`. Work that does not speak the jobserver (nextest's test
 threads, vitest's workers, cargo-mutants' copies, fuzzing) takes a slot instead: a `Lock` on
 `slot-<n>.lock` sized `cores`, which the kernel drops when its holder exits, crashes or is killed.
-`gate.lock` keeps a step that needs several slots from being starved: it holds the gate exclusively
-while it collects them, and a one-slot step takes the gate shared only while it tries them.
+A step asking for several slots takes those free when it asks, at least one, and runs narrower
+when fewer are free: a step waiting to collect slots others hold would hold back every step behind
+it for as long as those holders run, so no step but `exclusive` waits for more than one slot.
+`gate.lock` keeps `exclusive`, the one hold that needs every slot, from being starved: it holds the
+gate exclusively while it collects them, and every other step takes it shared while it tries them.
 """
 
 import contextlib
@@ -153,14 +156,26 @@ class Budget:
 
         return wait
 
+    @property
+    def gate(self) -> Path:
+        return self.directory / "gate.lock"
+
     @contextlib.contextmanager
-    def _gate(self, wait: Callable[[], None], *, shared: bool) -> Iterator[None]:
-        gate = self.directory / "gate.lock"
-        lock = Lock.open(gate, shared=shared, block=False)
+    def _gate(
+        self,
+        wait: Callable[[], None],
+        *,
+        shared: bool,
+        record: Mapping[str, object] | None = None,
+    ) -> Iterator[None]:
+        lock = Lock.open(self.gate, shared=shared, block=False)
         if lock is None:
             wait()
-            lock = Lock.open(gate, shared=shared)
+            lock = Lock.open(self.gate, shared=shared)
         try:
+            # An exclusive holder names itself, so a step waiting on the gate can say for whom.
+            if not shared and record is not None:
+                lock.write({**record, "since": time.time()})
             yield
         finally:
             lock.close()
@@ -168,7 +183,7 @@ class Budget:
     def _take(self, slot: int, record: Mapping[str, object]) -> Lock | None:
         """Take `slot` if it is free, and name its holder at once.
 
-        A step collecting several slots holds each for as long as it waits for the rest; until it
+        `exclusive` holds each slot it collects for as long as it waits for the rest; until it
         writes its own, a slot's file still names whoever held it last.
         """
         lock = Lock.open(self._path(slot), block=False)
@@ -183,40 +198,63 @@ class Budget:
             return [*range(self.slots, self.slots + self.reserved), *shared]
         return shared
 
-    def _one(
-        self,
-        wait: Callable[[], None],
-        record: Mapping[str, object],
-        candidates: list[int],
-    ) -> dict[int, Lock]:
-        while True:
-            with self._gate(wait, shared=True):
-                for slot in candidates:
-                    lock = self._take(slot, record)
-                    if lock is not None:
-                        return {slot: lock}
-            wait()
-            time.sleep(POLL)
-
-    def _many(
+    def _free(
         self,
         wait: Callable[[], None],
         count: int,
         record: Mapping[str, object],
         candidates: list[int],
     ) -> dict[int, Lock]:
-        """Collect `count` slots, keeping each as it frees until all are held."""
+        """Take up to `count` of the slots free now, waiting only while none is.
+
+        Reserved slots are taken outside the gate: it only keeps `exclusive` from being starved of
+        the shared slots, so a landing never waits behind it for a slot no lane may take.
+        """
+        reserved = [slot for slot in candidates if slot >= self.slots]
+        shared = [slot for slot in candidates if slot < self.slots]
+        while True:
+            locks = self._take_free(reserved, count, record, {})
+            if len(locks) < count and shared:
+                with self._gate(wait, shared=True):
+                    locks = self._take_free(shared, count, record, locks)
+            if locks:
+                return locks
+            wait()
+            time.sleep(POLL)
+
+    def _take_free(
+        self,
+        candidates: list[int],
+        count: int,
+        record: Mapping[str, object],
+        locks: dict[int, Lock],
+    ) -> dict[int, Lock]:
+        for slot in candidates:
+            if len(locks) == count:
+                break
+            lock = self._take(slot, record)
+            if lock is not None:
+                locks[slot] = lock
+        return locks
+
+    def _all(
+        self,
+        wait: Callable[[], None],
+        record: Mapping[str, object],
+        candidates: list[int],
+    ) -> dict[int, Lock]:
+        """Collect every slot in `candidates`, keeping each as it frees until all are held."""
         locks: dict[int, Lock] = {}
         try:
-            with self._gate(wait, shared=False):
+            with self._gate(wait, shared=False, record={**record, "collecting": len(candidates)}):
                 while True:
                     for slot in candidates:
-                        if slot in locks or len(locks) == count:
+                        if slot in locks:
                             continue
                         lock = self._take(slot, record)
                         if lock is not None:
                             locks[slot] = lock
-                    if len(locks) == count:
+                    if len(locks) == len(candidates):
                         return locks
                     wait()
                     time.sleep(POLL)
@@ -233,7 +271,12 @@ class Budget:
         *,
         slots: int = 1,
     ) -> Iterator[Shell]:
-        """Hold `slots` slots, at most every one; the shell it yields sizes nextest to them."""
+        """Hold up to `slots` slots, those free once one is; the shell it yields sizes nextest."""
+        with self._lease(shell, what, slots, every=False) as leased:
+            yield leased
+
+    @contextlib.contextmanager
+    def _lease(self, shell: Shell, what: str, slots: int, *, every: bool) -> Iterator[Shell]:
         if Lease.decode(shell.env) is not None:
             yield shell
             return
@@ -247,9 +290,9 @@ class Budget:
         with contextlib.ExitStack() as waits:
             wait = self._waiting(shell, what, waits)
             locks = (
-                self._one(wait, record, candidates)
-                if count == 1
-                else self._many(wait, count, record, candidates)
+                self._all(wait, record, list(range(self.slots)))
+                if every
+                else self._free(wait, count, record, candidates)
             )
         try:
             cores = str(self.cores * len(locks))
@@ -304,7 +347,7 @@ class Budget:
             yield shell
             return
         with (
-            self.acquire(shell, what, slots=self.slots) as leased,
+            self._lease(shell, what, self.slots, every=True) as leased,
             self.jobserver.drain(leased, what, patience=patience, record=record) as quiet,
         ):
             yield quiet
