@@ -251,3 +251,41 @@ test("an error is a limit's refusal exactly when a limit is crossed or the error
       });
   }, settings(48));
 });
+
+/**
+ * A hosted mutation's limit is its whole transaction's: the steps after its handler (authoring the
+ * groups its collaborative writes compile to and mirroring them into the rows) spend the same
+ * limits, and crossing one there is refused typed as crossing one in the handler is.
+ */
+test("a hosted mutation whose authoring crosses a Convex limit is refused typed and writes nothing", async () => {
+  await hegel.testAsync(async (tc) => {
+    const count = tc.draw(gs.integers({ minValue: 40, maxValue: 80 }));
+    const app = new Budgeted(LIMITS);
+    for (let made = 0; made < count; made += 8)
+      await app.call("notes", { count: Math.min(8, count - made) });
+    await expect(app.call("write", { text: "hello" })).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ConvexError &&
+        (error.data as { code?: unknown }).code === "EMBEDDED_INADMISSIBLE" &&
+        (error.data as { refusal?: unknown }).refusal === "limitExceeded" &&
+        String((error.data as { message?: unknown }).message).includes(
+          "docs.convex.dev/production/state/limits",
+        ),
+    );
+    expect(await app.bodies()).toEqual(Array.from({ length: count }, () => ""));
+  }, settings(4));
+});
+
+/** A hosted mutation that deletes rows detaches their collaborative fields, as a replay's does. */
+test("a hosted mutation that deletes rows detaches their collaborative fields", async () => {
+  await hegel.testAsync(async (tc) => {
+    const count = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+    const app = new Budgeted({ ...LIMITS, databaseQueries: 4_000 });
+    await app.call("notes", { count });
+    await app.call("write", { text: "held" });
+    const ids = await app.ids();
+    expect(await app.reads(ids)).toEqual(ids.map(() => true));
+    await app.call("drop", {});
+    expect(await app.reads(ids)).toEqual(ids.map(() => false));
+  }, settings(4));
+});

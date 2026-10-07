@@ -95,24 +95,25 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         requestMetadata === undefined
       ) {
         const edits = new Edits(ctx, capture, installation);
-        const result = await Promise.resolve(
-          handler(hostedIntentCtx(ctx, capture, installation), authoredArgs),
-        ).catch(async (error: unknown) => {
+        // The steps after the handler spend the same transaction's limits as the handler.
+        return await (async () => {
+          const result = await handler(hostedIntentCtx(ctx, capture, installation), authoredArgs);
+          await edits.author();
+          await new Mirror(ctx, installation, capture).write(
+            [...edits.edited(), ...capture.initializers()],
+            capture.inserts().map(({ table, id }) => ({ table, rowId: id })),
+          );
+          // A direct call has no commit to detach through; the rows it deleted are reported
+          // so their fields do not outlive them attached.
+          const deleted = await capture.deletedMergeRows();
+          if (deleted.length > 0) {
+            await ctx.runMutation(component.protocol.detach, { rows: deleted });
+          }
+          await fan(ctx, installation, capture);
+          return result;
+        })().catch(async (error: unknown) => {
           throw (await Budget.refusedHosted(ctx.meta, error)) ?? error;
         });
-        await edits.author();
-        await new Mirror(ctx, installation, capture).write(
-          [...edits.edited(), ...capture.initializers()],
-          capture.inserts().map(({ table, id }) => ({ table, rowId: id })),
-        );
-        // A direct call has no commit to detach through; the rows it deleted are reported
-        // so their fields do not outlive them attached.
-        const deleted = await capture.deletedMergeRows();
-        if (deleted.length > 0) {
-          await ctx.runMutation(component.protocol.detach, { rows: deleted });
-        }
-        await fan(ctx, installation, capture);
-        return result;
       }
       assertReplicated(manifest, functionName, "mutation");
       assertWireAfterImages(replay.afterImages, placements);

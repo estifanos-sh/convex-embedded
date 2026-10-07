@@ -1,6 +1,8 @@
 import {
   componentsGeneric,
   defineSchema,
+  type GenericDataModel,
+  type GenericMutationCtx,
   makeFunctionReference,
   mutationGeneric,
 } from "convex/server";
@@ -11,12 +13,14 @@ import componentSchema from "../../src/component/schema";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { e } from "../../src/schema/values";
 import { component } from "./component";
 import { forged } from "./value";
 
 /** Rows a replicated mutation writes and reads, each carrying a drawn pad. */
 export const schema = defineEmbeddedSchema({
   items: replicatedTable({ pad: v.string() }),
+  notes: replicatedTable({ body: e.text() }),
 });
 
 const hosted = defineSchema(schema.tables);
@@ -42,6 +46,34 @@ export const scan = embedded.replicated.mutation({
     }
     await ctx.db.insert("items", { pad: "" });
     return rows.length;
+  },
+});
+
+/** Inserts `count` notes, each with an empty text. */
+export const notes = embedded.replicated.mutation({
+  args: { count: v.number() },
+  handler: async (ctx, { count }) => {
+    for (let at = 0; at < count; at += 1) await ctx.db.insert("notes", { body: "" });
+    return null;
+  },
+});
+
+/** Writes `text` over the body of every note: one write each, which the engine authors after. */
+export const write = embedded.replicated.mutation({
+  args: { text: v.string() },
+  handler: async (ctx, { text }) => {
+    for (const note of await ctx.db.query("notes").collect())
+      await ctx.db.patch(note._id, { body: text });
+    return null;
+  },
+});
+
+/** Deletes every note. */
+export const drop = embedded.replicated.mutation({
+  args: {},
+  handler: async (ctx) => {
+    for (const note of await ctx.db.query("notes").collect()) await ctx.db.delete(note._id);
+    return null;
   },
 });
 
@@ -117,7 +149,10 @@ export class Budgeted {
   }
 
   /** The hosted mutation called directly, no device replaying it. */
-  async call(name: "fill" | "scan", args: Record<string, unknown>): Promise<unknown> {
+  async call(
+    name: "fill" | "scan" | "notes" | "write" | "drop",
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
     return await this.convex.mutation(makeFunctionReference<"mutation">(`budget:${name}`), args);
   }
 
@@ -168,6 +203,39 @@ export class Budgeted {
   async count(): Promise<number> {
     return forged<number>(
       await this.convex.query(makeFunctionReference<"query">("budget:count"), {}),
+    );
+  }
+
+  /** Whether the component still reads the body of the notes `ids`, once they are gone. */
+  async reads(ids: readonly string[]): Promise<boolean[]> {
+    return await this.convex.run(
+      async (ctx) => await Promise.all(ids.map((id) => this.#read(ctx, id))),
+    );
+  }
+
+  async #read(ctx: GenericMutationCtx<GenericDataModel>, id: string): Promise<boolean> {
+    const read = forged<{ kind?: string }>(
+      await ctx.runQuery(componentsGeneric()["embedded"].protocol.causalRead, {
+        table: "notes",
+        rowId: id,
+        field: "body",
+        cursor: null,
+      }),
+    );
+    return read.kind !== "stale";
+  }
+
+  /** The ids of the notes the deployment holds. */
+  async ids(): Promise<string[]> {
+    return await this.convex.run(async (ctx) =>
+      (await ctx.db.query("notes").collect()).map((note) => note._id),
+    );
+  }
+
+  /** Every note's body as the deployment's row holds it. */
+  async bodies(): Promise<unknown[]> {
+    return await this.convex.run(async (ctx) =>
+      (await ctx.db.query("notes").collect()).map((note) => forged<{ body?: unknown }>(note).body),
     );
   }
 
