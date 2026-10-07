@@ -3,7 +3,12 @@ import { failed, type ConnectionFrame } from "../runtime/connection";
 import { Trace, type Attributes, type Span } from "../runtime/trace";
 import { Setup } from "../storage/setup";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { EmbeddedDefinitionError, errorMessage } from "../lib/error";
+import {
+  EmbeddedDefinitionError,
+  EmbeddedError,
+  errorMessage,
+  StorageUnavailableError,
+} from "../lib/error";
 import { LocalRunner, type Runner } from "../runtime/runner";
 import type { LocalModuleMap, RuntimeFunctionManifest } from "../runtime/registry";
 import type { StoreSchema } from "../storage/types";
@@ -334,32 +339,23 @@ const UNAVAILABLE_STORAGE_NAMES = new Set([
 
 /**
  * What a storage open failure says about the store: `unavailable` means this browsing context
- * cannot provide OPFS at all, so a temporary store may stand in; `corrupt` means the file exists
- * but is not a database. Live-owner contention is neither.
+ * cannot provide OPFS at all, so a temporary store may stand in; `corrupt` means the path holds
+ * bytes no engine store holds. Live-owner contention is neither.
  */
 export function storageFault(error: unknown): "unavailable" | "corrupt" | undefined {
   const name = text(record(error)?.name);
-  const message = errorMessage(error);
   if (
-    (name !== undefined && UNAVAILABLE_STORAGE_NAMES.has(name)) ||
-    message.includes("requires navigator.storage.getDirectory") ||
-    message.includes("storage is unavailable in this browsing context") ||
-    message.includes("requires OPFS createSyncAccessHandle support")
-  ) {
+    error instanceof StorageUnavailableError ||
+    (name !== undefined && UNAVAILABLE_STORAGE_NAMES.has(name))
+  )
     return "unavailable";
-  }
-  if (message.includes("Corrupt database") || message.includes("File is not a database")) {
+  if (error instanceof EmbeddedError && error.code === "EMBEDDED_STORE_INCOMPATIBLE")
     return "corrupt";
-  }
   return undefined;
 }
 
 /** The OPFS check an `unavailable` fault failed: the API absent, refused, or a DOM error's name. */
-function storageCheck(error: unknown): string {
-  const message = errorMessage(error);
-  if (message.includes("requires navigator.storage.getDirectory")) return "opfs-missing";
-  if (message.includes("storage is unavailable in this browsing context")) return "opfs-refused";
-  if (message.includes("requires OPFS createSyncAccessHandle support"))
-    return "sync-access-missing";
+export function storageCheck(error: unknown): string {
+  if (error instanceof StorageUnavailableError) return error.check;
   return text(record(error)?.name) ?? "unknown";
 }

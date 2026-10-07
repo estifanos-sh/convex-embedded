@@ -1,4 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
+import { EmbeddedError, IndeterminateMutationError } from "../../src/lib/error";
 import * as gs from "@hegeldev/hegel/generators";
 import { commitSpan, until, withRemote, workerPage } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
@@ -1476,7 +1477,8 @@ describe("the browser loop over the shared remote schedule", () => {
       spans,
       pull: async () => {
         pulls += 1;
-        throw new Error(
+        throw new EmbeddedError(
+          "EMBEDDED_PROTOCOL_MISMATCH",
           "remote deployment mismatch: embedded:pull failed: Embedded protocol 5 is not supported.",
         );
       },
@@ -1526,7 +1528,9 @@ describe("the browser loop over the shared remote schedule", () => {
       frames,
       pull: async () => {
         pulls += 1;
-        throw new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed");
+        throw new IndeterminateMutationError(
+          "[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed",
+        );
       },
     });
     const reopened: unknown[] = [];
@@ -1667,7 +1671,9 @@ test("a resident actor with an indeterminate commit asks its owner to reopen, no
   const reopened: unknown[] = [];
   state.reopen = (error) => reopened.push(error);
   fields(at(state.store, "binding")).remoteRun = async () => {
-    throw new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed");
+    throw new IndeterminateMutationError(
+      "[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed",
+    );
   };
 
   vi.useFakeTimers();

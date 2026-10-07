@@ -66,6 +66,7 @@ impl RemoteError {
         match self {
             Self::Storage(error) => error.code(),
             Self::DeploymentMismatch(_) => "EMBEDDED_PROTOCOL_MISMATCH",
+            Self::Closed => "EMBEDDED_CLOSED",
             Self::Exited(exit) => exit.code,
             _ => "EMBEDDED_REPLICATION",
         }

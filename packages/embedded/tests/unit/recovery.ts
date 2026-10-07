@@ -146,11 +146,11 @@ describe("recovery traps", () => {
   const ordinary = ["ordinary", "the socket closed"];
 
   /**
-   * A WebAssembly trap reaching the worker global, as an `error` event's error or message or an
-   * unhandled rejection's reason, fails the instance at once with the panic the artifact wrote to
-   * stderr, else the trap's own message: an `Error` traps when it is a `WebAssembly.RuntimeError`
-   * or its message names a trap, a string when it names one, and nothing else does. The recovery
-   * listens from construction until it closes, and a closed one hears nothing.
+   * A WebAssembly trap reaching the worker global, as an `error` event's error or an unhandled
+   * rejection's reason, fails the instance at once with the panic the artifact wrote to stderr,
+   * else the trap's own message. Only a `WebAssembly.RuntimeError` is a trap: an application's
+   * error, or a string, that names a trap's words is not. The recovery listens from construction
+   * until it closes, and a closed one hears nothing.
    */
   test("a trap on the worker global fails the instance, until the recovery closes", () => {
     hegel.test((tc) => {
@@ -202,18 +202,14 @@ describe("recovery traps", () => {
               return { message: message() };
           }
         };
-        const trap = (value: unknown): string | undefined => {
-          if (value instanceof WebAssembly.RuntimeError) return value.message;
-          const text =
-            value instanceof Error ? value.message : typeof value === "string" ? value : undefined;
-          return text !== undefined && trapping.includes(text) ? text : undefined;
-        };
+        const trap = (value: unknown): string | undefined =>
+          value instanceof WebAssembly.RuntimeError ? value.message : undefined;
         let trapped: string | undefined;
         if (tc.draw(gs.booleans())) {
           const error = candidate();
           const said = candidate();
           listeners.get("error")?.({ error, message: said });
-          trapped = trap(error) ?? trap(said);
+          trapped = trap(error);
         } else {
           const reason = candidate();
           listeners.get("unhandledrejection")?.({ reason });
@@ -301,6 +297,34 @@ describe("recovery pacing", () => {
       expect(final?.changed).toBe(false);
       recovery.close();
     }, settings(200));
+  });
+});
+
+describe("a failed maintenance run", () => {
+  test("ends the run and is recorded, never swallowed", async () => {
+    const worker = withRemote({
+      store: {
+        maintenance: {
+          step: async () => {
+            throw new Error("step failed");
+          },
+          wake: async () => {
+            throw new Error("wake failed");
+          },
+        },
+      },
+    });
+    const failed: string[] = [];
+    worker.trace.subscribe((span) => {
+      if (span.name === "store.maintenance" && span.error !== undefined) failed.push(span.error);
+    });
+    const recovery = new Recovery(worker, () => undefined);
+    recovery.changed(0);
+    for (let turn = 0; turn < 20 && recovery.state.kind !== "idle"; turn += 1)
+      await drainMicrotasks();
+    expect(recovery.state.kind).toBe("idle");
+    expect(failed).toEqual(["wake failed"]);
+    recovery.close();
   });
 });
 

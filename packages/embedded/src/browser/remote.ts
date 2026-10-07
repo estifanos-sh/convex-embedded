@@ -3,7 +3,7 @@ import { Backoff } from "../lib/backoff";
 import { connectionError } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
 import { Trace } from "../runtime/trace";
-import { EmbeddedError, errorMessage, storeReopen, remoteDeploymentMismatch } from "../lib/error";
+import { EmbeddedError, remoteClosed, remoteDeploymentMismatch, storeReopen } from "../lib/error";
 import { record, text } from "../lib/record";
 import {
   consumeRemoteTick,
@@ -679,9 +679,8 @@ export class WorkerRemote {
     if (refused && detail.tick === undefined) return;
     const reported = refused ? "offline" : status;
     const sequence = ++this.eventSequence;
-    const error = detail.error === undefined ? undefined : errorMessage(detail.error);
     const { host } = this;
-    this.replication = this.replicationState(reported, error, detail.tick);
+    this.replication = this.replicationState(reported, detail.error, detail.tick);
     const frame: WorkerFrame = {
       replication: this.replication,
       ...(host.term === undefined ? {} : { fence: { ...host.term, generation, sequence } }),
@@ -704,7 +703,7 @@ export class WorkerRemote {
   // and the tick's pull outcome; the page only applies frames in order.
   private replicationState(
     status: RemoteStatus,
-    error: string | undefined,
+    error: unknown,
     tick: RemoteTick | undefined,
   ): EmbeddedReplicationConnectionState {
     const current = this.replication;
@@ -721,7 +720,7 @@ export class WorkerRemote {
     if (status === "error") {
       return {
         error:
-          error?.includes("remote command channel closed") && pullError
+          remoteClosed(error) && pullError
             ? pullError
             : connectionError(error ?? "Remote replication failed.", "EMBEDDED_REPLICATION"),
         status: "error",

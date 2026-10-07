@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { EmbeddedError } from "../../src/lib/error";
+import { EmbeddedError, StoreEndedError } from "../../src/lib/error";
 import { Ids } from "../../src/runtime/doc";
 import { Pump, Scheduler, type SchedulerHost } from "../../src/runtime/scheduler";
 import type { RuntimeCalls } from "../../src/runtime/service";
@@ -72,5 +72,58 @@ describe("the schedule pump", () => {
       pump.stop();
     }
     expect(armed).toHaveLength(1);
+  });
+});
+
+describe("a failed schedule read", () => {
+  afterEach(() => vi.useRealTimers());
+
+  /**
+   * A schedule read that fails is recorded and waits for the pump's next wake, never a timer: a
+   * store that ended stops the pump, and any other failure drains again only when woken.
+   */
+  test.each([
+    ["the store ended", new StoreEndedError("ended"), "stopped"],
+    ["a read failed", new EmbeddedError("EMBEDDED_STORAGE", "read failed"), "idle"],
+  ] as const)("when %s, it arms no retry", async (_name, failure, state) => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const trace = new Trace("test");
+    const errors: string[] = [];
+    trace.subscribe((span) => {
+      if (span.error !== undefined) errors.push(span.error);
+    });
+    const pump = new Pump(
+      forged({
+        now: () => 1,
+        trace,
+        store: {
+          schedule: {
+            lease: { write: async () => undefined },
+            wake: {
+              read: async () => {
+                reads += 1;
+                throw failure;
+              },
+            },
+          },
+        },
+      }),
+      fakeCalls("mutation"),
+    );
+    try {
+      pump.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toBe(1);
+      expect(errors).toEqual([failure.message]);
+      expect(pump.state).toBe(state);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reads).toBe(1);
+      pump.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toBe(state === "stopped" ? 1 : 2);
+    } finally {
+      pump.stop();
+    }
   });
 });

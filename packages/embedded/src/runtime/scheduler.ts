@@ -5,6 +5,7 @@ import {
   EmbeddedInvalidArgumentError,
   EmbeddedInvariantError,
   EmbeddedUnsupportedError,
+  storeReopen,
 } from "../lib/error";
 import type { Core } from "./core";
 import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
@@ -34,7 +35,6 @@ interface SchedulerOptions {
 }
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
-const SCHEDULER_RETRY_MS = 1_000;
 const NO_SCHEDULER = "Convex embedded runtime storage backend does not support scheduler.";
 
 function scheduleArgs(args: Record<string, unknown>): Record<string, ConvexValue | undefined> {
@@ -203,8 +203,12 @@ export class Pump {
       if (this.state !== "run") return;
       const nextAt = await schedule.wake.read();
       if (nextAt !== undefined) this.schedule(Math.max(0, nextAt - this.core.now()));
-    } catch {
-      this.schedule(SCHEDULER_RETRY_MS);
+    } catch (error) {
+      // A failed read of the schedule waits for the next wake, which a written job or the store's
+      // next open brings; an ended store has none.
+      const { trace } = this.core;
+      trace.close(trace.open("scheduler.drain", {}), error);
+      if (storeReopen(error)) this.stop();
     } finally {
       if (this.state === "run") this.state = "idle";
       if (this.dirty) this.schedule(0);

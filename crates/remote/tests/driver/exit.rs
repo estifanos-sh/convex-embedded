@@ -257,3 +257,18 @@ fn an_applied_settlement_settles_its_envelope_through_host_ingress() {
         actor.await.unwrap().unwrap();
     });
 }
+
+/// A command sent after the remote shut down names that with its own code, so the host reports
+/// the failure that shut it down rather than this one.
+#[test]
+fn a_command_after_shutdown_is_closed_by_code() {
+    assert_eq!(RemoteError::Closed.code(), "EMBEDDED_CLOSED");
+    assert_eq!(
+        RemoteError::DeploymentMismatch("x".to_owned()).code(),
+        "EMBEDDED_PROTOCOL_MISMATCH"
+    );
+    assert_eq!(
+        RemoteError::Command("x".to_owned()).code(),
+        "EMBEDDED_REPLICATION"
+    );
+}

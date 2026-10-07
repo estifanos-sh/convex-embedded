@@ -7,6 +7,8 @@ import {
   hostedFailure,
   IndeterminateMutationError,
   MutationRejectedError,
+  remoteClosed,
+  remoteDeploymentMismatch,
   StoreEndedError,
   storeReopen,
   storageError,
@@ -100,9 +102,10 @@ test("a refused token is an invalid argument carrying its typed refusal across e
 
 test("recognizes only the typed remote commit uncertainty category", () => {
   expect(storeReopen(new IndeterminateMutationError())).toBe(true);
+  // Only an error the binding boundary decoded carries a code; its text is never read again.
   expect(
     storeReopen(new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] commit failed")),
-  ).toBe(true);
+  ).toBe(false);
   expect(storeReopen(new Error("commit outcome is indeterminate"))).toBe(false);
   expect(
     storeReopen(new Error("server rejected: [convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]")),
@@ -143,7 +146,10 @@ test("an ended store instance is its own code across the binding and worker boun
 
 test("both a doubtful commit and an ended store ask the owner to reopen", () => {
   expect(storeReopen(new StoreEndedError())).toBe(true);
-  expect(storeReopen(new Error("[convex-embedded:EMBEDDED_STORE_ENDED] ended"))).toBe(true);
+  expect(storeReopen(storageError(new Error("[convex-embedded:EMBEDDED_STORE_ENDED] ended")))).toBe(
+    true,
+  );
+  expect(storeReopen(new Error("[convex-embedded:EMBEDDED_STORE_ENDED] ended"))).toBe(false);
   expect(storeReopen(new Error("read failed: [convex-embedded:EMBEDDED_STORE_ENDED]"))).toBe(false);
   expect(storeReopen(new EmbeddedError("EMBEDDED_DESYNC"))).toBe(false);
 });
@@ -180,4 +186,16 @@ test("a settled rejection and an indeterminate hosted write carry their typed co
   expect(hosted).toMatchObject({ code: "EMBEDDED_HOSTED_INDETERMINATE", message: "no answer" });
   for (const code of [rejected.code, hosted.code])
     expect(EMBEDDED_ERROR_CODES).toHaveProperty(code);
+});
+
+test("a remote closed, or a deployment of another contract, is named by its code alone", () => {
+  expect(remoteClosed(new EmbeddedError("EMBEDDED_CLOSED", "closed"))).toBe(true);
+  expect(remoteClosed(new EmbeddedError("EMBEDDED_REPLICATION", "EMBEDDED_CLOSED"))).toBe(false);
+  expect(
+    remoteClosed(new Error("[convex-embedded:EMBEDDED_CLOSED] remote command channel closed")),
+  ).toBe(false);
+  expect(remoteDeploymentMismatch(new EmbeddedError("EMBEDDED_PROTOCOL_MISMATCH", "other"))).toBe(
+    true,
+  );
+  expect(remoteDeploymentMismatch(new Error("remote deployment mismatch: other"))).toBe(false);
 });

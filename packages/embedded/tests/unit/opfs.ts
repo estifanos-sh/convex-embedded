@@ -3,7 +3,8 @@ import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 
 import { Opfs, type DirectoryHandle, type OpfsDebug } from "../../src/browser/opfs";
-import { storageFault } from "../../src/browser/runtime";
+import { storageCheck, storageFault } from "../../src/browser/runtime";
+import { EmbeddedError, StorageUnavailableError } from "../../src/lib/error";
 import { settings } from "../testkit/merge/history";
 import { forged } from "../testkit/value";
 
@@ -17,11 +18,24 @@ describe("OPFS ownership", () => {
       "unavailable",
     );
     expect(storageFault(new DOMException("full", "QuotaExceededError"))).toBe("unavailable");
+    expect(storageFault(new StorageUnavailableError("opfs-missing", "no OPFS"))).toBe(
+      "unavailable",
+    );
+    // An application's error naming the same words is not the storage's.
     expect(
       storageFault(
         new Error("ConvexEmbeddedClient browser storage requires navigator.storage.getDirectory."),
       ),
-    ).toBe("unavailable");
+    ).toBeUndefined();
+    expect(storageFault(new EmbeddedError("EMBEDDED_STORE_INCOMPATIBLE", "other layout"))).toBe(
+      "corrupt",
+    );
+    expect(storageFault(new Error("File is not a database"))).toBeUndefined();
+    for (const check of ["opfs-missing", "opfs-refused", "sync-access-missing"] as const) {
+      expect(storageCheck(new StorageUnavailableError(check, "no OPFS"))).toBe(check);
+    }
+    expect(storageCheck(new DOMException("denied", "SecurityError"))).toBe("SecurityError");
+    expect(storageCheck({})).toBe("unknown");
     expect(
       storageFault(
         new Error(

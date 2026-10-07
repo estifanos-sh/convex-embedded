@@ -49,16 +49,19 @@ type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
 const MAX_MERGE_WITNESSES = 8192;
 
-/** The frames an effect's payload carries, or none when it does not decode. */
+/**
+ * The frames an effect's payload carries, or none when its bytes are no update: such an effect is
+ * refused by its own admission, in its turn.
+ */
 const groupFrames = (payload: ArrayBuffer): readonly Frame[] => {
   try {
     return Update.decode(new Uint8Array(payload)).frames;
-  } catch {
-    return [];
+  } catch (error) {
+    if (error instanceof Refusal) return [];
+    throw error;
   }
 };
 
-/** The groups an effect's payload carries, or none when it does not decode. */
 const groupIds = (payload: ArrayBuffer): readonly string[] =>
   groupFrames(payload).map((frame) => frame.group.id);
 

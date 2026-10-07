@@ -12,7 +12,7 @@ import { v, type Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
-import { EmbeddedError } from "../../src/lib/error";
+import { EmbeddedError, IndeterminateMutationError } from "../../src/lib/error";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { Trace, type Span } from "../../src/runtime/trace";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
@@ -1000,7 +1000,7 @@ describe("current embedded client local-first remote start", () => {
     const remote = fakeRemote({
       pull: async () => {
         pulls += 1;
-        if (pulls === 1) throw new Error(indeterminate);
+        if (pulls === 1) throw new IndeterminateMutationError(indeterminate);
         return emptyRemoteTick();
       },
     });
@@ -1044,7 +1044,7 @@ describe("current embedded client local-first remote start", () => {
     const remote = fakeRemote({
       pull: async () => {
         pulls += 1;
-        if (pulls <= 2) throw new Error(indeterminate);
+        if (pulls <= 2) throw new IndeterminateMutationError(indeterminate);
         return emptyRemoteTick();
       },
     });
@@ -1069,7 +1069,7 @@ describe("current embedded client local-first remote start", () => {
     const indeterminate = "[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed";
     const remote = fakeRemote({
       pull: async () => {
-        throw new Error(indeterminate);
+        throw new IndeterminateMutationError(indeterminate);
       },
     });
     const reopening = reopenableClient("indeterminate-open-fails", remote, 2);
@@ -1115,7 +1115,7 @@ describe("current embedded client local-first remote start", () => {
     const indeterminate = "[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed";
     const remote = fakeRemote({
       pull: async () => {
-        throw new Error(indeterminate);
+        throw new IndeterminateMutationError(indeterminate);
       },
     });
     const reopening = reopenableClient("indeterminate-close-fails", remote, undefined, 1);
@@ -1173,7 +1173,7 @@ describe("current embedded client local-first remote start", () => {
     const remote = fakeRemote({
       pull: async () => {
         pulls += 1;
-        if (pulls === 1) throw new Error(indeterminate);
+        if (pulls === 1) throw new IndeterminateMutationError(indeterminate);
         return emptyRemoteTick();
       },
     });
@@ -1210,7 +1210,9 @@ describe("current embedded client local-first remote start", () => {
     const remote = fakeRemote({
       pull: async () => {
         pulls += 1;
-        throw new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed");
+        throw new IndeterminateMutationError(
+          "[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed",
+        );
       },
     });
     const { client, path } = await createRemoteClient("indeterminate-reopen", remote);
@@ -1666,7 +1668,8 @@ function mismatchedRemote(refuse: "start" | "pull"): {
   pullCalls: () => number;
 } {
   const mismatch = () =>
-    new Error(
+    new EmbeddedError(
+      "EMBEDDED_PROTOCOL_MISMATCH",
       "remote deployment mismatch: embedded:pull failed: Embedded protocol 5 is not supported.",
     );
   let starts = 0;

@@ -173,6 +173,22 @@ export class StoreEndedError extends EmbeddedError {
   }
 }
 
+/**
+ * This browsing context offers no durable storage the store can use; `check` names what it lacks.
+ *
+ * @internal
+ */
+export class StorageUnavailableError extends EmbeddedError {
+  constructor(
+    readonly check: "opfs-missing" | "opfs-refused" | "sync-access-missing",
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super("EMBEDDED_STORAGE", message, options);
+    this.name = "ConvexEmbeddedStorageUnavailableError";
+  }
+}
+
 /** @internal */
 export class EmbeddedClosedError extends EmbeddedError {
   constructor(message = "ConvexEmbeddedClient has already been closed.") {
@@ -355,11 +371,19 @@ export class EmbeddedHostedWriteIndeterminateError extends EmbeddedError {
   }
 }
 
-const REMOTE_DEPLOYMENT_MISMATCH_PREFIX = "remote deployment mismatch:";
-
 /** @internal */
 export function remoteDeploymentMismatch(error: unknown): boolean {
-  return errorMessage(error).startsWith(REMOTE_DEPLOYMENT_MISMATCH_PREFIX);
+  return error instanceof EmbeddedError && error.code === "EMBEDDED_PROTOCOL_MISMATCH";
+}
+
+/**
+ * The error names a replication command sent after its remote shut down: the failure that shut it
+ * down is the one to report.
+ *
+ * @internal
+ */
+export function remoteClosed(error: unknown): boolean {
+  return error instanceof EmbeddedError && error.code === "EMBEDDED_CLOSED";
 }
 
 /**
@@ -369,13 +393,9 @@ export function remoteDeploymentMismatch(error: unknown): boolean {
  * @internal
  */
 export function storeReopen(error: unknown): boolean {
-  if (error instanceof EmbeddedError) {
-    return error.code === "EMBEDDED_COMMIT_INDETERMINATE" || error.code === "EMBEDDED_STORE_ENDED";
-  }
-  const message = errorMessage(error);
   return (
-    message.startsWith("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]") ||
-    message.startsWith("[convex-embedded:EMBEDDED_STORE_ENDED]")
+    error instanceof EmbeddedError &&
+    (error.code === "EMBEDDED_COMMIT_INDETERMINATE" || error.code === "EMBEDDED_STORE_ENDED")
   );
 }
 
@@ -386,6 +406,5 @@ export function storeReopen(error: unknown): boolean {
  * @internal
  */
 export function fieldPending(error: unknown): boolean {
-  if (error instanceof EmbeddedError) return error.code === "EMBEDDED_FIELD_PENDING";
-  return errorMessage(error).includes("[convex-embedded:EMBEDDED_FIELD_PENDING]");
+  return error instanceof EmbeddedError && error.code === "EMBEDDED_FIELD_PENDING";
 }

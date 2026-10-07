@@ -1,4 +1,4 @@
-import { errorMessage } from "../lib/error";
+import { remoteClosed } from "../lib/error";
 import { Backoff } from "../lib/backoff";
 import { getTimerTime } from "../lib/time";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
@@ -125,7 +125,7 @@ export class Replication {
   }
 
   private failed(error: unknown): EmbeddedReplicationConnectionState {
-    return errorMessage(error).includes("remote command channel closed") && this.diagnostic
+    return remoteClosed(error) && this.diagnostic
       ? this.diagnostic
       : { status: "error", error: connectionError(error, "EMBEDDED_REPLICATION") };
   }

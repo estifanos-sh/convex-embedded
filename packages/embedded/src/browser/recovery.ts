@@ -26,25 +26,17 @@ type RecoveryState = { kind: "idle" } | { kind: "armed"; poll: Interval } | { ki
 
 const LANES: readonly RecoveryLane[] = ["pull", "remote-start", "wal-write"];
 
-const WASM_TRAP = /unreachable|out of bounds|null function|indirect call|panicked|RuntimeError/i;
-
 interface TrapScope {
   addEventListener?: (type: string, listener: (event: unknown) => void) => void;
   removeEventListener?: (type: string, listener: (event: unknown) => void) => void;
 }
 
-/** The wasm trap an event on the worker global carries, if it is one. */
+/**
+ * The wasm trap an event on the worker global carries, if it is one: the engine throws a trap as
+ * `WebAssembly.RuntimeError`, and an application's own error with a trap's words is not one.
+ */
 function trap(candidate: unknown): Error | undefined {
-  const error =
-    candidate instanceof Error
-      ? candidate
-      : typeof candidate === "string"
-        ? new EmbeddedError("EMBEDDED_RUNTIME", candidate)
-        : undefined;
-  if (error === undefined) return undefined;
-  const runtimeError = record(Reflect.get(globalThis, "WebAssembly"))?.RuntimeError;
-  const isRuntimeError = typeof runtimeError === "function" && error instanceof runtimeError;
-  return isRuntimeError || WASM_TRAP.test(error.message) ? error : undefined;
+  return candidate instanceof WebAssembly.RuntimeError ? candidate : undefined;
 }
 
 /**
@@ -92,8 +84,7 @@ export class Recovery {
     const scope: TrapScope = globalThis;
     if (scope.addEventListener === undefined) return () => undefined;
     const onError = (event: unknown) => {
-      const { error, message } = record(event) ?? {};
-      const trapped = trap(error) ?? trap(message);
+      const trapped = trap(record(event)?.error);
       if (trapped) this.trapped(trapped);
     };
     const onRejection = (event: unknown) => {
@@ -237,7 +228,8 @@ export class Recovery {
         this.progress("wal-write");
         budget = done.next;
       }
-    } catch {
+    } catch (error) {
+      trace.close(trace.open("store.maintenance", {}), error);
     } finally {
       disarm();
       this.pacing = false;
