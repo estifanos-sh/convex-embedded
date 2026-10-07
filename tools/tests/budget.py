@@ -394,3 +394,4 @@ def test_budget_names_the_gate_holder_and_who_waits_on_it() -> None:
     assert text == "held by w-a `tool bench` (pid 7, 30.0s) collecting 2 slots; waiting: 8, 9"
     assert style == "warn"
     assert Status.collector(None, [8], 130.0) == ("free", "dim")
+    assert Status.collector({}, [8, 9], 130.0) == ("held, unnamed; open in: 8, 9", "warn")

@@ -76,13 +76,16 @@ class Status(Command):
         if fields is None:
             return ("free", "dim")
         pid = fields.get("pid")
+        if pid is None:
+            # A holder that has not named itself yet, or one running a build that never does.
+            return (f"held, unnamed; open in: {', '.join(map(str, opened)) or 'none'}", "warn")
         since = fields.get("since")
         held = Screen.span(now - since) if isinstance(since, (int, float)) else "?"
         waiting = ", ".join(str(each) for each in opened if each != pid) or "none"
         return (
             (
                 f"held by {fields.get('lane', '?')} `{fields.get('command', '?')}` "
-                f"(pid {pid or '?'}, {held}) collecting {fields.get('collecting', '?')} slots; "
+                f"(pid {pid}, {held}) collecting {fields.get('collecting', '?')} slots; "
                 f"waiting: {waiting}"
             ),
             "warn",
