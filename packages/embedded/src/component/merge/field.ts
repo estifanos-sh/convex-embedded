@@ -103,7 +103,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   /**
    * A checkpoint as the wire carries it: its state image, named by the image's blob, which never
    * changes, so a replica paging it reads one image or is told it is stale. A checkpoint before
-   * its first image carries none, and a replica reads the field's log instead.
+   * its first image stands on the empty image, which no wire carries: a replica starts empty and
+   * reads the field's log, at most the image floor of it, as the tail past that image.
    */
   static manifest(this: void, checkpoint: Checkpoint | undefined) {
     const image = checkpoint?.image;
@@ -112,7 +113,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       id: checkpoint.imageBlobId,
       bytes: image.bytes,
       hash: image.hash,
-      ...(image.through === undefined ? {} : { throughCursor: Effects.encode(image.through) }),
+      throughCursor: Effects.encode(Fields.cut(image)),
     };
   }
 
@@ -139,6 +140,16 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const cursor = checkpoint?.throughCursor;
     if (cursor === undefined || typeof cursor === "bigint") return cursor;
     throw hostedError("EMBEDDED_INVARIANT", "A checkpoint is read inside the push that wrote it.");
+  }
+
+  /**
+   * The log cursor a state image stands at. An image is read at its cut only after the push that
+   * wrote it committed, as {@link through} reads a checkpoint's.
+   */
+  static cut(this: void, image: NonNullable<Checkpoint["image"]>): bigint {
+    const cursor = image.through;
+    if (typeof cursor === "bigint") return cursor;
+    throw hostedError("EMBEDDED_INVARIANT", "An image is read inside the push that wrote it.");
   }
 
   /** Each frame's group at the height its row records it placed at. */
@@ -272,7 +283,11 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       arena,
       ...image,
     });
-    if (Fields.#due({ bytes, ...image })) {
+    // A field stands on the empty image until its first is written: a pull reads its whole log.
+    // A push that would leave that log past the floor writes the first image itself, so no pull
+    // reads more than the floor of history past an image, whatever the scheduled image waits on.
+    if (image.image === undefined && bytes >= IMAGE_FLOOR_BYTES) await this.image(field._id);
+    else if (Fields.#due({ bytes, ...image })) {
       await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId: field._id });
     }
     // It stays for collection to take once released.
@@ -302,7 +317,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const field = await this.ctx.db.get("fields", fieldId);
     if (!field || field.detached) return;
     const checkpoint = await this.checkpoint(field);
-    if (checkpoint === undefined || !Fields.#due(checkpoint)) return;
+    const through = checkpoint?.throughCursor;
+    if (checkpoint === undefined || through === undefined || !Fields.#due(checkpoint)) return;
     const { arena } = checkpoint;
     const lineage = unhex(await this.canonical(field));
     const nodes = new Nodes(this.ctx, field, new Paths());
@@ -359,7 +375,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       image: {
         bytes: bytes.length,
         hash,
-        ...(checkpoint.throughCursor === undefined ? {} : { through: Fields.through(checkpoint) }),
+        through,
         logBytes: checkpoint.bytes,
       },
     });

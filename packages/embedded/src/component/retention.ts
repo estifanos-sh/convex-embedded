@@ -316,7 +316,9 @@ export class Retention {
       .query("checkpoints")
       .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
       .collect();
-    const cuts = remaining.map((checkpoint) => checkpoint.image?.through);
+    const cuts = remaining.map((checkpoint) =>
+      checkpoint.image === undefined ? undefined : Fields.cut(checkpoint.image),
+    );
     if (cuts.length === 0 || cuts.some((cut) => cut === undefined)) return undefined;
     const floor = cuts.reduce<bigint>(
       (low, cut) => (cut !== undefined && cut < low ? cut : low),

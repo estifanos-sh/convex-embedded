@@ -311,7 +311,7 @@ export default defineSchema({
       .object({
         bytes: v.number(),
         hash: v.string(),
-        through: v.int64().optional(),
+        through: v.commitTs(),
         logBytes: v.number(),
       })
       .optional(),

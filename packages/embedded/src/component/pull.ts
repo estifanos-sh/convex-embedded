@@ -63,7 +63,8 @@ export class Pull {
             .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", image))
             .first();
     const manifest = checkpoint === null ? undefined : Fields.manifest(checkpoint);
-    if (image === null || !checkpoint || field._id !== checkpoint.fieldId || !manifest)
+    const standing = checkpoint?.image;
+    if (image === null || !checkpoint || field._id !== checkpoint.fieldId || !manifest || !standing)
       return stale;
     const cursor = request.cursor ?? "chunks:0";
     if (cursor.startsWith("chunks:")) {
@@ -93,21 +94,17 @@ export class Pull {
         continueCursor:
           page.length > chunks.length
             ? `chunks:${ordinal + chunks.length}`
-            : `effects:${manifest.throughCursor ?? ""}`,
+            : `effects:${manifest.throughCursor}`,
         isDone: false,
       };
     }
     const after = cursor.startsWith("effects:") ? cursor.slice("effects:".length) : cursor;
-    const floor = after === "" ? checkpoint.image?.through : this.#cursor(after);
     return {
       checkpoint: manifest,
       chunks: [],
-      ...(await this.#effects.page(
-        field,
-        floor,
-        MAX_PULL_MERGE_PAYLOADS,
-        checkpoint.image ?? null,
-      )),
+      ...(await this.#effects.page(field, this.#cursor(after), MAX_PULL_MERGE_PAYLOADS, {
+        through: Fields.cut(standing),
+      })),
     };
   }
 

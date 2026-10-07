@@ -16,6 +16,7 @@ import { delivery, settings } from "../testkit/merge/history";
 import { placement } from "../testkit/merge/placement";
 import { nativeModule, openNativeStore, pageWrite, type PulledField } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
+import { Overwrites, WRITERS } from "../testkit/overwrites";
 import { groupId } from "../testkit/typist";
 
 // Images and collection run only where a case runs them.
@@ -312,45 +313,6 @@ test("a replica pulling a field's state image reads what its whole history reads
   expect(imaged).toBeGreaterThan(0);
 }, 1_200_000);
 
-const WRITERS = [unhex("ab".repeat(16)), unhex("cd".repeat(16)), unhex("ef".repeat(16))];
-const KEYS = 8;
-/** A value about a kilobyte long, so a few rounds of overwrites pass the image floor. */
-const VALUE = "v".repeat(1024);
-
-/** Three writers each overwriting the same keys `rounds` times from round `from`, a group each. */
-class Overwrites {
-  readonly #clock = new Clock(new Uint8Array(32));
-  readonly #counters = WRITERS.map(() => 0n);
-  #round = 0;
-
-  rounds(count: number): Uint8Array[] {
-    const frames: Uint8Array[] = [];
-    for (const until = this.#round + count; this.#round < until; this.#round += 1) {
-      for (const [writer, actor] of WRITERS.entries()) {
-        const counter = this.#counters[writer] ?? 0n;
-        this.#counters[writer] = counter + 1n;
-        const frame = new Frame(
-          {
-            groupId: groupId(actor, counter),
-            authorContextRoot: unhex(this.#clock.root),
-            witness: this.#clock.witness(hex(actor)),
-          },
-          Array.from({ length: KEYS }, (_, key) => ({
-            type: "mapAssign" as const,
-            address: null,
-            key: new TextEncoder().encode(`k${key}`),
-            value: { kind: "string" as const, value: `${this.#round}:${writer}:${VALUE}` },
-          })),
-        );
-        if (this.#clock.advance(frame.group, frame.root, frame.witness) === undefined)
-          throw new Error("the group did not place");
-        frames.push(frame.bytes);
-      }
-    }
-    return frames;
-  }
-}
-
 /** What a cold pull read: the image and the effects past it, as bytes, and what the device spent. */
 interface Cold {
   readonly image: number;
@@ -388,6 +350,29 @@ async function pulled(path: string, page: PulledField): Promise<number> {
  * rebases onto it and reads what the deployment holds, again once reopened. Counted at 1x and 10x
  * of the history at a fixed state.
  */
+/**
+ * Law: a field stands on the empty image until its first image is written, and a pull is always
+ * an image and the tail past it. Whatever the scheduled image waits on (here, nothing scheduled
+ * runs), a push that would leave the field's log past the image floor writes the first image
+ * itself, so a cold pull reads less than `IMAGE_FLOOR_BYTES` of log past the image it stands on,
+ * the empty one included, and reads what a replica pulling the whole log reads.
+ */
+test("a cold pull stands on the empty image or the first, with less than the floor of log past it", async () => {
+  await hegel.testAsync(async (tc) => {
+    const rounds = tc.draw(gs.integers({ minValue: 1, maxValue: 6 }));
+    const deployment = new Deployment("doc");
+    await deployment.push(new Overwrites().rounds(rounds));
+    const page = await deployment.pull();
+    const imaged = await deployment.imaged();
+    expect(page.checkpoint === null, `rounds=${rounds}`).toBe(!imaged);
+    expect(cold(page, 0).effects, `rounds=${rounds}`).toBeLessThan(IMAGE_FLOOR_BYTES);
+    const whole = await deployment.pull(true);
+    expect(canonical(await replica(temporaryPath("empty-image"), page, "doc"))).toBe(
+      canonical(await replica(temporaryPath("empty-image-whole"), whole, "doc")),
+    );
+  }, settings(6));
+}, 600_000);
+
 test("a cold pull costs the state and the floor past it, never the history behind it", async () => {
   const frame = new Overwrites().rounds(1)[0]?.length ?? 0;
   // A round pushed past the last fold: the pull carries it beside the image.

@@ -1167,7 +1167,11 @@ when a newer image arrives rebases: it installs the image and admits each held g
 having learned what that group's witness names from its own clock, at the cost of the image and
 those groups, never the history it held. A checkpoint holds no history: it is the arena, the clock,
 its cut in the log and how much log it has applied, beside the newest image. A field before its first
-image is pulled as its log, which is kept whole until an image stands on it. A device reads a
+image stands on the empty image, so a pull is always an image and the tail past it: a replica
+starts empty and reads the log, which is kept whole until an image stands on it, and a push that
+would leave that log past `IMAGE_FLOOR_BYTES` writes the first image in its own transaction, so no
+pull reads more than the floor of history past the image it stands on (`tests/storage/pull.ts`,
+"a cold pull stands on the empty image or the first"). A device reads a
 field's history whole however long it grows: hydration reads its effects a bounded page at a
 time, and a pulled checkpoint arrives in hash-verified chunks up to the size it declares, so
 neither is refused for its length (`crates/storage/tests/field/history.rs`, counted at 1x and

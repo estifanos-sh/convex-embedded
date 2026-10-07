@@ -195,7 +195,12 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
       .order("desc")
       .take(1);
-    return newest?.image ?? null;
+    const image = newest?.image;
+    if (image === undefined) return null;
+    const through = image.through;
+    if (typeof through !== "bigint")
+      throw hostedError("EMBEDDED_INVARIANT", "An image is read inside the push that wrote it.");
+    return { through };
   }
 
   /**
