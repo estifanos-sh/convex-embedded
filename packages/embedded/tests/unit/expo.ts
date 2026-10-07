@@ -80,7 +80,8 @@ describe("Expo native bridge", () => {
         Uint8Array.of(0, 1, ...Codec.encode("ReadAnswer", { kind: "value", value: "0" }).slice()),
     });
     const opened = store(native);
-    const requestJson = '{"address":{"kind":"text","ref":null},"method":"get","args":{}}';
+    const requestJson =
+      '{"address":{"kind":"text","ref":null},"method":"locate","args":{"index":"0"}}';
 
     await expect(opened.merge.manifest.read(address)).resolves.toMatchObject({
       version: 9,

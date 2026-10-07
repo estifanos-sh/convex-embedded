@@ -8,7 +8,6 @@ import type {
   OperationId,
   ScalarRun,
   ScalarSelector,
-  SequenceEntry,
 } from "./binding";
 import type { ContainerKind } from "./operation";
 import { Plan, PlanSymbol, type PlanToken } from "./plan";
@@ -123,11 +122,6 @@ export interface DocEditor {
       at: PlacementAnchor<"sequence">;
     }): Promise<Placed<"sequence">>;
     retract(args: { target: Target<"sequence">; element: ElementId<unknown> }): Op;
-    /** The element the sequence renders at `index`, with the placement it renders at. */
-    locate(args: {
-      target: Target<"sequence">;
-      index: number | bigint;
-    }): Promise<SequenceEntry<unknown, Value> | null>;
   };
   readonly tree: (() => Promise<ContainerRef<unknown, "tree">>) & {
     insert(args: {
@@ -233,7 +227,7 @@ export class Editor {
         assign: call(group.text.mark.assign, "text"),
         retract: call(group.text.mark.retract, "text"),
       },
-      locate: ({ target, index }) => this.#locate(target, "text", index),
+      locate: ({ target, index }) => this.#locate(target, index),
     };
     this.text = Object.assign(
       create<"text">(() => group.text()),
@@ -273,8 +267,6 @@ export class Editor {
         insert: call<"sequence", Placed<"sequence">>(group.sequence.insert, "sequence"),
         move: call<"sequence", Placed<"sequence">>(group.sequence.move, "sequence"),
         retract: call<"sequence", OperationId<unknown>>(group.sequence.retract, "sequence"),
-        locate: ({ target, index }: { target: Target<"sequence">; index: number | bigint }) =>
-          this.#locate(target, "sequence", index),
       },
     );
     this.tree = Object.assign(
@@ -362,23 +354,19 @@ export class Editor {
     return this.#mint(staged, opened) as T;
   }
 
-  async #locate<K extends "text" | "sequence">(
-    target: Target<K>,
-    kind: K,
-    index: number | bigint,
-  ): Promise<never> {
+  async #locate(target: Target<"text">, index: number | bigint): Promise<LocatedScalar | null> {
     const at = typeof index === "bigint" ? index : BigInt(index);
-    const ref = this.#ref(target, kind);
+    const ref = this.#ref(target, "text");
     if (ref !== null && this.#symbols.has(ref.id.key))
       throw new EmbeddedInvalidArgumentError(
         "A container this mutation created holds nothing to locate before it commits",
       );
-    const request: wire.Request<unknown, "text" | "sequence", "locate"> = {
-      address: { kind, ref },
+    const request: wire.Request<unknown, "text", "locate"> = {
+      address: { kind: "text", ref },
       method: "locate",
       args: { index: at },
     };
-    return (await this.port.read(request)) as never;
+    return await this.port.read(request);
   }
 
   #ref<K extends ContainerKind>(target: Target<K>, kind: K): ContainerRef<unknown, K> | null {

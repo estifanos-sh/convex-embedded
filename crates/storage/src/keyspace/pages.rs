@@ -2,9 +2,7 @@
 //!
 //! - roots: `[ProjectionRoots]…[container]` → the manifest version and layout it was derived for,
 //!   and the root;
-//! - pages: `[ProjectionPages]…[digest]` → the page's bytes;
-//! - insertion index: `[ProjectionIndex]…[insert][start]` → the leaf's label and position, with
-//!   `[ProjectionIndexByLabel]…[label][insert][start]` finding a label's rows.
+//! - pages: `[ProjectionPages]…[digest]` → the page's bytes.
 
 use super::key::Key;
 use super::merge::Place;
@@ -92,94 +90,6 @@ impl Keys<'_> {
     pub(crate) fn projection_pages_clear(&mut self, place: Place<'_>) {
         let pages = self.place_key(Table::ProjectionPages, place);
         self.clear(&pages);
-    }
-
-    /// The label and leaf of the last indexed start of `insert` at or before `offset`.
-    pub(crate) fn projection_index_locate(
-        &mut self,
-        place: Place<'_>,
-        insert: &str,
-        offset: i64,
-    ) -> Result<Option<(String, i64)>, StorageError> {
-        let prefix = self.place_key(Table::ProjectionIndex, place).text(insert);
-        let after = offset
-            .checked_add(1)
-            .map(|past| prefix.clone().int(past).into_bytes());
-        let mut found = None;
-        self.range(
-            &prefix,
-            after.as_deref(),
-            lsm::Order::Desc,
-            1,
-            &mut |_, value| {
-                let mut values = Values::new(value);
-                found = Some((values.text()?, values.int()?));
-                Ok(false)
-            },
-        )?;
-        Ok(found)
-    }
-
-    pub(crate) fn projection_index_write(
-        &mut self,
-        place: Place<'_>,
-        insert: &str,
-        start: i64,
-        label: &str,
-        leaf: i64,
-    ) {
-        let key = self
-            .place_key(Table::ProjectionIndex, place)
-            .text(insert)
-            .int(start)
-            .into_bytes();
-        self.write(key, Record::default().text(label).int(leaf).into_bytes());
-        let by_label = self
-            .place_key(Table::ProjectionIndexByLabel, place)
-            .text(label)
-            .text(insert)
-            .int(start)
-            .into_bytes();
-        self.write(by_label, Vec::new());
-    }
-
-    /// Deletes every index row whose leaf is `label`.
-    pub(crate) fn projection_index_label_delete(
-        &mut self,
-        place: Place<'_>,
-        label: &str,
-    ) -> Result<(), StorageError> {
-        let prefix = self
-            .place_key(Table::ProjectionIndexByLabel, place)
-            .text(label);
-        let mut rows = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                rows.push((fields.text()?, fields.int()?));
-                Ok(true)
-            },
-        )?;
-        for (insert, start) in rows {
-            let key = self
-                .place_key(Table::ProjectionIndex, place)
-                .text(&insert)
-                .int(start)
-                .into_bytes();
-            self.delete(key);
-        }
-        self.clear(&prefix);
-        Ok(())
-    }
-
-    pub(crate) fn projection_index_clear(&mut self, place: Place<'_>) {
-        let index = self.place_key(Table::ProjectionIndex, place);
-        self.clear(&index);
-        let by_label = self.place_key(Table::ProjectionIndexByLabel, place);
-        self.clear(&by_label);
     }
 
     /// Rewrites every projection root's version and layout, so a test can stale them.

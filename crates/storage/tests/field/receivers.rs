@@ -1,7 +1,6 @@
-//! The store's field receivers cost what they read: a map's get, list page, conflict listing,
-//! activity and inert page, a set's has, get and list page, and a count's get, each dispatched
-//! through the store on a warm field, spend the same however many entries the field holds, and so
-//! does each authoring verb a mutation commits on those roots.
+//! The store's field receivers cost what they read: a map's list page, dispatched through the
+//! store on a warm field, spends the same however many entries the field holds, and so does each
+//! authoring verb a mutation commits on a map, set or count root.
 
 use ::testkit::{Dimension, Scaling, Shape, Work};
 use hegel::{generators as gs, Hegel, TestCase};
@@ -150,47 +149,18 @@ fn filled(entries: usize, values: &[String], again: u8) -> EmbeddedStore {
 }
 
 /// Every receiver read, by name, as the request a binding hands the store.
-fn reads(entries: usize, page: usize) -> Vec<(&'static str, &'static str, Value)> {
-    let key = format!("k{:08}", entries / 2);
-    let member = string(&format!("m{:08}", entries / 2));
+fn reads(page: usize) -> Vec<(&'static str, &'static str, Value)> {
     let pagination = json!({"numItems": page, "cursor": null});
-    vec![
-        (
-            "map get",
-            "outline",
-            json!({"address": {"kind": "map", "ref": null}, "method": "get", "args": {"key": key}}),
-        ),
-        (
-            "map list",
-            "outline",
-            json!({"address": {"kind": "map", "ref": null}, "method": "list", "args": {"paginationOpts": pagination}}),
-        ),
-        (
-            "set has",
-            "tags",
-            json!({"address": {"kind": "set", "ref": null}, "method": "has", "args": {"value": member}}),
-        ),
-        (
-            "set get",
-            "tags",
-            json!({"address": {"kind": "set", "ref": null}, "method": "get", "args": {"value": member}}),
-        ),
-        (
-            "set list",
-            "tags",
-            json!({"address": {"kind": "set", "ref": null}, "method": "list", "args": {"paginationOpts": pagination}}),
-        ),
-        (
-            "count get",
-            "votes",
-            json!({"address": {"kind": "count", "ref": null}, "method": "get", "args": {}}),
-        ),
-    ]
+    vec![(
+        "map list",
+        "outline",
+        json!({"address": {"kind": "map", "ref": null}, "method": "list", "args": {"paginationOpts": pagination}}),
+    )]
 }
 
 /// What each read spends once the field is warm.
-fn spent(store: &EmbeddedStore, entries: usize, page: usize) -> Work {
-    reads(entries, page)
+fn spent(store: &EmbeddedStore, page: usize) -> Work {
+    reads(page)
         .into_iter()
         .fold(Work::new(), |work, (name, field, request)| {
             let at = storage::FieldAt::new("notes", "n1", field);
@@ -233,11 +203,7 @@ fn every_field_receiver_costs_its_answer_as_it_scales() {
         let again = tc.draw(gs::integers::<u8>());
         scaling.check(&tc, &mut |shape: &Shape| {
             let entries = shape.count("entries");
-            spent(
-                &filled(entries, &values, again),
-                entries,
-                shape.count("page"),
-            )
+            spent(&filled(entries, &values, again), shape.count("page"))
         });
     })
     .settings(crate::support::settings(4))
@@ -287,7 +253,7 @@ fn edits(entries: usize) -> Vec<(&'static str, &'static str, Value)> {
 
 /// What each authored edit spends, committed on a warm field one after another.
 fn authored(store: &EmbeddedStore, entries: usize) -> Work {
-    for (_, field, request) in reads(entries, 1).into_iter().take(1) {
+    for (_, field, request) in reads(1).into_iter().take(1) {
         let at = storage::FieldAt::new("notes", "n1", field);
         store
             .merge()

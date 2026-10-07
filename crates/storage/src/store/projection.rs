@@ -2,15 +2,15 @@
 //!
 //! The projection is written through in the transaction that stages the field at a new manifest
 //! version, so a rollback drops it together with the manifest. Its root names the scope it was
-//! derived for — manifest version and layout — and a read uses it only while both still hold; a
-//! read that finds neither rebuilds it from the field first. Pages are content addressed
+//! derived for — manifest version and layout — and an edit builds on it only while both still
+//! hold; anything else rebuilds every page. Pages are content addressed
 //! within their field: a version that changes one leaf writes that leaf, its interior page and a
 //! root, and the pages the superseded root named and the new one does not are deleted with it.
 
 use merge::hash::HashMap;
 
 use super::{StorageError, Txn};
-use crate::field::{changes, Located, MergeField, PageIndex, PageStore, TextRoot};
+use crate::field::{changes, Located, MergeField, PageStore, TextRoot};
 use crate::keyspace::merge::Place;
 use crate::types::{MergeFieldKind, MergeFieldManifest};
 
@@ -83,26 +83,9 @@ impl PageStore for StoredPages<'_, '_> {
         #[cfg(feature = "testkit")]
         PAGE_READS.with(|reads| reads.set(reads.get() + 1));
         let identity = self.txn.identity_key.read();
-        let page = self
-            .txn
+        self.txn
             .driver
-            .keys(&mut |keys| keys.projection_page_read(self.place(&identity), digest))?;
-        #[cfg(feature = "testkit")]
-        PAGE_BYTES.with(|bytes| bytes.set(bytes.get() + page.as_ref().map_or(0, Vec::len)));
-        Ok(page)
-    }
-}
-
-impl PageIndex for StoredPages<'_, '_> {
-    fn locate(&self, insert: &str, offset: u16) -> Result<Option<(String, usize)>, StorageError> {
-        let identity = self.txn.identity_key.read();
-        Ok(self
-            .txn
-            .driver
-            .keys(&mut |keys| {
-                keys.projection_index_locate(self.place(&identity), insert, i64::from(offset))
-            })?
-            .map(|(label, leaf)| (label, usize::try_from(leaf).unwrap_or(usize::MAX))))
+            .keys(&mut |keys| keys.projection_page_read(self.place(&identity), digest))
     }
 }
 
@@ -110,28 +93,12 @@ impl PageIndex for StoredPages<'_, '_> {
 thread_local! {
     /// Projection pages read from the table, so cost gates count pages rather than time.
     pub static PAGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Bytes of projection pages read from the table.
-    pub static PAGE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Fields hydrated from their history.
+    pub static HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Text scalars a projection write read from the engine, for its pages and its search changes.
     pub static TEXT_SCALARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Projection pages built by writes.
     pub static PAGE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Fields hydrated from their history.
-    pub static HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Reads served only by hydration, so a test can compare both paths.
-    pub static PAGED_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether a read may be answered from a paged projection.
-#[cfg(feature = "testkit")]
-pub(super) fn paged_reads() -> bool {
-    !PAGED_OFF.with(std::cell::Cell::get)
-}
-
-/// Whether a read may be answered from a paged projection.
-#[cfg(not(feature = "testkit"))]
-pub(super) const fn paged_reads() -> bool {
-    true
 }
 
 type StoredRoot = (i64, String, String);
@@ -194,24 +161,6 @@ impl Txn<'_> {
             doc.text_projected(manifest.kind, &[String::new()], manifest.version)?;
         }
         Ok(())
-    }
-
-    /// The projection root of `manifest`'s text at its version, built from the field first when
-    /// the stored one describes another version or layout, or none is stored.
-    pub(super) fn merge_projection_current(
-        &self,
-        manifest: &MergeFieldManifest,
-        text: Projected,
-    ) -> Result<TextRoot, StorageError> {
-        if let Some(root) = self.merge_projection_root(manifest, text)? {
-            return Ok(root);
-        }
-        self.merge_field_current_read(manifest, |doc| {
-            self.merge_projection_write(manifest, doc, false)
-        })?;
-        self.merge_projection_root(manifest, text)?.ok_or_else(|| {
-            StorageError::Invariant("a text's projection does not describe its field".to_owned())
-        })
     }
 
     /// Write the projection of `doc` at `manifest`'s version: a root text field's text.
@@ -303,7 +252,6 @@ impl Txn<'_> {
         #[cfg(feature = "testkit")]
         PAGE_WRITES.with(|count| count.set(count.get() + pages.len()));
         self.merge_projection_release(&store, &located.released, full)?;
-        self.merge_projection_index(&store, &located, full)?;
         let root = root.encode();
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
@@ -341,37 +289,6 @@ impl Txn<'_> {
                 for digest in released {
                     keys.projection_page_delete(store.place(&identity), digest);
                 }
-            }
-            Ok(())
-        })
-    }
-
-    /// The insertion index follows the chunks: a full build replaces all of it, an update the
-    /// rows of the chunks it rebuilt or dropped.
-    fn merge_projection_index(
-        &self,
-        store: &StoredPages<'_, '_>,
-        located: &Located,
-        full: bool,
-    ) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            let place = store.place(&identity);
-            if full {
-                keys.projection_index_clear(place);
-            } else {
-                for label in located.rebuilt.iter().chain(&located.dropped) {
-                    keys.projection_index_label_delete(place, label)?;
-                }
-            }
-            for (label, insert, start, leaf) in &located.starts {
-                keys.projection_index_write(
-                    place,
-                    insert,
-                    i64::from(*start),
-                    label,
-                    i64::try_from(*leaf).unwrap_or(i64::MAX),
-                );
             }
             Ok(())
         })

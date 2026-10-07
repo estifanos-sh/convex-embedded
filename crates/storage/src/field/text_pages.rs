@@ -49,21 +49,10 @@ pub trait PageStore {
     fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, StorageError>;
 }
 
-/// The insertion index a stored projection keeps beside its pages.
-pub(crate) trait PageIndex {
-    /// The label of the chunk holding offset `offset` of insertion `insert`, and the ordinal of
-    /// its leaf in that chunk; `None` where the index holds none.
-    fn locate(&self, insert: &str, offset: u16) -> Result<Option<(String, usize)>, StorageError>;
-}
-
 /// What a build changed in the insertion index: the chunks rebuilt or dropped, whose index rows
 /// go, and where each run of an insertion starts in a rebuilt chunk.
 #[derive(Default)]
 pub(crate) struct Located {
-    pub(crate) rebuilt: Vec<String>,
-    pub(crate) dropped: Vec<String>,
-    /// Chunk label, insertion, first offset and leaf ordinal of every run start and leaf start.
-    pub(crate) starts: Vec<(String, String, u16, usize)>,
     /// On an update, each stretch of chunks it regrouped: what a search index rereads.
     pub(crate) windows: Vec<Window>,
     /// On an update, the pages the superseded root named and this one does not.
@@ -736,7 +725,6 @@ impl TextRoot {
                 None,
                 &empty,
                 &mut pages,
-                located,
             )?;
             start += count;
             entries.push(entry);
@@ -774,8 +762,7 @@ impl TextRoot {
             read: RefCell::new(HashMap::default()),
         };
         let mut pages = Pages { written: fresh };
-        let (remove, insert, leaves) =
-            previous.chunks(&store, changes, &scalars, &mut pages, located)?;
+        let (remove, insert, leaves) = previous.chunks(&store, changes, &scalars, &mut pages)?;
         let mut released = Vec::new();
         let mut windows = Vec::new();
         let (mut replaced, mut written, removed) = previous.edit(
@@ -830,7 +817,6 @@ impl TextRoot {
         changes: &TextProjectionChanges,
         scalars: &impl Fn(usize, usize) -> Vec<MaterializedTextScalar>,
         pages: &mut Pages<'_>,
-        located: &mut Located,
     ) -> Result<Rebuilt, StorageError> {
         let mut remove = changes
             .dropped
@@ -849,18 +835,11 @@ impl TextRoot {
                 held.as_ref(),
                 store,
                 pages,
-                located,
             )?;
             leaves.extend(built.into_iter().map(|leaf| leaf.digest));
             remove.insert(name.clone());
             insert.insert(name, entry);
         }
-        located.dropped.extend(
-            remove
-                .iter()
-                .filter(|label| !insert.contains_key(*label))
-                .cloned(),
-        );
         Ok((remove, insert, leaves))
     }
 
@@ -1192,8 +1171,7 @@ impl TextRoot {
         }
     }
 
-    /// Writes one chunk's leaves and chunk page, recording its run starts in `located`; answers
-    /// its entry and its leaves.
+    /// Writes one chunk's leaves and chunk page; answers its entry and its leaves.
     fn rebuild(
         name: String,
         count: usize,
@@ -1201,7 +1179,6 @@ impl TextRoot {
         previous: Option<&Entry>,
         store: &dyn PageStore,
         pages: &mut Pages<'_>,
-        located: &mut Located,
     ) -> Result<(Entry, Vec<Leaf>), StorageError> {
         let mut leaves = Vec::new();
         let mut first = String::new();
@@ -1219,27 +1196,9 @@ impl TextRoot {
             }
             Ok(())
         };
-        located.rebuilt.push(name.clone());
-        let mut previous_scalar: Option<(String, u16)> = None;
         for scalar in scalars {
             if first.is_empty() {
                 first.clone_from(&scalar.scalar_id);
-            }
-            if let Some((insert, offset)) = scalar
-                .scalar_id
-                .rsplit_once('/')
-                .and_then(|(insert, offset)| Some((insert, offset.parse::<u16>().ok()?)))
-            {
-                let continues = !leaf.is_empty()
-                    && previous_scalar.as_ref().is_some_and(|(held, at)| {
-                        held == insert && at.checked_add(1) == Some(offset)
-                    });
-                if !continues {
-                    located
-                        .starts
-                        .push((name.clone(), insert.to_owned(), offset, leaves.len()));
-                }
-                previous_scalar = Some((insert.to_owned(), offset));
             }
             let ends = leaf_boundary(&scalar.scalar_id);
             leaf.push(scalar);
@@ -1278,37 +1237,6 @@ impl TextRoot {
     #[cfg(feature = "testkit")]
     pub(crate) fn interior_count(&self) -> usize {
         self.nodes.len()
-    }
-
-    /// The shown scalar `id` (`insert/offset`), found through the insertion index and the one
-    /// path of nodes down to the chunk holding it, or `None` when the text shows no such scalar.
-    pub(crate) fn scalar(
-        &self,
-        store: &dyn PageStore,
-        index: &dyn PageIndex,
-        id: &str,
-    ) -> Result<Option<MaterializedTextScalar>, StorageError> {
-        let Some((insert, offset)) = id
-            .rsplit_once('/')
-            .and_then(|(insert, offset)| Some((insert, offset.parse::<u16>().ok()?)))
-        else {
-            return Ok(None);
-        };
-        let Some((label, leaf)) = index.locate(insert, offset)? else {
-            return Ok(None);
-        };
-        if self.nodes.is_empty() {
-            return Ok(None);
-        }
-        let Some(entry) = self.entry(store, &label)? else {
-            return Ok(None);
-        };
-        let Some(leaf) = fetch::<Leaf>(store, &entry.digest)?.into_iter().nth(leaf) else {
-            return Ok(None);
-        };
-        Ok(expand(fetch(store, &leaf.digest)?)?
-            .into_iter()
-            .find(|scalar| scalar.scalar_id == id))
     }
 
     /// The scalars from rank `start` onward, read from `store` a page at a time. Each page is

@@ -1,19 +1,14 @@
 #[cfg(feature = "testkit")]
 use super::project::InertReason;
-use super::{MergeField, MergeScalarSelector, MergeToken, ScopedCursor};
-use crate::field::{PageIndex, PageStore, TextRoot};
-use crate::store::projection::Projected;
+use super::{MergeField, MergeToken, ScopedCursor};
 use crate::{MergeFieldKind, StorageError};
 use base64::Engine as _;
 use merge::{
     checkpoint::CausalScope,
     engine::Engine,
     protocol::{CanonicalValue, ContainerKind},
-    token::{
-        IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor, PositionContainer,
-        PositionKind, PositionTokenValue,
-    },
-    ContainerId, NodeId, OperationId, ScalarId,
+    token::{IdentityKind, IdentityTokenValue},
+    ContainerId, OperationId, ScalarId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,40 +85,6 @@ pub(crate) struct MergeReadTextScalar {
     value: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-/// A maximal span of consecutive scalars carrying the same marks, its scalars named as the runs
-/// their insertions wrote them in. A page holds as many runs as its scalars' marks change, so a
-/// reader renders styled text from one listing, and a pasted paragraph is one run rather than
-/// one identity per character.
-pub(crate) struct MergeReadTextRun {
-    text: String,
-    scalars: Vec<MergeReadScalarRun>,
-    marks: Vec<MergeReadTextMark>,
-}
-
-/// Consecutive scalars one insertion wrote: `count` of them from `scalar_offset`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadScalarRun {
-    operation_id: MergeToken,
-    scalar_offset: u16,
-    count: u32,
-}
-
-impl MergeReadScalarRun {
-    /// The encoded width of one run: its operation, offset, and count.
-    const BINDING_BYTES: usize = 26 + 2 + 5;
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadTextMark {
-    key: String,
-    operation_id: MergeToken,
-    value: MergeValue,
-}
-
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct MergeReadPagination {
@@ -173,69 +134,22 @@ struct MergeReadReference {
     kind: ContainerKind,
 }
 
-struct EmptyArgs {}
-
-struct KeyArgs {
-    key: String,
-}
-
-struct ValueArgs {
-    value: MergeValue,
-}
-
 struct ListArgs {
     pagination_opts: MergeReadPagination,
-    position: Option<MergeToken>,
-}
-
-struct IdentityArgs {
-    id: MergeToken,
-}
-
-struct PositionCaptureArgs {
-    index: String,
-    affinity: String,
-    parent_node_id: Option<MergeToken>,
 }
 
 struct LocateArgs {
     index: String,
 }
 
-struct TextIdentityArgs {
-    id: MergeReadScalarId,
-}
-
 struct TreeListArgs {
     parent_node_id: Option<MergeToken>,
-    pagination_opts: MergeReadPagination,
-    position: Option<MergeToken>,
-}
-
-struct TextMarkListArgs {
-    scalar_id: MergeScalarSelector,
     pagination_opts: MergeReadPagination,
 }
 
 pub struct MergeMaterializedReadResult(String);
 
 impl MergeMaterializedReadRequest {
-    /// The text whose paged projection answers this request — a text listed from its start, or
-    /// one of its scalars read by identity — or `None` when only the field does.
-    pub(crate) fn projected(&self) -> Option<Projected> {
-        let answered = self.address.kind == ContainerKind::Text
-            && (self.method == "get"
-                || self.method == "list"
-                    && self
-                        .args
-                        .get("position")
-                        .is_none_or(serde_json::Value::is_null));
-        if !answered {
-            return None;
-        }
-        self.address.reference.is_none().then_some(Projected::Root)
-    }
-
     pub fn from_json(value: &str) -> Result<Self, StorageError> {
         serde_json::from_str(value)
             .map_err(|error| read_error(format!("invalid read request: {error}")))
@@ -269,11 +183,7 @@ impl MergeMaterializedReadResult {
 }
 
 pub(crate) struct MergeMaterializedReader<'a> {
-    field: Option<&'a MergeField>,
-    /// A root text's paged projection, which answers [`projectable`] requests without the field.
-    ///
-    /// [`projectable`]: MergeMaterializedReadRequest::projectable
-    pages: Option<(&'a TextRoot, &'a dyn PageStore, &'a dyn PageIndex)>,
+    field: &'a MergeField,
     root_kind: MergeFieldKind,
     scope: CausalScope,
     version: i64,
@@ -307,30 +217,8 @@ impl<'a> MergeMaterializedReader<'a> {
         cursor_key: [u8; 32],
     ) -> Self {
         Self {
-            field: Some(field),
-            pages: None,
+            field,
             root_kind,
-            scope,
-            version,
-            cursor_key,
-        }
-    }
-
-    /// A reader answering from a root text's paged projection alone: a text listed from its start
-    /// or a scalar read by identity, the requests [`MergeMaterializedReadRequest::projected`]
-    /// names.
-    pub(crate) fn paged(
-        root: &'a TextRoot,
-        store: &'a dyn PageStore,
-        index: &'a dyn PageIndex,
-        scope: CausalScope,
-        version: i64,
-        cursor_key: [u8; 32],
-    ) -> Self {
-        Self {
-            field: None,
-            pages: Some((root, store, index)),
-            root_kind: MergeFieldKind::Text,
             scope,
             version,
             cursor_key,
@@ -348,10 +236,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 "inert operations are listed for the field's root",
             ));
         };
-        let listed = self
-            .field
-            .ok_or_else(|| read_error("a paged projection answers only a text list or scalar"))?
-            .inert(self.root_kind)?;
+        let listed = self.field.inert(self.root_kind)?;
         self.window(
             "root:inert.list",
             listed.len(),
@@ -393,263 +278,30 @@ impl<'a> MergeMaterializedReader<'a> {
             (_, "inert.list") => MergeMaterializedReadResult::encode(
                 &self.inert_list(&address, decode_args::<ListArgs>(args)?.pagination_opts)?,
             ),
-            (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree, _) => {
-                self.ordered_read(kind, &address, &method, args)
-            }
-            _ => self.unordered_read(kind, &address, &method, args),
-        }
-    }
-
-    /// Reads of a cell, count, set, or map.
-    #[inline(never)]
-    fn unordered_read(
-        &self,
-        kind: ContainerKind,
-        address: &MergeReadContainer,
-        method: &str,
-        args: serde_json::Value,
-    ) -> Result<MergeMaterializedReadResult, StorageError> {
-        match (kind, method) {
-            (ContainerKind::Cell, "get") => {
-                decode_args::<EmptyArgs>(args)?;
-                let value = self.cell_get(address)?.map(|(operation_id, value)| {
-                    serde_json::json!({ "operationId": operation_id, "value": value })
-                });
-                MergeMaterializedReadResult::encode(&value)
-            }
-            (ContainerKind::Count, "get") => {
-                decode_args::<EmptyArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.count_get(address)?)
-            }
-            (ContainerKind::Set, _) => self.set_read(address, method, args),
-            (ContainerKind::Map, "get") => {
-                let args = decode_args::<KeyArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.map_get(address, &args.key)?)
-            }
             (ContainerKind::Map, "list") => {
                 let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.map_list(address, args.pagination_opts)?)
-            }
-            _ => Err(read_error(format!("unsupported read {kind:?}.{method}"))),
-        }
-    }
-
-    /// Reads of a set.
-    #[inline(never)]
-    fn set_read(
-        &self,
-        address: &MergeReadContainer,
-        method: &str,
-        args: serde_json::Value,
-    ) -> Result<MergeMaterializedReadResult, StorageError> {
-        match method {
-            "has" => {
-                let args = decode_args::<ValueArgs>(args)?;
-                let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
-                MergeMaterializedReadResult::encode(&self.set_has(address, &value)?)
-            }
-            "get" => {
-                let args = decode_args::<ValueArgs>(args)?;
-                let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
-                let entry = self.set_get(address, &value)?.map(|(operation_id, value)| {
-                    serde_json::json!({ "operationId": operation_id, "value": value })
-                });
-                MergeMaterializedReadResult::encode(&entry)
-            }
-            "list" => {
-                let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.set_list(address, args.pagination_opts)?)
-            }
-            _ => Err(read_error(format!("unsupported read Set.{method}"))),
-        }
-    }
-
-    /// Reads of a sequence, text, or tree.
-    fn ordered_read(
-        &self,
-        kind: ContainerKind,
-        address: &MergeReadContainer,
-        method: &str,
-        args: serde_json::Value,
-    ) -> Result<MergeMaterializedReadResult, StorageError> {
-        match (kind, method) {
-            (
-                kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
-                "position.capture",
-            ) => MergeMaterializedReadResult::encode(&self.position_capture(address, args, kind)?),
-            (ContainerKind::Sequence, "locate") => {
-                let index = locate_index(args)?;
-                MergeMaterializedReadResult::encode(&self.sequence_locate(address, index)?)
-            }
-            (ContainerKind::Text, "locate") => {
-                let index = locate_index(args)?;
-                MergeMaterializedReadResult::encode(&self.text_locate(address, index)?)
-            }
-            (ContainerKind::Sequence, "get") => {
-                let args = decode_args::<IdentityArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.sequence_get(address, &args.id)?)
+                MergeMaterializedReadResult::encode(&self.map_list(&address, args.pagination_opts)?)
             }
             (ContainerKind::Sequence, "list") => {
                 let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.sequence_list(
-                    address,
-                    args.position.as_ref(),
-                    args.pagination_opts,
-                )?)
-            }
-            (ContainerKind::Tree, "get") => {
-                let args = decode_args::<IdentityArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.tree_get(address, &args.id)?)
+                MergeMaterializedReadResult::encode(
+                    &self.sequence_list(&address, args.pagination_opts)?,
+                )
             }
             (ContainerKind::Tree, "list") => {
                 let args = decode_args::<TreeListArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.tree_list(
-                    address,
+                    &address,
                     args.parent_node_id.as_ref(),
-                    args.position.as_ref(),
                     args.pagination_opts,
                 )?)
             }
-            (ContainerKind::Text, "get") => {
-                let args = decode_args::<TextIdentityArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.text_get(address, &args.id)?)
-            }
-            (ContainerKind::Text, "list") => {
-                let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.text_list(
-                    address,
-                    args.position.as_ref(),
-                    args.pagination_opts,
-                )?)
-            }
-            (ContainerKind::Text, "mark.list") => {
-                let args = decode_args::<TextMarkListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.text_mark_list(
-                    address,
-                    &args.scalar_id,
-                    args.pagination_opts,
-                )?)
+            (ContainerKind::Text, "locate") => {
+                let index = locate_index(args)?;
+                MergeMaterializedReadResult::encode(&self.text_locate(&address, index)?)
             }
             _ => Err(read_error(format!("unsupported read {kind:?}.{method}"))),
         }
-    }
-
-    pub(crate) fn cell_get(
-        &self,
-        address: &MergeReadContainer,
-    ) -> Result<Option<(MergeToken, MergeValue)>, StorageError> {
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Cell)?;
-            engine
-                .materialized()
-                .cell(container)
-                .ok_or_else(|| read_error("cell is not active"))?
-                .map(|entry| {
-                    let value = self.value(Some(engine), entry.value)?;
-                    Ok((
-                        self.operation_token(&required(
-                            entry.production_operation_id,
-                            &entry.operation_id,
-                        )?)?,
-                        value,
-                    ))
-                })
-                .transpose()
-        })
-    }
-
-    pub(crate) fn count_get(&self, address: &MergeReadContainer) -> Result<String, StorageError> {
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Count)?;
-            let value = engine
-                .materialized()
-                .count(container)
-                .ok_or_else(|| read_error("count is not active"))?;
-            checked_count(value)
-        })
-    }
-
-    pub(crate) fn set_has(
-        &self,
-        address: &MergeReadContainer,
-        value: &CanonicalValue,
-    ) -> Result<bool, StorageError> {
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Set)?;
-            engine
-                .materialized()
-                .set_contains(container, value)
-                .ok_or_else(|| read_error("set is not active"))
-        })
-    }
-
-    /// The member with its least live add, or `None` when no add is live.
-    pub(crate) fn set_get(
-        &self,
-        address: &MergeReadContainer,
-        member: &CanonicalValue,
-    ) -> Result<Option<(MergeToken, MergeValue)>, StorageError> {
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Set)?;
-            engine
-                .materialized()
-                .set_entry(container, member)
-                .ok_or_else(|| read_error("set is not active"))?
-                .map(|entry| {
-                    Ok((
-                        self.operation_token(&required(
-                            entry.production_operation_id,
-                            &entry.operation_id,
-                        )?)?,
-                        self.value(Some(engine), member.clone())?,
-                    ))
-                })
-                .transpose()
-        })
-    }
-
-    pub(crate) fn set_list(
-        &self,
-        address: &MergeReadContainer,
-        pagination: MergeReadPagination,
-    ) -> Result<MergeReadPage<MergeValue>, StorageError> {
-        self.with_engine(|engine| {
-            let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Set)?;
-            let materialized = engine.materialized();
-            let (length, _) = materialized
-                .set_page(container, 0, 0)
-                .ok_or_else(|| read_error("set is not active"))?;
-            self.window(
-                &format!("{selector}:set.list"),
-                length,
-                pagination,
-                |offset, limit| {
-                    let (_, values) = materialized
-                        .set_page(container, offset, limit)
-                        .ok_or_else(|| read_error("set is not active"))?;
-                    Ok(values
-                        .into_iter()
-                        .map(|value| self.value(Some(engine), value))
-                        .collect())
-                },
-            )
-        })
-    }
-
-    pub(crate) fn map_get(
-        &self,
-        address: &MergeReadContainer,
-        key: &str,
-    ) -> Result<Option<MergeReadMapEntry>, StorageError> {
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Map)?;
-            engine
-                .materialized()
-                .map_entry(container, key)
-                .ok_or_else(|| read_error("map is not active"))?
-                .map(|entry| self.map_entry(engine, entry))
-                .transpose()
-        })
     }
 
     pub(crate) fn map_list(
@@ -680,59 +332,25 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    pub(crate) fn sequence_get(
-        &self,
-        address: &MergeReadContainer,
-        id: &MergeToken,
-    ) -> Result<Option<MergeReadSequenceEntry>, StorageError> {
-        let wanted = self
-            .checked_identity(id, IdentityKind::Element)?
-            .element_id();
-        let wanted = wanted.map_err(read_error)?;
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Sequence)?;
-            let element = engine
-                .names()
-                .operation(wanted.operation().as_bytes())
-                .unwrap_or_default();
-            engine
-                .materialized()
-                .sequence_entry(container, element)
-                .ok_or_else(|| read_error("sequence is not active"))?
-                .map(|entry| self.sequence_entry(engine, entry))
-                .transpose()
-        })
-    }
-
     pub(crate) fn sequence_list(
         &self,
         address: &MergeReadContainer,
-        position: Option<&MergeToken>,
         pagination: MergeReadPagination,
     ) -> Result<MergeReadPage<MergeReadSequenceEntry>, StorageError> {
         self.with_engine(|engine| {
             let (container, selector) =
                 self.resolve_kind(engine, address, ContainerKind::Sequence)?;
-            let position_selector = position.map_or("start", |value| value.key.as_str());
-            let start = self.position_start(
-                engine,
-                address,
-                container,
-                (None, None),
-                PositionKind::Sequence,
-                position,
-            )?;
             let materialized = engine.materialized();
             let (total, _) = materialized
                 .sequence_page(container, 0, 0)
                 .ok_or_else(|| read_error("sequence is not active"))?;
             self.window(
-                &format!("{selector}:sequence.list:{position_selector}"),
-                total.saturating_sub(start),
+                &format!("{selector}:sequence.list"),
+                total,
                 pagination,
                 |offset, limit| {
                     let (_, entries) = materialized
-                        .sequence_page(container, start + offset, limit)
+                        .sequence_page(container, offset, limit)
                         .ok_or_else(|| read_error("sequence is not active"))?;
                     Ok(entries
                         .into_iter()
@@ -743,43 +361,20 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    pub(crate) fn tree_get(
-        &self,
-        address: &MergeReadContainer,
-        id: &MergeToken,
-    ) -> Result<Option<MergeReadTreeEntry>, StorageError> {
-        let wanted = self.checked_identity(id, IdentityKind::Node)?.node_id();
-        let wanted = wanted.map_err(read_error)?;
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Tree)?;
-            let tree = engine
-                .materialized()
-                .tree_read(container)
-                .ok_or_else(|| read_error("tree is not active"))?;
-            tree.get(&wanted)
-                .map(|entry| self.tree_entry(engine, entry.into_owned()))
-                .transpose()
-        })
-    }
-
     pub(crate) fn tree_list(
         &self,
         address: &MergeReadContainer,
         parent: Option<&MergeToken>,
-        position: Option<&MergeToken>,
         pagination: MergeReadPagination,
     ) -> Result<MergeReadPage<MergeReadTreeEntry>, StorageError> {
         let parent_selector = parent.map_or("root", |value| value.key.as_str());
-        let (parent, parent_raw) = parent
+        let parent = parent
             .map(|value| {
-                let identity = self.checked_identity(value, IdentityKind::Node)?;
-                Ok::<_, StorageError>((
-                    identity.node_id().map_err(read_error)?,
-                    identity.raw_identity,
-                ))
+                self.checked_identity(value, IdentityKind::Node)?
+                    .node_id()
+                    .map_err(read_error)
             })
-            .transpose()?
-            .map_or((None, None), |(id, raw)| (Some(id), Some(raw)));
+            .transpose()?;
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Tree)?;
             let parent_name = parent
@@ -792,21 +387,12 @@ impl<'a> MergeMaterializedReader<'a> {
                         .ok_or_else(|| read_error("unknown tree parent"))
                 })
                 .transpose()?;
-            let position_selector = position.map_or("start", |value| value.key.as_str());
-            let start = self.position_start(
-                engine,
-                address,
-                container,
-                (parent_name.as_deref(), parent_raw),
-                PositionKind::Tree,
-                position,
-            )?;
             let tree = engine
                 .materialized()
                 .tree_read(container)
                 .ok_or_else(|| read_error("tree is not active"))?;
-            let length = tree.list(parent_name.as_deref(), start).len();
-            let selector = format!("{selector}:tree.list:{parent_selector}:{position_selector}");
+            let length = tree.list(parent_name.as_deref(), 0).len();
+            let selector = format!("{selector}:tree.list:{parent_selector}");
             let num_items = pagination.items()?;
             let offset = self.page_offset(&selector, pagination.cursor, length)?;
             self.page_from(
@@ -814,7 +400,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 length,
                 offset,
                 num_items,
-                tree.list(parent_name.as_deref(), start.saturating_add(offset))
+                tree.list(parent_name.as_deref(), offset)
                     .map(|entry| self.tree_entry(engine, entry.into_owned())),
             )
         })
@@ -827,406 +413,21 @@ impl<'a> MergeMaterializedReader<'a> {
         address: &MergeReadContainer,
         index: usize,
     ) -> Result<Option<MergeReadTextScalar>, StorageError> {
-        let scalar = match self.pages {
-            Some((root, store, _)) => root.scalars(store, index).next().transpose()?,
-            None => self.with_engine(|engine| {
-                let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
-                engine
-                    .materialized()
-                    .text_scalar_at(container, index)
-                    .ok_or_else(|| read_error("text is not active"))
-            })?,
-        };
-        scalar.map(|scalar| self.text_scalar(&scalar)).transpose()
-    }
-
-    /// The element the sequence renders at `index`, with the placement it renders at.
-    fn sequence_locate(
-        &self,
-        address: &MergeReadContainer,
-        index: usize,
-    ) -> Result<Option<MergeReadSequenceEntry>, StorageError> {
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Sequence)?;
-            let (_, page) = engine
+        let scalar = self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
+            engine
                 .materialized()
-                .sequence_page(container, index, 1)
-                .ok_or_else(|| read_error("sequence is not active"))?;
-            page.into_iter()
-                .next()
-                .map(|entry| self.sequence_entry(engine, entry))
-                .transpose()
-        })
-    }
-
-    pub(crate) fn text_get(
-        &self,
-        address: &MergeReadContainer,
-        id: &MergeReadScalarId,
-    ) -> Result<Option<MergeReadTextScalar>, StorageError> {
-        let id = self.checked_scalar_id(id)?;
-        let scalar = match (self.pages, address) {
-            (Some((root, store, located)), _) => root.scalar(store, located, &scalar_name(&id)?)?,
-            _ => self.with_engine(|engine| {
-                let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
-                engine
-                    .materialized()
-                    .text_scalar(container, &scalar_name(&id)?)
-                    .ok_or_else(|| read_error("text is not active"))
-            })?,
-        };
-        scalar.map(|scalar| self.text_scalar(&scalar)).transpose()
-    }
-
-    pub(crate) fn text_list(
-        &self,
-        address: &MergeReadContainer,
-        position: Option<&MergeToken>,
-        pagination: MergeReadPagination,
-    ) -> Result<MergeReadPage<MergeReadTextRun>, StorageError> {
-        let num_items = pagination.items()?;
-        if let (Some((root, store, _)), None) = (self.pages, position) {
-            let selector = match address {
-                MergeReadContainer::Root { .. } => "root:text.list:start".to_owned(),
-                MergeReadContainer::Dynamic { id, .. } => format!("{}:text.list:start", id.key),
-            };
-            let selector = selector.as_str();
-            let length = root.length();
-            let offset = self.page_offset(selector, pagination.cursor, length)?;
-            return self.text_page(
-                selector,
-                length,
-                offset,
-                num_items,
-                root.scalars(store, offset),
-                |marks| self.text_marks(None, marks),
-            );
-        }
-        self.with_engine(|engine| {
-            let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
-            let position_selector = position.map_or("start", |value| value.key.as_str());
-            let start = self.position_start(
-                engine,
-                address,
-                container,
-                (None, None),
-                PositionKind::Text,
-                position,
-            )?;
-            let materialized = engine.materialized();
-            let length = materialized
-                .text_length(container)
-                .ok_or_else(|| read_error("text is not active"))?
-                .saturating_sub(start);
-            let selector = format!("{selector}:text.list:{position_selector}");
-            let offset = self.page_offset(&selector, pagination.cursor, length)?;
-            let scalars = materialized
-                .text_scalars(container, start + offset)
-                .ok_or_else(|| read_error("text is not active"))?;
-            self.text_page(
-                &selector,
-                length,
-                offset,
-                num_items,
-                scalars.map(Ok),
-                |marks| self.text_marks(Some(engine), marks),
-            )
-        })
-    }
-
-    /// One page of text runs from the scalars at `offset` onward, whether the materialized engine
-    /// or a paged projection streams them: one loop, so both answer byte for byte alike.
-    fn text_page(
-        &self,
-        selector: &str,
-        length: usize,
-        offset: usize,
-        num_items: usize,
-        scalars: impl Iterator<Item = Result<merge::engine::MaterializedTextScalar, StorageError>>,
-        marks: impl Fn(
-            &[merge::engine::MaterializedTextMark],
-        ) -> Result<Vec<MergeReadTextMark>, StorageError>,
-    ) -> Result<MergeReadPage<MergeReadTextRun>, StorageError> {
-        // A page holds `num_items` runs within the byte bound. The bound is kept with a running
-        // estimate that never undercounts the encoding — the text as UTF-8, a fixed width per
-        // scalar run, the marks once per run — so a long run costs its length once, not once per
-        // scalar it grows by.
-        let mut runs: Vec<MergeReadTextRun> = Vec::new();
-        let mut open: Option<MergeReadTextRun> = None;
-        let mut run_marks: Option<Vec<merge::engine::MaterializedTextMark>> = None;
-        let mut span: Option<(OperationId, u16, u32)> = None;
-        let mut bytes = 0;
-        let mut next = offset;
-        for scalar in scalars {
-            let scalar = scalar?;
-            let run = match &mut open {
-                Some(run) if run_marks.as_deref() == Some(scalar.marks.as_slice()) => run,
-                slot => {
-                    if let Some(closed) = slot.take() {
-                        runs.push(closed);
-                    }
-                    if runs.len() == num_items {
-                        break;
-                    }
-                    span = None;
-                    let mut opened = MergeReadTextRun {
-                        text: String::new(),
-                        scalars: Vec::new(),
-                        marks: marks(&scalar.marks)?,
-                    };
-                    bytes += opened.binding_bytes()?.len();
-                    opened.text.reserve(64);
-                    run_marks = Some(scalar.marks.clone());
-                    slot.insert(opened)
-                }
-            };
-            // A scalar that continues the span before it costs its character alone; only a span's
-            // first scalar has its operation encoded as a token.
-            let id = required(scalar.production_scalar_id, &scalar.scalar_id)?;
-            let extends = span.as_ref().is_some_and(|(operation, offset, count)| {
-                *operation == id.operation_id
-                    && u32::from(*offset) + *count == u32::from(id.scalar_offset)
-            });
-            let cost = scalar.value.len_utf8()
-                + if extends {
-                    0
-                } else {
-                    MergeReadScalarRun::BINDING_BYTES
-                };
-            if bytes + cost > MAX_PAGE_BYTES && !(runs.is_empty() && run.text.is_empty()) {
-                break;
-            }
-            bytes += cost;
-            run.text.push(scalar.value);
-            match (&mut span, run.scalars.last_mut()) {
-                (Some((_, _, count)), Some(last)) if extends => {
-                    *count += 1;
-                    last.count += 1;
-                }
-                _ => {
-                    run.scalars.push(MergeReadScalarRun {
-                        operation_id: self.operation_token(&id.operation_id)?,
-                        scalar_offset: id.scalar_offset,
-                        count: 1,
-                    });
-                    span = Some((id.operation_id, id.scalar_offset, 1));
-                }
-            }
-            next += 1;
-        }
-        runs.extend(open.filter(|run| !run.scalars.is_empty()));
-        let is_done = next == length;
-        if !is_done && runs.is_empty() {
-            return Err(read_error("one text scalar exceeds the page byte bound"));
-        }
-        Ok(MergeReadPage {
-            page: runs,
-            is_done,
-            continue_cursor: if is_done {
-                String::new()
-            } else {
-                self.encode_cursor(selector, next)?
-            },
-        })
-    }
-
-    fn position_capture(
-        &self,
-        address: &MergeReadContainer,
-        args: serde_json::Value,
-        container_kind: ContainerKind,
-    ) -> Result<MergeToken, StorageError> {
-        let parent_supplied = args
-            .as_object()
-            .is_some_and(|object| object.contains_key("parentNodeId"));
-        let args = decode_args::<PositionCaptureArgs>(args)?;
-        let index = capture_index(&args.index)?;
-        let affinity = capture_affinity(&args.affinity)?;
-        let position_kind = match container_kind {
-            ContainerKind::Sequence => PositionKind::Sequence,
-            ContainerKind::Text => PositionKind::Text,
-            ContainerKind::Tree => PositionKind::Tree,
-            _ => unreachable!(),
-        };
-        if position_kind != PositionKind::Tree && parent_supplied {
-            return Err(read_error("non-tree position capture carries a parent"));
-        }
-        if position_kind == PositionKind::Tree && !parent_supplied {
-            return Err(read_error("tree position capture requires parentNodeId"));
-        }
-        let (parent, parent_id) = args
-            .parent_node_id
-            .as_ref()
-            .map(|token| {
-                let identity = self.checked_identity(token, IdentityKind::Node)?;
-                Ok::<_, StorageError>((
-                    Some(identity.raw_identity),
-                    Some(identity.node_id().map_err(read_error)?),
-                ))
-            })
-            .transpose()?
-            .unwrap_or((None, None));
-        let anchor = self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, container_kind)?;
-            Self::capture_anchor(
-                engine,
-                container,
-                position_kind,
-                parent_id.as_ref(),
-                index,
-                affinity,
-            )
+                .text_scalar_at(container, index)
+                .ok_or_else(|| read_error("text is not active"))
         })?;
-        let container = self.position_container(address)?;
-        let bytes = PositionTokenValue {
-            field_lineage_key: self.scope.lineage_key,
-            container,
-            kind: position_kind,
-            parent,
-            affinity,
-            anchor,
-        }
-        .encode()
-        .map_err(read_error)?;
-        Ok(MergeToken {
-            key: PositionTokenValue::key(&bytes),
-            bytes,
-        })
-    }
-
-    fn position_container(
-        &self,
-        address: &MergeReadContainer,
-    ) -> Result<PositionContainer, StorageError> {
-        let token = match address {
-            MergeReadContainer::Root { .. } => None,
-            MergeReadContainer::Dynamic { id, .. } => Some(id),
-        };
-        Ok(MergeToken::position_container(self.scope, token)?)
-    }
-
-    fn capture_anchor(
-        engine: &Engine,
-        container: &str,
-        position_kind: PositionKind,
-        parent_id: Option<&NodeId>,
-        index: u64,
-        affinity: PositionAffinity,
-    ) -> Result<PositionAnchor, StorageError> {
-        match position_kind {
-            PositionKind::Sequence => {
-                let materialized = engine.materialized();
-                let (length, _) = materialized
-                    .sequence_page(container, 0, 0)
-                    .ok_or_else(|| read_error("sequence is not active"))?;
-                capture_anchor(length, index, affinity, |at| {
-                    let (_, page) = materialized
-                        .sequence_page(container, at, 1)
-                        .ok_or_else(|| read_error("sequence is not active"))?;
-                    let entry = page
-                        .first()
-                        .ok_or_else(|| read_error("position capture index is invalid"))?;
-                    let id = required(entry.production_position_id, &entry.position_id)?;
-                    Ok(PositionAnchor::Position(*id.operation().as_bytes()))
-                })
-            }
-            PositionKind::Text => {
-                let materialized = engine.materialized();
-                let length = materialized
-                    .text_length(container)
-                    .ok_or_else(|| read_error("text is not active"))?;
-                capture_anchor(length, index, affinity, |at| {
-                    let entry = materialized
-                        .text_scalar_at(container, at)
-                        .flatten()
-                        .ok_or_else(|| read_error("position capture index is invalid"))?;
-                    let id = required(entry.production_scalar_id, &entry.scalar_id)?;
-                    let mut bytes = [0; 28];
-                    bytes[..26].copy_from_slice(id.operation_id.as_bytes());
-                    bytes[26..].copy_from_slice(&id.scalar_offset.to_be_bytes());
-                    Ok(PositionAnchor::Scalar(bytes))
-                })
-            }
-            PositionKind::Tree => {
-                let parent_name = parent_id
-                    .as_ref()
-                    .map(|parent| {
-                        engine
-                            .names()
-                            .node(parent)
-                            .ok_or_else(|| read_error("unknown tree parent"))
-                    })
-                    .transpose()?;
-                let tree = engine
-                    .materialized()
-                    .tree_read(container)
-                    .ok_or_else(|| read_error("tree is not active"))?;
-                let length = tree.list(parent_name, 0).len();
-                capture_anchor(length, index, affinity, |at| {
-                    let entry = tree
-                        .list(parent_name, at)
-                        .next()
-                        .ok_or_else(|| read_error("position capture index is invalid"))?;
-                    let id = required(entry.production_position_id, &entry.position_id)?;
-                    Ok(PositionAnchor::Position(*id.operation().as_bytes()))
-                })
-            }
-        }
-    }
-
-    fn position_start(
-        &self,
-        engine: &Engine,
-        address: &MergeReadContainer,
-        container: &str,
-        parent: (Option<&str>, Option<[u8; 26]>),
-        kind: PositionKind,
-        token: Option<&MergeToken>,
-    ) -> Result<usize, StorageError> {
-        let Some(token) = token else {
-            return Ok(0);
-        };
-        let value = token.position(self.scope, &self.position_container(address)?, kind)?;
-        if value.parent != parent.1 {
-            return Err(read_error("position tree parent differs"));
-        }
-        engine
-            .materialized()
-            .position_token_index(container, parent.0, &value)
-            .map_err(engine_error)?
-            .ok_or_else(|| read_error("ordered container is not active"))
-    }
-
-    pub(crate) fn text_mark_list(
-        &self,
-        address: &MergeReadContainer,
-        scalar: &MergeScalarSelector,
-        pagination: MergeReadPagination,
-    ) -> Result<MergeReadPage<MergeReadTextMark>, StorageError> {
-        let scalar = self.checked_scalar_selector(scalar)?;
-        self.with_engine(|engine| {
-            let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
-            let marked = engine
-                .materialized()
-                .text_marked_scalar(container, &scalar_name(&scalar)?)
-                .ok_or_else(|| read_error("text is not active"))?;
-            let marks = self.text_marks(
-                Some(engine),
-                marked
-                    .as_ref()
-                    .map_or(&[][..], |entry| entry.marks.as_slice()),
-            )?;
-            self.page(&format!("{selector}:text.mark.list"), marks, pagination)
-        })
+        scalar.map(|scalar| self.text_scalar(&scalar)).transpose()
     }
 
     fn with_engine<T>(
         &self,
         read: impl FnOnce(&Engine) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        self.field
-            .ok_or_else(|| read_error("a paged projection answers only a text list or scalar"))?
-            .with_materialized_engine(self.root_kind, read)
+        self.field.with_materialized_engine(self.root_kind, read)
     }
 
     fn resolve<'engine>(
@@ -1277,34 +478,6 @@ impl<'a> MergeMaterializedReader<'a> {
         Ok(token.identity(self.scope, kind)?)
     }
 
-    fn checked_scalar_id(&self, scalar: &MergeReadScalarId) -> Result<ScalarId, StorageError> {
-        let result = self.checked_scalar_selector(&MergeScalarSelector {
-            operation_id: scalar.operation_id.clone(),
-            scalar_offset: scalar.scalar_offset,
-        })?;
-        let expected_bytes =
-            IdentityTokenValue::scalar(&scalar.operation_id.bytes, scalar.scalar_offset)
-                .map_err(read_error)?;
-        let expected_key =
-            IdentityTokenValue::scalar_key(&scalar.operation_id.bytes, scalar.scalar_offset)
-                .map_err(read_error)?;
-        if scalar.bytes != expected_bytes || scalar.key != expected_key {
-            return Err(read_error("forged scalar identity"));
-        }
-        Ok(result)
-    }
-
-    fn checked_scalar_selector(
-        &self,
-        scalar: &MergeScalarSelector,
-    ) -> Result<ScalarId, StorageError> {
-        let operation = self.checked_identity(&scalar.operation_id, IdentityKind::Operation)?;
-        Ok(ScalarId {
-            operation_id: operation.operation_id().map_err(read_error)?,
-            scalar_offset: scalar.scalar_offset,
-        })
-    }
-
     /// A materialized value for the binding. A container reference needs the engine that names
     /// it; without one the read refuses, and a projection-backed read falls back to hydrating.
     fn value(
@@ -1351,67 +524,6 @@ impl<'a> MergeMaterializedReader<'a> {
             },
         };
         Ok(value)
-    }
-
-    fn input_value(
-        &self,
-        engine: &Engine,
-        value: MergeValue,
-    ) -> Result<CanonicalValue, StorageError> {
-        let value = self.input_value_at(engine, value, 0)?;
-        value.validate().map_err(read_error)?;
-        Ok(value)
-    }
-
-    fn input_value_at(
-        &self,
-        engine: &Engine,
-        value: MergeValue,
-        depth: usize,
-    ) -> Result<CanonicalValue, StorageError> {
-        if depth > 16 {
-            return Err(read_error("value nesting exceeds limit"));
-        }
-        Ok(match value {
-            MergeValue::Null => CanonicalValue::Null,
-            MergeValue::Boolean { value } => CanonicalValue::Boolean { value },
-            MergeValue::String { value } => CanonicalValue::String { value },
-            MergeValue::Integer { value } => CanonicalValue::Integer { value },
-            MergeValue::Float { bits } => CanonicalValue::Float { bits },
-            MergeValue::Bytes { base64 } => CanonicalValue::Bytes { base64 },
-            MergeValue::Container { id, kind } => {
-                let identity = self.checked_identity(&id, IdentityKind::Container)?;
-                let container = identity.container_id().map_err(read_error)?;
-                let container_id = engine
-                    .names()
-                    .container(&container)
-                    .ok_or_else(|| read_error("unknown container"))?;
-                if engine.container(container_id).kind() != Some(kind) {
-                    return Err(read_error("container kind mismatch"));
-                }
-                CanonicalValue::Container {
-                    container_id: container_id.to_owned(),
-                    kind,
-                }
-            }
-            MergeValue::Array { items } => CanonicalValue::Array {
-                items: items
-                    .into_iter()
-                    .map(|item| self.input_value_at(engine, item, depth + 1))
-                    .collect::<Result<_, _>>()?,
-            },
-            MergeValue::Object { entries } => CanonicalValue::Object {
-                entries: entries
-                    .into_iter()
-                    .map(|entry| {
-                        Ok(merge::protocol::ObjectEntry {
-                            key: entry.key,
-                            value: self.input_value_at(engine, entry.value, depth + 1)?,
-                        })
-                    })
-                    .collect::<Result<_, StorageError>>()?,
-            },
-        })
     }
 
     fn map_entry(
@@ -1471,26 +583,6 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    fn text_marks(
-        &self,
-        engine: Option<&Engine>,
-        marks: &[merge::engine::MaterializedTextMark],
-    ) -> Result<Vec<MergeReadTextMark>, StorageError> {
-        marks
-            .iter()
-            .map(|mark| {
-                Ok(MergeReadTextMark {
-                    key: mark.key.clone(),
-                    operation_id: self.operation_token(&required(
-                        mark.production_operation_id,
-                        &mark.operation_id,
-                    )?)?,
-                    value: self.value(engine, mark.value.clone())?,
-                })
-            })
-            .collect()
-    }
-
     fn text_scalar(
         &self,
         scalar: &merge::engine::MaterializedTextScalar,
@@ -1498,17 +590,6 @@ impl<'a> MergeMaterializedReader<'a> {
         Ok(MergeReadTextScalar {
             id: self.scalar_id(required(scalar.production_scalar_id, &scalar.scalar_id)?)?,
             value: scalar.value.to_string(),
-        })
-    }
-
-    fn page<T: BindingResult>(
-        &self,
-        selector: &str,
-        values: Vec<T>,
-        pagination: MergeReadPagination,
-    ) -> Result<MergeReadPage<T>, StorageError> {
-        self.window(selector, values.len(), pagination, |offset, _| {
-            Ok(values.into_iter().skip(offset).map(Ok).collect())
         })
     }
 
@@ -1732,31 +813,6 @@ impl BindingResult for MergeReadTextScalar {
     }
 }
 
-impl BindingResult for MergeReadTextRun {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_string(output, &self.text)?;
-        push_vu32(output, self.scalars.len())?;
-        for run in &self.scalars {
-            push_identity(output, &run.operation_id, 26)?;
-            output.extend_from_slice(&run.scalar_offset.to_be_bytes());
-            push_vu32(output, usize::try_from(run.count).map_err(read_error)?)?;
-        }
-        push_vu32(output, self.marks.len())?;
-        for mark in &self.marks {
-            mark.encode_binding(output)?;
-        }
-        Ok(())
-    }
-}
-
-impl BindingResult for MergeReadTextMark {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_string(output, &self.key)?;
-        push_identity(output, &self.operation_id, 26)?;
-        self.value.encode_binding(output)
-    }
-}
-
 fn push_vu32(output: &mut Vec<u8>, value: usize) -> Result<(), StorageError> {
     let mut value = u32::try_from(value).map_err(read_error)?;
     loop {
@@ -1842,20 +898,6 @@ fn integer_magnitude(digits: &str) -> Result<Vec<u8>, StorageError> {
     Ok(magnitude)
 }
 
-fn checked_count(value: String) -> Result<String, StorageError> {
-    let digits = value.strip_prefix('-').unwrap_or(&value);
-    if digits.len() > MAX_PAGE_BYTES.saturating_mul(3) {
-        return Err(read_error("count result exceeds its byte bound"));
-    }
-    let magnitude = integer_magnitude(digits)?;
-    let mut length = Vec::new();
-    push_vu32(&mut length, magnitude.len())?;
-    if 1 + length.len() + magnitude.len() > MAX_PAGE_BYTES {
-        return Err(read_error("count result exceeds its byte bound"));
-    }
-    Ok(value)
-}
-
 fn decode_args<T: Arguments>(value: serde_json::Value) -> Result<T, StorageError> {
     T::take(&mut Args::open(value, T::FIELDS)?)
 }
@@ -1901,57 +943,11 @@ trait Arguments: Sized {
     fn take(args: &mut Args) -> Result<Self, StorageError>;
 }
 
-impl Arguments for EmptyArgs {
-    const FIELDS: &'static [&'static str] = &[];
-    fn take(_: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {})
-    }
-}
-
-impl Arguments for KeyArgs {
-    const FIELDS: &'static [&'static str] = &["key"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            key: args.required("key")?,
-        })
-    }
-}
-
-impl Arguments for ValueArgs {
-    const FIELDS: &'static [&'static str] = &["value"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            value: args.required("value")?,
-        })
-    }
-}
-
 impl Arguments for ListArgs {
-    const FIELDS: &'static [&'static str] = &["paginationOpts", "position"];
+    const FIELDS: &'static [&'static str] = &["paginationOpts"];
     fn take(args: &mut Args) -> Result<Self, StorageError> {
         Ok(Self {
             pagination_opts: args.required("paginationOpts")?,
-            position: args.optional("position")?,
-        })
-    }
-}
-
-impl Arguments for IdentityArgs {
-    const FIELDS: &'static [&'static str] = &["id"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            id: args.required("id")?,
-        })
-    }
-}
-
-impl Arguments for PositionCaptureArgs {
-    const FIELDS: &'static [&'static str] = &["index", "affinity", "parentNodeId"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            index: args.required("index")?,
-            affinity: args.required("affinity")?,
-            parent_node_id: args.optional("parentNodeId")?,
         })
     }
 }
@@ -1965,31 +961,11 @@ impl Arguments for LocateArgs {
     }
 }
 
-impl Arguments for TextIdentityArgs {
-    const FIELDS: &'static [&'static str] = &["id"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            id: args.required("id")?,
-        })
-    }
-}
-
 impl Arguments for TreeListArgs {
-    const FIELDS: &'static [&'static str] = &["parentNodeId", "paginationOpts", "position"];
+    const FIELDS: &'static [&'static str] = &["parentNodeId", "paginationOpts"];
     fn take(args: &mut Args) -> Result<Self, StorageError> {
         Ok(Self {
             parent_node_id: args.optional("parentNodeId")?,
-            pagination_opts: args.required("paginationOpts")?,
-            position: args.optional("position")?,
-        })
-    }
-}
-
-impl Arguments for TextMarkListArgs {
-    const FIELDS: &'static [&'static str] = &["scalarId", "paginationOpts"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            scalar_id: args.required("scalarId")?,
             pagination_opts: args.required("paginationOpts")?,
         })
     }
@@ -2019,43 +995,6 @@ fn capture_index(value: &str) -> Result<u64, StorageError> {
         .map_err(|_| read_error("position capture index is invalid"))
 }
 
-fn capture_affinity(value: &str) -> Result<PositionAffinity, StorageError> {
-    match value {
-        "left" => Ok(PositionAffinity::Left),
-        "right" => Ok(PositionAffinity::Right),
-        _ => Err(read_error("position capture affinity is invalid")),
-    }
-}
-
-/// The anchor a capture at `index` names in an order of `length` entries, reading only the one
-/// entry beside the gap.
-fn capture_anchor(
-    length: usize,
-    index: u64,
-    affinity: PositionAffinity,
-    anchor: impl FnOnce(usize) -> Result<PositionAnchor, StorageError>,
-) -> Result<PositionAnchor, StorageError> {
-    let index =
-        usize::try_from(index).map_err(|_| read_error("position capture index is invalid"))?;
-    if index > length {
-        return Err(read_error("position capture index is invalid"));
-    }
-    match affinity {
-        PositionAffinity::Left if index == 0 => Ok(PositionAnchor::Start),
-        PositionAffinity::Left => anchor(index - 1),
-        PositionAffinity::Right if index == length => Ok(PositionAnchor::End),
-        PositionAffinity::Right => anchor(index),
-    }
-}
-
-/// The engine's name for a production scalar.
-fn scalar_name(id: &merge::ScalarId) -> Result<String, StorageError> {
-    let mut raw = [0; 28];
-    raw[..26].copy_from_slice(id.operation_id.as_bytes());
-    raw[26..].copy_from_slice(&id.scalar_offset.to_be_bytes());
-    merge::scalar_text(&raw).ok_or_else(|| read_error("scalar identity is invalid"))
-}
-
 fn read_error(error: impl std::fmt::Display) -> StorageError {
     StorageError::Unsatisfiable(format!("merge materialized read refused: {error}"))
 }
@@ -2067,10 +1006,7 @@ fn engine_error(error: merge::EngineError) -> StorageError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use merge::{
-        protocol::{CanonicalValue, TextMarkAffinity},
-        AuthoredOperation,
-    };
+    use merge::{protocol::CanonicalValue, AuthoredOperation};
 
     fn scope() -> CausalScope {
         CausalScope {
@@ -2158,21 +1094,10 @@ mod tests {
         );
     }
 
+    /// A tree lists a parent's children past a page's 64 a page at a time, in order.
     #[test]
-    fn count_result_is_checked_before_crossing_the_storage_boundary() {
-        assert_eq!(checked_count("-1".to_owned()).unwrap(), "-1");
-        assert!(checked_count("9".repeat(MAX_PAGE_BYTES * 3 + 1)).is_err());
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one fixture compares paged and complete reads before and after an anchor is retracted"
-    )]
-    fn tree_pages_match_full_materialization_with_old_positions_and_byte_limits() {
+    fn a_tree_lists_every_child_a_page_at_a_time() {
         let actor = [1; 16];
-        let tree = operation(actor, 0, 0);
-        let mut field = MergeField::default();
         let mut operations = vec![
             AuthoredOperation::ContainerCreate { kind: 6 },
             AuthoredOperation::MapAssign {
@@ -2184,402 +1109,57 @@ mod tests {
                 },
             },
         ];
-        operations.extend((0..8).map(|index| AuthoredOperation::TreeInsert {
-            container: Some(tree),
+        operations.extend((0..70_u16).map(|index| AuthoredOperation::TreeInsert {
+            container: Some(operation(actor, 0, 0)),
             parent: None,
-            after: None,
+            after: (index > 0).then(|| operation(actor, 0, index + 1)),
             value: CanonicalValue::String {
-                value: format!("{index}{}", "x".repeat(12_000)),
+                value: index.to_string(),
             },
         }));
+        let mut field = MergeField::default();
         field
             .author(MergeFieldKind::Doc, actor, &operations)
             .unwrap();
         let reader =
             MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 11, [0x55; 32]);
-        let address = MergeReadContainer::Dynamic {
-            id: reader
-                .with_engine(|engine| {
-                    reader.container_token(
-                        &engine
-                            .container(&operation_name(actor, 0, 0))
-                            .identity()
-                            .unwrap(),
-                    )
-                })
-                .unwrap(),
-            kind: ContainerKind::Tree,
-        };
-        let position = reader
-            .position_capture(
-                &address,
-                serde_json::json!({
-                    "parentNodeId": null, "index": "3", "affinity": "left",
-                }),
-                ContainerKind::Tree,
-            )
+        let id = reader
+            .with_engine(|engine| {
+                reader.container_token(
+                    &engine
+                        .container(&operation_name(actor, 0, 0))
+                        .identity()
+                        .unwrap(),
+                )
+            })
             .unwrap();
-        field
-            .author(
-                MergeFieldKind::Doc,
-                actor,
-                &[AuthoredOperation::TreeRetract {
-                    container: Some(tree),
-                    node: operation(actor, 0, 7),
-                }],
-            )
-            .unwrap();
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 12, [0x55; 32]);
-        for position in [None, Some(&position)] {
-            let (selector, values) = reader
-                .with_engine(|engine| {
-                    let (container, selector) =
-                        reader.resolve_kind(engine, &address, ContainerKind::Tree)?;
-                    let start = reader.position_start(
-                        engine,
-                        &address,
-                        container,
-                        (None, None),
-                        PositionKind::Tree,
-                        position,
-                    )?;
-                    let selector = format!(
-                        "{selector}:tree.list:root:{}",
-                        position.map_or("start", |position| position.key.as_str())
-                    );
-                    let values = engine
-                        .materialized()
-                        .tree(container)
-                        .unwrap()
-                        .into_iter()
-                        .filter(|entry| entry.parent_node_id.is_none())
-                        .skip(start)
-                        .map(|entry| reader.tree_entry(engine, entry))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Ok((selector, values))
-                })
-                .unwrap();
-            // Past a page's 64 items a page answers 64 and its cursor the rest.
-            for num_items in [1, 3, 64, 65, 200] {
-                let mut cursor = None;
-                loop {
-                    let actual = reader
-                        .tree_list(
-                            &address,
-                            None,
-                            position,
-                            MergeReadPagination {
-                                num_items,
-                                cursor: cursor.clone(),
-                            },
-                        )
-                        .unwrap();
-                    let expected = reader
-                        .page(
-                            &selector,
-                            values.clone(),
-                            MergeReadPagination { num_items, cursor },
-                        )
-                        .unwrap();
-                    assert_eq!(
-                        serde_json::to_value(&actual).unwrap(),
-                        serde_json::to_value(&expected).unwrap()
-                    );
-                    assert!(actual.page.len() <= num_items.min(MAX_PAGE_ITEMS));
-                    for entry in &actual.page {
-                        assert_eq!(
-                            serde_json::to_value(
-                                reader.tree_get(&address, &entry.id).unwrap().unwrap()
-                            )
-                            .unwrap(),
-                            serde_json::to_value(entry).unwrap()
-                        );
-                    }
-                    if actual.is_done {
-                        break;
-                    }
-                    cursor = Some(actual.continue_cursor);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn materialized_position_capture_uses_canonical_u64_indexes_and_round_trips() {
-        let mut field = MergeField::default();
-        field
-            .author(
-                MergeFieldKind::Text,
-                [1; 16],
-                &[AuthoredOperation::TextInsert {
-                    container: None,
-                    after: None,
-                    text: "ab".to_owned(),
-                }],
-            )
-            .expect("author root text");
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32]);
-        let capture = |index: &str, affinity: &str| {
-            MergeMaterializedReadRequest::from_json(
+        let mut listed = Vec::new();
+        let mut cursor = serde_json::Value::Null;
+        loop {
+            let request = MergeMaterializedReadRequest::from_json(
                 &serde_json::json!({
-                    "address": { "kind": "text", "ref": null },
-                    "method": "position.capture",
-                    "args": { "index": index, "affinity": affinity },
-                })
-                .to_string(),
-            )
-            .expect("capture request")
-        };
-        for (index, affinity) in [("0", "left"), ("1", "right"), ("2", "right")] {
-            let token: MergeToken = serde_json::from_str(
-                &reader
-                    .execute(capture(index, affinity))
-                    .expect("capture position")
-                    .into_json(),
-            )
-            .expect("captured token");
-            let list = MergeMaterializedReadRequest::from_json(
-                &serde_json::json!({
-                    "address": { "kind": "text", "ref": null },
+                    "address": {"kind": "tree", "ref": {"id": id, "kind": "tree"}},
                     "method": "list",
-                    "args": {
-                        "position": token,
-                        "paginationOpts": { "numItems": 8, "cursor": null },
-                    },
+                    "args": {"paginationOpts": {"numItems": 200, "cursor": cursor}},
                 })
                 .to_string(),
             )
-            .expect("list request");
-            let page: serde_json::Value = serde_json::from_str(
-                &reader
-                    .execute(list)
-                    .expect("list from position")
-                    .into_json(),
-            )
-            .expect("text page");
-            let text = page["page"]
-                .as_array()
-                .expect("text runs")
-                .iter()
-                .map(|run| run["text"].as_str().expect("run text"))
-                .collect::<String>();
-            assert_eq!(text, &"ab"[index.parse::<usize>().expect("index")..]);
+            .unwrap();
+            let page: serde_json::Value =
+                serde_json::from_str(&reader.execute(request).unwrap().into_json()).unwrap();
+            let items = page["page"].as_array().unwrap();
+            assert!(items.len() <= MAX_PAGE_ITEMS);
+            listed.extend(items.iter().map(|item| item["value"]["value"].clone()));
+            if page["isDone"] == serde_json::json!(true) {
+                break;
+            }
+            cursor = page["continueCursor"].clone();
         }
-        for index in ["-1", "01", "18446744073709551616"] {
-            assert!(reader.execute(capture(index, "left")).is_err(), "{index}");
-        }
-        assert!(reader.execute(capture("9007199254740993", "left")).is_err());
-        assert!(reader.execute(capture("0", "middle")).is_err());
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the mark, hidden-anchor, and pagination assertions share one materialized field"
-    )]
-    fn plain_text_reads_ignore_marks_and_keep_hidden_anchor_pagination() {
-        let actor = [3; 16];
-        let mut insertion = [0; 28];
-        insertion[..26].copy_from_slice(&operation(actor, 0, 0));
-        let mut retracted = insertion;
-        retracted[26..].copy_from_slice(&1_u16.to_be_bytes());
-        let mut field = MergeField::default();
-        field
-            .author(
-                MergeFieldKind::Text,
-                actor,
-                &[
-                    AuthoredOperation::TextInsert {
-                        container: None,
-                        after: None,
-                        text: "a😀c".to_owned(),
-                    },
-                    AuthoredOperation::TextMarkAssign {
-                        container: None,
-                        scalars: vec![
-                            insertion,
-                            {
-                                let mut value = insertion;
-                                value[26..].copy_from_slice(&1_u16.to_be_bytes());
-                                value
-                            },
-                            {
-                                let mut value = insertion;
-                                value[26..].copy_from_slice(&2_u16.to_be_bytes());
-                                value
-                            },
-                        ],
-                        key: "bold".to_owned(),
-                        value: CanonicalValue::Boolean { value: true },
-                        affinity: TextMarkAffinity {
-                            start: merge::protocol::MarkBoundaryAffinity::Fixed,
-                            end: merge::protocol::MarkBoundaryAffinity::Fixed,
-                        },
-                    },
-                ],
-            )
-            .expect("author marked text");
-        let address = MergeReadContainer::Root {
-            kind: ContainerKind::Text,
-        };
-        let captured_hidden_position: MergeToken = serde_json::from_str(
-            &MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32])
-                .execute(
-                    MergeMaterializedReadRequest::from_json(
-                        &serde_json::json!({
-                            "address": { "kind": "text", "ref": null },
-                            "method": "position.capture",
-                            "args": { "index": "2", "affinity": "left" },
-                        })
-                        .to_string(),
-                    )
-                    .expect("capture request"),
-                )
-                .expect("capture visible scalar")
-                .into_json(),
-        )
-        .expect("captured token");
-        field
-            .author(
-                MergeFieldKind::Text,
-                actor,
-                &[AuthoredOperation::TextRetract {
-                    container: None,
-                    scalars: vec![retracted],
-                }],
-            )
-            .expect("author text retraction");
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32]);
-        // The two visible scalars carry the same marks, so they are one run; the hidden scalar
-        // between them splits the run's scalars into two spans of the one insertion.
-        let first = reader
-            .text_list(
-                &address,
-                None,
-                MergeReadPagination {
-                    num_items: 1,
-                    cursor: None,
-                },
-            )
-            .expect("plain text page");
-        assert_eq!(first.page[0].text, "ac");
-        assert!(first.is_done);
         assert_eq!(
-            first.page[0]
-                .scalars
-                .iter()
-                .map(|run| (run.scalar_offset, run.count))
-                .collect::<Vec<_>>(),
-            [(0, 1), (2, 1)]
-        );
-
-        let operation_id = first.page[0].scalars[0].operation_id.clone();
-        let hidden = MergeReadScalarId {
-            bytes: IdentityTokenValue::scalar(&operation_id.bytes, 1).expect("hidden bytes"),
-            key: IdentityTokenValue::scalar_key(&operation_id.bytes, 1).expect("hidden key"),
-            operation_id: operation_id.clone(),
-            scalar_offset: 1,
-        };
-        assert!(reader
-            .text_get(&address, &hidden)
-            .expect("read hidden scalar")
-            .is_none());
-        let hidden_selector = MergeScalarSelector {
-            operation_id: operation_id.clone(),
-            scalar_offset: 1,
-        };
-        let marks = |selector: &MergeScalarSelector| {
-            reader
-                .text_mark_list(
-                    &address,
-                    selector,
-                    MergeReadPagination {
-                        num_items: 8,
-                        cursor: None,
-                    },
-                )
-                .expect("read marks")
-                .page
-        };
-        assert!(marks(&hidden_selector).is_empty());
-        let visible_selector = MergeScalarSelector {
-            operation_id,
-            scalar_offset: 2,
-        };
-        assert_eq!(marks(&visible_selector)[0].key, "bold");
-
-        let after_hidden = reader
-            .text_list(
-                &address,
-                Some(&captured_hidden_position),
-                MergeReadPagination {
-                    num_items: 1,
-                    cursor: None,
-                },
-            )
-            .expect("list after hidden scalar anchor");
-        assert_eq!(after_hidden.page[0].text, "c");
-    }
-
-    #[test]
-    fn text_list_names_a_long_insertion_as_one_run_and_pages_by_runs() {
-        let mut field = MergeField::default();
-        field
-            .author(
-                MergeFieldKind::Text,
-                [4; 16],
-                &[AuthoredOperation::TextInsert {
-                    container: None,
-                    after: None,
-                    text: "a".repeat(130),
-                }],
-            )
-            .expect("author text");
-        // Each later insertion at the start is its own scalar run; every run of the page is
-        // bounded by the page's items, not its scalars.
-        for index in 0..3 {
-            field
-                .author(
-                    MergeFieldKind::Text,
-                    [4; 16],
-                    &[AuthoredOperation::TextInsert {
-                        container: None,
-                        after: None,
-                        text: format!("{index}"),
-                    }],
-                )
-                .expect("author more text");
-        }
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32]);
-        let address = MergeReadContainer::Root {
-            kind: ContainerKind::Text,
-        };
-        let whole = reader
-            .text_list(
-                &address,
-                None,
-                MergeReadPagination {
-                    num_items: 64,
-                    cursor: None,
-                },
-            )
-            .expect("whole text page");
-        assert!(whole.is_done);
-        assert_eq!(whole.continue_cursor, "");
-        assert_eq!(whole.page.len(), 1, "unmarked scalars are one run");
-        assert_eq!(whole.page[0].text.len(), 133);
-        assert_eq!(
-            whole.page[0]
-                .scalars
-                .iter()
-                .map(|run| run.count)
-                .collect::<Vec<_>>(),
-            [1, 1, 1, 130],
-            "each insertion at the start is its own scalar run, before the ones it preceded"
+            listed,
+            (0..70)
+                .map(|index: u16| serde_json::json!(index.to_string()))
+                .collect::<Vec<_>>()
         );
     }
 }

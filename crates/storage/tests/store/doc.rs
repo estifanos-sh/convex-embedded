@@ -888,7 +888,7 @@ fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
         .is_none());
 
     let request = MergeMaterializedReadRequest::from_json(
-        r#"{"address":{"kind":"map","ref":null},"method":"get","args":{"key":"title"}}"#,
+        r#"{"address":{"kind":"map","ref":null},"method":"list","args":{"paginationOpts":{"numItems":64,"cursor":null}}}"#,
     )
     .unwrap();
     assert!(store
@@ -963,15 +963,25 @@ fn a_seventeen_digit_float_survives_the_storage_crate_alone() {
     assert_eq!(serde_json::to_string(&value).unwrap(), "1758400000000.5159");
 }
 
+/// The body's `title` entry, or null when it holds none.
 fn body_title(store: &EmbeddedStore) -> Result<serde_json::Value, StorageError> {
     let request = MergeMaterializedReadRequest::from_json(
-        r#"{"address":{"kind":"map","ref":null},"method":"get","args":{"key":"title"}}"#,
+        r#"{"address":{"kind":"map","ref":null},"method":"list","args":{"paginationOpts":{"numItems":64,"cursor":null}}}"#,
     )?;
     store
         .merge()
         .materialized()
         .read(&FieldAt::new("notes", "n1", "body"), request)
-        .map(|result| serde_json::from_str(&result.into_json()).unwrap())
+        .map(|result| {
+            let page: serde_json::Value = serde_json::from_str(&result.into_json()).unwrap();
+            page["page"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["key"] == "title")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null)
+        })
 }
 
 fn note_insert(store: &EmbeddedStore, mutation_id: &str) {

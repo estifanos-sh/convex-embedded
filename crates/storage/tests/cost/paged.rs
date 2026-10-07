@@ -173,40 +173,44 @@ fn a_paged_group_costs_its_own_size_not_the_history_before_it_as_it_scales() {
     .run(support::settings(3), grown);
 }
 
-/// Every text run of the field's text container, page by page.
-fn text_bytes(store: &EmbeddedStore, text: &Value) -> usize {
-    let mut cursor: Option<String> = None;
-    let mut bytes = 0;
-    loop {
-        let result = store
-            .merge()
-            .materialized()
-            .read(
-                &FieldAt::new("notes", "note-1", "body"),
-                MergeMaterializedReadRequest::from_json(
-                    &json!({
-                        "address": {"kind": "text", "ref": {"id": text, "kind": "text"}},
-                        "method": "list",
-                        "args": {"paginationOpts": {"numItems": 64, "cursor": cursor}},
-                    })
-                    .to_string(),
-                )
-                .expect("request"),
+/// The scalar the field's text container renders at `index`, or null past its end.
+fn located(store: &EmbeddedStore, text: &Value, index: usize) -> Value {
+    let result = store
+        .merge()
+        .materialized()
+        .read(
+            &FieldAt::new("notes", "note-1", "body"),
+            MergeMaterializedReadRequest::from_json(
+                &json!({
+                    "address": {"kind": "text", "ref": {"id": text, "kind": "text"}},
+                    "method": "locate",
+                    "args": {"index": index.to_string()},
+                })
+                .to_string(),
             )
-            .expect("read");
-        let page: Value = serde_json::from_str(&result.into_json()).expect("json");
-        for run in page["page"].as_array().expect("runs") {
-            let run = run["text"].as_str().expect("text");
-            assert!(
-                run.bytes().all(|byte| byte == b'x'),
-                "the follower's text changed"
-            );
-            bytes += run.len();
+            .expect("request"),
+        )
+        .expect("read");
+    serde_json::from_str(&result.into_json()).expect("json")
+}
+
+/// The text's length, the first index it renders nothing at, each scalar read on the way an `x`.
+fn text_bytes(store: &EmbeddedStore, text: &Value) -> usize {
+    let (mut rendered, mut past) = (0, 64 * CHUNK);
+    while past - rendered > 1 {
+        let middle = usize::midpoint(rendered, past);
+        let scalar = located(store, text, middle);
+        if scalar.is_null() {
+            past = middle;
+        } else {
+            assert_eq!(scalar["value"], "x", "the follower's text changed");
+            rendered = middle;
         }
-        if page["isDone"].as_bool().expect("isDone") {
-            return bytes;
-        }
-        cursor = Some(page["continueCursor"].as_str().expect("cursor").to_owned());
+    }
+    if located(store, text, 0).is_null() {
+        0
+    } else {
+        past
     }
 }
 

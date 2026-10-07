@@ -716,8 +716,10 @@ name only the collaborative fields its handler read without writing.
 A text read costs what it returns. A page, range, point, position or mark-slot read spends work
 bounded by the scalars and runs it returns, the mark windows that cover or open inside it, and a
 logarithmic index factor; a value read costs the visible text. Neither grows with the text's
-length elsewhere, its hidden or retracted history, or marks elsewhere, on the device engine, the
-device store (warm, or cold from a paged projection) and the deployment. Gates count work (engine
+length elsewhere, its hidden or retracted history, or marks elsewhere, on the device engine and
+the deployment. The device store reads a field only as an edit does, through the engine: the
+`locate` an edit anchors at and the map, sequence and tree listings a document diff reads as its
+base (`crates/storage/tests/cost/tree.rs`, `field/receivers.rs`). Gates count work (engine
 work counters and `testkit::Heap` allocations), never wall time, on Hegel-drawn documents at two
 sizes a decade apart that differ only away from what is read. A mark's window is indexed by its
 frozen boundary scalars in document order, which no later edit reorders, so no read rebuilds a

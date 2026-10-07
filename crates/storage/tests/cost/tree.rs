@@ -1,8 +1,8 @@
 //! Every tree read the device store answers costs what it returns (AGENTS.md, "Read cost laws"):
 //! a tree of nodes at its top, beside a drawn parent holding children of its own, read right after
-//! a one-node edit elsewhere in the tree. A node, a page of the top from a drawn position, and a
-//! page of the parent's children allocate the same blocks within a logarithmic factor however many
-//! nodes and children the tree holds.
+//! a one-node edit elsewhere in the tree. A page of the top and a page of the parent's children
+//! allocate the same blocks within a logarithmic factor however many nodes and children the tree
+//! holds.
 
 use hegel::{generators as gs, Hegel, TestCase};
 use serde_json::{json, Value};
@@ -118,17 +118,16 @@ fn slot(slot: usize, output: &str) -> Value {
 }
 
 /// A doc whose `tree` holds `size` nodes at its top, the `parent`th of which holds `children`
-/// children of its own: the tree's token, the parent's, and the `node`th top node's.
+/// children of its own: the tree's token and the parent's.
 struct Outline {
     store: EmbeddedStore,
     tree: Value,
     parent: Value,
-    node: Value,
     edits: usize,
 }
 
 impl Outline {
-    fn new(name: &str, size: usize, children: usize, parent: usize, node: usize) -> Self {
+    fn new(name: &str, size: usize, children: usize, parent: usize) -> Self {
         let store = store(name);
         let tree = author(
             &store,
@@ -141,7 +140,7 @@ impl Outline {
             "create",
         );
         let target = json!({"type": "external", "token": tree});
-        let mut tokens = (Value::Null, Value::Null);
+        let mut token = Value::Null;
         let mut written = 0;
         while written < size {
             let batch = (size - written).min(BATCH);
@@ -152,28 +151,23 @@ impl Outline {
                            "value": {"type": "string", "value": format!("n{}", written + at)}})
                 })
                 .collect::<Vec<_>>();
-            let named = |index: usize| {
-                if (written..written + batch).contains(&index) {
-                    slot(index - written, "node")
-                } else {
-                    json!({"type": "null"})
-                }
+            let named = if (written..written + batch).contains(&parent) {
+                slot(parent - written, "node")
+            } else {
+                json!({"type": "null"})
             };
             let result = author(
                 &store,
                 &Value::Array(commands),
-                &json!({"type": "array", "items": [named(parent), named(node)]}),
+                &named,
                 &format!("fill{written}"),
             );
-            if !result[0].is_null() {
-                tokens.0 = result[0].clone();
-            }
-            if !result[1].is_null() {
-                tokens.1 = result[1].clone();
+            if !result.is_null() {
+                token = result;
             }
             written += batch;
         }
-        let under = json!({"type": "external", "token": tokens.0});
+        let under = json!({"type": "external", "token": token});
         let mut written = 0;
         while written < children {
             let batch = (children - written).min(BATCH);
@@ -195,8 +189,7 @@ impl Outline {
         Self {
             store,
             tree,
-            parent: tokens.0,
-            node: tokens.1,
+            parent: token,
             edits: 0,
         }
     }
@@ -237,26 +230,14 @@ impl Outline {
     }
 
     /// Each read by name with the blocks it allocated, each right after its own edit.
-    fn reads(&mut self, index: usize) -> Work {
+    fn reads(&mut self) -> Work {
         let page = json!({"numItems": 16, "cursor": null});
         let mut costs = Work::new();
-        self.edit();
-        let (usage, got) = HEAP.measure(|| self.read("get", &json!({"id": self.node})));
-        assert!(got.is_object(), "the drawn node is read");
-        costs = costs.with("get", usage.blocks);
-        self.edit();
-        let (usage, position) = HEAP.measure(|| {
-            self.read(
-                "position.capture",
-                &json!({"index": index.to_string(), "affinity": "right", "parentNodeId": null}),
-            )
-        });
-        costs = costs.with("capture", usage.blocks);
         self.edit();
         let (usage, top) = HEAP.measure(|| {
             self.read(
                 "list",
-                &json!({"position": position, "paginationOpts": page}),
+                &json!({"parentNodeId": null, "paginationOpts": page}),
             )
         });
         assert_eq!(top["page"].as_array().map(Vec::len), Some(16));
@@ -274,24 +255,12 @@ impl Outline {
     }
 }
 
-/// A drawn place in the tree, as thousandths of its nodes.
-struct Places {
-    parent: usize,
-    node: usize,
-    index: usize,
-}
-
-fn outline(shape: &Shape, places: &Places) -> Work {
+/// The drawn parent's place in the tree, as thousandths of its nodes.
+fn outline(shape: &Shape, parent: usize) -> Work {
     let (nodes, children) = (shape.count("nodes"), shape.count("children"));
     let at = |thousandths: usize, within: usize| thousandths * within / 1_000;
-    let mut outline = Outline::new(
-        "tree.db",
-        nodes,
-        children,
-        at(places.parent, nodes),
-        at(places.node, nodes),
-    );
-    outline.reads(at(places.index, nodes - 16))
+    let mut outline = Outline::new("tree.db", nodes, children, at(parent, nodes));
+    outline.reads()
 }
 
 #[test]
@@ -300,18 +269,11 @@ fn every_store_tree_read_costs_its_output_as_it_scales() {
         Dimension::flat("nodes", 200, 300),
         Dimension::flat("children", 16, 40),
     ])
-    .slack("get", 64)
-    .slack("capture", 64)
     .slack("top", 64)
     .slack("children", 64);
     Hegel::new(|tc: TestCase| {
-        let thousandths = || gs::integers::<usize>().max_value(999);
-        let places = Places {
-            parent: tc.draw(thousandths()),
-            node: tc.draw(thousandths()),
-            index: tc.draw(thousandths()),
-        };
-        scaling.check(&tc, &mut |shape| outline(shape, &places));
+        let parent = tc.draw(gs::integers::<usize>().max_value(999));
+        scaling.check(&tc, &mut |shape| outline(shape, parent));
     })
     .settings(support::settings(2))
     .run();

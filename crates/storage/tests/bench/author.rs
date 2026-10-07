@@ -173,7 +173,8 @@ fn keystroke(store: &EmbeddedStore, text: &Value) -> Vec<u8> {
         .update
 }
 
-fn text_page(store: &EmbeddedStore, text: &Value, cursor: Option<&str>) -> Value {
+/// The text's scalar at `index`, or null past its end.
+fn located(store: &EmbeddedStore, text: &Value, index: usize) -> Value {
     let result = store
         .merge()
         .materialized()
@@ -182,8 +183,8 @@ fn text_page(store: &EmbeddedStore, text: &Value, cursor: Option<&str>) -> Value
             MergeMaterializedReadRequest::from_json(
                 &json!({
                     "address": {"kind": "text", "ref": {"id": text, "kind": "text"}},
-                    "method": "list",
-                    "args": {"paginationOpts": {"numItems": 64, "cursor": cursor}},
+                    "method": "locate",
+                    "args": {"index": index.to_string()},
                 })
                 .to_string(),
             )
@@ -193,12 +194,12 @@ fn text_page(store: &EmbeddedStore, text: &Value, cursor: Option<&str>) -> Value
     serde_json::from_str(&result.into_json()).expect("json")
 }
 
-fn page_text(page: &Value) -> String {
-    page["page"]
-        .as_array()
-        .expect("runs")
-        .iter()
-        .map(|run| run["text"].as_str().expect("text"))
+/// A short text, a scalar at a time.
+fn text_of(store: &EmbeddedStore, text: &Value) -> String {
+    (0..)
+        .map(|index| located(store, text, index))
+        .take_while(|scalar| !scalar.is_null())
+        .map(|scalar| scalar["value"].as_str().expect("scalar").to_owned())
         .collect()
 }
 
@@ -347,7 +348,7 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
 /// thousand scalars or sixteen thousand: what grows with the text is read once per
 /// state, not once per operation.
 #[test]
-fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
+fn a_keystroke_costs_the_same_in_a_sixteen_times_longer_text() {
     let measure = |chars: usize| {
         let store = store(&format!("merge-text-scale-{chars}.db"));
         let text = text_field(&store);
@@ -361,33 +362,19 @@ fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
         }
         let mut authoring = Vec::new();
         let mut committing = Vec::new();
-        let mut page = Vec::new();
         for step in 0..12 {
             let (cost, update) = counted(|| keystroke(&store, &text));
             authoring.push(cost.allocations);
             let (cost, ()) = counted(|| commit(&store, update, &format!("key{step}")));
             committing.push(cost.allocations);
-            // The first page after a change derives the text once, which costs its length; the
-            // next page is the same text and must cost the page alone.
-            let read = text_page(&store, &text, None);
-            assert_ne!(
-                read["page"].as_array().expect("runs"),
-                &Vec::<serde_json::Value>::new()
-            );
-            let (cost, _) = counted(|| text_page(&store, &text, None));
-            page.push(cost.allocations);
         }
-        (
-            median(&mut authoring),
-            median(&mut page),
-            median(&mut committing),
-        )
+        (median(&mut authoring), median(&mut committing))
     };
     let small = measure(1_000);
     let large = measure(16_000);
     println!(
-        "cost matrix: keystroke text scalars=1000 author={} commit={} page={} | scalars=16000 author={} commit={} page={} (allocations)",
-        small.0, small.2, small.1, large.0, large.2, large.1
+        "cost matrix: keystroke text scalars=1000 author={} commit={} | scalars=16000 author={} commit={} (allocations)",
+        small.0, small.1, large.0, large.1
     );
     assert!(
         large.0 < small.0 * 2,
@@ -396,22 +383,14 @@ fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
         large.0
     );
     assert!(
-        large.2 < small.2 * 2,
+        large.1 < small.1 * 2,
         "committing a keystroke grew with the text: {} allocations at 1k, {} at 16k",
-        small.2,
-        large.2
-    );
-    // The page lists every run of the text, so it costs its scalars; what must hold is the cost
-    // per scalar listed.
-    assert!(
-        large.1 < small.1 * 16 * 3,
-        "a page read grew faster than the text it lists: {} allocations at 1k, {} at 16k",
         small.1,
         large.1
     );
 }
 
-/// Authoring, committing, and reading a keystroke must not grow with the number of groups the
+/// Authoring and committing a keystroke must not grow with the number of groups the
 /// field holds: a document typed one scalar at a time is thousands of groups long.
 #[test]
 fn a_keystroke_costs_the_same_after_thirty_times_the_groups() {
@@ -423,27 +402,19 @@ fn a_keystroke_costs_the_same_after_thirty_times_the_groups() {
         }
         let mut authoring = Vec::new();
         let mut committing = Vec::new();
-        let mut page = Vec::new();
         for step in 0..12 {
             let (cost, update) = counted(|| keystroke(&store, &text));
             authoring.push(cost.allocations);
             let (cost, ()) = counted(|| commit(&store, update, &format!("key{step}")));
             committing.push(cost.allocations);
-            text_page(&store, &text, None);
-            let (cost, _) = counted(|| text_page(&store, &text, None));
-            page.push(cost.allocations);
         }
-        (
-            median(&mut authoring),
-            median(&mut committing),
-            median(&mut page),
-        )
+        (median(&mut authoring), median(&mut committing))
     };
     let small = measure(100);
     let large = measure(3_000);
     println!(
-        "cost matrix: keystroke text groups=100 author={} commit={} page={} | groups=3000 author={} commit={} page={} (allocations)",
-        small.0, small.1, small.2, large.0, large.1, large.2
+        "cost matrix: keystroke text groups=100 author={} commit={} | groups=3000 author={} commit={} (allocations)",
+        small.0, small.1, large.0, large.1
     );
     assert!(
         large.0 < small.0 * 2,
@@ -476,11 +447,7 @@ fn deleting_a_pasted_document_costs_one_run() {
             update.len()
         );
         commit(&store, update, "delete");
-        let page = text_page(&store, &text, None);
-        assert_eq!(
-            page["page"].as_array().expect("runs"),
-            &Vec::<serde_json::Value>::new()
-        );
+        assert!(located(&store, &text, 0).is_null(), "the paste is deleted");
         cost
     };
     let small = measure(1_250);
@@ -500,7 +467,7 @@ fn deleting_a_pasted_document_costs_one_run() {
 }
 
 /// What a writer already retracted keeps its place in the order, so a later delete spanning it
-/// names only the scalars it still sees, as the runs the read handed out.
+/// names only the scalars it still sees.
 #[test]
 fn a_delete_may_span_scalars_already_retracted() {
     let store = store("merge-delete-across-gap.db");
@@ -511,13 +478,13 @@ fn a_delete_may_span_scalars_already_retracted() {
         retract_runs(&store, &text, &[(&written, 2, 1)]),
         "delete-c",
     );
-    assert_eq!(page_text(&text_page(&store, &text, None)), "abde");
+    assert_eq!(text_of(&store, &text), "abde");
     commit(
         &store,
         retract_runs(&store, &text, &[(&written, 1, 1), (&written, 3, 1)]),
         "delete-bd",
     );
-    assert_eq!(page_text(&text_page(&store, &text, None)), "ae");
+    assert_eq!(text_of(&store, &text), "ae");
 }
 
 /// Identities in a result travel as base64 text, and a request may name them either way.
@@ -533,5 +500,5 @@ fn a_result_spells_identities_as_base64_text_and_a_request_may_spell_them_as_byt
     let mut as_bytes = text.clone();
     as_bytes["bytes"] = Value::Array(decoded.into_iter().map(Value::from).collect());
     insert_at_end(&store, &as_bytes, "x", "insert");
-    assert_eq!(page_text(&text_page(&store, &text, None)), "x");
+    assert_eq!(text_of(&store, &text), "x");
 }

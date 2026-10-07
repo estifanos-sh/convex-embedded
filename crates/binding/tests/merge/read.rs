@@ -43,7 +43,7 @@ fn read(store: &EmbeddedStore) -> Result<Vec<ReadAnswer>, Failure> {
     store.merge_field_read_batch(
         body(),
         vec![
-            r#"{"address":{"kind":"map","ref":null},"method":"get","args":{"key":"title"}}"#
+            r#"{"address":{"kind":"map","ref":null},"method":"list","args":{"paginationOpts":{"numItems":64,"cursor":null}}}"#
                 .to_owned(),
         ],
     )
@@ -83,7 +83,7 @@ fn a_held_rows_field_answers_each_read_and_an_unheld_one_is_target_not_live() {
     assert_eq!(
         read(&store),
         Ok(vec![ReadAnswer::Value {
-            value: "null".to_owned()
+            value: r#"{"page":[],"isDone":true,"continueCursor":""}"#.to_owned()
         }])
     );
 }

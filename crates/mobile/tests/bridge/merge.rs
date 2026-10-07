@@ -122,8 +122,8 @@ fn a_materialized_read_of_an_unheld_row_is_target_not_live_and_a_malformed_reque
             field: body(),
             requests: vec![serde_json::json!({
                 "address": { "kind": "map", "ref": null },
-                "method": "get",
-                "args": { "key": "missing" },
+                "method": "list",
+                "args": { "paginationOpts": { "numItems": 64, "cursor": null } },
             })
             .to_string()],
         },

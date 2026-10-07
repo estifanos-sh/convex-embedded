@@ -21,13 +21,6 @@ export type NodeId<S> = Identity<S, "node">;
 /** Identity of a sequence element. */
 export type ElementId<S> = Identity<S, "element">;
 /**
- * A stable boundary between merge elements, rather than a mutable numeric index.
- *
- * @typeParam S The field scope.
- * @typeParam K The ordered container family.
- */
-export type Position<S, K extends "sequence" | "text" | "tree"> = Identity<S, `positionToken:${K}`>;
-/**
  * A typed reference to a materialized merge container.
  *
  * @typeParam S The field scope.
@@ -116,27 +109,6 @@ export type InertReason =
   | "invalidTextMarkRange";
 /** Args for a slot's contributions; `maximal` lists only the conflict. */
 /**
- * Materialized value and winning operation for one cell.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface CellEntry<S, V> {
-  operationId: OperationId<S>;
-  value: V;
-}
-/**
- * A present set member with one live add: the least by operation bytes,
- * so every replica holding the same adds names the same one.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface SetEntry<S, V> {
-  operationId: OperationId<S>;
-  value: V;
-}
-/**
  * Materialized sequence element with its stable element and placement identities.
  *
  * @typeParam S The field scope.
@@ -164,14 +136,3 @@ export interface TreeEntry<S, V> {
   value: V;
 }
 /** Read surface for marks attached to text scalars. @typeParam S The field scope. */
-/**
- * A maximal span of consecutive scalars carrying the same marks, its scalars named as the runs
- * their insertions wrote them in.
- *
- * @typeParam S The field scope.
- */
-export interface TextRun<S> {
-  readonly text: string;
-  readonly scalars: readonly ScalarRun<S>[];
-  readonly marks: readonly { key: string; operationId: OperationId<S>; value: FieldValue<S> }[];
-}

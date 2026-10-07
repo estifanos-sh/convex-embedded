@@ -27,21 +27,9 @@ fn work((keys, blocks): (u64, u64)) -> Work {
     Work::new().with("keys", keys).with("blocks", blocks)
 }
 
-/// A read of a text's first page and of one of its scalars.
+/// The reads a device makes of a text: the scalars an edit anchors at, its first and another.
 fn read(store: &EmbeddedStore, at: &FieldAt<'_>) {
-    store
-        .merge()
-        .materialized()
-        .read(
-            at,
-            storage::MergeMaterializedReadRequest::from_json(
-                &json!({"address": {"kind": "text"}, "method": "list",
-                        "args": {"paginationOpts": {"numItems": 8, "cursor": null}}})
-                .to_string(),
-            )
-            .expect("request"),
-        )
-        .expect("read");
+    locate(store, at, 0);
     locate(store, at, 3);
 }
 

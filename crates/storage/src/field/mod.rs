@@ -15,11 +15,11 @@ mod state;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 mod text_pages;
-pub(crate) use text_pages::{changes, Located, PageIndex, PageStore, TextRoot};
+pub(crate) use text_pages::{changes, Located, PageStore, TextRoot};
 
+pub(crate) use author::MergeFieldDraft;
 pub(crate) use author::{group_token, identity_token};
 pub use author::{MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeToken};
-pub(crate) use author::{MergeFieldDraft, MergeScalarSelector};
 pub(crate) use state::MergeField;
 pub use state::SEED_ACTOR_ID;
 pub(crate) use state::{actor_id_bytes, SEED_ACTOR};

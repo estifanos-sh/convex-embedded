@@ -1,21 +1,13 @@
 import type {
-  CellEntry,
   ContainerRef,
-  ElementId,
   FieldValue,
   Identity,
   MapEntry,
   NodeId,
-  OperationId,
   Page,
   PaginationOpts,
-  Position,
   ScalarId,
-  ScalarRun,
-  ScalarSelector,
   SequenceEntry,
-  SetEntry,
-  TextRun,
   TreeEntry,
 } from "./binding";
 import { type ContainerKind, containerKind } from "./operation";
@@ -36,52 +28,26 @@ interface Read<Args, Result> {
 }
 type Empty = Record<never, never>;
 type Paged = { paginationOpts: PaginationOpts };
-type Placed<S, K extends "sequence" | "text" | "tree"> = { position?: Position<S, K> };
-type Capture = { index: bigint; affinity: "left" | "right" };
 type Locate = { index: bigint };
 type TextScalar<S> = { id: ScalarId<S>; value: string };
-type TextMark<S> = {
-  key: string;
-  operationId: OperationId<S>;
-  value: FieldValue<S>;
-};
 type Value<S> = FieldValue<S>;
-/** One operation of the field; a mark names the scalar its disposition is decided on. */
 
+/** The reads an edit makes of its device's field: the base a document diff reads, and a locate. */
 interface Kinds<S> {
-  cell: {
-    get: Read<Empty, CellEntry<S, Value<S>> | null>;
-  };
-  count: { get: Read<Empty, bigint> };
-  set: {
-    get: Read<{ value: Value<S> }, SetEntry<S, Value<S>> | null>;
-    has: Read<{ value: Value<S> }, boolean>;
-    list: Read<Paged, Page<Value<S>>>;
-  };
+  cell: Empty;
+  count: Empty;
+  set: Empty;
   map: {
-    get: Read<{ key: string }, MapEntry<S, Value<S>> | null>;
     list: Read<Paged, Page<MapEntry<S, Value<S>>>>;
   };
   sequence: {
-    get: Read<{ id: ElementId<S> }, SequenceEntry<S, Value<S>> | null>;
-    list: Read<Paged & Placed<S, "sequence">, Page<SequenceEntry<S, Value<S>>>>;
-    "position.capture": Read<Capture, Position<S, "sequence">>;
-    locate: Read<Locate, SequenceEntry<S, Value<S>> | null>;
+    list: Read<Paged, Page<SequenceEntry<S, Value<S>>>>;
   };
   tree: {
-    get: Read<{ id: NodeId<S> }, TreeEntry<S, Value<S>> | null>;
-    list: Read<
-      { parentNodeId: NodeId<S> | null } & Paged & Placed<S, "tree">,
-      Page<TreeEntry<S, Value<S>>>
-    >;
-    "position.capture": Read<Capture & { parentNodeId: NodeId<S> | null }, Position<S, "tree">>;
+    list: Read<{ parentNodeId: NodeId<S> | null } & Paged, Page<TreeEntry<S, Value<S>>>>;
   };
   text: {
-    get: Read<{ id: ScalarId<S> }, TextScalar<S> | null>;
-    list: Read<Paged & Placed<S, "text">, Page<TextRun<S>>>;
-    "position.capture": Read<Capture, Position<S, "text">>;
     locate: Read<Locate, TextScalar<S> | null>;
-    "mark.list": Read<{ scalarId: ScalarSelector<S> } & Paged, Page<TextMark<S>>>;
   };
 }
 type Methods<S, K extends ContainerKind> = Kinds<S>[K];
@@ -185,16 +151,6 @@ export function pagination(value: unknown): { numItems: number; cursor: string |
   return { numItems, cursor };
 }
 
-const selector = (
-  value: unknown,
-): { operationId: { bytes: number[]; key: string }; scalarOffset: number } => {
-  const object = fields(value, "scalar selector");
-  const offset = object.scalarOffset;
-  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 65535)
-    return invalid("scalar offset");
-  return { operationId: encodeIdentity(object.operationId), scalarOffset: offset };
-};
-
 export function scalarId<S>(input: unknown): ScalarId<S> {
   const object = fields(input, "scalar identity");
   const offset = object.scalarOffset;
@@ -208,26 +164,6 @@ export function scalarId<S>(input: unknown): ScalarId<S> {
         : invalid("scalar offset"),
   });
 }
-
-const scalarRun = <S>(input: unknown): ScalarRun<S> => {
-  const object = fields(input, "scalar run");
-  const { scalarOffset: offset, count } = object;
-  if (
-    typeof offset !== "number" ||
-    !Number.isSafeInteger(offset) ||
-    offset < 0 ||
-    typeof count !== "number" ||
-    !Number.isSafeInteger(count) ||
-    count <= 0 ||
-    offset + count > 0x8000
-  )
-    return invalid("scalar run");
-  return Object.freeze({
-    operationId: decodeIdentity<S, "operation">(object.operationId),
-    scalarOffset: offset,
-    count,
-  });
-};
 
 /** The container reference an object field value is, or `undefined` for a plain object. */
 const containerRef = (input: {
@@ -319,13 +255,6 @@ export function encodeFieldValue(input: unknown): Json {
   };
 }
 
-const cellEntry = <S>(input: unknown): CellEntry<S, Value<S>> => {
-  const object = fields(input, "cell entry");
-  return Object.freeze({
-    operationId: decodeIdentity<S, "operation">(object.operationId),
-    value: decodeFieldValue<S>(object.value),
-  });
-};
 const mapEntry = <S>(input: unknown): MapEntry<S, Value<S>> => {
   const object = fields(input, "map entry");
   return Object.freeze({
@@ -355,50 +284,17 @@ const textScalar = <S>(input: unknown): TextScalar<S> => {
   const object = fields(input, "text scalar");
   return Object.freeze({ id: scalarId<S>(object.id), value: string(object.value, "text") });
 };
-const textMark = <S>(input: unknown): TextMark<S> => mapEntry<S>(input);
-const textRun = <S>(input: unknown): TextRun<S> => {
-  const object = fields(input, "text run");
-  return Object.freeze({
-    text: string(object.text, "text"),
-    scalars: list(scalarRun<S>, "scalar runs")(object.scalars),
-    marks: list(textMark<S>, "text marks")(object.marks),
-  });
-};
-
-const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Result<S, K, M>> } } => {
-  const position = { "position.capture": (id: unknown) => decodeIdentity<S, never>(id) };
-  return {
-    cell: { get: nullable(cellEntry<S>) },
-    count: { get: (input) => integer(input, "count") },
-    set: {
-      get: nullable(cellEntry<S>),
-      has: (input) => boolean(input, "membership"),
-      list: page((value) => decodeFieldValue<S>(value)),
-    },
-    map: {
-      get: nullable(mapEntry<S>),
-      list: page(mapEntry<S>),
-    },
-    sequence: {
-      get: nullable(sequenceEntry<S>),
-      list: page(sequenceEntry<S>),
-      locate: nullable(sequenceEntry<S>),
-      ...position,
-    },
-    tree: {
-      get: nullable(treeEntry<S>),
-      list: page(treeEntry<S>),
-      ...position,
-    },
-    text: {
-      get: nullable(textScalar<S>),
-      locate: nullable(textScalar<S>),
-      list: page(textRun<S>),
-      ...position,
-      "mark.list": page(textMark<S>),
-    },
-  };
-};
+const results = <S>(): {
+  [K in ContainerKind]: { [M in Method<K>]: Decoder<Result<S, K, M>> };
+} => ({
+  cell: {},
+  count: {},
+  set: {},
+  map: { list: page(mapEntry<S>) },
+  sequence: { list: page(sequenceEntry<S>) },
+  tree: { list: page(treeEntry<S>) },
+  text: { locate: nullable(textScalar<S>) },
+});
 
 /**
  * One read argument toward the reader, encoded by what the argument is: each is the runtime check
@@ -408,34 +304,12 @@ const argument = (name: string, value: unknown): Json => {
   switch (name) {
     case "paginationOpts":
       return pagination(value);
-    case "value":
-      return encodeFieldValue(value);
-    case "key":
-      return string(value, "key");
-    case "maximal":
-      return boolean(value, "maximal");
     case "index":
       if (typeof value !== "bigint" || value < 0n || value > 0xffff_ffff_ffff_ffffn)
         throw new EmbeddedInvalidArgumentError(
           "Position requires a bigint gap and explicit affinity",
         );
       return value.toString();
-    case "affinity":
-      if (value !== "left" && value !== "right")
-        throw new EmbeddedInvalidArgumentError(
-          "Position requires a bigint gap and explicit affinity",
-        );
-      return value;
-    case "scalarId":
-      return selector(value);
-    case "id":
-      return record(value)?.scalarOffset === undefined
-        ? encodeIdentity(value)
-        : { ...encodeIdentity(value), ...selector(value) };
-    case "from":
-    case "to":
-      return encodeIdentity(value);
-    case "position":
     case "parentNodeId":
       return value === null ? null : encodeIdentity(value);
     default:

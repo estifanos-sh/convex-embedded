@@ -49,8 +49,6 @@ mod open;
 mod paged;
 #[path = "cost/pull.rs"]
 mod pull;
-#[path = "cost/reads.rs"]
-mod reads;
 #[path = "cost/references.rs"]
 mod references;
 #[path = "cost/reset.rs"]
@@ -61,8 +59,6 @@ mod scan;
 mod schedule;
 #[path = "cost/search.rs"]
 mod search;
-#[path = "cost/sequence.rs"]
-mod sequence;
 #[path = "cost/space.rs"]
 mod space;
 #[path = "cost/stress.rs"]

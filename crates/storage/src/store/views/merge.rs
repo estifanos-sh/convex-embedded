@@ -309,36 +309,6 @@ impl Materialized<'_> {
                 }
                 let scope = txn.merge_lineage_ensure(at)?;
                 let cursor_key = txn.merge_materialized_cursor_key()?;
-                // A root text listed from its start, or read by scalar, is answered from its paged
-                // projection alone; a corrupt page refuses the read rather than being read around.
-                let texts = requests
-                    .iter()
-                    .map(crate::MergeMaterializedReadRequest::projected)
-                    .collect::<Option<Vec<_>>>()
-                    .filter(|texts| texts.windows(2).all(|pair| pair[0] == pair[1]));
-                if let Some(&text) = texts
-                    .as_ref()
-                    .and_then(|texts| texts.first())
-                    .filter(|_| crate::store::projection::paged_reads())
-                {
-                    if manifest.kind == crate::MergeFieldKind::Text {
-                        let root = txn.merge_projection_current(&manifest, text)?;
-                        let store =
-                            crate::store::projection::StoredPages::new(txn, &manifest, text);
-                        let reader = crate::field::MergeMaterializedReader::paged(
-                            &root,
-                            &store,
-                            &store,
-                            scope,
-                            manifest.version,
-                            cursor_key,
-                        );
-                        return Ok(requests
-                            .into_iter()
-                            .map(|request| reader.execute(request))
-                            .collect());
-                    }
-                }
                 txn.merge_field_current_read(&manifest, |doc| {
                     let reader = crate::field::MergeMaterializedReader::new(
                         doc,

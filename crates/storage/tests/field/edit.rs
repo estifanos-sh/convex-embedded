@@ -6,9 +6,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use storage::{
     CommitOptions, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorPlan,
-    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp,
-    MergeOperation, MergeWireOp, RowKey, StorageError, StoreSchema, TableDef, TablePlacement,
-    WriteBatch,
+    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeOp, MergeOperation, MergeWireOp,
+    RowKey, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 fn field(name: &str, kind: MergeFieldKind, member: Option<Value>) -> MergeFieldDef {
@@ -385,55 +384,4 @@ fn a_count_plan_whose_sum_would_leave_i64_is_refused_and_spends_no_counter() {
     assert!(refused.to_string().contains("representable"));
     let back = commit(&store, vec![add("-1")]).expect("back inside");
     assert_eq!(group(&back[0].payload).1, 1);
-}
-
-#[test]
-fn a_sequence_locates_the_element_it_renders_at_an_index() {
-    let store = store("edit-locate.db");
-    let commands = json!([
-        {"type": "containerCreate", "slot": 0, "kind": "sequence"},
-        {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "list",
-         "value": {"type": "container", "kind": "sequence",
-                   "ref": {"type": "slot", "slot": 0, "output": "container"}}},
-        {"type": "sequenceInsert", "slot": 2, "target": {"type": "slot", "slot": 0},
-         "anchor": {"type": "start"}, "value": {"type": "string", "value": "a"}},
-        {"type": "sequenceInsert", "slot": 3, "target": {"type": "slot", "slot": 0},
-         "anchor": {"type": "after", "ref": {"type": "slot", "slot": 2, "output": "position"}},
-         "value": {"type": "string", "value": "b"}},
-    ]);
-    let body =
-        json!({"commands": commands, "result": {"type": "slot", "slot": 0, "output": "container"}})
-            .to_string();
-    let drafted = store
-        .merge()
-        .author()
-        .execute(
-            request("outline", MergeFieldKind::Doc),
-            MergeAuthorPlan::from_json(&body).expect("plan"),
-        )
-        .expect("draft");
-    commit(&store, vec![edit("n1", "outline", &commands)]).expect("commit");
-    let locate = |index: usize| -> Value {
-        let read = store
-            .merge()
-            .materialized()
-            .read(
-                &storage::FieldAt::new("notes", "n1", "outline"),
-                MergeMaterializedReadRequest::from_json(
-                    &json!({
-                        "address": {"kind": "sequence", "ref": {"id": drafted.result, "kind": "sequence"}},
-                        "method": "locate",
-                        "args": {"index": index.to_string()},
-                    })
-                    .to_string(),
-                )
-                .expect("request"),
-            )
-            .expect("locate");
-        serde_json::from_str(&read.into_json()).expect("json")
-    };
-    assert_eq!(locate(0)["value"]["value"], json!("a"));
-    assert_eq!(locate(1)["value"]["value"], json!("b"));
-    assert_ne!(locate(0)["id"], locate(1)["id"]);
-    assert_eq!(locate(2), Value::Null);
 }

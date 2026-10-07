@@ -42,8 +42,6 @@ pub(crate) enum Table {
     MergeCheckpoint = 21,
     ProjectionRoots = 23,
     ProjectionPages = 24,
-    ProjectionIndex = 25,
-    ProjectionIndexByLabel = 26,
     Projections = 27,
     ProjectionsByServer = 28,
     Memberships = 29,
@@ -83,7 +81,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    const GENERATION: [Self; 42] = [
+    const GENERATION: [Self; 40] = [
         Self::Meta,
         Self::Commits,
         Self::CommitsByMutation,
@@ -97,8 +95,6 @@ impl Table {
         Self::MergeCheckpoint,
         Self::ProjectionRoots,
         Self::ProjectionPages,
-        Self::ProjectionIndex,
-        Self::ProjectionIndexByLabel,
         Self::Projections,
         Self::ProjectionsByServer,
         Self::Memberships,

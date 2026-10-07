@@ -334,13 +334,21 @@ fn container(store: &EmbeddedStore, row: &str, key: &str) -> Value {
         .read(
             &FieldAt::new("issues", row, "doc"),
             MergeMaterializedReadRequest::from_json(
-                &json!({"address": {"kind": "map"}, "method": "get", "args": {"key": key}})
-                    .to_string(),
+                &json!({"address": {"kind": "map"}, "method": "list",
+                    "args": {"paginationOpts": {"numItems": 64, "cursor": null}}})
+                .to_string(),
             )
             .unwrap(),
         )
         .unwrap();
-    let entry: Value = serde_json::from_str(&result.into_json()).unwrap();
+    let page: Value = serde_json::from_str(&result.into_json()).unwrap();
+    let entry = page["page"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["key"] == key)
+        .cloned()
+        .unwrap_or(Value::Null);
     entry["value"]["id"].clone()
 }
 
