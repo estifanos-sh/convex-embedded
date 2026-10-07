@@ -57,7 +57,11 @@ impl Resident {
                     exit(&error);
                 }
             })
-            .map_err(|error| Failure(format!("failed to spawn the remote thread: {error}")))?;
+            .map_err(|error| {
+                Failure(format!(
+                    "[convex-embedded:EMBEDDED_RUNTIME] failed to spawn the remote thread: {error}"
+                ))
+            })?;
         Ok(resident)
     }
 

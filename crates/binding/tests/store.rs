@@ -2,3 +2,6 @@
 
 #[path = "store/schedule.rs"]
 mod schedule;
+
+#[path = "store/document.rs"]
+mod document;

@@ -8,8 +8,6 @@ use crate::keyspace::record::{Record, Values};
 use crate::types::IdentityState;
 use crate::{CommitOptions, StorageError, WriteBatch};
 
-const LINEAGE_ALIAS_DEPTH_LIMIT: usize = 256;
-
 pub(super) struct InsertProvenance {
     pub(super) identity_key: [u8; 32],
     pub(super) mutation_id: String,
@@ -97,8 +95,8 @@ impl Txn<'_> {
         let mut seen = FxHashSet::default();
         loop {
             if !seen.insert(row.clone()) {
-                return Err(StorageError::IncompatibleStore(
-                    "cyclic merge lineage alias".into(),
+                return Err(StorageError::Invariant(
+                    "a merge lineage alias names a row that aliases back to it".into(),
                 ));
             }
             let Some(bytes) = self.bootstrap_read(
@@ -117,11 +115,6 @@ impl Txn<'_> {
                 }
                 return Ok(row);
             };
-            if path.len() == LINEAGE_ALIAS_DEPTH_LIMIT {
-                return Err(StorageError::IncompatibleStore(
-                    "merge lineage alias depth exceeds limit".into(),
-                ));
-            }
             path.push(row);
             row = String::from_utf8(bytes).map_err(|_| {
                 StorageError::IncompatibleStore("invalid merge lineage alias".into())

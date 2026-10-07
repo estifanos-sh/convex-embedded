@@ -46,10 +46,10 @@ export const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
   return left.length - right.length;
 };
 
-const framedText = (value: string, maximum: number): Uint8Array => {
+const framedText = (value: string): Uint8Array => {
   if (typeof value !== "string") fail("invalidLength");
   const bytes = new TextEncoder().encode(value);
-  if (bytes.length > maximum || new TextDecoder().decode(bytes) !== value) fail("invalidLength");
+  if (new TextDecoder().decode(bytes) !== value) fail("invalidLength");
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, bytes.length);
   return concat(length, bytes);
@@ -57,7 +57,7 @@ const framedText = (value: string, maximum: number): Uint8Array => {
 
 /** The keys that scope a field's history: who authored it and which row it belongs to. */
 export async function identityKey(tokenIdentifier: string): Promise<string> {
-  return `ik_${hex(await sha256(concat(domain.AUTHENTICATED_IDENTITY, framedText(tokenIdentifier, 1024))))}`;
+  return `ik_${hex(await sha256(concat(domain.AUTHENTICATED_IDENTITY, framedText(tokenIdentifier))))}`;
 }
 
 export async function identityKeyOf(identity: { tokenIdentifier: string } | null): Promise<string> {
@@ -78,7 +78,7 @@ export async function provisionalKey(
     fail("outOfRange");
   const ordinal = new Uint8Array(4);
   new DataView(ordinal.buffer).setUint32(0, insertOrdinal);
-  return `pf_${hex(await sha256(concat(domain.PROVISIONAL_FIELD_LINEAGE, identityKeyRaw, framedText(mutationId, 128), ordinal, framedText(table, 128), framedText(field, 1024))))}`;
+  return `pf_${hex(await sha256(concat(domain.PROVISIONAL_FIELD_LINEAGE, identityKeyRaw, framedText(mutationId), ordinal, framedText(table), framedText(field))))}`;
 }
 
 export async function lineageKeyBytes(kind: number, body: Uint8Array): Promise<Uint8Array> {
@@ -100,11 +100,7 @@ export async function lineageKey(
   return hex(
     await lineageKeyBytes(
       0,
-      concat(
-        framedText(lineage.table, 128),
-        framedText(lineage.rowId, 128),
-        framedText(lineage.field, 1024),
-      ),
+      concat(framedText(lineage.table), framedText(lineage.rowId), framedText(lineage.field)),
     ),
   );
 }
@@ -132,12 +128,7 @@ export async function hostedWriter(at: {
   field: string;
 }): Promise<string> {
   const digest = await sha256(
-    concat(
-      domain.HOSTED_WRITER,
-      framedText(at.table, 128),
-      framedText(at.rowId, 128),
-      framedText(at.field, 1024),
-    ),
+    concat(domain.HOSTED_WRITER, framedText(at.table), framedText(at.rowId), framedText(at.field)),
   );
   const actor = concat(unhex(HOSTED_ACTOR_PREFIX), digest.subarray(0, ACTOR_BYTES - 4));
   actor[6] = 0;

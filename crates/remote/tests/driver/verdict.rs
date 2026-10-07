@@ -15,7 +15,6 @@ fn identity_response_preserves_authenticated_provenance_and_refuses_invalid_snap
     for identity in [
         serde_json::json!({"identityKey": raw_key}),
         serde_json::json!({"tokenIdentifier": 1}),
-        serde_json::json!({"tokenIdentifier": "x".repeat(1025)}),
         serde_json::json!([]),
     ] {
         assert!(parse_identity_response(&serde_json::json!({"identity": identity, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID}), &[storage::CURRENT_WIRE_CONTRACT_ID]).is_err());

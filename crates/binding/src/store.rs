@@ -31,7 +31,7 @@ impl From<StorageError> for Failure {
 #[cold]
 #[inline(never)]
 fn invalid(what: &str) -> Failure {
-    Failure(format!("invalid {what}"))
+    StorageError::InvalidArgument(format!("invalid {what}")).into()
 }
 
 fn json(text: &str, what: &str) -> Result<serde_json::Value, Failure> {
@@ -49,19 +49,10 @@ fn document(data: &Value) -> Result<Vec<u8>, Failure> {
             "document data: stored document data must be an object",
         ));
     }
-    let size = json::size(data);
-    if size > MAX_DOCUMENT_BYTES {
-        return Err(oversized(size));
+    if json::size(data) > MAX_DOCUMENT_BYTES {
+        return Err(StorageError::Inadmissible(storage::Refusal::LimitExceeded).into());
     }
     Ok(data.encode())
-}
-
-#[cold]
-#[inline(never)]
-fn oversized(bytes: usize) -> Failure {
-    Failure(format!(
-        "document exceeds the maximum size of {MAX_DOCUMENT_BYTES} bytes (got {bytes})."
-    ))
 }
 
 fn kind(kind: crate::MergeFieldKind) -> Result<storage::MergeFieldKind, Failure> {

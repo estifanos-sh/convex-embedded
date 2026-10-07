@@ -8,7 +8,8 @@ type Settlement = Infer<typeof settlementValidator>;
 type Mutation = Doc<"mutations">;
 type Replay = Doc<"replays">;
 
-const MAX_SETTLEMENT_PRUNE = 64;
+/** How many consumed settlements one push reclaims; the rest go with the pushes after it. */
+const PRUNE_SLICE = 64;
 
 /** A replica's delivery identity: a nonzero lowercase 32-hex string. */
 export class ReplicaId {
@@ -140,22 +141,6 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
     }
     const nextSeen = max(replica?.seenSeq, seenSeq ?? 0n);
     const nextConsumed = max(replica?.consumedSeq, consumedSeq < nextSeen ? consumedSeq : nextSeen);
-    // Every local commit takes a sequence, replicated or not, so the window is counted in the
-    // settlements the replica retains, not measured along its sequence.
-    if (seenSeq !== undefined) {
-      const retained = await this.ctx.db
-        .query("mutations")
-        .withIndex("by_identity_and_replica_and_commitseq", (q) =>
-          q.eq("identity", identity).eq("replicaId", replicaId).gt("commitSeq", nextConsumed),
-        )
-        .take(MAX_SETTLEMENT_PRUNE);
-      if (retained.length >= MAX_SETTLEMENT_PRUNE) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          "Replica progress exceeds the supported in-flight window.",
-        );
-      }
-    }
     if (replica === null) {
       await this.ctx.db.insert("replicas", {
         ...(identity === undefined ? {} : { identity }),
@@ -169,14 +154,14 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
         consumedSeq: nextConsumed,
       });
     }
-    if (nextConsumed <= (replica?.consumedSeq ?? 0n)) return;
-    // Reclaim what the replica has consumed, up to one in-flight window of settlements.
+    // Reclaim a slice of what the replica has consumed, on every progress, so a consumed jump
+    // past one slice is reclaimed over the pushes after it.
     const consumed = await this.ctx.db
       .query("mutations")
       .withIndex("by_identity_and_replica_and_commitseq", (q) =>
         q.eq("identity", identity).eq("replicaId", replicaId).lte("commitSeq", nextConsumed),
       )
-      .take(MAX_SETTLEMENT_PRUNE);
+      .take(PRUNE_SLICE);
     for (const mutation of consumed) {
       await this.ctx.db.delete("mutations", mutation._id);
       // A consumed mutation's request has ended, and Convex never reuses a request's id, so no

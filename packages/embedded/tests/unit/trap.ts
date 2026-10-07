@@ -21,8 +21,8 @@ class Module {
   readonly stderr: string[] = [];
   /** Calls that entered the module. */
   entered = 0;
-  /** The next store call panics. */
-  armed = false;
+  /** The next store call panics, writing this to stderr; an exhausted memory aborts the same way. */
+  armed: string | undefined;
   private end = 8;
 
   instance(): WasmInstance {
@@ -36,8 +36,8 @@ class Module {
         return this.leave(out.finish());
       },
       store_call: () => {
-        if (this.armed) {
-          this.stderr.push("panicked at crates/merge/src/lib.rs: attempt to add with overflow");
+        if (this.armed !== undefined) {
+          this.stderr.push(this.armed);
           throw new WebAssembly.RuntimeError("unreachable");
         }
         return this.leave(new Uint8Array([0]));
@@ -126,7 +126,13 @@ test("a trap answers its call as an invariant and every other call as ended", as
     const running = code(() => addon.remoteRun());
 
     if (tc.draw(gs.booleans())) {
-      module.armed = true;
+      const panic = tc.draw(
+        gs.sampledFrom([
+          "panicked at crates/merge/src/lib.rs: attempt to add with overflow",
+          "memory allocation of 1048576 bytes failed",
+        ]),
+      );
+      module.armed = panic;
       let message = "";
       try {
         addon.callSync(new Uint8Array([1]));
@@ -134,7 +140,7 @@ test("a trap answers its call as an invariant and every other call as ended", as
         expect(error instanceof EmbeddedError && error.code).toBe("EMBEDDED_INVARIANT");
         message = error instanceof Error ? error.message : "";
       }
-      expect(message).toContain("attempt to add with overflow");
+      expect(message).toContain(panic);
     } else {
       instance.end("RuntimeError: unreachable");
     }

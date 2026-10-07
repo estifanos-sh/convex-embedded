@@ -59,7 +59,6 @@ impl QueuePolicyCursor {
 }
 
 pub(crate) const QUEUE_POLICY_PAGE_SIZE: usize = 256;
-pub(crate) const QUEUE_POLICY_MAX_REQUEST_BYTES: usize = 256 * 1024;
 
 /// Why a migration set one originated record aside, and whether its payload is discarded.
 #[derive(Clone, Copy)]

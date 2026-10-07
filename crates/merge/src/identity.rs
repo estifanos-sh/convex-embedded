@@ -9,10 +9,6 @@ const GROUP_BYTES: usize = 24;
 /// A group's identity and the operation's `u16` ordinal within it.
 pub const OPERATION_BYTES: usize = 26;
 const IDENTITY_KEY_BYTES: usize = 32;
-const MUTATION_ID_BYTES_MAX: usize = 128;
-const TABLE_BYTES_MAX: usize = 128;
-const FIELD_BYTES_MAX: usize = 1_024;
-const TOKEN_IDENTIFIER_BYTES_MAX: usize = 1_024;
 /// An operation's identity and the scalar's `u16` offset within its insertion: every offset an
 /// insertion of at most 65,536 scalars can name.
 pub const SCALAR_BYTES: usize = 28;
@@ -23,10 +19,6 @@ pub const SCALAR_BYTES: usize = 28;
 pub(crate) enum IdentityErrorCode {
     InvalidLength,
     InsertOrdinalOverflow,
-    FieldTooLong,
-    MutationIdTooLong,
-    TableTooLong,
-    TokenIdentifierTooLong,
     ZeroActor,
 }
 
@@ -321,28 +313,16 @@ fn invalid_length(message: &'static str) -> IdentityError {
     IdentityError::new(IdentityErrorCode::InvalidLength, message)
 }
 
-fn bounded_text<'a>(
-    value: &'a str,
-    maximum: usize,
-    code: IdentityErrorCode,
-    message: &'static str,
-) -> Result<(u32, &'a [u8]), IdentityError> {
+/// `value` framed by its length, so no part of a derivation can borrow its neighbour's bytes.
+fn framed(value: &str) -> Result<(u32, &[u8]), IdentityError> {
     let bytes = value.as_bytes();
-    if bytes.len() > maximum {
-        return Err(IdentityError::new(code, message));
-    }
-    let length = u32::try_from(bytes.len())
-        .map_err(|_| invalid_length("bounded text length does not fit u32"))?;
+    let length =
+        u32::try_from(bytes.len()).map_err(|_| invalid_length("text length does not fit u32"))?;
     Ok((length, bytes))
 }
 
 pub(crate) fn derive_identity_key(token_identifier: &str) -> Result<IdentityKey, IdentityError> {
-    let (token_identifier_length, token_identifier) = bounded_text(
-        token_identifier,
-        TOKEN_IDENTIFIER_BYTES_MAX,
-        IdentityErrorCode::TokenIdentifierTooLong,
-        "tokenIdentifier exceeds 1024 UTF-8 bytes",
-    )?;
+    let (token_identifier_length, token_identifier) = framed(token_identifier)?;
     let mut hasher = Sha256::new();
     hasher.update(domain::AUTHENTICATED_IDENTITY);
     hasher.update(token_identifier_length.to_be_bytes());
@@ -367,24 +347,9 @@ pub(crate) fn derive_provisional_field_lineage(
             "insert ordinal does not fit u32",
         )
     })?;
-    let (mutation_id_length, mutation_id) = bounded_text(
-        mutation_id,
-        MUTATION_ID_BYTES_MAX,
-        IdentityErrorCode::MutationIdTooLong,
-        "mutationId exceeds 128 UTF-8 bytes",
-    )?;
-    let (table_length, table) = bounded_text(
-        table,
-        TABLE_BYTES_MAX,
-        IdentityErrorCode::TableTooLong,
-        "table exceeds 128 UTF-8 bytes",
-    )?;
-    let (field_length, field) = bounded_text(
-        field,
-        FIELD_BYTES_MAX,
-        IdentityErrorCode::FieldTooLong,
-        "field exceeds 1024 UTF-8 bytes",
-    )?;
+    let (mutation_id_length, mutation_id) = framed(mutation_id)?;
+    let (table_length, table) = framed(table)?;
+    let (field_length, field) = framed(field)?;
 
     let mut hasher = Sha256::new();
     hasher.update(domain::PROVISIONAL_FIELD_LINEAGE);
@@ -555,19 +520,13 @@ mod tests {
         .run();
     }
 
-    /// Each derivation refuses exactly the inputs past its bounds, with the bound's own code,
-    /// and separates inputs that differ in any part.
+    /// Each derivation takes text of any length, refuses only an insert ordinal past `u32`, and
+    /// separates inputs that differ in any part.
     #[test]
-    fn derivations_refuse_exactly_their_bounds() {
+    fn derivations_separate_every_input() {
         Hegel::new(|tc: TestCase| {
             let token = text(&tc, 1_100);
-            match derive_identity_key(&token) {
-                Ok(_) => assert!(token.len() <= TOKEN_IDENTIFIER_BYTES_MAX),
-                Err(error) => {
-                    assert!(token.len() > TOKEN_IDENTIFIER_BYTES_MAX);
-                    assert_eq!(error.code, IdentityErrorCode::TokenIdentifierTooLong);
-                }
-            }
+            assert!(derive_identity_key(&token).is_ok());
             let key = IdentityKey::from_bytes(
                 bytes(&tc, IDENTITY_KEY_BYTES)
                     .try_into()
@@ -577,28 +536,18 @@ mod tests {
             let ordinal = tc.draw(gs::integers::<u64>().max_value(u64::from(u32::MAX) + 2));
             let derived =
                 derive_provisional_field_lineage(&key, &mutation, ordinal, &table, &field);
-            let expected = if u32::try_from(ordinal).is_err() {
-                Some(IdentityErrorCode::InsertOrdinalOverflow)
-            } else if mutation.len() > MUTATION_ID_BYTES_MAX {
-                Some(IdentityErrorCode::MutationIdTooLong)
-            } else if table.len() > TABLE_BYTES_MAX {
-                Some(IdentityErrorCode::TableTooLong)
-            } else if field.len() > FIELD_BYTES_MAX {
-                Some(IdentityErrorCode::FieldTooLong)
-            } else {
-                None
-            };
+            let expected = u32::try_from(ordinal)
+                .is_err()
+                .then_some(IdentityErrorCode::InsertOrdinalOverflow);
             assert_eq!(derived.as_ref().err().map(|error| error.code), expected);
             if let Ok(lineage) = derived {
                 let moved = format!("{table}x");
-                if moved.len() <= TABLE_BYTES_MAX {
-                    assert_ne!(
-                        derive_provisional_field_lineage(&key, &mutation, ordinal, &moved, &field),
-                        Ok(lineage)
-                    );
-                }
-                let shifted = format!("{mutation}{table}");
-                if shifted.len() <= MUTATION_ID_BYTES_MAX && !table.is_empty() {
+                assert_ne!(
+                    derive_provisional_field_lineage(&key, &mutation, ordinal, &moved, &field),
+                    Ok(lineage)
+                );
+                if !table.is_empty() {
+                    let shifted = format!("{mutation}{table}");
                     assert_ne!(
                         derive_provisional_field_lineage(&key, &shifted, ordinal, "", &field),
                         Ok(lineage),

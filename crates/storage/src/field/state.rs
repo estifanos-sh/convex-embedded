@@ -1153,9 +1153,7 @@ impl MergeField {
                 .count(ROOT)
                 .unwrap_or_else(|| "0".to_owned())
                 .parse()
-                .map_err(|_| {
-                    StorageError::Unsatisfiable("CRDT count exceeds its exact range".to_owned())
-                })
+                .map_err(|_| StorageError::Inadmissible(merge::Refusal::LimitExceeded))
         })
     }
 

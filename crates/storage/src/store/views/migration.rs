@@ -8,9 +8,7 @@ use crate::keyspace::bootstrap::{
 };
 use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
-use crate::store::migration::policy::{
-    Disposition, QUEUE_POLICY_MAX_REQUEST_BYTES, QUEUE_POLICY_PAGE_SIZE,
-};
+use crate::store::migration::policy::{Disposition, QUEUE_POLICY_PAGE_SIZE};
 use crate::store::{
     decode_base64_field, json_decode, json_i64, json_str, origin_cursor_json, Arc, BTreeMap,
     MigrationCandidate, MigrationStep, OriginCursor, OriginKind, StorageError, StoreContract,
@@ -346,11 +344,6 @@ impl Policy<'_> {
     pub fn write(&self, generation: i64, policy_json: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
         txn.ensure_candidate(generation)?;
-        if policy_json.len() > QUEUE_POLICY_MAX_REQUEST_BYTES {
-            return Err(StorageError::Unsatisfiable(
-                "candidate queue policy request exceeds the bounded input size".to_owned(),
-            ));
-        }
         let policy: serde_json::Value =
             serde_json::from_str(policy_json).map_err(|error| StorageError::Decode {
                 expected: "candidate queue policy JSON",

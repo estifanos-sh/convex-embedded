@@ -60,7 +60,6 @@ pub fn parse_identity_response(
         identity
             .get("tokenIdentifier")
             .and_then(serde_json::Value::as_str)
-            .filter(|value| value.len() <= 1024)
             .ok_or_else(|| {
                 RemoteError::protocol("embedded:identity snapshot has invalid tokenIdentifier")
             })?;

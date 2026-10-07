@@ -376,9 +376,7 @@ describe("replica settlement progress", () => {
     expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 80n, consumedSeq: 79n });
   });
 
-  test("bounds retained settlements by count, not by the sparse commit sequence", async () => {
-    // Every local commit takes a sequence, replicated or not, so two queued pushes may stand
-    // far apart in sequence while the replica retains only the two of them.
+  test("a push is never refused for the settlements its replica retains, and reclaims them in slices", async () => {
     const state = memory();
     const ctx = { db: state.db };
     const replicaId = "0123456789abcdef0123456789abcdef";
@@ -390,19 +388,13 @@ describe("replica settlement progress", () => {
           consumedSeq,
         },
       });
-    await push(1n, 0n);
-    await push(100n, 0n);
-    expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 100n, consumedSeq: 0n });
-    expect(state.table("mutations")).toHaveLength(2);
+    for (let held = 1n; held <= 100n; held += 1n) await push(held, 0n);
+    expect(state.table("mutations")).toHaveLength(100);
 
-    for (let held = 3; held <= 64; held += 1) await push(100n + BigInt(held), 0n);
-    await expect(push(200n, 0n)).rejects.toThrow(/in-flight window/);
-    expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 164n, consumedSeq: 0n });
-    expect(state.table("mutations")).toHaveLength(64);
-
-    await handler(progress)(ctx, { replicaId, consumedSeq: 1n });
-    await push(200n, 1n);
-    expect(state.table("mutations")).toHaveLength(64);
+    await handler(progress)(ctx, { replicaId, consumedSeq: 99n });
+    await push(101n, 99n);
+    await push(102n, 99n);
+    expect(state.table("mutations").map((row) => row.commitSeq)).toEqual([100n, 101n, 102n]);
   });
 });
 
