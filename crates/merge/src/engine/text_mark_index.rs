@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
 
@@ -15,9 +15,6 @@ use super::{
 pub(super) struct MarkEntry {
     pub(super) op: OpRef,
     pub(super) key: String,
-    pub(super) window: Arc<MarkWindow>,
-    /// Where the window starts in the mark tree, or `None` when it covers only what it names.
-    start: Option<Point>,
 }
 
 /// Per key, the mark that renders on a scalar.
@@ -41,60 +38,33 @@ impl MarkIndex {
         &self.tree
     }
 
-    /// Index `op`'s window at `placement` in `order`, when it has one.
+    /// Index `op`'s window at `placement` in `order`, when it has one; a mark already indexed is
+    /// left as it is.
     pub(super) fn add(
         &mut self,
         op: &OpRef,
         key: &str,
-        window: Arc<MarkWindow>,
+        window: &MarkWindow,
         placement: Option<(Point, Point)>,
         order: &TextOrder,
     ) {
         let priority = op.priority();
+        let entry = MarkEntry {
+            op: op.clone(),
+            key: key.to_owned(),
+        };
+        if self.marks.insert(priority.clone(), entry).is_some() {
+            return;
+        }
         for target in window.targets.iter().filter_map(|id| ScalarKey::decode(id)) {
             self.named
                 .entry(target)
                 .or_default()
                 .push_back(priority.clone());
         }
-        let start = placement.map(|(start, end)| {
-            self.tree
-                .insert(priority.clone(), (start.clone(), end), order);
-            start
-        });
-        self.marks.insert(
-            priority,
-            MarkEntry {
-                op: op.clone(),
-                key: key.to_owned(),
-                window,
-                start,
-            },
-        );
-    }
-
-    pub(super) fn remove(&mut self, op: &OpRef, order: &TextOrder) -> bool {
-        let priority = op.priority();
-        let Some(mark) = self.marks.remove(&priority) else {
-            return false;
-        };
-        for target in mark
-            .window
-            .targets
-            .iter()
-            .filter_map(|id| ScalarKey::decode(id))
-        {
-            if let Some(named) = self.named.get_mut(&target) {
-                named.retain(|entry| *entry != priority);
-                if named.is_empty() {
-                    self.named.remove(&target);
-                }
-            }
+        if let Some(placed) = placement {
+            self.tree.insert(priority, placed, order);
         }
-        if let Some(start) = &mark.start {
-            self.tree.remove(&priority, start, order);
-        }
-        true
     }
 
     /// Per key, the highest of `covering` whose author had not seen `source`, the insertion that

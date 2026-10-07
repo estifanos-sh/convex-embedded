@@ -9,6 +9,8 @@ mod history;
 
 #[path = "text/bounds.rs"]
 mod bounds;
+#[path = "text/chunks.rs"]
+mod chunks;
 #[path = "text/edits.rs"]
 mod edits;
 #[path = "text/fork.rs"]

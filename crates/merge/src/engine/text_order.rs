@@ -478,6 +478,27 @@ impl TextOrder {
         Some((self.order.prefix(label), chunk.total))
     }
 
+    /// Records every chunk from the one holding `from` through the one holding `to` as written;
+    /// `None` reaches the text's first chunk, or its last.
+    pub(super) fn touch(&mut self, from: Option<&ScalarKey>, to: Option<&ScalarKey>) {
+        let first = match from {
+            Some(key) => Self::label(&self.locations, key),
+            None => self.order.first().map(|chunk| chunk.label),
+        };
+        let Some(mut label) = first else { return };
+        let last = to.and_then(|key| Self::label(&self.locations, key));
+        loop {
+            self.written.insert(label);
+            if last == Some(label) {
+                return;
+            }
+            match self.order.after(label) {
+                Some(next) => label = next.label,
+                None => return,
+            }
+        }
+    }
+
     /// Record that a projection of this order as it stands has been written.
     pub(super) fn projected(&mut self) {
         self.written = imbl::OrdSet::new();

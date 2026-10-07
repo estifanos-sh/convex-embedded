@@ -320,9 +320,9 @@ fn remove_out(state: &mut KindState, op: &OpRef) {
         KindState::Set(set) => set.remove(op),
         KindState::Map(map) => map.remove(op),
         KindState::Sequence(seq) => seq.remove(op),
-        KindState::Text(text) => text.remove(op),
-        // A tree's operations stop rendering only with its whole container, whose state nothing
-        // reads while it is dormant; they are added back, as the same operations, once it renders.
-        KindState::Tree(_) => {}
+        // A text's or a tree's operations stop rendering only with its whole container, whose
+        // state nothing reads while it is dormant; they are added back, as the same operations,
+        // once it renders.
+        KindState::Text(_) | KindState::Tree(_) => {}
     }
 }

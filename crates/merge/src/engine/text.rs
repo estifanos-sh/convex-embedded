@@ -363,6 +363,21 @@ impl TextState {
         Some((start, end))
     }
 
+    /// Records the chunks a mark's window spans as written: the scalars it can render on are
+    /// those it names and those between its ends, so only those chunks render anew.
+    fn touch(&mut self, window: &MarkWindow, placement: Option<&(Point, Point)>) {
+        let end = |point: &Point| match point {
+            Point::At(key, _) => Some(key.clone()),
+            Point::First | Point::Last => None,
+        };
+        if let Some((start, last)) = placement {
+            self.order.touch(end(start).as_ref(), end(last).as_ref());
+        }
+        for target in window.targets.iter().filter_map(|id| ScalarKey::decode(id)) {
+            self.order.touch(Some(&target), Some(&target));
+        }
+    }
+
     fn bound(&self, id: &str) -> Option<ScalarKey> {
         let key = self.key(id)?;
         self.order.place(&key)?;
@@ -420,52 +435,28 @@ impl TextState {
                     .refresh_insert(id, &self.visible_inserts, &self.retracted);
             }
             Operation::TextRetract { id, scalar_ids, .. } => {
-                let keys = scalar_ids
+                let keys: Arc<[ScalarKey]> = scalar_ids
                     .iter()
                     .filter_map(|id| self.key(id))
-                    .collect::<Vec<_>>();
-                for key in &keys {
+                    .collect::<Vec<_>>()
+                    .into();
+                if self
+                    .retracts
+                    .insert(id.clone(), Arc::clone(&keys))
+                    .is_some()
+                {
+                    return;
+                }
+                for key in keys.iter() {
                     *self.retracted.entry(key.clone()).or_insert(0) += 1;
                 }
-                let keys: Arc<[ScalarKey]> = keys.into();
-                self.retracts.insert(id.clone(), Arc::clone(&keys));
                 self.settle(&keys);
             }
             Operation::TextMarkAssign { key, .. } | Operation::TextMarkRetract { key, .. } => {
                 let Some(window) = window else { return };
                 let placement = self.placement(&window);
-                self.marks.add(op, key, window, placement, &self.order);
-                self.chunked = false;
-            }
-            _ => return,
-        }
-        self.changed();
-    }
-
-    pub(super) fn remove(&mut self, op: &OpRef) {
-        match op.operation() {
-            Operation::TextInsert { id, .. } => {
-                self.visible_inserts.remove(id);
-                self.order
-                    .refresh_insert(id, &self.visible_inserts, &self.retracted);
-            }
-            Operation::TextRetract { id, .. } => {
-                let keys = self.retracts.remove(id).unwrap_or_default();
-                for key in keys.iter() {
-                    if let Some(count) = self.retracted.get_mut(key) {
-                        *count -= 1;
-                        if *count == 0 {
-                            self.retracted.remove(key);
-                        }
-                    }
-                }
-                self.settle(&keys);
-            }
-            Operation::TextMarkAssign { .. } | Operation::TextMarkRetract { .. } => {
-                if !self.marks.remove(op, &self.order) {
-                    return;
-                }
-                self.chunked = false;
+                self.touch(&window, placement.as_ref());
+                self.marks.add(op, key, &window, placement, &self.order);
             }
             _ => return,
         }

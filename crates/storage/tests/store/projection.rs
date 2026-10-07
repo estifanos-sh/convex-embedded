@@ -379,6 +379,136 @@ fn an_edit_after_a_reopen_rewrites_the_pages_it_touched_as_it_scales() {
         });
 }
 
+/// Commits one group of marks: each `(from, count, assign)` assigns or retracts `bold` over the
+/// `count` scalars listed from `from`.
+fn mark(store: &EmbeddedStore, listed: &[Json], marks: &[(usize, usize, bool)]) {
+    let commands: Vec<Json> = marks
+        .iter()
+        .enumerate()
+        .map(|(slot, (from, count, assign))| {
+            // Consecutive scalars of one insertion are one run.
+            let mut scalars: Vec<Json> = Vec::new();
+            for id in &listed[*from..from + count] {
+                let extends = scalars.last().is_some_and(|run| {
+                    run["ref"]["selector"]["operationId"] == id["operationId"]
+                        && run["ref"]["selector"]["scalarOffset"]
+                            .as_u64()
+                            .zip(run["count"].as_u64())
+                            .map(|(offset, count)| offset + count)
+                            == id["scalarOffset"].as_u64()
+                });
+                if extends {
+                    let run = scalars.last_mut().expect("a run");
+                    run["count"] = json!(run["count"].as_u64().expect("count") + 1);
+                } else {
+                    scalars.push(json!({"ref": {"type": "externalScalar", "selector": {
+                        "operationId": id["operationId"], "scalarOffset": id["scalarOffset"],
+                    }}, "count": 1}));
+                }
+            }
+            let mut command = json!({
+                "slot": slot, "target": {"type": "root"}, "scalars": scalars, "key": "bold",
+                "affinity": {"start": "fixed", "end": "fixed"},
+            });
+            if *assign {
+                command["type"] = json!("textMarkAssign");
+                command["value"] = json!({"type": "boolean", "value": true});
+            } else {
+                command["type"] = json!("textMarkRetract");
+            }
+            command
+        })
+        .collect();
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "notes".to_owned(),
+                        document_id: "note-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    seed: None,
+                    operation: storage::MergeOperation::Plan {
+                        plan: json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+                        group: None,
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("marks commit");
+}
+
+/// A mark assigned or retracted over a few scalars rewrites the pages of the chunks its window
+/// spans, as any edit there does: the same at 10x the text, never the text whole, and the paged
+/// read then answers what hydration does.
+#[test]
+fn a_mark_rewrites_the_pages_its_window_touched_as_it_scales() {
+    Scaling::new(&[Dimension::constant("length", 1_024, 3_072)])
+        .factor(10)
+        .slack("pages", 2)
+        .run(support::settings(3), |shape| {
+            let size = shape.count("length");
+            let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = storage::testkit::Scratch::path(&format!("projection_mark_{case}.db"));
+            let store = written(&path, size);
+            let listed = ids(&pages(&store));
+            let from = size / 2;
+            mark(&store, &listed, &[(from, 5, true)]);
+            PAGE_WRITES.with(|count| count.set(0));
+            mark(&store, &listed, &[(from + 2, 5, true), (from, 3, false)]);
+            let written = PAGE_WRITES.with(Cell::get);
+            assert_eq!(pages(&store), hydrated(&store));
+            Work::new().with("pages", u64::try_from(written).expect("pages"))
+        });
+}
+
+/// After each drawn group of marks assigned and retracted over drawn windows, the projection the
+/// updates leave is the one a build from the text as it stands gives, and its pages read what
+/// hydration reads.
+#[test]
+fn every_mark_leaves_the_projection_a_whole_build_would_write() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = storage::testkit::Scratch::path(&format!("projection_marks_{case}.db"));
+        // Long enough that the text spans several chunks and a mark can cross between them.
+        let size = tc.draw(gs::integers::<usize>().min_value(5_000).max_value(12_000));
+        let store = written(&path, size);
+        let listed = ids(&pages(&store));
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(6)) {
+            // One mark always crosses where the first chunk ends: four insertions of 1,024.
+            let before = tc.draw(gs::integers::<usize>().min_value(1).max_value(64));
+            let after = tc.draw(gs::integers::<usize>().min_value(1).max_value(64));
+            let crossing = (4_096 - before, before + after, tc.draw(gs::booleans()));
+            let marks: Vec<(usize, usize, bool)> = (0..tc
+                .draw(gs::integers::<usize>().max_value(2)))
+                .map(|_| {
+                    let from = tc.draw(gs::integers::<usize>().max_value(listed.len() - 1));
+                    let count = tc.draw(
+                        gs::integers::<usize>()
+                            .min_value(1)
+                            .max_value((listed.len() - from).min(6_000)),
+                    );
+                    (from, count, tc.draw(gs::booleans()))
+                })
+                .chain([crossing])
+                .collect();
+            mark(&store, &listed, &marks);
+            let (stored, built) = store
+                .projection_canonical(&AT)
+                .expect("canonical")
+                .expect("a projection");
+            assert_eq!(stored, built, "after {marks:?}");
+            assert_eq!(pages(&store), hydrated(&store), "after {marks:?}");
+        }
+    })
+    .settings(support::settings(20))
+    .run();
+}
+
 /// An edit rewrites the pages under the order chunks it wrote, plus an interior page and the
 /// root: a front insert costs the same pages at 100k scalars as at 4k.
 #[test]

@@ -69,12 +69,6 @@ impl MarkTree {
         self.root = Self::join(Self::join(below, Some(node), order), above, order);
     }
 
-    pub(super) fn remove(&mut self, mark: &Priority, start: &Point, order: &TextOrder) {
-        let (below, rest) = Self::split(self.root.as_ref(), (start, mark), false, order);
-        let (_, above) = Self::split(rest.as_ref(), (start, mark), true, order);
-        self.root = Self::join(below, above, order);
-    }
-
     /// Every window covering `at`, with its end, and how many nodes the search visited.
     pub(super) fn covering<'a>(
         &'a self,
