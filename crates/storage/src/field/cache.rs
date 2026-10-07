@@ -15,8 +15,11 @@ struct Entry<T> {
     touched: u64,
 }
 
-/// Strictly bounded transient cache for hydrated field documents. It is deliberately generic so
-/// the repository layer can test eviction independently of the merge engine.
+/// Transient cache for hydrated field documents, bounded in entries and bytes. The field stored
+/// last is always held, whatever its size, so a field past the byte bound is extended in place
+/// like any other instead of being hydrated again on every edit; the least recently used others
+/// are evicted to keep within the bounds. It is generic so eviction is tested apart from the
+/// merge engine.
 #[derive(Debug)]
 pub(crate) struct HydratedFieldCache<T> {
     entries: FxHashMap<HydratedFieldKey, Entry<T>>,
@@ -57,9 +60,6 @@ impl<T> HydratedFieldCache<T> {
     }
 
     pub(crate) fn insert(&mut self, key: HydratedFieldKey, value: T, bytes: usize) {
-        if self.max_entries == 0 || bytes > self.max_bytes {
-            return;
-        }
         self.clock = self.clock.wrapping_add(1);
         if let Some(previous) = self.entries.remove(&key) {
             self.used_bytes = self.used_bytes.saturating_sub(previous.bytes);
@@ -73,7 +73,9 @@ impl<T> HydratedFieldCache<T> {
             },
         );
         self.used_bytes = self.used_bytes.saturating_add(bytes);
-        while self.entries.len() > self.max_entries || self.used_bytes > self.max_bytes {
+        while self.entries.len() > 1
+            && (self.entries.len() > self.max_entries || self.used_bytes > self.max_bytes)
+        {
             let Some(key) = self
                 .entries
                 .iter()
@@ -118,6 +120,38 @@ mod tests {
         assert_eq!(cache.get_mut(&key("a", 1)), Some(&mut 1));
         assert_eq!(cache.get_mut(&key("c", 1)), Some(&mut 3));
         assert_eq!(cache.used_bytes, 4);
+    }
+
+    /// The field stored last is held whatever its size, so a field past the byte bound is edited
+    /// from the cache like any other; the others are evicted least recently used first, and the
+    /// cache keeps within both bounds whenever it holds more than that one field.
+    #[test]
+    fn cache_holds_the_field_stored_last_whatever_its_size() {
+        hegel::Hegel::new(|tc: hegel::TestCase| {
+            let mut cache = HydratedFieldCache::new(3, 16);
+            let writes: Vec<(usize, usize)> = tc.draw(
+                hegel::generators::vecs(hegel::generators::tuples2(
+                    hegel::generators::integers::<usize>().max_value(5),
+                    hegel::generators::integers::<usize>().max_value(40),
+                ))
+                .min_size(1)
+                .max_size(24),
+            );
+            for (field, bytes) in writes {
+                let stored = key(&field.to_string(), 1);
+                cache.insert(stored.clone(), field, bytes);
+                assert_eq!(cache.get_mut(&stored), Some(&mut { field }));
+                assert!(
+                    cache.entries.len() == 1
+                        || (cache.entries.len() <= 3 && cache.used_bytes <= 16),
+                    "{} entries of {} bytes",
+                    cache.entries.len(),
+                    cache.used_bytes
+                );
+            }
+        })
+        .settings(testkit::settings(200))
+        .run();
     }
 
     #[test]
