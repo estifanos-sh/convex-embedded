@@ -112,6 +112,8 @@ thread_local! {
     pub static PAGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Bytes of projection pages read from the table.
     pub static PAGE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Text scalars a projection write read from the engine, for its pages and its search changes.
+    pub static TEXT_SCALARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Projection pages built by writes.
     pub static PAGE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Fields hydrated from their history.
@@ -261,12 +263,15 @@ impl Txn<'_> {
         let root = doc.with_materialized_engine(manifest.kind, |engine| {
             let materialized = engine.materialized();
             let scalars = |start: usize, count: usize| {
-                materialized
+                let read = materialized
                     .text_scalars(container, start)
                     .into_iter()
                     .flatten()
                     .take(count)
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                #[cfg(feature = "testkit")]
+                TEXT_SCALARS.with(|scalars| scalars.set(scalars.get() + read.len()));
+                read
             };
             match (
                 superseded.as_ref().filter(|_| current),
@@ -283,7 +288,7 @@ impl Txn<'_> {
                     )?;
                     full = located.whole;
                     if searched && !full {
-                        changed = changes(&located.windows, root.length(), &store, &scalars)?;
+                        changed = Some(changes(&located.windows, &store, &scalars)?);
                     }
                     Ok(root)
                 }

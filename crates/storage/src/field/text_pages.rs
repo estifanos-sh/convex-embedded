@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use merge::hash::{HashMap, HashSet};
 
+use crate::keyspace::search::TERM_BYTES;
+
 use merge::engine::{MaterializedTextMark, MaterializedTextScalar, TextProjectionChanges};
 use merge::protocol::CanonicalValue;
 use merge::{OperationId, ScalarId};
@@ -73,6 +75,7 @@ pub(crate) struct Located {
 /// One stretch of chunks an update regrouped: the superseded chunks there (label, visible count,
 /// chunk page), the chunks now there (label, visible count, whether rebuilt), and the rank the
 /// stretch now starts at.
+#[derive(Clone)]
 pub(crate) struct Window {
     previous: Vec<(String, usize, String)>,
     current: Vec<(String, usize, bool)>,
@@ -218,29 +221,23 @@ fn chunk_text(store: &dyn PageStore, digest: &str) -> Result<String, StorageErro
 /// What an update of a text changed, as pairs of the text before and after: each run of chunks
 /// it wrote or dropped between chunks it kept, widened by the kept text on either side up to the
 /// nearest character that is not alphanumeric, so no word crosses a pair's edge. Runs whose kept
-/// text between them is all alphanumeric are one pair. It reads the pages of the chunks the update
-/// replaced and the engine's scalars near the rest, never the whole text; `None` when the chunks
-/// kept are not in the order the superseded root held them, or when a word's context reaches
-/// another stretch the update regrouped, which only a whole reread settles.
+/// text between them is all alphanumeric are one pair. The stretches the update regrouped are read
+/// as one, the text between them kept, so a word's context never ends at a stretch's edge; kept
+/// text is read only where a changed word's context reaches it. It reads the pages of the chunks
+/// the update replaced and the engine's scalars near the rest, never the whole text.
 pub(crate) fn changes(
     windows: &[Window],
-    length: usize,
     store: &dyn PageStore,
     scalars: &dyn Fn(usize, usize) -> Vec<MaterializedTextScalar>,
-) -> Result<Option<Vec<(String, String)>>, StorageError> {
-    let mut out = Vec::new();
-    for (at, window) in windows.iter().enumerate() {
-        let floor = at
-            .checked_sub(1)
-            .and_then(|before| windows.get(before))
-            .map_or(0, Window::end);
-        let ceiling = windows.get(at + 1).map_or(length, |after| after.start);
-        let Some(pairs) = window.changes(floor, ceiling, length, store, scalars)? else {
-            return Ok(None);
-        };
-        out.extend(pairs);
+) -> Result<Vec<(String, String)>, StorageError> {
+    let Some((first, rest)) = windows.split_first() else {
+        return Ok(Vec::new());
+    };
+    let mut joined = first.clone();
+    for window in rest {
+        joined.join(window);
     }
-    Ok(Some(out))
+    joined.changes(store, scalars)
 }
 
 impl Window {
@@ -253,14 +250,22 @@ impl Window {
                 .sum::<usize>()
     }
 
+    /// `next`, which starts after this one, joined to this window as one: the text between is a
+    /// chunk both sides keep.
+    fn join(&mut self, next: &Self) {
+        let gap = next.start.saturating_sub(self.end());
+        let label = format!("between:{}", self.end());
+        self.previous.push((label.clone(), gap, String::new()));
+        self.current.push((label, gap, false));
+        self.previous.extend(next.previous.iter().cloned());
+        self.current.extend(next.current.iter().cloned());
+    }
+
     fn changes(
         &self,
-        floor: usize,
-        ceiling: usize,
-        length: usize,
         store: &dyn PageStore,
         scalars: &dyn Fn(usize, usize) -> Vec<MaterializedTextScalar>,
-    ) -> Result<Option<Vec<(String, String)>>, StorageError> {
+    ) -> Result<Vec<(String, String)>, StorageError> {
         let previous = &self.previous;
         let chunks = &self.current;
         let held: HashMap<&str, (usize, usize)> = previous
@@ -282,7 +287,9 @@ impl Window {
                 .map(|(at, _)| *at);
             if let Some(at) = old {
                 if last.is_some_and(|last| at <= last) {
-                    return Ok(None);
+                    return Err(StorageError::Invariant(
+                        "an update kept text chunks out of their order".to_owned(),
+                    ));
                 }
                 last = Some(at);
             }
@@ -323,12 +330,8 @@ impl Window {
         }
         let mut out = Vec::with_capacity(merged.len());
         for (new_lo, new_hi, old_lo, old_hi) in merged {
-            let (Some(left), Some(right)) = (
-                left_context(scalars, starts[new_lo], floor),
-                right_context(scalars, starts[new_hi], ceiling, length),
-            ) else {
-                return Ok(None);
-            };
+            let left = left_context(scalars, starts[new_lo]);
+            let right = right_context(scalars, starts[new_hi]);
             let mut before = left.clone();
             let mut held = (new_lo..new_hi)
                 .filter_map(|at| kept[at].map(|old| (old, at)))
@@ -347,57 +350,41 @@ impl Window {
             after.push_str(&right);
             out.push((before, after));
         }
-        Ok(Some(out))
+        Ok(out)
     }
 }
 
-/// The kept text before rank `at` back to the nearest character that is not alphanumeric, read a
-/// block at a time; `None` when it reaches `floor` first and `floor` is not the text's start.
+/// The kept text before rank `at` back to the nearest character that is not alphanumeric, or the
+/// text's start. A word as long as a term can be is dropped from the index whatever its length,
+/// so a context of that many alphanumeric characters stands for any longer one.
 fn left_context(
     scalars: &dyn Fn(usize, usize) -> Vec<MaterializedTextScalar>,
-    mut at: usize,
-    floor: usize,
-) -> Option<String> {
-    let mut left = String::new();
-    while at > floor {
-        let take = (at - floor).min(64);
-        let block: Vec<char> = scalars(at - take, take)
-            .into_iter()
-            .map(|scalar| scalar.value)
-            .collect();
-        if let Some(cut) = block.iter().rposition(|c| !c.is_alphanumeric()) {
-            left.insert_str(0, &block[cut + 1..].iter().collect::<String>());
-            return Some(left);
-        }
-        left.insert_str(0, &block.iter().collect::<String>());
-        at -= take;
-    }
-    (floor == 0).then_some(left)
+    at: usize,
+) -> String {
+    let from = at.saturating_sub(TERM_BYTES);
+    let block = scalars(from, at - from);
+    let word = block
+        .iter()
+        .rev()
+        .take_while(|scalar| scalar.value.is_alphanumeric())
+        .count();
+    block[block.len() - word..]
+        .iter()
+        .map(|scalar| scalar.value)
+        .collect()
 }
 
-/// The kept text from rank `at` on to the nearest character that is not alphanumeric; `None` when
-/// it reaches `ceiling` first and `ceiling` is not the text's end.
+/// The kept text from rank `at` on to the nearest character that is not alphanumeric, or the
+/// text's end, as far as a term can reach.
 fn right_context(
     scalars: &dyn Fn(usize, usize) -> Vec<MaterializedTextScalar>,
-    mut at: usize,
-    ceiling: usize,
-    length: usize,
-) -> Option<String> {
-    let mut right = String::new();
-    while at < ceiling {
-        let take = (ceiling - at).min(64);
-        let block: Vec<char> = scalars(at, take)
-            .into_iter()
-            .map(|scalar| scalar.value)
-            .collect();
-        if let Some(cut) = block.iter().position(|c| !c.is_alphanumeric()) {
-            right.extend(&block[..cut]);
-            return Some(right);
-        }
-        right.extend(block);
-        at += take;
-    }
-    (ceiling == length).then_some(right)
+    at: usize,
+) -> String {
+    scalars(at, TERM_BYTES)
+        .into_iter()
+        .map(|scalar| scalar.value)
+        .take_while(|c| c.is_alphanumeric())
+        .collect()
 }
 
 /// A page's bytes: its item count, then each item's fields, strings and counts length-prefixed.

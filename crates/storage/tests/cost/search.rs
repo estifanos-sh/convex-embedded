@@ -327,3 +327,199 @@ fn an_edit_of_a_searched_text_is_indexed_at_the_cost_of_the_edit_as_it_scales() 
     .settings(support::settings(5))
     .run();
 }
+
+/// Commits one group of `field` of the row `t` inserting each `(index, text)` at its place in the
+/// text as it stands, and answers the engine keys its search indexing cost.
+fn inserts_work(store: &EmbeddedStore, field: &str, inserts: &[(usize, &str)]) -> u64 {
+    let at = storage::FieldAt::new("texts", "t", field);
+    let commands: Vec<serde_json::Value> = inserts
+        .iter()
+        .enumerate()
+        .map(|(slot, (index, text))| {
+            let read = store
+                .merge()
+                .materialized()
+                .read(
+                    &at,
+                    storage::MergeMaterializedReadRequest::from_json(
+                        &serde_json::json!({
+                            "address": {"kind": "text", "ref": null},
+                            "method": "locate",
+                            "args": {"index": (index - 1).to_string()},
+                        })
+                        .to_string(),
+                    )
+                    .expect("a locate request"),
+                )
+                .expect("locate a scalar");
+            let scalar: serde_json::Value = serde_json::from_str(&read.into_json()).expect("json");
+            let id = &scalar["id"];
+            serde_json::json!({
+                "type": "textInsert", "slot": slot, "target": {"type": "root"},
+                "anchor": {"type": "after", "ref": {"type": "externalScalar", "selector": {
+                    "operationId": id["operationId"], "scalarOffset": id["scalarOffset"],
+                }}},
+                "text": text,
+            })
+        })
+        .collect();
+    let before = storage::testkit::TEXT_INDEX_WORK.with(std::cell::Cell::get);
+    store
+        .doc()
+        .commit(
+            storage::WriteBatch {
+                merge_ops: vec![storage::MergeOp {
+                    row: storage::RowKey {
+                        table: "texts".into(),
+                        document_id: "t".into(),
+                    },
+                    field: field.into(),
+                    seed: None,
+                    operation: storage::MergeOperation::Plan {
+                        plan: serde_json::json!({"commands": commands, "result": {"type": "null"}})
+                            .to_string(),
+                        group: None,
+                    },
+                }],
+                ..storage::WriteBatch::default()
+            },
+            &storage::CommitOptions::default(),
+        )
+        .expect("inserts");
+    storage::testkit::TEXT_INDEX_WORK.with(std::cell::Cell::get) - before
+}
+
+/// The letters of one piece of a long word, appended alone: as many as one text chunk weighs.
+const PIECE: usize = 4_096;
+
+/// Pieces of the long word: enough chunks that the projection groups them in several stretches.
+const PIECES: usize = 100;
+
+/// One edit at two places in one long word, far enough apart that the update regroups two
+/// stretches of the text with only the word's letters between them, is indexed at the cost of the
+/// edit: the stretches' contexts join across the word, and the work stays level however many
+/// distinct words the rest of the text holds.
+#[test]
+fn an_edit_at_two_places_in_one_word_is_indexed_at_the_cost_of_the_edit_as_it_scales() {
+    let scaling = Scaling::new(&[Dimension::constant("filler", 1, 3)]);
+    Hegel::new(|tc: TestCase| {
+        let first = tc.draw(gs::integers::<usize>().max_value(4 * PIECE));
+        let last = tc.draw(
+            gs::integers::<usize>()
+                .min_value((PIECES - 4) * PIECE)
+                .max_value(PIECES * PIECE - 1),
+        );
+        scaling.check(&tc, &mut |shape| {
+            let filler: Vec<String> = (0..40 * shape.count("filler"))
+                .map(|at| format!("{}{at}", FILLER[at % FILLER.len()]))
+                .collect();
+            let head = format!("{} ", filler.join(" "));
+            let start = head.chars().count();
+            let store = texts("search_word", &head);
+            for piece in 0..PIECES {
+                splice_work(&store, "body", start + piece * PIECE, 0, &"a".repeat(PIECE));
+            }
+            let places = [(start + first + 1, "z"), (start + last + 1, "z")];
+            Work::new().with("index", inserts_work(&store, "body", &places))
+        });
+    })
+    .settings(support::settings(2))
+    .run();
+}
+
+/// Appends `count` words to `field` of the row `t`, each its own insertion, a group of up to 256
+/// at a time: a text of many short runs, which the projection chunks finely.
+fn words(store: &EmbeddedStore, field: &str, count: usize) {
+    for group in (0..count).step_by(256) {
+        let commands: Vec<serde_json::Value> = (group..count.min(group + 256))
+            .map(|at| {
+                serde_json::json!({
+                    "type": "textInsert", "slot": at - group, "target": {"type": "root"},
+                    "anchor": {"type": "end"}, "text": format!(" {}{at}", FILLER[at % FILLER.len()]),
+                })
+            })
+            .collect();
+        store
+            .doc()
+            .commit(
+                storage::WriteBatch {
+                    merge_ops: vec![storage::MergeOp {
+                        row: storage::RowKey {
+                            table: "texts".into(),
+                            document_id: "t".into(),
+                        },
+                        field: field.into(),
+                        seed: None,
+                        operation: storage::MergeOperation::Plan {
+                            plan: serde_json::json!({"commands": commands, "result": {"type": "null"}})
+                                .to_string(),
+                            group: None,
+                        },
+                    }],
+                    ..storage::WriteBatch::default()
+                },
+                &storage::CommitOptions::default(),
+            )
+            .expect("words");
+    }
+}
+
+/// One edit at two places with words between them reads the text at the two places, never what
+/// lies between: the scalars the update and its indexing read stay level however many words
+/// separate the places.
+#[test]
+fn an_edit_at_two_places_reads_the_text_at_them_not_between_them_as_it_scales() {
+    // The slack covers a chunk of short runs either side, which the two places can land in or
+    // beside depending on where the chunking cuts.
+    let scaling = Scaling::new(&[Dimension::constant("between", 1, 1)]).slack("scalars", 512);
+    Hegel::new(|tc: TestCase| {
+        let first = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+        scaling.check(&tc, &mut |shape| {
+            let store = texts("search_apart", "start");
+            words(&store, "body", 6_000 * shape.count("between"));
+            let length = store
+                .doc()
+                .read_fields("texts", "t", Some(&["body".to_owned()]))
+                .expect("read")
+                .expect("row");
+            let length = storage::json::encode(&length.document().expect("row"))["body"]
+                .as_str()
+                .expect("text")
+                .chars()
+                .count();
+            let before = storage::testkit::TEXT_SCALARS.with(std::cell::Cell::get);
+            inserts_work(&store, "body", &[(first, "x"), (length - 2, "y")]);
+            let scalars = storage::testkit::TEXT_SCALARS.with(std::cell::Cell::get) - before;
+            assert!(scalars > 0, "the update reads the text at its places");
+            let last = 6_000 * shape.count("between") - 1;
+            let (head, tail) = (
+                "start".split_at(first),
+                format!("{}{last}", FILLER[last % FILLER.len()]),
+            );
+            let (lead, end) = tail.split_at(tail.len() - 2);
+            for word in [format!("{}x{}", head.0, head.1), format!("{lead}y{end}")] {
+                assert!(holds(&store, &word), "{word} is indexed");
+            }
+            Work::new().with("scalars", u64::try_from(scalars).expect("scalars"))
+        });
+    })
+    .settings(support::settings(1))
+    .run();
+}
+
+/// Whether a search of the body for `word` finds the row.
+fn holds(store: &EmbeddedStore, word: &str) -> bool {
+    !store
+        .doc()
+        .search()
+        .read(&SearchSpec {
+            table: "texts".to_owned(),
+            index: "search_body".to_owned(),
+            query: word.to_owned(),
+            limit: 1,
+            ..SearchSpec::default()
+        })
+        .expect("search")
+        .ids
+        .is_empty()
+}

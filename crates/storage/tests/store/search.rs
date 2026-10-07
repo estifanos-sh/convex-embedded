@@ -1218,3 +1218,124 @@ fn a_rejected_write_leaves_no_word_it_wrote_in_the_search_index() {
     .settings(support::settings(20))
     .run();
 }
+
+/// Appends `letters` to the body of `id`, each its own insertion, in one group.
+fn letters_body(store: &EmbeddedStore, id: &str, letters: &[char]) {
+    let commands: Vec<serde_json::Value> = letters
+        .iter()
+        .enumerate()
+        .map(|(slot, letter)| {
+            serde_json::json!({
+                "type": "textInsert", "slot": slot, "target": {"type": "root"},
+                "anchor": {"type": "end"}, "text": letter.to_string(),
+            })
+        })
+        .collect();
+    store
+        .doc()
+        .commit(
+            storage::WriteBatch {
+                merge_ops: vec![storage::MergeOp {
+                    row: row_key(id),
+                    field: "body".into(),
+                    seed: None,
+                    operation: storage::MergeOperation::Plan {
+                        plan: serde_json::json!({"commands": commands, "result": {"type": "null"}})
+                            .to_string(),
+                        group: None,
+                    },
+                }],
+                ..storage::WriteBatch::default()
+            },
+            &storage::CommitOptions::default(),
+        )
+        .expect("letters");
+}
+
+static SPLICED_CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The words a search can find in `text`: its runs of alphanumeric characters, lowercased, each
+/// under 32 bytes.
+fn terms(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .filter(|word| word.len() < 32)
+        .collect()
+}
+
+/// Letters spliced into a collaborative text of many short runs at drawn places, inside a word,
+/// at its edge or between words, and drawn spans retracted, are indexed as the words the text then
+/// holds, however the projection's chunks cut the words: every
+/// word it holds is found, and a word it held before and holds no longer, nor any word it holds
+/// begins with, is not.
+#[test]
+fn letters_spliced_into_a_word_index_the_word_it_becomes() {
+    Hegel::new(|tc: TestCase| {
+        let case = SPLICED_CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = storage::testkit::Scratch::path(&format!("search_spliced_{case}.db"));
+        let store = EmbeddedStore::open(path.to_str().expect("path"), "", "").expect("open");
+        store.setup(&text_schema()).expect("setup");
+        store
+            .doc()
+            .commit(
+                storage::WriteBatch {
+                    doc_writes: vec![DocWrite {
+                        table: "notes".into(),
+                        id: "t1".into(),
+                        data: team_data(None),
+                        cols: Vec::new(),
+                        creation_time: 1_000.0,
+                    }],
+                    fresh_ids: vec![row_key("t1")],
+                    ..storage::WriteBatch::default()
+                },
+                &support::inserting("insert-t1".to_owned()),
+            )
+            .expect("insert");
+        // Each letter is inserted alone, so a word spans many runs and the projection's chunk
+        // edges fall inside words.
+        let mut text: Vec<char> = Vec::new();
+        for word in 0..tc.draw(gs::integers::<usize>().min_value(8).max_value(24)) {
+            let letters = tc.draw(gs::integers::<usize>().min_value(10).max_value(40));
+            let piece: Vec<char> = (0..letters)
+                .map(|at| char::from(b'a' + u8::try_from((word * 7 + at) % 26).expect("letter")))
+                .chain([' '])
+                .collect();
+            letters_body(&store, "t1", &piece);
+            text.extend(piece);
+        }
+        let mut held = terms(&text.iter().collect::<String>());
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(4)) {
+            let at = tc.draw(gs::integers::<usize>().max_value(text.len()));
+            let delete = if at < text.len() && tc.draw(gs::booleans()) {
+                tc.draw(
+                    gs::integers::<usize>()
+                        .min_value(1)
+                        .max_value((text.len() - at).min(4)),
+                )
+            } else {
+                0
+            };
+            let insert = ["q", "zz", "9", " ", "-x"][tc.draw(gs::integers::<usize>().max_value(4))];
+            splice_body(&store, "t1", at, delete, insert);
+            text.splice(at..at + delete, insert.chars());
+            let now = terms(&text.iter().collect::<String>());
+            for word in &now {
+                assert_eq!(
+                    found(&store, word),
+                    vec!["t1".to_owned()],
+                    "{word} in {text:?}"
+                );
+            }
+            for word in held.difference(&now) {
+                if !now.iter().any(|kept| kept.starts_with(word.as_str())) {
+                    assert!(found(&store, word).is_empty(), "{word} left {text:?}");
+                }
+            }
+            held = now;
+        }
+    })
+    .settings(support::settings(60))
+    .run();
+}
