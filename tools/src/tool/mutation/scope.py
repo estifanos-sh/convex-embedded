@@ -18,8 +18,9 @@ class Scope:
     UNTESTED: ClassVar[re.Pattern[str]] = re.compile(r"packages/embedded/(?!src/)")
 
     SOURCE: ClassVar[re.Pattern[str]] = re.compile(r"packages/embedded/src/.+\.tsx?$")
+    # `tool contract` writes the binding's call table and each boundary's contract module.
     GENERATED: ClassVar[re.Pattern[str]] = re.compile(
-        r"(/_generated/|/contract/generated\.ts$|\.d\.ts$)",
+        r"(/_generated/|/contract/generated\.ts$|/storage/call\.ts$|/contract\.ts$|\.d\.ts$)",
     )
     HUNK: ClassVar[re.Pattern[str]] = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 

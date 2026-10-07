@@ -164,21 +164,6 @@ export interface CommitResult {
   commitTs?: bigint;
   mergeOps: MergeWireOp[];
 }
-export interface DocCommit {
-  table: string;
-  id: string;
-  data: ConvexValue;
-  encodedCols: Uint8Array[];
-  creationTime: number;
-  source?: Source;
-  mutationId?: string;
-  mutationName?: string;
-  mutationArgs?: ConvexValue;
-  mutationResult?: ConvexValue;
-  fresh?: boolean;
-  dataOnly?: boolean;
-  mutationIsFresh?: boolean;
-}
 export interface Page {
   shape: string[];
   rows: Uint8Array;
@@ -1225,75 +1210,6 @@ function readCommitResult(input: Reader): CommitResult {
     mergeOps: $mergeOps,
   };
   if ($commitTs !== undefined) result.commitTs = $commitTs;
-  return result;
-}
-function writeDocCommit(out: Writer, value: DocCommit): void {
-  out.str(value.table);
-  out.str(value.id);
-  out.value(value.data);
-  out.count(value.encodedCols.length);
-  for (const v0 of value.encodedCols) {
-    out.bytes(v0);
-  }
-  out.f64(value.creationTime);
-  if (value.source === undefined || value.source === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeSource(out, value.source);
-  }
-  if (value.mutationId === undefined || value.mutationId === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.mutationId);
-  }
-  if (value.mutationName === undefined || value.mutationName === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.mutationName);
-  }
-  if (value.mutationArgs === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value.mutationArgs);
-  }
-  if (value.mutationResult === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value.mutationResult);
-  }
-  out.bool(value.fresh === true);
-  out.bool(value.dataOnly === true);
-  out.bool(value.mutationIsFresh === true);
-}
-function readDocCommit(input: Reader): DocCommit {
-  const $table = input.str();
-  const $id = input.str();
-  const $data = input.value();
-  const $encodedCols = input.list(() => input.bytes());
-  const $creationTime = input.f64();
-  const $source = input.bool() ? readSource(input) : undefined;
-  const $mutationId = input.bool() ? input.str() : undefined;
-  const $mutationName = input.bool() ? input.str() : undefined;
-  const $mutationArgs = input.bool() ? input.value() : undefined;
-  const $mutationResult = input.bool() ? input.value() : undefined;
-  const $fresh = input.bool();
-  const $dataOnly = input.bool();
-  const $mutationIsFresh = input.bool();
-  const result: DocCommit = {
-    table: $table,
-    id: $id,
-    data: $data,
-    encodedCols: $encodedCols,
-    creationTime: $creationTime,
-  };
-  if ($source !== undefined) result.source = $source;
-  if ($mutationId !== undefined) result.mutationId = $mutationId;
-  if ($mutationName !== undefined) result.mutationName = $mutationName;
-  if ($mutationArgs !== undefined) result.mutationArgs = $mutationArgs;
-  if ($mutationResult !== undefined) result.mutationResult = $mutationResult;
-  if ($fresh) result.fresh = true;
-  if ($dataOnly) result.dataOnly = true;
-  if ($mutationIsFresh) result.mutationIsFresh = true;
   return result;
 }
 function writePage(out: Writer, value: Page): void {
@@ -2682,16 +2598,12 @@ function requestDocBaseRead(out: Writer, table: string, id: string): void {
   out.str(table);
   out.str(id);
 }
-function requestDocCommit(out: Writer, commit: DocCommit): void {
-  out.u32(28);
-  writeDocCommit(out, commit);
-}
 function requestMergeManifestRead(out: Writer, field: FieldRef): void {
-  out.u32(29);
+  out.u32(28);
   writeFieldRef(out, field);
 }
 function requestMergeValueRead(out: Writer, field: FieldRef, ops: readonly MergeOp[]): void {
-  out.u32(30);
+  out.u32(29);
   writeFieldRef(out, field);
   out.count(ops.length);
   for (const v0 of ops) {
@@ -2699,7 +2611,7 @@ function requestMergeValueRead(out: Writer, field: FieldRef, ops: readonly Merge
   }
 }
 function requestMergeFieldHas(out: Writer, field: FieldRef): void {
-  out.u32(31);
+  out.u32(30);
   writeFieldRef(out, field);
 }
 function requestMergeFieldReadBatch(
@@ -2707,7 +2619,7 @@ function requestMergeFieldReadBatch(
   field: FieldRef,
   requests: readonly string[],
 ): void {
-  out.u32(32);
+  out.u32(31);
   writeFieldRef(out, field);
   out.count(requests.length);
   for (const v0 of requests) {
@@ -2715,147 +2627,147 @@ function requestMergeFieldReadBatch(
   }
 }
 function requestMergeFieldWriter(out: Writer, request: AuthorRequest): void {
-  out.u32(33);
+  out.u32(32);
   writeAuthorRequest(out, request);
 }
 function requestLedgerDelete(out: Writer, upToSeq: number): void {
-  out.u32(34);
+  out.u32(33);
   out.i64(upToSeq);
 }
 function requestWalFenceWrite(out: Writer): void {
-  out.u32(35);
+  out.u32(34);
 }
 function requestWalWrite(out: Writer): void {
-  out.u32(36);
+  out.u32(35);
 }
 function requestMaintenanceWake(out: Writer, reason: MaintenanceWake): void {
-  out.u32(37);
+  out.u32(36);
   writeMaintenanceWake(out, reason);
 }
 function requestMaintenanceStep(out: Writer, frames: number): void {
-  out.u32(38);
+  out.u32(37);
   out.u32(frames);
 }
 function requestMaintenanceDue(out: Writer): void {
-  out.u32(39);
+  out.u32(38);
 }
 function requestBlobRead(out: Writer, key: string): void {
-  out.u32(40);
+  out.u32(39);
   out.str(key);
 }
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(41);
+  out.u32(40);
   out.str(key);
 }
 function requestResultWrite(out: Writer, entry: ResultEntry): void {
-  out.u32(42);
+  out.u32(41);
   writeResultEntry(out, entry);
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(43);
+  out.u32(42);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(44);
+  out.u32(43);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(45);
+  out.u32(44);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(46);
+  out.u32(45);
   out.str(table);
   out.str(convexId);
 }
 function requestIdList(out: Writer, table: string): void {
-  out.u32(47);
+  out.u32(46);
   out.str(table);
 }
 function requestFileWrite(out: Writer, input: FileStore): void {
-  out.u32(48);
+  out.u32(47);
   writeFileStore(out, input);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(49);
+  out.u32(48);
   out.str(storageId);
 }
 function requestFileDelete(out: Writer, storageId: string): void {
-  out.u32(50);
+  out.u32(49);
   out.str(storageId);
 }
 function requestUploadList(out: Writer): void {
-  out.u32(51);
+  out.u32(50);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(52);
+  out.u32(51);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer): void {
-  out.u32(53);
+  out.u32(52);
 }
 function requestScheduleWakeRead(out: Writer): void {
-  out.u32(54);
+  out.u32(53);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number): void {
-  out.u32(55);
+  out.u32(54);
   out.i64(nowMs);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(56);
+  out.u32(55);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(57);
+  out.u32(56);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleCancel(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(58);
+  out.u32(57);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestFenceWrite(out: Writer): void {
-  out.u32(59);
+  out.u32(58);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(60);
+  out.u32(59);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(61);
+  out.u32(60);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(62);
+  out.u32(61);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(63);
+  out.u32(62);
 }
 function requestRemoteScopeWrite(out: Writer, scope: string): void {
-  out.u32(64);
+  out.u32(63);
   out.str(scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(65);
+  out.u32(64);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(66);
+  out.u32(65);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(67);
+  out.u32(66);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(68);
+  out.u32(67);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(69);
+  out.u32(68);
 }
 function hostAuth(out: Writer, forceRefreshToken: boolean): void {
   out.u32(0);
@@ -3063,7 +2975,6 @@ export interface NativeDoc {
   searchRead(spec: SearchSpec): Promise<SearchPage>;
   readBatch(requests: readonly DocReadRequest[]): Promise<DocReadAnswer[]>;
   baseRead(table: string, id: string): Promise<ConvexValue | undefined>;
-  commit(commit: DocCommit): Promise<number>;
 }
 
 class DocCalls implements NativeDoc {
@@ -3112,11 +3023,6 @@ class DocCalls implements NativeDoc {
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.bool() ? input.value() : undefined,
     );
-  }
-  async commit(commit: DocCommit): Promise<number> {
-    const out = new Writer();
-    requestDocCommit(out, commit);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => input.i64());
   }
 }
 
@@ -3709,7 +3615,6 @@ export interface Types {
   RowChange: RowChange;
   MergeWireOp: MergeWireOp;
   CommitResult: CommitResult;
-  DocCommit: DocCommit;
   Page: Page;
   Row: Row;
   SearchPage: SearchPage;
@@ -3786,7 +3691,6 @@ export interface Operations {
   "doc.searchRead": [spec: SearchSpec];
   "doc.readBatch": [requests: readonly DocReadRequest[]];
   "doc.baseRead": [table: string, id: string];
-  "doc.commit": [commit: DocCommit];
   "merge.manifestRead": [field: FieldRef];
   "merge.valueRead": [field: FieldRef, ops: readonly MergeOp[]];
   "merge.fieldHas": [field: FieldRef];
@@ -3868,7 +3772,6 @@ const CODECS: Codecs = {
   RowChange: [writeRowChange, readRowChange],
   MergeWireOp: [writeMergeWireOp, readMergeWireOp],
   CommitResult: [writeCommitResult, readCommitResult],
-  DocCommit: [writeDocCommit, readDocCommit],
   Page: [writePage, readPage],
   Row: [writeRow, readRow],
   SearchPage: [writeSearchPage, readSearchPage],
@@ -3945,7 +3848,6 @@ const REQUESTS: Requests = {
   "doc.searchRead": requestDocSearchRead,
   "doc.readBatch": requestDocReadBatch,
   "doc.baseRead": requestDocBaseRead,
-  "doc.commit": requestDocCommit,
   "merge.manifestRead": requestMergeManifestRead,
   "merge.valueRead": requestMergeValueRead,
   "merge.fieldHas": requestMergeFieldHas,
@@ -4029,7 +3931,6 @@ const PATHS: (keyof Operations)[] = [
   "doc.searchRead",
   "doc.readBatch",
   "doc.baseRead",
-  "doc.commit",
   "merge.manifestRead",
   "merge.valueRead",
   "merge.fieldHas",

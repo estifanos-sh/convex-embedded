@@ -5,7 +5,6 @@ import type {
   IdMapping,
   MergeOp,
   MergeSeed,
-  OneDocWriteCommit,
   StoredDoc,
   WriteBatch,
 } from "../storage/types";
@@ -259,34 +258,6 @@ export class Staged {
       ...(this.pendingCommitTs > 0 ? { pendingCommitTs: true } : {}),
     };
   }
-
-  oneDocWrite(): OneDocWriteCommit | undefined {
-    if (
-      this.ops.size > 0 ||
-      this.seeds.size > 0 ||
-      this.idMappings.length > 0 ||
-      [...this.overlays.values()].some((overlay) => overlay.deleted.size > 0)
-    ) {
-      return undefined;
-    }
-    const tables = [...this.docWrites.values()].filter((entries) => entries.size > 0);
-    if (tables.length !== 1) return undefined;
-    const [entries] = tables;
-    if (entries?.size !== 1) return undefined;
-    const [entry] = entries.values();
-    if (!entry || entry.input.pendingCommitTs === true) return undefined;
-    const { freshIds } = this;
-    const fresh =
-      freshIds.length === 0
-        ? false
-        : freshIds.length === 1 &&
-            freshIds[0]?.table === entry.input.table &&
-            freshIds[0].id === entry.input.id
-          ? true
-          : undefined;
-    if (fresh === undefined) return undefined;
-    return { dataOnly: entry.dataOnly, fresh, docWrite: entry.input };
-  }
 }
 
 /** One mutation's writes across every scope it touched, joined into a single commit. */
@@ -331,11 +302,6 @@ export class Transaction {
   /** Stages every field's edits as the group it commits: run once, after the handler returns. */
   async settle(): Promise<void> {
     for (const writer of this.writers.values()) await writer.settle();
-  }
-
-  oneDocWrite(): OneDocWriteCommit | undefined {
-    if (this.scopes.size !== 1) return undefined;
-    return this.scopes.get(ROOT_INSTANCE)?.oneDocWrite();
   }
 
   /** A point a nested call can roll back to; marking copies nothing staged. */

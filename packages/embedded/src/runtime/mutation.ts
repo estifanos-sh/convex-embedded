@@ -362,28 +362,12 @@ export class Mutations {
     try {
       const watching = watch.observed;
       const localSchedules = !core.remoteEnabled && pendingScheduleRows.length > 0;
-      const canCommitOneDocWrite =
-        !watching &&
-        !core.trace.observed &&
-        !!store.doc.commit &&
-        !pushCall &&
-        !localSchedules &&
-        options.job === undefined &&
-        !Value.pending(validated);
-      const oneDocWrite = canCommitOneDocWrite ? root.oneDocWrite() : undefined;
-      const batchInfo = oneDocWrite ? undefined : root.batch(watching);
-      // Everything a one-document commit skips reads the batch through here, so a path that
-      // reaches the batch on the fast path fails loudly instead of dereferencing nothing.
-      const batched = () => {
-        if (batchInfo === undefined)
-          throw new EmbeddedInvariantError("a one-document commit has no batch");
-        return batchInfo;
-      };
+      const batchInfo = root.batch(watching);
       const resultHasCommitTs = Value.pending(validated);
-      const batchHasCommitTs = batchInfo?.batch.pendingCommitTs === true;
+      const batchHasCommitTs = batchInfo.batch.pendingCommitTs === true;
       const afterImagesHaveCommitTs =
         batchHasCommitTs &&
-        batched().rootBatch.docWrites.some((write) => write.pendingCommitTs === true);
+        batchInfo.rootBatch.docWrites.some((write) => write.pendingCommitTs === true);
       const requiresCommitTs = resultHasCommitTs || batchHasCommitTs;
       phase("batch_ms");
       const recordedResult =
@@ -406,12 +390,12 @@ export class Mutations {
           },
           mutationId,
           commitSeq: 0,
-          localInserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh) => fresh.id),
+          localInserts: (batchInfo.rootBatch.freshIds ?? []).map((fresh) => fresh.id),
           localSchedules: scheduledJobs,
           idPaths: fn.idPaths(checked),
           functionName: pushCall.fn,
           args: Value.json(checked),
-          inserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh, ordinal) => ({
+          inserts: (batchInfo.rootBatch.freshIds ?? []).map((fresh, ordinal) => ({
             mutationId,
             ordinal,
             table: fresh.table,
@@ -423,7 +407,7 @@ export class Mutations {
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
           uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
           afterImages: afterImages(
-            batched().rootBatch,
+            batchInfo.rootBatch,
             core.scope.schema,
             root.staged(core.scope).patches.values(),
           ),
@@ -472,20 +456,16 @@ export class Mutations {
                   ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
                   ...(push === undefined ? {} : { push }),
                 };
-      if (localSchedules) batched().batch.schedules = pendingScheduleRows;
+      if (localSchedules) batchInfo.batch.schedules = pendingScheduleRows;
       if (options.job !== undefined)
-        batched().batch.completes = { jobId: options.job, nowMs: core.now() };
-      const commit =
-        oneDocWrite && store.doc.commit
-          ? await store.doc.commit(oneDocWrite, commitOptions)
-          : await core.trace.commit(
-              {
-                writes:
-                  batched().batch.docWrites.length + (batched().batch.idMappings?.length ?? 0),
-                deletes: batched().batch.deletes.length,
-              },
-              () => store.commit(batched().batch, commitOptions),
-            );
+        batchInfo.batch.completes = { jobId: options.job, nowMs: core.now() };
+      const commit = await core.trace.commit(
+        {
+          writes: batchInfo.batch.docWrites.length + (batchInfo.batch.idMappings?.length ?? 0),
+          deletes: batchInfo.batch.deletes.length,
+        },
+        () => store.commit(batchInfo.batch, commitOptions),
+      );
       if (requiresCommitTs && commit.commitTs === undefined) {
         throw new EmbeddedInvariantError(
           "storage committed db.vars.commitTs without returning its allocated timestamp",
@@ -493,12 +473,12 @@ export class Mutations {
       }
       const resolvedResult =
         commit.commitTs === undefined ? validated : Value.resolve(validated, commit.commitTs);
-      if (commit.commitTs !== undefined && batchInfo !== undefined) {
+      if (commit.commitTs !== undefined) {
         Transaction.resolve(batchInfo.batch, commit.commitTs);
       }
       phase("commit_ms");
       if (pushEnvelopeJson !== undefined) wake.remote();
-      if (batchInfo?.change) watch.invalidate(batchInfo.change);
+      if (batchInfo.change) watch.invalidate(batchInfo.change);
       phase("notify_ms");
       for (const apply of pendingEffects) await apply().catch(() => undefined);
       return resolvedResult;

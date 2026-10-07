@@ -31,7 +31,6 @@ import type {
   RowChange,
   MergeWireOp,
   CommitResult,
-  DocCommit,
   Page,
   Row,
   SearchPage,
@@ -456,39 +455,6 @@ export function drawCommitResult(tc: TestCase): CommitResult {
     mergeOps: $mergeOps,
   };
   if ($commitTs !== undefined) result.commitTs = $commitTs;
-  return result;
-}
-export function drawDocCommit(tc: TestCase): DocCommit {
-  const $table = tc.draw(TEXT);
-  const $id = tc.draw(TEXT);
-  const $data = drawValue(tc, 2);
-  const $encodedCols = Array.from({ length: tc.draw(COUNT) }, () =>
-    Uint8Array.from(tc.draw(BYTES)),
-  );
-  const $creationTime = tc.draw(gs.floats());
-  const $source = tc.draw(gs.booleans()) ? drawSource(tc) : undefined;
-  const $mutationId = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
-  const $mutationName = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
-  const $mutationArgs = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
-  const $mutationResult = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
-  const $fresh = tc.draw(gs.booleans());
-  const $dataOnly = tc.draw(gs.booleans());
-  const $mutationIsFresh = tc.draw(gs.booleans());
-  const result: DocCommit = {
-    table: $table,
-    id: $id,
-    data: $data,
-    encodedCols: $encodedCols,
-    creationTime: $creationTime,
-  };
-  if ($source !== undefined) result.source = $source;
-  if ($mutationId !== undefined) result.mutationId = $mutationId;
-  if ($mutationName !== undefined) result.mutationName = $mutationName;
-  if ($mutationArgs !== undefined) result.mutationArgs = $mutationArgs;
-  if ($mutationResult !== undefined) result.mutationResult = $mutationResult;
-  if ($fresh) result.fresh = true;
-  if ($dataOnly) result.dataOnly = true;
-  if ($mutationIsFresh) result.mutationIsFresh = true;
   return result;
 }
 export function drawPage(tc: TestCase): Page {
@@ -1143,7 +1109,6 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   RowChange: drawRowChange,
   MergeWireOp: drawMergeWireOp,
   CommitResult: drawCommitResult,
-  DocCommit: drawDocCommit,
   Page: drawPage,
   Row: drawRow,
   SearchPage: drawSearchPage,
@@ -1233,7 +1198,6 @@ export const OPERATIONS: {
   "doc.searchRead": (tc) => [drawSearchSpec(tc)],
   "doc.readBatch": (tc) => [Array.from({ length: tc.draw(COUNT) }, () => drawDocReadRequest(tc))],
   "doc.baseRead": (tc) => [tc.draw(TEXT), tc.draw(TEXT)],
-  "doc.commit": (tc) => [drawDocCommit(tc)],
   "merge.manifestRead": (tc) => [drawFieldRef(tc)],
   "merge.valueRead": (tc) => [
     drawFieldRef(tc),

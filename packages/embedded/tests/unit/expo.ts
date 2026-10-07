@@ -134,26 +134,6 @@ describe("Expo native bridge", () => {
     ).resolves.toBe(true);
   });
 
-  test("commits a one-document write through the one-document call", async () => {
-    const { native, calls } = bridge({ "doc.commit": () => Uint8Array.of(0, 2) });
-    await expect(
-      store(native).doc.commit(
-        {
-          fresh: true,
-          docWrite: {
-            table: "notes",
-            id: "note-1",
-            data: { title: "t" },
-            cols: {},
-            creationTime: 1,
-          },
-        },
-        { changes: "omit", mutation: "none", source: "local" },
-      ),
-    ).resolves.toEqual({ changedTables: ["notes"], changes: [], commitSeq: 1 });
-    expect(calls.map((call) => Codec.path(call))).toEqual(["doc.commit"]);
-  });
-
   test("admits the linked module and rejects a missing or stale one", async () => {
     const opened: string[] = [];
     const native = module();

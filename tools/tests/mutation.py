@@ -65,7 +65,13 @@ def test_a_patch_scopes_the_lines_it_adds_to_the_package_sources_alone() -> None
 
 def test_a_whole_file_scope_is_every_line_of_a_source_and_nothing_generated() -> None:
     scope = Scope.whole(
-        [SOURCE, "packages/embedded/src/a.d.ts", "packages/embedded/src/component/_generated/x.ts"],
+        [
+            SOURCE,
+            "packages/embedded/src/a.d.ts",
+            "packages/embedded/src/component/_generated/x.ts",
+            "packages/embedded/src/storage/call.ts",
+            "packages/embedded/src/storage/contract.ts",
+        ],
     )
     assert scope.paths == (SOURCE,)
     assert scope.holds(SOURCE, 999)

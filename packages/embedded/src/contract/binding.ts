@@ -179,23 +179,6 @@ export const BINDING_DECLARATION = {
         mergeOps: "MergeWireOp[]",
       },
     },
-    DocCommit: {
-      fields: {
-        table: "str",
-        id: "str",
-        data: "value",
-        encodedCols: "bytes[]",
-        creationTime: "f64",
-        source: "Source?",
-        mutationId: "str?",
-        mutationName: "str?",
-        mutationArgs: "value?",
-        mutationResult: "value?",
-        fresh: "flag",
-        dataOnly: "flag",
-        mutationIsFresh: "flag",
-      },
-    },
     Page: {
       fields: {
         shape: "str[]",
@@ -477,7 +460,6 @@ export const BINDING_DECLARATION = {
     "doc.searchRead": { args: { spec: "SearchSpec" }, returns: "SearchPage" },
     "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
-    "doc.commit": { args: { commit: "DocCommit" }, returns: "i64" },
     "merge.manifestRead": { args: { field: "FieldRef" }, returns: "Manifest?" },
     "merge.valueRead": { args: { field: "FieldRef", ops: "MergeOp[]" }, returns: "json?" },
     "merge.fieldHas": { args: { field: "FieldRef" }, returns: "bool" },

@@ -8,7 +8,6 @@ import { ReadCache, type ReadCacheStats } from "./cache";
 import type {
   CommitOptions,
   CommitResult,
-  OneDocWriteCommit,
   RemoteStartOptions,
   RemoteTick,
   StoreSchema,
@@ -81,27 +80,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
         },
       },
       base: binding.doc.base,
-      commit: async (commit: OneDocWriteCommit, options?: CommitOptions) => {
-        const { docWrite } = commit;
-        if (docWrite.pendingCommitTs === true || Value.pending(docWrite.data)) {
-          const row = { table: docWrite.table, id: docWrite.id };
-          return this.commit(
-            {
-              docWrites: [docWrite],
-              deletes: [],
-              freshIds: commit.fresh ? [row] : [],
-              dataOnlyIds: commit.dataOnly ? [row] : [],
-              pendingCommitTs: true,
-            },
-            options,
-          );
-        }
-        const result = await binding.doc.commit(commit, options);
-        this.readCache.apply(
-          this.change(result.changedTables, { docWrites: [docWrite], deletes: [] }),
-        );
-        return result;
-      },
     };
     this.remote = {
       start: (options) => this.startRemote(options),

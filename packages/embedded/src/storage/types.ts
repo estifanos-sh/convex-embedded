@@ -152,12 +152,6 @@ export type CommitOptions = CommitChanges &
       }
   );
 
-export interface OneDocWriteCommit {
-  dataOnly?: boolean;
-  fresh?: boolean;
-  docWrite: DocWrite;
-}
-
 export interface MutationCall {
   args: ConvexValue;
   mutationId: string;
@@ -355,8 +349,6 @@ export interface DocSurface {
   count: { read(spec: CountSpec): Promise<number | null> };
   search?: { read(spec: SearchSpec): Promise<SearchPage> };
   base?: { read(table: string, id: string): Promise<StoredDoc | undefined> };
-  /** The one-document fast path; a store without it commits the write as a batch. */
-  commit?: (commit: OneDocWriteCommit, options?: CommitOptions) => Promise<CommitResult>;
 }
 
 export type MergeFieldKind = "text" | "count" | "doc" | "set";

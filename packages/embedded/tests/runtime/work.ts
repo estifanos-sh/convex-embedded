@@ -3,12 +3,14 @@ import { AsyncResource, createHook } from "node:async_hooks";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 
+import { defineSchema, defineTable, type DataModelFromSchemaDefinition } from "convex/server";
 import { v } from "convex/values";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import * as hash from "../../src/lib/hash";
 import { defineLocal } from "../../src/local/internal";
 import { LocalRunner } from "../../src/runtime/runner";
+import type { Span } from "../../src/runtime/trace";
 import * as validate from "../../src/runtime/validate";
 import { Value } from "../../src/runtime/value";
 import { defineEmbeddedSchema, localTable } from "../../src/schema/define";
@@ -18,6 +20,8 @@ import { nativeModule, openNativeStore } from "../testkit/native";
 import { settings } from "../testkit/merge/history";
 import { temporaryPath } from "../testkit/runtime";
 import { Scaling, type Shape } from "../testkit/scaling";
+import { defineFunctions } from "../testkit/functions";
+import { embedded } from "../testkit/schema";
 
 vi.mock("../../src/lib/hash", async (original) => {
   const actual = await original<typeof import("../../src/lib/hash")>();
@@ -247,6 +251,43 @@ const rows = (count: number) =>
  * version read, no hash. Its work is one commit and a bounded number of walks per row it writes.
  */
 describe("the work a local mutation does", () => {
+  /**
+   * Law: a mutation commits through the one batch commit whatever observes the store: a watch, a
+   * trace subscriber or nothing at all, one row or many.
+   */
+  test("a mutation commits through the one batch commit, whatever observes it", async () => {
+    await hegel.testAsync(async (tc) => {
+      const watched = tc.draw(gs.booleans());
+      const traced = tc.draw(gs.booleans());
+      const count = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
+      const { runner: counted, calls } = await runner();
+      const stops: (() => void)[] = [];
+      if (watched) stops.push(counted.watch("local/issues:top", { limit: 4 }, () => undefined));
+      const spans: Span[] = [];
+      if (traced) stops.push(counted.trace.subscribe((span) => spans.push(span)));
+      try {
+        calls.counts.clear();
+        await counted.mutation(
+          issues.insert,
+          { rows: rows(count) },
+          { mutationId: "page:0", mutationIsFresh: true },
+        );
+        const commits = [...calls.counts].filter(([path]) => path.endsWith("commit"));
+        expect(commits, JSON.stringify({ watched, traced, count })).toEqual([["commit", 1]]);
+        // The commit reports the rows it wrote, whoever observes it.
+        if (traced)
+          expect(
+            spans
+              .filter((span) => span.name === "store.commit" && span.end !== undefined)
+              .map((span) => span.attributes.writes),
+          ).toEqual([count]);
+      } finally {
+        for (const stop of stops) stop();
+        counted.close();
+      }
+    }, settings(12));
+  });
+
   test("an insert of 1 or 10 rows hashes nothing and walks each row a bounded number of times", async () => {
     const { runner: counted, calls } = await runner();
     const work = [];
@@ -265,7 +306,7 @@ describe("the work a local mutation does", () => {
         hashes:
           vi.mocked(hash.hashDocument).mock.calls.length +
           vi.mocked(hash.hashValue).mock.calls.length,
-        commits: (calls.counts.get("commit") ?? 0) + (calls.counts.get("doc.commit") ?? 0),
+        commits: calls.counts.get("commit") ?? 0,
         calls: calls.total,
         versions: calls.counts.get("doc.version.read") ?? 0,
         walks: walks.total,
@@ -512,4 +553,44 @@ describe("the work a commit and an open do beside the rows a store holds", () =>
       await scaling.check(tc, async (shape) => counted(await measured(held(shape))));
     }, settings(3));
   });
+});
+
+const replicatedSchema = defineSchema({ notes: defineTable({ title: v.string() }) });
+const { mutation: replicatedMutation } =
+  defineFunctions<DataModelFromSchemaDefinition<typeof replicatedSchema>>().replicated;
+const notes = {
+  insert: replicatedMutation({
+    args: { count: v.number() },
+    handler: async (ctx, { count }) => {
+      for (let at = 0; at < count; at += 1) await ctx.db.insert("notes", { title: `n${at}` });
+    },
+  }),
+};
+
+/**
+ * Law: a commit reports every write it makes: the rows, and beside a replicated row the mapping
+ * its id takes, so `n` replicated inserts report `2n` writes.
+ */
+test("a replicated insert's commit reports its rows and their id mappings", async () => {
+  await hegel.testAsync(async (tc) => {
+    const count = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+    const storeSchema = embedded(replicatedSchema).analysis.storeSchema;
+    const native = await openNativeStore(nativeModule().Store, temporaryPath("work-notes"));
+    opened.push(native);
+    await native.setup(storeSchema);
+    const runner = new LocalRunner({ notes }, native, storeSchema);
+    const spans: Span[] = [];
+    const stop = runner.trace.subscribe((span) => spans.push(span));
+    try {
+      await runner.mutation("notes:insert", { count });
+      expect(
+        spans
+          .filter((span) => span.name === "store.commit" && span.end !== undefined)
+          .map((span) => span.attributes.writes),
+      ).toEqual([2 * count]);
+    } finally {
+      stop();
+      runner.close();
+    }
+  }, settings(6));
 });

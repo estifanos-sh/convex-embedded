@@ -1908,11 +1908,6 @@ describe("runtime", () => {
       batches.push(batch);
       return await commit(batch, options);
     };
-    const docCommit = store.doc.commit;
-    store.doc.commit = async (one, options) => {
-      batches.push({ docWrites: [one.docWrite], deletes: [] });
-      return await docCommit(one, options);
-    };
 
     await r.mutation(
       "docs:retitle",

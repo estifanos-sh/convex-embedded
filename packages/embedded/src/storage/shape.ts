@@ -257,7 +257,7 @@ export function encodeBatch(batch: WriteBatch): {
 }
 
 /** The mutation metadata a local commit carries, as the table declares it. */
-export function mutationOptions(options?: CommitOptions): {
+function mutationOptions(options?: CommitOptions): {
   mutationArgs?: ConvexValue;
   mutationIsFresh?: boolean;
   mutationId?: string;

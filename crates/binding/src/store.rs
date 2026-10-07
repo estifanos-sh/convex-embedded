@@ -7,11 +7,11 @@ use storage::{EmbeddedStore, FieldAt, StorageError};
 use crate::Value;
 use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, CountSpec, DispositionWrite,
-    DocCommit, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata,
-    FileStore, Handler, IdMapping, IdentityState, LedgerDelete, MaintenanceStep, MaintenanceWake,
-    Manifest, MergeOp, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
-    OriginCursor, OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar,
-    ScheduledJob, Schema, SearchPage, SearchSpec, WriteBatch,
+    DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata, FileStore,
+    Handler, IdMapping, IdentityState, LedgerDelete, MaintenanceStep, MaintenanceWake, Manifest,
+    MergeOp, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
+    OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScheduledJob,
+    Schema, SearchPage, SearchSpec, WriteBatch,
 };
 use storage::json;
 
@@ -1023,43 +1023,6 @@ impl Handler for EmbeddedStore {
             .as_deref()
             .map(json::parse)
             .transpose()?)
-    }
-
-    fn doc_commit(&self, commit: DocCommit) -> Result<i64, Failure> {
-        let cols = commit
-            .encoded_cols
-            .iter()
-            .map(|key| {
-                storage::ColValue::decode_key(key)
-                    .map(|value| (String::new(), value))
-                    .ok_or_else(|| invalid("encoded column key"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let options = Commit {
-            source: commit.source,
-            mutation_id: commit.mutation_id,
-            mutation_name: commit.mutation_name,
-            mutation_args: commit.mutation_args,
-            mutation_result: commit.mutation_result,
-            push: None,
-            fresh: commit.mutation_is_fresh,
-            include_changes: false,
-        }
-        .try_into()?;
-        let key = row(commit.table.clone(), commit.id.clone());
-        let batch = storage::WriteBatch {
-            doc_writes: vec![storage::DocWrite {
-                table: commit.table,
-                id: commit.id,
-                data: document(&commit.data)?,
-                cols,
-                creation_time: commit.creation_time,
-            }],
-            fresh_ids: commit.fresh.then(|| key.clone()).into_iter().collect(),
-            data_only_ids: commit.data_only.then_some(key).into_iter().collect(),
-            ..storage::WriteBatch::default()
-        };
-        Ok(self.doc().commit(batch, &options)?.commit_seq)
     }
 
     fn merge_manifest_read(&self, field: FieldRef) -> Result<Option<Manifest>, Failure> {

@@ -1,16 +1,8 @@
-import { Value as RuntimeValue } from "../runtime/value";
-import { EmbeddedInvariantError, storageError } from "../lib/error";
+import { storageError } from "../lib/error";
 import type { StoreBinding } from "./binding";
-import {
-  CallBinding,
-  HostCalls,
-  type NativeBinding,
-  type NativeDoc,
-  type NativeMerge,
-} from "./call";
+import { CallBinding, HostCalls, type NativeBinding, type NativeMerge } from "./call";
 import { Host } from "./host";
 import { SocketTransport } from "./socket";
-import { encodeColKeys } from "./keys";
 import {
   decodeCandidate,
   decodeCommit,
@@ -27,7 +19,6 @@ import {
   encodeBatch,
   encodeCountSpec,
   encodeDocRead,
-  encodeDocData,
   encodeMapping,
   encodeOp,
   encodeOptions,
@@ -35,7 +26,6 @@ import {
   encodeSchema,
   encodeSearchSpec,
   encodeSpec,
-  mutationOptions,
 } from "./shape";
 import type {
   CommitOptions,
@@ -43,7 +33,6 @@ import type {
   FieldRef,
   MergeField,
   MergeReadAnswer,
-  OneDocWriteCommit,
   StoreSchema,
   WriteBatch,
 } from "./types";
@@ -196,7 +185,6 @@ export class NativeStore implements StoreBinding {
         read: async (spec) => decodeSearchPage(await doc.searchRead(encodeSearchSpec(spec))),
       },
       base: { read: async (table, id) => decodeDoc(await doc.baseRead(table, id)) },
-      commit: (commit, options) => this.commitOne(doc, commit, options),
     };
     this.wal = {
       fence: { write: async () => wal.fenceWrite() },
@@ -341,47 +329,6 @@ export class NativeStore implements StoreBinding {
 
   async close(): Promise<void> {
     await this.native.close();
-  }
-
-  /**
-   * The one-document fast path: encoded column keys and no change list. A write that awaits its
-   * commit timestamp, or a caller that wants one, takes the batch commit instead.
-   */
-  private async commitOne(
-    doc: NativeDoc,
-    commit: OneDocWriteCommit,
-    options?: CommitOptions,
-  ): Promise<CommitResult> {
-    const { docWrite } = commit;
-    const pendingCommitTs =
-      docWrite.pendingCommitTs === true || RuntimeValue.pending(docWrite.data);
-    if (pendingCommitTs || options?.commitTs === true) {
-      const row = { table: docWrite.table, id: docWrite.id };
-      return this.commit(
-        {
-          docWrites: [docWrite],
-          deletes: [],
-          freshIds: commit.fresh ? [row] : [],
-          dataOnlyIds: commit.dataOnly ? [row] : [],
-          ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
-        },
-        options,
-      );
-    }
-    if (options?.changes !== "omit")
-      throw new EmbeddedInvariantError("one-doc commit requires changes: omit");
-    const commitSeq = await doc.commit({
-      table: docWrite.table,
-      id: docWrite.id,
-      data: encodeDocData(docWrite.data),
-      encodedCols: commit.dataOnly ? [] : encodeColKeys(docWrite.cols),
-      creationTime: docWrite.creationTime,
-      ...(options.source === undefined ? {} : { source: options.source }),
-      ...mutationOptions(options),
-      ...(commit.fresh ? { fresh: true } : {}),
-      ...(commit.dataOnly ? { dataOnly: true } : {}),
-    });
-    return { changedTables: [docWrite.table], changes: [], commitSeq };
   }
 }
 

@@ -1,18 +1,11 @@
 import { EmbeddedInvariantError } from "../lib/error";
-import type { ColValue, ColValues } from "./types";
+import type { ColValue } from "./types";
 
 const KEY_ENCODER = new TextEncoder();
 const SIGN_BIT = 1n << 63n;
 const U64_MASK = (1n << 64n) - 1n;
 const FLOAT_SCRATCH = new ArrayBuffer(8);
 const FLOAT_VIEW = new DataView(FLOAT_SCRATCH);
-
-/** Index column values in the store's own byte collation, one key per column. */
-export function encodeColKeys(cols: ColValues): Uint8Array[] {
-  return (Array.isArray(cols) ? cols : Object.entries(cols)).map(([, value]) =>
-    encodeColKey(value),
-  );
-}
 
 /** One index value in the store's own byte collation. */
 export function encodeColKey(value: ColValue): Uint8Array {

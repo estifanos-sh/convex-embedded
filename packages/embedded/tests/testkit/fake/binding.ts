@@ -96,7 +96,6 @@ export class FakeBinding implements NativeBinding {
       searchRead: undrawn("doc.searchRead"),
       readBatch: undrawn("doc.readBatch"),
       baseRead: undrawn("doc.baseRead"),
-      commit: undrawn("doc.commit"),
       ...this.drawn.doc?.(),
     };
   }
