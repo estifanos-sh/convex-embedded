@@ -1,7 +1,6 @@
 import { WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 
 /** The bounds one request may ask of the component, sized to what one transaction can read. */
-export const MAX_ROWS = 1_024;
 export const MAX_MATERIALIZE_ROWS = 128;
 export const MAX_MATERIALIZE_FIELDS = 128; // Counted per row: N declared fields cap a table at 128/N rows.
 /** One field's tail past its checkpoint, as one transaction reads it. */

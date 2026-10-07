@@ -6,7 +6,6 @@ import { Reference } from "../lib/reference";
 import { hashValue } from "../lib/hash";
 import { pagination } from "../merge/wire";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
-import { MAX_ROWS } from "./bounds";
 import { RevisionCursor } from "./cursor";
 import { read as readTime } from "./time";
 
@@ -234,7 +233,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   async #page({ table, rowId }: Where, opts: PaginationOptions) {
     const after = RevisionCursor.decode(opts.cursor);
     const end = RevisionCursor.decode(opts.endCursor ?? null);
-    const limit = end === undefined ? opts.numItems : MAX_ROWS;
+    const limit = end === undefined ? opts.numItems : Number.POSITIVE_INFINITY;
     const index = "by_table_and_rowid_and_createdat_and_revid";
     const ranges =
       after === undefined

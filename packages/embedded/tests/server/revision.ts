@@ -186,19 +186,27 @@ describe("revisions", () => {
     }, settings(5));
   });
 
-  test("a page of revisions asks for 1 to 64 of them", async () => {
-    const host = new Host();
-    for (let saved = 0; saved < 3; saved += 1) {
-      await host.convex.mutation(api.rev.create, { ...row, value: { saved }, deleted: false });
-    }
-    const list = (numItems: number) =>
-      host.convex.query(api.rev.list, { where: row, paginationOpts: { numItems, cursor: null } });
-    expect((await list(64)).page).toHaveLength(3);
-    expect((await list(1)).page).toHaveLength(1);
-    for (const numItems of [0, 65, 1.5, -1, Number.MAX_SAFE_INTEGER + 2]) {
-      await expect(list(numItems)).rejects.toMatchObject({
-        data: { code: "EMBEDDED_INVALID_ARGUMENT" },
-      });
-    }
+  test("a page of revisions holds as many as it asks for, past 64, and a count is a positive integer", async () => {
+    await hegel.testAsync(async (tc) => {
+      const saved = tc.draw(gs.integers({ minValue: 65, maxValue: 160 }));
+      const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 300 }));
+      const host = new Host();
+      for (let at = 0; at < saved; at += 1)
+        await host.convex.mutation(api.rev.create, { ...row, value: { at }, deleted: false });
+      const list = (count: number, endCursor?: string) =>
+        host.convex.query(api.rev.list, {
+          where: row,
+          paginationOpts: { numItems: count, cursor: null, endCursor },
+        });
+      const page = await list(numItems);
+      expect(page.page).toHaveLength(Math.min(saved, numItems));
+      expect(page.isDone).toBe(numItems >= saved);
+      // A page asked to run to a cursor runs there whatever count it names.
+      if (!page.isDone) expect(await list(1, page.continueCursor)).toEqual(page);
+      for (const count of [0, 1.5, -1, Number.MAX_SAFE_INTEGER + 2])
+        await expect(list(count)).rejects.toMatchObject({
+          data: { code: "EMBEDDED_INVALID_ARGUMENT" },
+        });
+    }, settings(6));
   });
 });

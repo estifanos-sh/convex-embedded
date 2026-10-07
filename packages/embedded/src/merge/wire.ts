@@ -178,7 +178,6 @@ export function pagination(value: unknown): { numItems: number; cursor: string |
     typeof numItems !== "number" ||
     !Number.isSafeInteger(numItems) ||
     numItems < 1 ||
-    numItems > 64 ||
     (cursor !== null &&
       (typeof cursor !== "string" || new TextEncoder().encode(cursor).length > 256))
   )
