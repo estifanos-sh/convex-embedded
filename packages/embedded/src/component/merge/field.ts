@@ -9,7 +9,7 @@ import { Arena, type ArenaFold } from "./arena";
 import { Image, type Fact, type Filed } from "./image";
 import { Nodes } from "./nodes";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
-import { IMAGE_FLOOR_BYTES, MAX_MERGE_FIELDS_PER_ROW } from "../bounds";
+import { IMAGE_FLOOR_BYTES } from "../bounds";
 import { read as readTime } from "../time";
 import { Retention } from "../retention";
 import { Effects } from "./effect";
@@ -70,13 +70,12 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       .unique();
   }
 
-  /** A row's fields, or `undefined` when there are more than a row may hold. */
-  async list(table: string, rowId: string): Promise<Field[] | undefined> {
-    const fields = await this.ctx.db
+  /** A row's fields: one per collaborative field it declares, which Convex bounds at 1,024. */
+  async list(table: string, rowId: string): Promise<Field[]> {
+    return await this.ctx.db
       .query("fields")
       .withIndex("by_table_and_rowid_and_field", (q) => q.eq("table", table).eq("rowId", rowId))
-      .take(MAX_MERGE_FIELDS_PER_ROW + 1);
-    return fields.length > MAX_MERGE_FIELDS_PER_ROW ? undefined : fields;
+      .collect();
   }
 
   /** Whether the field holds any causal state: a checkpoint, or one placed group. */
@@ -400,14 +399,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     rows: readonly { table: string; rowId: string }[],
   ): Promise<void> {
     for (const row of rows) {
-      const fields = await this.list(row.table, row.rowId);
-      if (fields === undefined) {
-        throw hostedError(
-          "EMBEDDED_INVARIANT",
-          `Embedded delete accepts at most ${MAX_MERGE_FIELDS_PER_ROW} merge fields per row.`,
-        );
-      }
-      for (const field of fields) {
+      for (const field of await this.list(row.table, row.rowId)) {
         if (!field.detached) {
           await this.ctx.db.patch("fields", field._id, { detached: true, updatedAt: readTime() });
         }

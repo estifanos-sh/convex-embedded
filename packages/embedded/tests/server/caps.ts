@@ -9,6 +9,7 @@ import type { AuthoredOperation } from "../../src/merge/operation";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { ACTOR, OTHER, frame, operationId } from "../testkit/merge/group";
 import { settings } from "../testkit/merge/history";
+import { FIELDS, Wide } from "../testkit/wide";
 
 vi.setConfig({ testTimeout: 600_000 });
 
@@ -137,4 +138,24 @@ test("a commit names at most 128 writers", async () => {
           (error.data as { code?: unknown }).code === "EMBEDDED_INVALID_ARGUMENT",
       );
   }, settings(6));
+});
+
+/**
+ * A row holds as many collaborative fields as Convex lets a document hold (1,024): one written
+ * past a materialization's 128 fields renders each into its row's copy, reads back, and deletes,
+ * detaching every field.
+ */
+test("a row of more collaborative fields than a read takes writes, renders and deletes whole", async () => {
+  await hegel.testAsync(async (tc) => {
+    const count = tc.draw(gs.integers({ minValue: 65, maxValue: FIELDS }));
+    const wide = new Wide();
+    const id = await wide.mutation<string>("create", {});
+    await wide.mutation("bump", { id, count });
+    const row = await wide.row(id);
+    // A field no group reached keeps no copy: it reads as its kind's empty value.
+    for (let at = 0; at < FIELDS; at += 1) expect(row?.[`f${at}`] ?? 0).toBe(at < count ? 1 : 0);
+    expect(await wide.rendered(id, `f${count - 1}`)).toBe(1);
+    await wide.mutation("remove", { id });
+    expect(await wide.row(id)).toBeNull();
+  }, settings(4));
 });

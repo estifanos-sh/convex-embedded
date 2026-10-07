@@ -77,7 +77,7 @@ function ordered(rows: Row[], fields: string[]) {
 }
 
 type DatabaseOptions = {
-  beforeFieldsTake?: (rowId: string) => Promise<void> | void;
+  beforeFieldsRead?: (rowId: string) => Promise<void> | void;
   transactionBytes?: number;
 };
 
@@ -179,13 +179,6 @@ export function database(seed: Record<string, Row[]>, options: DatabaseOptions =
             return page;
           },
           take: async (limit: number) => {
-            if (
-              table === "fields" &&
-              index === "by_table_and_rowid_and_field" &&
-              typeof values[1]?.[1] === "string"
-            ) {
-              await options.beforeFieldsTake?.(values[1][1]);
-            }
             const page = selection.slice(0, limit);
             charge(page);
             return page.map((row) => ({ ...row }));
@@ -197,6 +190,13 @@ export function database(seed: Record<string, Row[]>, options: DatabaseOptions =
             }
           },
           collect: async () => {
+            if (
+              table === "fields" &&
+              index === "by_table_and_rowid_and_field" &&
+              typeof values[1]?.[1] === "string"
+            ) {
+              await options.beforeFieldsRead?.(values[1][1]);
+            }
             charge(selection);
             return selection.map((row) => ({ ...row }));
           },

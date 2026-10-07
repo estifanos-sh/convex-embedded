@@ -310,7 +310,7 @@ describe("merge maintenance", () => {
     const patches: Array<{ table: string; id: string; value: Record<string, unknown> }> = [];
     const db = {
       query: (table: string) => ({
-        withIndex: () => ({ take: async () => (table === "fields" ? [field] : []) }),
+        withIndex: () => ({ collect: async () => (table === "fields" ? [field] : []) }),
       }),
       patch: async (table: string, id: string, value: Record<string, unknown>) => {
         patches.push({ table, id, value });
@@ -392,7 +392,7 @@ describe("merge maintenance", () => {
         ],
       },
       {
-        beforeFieldsTake: (rowId) => {
+        beforeFieldsRead: (rowId) => {
           started.push(rowId);
           if (gateOpen) return;
           return new Promise<void>((resolve) => releases.push(resolve));
@@ -444,7 +444,7 @@ describe("merge maintenance", () => {
           },
         ],
       },
-      { beforeFieldsTake: (rowId) => void started.push(rowId) },
+      { beforeFieldsRead: (rowId) => void started.push(rowId) },
     );
 
     await expect(

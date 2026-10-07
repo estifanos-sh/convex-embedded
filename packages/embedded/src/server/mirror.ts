@@ -111,9 +111,19 @@ export class Mirror {
    */
   async #render(reached: readonly Row[]): Promise<Map<string, Record<string, Value>>> {
     const values = new Map<string, Record<string, Value>>();
+    // A row's fields are split into slices of what one call reads, so a row holds any number of
+    // collaborative fields, as many as Convex lets a document hold.
     const unread = reached.flatMap((at) => {
-      const stored = new Set([...at.stored].filter((field) => !at.rendered.has(field)));
-      return stored.size === 0 ? [] : [{ ...at, stored }];
+      const stored = [...at.stored].filter((field) => !at.rendered.has(field));
+      return Array.from(
+        { length: Math.ceil(stored.length / MAX_MATERIALIZE_FIELDS) },
+        (_, slice) => ({
+          ...at,
+          stored: new Set(
+            stored.slice(slice * MAX_MATERIALIZE_FIELDS, (slice + 1) * MAX_MATERIALIZE_FIELDS),
+          ),
+        }),
+      );
     });
     for (const batch of Mirror.#batches(unread, (at) => at.stored.size)) {
       const rendered = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
@@ -124,7 +134,10 @@ export class Mirror {
           ...this.#shapes(table, [...fields]),
         })),
       });
-      for (const each of rendered) values.set(`${each.table}\u0000${each.rowId}`, each.values);
+      for (const each of rendered) {
+        const key = `${each.table}\u0000${each.rowId}`;
+        values.set(key, { ...values.get(key), ...each.values });
+      }
     }
     return values;
   }

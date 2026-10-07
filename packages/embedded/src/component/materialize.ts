@@ -156,8 +156,6 @@ export class Materialize {
     const materialized = await Promise.all(
       [...requests.values()].map(async (request) => {
         const held = await this.#fields.list(request.table, request.rowId);
-        if (held === undefined)
-          throw hostedError("EMBEDDED_INVARIANT", "merge materialization row has too many fields.");
         const fields = held.filter((field) => !field.detached && request.fields.has(field.field));
         const folded = await Promise.all(
           fields.map((field) => this.#read(field, undefined, request.shapes?.[field.field])),

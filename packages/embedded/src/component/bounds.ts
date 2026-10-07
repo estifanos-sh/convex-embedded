@@ -4,7 +4,6 @@ import { WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 export const MAX_ROWS = 1_024;
 export const MAX_MATERIALIZE_ROWS = 128;
 export const MAX_MATERIALIZE_FIELDS = 128; // Counted per row: N declared fields cap a table at 128/N rows.
-export const MAX_MERGE_FIELDS_PER_ROW = 64;
 /** One field's tail past its checkpoint, as one transaction reads it. */
 export const MAX_SOURCE_BYTES = WIRE_CHECKPOINT_MAX_BYTES;
 export const MAX_SOURCE_EFFECTS = Math.min(MAX_SOURCE_BYTES / 1024, 8192 - 1);

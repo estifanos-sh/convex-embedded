@@ -39,6 +39,7 @@
     "packages/embedded/tests/testkit/span.ts",
     "packages/embedded/tests/testkit/carried.ts",
     "packages/embedded/tests/testkit/structured.ts",
+    "packages/embedded/tests/testkit/wide.ts",
     "demos/browser/vite/tests/**/*.ts",
     "demos/expo/tests/*.ts",
     "demos/app/convex/*.ts",
