@@ -198,10 +198,10 @@ describe("remote transport over a real websocket", () => {
 
       await transport.disconnected;
       await expect(ingress.settled(1)).resolves.toEqual([
-        { kind: "closed", reason: "websocket transport input limit exceeded" },
+        { kind: "closed", reason: "the replication actor ended" },
       ]);
       const close = await connection.closed();
-      expect(close).toEqual({ code: 4009, reason: "invalid server message" });
+      expect(close).toEqual({ code: 1000, reason: "the replication actor ended" });
       expect(new TextEncoder().encode(close.reason).byteLength).toBeLessThanOrEqual(123);
     });
   });

@@ -363,7 +363,7 @@ fn settle(actor: &mut BoxFuture<'_, RemoteResult<()>>, pulls: &mut Vec<BoxFuture
 fn partitioned(tc: &hegel::TestCase, held: bool) -> Arc<Mutex<Network>> {
     let cuts = Cut::draw(tc);
     let clock = StepClock::default();
-    let (host, signals) = HostIngress::new(64, 1 << 20);
+    let (host, signals) = HostIngress::new();
     let network = Arc::new(Mutex::new(Network {
         clock: clock.clone(),
         host,

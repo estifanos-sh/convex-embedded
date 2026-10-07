@@ -3,7 +3,8 @@ import { record, text } from "../lib/record";
 import { getTimerTime, getWallTime } from "../lib/time";
 import type { RemoteStartOptions, RemoteTransportHost } from "./types";
 
-const INPUT_ERROR = "websocket transport input limit exceeded";
+/** The actor reading this socket's frames has ended, so nothing reads them any more. */
+const ACTOR_ENDED = "the replication actor ended";
 
 /** Where a socket's frames go: the replication client's ingress channel. */
 export interface SocketIngress {
@@ -92,12 +93,8 @@ export class SocketTransport implements RemoteTransportHost {
         this.deliver(async () => {
           if (await this.ingress.frame(message)) return;
           if (this.socket === socket)
-            this.drop(
-              new EmbeddedError("EMBEDDED_REPLICATION", INPUT_ERROR),
-              4009,
-              "invalid server message",
-            );
-          await this.ingress.closed(INPUT_ERROR);
+            this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
+          await this.ingress.closed(ACTOR_ENDED);
         });
       };
     });

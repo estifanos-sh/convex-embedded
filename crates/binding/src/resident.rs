@@ -12,10 +12,6 @@ use remote::{
 use crate::transport::{Transport, Uploader};
 use crate::{Failure, Host, HostPort, Tick};
 
-/// Bounds the frames, and their bytes, queued for the actor before the host is refused more.
-const INGRESS_FRAMES: usize = 128;
-const INGRESS_BYTES: usize = 32 * 1024 * 1024;
-
 #[derive(Clone)]
 pub struct Resident {
     ingress: Arc<HostIngress>,
@@ -35,7 +31,7 @@ impl Resident {
     where
         P: HostPort + Clone + Send + Sync + 'static,
     {
-        let (ingress, signals) = HostIngress::new(INGRESS_FRAMES, INGRESS_BYTES);
+        let (ingress, signals) = HostIngress::new();
         let driver = RemoteDriver::open(
             config,
             store,

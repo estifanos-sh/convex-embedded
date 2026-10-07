@@ -32,7 +32,7 @@ fn taken(receiver: &mut HostIngressReceiver, wait: bool) -> Option<TransportEven
 #[test]
 fn a_wake_is_answered_once_whatever_the_host_offers_around_it() {
     Hegel::new(|tc: TestCase| {
-        let (host, mut receiver) = HostIngress::new(2, 1 << 10);
+        let (host, mut receiver) = HostIngress::new();
         let wait = tc.draw(gs::booleans());
         let closes = tc.draw(gs::integers::<usize>().max_value(2));
         for _ in 0..closes {
@@ -75,7 +75,38 @@ fn a_wake_is_answered_once_whatever_the_host_offers_around_it() {
 /// With nothing offered, neither receive answers anything.
 #[test]
 fn an_idle_ingress_answers_nothing() {
-    let (_host, mut receiver) = HostIngress::new(2, 1 << 10);
+    let (_host, mut receiver) = HostIngress::new();
     assert!(receiver.try_next_event().is_none());
     assert!(polled(&mut receiver).is_none());
+}
+
+/// A reset drops every frame an earlier connection left queued, however many, and the frames
+/// offered after it are delivered: nothing a dropped connection sent reaches its successor.
+#[test]
+fn a_reset_drops_every_frame_the_earlier_connection_left() {
+    Hegel::new(|tc: TestCase| {
+        let (host, mut receiver) = HostIngress::new();
+        let left = tc.draw(gs::integers::<usize>().max_value(200));
+        for _ in 0..left {
+            assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
+        }
+        receiver.reset();
+        assert!(
+            receiver.try_next_event().is_none(),
+            "a dropped frame was delivered"
+        );
+        assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
+        assert!(matches!(
+            receiver.try_next_event(),
+            Some(Ok(TransportEvent::ServerMessage(_)))
+        ));
+        assert!(receiver.try_next_event().is_none());
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(50)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }

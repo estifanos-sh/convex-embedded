@@ -30,7 +30,7 @@ export class RecordingIngress implements RemoteTransportIngress {
     this.record({ kind: "wake" });
   }
 
-  /** Refuse every frame from here on, the way a channel over its input limit does. */
+  /** Refuse every frame from here on, the way an ended actor's channel does. */
   refuse(): void {
     this.refusing = true;
   }

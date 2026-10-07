@@ -9,7 +9,7 @@ use futures_channel::oneshot;
 use futures_util::future::{select, Either};
 use serde::Deserialize;
 
-use crate::channel::{self, Receiver, Sender, TrySendError};
+use crate::channel::{self, Receiver, Sender};
 
 use crate::{
     config::RemoteConfig,
@@ -167,8 +167,6 @@ pub(crate) enum RemoteCommand {
 }
 }
 
-const REMOTE_COMMAND_CAPACITY: usize = 64;
-
 seam! {
 /// Host end of a resident actor.
 ///
@@ -217,20 +215,15 @@ impl RemoteHandle {
     /// Queue a scope write for a host with no executor of its own to await on.
     ///
     /// The scope is whole-state and last-write-wins, so the actor applying it a turn later is the
-    /// same observable result as awaiting it. A full queue is the one case the caller must see:
-    /// the write would otherwise be dropped and the subscription set would drift.
+    /// same observable result as awaiting it; only an actor that has ended refuses it.
     pub fn queue_scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
         let (response, _) = oneshot::channel();
         self.commands
             .try_send(RemoteCommand::ScopeWrite { scope, response })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => {
-                    RemoteError::Command("remote command queue is full".to_owned())
-                }
-                TrySendError::Closed(_) => self
-                    .exit
+            .map_err(|_| {
+                self.exit
                     .read()
-                    .map_or(RemoteError::Closed, RemoteError::Exited),
+                    .map_or(RemoteError::Closed, RemoteError::Exited)
             })
     }
 
@@ -358,7 +351,7 @@ impl RemoteDriver {
         uploader: impl RemoteUploader + Send + 'static,
     ) -> Self {
         let store_writes_before = store.jobs().writes;
-        let (sender, commands) = channel::channel(REMOTE_COMMAND_CAPACITY);
+        let (sender, commands) = channel::unbounded();
         let (exit, exit_receiver) = ExitSender::new();
         Self {
             commands,

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
@@ -62,13 +62,6 @@ pub(crate) enum HostSignal {
     Wake,
 }
 
-/// Slots held back from the frame budget so a terminal [`HostSignal::Closed`] always fits.
-///
-/// A host that discovers its own input limit is exceeded reports the refusal by closing, which is
-/// exactly the moment the channel is full; without the reservation that close would be the signal
-/// the channel dropped, and the actor would wait forever on a socket nobody will feed again.
-const INGRESS_RESERVE: usize = 1;
-
 /// Host end of a transport ingress channel.
 ///
 /// Every method here is synchronous and never waits on the actor. A host thread that also runs the
@@ -77,28 +70,23 @@ const INGRESS_RESERVE: usize = 1;
 /// actor makes itself, never the reverse.
 #[derive(Debug)]
 pub struct HostIngress {
-    bytes: Arc<AtomicUsize>,
-    limit_bytes: usize,
     signals: Sender<HostSignal>,
     woken: Arc<AtomicBool>,
 }
 
 impl HostIngress {
-    /// An ingress channel admitting `frames` queued frames holding at most `limit_bytes`.
+    /// An ingress channel holding every frame the host offers until the actor reads it, as a
+    /// socket holds what its peer sent: the deployment sends only what the actor subscribed to.
     #[must_use]
-    pub fn new(frames: usize, limit_bytes: usize) -> (Self, HostIngressReceiver) {
-        let (tx, rx) = channel::channel(frames + INGRESS_RESERVE);
-        let bytes = Arc::new(AtomicUsize::new(0));
+    pub fn new() -> (Self, HostIngressReceiver) {
+        let (tx, rx) = channel::unbounded();
         let woken = Arc::new(AtomicBool::new(false));
         (
             Self {
-                bytes: Arc::clone(&bytes),
-                limit_bytes,
                 signals: tx,
                 woken: Arc::clone(&woken),
             },
             HostIngressReceiver {
-                bytes,
                 decoder: TransitionChunkDecoder::new(),
                 signals: rx,
                 woken,
@@ -106,31 +94,10 @@ impl HostIngress {
         )
     }
 
-    /// Offers one frame, reporting whether the channel took it.
-    ///
-    /// `false` means the frame exceeded the count or byte budget and was not queued. The host owns
-    /// what happens next; nothing about the refusal is retried here.
+    /// Offers one frame; `false` means the actor has ended and reads nothing more.
     #[must_use]
     pub fn frame(&self, message: String) -> bool {
-        let bytes = message.len();
-        if self.signals.capacity() <= INGRESS_RESERVE {
-            return false;
-        }
-        if self
-            .bytes
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes)
-                    .filter(|held| *held <= self.limit_bytes)
-            })
-            .is_err()
-        {
-            return false;
-        }
-        if self.signals.try_send(HostSignal::Frame(message)).is_err() {
-            self.bytes.fetch_sub(bytes, Ordering::AcqRel);
-            return false;
-        }
-        true
+        self.signals.try_send(HostSignal::Frame(message)).is_ok()
     }
 
     pub fn closed(&self, reason: String) {
@@ -150,7 +117,6 @@ impl HostIngress {
 /// Actor end of a transport ingress channel, which owns the protocol decoder the frames feed.
 #[derive(Debug)]
 pub struct HostIngressReceiver {
-    bytes: Arc<AtomicUsize>,
     decoder: TransitionChunkDecoder,
     signals: Receiver<HostSignal>,
     woken: Arc<AtomicBool>,
@@ -189,7 +155,6 @@ impl HostIngressReceiver {
     /// the sequence its successor starts. A wake belongs to no connection and stays pending.
     pub fn reset(&mut self) {
         while self.signals.try_recv().is_some() {}
-        self.bytes.store(0, Ordering::Release);
         self.decoder.reset();
     }
 
@@ -200,13 +165,10 @@ impl HostIngressReceiver {
                 Ok(TransportEvent::Wake)
             }
             HostSignal::Closed(reason) => Ok(TransportEvent::Closed(reason)),
-            HostSignal::Frame(message) => {
-                self.bytes.fetch_sub(message.len(), Ordering::AcqRel);
-                Ok(self
-                    .decoder
-                    .accept(&message)?
-                    .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage))
-            }
+            HostSignal::Frame(message) => Ok(self
+                .decoder
+                .accept(&message)?
+                .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage)),
         }
     }
 }

@@ -31,7 +31,8 @@ import {
 } from "./protocol";
 import type { Worker } from "./runtime";
 
-const INPUT_ERROR = "websocket transport input limit exceeded";
+/** The actor reading this socket's frames has ended, so nothing reads them any more. */
+const ACTOR_ENDED = "the replication actor ended";
 const START_DELAY_MS = 500;
 const START_BACKOFF = new Backoff(START_DELAY_MS, 30_000);
 
@@ -561,12 +562,8 @@ export class WorkerRemote {
         this.host.recovery?.active();
         if (this.ingress?.frame(event.data)) this.wake();
         else {
-          this.drop(
-            new EmbeddedError("EMBEDDED_REPLICATION", INPUT_ERROR),
-            4009,
-            "invalid server message",
-          );
-          this.closed(INPUT_ERROR);
+          this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
+          this.closed(ACTOR_ENDED);
         }
       };
     });

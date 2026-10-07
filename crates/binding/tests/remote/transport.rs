@@ -81,7 +81,7 @@ fn request() -> ConnectRequest {
 #[test]
 fn a_connect_opens_the_hosts_socket_then_sends_connect_on_it() {
     let host = Double::default();
-    let (ingress, signals) = HostIngress::new(4, 1024);
+    let (ingress, signals) = HostIngress::new();
     let mut transport = Transport::new(host.clone(), signals);
     assert!(ingress.frame(r#"{"type":"Ping"}"#.to_owned()));
 
@@ -112,7 +112,7 @@ fn a_connect_opens_the_hosts_socket_then_sends_connect_on_it() {
 #[test]
 fn frames_the_host_hands_over_arrive_in_order_and_a_close_ends_them() {
     let host = Double::default();
-    let (ingress, signals) = HostIngress::new(4, 1024);
+    let (ingress, signals) = HostIngress::new();
     let mut transport = Transport::new(host, signals);
     block_on(transport.connect(request())).unwrap();
 
@@ -140,7 +140,7 @@ fn a_bounded_read_ends_when_the_hosts_timer_does() {
         sleeps: true,
         ..Double::default()
     };
-    let (_ingress, signals) = HostIngress::new(4, 1024);
+    let (_ingress, signals) = HostIngress::new();
     let mut transport = Transport::new(host.clone(), signals);
 
     let event = block_on(transport.receive(Duration::from_millis(250))).unwrap();
@@ -152,7 +152,7 @@ fn a_bounded_read_ends_when_the_hosts_timer_does() {
 #[test]
 fn a_bounded_read_takes_a_queued_frame_without_waiting() {
     let host = Double::default();
-    let (ingress, signals) = HostIngress::new(4, 1024);
+    let (ingress, signals) = HostIngress::new();
     let mut transport = Transport::new(host.clone(), signals);
     assert!(ingress.frame(r#"{"type":"Ping"}"#.to_owned()));
 
@@ -168,7 +168,7 @@ fn a_bounded_read_takes_a_queued_frame_without_waiting() {
 #[test]
 fn a_wake_is_the_hosts_timer() {
     let host = Double::default();
-    let (_ingress, signals) = HostIngress::new(4, 1024);
+    let (_ingress, signals) = HostIngress::new();
     let mut transport = Transport::new(host.clone(), signals);
 
     transport.arm_wake(Duration::from_secs(2));
@@ -182,7 +182,7 @@ fn a_host_that_refuses_fails_the_call_as_a_transport_error() {
         refuse: true,
         ..Double::default()
     };
-    let (_ingress, signals) = HostIngress::new(4, 1024);
+    let (_ingress, signals) = HostIngress::new();
     let mut transport = Transport::new(host.clone(), signals);
     let mut uploader = Uploader::new(host);
 

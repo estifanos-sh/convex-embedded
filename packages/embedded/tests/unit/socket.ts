@@ -64,7 +64,7 @@ describe("SocketTransport", () => {
     });
   });
 
-  test("closes the socket and reports the refusal when the client refuses a frame", async () => {
+  test("closes the socket and reports why when the actor reading its frames has ended", async () => {
     await withScriptedSocketServer(async (server) => {
       const recorded = new RecordingIngress();
       recorded.refuse();
@@ -75,11 +75,11 @@ describe("SocketTransport", () => {
       connection.send('{"type":"Ping"}');
 
       await expect(connection.closed()).resolves.toEqual({
-        code: 4009,
-        reason: "invalid server message",
+        code: 1000,
+        reason: "the replication actor ended",
       });
       await expect(recorded.settled(1)).resolves.toEqual([
-        { kind: "closed", reason: "websocket transport input limit exceeded" },
+        { kind: "closed", reason: "the replication actor ended" },
       ]);
       await expect(transport.send({ message: "{}" })).rejects.toThrow("not connected");
     });

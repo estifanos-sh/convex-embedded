@@ -16,10 +16,6 @@ use crate::jobs::LaneStore;
 use crate::web::host::Port;
 use binding::{Transport, Uploader};
 
-/// Bounds the browser transport's queued actor frames and bytes before it refuses more.
-const REMOTE_INGRESS_FRAMES: usize = 128;
-const REMOTE_INGRESS_BYTES: usize = 32 * 1024 * 1024;
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -54,7 +50,7 @@ impl Resident {
                 })
             })));
         }
-        let (ingress, signals) = HostIngress::new(REMOTE_INGRESS_FRAMES, REMOTE_INGRESS_BYTES);
+        let (ingress, signals) = HostIngress::new();
         let driver = RemoteDriver::open(
             config,
             LaneStore::new(Arc::clone(store)),

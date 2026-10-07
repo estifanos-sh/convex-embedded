@@ -564,7 +564,7 @@ fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
     crate::task::block_on(async move {
         const FRAMES: usize = 16;
 
-        let (host, signals) = HostIngress::new(FRAMES, 1 << 20);
+        let (host, signals) = HostIngress::new();
         for _ in 0..FRAMES {
             assert!(
                 host.frame(r#"{"type":"Ping"}"#.to_owned()),

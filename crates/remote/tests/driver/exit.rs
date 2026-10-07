@@ -203,7 +203,7 @@ fn an_applied_settlement_settles_its_envelope_through_host_ingress() {
         ]);
         let store = test_store("remote-applied-settlement-fixture.db");
         storage::testkit::envelope_write(&store, mutation_id, 1, &envelope.to_string(), 1).unwrap();
-        let (ingress, signals) = HostIngress::new(16, 1 << 20);
+        let (ingress, signals) = HostIngress::new();
         let mut driver = test_driver(Arc::clone(&store), IngressTransport { signals });
         driver.session.connected = true;
         let handle = driver.handle();

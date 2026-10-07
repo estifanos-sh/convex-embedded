@@ -40,6 +40,9 @@ exclude_re = [
   # The bench's engine module exists only in the wasm32 build; no native test can call it, and the
   # Linear bench's `lsm-engine` subject judges it.
   'crates/lsm/src/wasm.rs:',
+  # The node crate's browser module (`web`) builds only for wasm32; no native test can open its
+  # resident, and the browser lanes judge it.
+  'crates/node/src/web/',
   # The OPFS file pool exists only in the browser build; no native test can open one, and the
   # browser lane's incompatible-store test judges it.
   'replace pool -> Result<Arc<dyn lsm::Io>, StorageError> with',
