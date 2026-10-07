@@ -1,0 +1,4 @@
+file = "packages/embedded/src/lib/base64.ts"
+rule = "lt-le"
+line = "for (let index = 0; index < BASE64.length; index++) DIGITS[BASE64.charCodeAt(index)] = index;"
+reason = "charCodeAt(64) is NaN, and a typed array ignores a write at a NaN index"

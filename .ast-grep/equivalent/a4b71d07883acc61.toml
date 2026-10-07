@@ -1,0 +1,5 @@
+file = "packages/embedded/src/lib/base64.ts"
+rule = "number-up"
+line = "const DIGITS = new Int8Array(128).fill(-1);"
+match = "1"
+reason = "a code that is no digit only has to read as negative, and -2 is as negative as -1"

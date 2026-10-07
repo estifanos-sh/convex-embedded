@@ -1,0 +1,4 @@
+file = "packages/embedded/src/storage/cache.ts"
+rule = "number-up"
+line = "return this.epochs.get(table) ?? 0;"
+reason = "a table's first epoch is only compared with later reads of the same default"

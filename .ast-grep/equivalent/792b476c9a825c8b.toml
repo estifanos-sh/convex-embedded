@@ -1,0 +1,4 @@
+file = "packages/embedded/src/storage/cache.ts"
+rule = "eq-ne"
+line = "return value === null ? \"z\" : \"p\";"
+reason = "swapping the null and placeholder tags maps keys one to one, so values still key apart"

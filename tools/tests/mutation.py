@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,7 +10,7 @@ import pytest
 from tool.core.budget import Lease
 from tool.core.dist import HELD as DIST
 from tool.core.dist import Dist
-from tool.core.error import FailureError
+from tool.core.error import FailureError, InvalidError
 from tool.core.output import Output
 from tool.core.shell import Shell
 from tool.core.tally import Tally
@@ -18,7 +19,7 @@ from tool.core.workspace import Workspace
 from tool.mutation.catalog import Catalog
 from tool.mutation.copy import Copy
 from tool.mutation.coverage import Coverage
-from tool.mutation.equivalents import Equivalents
+from tool.mutation.equivalents import Equivalence, Equivalents
 from tool.mutation.judge import Judge, Stage
 from tool.mutation.mutant import Mutant
 from tool.mutation.scope import Scope
@@ -130,17 +131,53 @@ def test_nested_expressions_starting_at_one_column_name_distinct_mutants(tmp_pat
     assert len({mutant.name for mutant in every}) == len(every)
 
 
+def _list(root: Path, entry: Equivalence, name: str | None = None) -> Path:
+    """Write `entry` as its own file under the equivalents directory, by default its own name."""
+    directory = root / Equivalents.PATH
+    directory.mkdir(parents=True, exist_ok=True)
+    match = "" if entry.match is None else f"match = {json.dumps(entry.match)}\n"
+    path = directory / (name or entry.name)
+    path.write_text(
+        f"file = {json.dumps(entry.file)}\nrule = {json.dumps(entry.rule)}\n"
+        f"line = {json.dumps(entry.line)}\n{match}reason = {json.dumps(entry.reason)}\n",
+    )
+    return path
+
+
+def test_lanes_listing_equivalents_write_disjoint_files_read_back_as_one_set(
+    tmp_path: Path,
+) -> None:
+    """Two lanes each listing mutants touch no file the other does, or the same file alike."""
+    workspace = Workspace(tmp_path)
+    ours = [Equivalence(SOURCE, "lt-le", f"line {index}", "ours") for index in range(3)]
+    theirs = [Equivalence(SOURCE, "lt-le", f"line {index}", "theirs") for index in range(2, 5)]
+    shared = Equivalence(OTHER, "ne-eq", "x", "both")
+    written = [_list(tmp_path, entry) for entry in [*ours, shared]]
+    paths = {entry.name for entry in [*theirs, shared]}
+    assert {path.name for path in written} & paths == {shared.name, ours[2].name}
+    for entry in theirs[1:]:
+        _list(tmp_path, entry)
+    assert {(e.line, e.reason) for e in Equivalents.open(workspace).entries} == {
+        *((e.line, e.reason) for e in ours),
+        ("line 3", "theirs"),
+        ("line 4", "theirs"),
+        ("x", "both"),
+    }
+
+
+def test_an_entry_in_a_file_its_identity_does_not_name_is_refused(tmp_path: Path) -> None:
+    _list(tmp_path, Equivalence(SOURCE, "lt-le", "a", "r"), name="elsewhere.toml")
+    with pytest.raises(InvalidError, match=r"elsewhere\.toml"):
+        Equivalents.open(Workspace(tmp_path))
+
+
 def test_a_listed_equivalent_is_named_by_its_line_text_wherever_the_line_moves(
     tmp_path: Path,
 ) -> None:
     workspace = _checkout(tmp_path, "const one = a < b;\nconst two = a < b && c < d;\n")
-    (tmp_path / Equivalents.PATH).write_text(
-        "[[equivalent]]\n"
-        f'file = "{SOURCE}"\n'
-        'rule = "lt-le"\n'
-        'line = "const two = a < b && c < d;"\n'
-        'match = "c < d"\n'
-        'reason = "c is never d"\n',
+    _list(
+        tmp_path,
+        Equivalence(SOURCE, "lt-le", "const two = a < b && c < d;", "c is never d", "c < d"),
     )
     equivalents = Equivalents.open(workspace)
     catalog = Catalog(workspace, Shell(tmp_path))
@@ -170,9 +207,7 @@ def test_a_listed_equivalent_is_named_by_its_line_text_wherever_the_line_moves(
 
 def test_an_entry_naming_no_mutant_is_said(tmp_path: Path) -> None:
     workspace = _checkout(tmp_path, "const one = a < b;\n")
-    (tmp_path / Equivalents.PATH).write_text(
-        f'[[equivalent]]\nfile = "{SOURCE}"\nrule = "lt-le"\nline = "gone"\nreason = "r"\n',
-    )
+    _list(tmp_path, Equivalence(SOURCE, "lt-le", "gone", "r"))
     said = tmp_path / "said.log"
     typescript = Typescript(workspace, Shell(tmp_path, log=said), Output())
     every = Catalog(workspace, Shell(tmp_path)).list(Scope.whole([SOURCE]))

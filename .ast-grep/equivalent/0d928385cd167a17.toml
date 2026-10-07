@@ -1,0 +1,4 @@
+file = "packages/embedded/src/storage/cache.ts"
+rule = "ternary-then"
+line = "...(window ? { window } : {}),"
+reason = "an entry holding `window: undefined` reads as one with no window everywhere it is read"

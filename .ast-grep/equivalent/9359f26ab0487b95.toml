@@ -1,0 +1,4 @@
+file = "packages/embedded/src/runtime/watch.ts"
+rule = "false-true"
+line = "pending = false;"
+reason = "a watcher marked pending is only run again on a move between connected and offline, and a run answers what it reads whatever made it run"

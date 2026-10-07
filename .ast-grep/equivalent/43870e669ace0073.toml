@@ -1,0 +1,4 @@
+file = "packages/embedded/src/storage/cache.ts"
+rule = "number-up"
+line = "private cleared = 0;"
+reason = "a slot is stale exactly when its clear count differs from the cache's; the count's start is never read otherwise"
