@@ -238,67 +238,6 @@ describe("merge maintenance", () => {
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
   });
 
-  test("bounds the revision lineage walk instead of scanning every ancestor", async () => {
-    const base = {
-      groupId: "group:1",
-      table: "documents",
-      rowId: "documents:1",
-      origin: "savepoint",
-      deleted: false,
-    };
-    const length = 600;
-    const chain = Array.from({ length }, (_, index) => ({
-      ...base,
-      _id: `revisions:chain:${index}`,
-      revId: `chain:${index}`,
-      status: "retained",
-      createdAt: index + 3,
-      ...(index + 1 < length ? { parentRevId: `chain:${index + 1}` } : {}),
-    }));
-    const store = database({
-      revisions: [
-        { ...base, _id: "revisions:1", revId: "revision:1", status: "retained", createdAt: 1 },
-        {
-          ...base,
-          _id: "revisions:2",
-          revId: "revision:2",
-          status: "active",
-          createdAt: 2,
-          parentRevId: "chain:0",
-        },
-        ...chain,
-      ],
-    });
-    let walked = 0;
-    const db = {
-      ...store.db,
-      query: (table: string) => {
-        const query = store.db.query(table);
-        return {
-          withIndex: (index: string, range?: (q: unknown) => unknown) => {
-            if (table === "revisions" && index === "by_revid") walked += 1;
-            return query.withIndex(index, range);
-          },
-        };
-      },
-    };
-
-    // The bounded walk cannot prove the prior lineage misses this revision, so restore keeps the
-    // revision's own parent rather than recording an edge that could close a cycle.
-    const restored = await fn.invoke(
-      revisionRestore,
-      { db, scheduler },
-      { table: "documents", rowId: "documents:1", revId: "revision:1" },
-    );
-    // One read for the revision itself plus at most MAX_LINEAGE ancestors.
-    expect(walked).toBeLessThanOrEqual(257);
-    expect(restored).toMatchObject({
-      revId: "revision:1",
-      status: "active",
-      parentRevId: undefined,
-    });
-  });
-
   test("a direct hosted delete detaches the row's fields through the detach mutation", async () => {
     const field = {
       _id: "field:1",

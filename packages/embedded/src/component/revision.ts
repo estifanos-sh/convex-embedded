@@ -19,8 +19,6 @@ type Where = { table: string; rowId: string };
  */
 export type Holder = "component" | "replica";
 
-const MAX_LINEAGE = 256;
-
 // By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
 // a replica runs this module in the browser.
 const FAN = Reference.make<typeof internal.rows.fan>("rows:fan");
@@ -144,10 +142,9 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         await this.ctx.db.patch("revisions", row._id, { status: "retained" });
         prior = row;
       }
-    const parentRevId =
-      prior && (await this.#lineage(prior.parentRevId, target.revId)) === "unreached"
-        ? prior.revId
-        : target.parentRevId;
+    // An edge only ever points to an older revision, so the lineage never closes a cycle and no
+    // restore walks it to prove so.
+    const parentRevId = prior && Revisions.#older(prior, target) ? prior.revId : target.parentRevId;
     await this.ctx.db.patch("revisions", target._id, { status: "active", parentRevId });
     await this.#changed(table, rowId);
     return Revisions.#value({ ...target, status: "active", parentRevId });
@@ -203,24 +200,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     };
   }
 
-  async #lineage(
-    parentRevId: string | undefined,
-    targetRevId: string,
-  ): Promise<"reaches" | "unreached" | "unknown"> {
-    const seen = new Set<string>();
-    let cursor = parentRevId;
-    while (cursor !== undefined && !seen.has(cursor)) {
-      const revId = cursor;
-      if (revId === targetRevId) return "reaches";
-      if (seen.size >= MAX_LINEAGE) return "unknown";
-      seen.add(revId);
-      const row = await this.ctx.db
-        .query("revisions")
-        .withIndex("by_revid", (q) => q.eq("revId", revId))
-        .unique();
-      cursor = row?.parentRevId;
-    }
-    return "unreached";
+  static #older(a: Revision, b: Revision): boolean {
+    return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.revId < b.revId);
   }
 
   /**
