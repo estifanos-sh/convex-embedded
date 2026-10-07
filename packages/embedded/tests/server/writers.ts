@@ -4,7 +4,8 @@ import { api } from "../../src/component/_generated/api";
 import { Editor } from "../../src/merge/editor";
 
 import { bytesHash } from "../../src/lib/hash";
-import { Clock, MAX_CHANGES } from "../../src/merge/clock";
+import { Admission } from "../../src/component/merge/admission";
+import { Clock, ClockTrie, MAX_CHANGES } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
@@ -233,4 +234,24 @@ test("a writer past a witness's change bound is refused limitExceeded, on a devi
   await expect(
     past.host.edit(at, "doc", async (editor) => editor.assign({ key: "k", value: 1 })),
   ).rejects.toMatchObject({ data: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" } });
+});
+
+/**
+ * Every clock branch a judgement or a witness opens is loaded a level at a time before it runs, so
+ * neither runs again for a branch it found missing: admitting the widest witness judges its push
+ * once, and a hosted edit at the bound reads each base it weighs once.
+ */
+test("admission and a hosted witness run once over branches loaded beforehand", async () => {
+  const { host, devices } = await antichain(MAX_CHANGES);
+  const judged = vi.spyOn(Admission.prototype, "judge");
+  expect((await host.push([await devices.author(actor(MAX_CHANGES), 0n)])).result.outcome).toBe(
+    "applied",
+  );
+  expect(judged).toHaveBeenCalledTimes(1);
+  judged.mockRestore();
+  const bound = await antichain(MAX_CHANGES + 1);
+  const weighed = vi.spyOn(ClockTrie.prototype, "changes");
+  await bound.host.edit(at, "doc", async (editor) => editor.assign({ key: "k", value: 1 }));
+  expect(weighed).toHaveBeenCalledTimes(1);
+  weighed.mockRestore();
 });

@@ -154,10 +154,6 @@ export class Rows implements History {
       const actors = witness.changes.map(({ actor }) => actor);
       if (witness.base !== null) actors.push(witness.base.subarray(0, 16));
       await nodes.walks(trie, actors);
-      for (const id of witness.named) {
-        const cut = cuts.get(id);
-        if (cut instanceof Context) await nodes.comparison(cut.trie(), trie);
-      }
     }
     return cuts;
   }

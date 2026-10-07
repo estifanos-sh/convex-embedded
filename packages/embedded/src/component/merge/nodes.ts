@@ -14,9 +14,6 @@ import { Unanswerable } from "./history.js";
 
 type Field = Doc<"fields">;
 
-/** At most this many rounds of loading what a walk found unloaded before the reader gives up. */
-const ROUNDS = 256;
-
 /**
  * A field's stored clock nodes: every branch of every context a placed group stood on, filed
  * under its hash, so a context is read back by its root's summary and opened as far as a walk goes.
@@ -55,32 +52,17 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
 
   /** Load, a level at a time, the branches walks to each of `actors` through `trie` open. */
   async walks(trie: ClockTrie, actors: readonly Uint8Array[]): Promise<void> {
-    for (let round = 0; round < ROUNDS; round += 1) {
-      const keys = trie.unloaded(actors);
-      if (keys.length === 0) return;
-      await this.load(keys);
-    }
-    throw new Unanswerable();
+    await this.#levels(() => trie.unloaded(actors));
   }
 
   /** Load every branch of `trie`, a level at a time: what shipping it whole reads. */
   async whole(trie: ClockTrie): Promise<void> {
-    for (let round = 0; round < ROUNDS; round += 1) {
-      const keys = trie.unloadedWhole();
-      if (keys.length === 0) return;
-      await this.load(keys);
-    }
-    throw new Unanswerable();
+    await this.#levels(() => trie.unloadedWhole());
   }
 
-  /** Load, a level at a time, the branches comparing `trie` with `other` opens. */
-  async comparison(trie: ClockTrie, other: ClockTrie): Promise<void> {
-    for (let round = 0; round < ROUNDS; round += 1) {
-      const keys = trie.unloadedAgainst(other);
-      if (keys.length === 0) return;
-      await this.load(keys);
-    }
-    throw new Unanswerable();
+  /** Load what `unloaded` names until it names nothing: a level of branches each round. */
+  async #levels(unloaded: () => readonly string[]): Promise<void> {
+    for (let keys = unloaded(); keys.length > 0; keys = unloaded()) await this.load(keys);
   }
 
   /**
@@ -88,7 +70,7 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
    * again: a fallback for what the level walks did not foresee.
    */
   async run<T>(read: () => T): Promise<T> {
-    for (let round = 0; round < ROUNDS; round += 1) {
+    for (;;) {
       try {
         return read();
       } catch (error) {
@@ -96,12 +78,11 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
         await this.load(error.keys);
       }
     }
-    throw new Unanswerable();
   }
 
   /** {@link run} for a read that is itself asynchronous. */
   async settle<T>(read: () => Promise<T>): Promise<T> {
-    for (let round = 0; round < ROUNDS; round += 1) {
+    for (;;) {
       try {
         return await read();
       } catch (error) {
@@ -109,7 +90,6 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
         await this.load(error.keys);
       }
     }
-    throw new Unanswerable();
   }
 
   /**
@@ -127,11 +107,7 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
       if (leaf === undefined) continue;
       const base = await this.#base(leaf);
       if (base === undefined) continue;
-      for (let round = 0; round < ROUNDS; round += 1) {
-        const keys = current.unloadedChanges(base);
-        if (keys.length === 0) break;
-        await this.load(keys);
-      }
+      await this.#levels(() => current.unloadedChanges(base));
       const changes = await this.run(() => current.changes(base, limit));
       if (changes === undefined || (best !== undefined && changes.length >= limit)) continue;
       limit = changes.length;

@@ -615,41 +615,6 @@ export class ClockTrie {
   }
 
   /**
-   * The keys of the branches comparing this trie with `other` would open next — where their hashes
-   * differ — and either store does not hold.
-   */
-  unloadedAgainst(other: ClockTrie): string[] {
-    const keys = new Set<string>();
-    const pending: [Node | null, Node | null][] = [[this.#root, other.#root]];
-    const opened = (node: Node, paths: Paths): Node | undefined => {
-      if (node.body || paths.has(hex(node.hash))) return paths.open(node);
-      keys.add(hex(node.hash));
-      return undefined;
-    };
-    for (let pair = pending.pop(); pair !== undefined; pair = pending.pop()) {
-      const [mine, theirs] = pair;
-      if (mine === null || theirs === null || compareBytes(mine.hash, theirs.hash) === 0) continue;
-      if (mine.sole !== undefined) {
-        for (const key of new ClockTrie(theirs, other.#paths).unloaded([mine.sole.actor])) {
-          keys.add(key);
-        }
-        continue;
-      }
-      if (theirs.sole !== undefined) continue;
-      const own = opened(mine, this.#paths);
-      const their = opened(theirs, other.#paths);
-      if (own === undefined || their === undefined) continue;
-      if (own.at === their.at) {
-        pending.push([own.left, their.left], [own.right, their.right]);
-      } else if (own.at > their.at) {
-        pending.push([own, bit(own.actor, their.at) === 0 ? their.left : their.right]);
-      } else {
-        pending.push([bit(their.actor, own.at) === 0 ? own.left : own.right, their]);
-      }
-    }
-    return [...keys];
-  }
-  /**
    * The branches {@link changes} against `base` opens that are not loaded, on either side: a walk
    * after loading what a round of this names, and again, opens nothing unloaded.
    */
