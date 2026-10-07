@@ -1,3 +1,5 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { nextUpdate, settled, until } from "../testkit/runtime";
 import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
 import {
@@ -27,6 +29,7 @@ import { at, pluck, text } from "../testkit/value";
 import { hashValue as resultCacheKey } from "../../src/lib/hash";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
+import { settings } from "../testkit/merge/history";
 import { embedded } from "../testkit/schema";
 
 const appSchema = defineSchema({
@@ -597,6 +600,40 @@ describe("retained-result cache read path", () => {
     expect(updates).toEqual([[]]);
     off();
   });
+
+  /**
+   * Law: a watch answers from one source. While connected, a deployment's copy the store cannot
+   * read back (it names a row the pull never localized) is no answer, and the device's own run
+   * never stands in for it: the watch loads until a copy it can read lands, then answers that;
+   * offline, it answers from the store; and no answer is reported as the deployment's copy.
+   */
+  test("an unreadable copy loads a connected watch until a readable one lands, and offline answers the store", async () => {
+    await hegel.testAsync(async (tc) => {
+      const connected = tc.draw(gs.booleans());
+      const store = new CacheStore();
+      const spans: Span[] = [];
+      const r = runner(store, spans);
+      const { key, off, updates } = await watchChannel(store, r, "cache:list");
+      try {
+        if (connected) await settled(r.trace, () => r.remote?.connected?.(true));
+        const gone = [{ _id: hostedIdNamed("Gone"), channel: "live", title: "s" }];
+        await store.result.write(makeEntry(key, gone, [], [member(hostedIdNamed("Gone"))]));
+        await repeatResultPull(r, key, tc.draw(gs.integers({ minValue: 1, maxValue: 3 })));
+        expect(updates.at(-1), JSON.stringify({ connected })).toEqual(connected ? undefined : []);
+        // Nothing was answered from the deployment's copy, so no cache answer is reported.
+        expect(
+          spans.filter(
+            (span) => span.name === "store.commit" && span.attributes.source === "cache",
+          ),
+        ).toEqual([]);
+        await store.result.write(makeEntry(key, []));
+        await repeatResultPull(r, key, 1);
+        expect(updates.at(-1), JSON.stringify({ connected })).toEqual([]);
+      } finally {
+        off();
+      }
+    }, settings(8));
+  }, 120_000);
 
   test("a projected page names the table, the id, and the position it could not resolve", async () => {
     const probe = await inlineIdProbe();

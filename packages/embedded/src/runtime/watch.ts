@@ -711,12 +711,14 @@ export class Watch {
         : { value: ended, cache: true, complete: true };
     } catch (error) {
       if (error instanceof UnattributableIdError) return { value, cache: false, complete: true };
-      if (!watcher.report(entry)) return { value, cache: false, complete: true };
-      core.trace.close(
-        core.trace.open("cache.serve", {}),
-        `EMBEDDED_DESYNC: ${errorMessage(error)}`,
-      );
-      return { value, cache: false, complete: true };
+      // The deployment's copy cannot be read back over what the store holds: the device's own
+      // run is no stand-in for it, so a connected watch loads until a copy it can read lands.
+      if (watcher.report(entry))
+        core.trace.close(
+          core.trace.open("cache.serve", {}),
+          `EMBEDDED_DESYNC: ${errorMessage(error)}`,
+        );
+      return { value, cache: false, complete: false };
     }
   }
 
