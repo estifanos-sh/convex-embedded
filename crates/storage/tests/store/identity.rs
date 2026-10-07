@@ -134,7 +134,7 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
             &store,
             doc_writes(vec![issue(&store, id, "offline", "open")]),
         );
-        store.wal().write().unwrap();
+        store.maintenance().drain().unwrap();
     }
 
     let reopened =

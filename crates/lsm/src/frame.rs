@@ -12,9 +12,6 @@ const WRITE: u8 = 1;
 const DELETE: u8 = 2;
 const RANGE: u8 = 3;
 
-/// A key and its value, or `None` for its deletion.
-pub(crate) type Entry = (Vec<u8>, Option<Vec<u8>>);
-
 /// One operation of a commit, applied in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Op {

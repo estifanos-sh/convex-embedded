@@ -96,6 +96,19 @@ impl Maintenance<'_> {
         Ok(true)
     }
 
+    /// Runs steps, each its own store job, until nothing is left to fold or merge, folding the
+    /// log however small: the store an idle host's steps reach once its log is worth folding, for
+    /// a test that needs it now.
+    #[cfg(feature = "testkit")]
+    pub fn drain(&self) -> Result<(), StorageError> {
+        loop {
+            let step = self.step(self.wake(MaintenanceWake::Idle)?.max(1))?;
+            if step.frames == 0 && step.remaining == 0 {
+                return Ok(());
+            }
+        }
+    }
+
     /// The last commit's wake, taken once and lock-free, for a host whose commit returns only its
     /// sequence.
     #[must_use]

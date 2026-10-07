@@ -113,7 +113,7 @@ impl Run {
                         .expect("fence");
                 }
                 7 => {
-                    store.wal().write().expect("checkpoint");
+                    store.maintenance().drain().expect("drain");
                     fenced = states.len() - 1;
                     leader = written;
                 }

@@ -21,7 +21,7 @@ use crate::cache::Cache;
 use crate::checksum::Checksum;
 use crate::codec::Codec;
 use crate::filter::{self, Filter};
-use crate::frame::{length, take, varint, Entry, Item, Source};
+use crate::frame::{length, take, varint, Item, Source};
 use crate::pages::Pages;
 use crate::range::Ranges;
 use crate::{Error, File, Io};
@@ -661,40 +661,6 @@ struct Place {
 impl Segment {
     pub(crate) fn name(base: &str, id: u64) -> String {
         format!("{base}.segment.{id}")
-    }
-
-    /// Writes `entries`, which are sorted and unique by key, over `ranges`, and syncs the file
-    /// before returning. A write that fails deletes what it wrote, so it holds no pool slot.
-    pub(crate) fn write(
-        io: &dyn Io,
-        base: &str,
-        id: u64,
-        cache: &Arc<Cache>,
-        entries: &mut dyn Iterator<Item = Result<Entry, Error>>,
-        ranges: &Ranges,
-    ) -> Result<Self, Error> {
-        let written = Self::build(io, base, id, cache, entries, ranges);
-        if written.is_err() {
-            io.delete(&Self::name(base, id)).ok();
-        }
-        written
-    }
-
-    fn build(
-        io: &dyn Io,
-        base: &str,
-        id: u64,
-        cache: &Arc<Cache>,
-        entries: &mut dyn Iterator<Item = Result<Entry, Error>>,
-        ranges: &Ranges,
-    ) -> Result<Self, Error> {
-        let mut builder = Builder::open(io, base, id)?;
-        for entry in entries {
-            let (key, value) = entry?;
-            builder.push(&key, value.as_deref())?;
-        }
-        builder.seal(ranges, usize::MAX)?;
-        builder.finish(cache)
     }
 
     pub(crate) fn open(

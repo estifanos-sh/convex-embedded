@@ -124,7 +124,7 @@ fn scenario_boot_reopen_existing_store() {
         let store = EmbeddedStore::open(path_str, "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         seed_merge_docs(&store, 100);
-        store.wal().write().unwrap();
+        store.maintenance().drain().unwrap();
     }
     let (net, peak, store) = measure(|| {
         let store = EmbeddedStore::open(path_str, "", "").unwrap();
@@ -243,7 +243,7 @@ fn reopening_a_store_leaves_the_heap_where_it_was() {
         let store = EmbeddedStore::open(path, "", "").unwrap();
         store.setup(&vals_schema()).unwrap();
         seed_plain_rows(&store, 50);
-        store.wal().write().unwrap();
+        store.maintenance().drain().unwrap();
         store.close().unwrap();
     };
     for _ in 0..2 {
@@ -277,11 +277,11 @@ fn a_checkpoint_leaves_the_heap_where_it_was() {
     store.setup(&vals_schema()).unwrap();
     for _ in 0..2 {
         seed_plain_rows(&store, 50);
-        store.wal().write().unwrap();
+        store.maintenance().drain().unwrap();
     }
     let (usage, ()) = HEAP.measure(|| {
         for _ in 0..8 {
-            store.wal().write().unwrap();
+            store.maintenance().drain().unwrap();
         }
     });
     eprintln!(

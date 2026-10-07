@@ -1,9 +1,9 @@
-//! A checkpoint costs the data it folds and merges, and a bounded step costs its budget: the whole
-//! checkpoint grows no faster than the rows, and the largest step spends the same however many
-//! rows there are, whatever segment it seals or index it grows.
+//! A checkpoint costs the data it folds and merges, and a bounded step costs its budget: draining
+//! the whole checkpoint grows no faster than the rows, and the largest step spends the same however
+//! many rows there are, whatever segment it seals or index it grows.
 //!
 //! Seeding is deterministic: the rows fold into one segment, then a rewrite of every row lands in
-//! the log, so the measured checkpoint folds that log and merges it with the segment at every
+//! the log, so the measured drain folds that log and merges it with the segment at every
 //! scale. The cache is small, so it fills at both scales: its index grows to the cache's bound,
 //! never to the store's, from the smallest store drawn.
 //! The files are on disk: an in-memory file's growth would be the test's allocation, not the
@@ -75,19 +75,19 @@ impl Workload {
         };
         let engine = Engine::open_with(dir.io(), "store", options).expect("open");
         self.rows(&engine, count, 0);
-        engine.checkpoint().expect("seed");
+        engine.maintenance().drain().expect("seed");
         self.rows(&engine, count, 1);
         engine
     }
 }
 
-/// What a whole checkpoint allocates and its fold and merge work, and the bytes the largest step
+/// What draining a whole checkpoint allocates and its fold and merge work, and the bytes the largest step
 /// of the same checkpoint in steps allocates.
 fn spent(workload: &Workload, shape: &Shape) -> Work {
     let count = u32::try_from(shape.get("rows")).expect("rows");
     let dir = Dir::new();
     let engine = workload.seeded(&dir, count);
-    let (whole, ()) = HEAP.measure(|| engine.checkpoint().expect("checkpoint"));
+    let (whole, ()) = HEAP.measure(|| engine.maintenance().drain().expect("drain"));
     drop(engine);
     let dir = Dir::new();
     let engine = workload.seeded(&dir, count);

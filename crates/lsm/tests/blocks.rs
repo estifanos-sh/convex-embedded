@@ -52,7 +52,7 @@ fn every_value_reads_back_from_its_segment_blocks_after_a_reopen() {
                 batch.write(key, value);
             }
             engine.commit(batch, false).expect("commit");
-            engine.checkpoint().expect("checkpoint");
+            engine.maintenance().drain().expect("drain");
         }
         engine.close().expect("close");
         drop(engine);
@@ -100,7 +100,7 @@ fn a_block_compresses_when_that_pays_and_is_stored_whole_otherwise() {
             batch.write(format!("row{row:04}").into_bytes(), value);
         }
         engine.commit(batch, false).expect("commit");
-        engine.checkpoint().expect("checkpoint");
+        engine.maintenance().drain().expect("drain");
         let stored = engine.stored().expect("stored");
         eprintln!(
             "BLOCKS {name}: {written} value bytes, {} bytes of entries in {} blocks of {} bytes",

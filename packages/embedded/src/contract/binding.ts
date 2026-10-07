@@ -470,7 +470,6 @@ export const BINDING_DECLARATION = {
     "merge.fieldWriter": { args: { request: "AuthorRequest" }, returns: "FieldWriter" },
     "ledger.delete": { args: { upToSeq: "i64" }, returns: "LedgerDelete" },
     "wal.fenceWrite": {},
-    "wal.write": {},
     "maintenance.wake": { args: { reason: "MaintenanceWake" }, returns: "u32" },
     "maintenance.step": { args: { frames: "u32" }, returns: "MaintenanceStep" },
     "maintenance.due": { mode: "sync", returns: "u32" },

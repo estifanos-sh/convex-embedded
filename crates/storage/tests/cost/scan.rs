@@ -132,7 +132,7 @@ fn a_default_order_page_costs_the_page_not_the_table_as_it_scales() {
 fn a_device_page_reads_no_projection_versions() {
     let store = seeded_with(1_000, minted);
     let resident = page_steps(&store, PAGE);
-    store.wal().write().expect("checkpoint");
+    store.maintenance().drain().expect("drain");
     let folded = page_steps(&store, PAGE);
     println!(
         "cost matrix: device page of {PAGE} work memtable first={} resumed={}, \

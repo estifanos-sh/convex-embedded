@@ -127,7 +127,7 @@ fn reset(rows: usize, width: usize, checkpointed: bool) -> Reset {
                 .expect("seed");
         }
         if checkpointed {
-            store.wal().write().expect("checkpoint");
+            store.maintenance().drain().expect("drain");
         }
     }
     // The owner lease is the path's lock, held across the delete, not the store's content.

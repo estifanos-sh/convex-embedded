@@ -14,9 +14,4 @@ impl Wal<'_> {
             txn.driver.wal_fence_write()
         })
     }
-
-    /// Folds the log and runs every merge that calls for, as one store job.
-    pub fn write(&self) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.driver.checkpoint())
-    }
 }

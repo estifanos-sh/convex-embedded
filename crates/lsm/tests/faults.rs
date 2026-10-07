@@ -46,12 +46,13 @@ fn a_commit_answers_committed_when_the_fold_it_triggers_fails() {
         Some(MIB)
     );
     assert!(
-        engine.checkpoint().is_err(),
+        engine.maintenance().drain().is_err(),
         "the fold's failure never surfaced"
     );
     io.heal();
     engine
-        .checkpoint()
+        .maintenance()
+        .drain()
         .expect("a fold once writes succeed again");
     assert_eq!(engine.backlog().expect("backlog"), 0);
     drop(engine);
@@ -219,7 +220,7 @@ fn files_a_crash_left_between_a_publish_and_its_deletes_are_collected_at_open() 
         batch.write(vec![b'k', round], vec![round; 64]);
         engine.commit(batch, true).expect("commit");
         assert_eq!(
-            engine.checkpoint().is_err(),
+            engine.maintenance().drain().is_err(),
             crash,
             "a fold whose deletes fail reported success, or one whose deletes succeeded failed"
         );
@@ -234,7 +235,10 @@ fn files_a_crash_left_between_a_publish_and_its_deletes_are_collected_at_open() 
     let mut batch = Batch::new();
     batch.write(b"later".to_vec(), b"work".to_vec());
     engine.commit(batch, true).expect("later commit");
-    engine.checkpoint().expect("a later fold finds a free slot");
+    engine
+        .maintenance()
+        .drain()
+        .expect("a later fold finds a free slot");
     assert_eq!(keys(&engine), 21);
 }
 
@@ -251,7 +255,7 @@ fn a_pool_slot_holding_zeros_where_its_header_should_be_is_free() {
     let mut batch = Batch::new();
     batch.write(b"k".to_vec(), b"v".to_vec());
     engine.commit(batch, true).expect("commit");
-    engine.checkpoint().expect("checkpoint");
+    engine.maintenance().drain().expect("drain");
 }
 
 type Model = Vec<(Vec<u8>, Vec<u8>)>;
@@ -270,7 +274,7 @@ fn primed(io: &Arc<MemoryIo>) -> (Engine, Model) {
     };
     for round in 0..2 {
         put(&engine, round, 64 * 1024);
-        engine.checkpoint().expect("segment");
+        engine.maintenance().drain().expect("segment");
     }
     for index in 2..9 {
         put(&engine, index, MIB);
@@ -307,7 +311,10 @@ fn a_full_disk_at_any_write_of_a_fold_and_merge_leaves_the_commit_and_the_store_
             "after {spare} writes the store reads wrong"
         );
         io.heal();
-        engine.checkpoint().expect("a fold once space frees");
+        engine
+            .maintenance()
+            .drain()
+            .expect("a fold once space frees");
         assert_eq!(all(&engine), model);
         drop(engine);
         let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
@@ -402,7 +409,7 @@ fn repeated_failed_folds_never_exhaust_the_pool() {
         engine.commit(batch, true).expect("commit");
         failing.store(true, Ordering::Relaxed);
         assert!(
-            engine.checkpoint().is_err(),
+            engine.maintenance().drain().is_err(),
             "round {round}: the fold succeeded"
         );
         failing.store(false, Ordering::Relaxed);
@@ -414,6 +421,9 @@ fn repeated_failed_folds_never_exhaust_the_pool() {
         kept.sort();
         assert_eq!(held, kept, "round {round}: a failed fold kept a slot");
     }
-    engine.checkpoint().expect("a fold once writes succeed");
+    engine
+        .maintenance()
+        .drain()
+        .expect("a fold once writes succeed");
     assert_eq!(keys(&engine), 40);
 }

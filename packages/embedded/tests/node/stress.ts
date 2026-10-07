@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { identityRowPartitions } from "../testkit/stress.ts";
+import { drain } from "../testkit/drain.ts";
 
 process.env.CONVEX_EMBEDDED_NATIVE = new URL(
   `../../dist/native/${nativeTarget()}/convex-embedded.node`,
@@ -69,7 +70,7 @@ async function measure(rows: number): Promise<unknown> {
         );
       }
     }
-    await seeded.wal.write();
+    await drain(seeded);
   } finally {
     await seeded.close();
   }
@@ -81,7 +82,7 @@ async function measure(rows: number): Promise<unknown> {
   const cold = await candidate(coldStore, target);
   const coldMs = performance.now() - coldStarted;
   const count = await partitionRows(coldStore, rows);
-  await coldStore.wal.write();
+  await drain(coldStore);
   await coldStore.close();
   if (count !== rows || !cold.required || cold.resumed) {
     throw new Error(`invalid cold candidate result: ${JSON.stringify({ cold, count, rows })}`);
@@ -91,7 +92,7 @@ async function measure(rows: number): Promise<unknown> {
     const cycleStore = await raw(path);
     const cycle = await candidate(cycleStore, cycleTarget);
     const cycleRows = await partitionRows(cycleStore, rows);
-    await cycleStore.wal.write();
+    await drain(cycleStore);
     await cycleStore.close();
     if (!cycle.required || cycleRows !== rows) {
       throw new Error(
@@ -107,7 +108,7 @@ async function measure(rows: number): Promise<unknown> {
   const warm = await candidate(warmStore, target);
   const warmMs = performance.now() - warmStarted;
   const warmCount = await partitionRows(warmStore, rows);
-  await warmStore.wal.write();
+  await drain(warmStore);
   await warmStore.close();
   if (warmCount !== rows || warm.required || warm.resumed) {
     throw new Error(`invalid warm candidate result: ${JSON.stringify({ rows, warm, warmCount })}`);

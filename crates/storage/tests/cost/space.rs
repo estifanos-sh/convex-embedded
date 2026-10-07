@@ -120,7 +120,7 @@ fn a_one_field_update_appends_about_its_row() {
     let store = EmbeddedStore::open(path.to_str().expect("utf-8"), "", "").expect("open");
     store.setup(&schema()).expect("setup");
     load(&store, 1_000);
-    store.wal().write().expect("checkpoint");
+    store.maintenance().drain().expect("drain");
     let mut random = Random(7);
     let mut data = issue(&mut random, 500);
     data["title"] = serde_json::json!("an updated title");

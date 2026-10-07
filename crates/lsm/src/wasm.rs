@@ -6,7 +6,7 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::frame::take;
-use crate::{Batch, Engine, Error, File, Order, PoolIo};
+use crate::{Batch, Engine, Error, File, Next, Order, PoolIo, Wake};
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -282,8 +282,14 @@ pub(crate) extern "C" fn lsm_flush() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn lsm_checkpoint() -> i32 {
-    with(|engine, _| engine.checkpoint())
+pub(crate) extern "C" fn lsm_idle() -> i32 {
+    with(|engine, _| {
+        let maintenance = engine.maintenance();
+        while let Next::Step { budget } = maintenance.wake(Wake::Idle)? {
+            maintenance.step(budget)?;
+        }
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]

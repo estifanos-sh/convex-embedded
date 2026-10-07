@@ -98,7 +98,7 @@ fn first_page(shape: &Shape) -> Work {
     for index in 0..blocks {
         block(&store, index);
     }
-    store.wal().write().expect("checkpoint");
+    store.maintenance().drain().expect("drain");
     drop(store);
 
     let store = EmbeddedStore::open(&path, "", "").expect("reopen");

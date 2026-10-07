@@ -136,12 +136,6 @@ impl Driver {
         self.generation.store(generation, Ordering::Release);
     }
 
-    /// Folds the engine's log into a segment and runs every merge that calls for, whole.
-    pub(crate) fn checkpoint(&self) -> Result<(), StorageError> {
-        self.live()?;
-        self.engine.checkpoint().map_err(|error| self.failed(error))
-    }
-
     /// Asks the engine's maintenance machine whether the host should run a step: the step's
     /// budget in frames, or nothing.
     pub(crate) fn wake(&self, wake: lsm::Wake) -> Result<Option<u64>, StorageError> {

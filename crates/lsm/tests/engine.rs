@@ -1,4 +1,4 @@
-//! Law: whatever history of commits, fences, checkpoints, steps, ingests and reopens the engine
+//! Law: whatever history of commits, fences, drains, steps and reopens the engine
 //! runs, over any options and files, every read path answers what the committed writes, deletes
 //! and range deletions leave, in key order: a point read, a batched read, and a scan with any
 //! bounds, order and limit, before and after every reopen.

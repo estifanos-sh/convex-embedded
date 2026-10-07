@@ -113,7 +113,7 @@ fn reopened(shape: &Shape) -> Work {
         .read("issues", &server_id(rows / 2))
         .expect("mapping read")
         .expect("pulled row is mapped");
-    store.wal().write().expect("checkpoint");
+    store.maintenance().drain().expect("drain");
     drop(store);
 
     let (engine, ()) = HEAP.measure(|| storage::testkit::engine_open(&path).expect("engine open"));

@@ -138,7 +138,7 @@ fn a_transaction_reads_its_writes_and_commits_or_abandons_them_whole() {
                 Step::Checkpoint => {
                     drop(transaction);
                     staged = committed.clone();
-                    engine.checkpoint().expect("checkpoint");
+                    engine.maintenance().drain().expect("drain");
                     transaction = engine.transaction();
                 }
             }

@@ -1,9 +1,9 @@
 //! A log-structured key-value engine.
 //!
-//! A commit appends one checksummed frame to the log; a durable commit or `flush` syncs it. A
-//! checkpoint writes the memtable (and, past a fan-in, every segment) into a new immutable sorted
-//! segment, syncs it, publishes a manifest naming it and a fresh log, syncs that, and only then
-//! deletes what the old manifest named. Recovery reads the newest valid manifest slot and replays
+//! A commit appends one checksummed frame to the log; a durable commit or `flush` syncs it.
+//! Maintenance folds the memtable, in bounded steps, into a new immutable sorted segment (and,
+//! past a fan-in, merges segments), syncs it, publishes a manifest naming it and a fresh log,
+//! syncs that, and only then deletes what the old manifest named. Recovery reads the newest valid manifest slot and replays
 //! the checksum-valid prefix of its log.
 
 #![feature(optimize_attribute, vec_push_within_capacity)]

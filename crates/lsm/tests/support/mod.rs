@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use hegel::generators as gs;
 use hegel::{tuples, TestCase};
-use lsm::{Batch, Engine, FsIo, Io, MemoryIo, Options, Order, PoolIo, Row};
+use lsm::{Batch, Engine, FsIo, Io, MemoryIo, Options, Order, PoolIo};
 
 pub(crate) type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -75,15 +75,14 @@ impl Op {
 pub(crate) enum Step {
     Commit { ops: Vec<Op>, durable: bool },
     Flush,
-    Checkpoint,
+    Drain,
     Slice(usize),
-    Ingest(Vec<Row>),
     Reopen { close: bool },
 }
 
 impl Step {
     fn decode((kind, a, ops): (u8, u8, Vec<(u8, u8, u8)>)) -> Self {
-        match kind % 16 {
+        match kind % 15 {
             0..=8 => Self::Commit {
                 ops: ops.into_iter().map(Op::decode).collect(),
                 durable: false,
@@ -93,15 +92,8 @@ impl Step {
                 durable: true,
             },
             11 => Self::Flush,
-            12 => Self::Checkpoint,
+            12 => Self::Drain,
             13 => Self::Slice(256 << (a % 8)),
-            14 => Self::Ingest(
-                ops.into_iter()
-                    .map(|(_, at, size)| (key(at), vec![at; usize::from(size) * 2]))
-                    .collect::<Model>()
-                    .into_iter()
-                    .collect(),
-            ),
             _ => Self::Reopen { close: a % 2 == 0 },
         }
     }
@@ -110,7 +102,7 @@ impl Step {
     pub(crate) fn fences(&self) -> bool {
         match self {
             Self::Commit { durable, .. } => *durable,
-            Self::Flush | Self::Checkpoint | Self::Ingest(_) => true,
+            Self::Flush | Self::Drain => true,
             Self::Reopen { close } => *close,
             Self::Slice(_) => false,
         }
@@ -118,18 +110,14 @@ impl Step {
 
     /// Whether the step changes what the store holds.
     pub(crate) fn changes(&self) -> bool {
-        matches!(self, Self::Commit { .. } | Self::Ingest(_))
+        matches!(self, Self::Commit { .. })
     }
 
     pub(crate) fn apply(&self, model: &mut Model) {
-        match self {
-            Self::Commit { ops, .. } => {
-                for op in ops {
-                    op.apply(model);
-                }
+        if let Self::Commit { ops, .. } = self {
+            for op in ops {
+                op.apply(model);
             }
-            Self::Ingest(rows) => model.extend(rows.iter().cloned()),
-            _ => {}
         }
     }
 }
@@ -236,11 +224,10 @@ pub(crate) fn run(engine: Arc<Engine>, step: &Step, open: &dyn Fn() -> Engine) -
             engine.commit(batch, *durable).expect("commit");
         }
         Step::Flush => engine.flush().expect("flush"),
-        Step::Checkpoint => engine.checkpoint().expect("checkpoint"),
+        Step::Drain => engine.maintenance().drain().expect("drain"),
         Step::Slice(budget) => {
             engine.step(*budget).expect("step");
         }
-        Step::Ingest(rows) => engine.ingest(rows.iter().cloned()).expect("ingest"),
         Step::Reopen { close } => {
             if *close {
                 engine.close().expect("close");

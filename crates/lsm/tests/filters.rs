@@ -27,7 +27,7 @@ fn store(rows: u32) -> (Arc<MemoryIo>, Engine) {
             batch.write(key(index), vec![b'v'; 48]);
         }
         engine.commit(batch, false).expect("commit");
-        engine.checkpoint().expect("segment");
+        engine.maintenance().drain().expect("segment");
         next += count;
     }
     drop(engine);

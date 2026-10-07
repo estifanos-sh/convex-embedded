@@ -19,6 +19,7 @@ import { Worker } from "../../src/browser/runtime";
 import type { RemoteTransportHost } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { drain as fold } from "../testkit/drain";
 
 const createDocument = makeFunctionReference<
   "mutation",
@@ -105,7 +106,7 @@ async function fault(request: PageFaultRequest): Promise<FaultResult> {
   });
   for (let index = 0; index < request.writes.before; index += 1)
     await write(state, `before-${index}`);
-  await state.store.wal.write();
+  await fold(state.store);
   const before = await slugs(state);
   const loop = new Loopback(state);
   await start(state, loop);

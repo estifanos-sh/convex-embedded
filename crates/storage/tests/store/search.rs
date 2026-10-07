@@ -586,7 +586,7 @@ fn a_search_answers_as_the_laws_rank_the_rows_across_drawn_writes_and_reopens() 
                     store = open(path);
                 }
                 1 => {
-                    store.wal().write().expect("checkpoint");
+                    store.maintenance().drain().expect("drain");
                 }
                 2 => {
                     let (changes, next) = batch(&tc, &model, &mut keys, &mut counter, &mut clock);

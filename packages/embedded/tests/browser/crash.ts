@@ -8,6 +8,7 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { makeFunctionReference } from "convex/server";
 
 import { Worker } from "../../src/browser/runtime";
+import { drain } from "../testkit/drain";
 
 const createDocument = makeFunctionReference<"mutation", Record<string, never>, { _id: string }>(
   "documents:write",
@@ -46,7 +47,7 @@ async function write(storageId: string): Promise<void> {
   for (let acknowledged = 1; ; acknowledged += 1) {
     await state.runner.mutation(createDocument, {});
     await state.store.wal.fence.write();
-    if (acknowledged % 7 === 0) await state.store.wal.write();
+    if (acknowledged % 7 === 0) await drain(state.store);
     self.postMessage({ acknowledged });
   }
 }

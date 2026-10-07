@@ -292,7 +292,7 @@ fn a_page_write_leaves_the_same_rows() {
     for page in &pages {
         store.remote().page().write(page).expect("changed");
     }
-    store.wal().write().expect("checkpoint");
+    store.maintenance().drain().expect("drain");
     drop(store);
     let digest = rows::digest(&path, &schema());
     insta::assert_snapshot!("page_write_rows_digest", digest);

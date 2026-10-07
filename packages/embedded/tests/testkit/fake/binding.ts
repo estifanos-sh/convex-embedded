@@ -118,7 +118,6 @@ export class FakeBinding implements NativeBinding {
   wal(): NativeWal {
     return {
       fenceWrite: undrawn("wal.fenceWrite"),
-      write: undrawn("wal.write"),
       ...this.drawn.wal?.(),
     };
   }

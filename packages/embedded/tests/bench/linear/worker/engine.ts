@@ -34,7 +34,7 @@ interface Exports {
     limit: number,
   ): number;
   lsm_flush(): number;
-  lsm_checkpoint(): number;
+  lsm_idle(): number;
   lsm_close(): number;
 }
 
@@ -170,7 +170,7 @@ class Store {
       if (writes.length >= BATCH_ROWS * 4) flush(false);
     });
     flush(true);
-    this.check(this.wasm().lsm_checkpoint());
+    this.check(this.wasm().lsm_idle());
   }
 
   private issueKeys(issue: Issue, at: string): [string, string][] {

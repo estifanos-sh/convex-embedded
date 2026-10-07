@@ -1100,10 +1100,6 @@ impl Handler for EmbeddedStore {
         Ok(self.wal().fence_write()?)
     }
 
-    fn wal_write(&self) -> Result<(), Failure> {
-        Ok(self.wal().write()?)
-    }
-
     fn maintenance_wake(&self, reason: MaintenanceWake) -> Result<u32, Failure> {
         let reason = match reason {
             MaintenanceWake::Commit => storage::MaintenanceWake::Commit,

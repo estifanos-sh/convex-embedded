@@ -1211,7 +1211,6 @@ export const OPERATIONS: {
   "merge.fieldWriter": (tc) => [drawAuthorRequest(tc)],
   "ledger.delete": (tc) => [tc.draw(SAFE)],
   "wal.fenceWrite": () => [],
-  "wal.write": () => [],
   "maintenance.wake": (tc) => [drawMaintenanceWake(tc)],
   "maintenance.step": (tc) => [tc.draw(U32)],
   "maintenance.due": () => [],

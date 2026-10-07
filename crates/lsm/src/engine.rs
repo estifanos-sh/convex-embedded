@@ -570,7 +570,7 @@ impl Engine {
         state.debt = state.debt.saturating_add(appended.saturating_mul(pace));
         // The commit is done once its frame landed: maintenance that fails after it never
         // becomes the commit's error. One that leaves durability unknown ends the engine; any
-        // other is retried once the log grows, and surfaces from `checkpoint`.
+        // other is retried once the log grows, and surfaces from a maintenance step.
         if state.log.size() >= state.retry {
             match self.pay(&mut state, appended) {
                 Ok(()) => state.retry = 0,
@@ -942,78 +942,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Runs every merge the segments call for to its end.
-    fn compact(&self, state: &mut State) -> Result<(), Error> {
-        while Self::merging(state) {
-            self.advance(state, usize::MAX)?;
-        }
-        Ok(())
-    }
-
-    /// Writes sorted, unique `entries` straight into one segment that becomes the newest, after
-    /// the memtable folds: each byte is written once, not to the log and again at the fold. The
-    /// entries replace what the store held under their keys, and later commits replace them. A
-    /// power cut leaves the store before or after the ingest, and keys out of order land nothing.
-    pub fn ingest(&self, entries: impl IntoIterator<Item = Row>) -> Result<(), Error> {
-        self.ingest_from(&mut entries.into_iter())
-    }
-
-    fn ingest_from(&self, entries: &mut dyn Iterator<Item = Row>) -> Result<(), Error> {
-        let mut state = self.state()?;
-        if !state.memtable.is_empty() || state.frozen.is_some() {
-            let folded = self.fold(&mut state);
-            if folded == Err(Error::Indeterminate) {
-                state.ended = true;
-            }
-            folded?;
-        }
-        self.compact(&mut state)?;
-        let io = self.io.as_ref();
-        let id = state.next;
-        state.next += 1;
-        let mut last: Option<Vec<u8>> = None;
-        let mut ordered = entries.map(|(key, value)| {
-            if last.as_ref().is_some_and(|last| *last >= key) {
-                return Err(Error::corrupt("ingest", "keys out of order"));
-            }
-            last = Some(key.clone());
-            Ok((key, Some(value)))
-        });
-        let written = Segment::write(
-            io,
-            &self.name,
-            id,
-            &self.cache,
-            &mut ordered,
-            &Ranges::default(),
-        );
-        let segment = match written {
-            Ok(segment) => segment,
-            Err(error) => {
-                if error == Error::Indeterminate {
-                    state.ended = true;
-                }
-                return Err(error);
-            }
-        };
-        let next = Manifest {
-            version: state.manifest.version + 1,
-            generation: state.manifest.generation,
-            first: state.manifest.first,
-            frozen: None,
-            segments: std::iter::once(id)
-                .chain(state.manifest.segments.iter().copied())
-                .collect(),
-        };
-        if let Err(error) = state.slots.publish(&next) {
-            state.ended = true;
-            return Err(error);
-        }
-        state.manifest = next;
-        state.segments.insert(0, segment);
-        Ok(())
-    }
-
     /// Makes every commit so far durable.
     pub fn flush(&self) -> Result<(), Error> {
         let mut state = self.state()?;
@@ -1104,52 +1032,6 @@ impl Engine {
     /// Bytes the current log holds: what a checkpoint would fold into a segment.
     pub fn backlog(&self) -> Result<u64, Error> {
         Ok(self.state()?.log.size())
-    }
-
-    /// Folds the log into a segment and runs every merge the segments then call for. The log is
-    /// synced before the segment is written, a segment before the manifest that names it, and the
-    /// manifest before anything it replaces is deleted.
-    pub fn checkpoint(&self) -> Result<(), Error> {
-        let mut state = self.state()?;
-        let done = self
-            .fold(&mut state)
-            .and_then(|()| self.compact(&mut state));
-        match done {
-            Ok(()) => {
-                state.retry = 0;
-                state.debt = 0;
-                Ok(())
-            }
-            Err(error) => {
-                if error == Error::Indeterminate {
-                    state.ended = true;
-                } else {
-                    self.abandon(&mut state);
-                }
-                Err(error)
-            }
-        }
-    }
-
-    /// Folds every log: the frozen one's fold to its end, then the current one whole, finishing
-    /// the merges under way first when the file bound holds a fold back.
-    fn fold(&self, state: &mut State) -> Result<(), Error> {
-        self.folded(state)?;
-        if state.memtable.is_empty() {
-            return Ok(());
-        }
-        self.freeze(state)?;
-        self.folded(state)
-    }
-
-    fn folded(&self, state: &mut State) -> Result<(), Error> {
-        loop {
-            match self.fold_step(state, usize::MAX)?.1 {
-                Progress::Done => return Ok(()),
-                Progress::Held => self.compact(state)?,
-                Progress::Pending => {}
-            }
-        }
     }
 
     /// A fresh, empty log file: a crash after an earlier fold or freeze wrote this generation but
@@ -1566,7 +1448,7 @@ mod tests {
             let mut batch = Batch::new();
             batch.write(vec![round], vec![round; 64]);
             engine.commit(batch, false).expect("commit");
-            engine.checkpoint().expect("checkpoint");
+            engine.maintenance().drain().expect("drain");
             let state = engine.state().expect("state");
             let now = (state.manifest.version, state.manifest.segments.len());
             if now.1 <= last.1 {
@@ -1580,6 +1462,6 @@ mod tests {
             }
             last = now;
         }
-        assert!(merges > 0, "no checkpoint merged");
+        assert!(merges > 0, "no drain merged");
     }
 }

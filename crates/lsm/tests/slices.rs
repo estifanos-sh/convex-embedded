@@ -91,7 +91,7 @@ fn loaded(shape: &Shape) -> Work {
         segments <= bound,
         "{commits} commits: sliced merges alone left {segments} segment files"
     );
-    engine.checkpoint().expect("checkpoint");
+    engine.maintenance().drain().expect("drain");
     assert_eq!(content(&engine).len(), commits as usize * 4);
     let files = engine.files().expect("files").len();
     assert!(
@@ -258,7 +258,7 @@ fn a_fold_at_a_full_pool_waits_on_the_merges_and_never_overflows_it() {
         );
     }
     assert!(most <= 8, "{most} files in a pool of eight");
-    engine.checkpoint().expect("checkpoint");
+    engine.maintenance().drain().expect("drain");
     assert_eq!(content(&engine).len(), 1_600);
 }
 

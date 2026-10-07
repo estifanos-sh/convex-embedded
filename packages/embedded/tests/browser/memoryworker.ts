@@ -15,6 +15,7 @@ import { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { localIdForIndex } from "../testkit/id";
 import { identityRowPartitions } from "../testkit/stress";
+import { drain } from "../testkit/drain";
 
 interface SeedRequest {
   op: "seed";
@@ -172,7 +173,7 @@ async function cycles(request: CyclesRequest): Promise<CycleSample[]> {
           );
           index += 1;
         }
-        await store.wal.write();
+        await drain(store);
       } finally {
         await store.close();
       }
@@ -369,7 +370,7 @@ async function seed(request: SeedRequest): Promise<{ rows: number }> {
   const state = await open(request.storageId);
   try {
     await writeRows(state, request.rows);
-    await state.store.wal.write();
+    await drain(state.store);
     return { rows: (await state.store.doc.count.read({ table: "documents" })) ?? 0 };
   } finally {
     await close(state);
@@ -398,7 +399,7 @@ async function measure(request: MemoryRequest): Promise<{
     };
 
     await writeRows(state, request.rows, sample);
-    await state.store.wal.write();
+    await drain(state.store);
     sample();
     const settledKiB = memoryKiB(captured.memory);
     const jsHeapAfterKiB = readJsHeapKiB();
@@ -440,7 +441,7 @@ async function openWithSchema(
 }
 
 async function close(state: Worker): Promise<void> {
-  await state.store.wal.write();
+  await drain(state.store);
   await state.store.close();
   state.opfs.close();
 }

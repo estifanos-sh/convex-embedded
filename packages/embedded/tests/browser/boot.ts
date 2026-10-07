@@ -22,6 +22,7 @@ import { Pool } from "./harness/pool";
 import { WasmArtifact } from "../../src/browser/artifact";
 import { Opfs } from "../../src/browser/opfs";
 import { Worker } from "../../src/browser/runtime";
+import { drain } from "../testkit/drain";
 
 const createDocument = makeFunctionReference<
   "mutation",
@@ -297,13 +298,13 @@ async function quota(request: QuotaRequest): Promise<QuotaResult> {
     refusing = true;
     let walError: string | undefined;
     try {
-      await state.store.wal.write();
+      await drain(state.store);
     } catch (error) {
       walError = error instanceof Error ? error.message : String(error);
     }
     refusing = false;
     await writeSeedRow(state, request.rows);
-    await state.store.wal.write();
+    await drain(state.store);
     return {
       refusedWrites,
       rowsAfter: (await state.store.doc.count.read({ table: "documents" })) ?? 0,
@@ -319,7 +320,7 @@ async function writeFault(request: WriteFaultRequest): Promise<WriteFaultResult>
   const path = storagePath(request.storageId);
   const state = await Worker.open({ modules, storagePath: path, storeSchema, wasm });
   for (let index = 0; index < request.rows; index += 1) await writeSeedRow(state, index);
-  await state.store.wal.write();
+  await drain(state.store);
   const baseline = await readDocuments(state);
   const slots = (await storeFiles()).flatMap((suffix) => state.opfs.file(`${path}${suffix}`) ?? []);
   const log = Pool.current(slots)?.slot;
@@ -370,7 +371,7 @@ async function seed(request: SeedRequest): Promise<{ rows: number }> {
       await writeSeedRow(state, index);
     }
     const rows = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
-    await state.store.wal.write();
+    await drain(state.store);
     return { rows };
   } finally {
     await state.store.close().catch(() => undefined);
@@ -477,9 +478,9 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
     await commit;
   } else if (request.stage === "wal") {
     await writeSeedRow(state, 900_001);
-    const walWrite = state.store.wal.write();
+    const drained = drain(state.store);
     announce();
-    await walWrite;
+    await drained;
   } else if (request.stage === "close") {
     const close = state.store.close();
     announce();

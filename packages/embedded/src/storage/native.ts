@@ -188,7 +188,6 @@ export class NativeStore implements StoreBinding {
     };
     this.wal = {
       fence: { write: async () => wal.fenceWrite() },
-      write: async () => wal.write(),
     };
     this.maintenance = {
       wake: async (reason) => maintenance.wake(reason),

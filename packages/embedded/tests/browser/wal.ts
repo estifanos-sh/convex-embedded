@@ -3,7 +3,7 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
  * Dedicated worker that exercises the log fold against OPFS. It runs inside a Worker so OPFS sync
  * access handles are available, opens the WASM store, writes enough rows to grow the engine's
  * commit log, reads the current log's size in the store's own file pool before and after
- * `store.wal.write()`, then closes and reopens the same storage to confirm the committed rows
+ * draining its maintenance, then closes and reopens the same storage to confirm the committed rows
  * survived the fold — with no live backend.
  */
 import { makeFunctionReference } from "convex/server";
@@ -13,6 +13,7 @@ import { Pool } from "./harness/pool";
 import { WasmArtifact } from "../../src/browser/artifact";
 import type { Opfs } from "../../src/browser/opfs";
 import { Worker } from "../../src/browser/runtime";
+import { drain } from "../testkit/drain";
 
 const createDocument = makeFunctionReference<"mutation", Record<string, never>, { _id: string }>(
   "documents:write",
@@ -50,7 +51,7 @@ async function run(storageId: string): Promise<WalResult> {
     }
     rowsBefore = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
     logBefore = logSize(state.opfs, storagePath, files);
-    await state.store.wal.write();
+    await drain(state.store);
     logAfter = logSize(state.opfs, storagePath, files);
   } finally {
     await state.store.close().catch(() => undefined);

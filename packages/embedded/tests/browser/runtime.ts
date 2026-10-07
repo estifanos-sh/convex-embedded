@@ -691,7 +691,7 @@ describe("browser runtime", () => {
     }
   }, 120_000);
 
-  test("folds the OPFS commit log on wal.write", async () => {
+  test("folds the OPFS commit log once maintenance drains", async () => {
     const storageId = `wal-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const worker = new Worker(new URL("./wal.ts", import.meta.url), { type: "module" });
     try {

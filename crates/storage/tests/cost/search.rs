@@ -83,7 +83,7 @@ fn seeded(name: &str, matched: &[String], filler: &[String], scale: usize) -> Em
             .commit(doc_writes(chunk.to_vec()), &device_options())
             .expect("seed");
     }
-    store.wal().write().expect("checkpoint");
+    store.maintenance().drain().expect("drain");
     store
 }
 
@@ -291,7 +291,7 @@ fn texts(name: &str, text: &str) -> EmbeddedStore {
     for field in ["body", "note"] {
         splice_work(&store, field, 0, 0, text);
     }
-    store.wal().write().expect("checkpoint");
+    store.maintenance().drain().expect("drain");
     store
 }
 

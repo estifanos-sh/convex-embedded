@@ -70,7 +70,7 @@ fn equal_checkpoints_rewrite_each_byte_about_log2_times() {
     for round in 0..16 {
         write(&engine, round * 100, 100, 256);
         logged += engine.backlog().expect("backlog");
-        engine.checkpoint().expect("checkpoint");
+        engine.maintenance().drain().expect("drain");
     }
     let rewritten = u64::try_from(io.written() - before).expect("bytes") - logged;
     assert!(
@@ -97,8 +97,11 @@ fn a_fold_whose_sync_fails_ends_the_engine() {
     let checkpointing = Engine::open(Arc::clone(&other) as _, "store").expect("open");
     write(&checkpointing, 0, 1, 1024);
     other.fail_syncs_after(0);
-    assert_eq!(checkpointing.checkpoint(), Err(Error::Indeterminate));
-    assert_eq!(checkpointing.checkpoint(), Err(Error::Ended));
+    assert_eq!(
+        checkpointing.maintenance().drain(),
+        Err(Error::Indeterminate)
+    );
+    assert_eq!(checkpointing.maintenance().drain(), Err(Error::Ended));
 }
 
 #[test]
@@ -106,7 +109,7 @@ fn a_repeated_scan_within_the_cache_reads_no_file() {
     let io = Arc::new(MemoryIo::new());
     let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
     write(&engine, 0, 4_096, 4 * 1024);
-    engine.checkpoint().expect("checkpoint");
+    engine.maintenance().drain().expect("drain");
     let scan = || {
         engine
             .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
@@ -129,7 +132,7 @@ fn checkpoints_of_one_size_merge_so_segments_stay_few() {
     let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
     for round in 0..16 {
         write(&engine, round * 100, 100, 256);
-        engine.checkpoint().expect("checkpoint");
+        engine.maintenance().drain().expect("drain");
         assert!(
             segments(&io) <= 5,
             "{} segments after {} checkpoints",
@@ -155,7 +158,7 @@ fn checkpoints_that_shrink_a_little_each_time_merge_so_segments_stay_few() {
         let rows = 200 - round;
         write(&engine, next, rows, 256);
         next += rows;
-        engine.checkpoint().expect("checkpoint");
+        engine.maintenance().drain().expect("drain");
         let bound = 3 + (round + 1).ilog2() as usize;
         assert!(
             segments(&io) <= bound,
@@ -178,18 +181,19 @@ fn a_merge_reaching_the_oldest_segment_drops_a_range_and_what_it_covered() {
     let fresh = Arc::new(MemoryIo::new());
     let alone = Engine::open(Arc::clone(&fresh) as _, "store").expect("open");
     later(&alone);
-    alone.checkpoint().expect("checkpoint");
+    alone.maintenance().drain().expect("drain");
 
     let io = Arc::new(MemoryIo::new());
     let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
     write(&engine, 0, 100, 64);
-    engine.checkpoint().expect("oldest segment");
+    engine.maintenance().drain().expect("oldest segment");
     let mut deletion = Batch::new();
     deletion.delete_range(b"k".to_vec(), b"l".to_vec());
     engine.commit(deletion, false).expect("delete range");
     later(&engine);
     engine
-        .checkpoint()
+        .maintenance()
+        .drain()
         .expect("a segment outweighing the oldest, merged into it");
     assert_eq!(segments(&io), 1);
     assert_eq!(segment_bytes(&io), segment_bytes(&fresh));
@@ -207,7 +211,7 @@ fn a_checkpoint_with_nothing_committed_writes_nothing() {
     let io = Arc::new(MemoryIo::new());
     let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
     let before = io.written();
-    engine.checkpoint().expect("checkpoint");
+    engine.maintenance().drain().expect("drain");
     assert_eq!(io.written(), before, "an empty checkpoint wrote");
     assert_eq!(segments(&io), 0);
 }
@@ -217,11 +221,11 @@ fn a_checkpoint_folds_a_log_holding_only_a_range_deletion() {
     let io = Arc::new(MemoryIo::new());
     let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
     write(&engine, 0, 10, 16);
-    engine.checkpoint().expect("oldest");
+    engine.maintenance().drain().expect("oldest");
     let mut range = Batch::new();
     range.delete_range(b"k".to_vec(), b"l".to_vec());
     engine.commit(range, false).expect("range");
-    engine.checkpoint().expect("fold the range");
+    engine.maintenance().drain().expect("fold the range");
     assert_eq!(engine.backlog().expect("backlog"), 0);
     let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
     assert_eq!(

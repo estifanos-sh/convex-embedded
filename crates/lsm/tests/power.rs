@@ -1,13 +1,12 @@
 //! A power cut keeps each file's synced bytes plus any subset of its later writes. After every file
-//! operation of any drawn history of commits (with range deletions), flushes, checkpoints, bounded
-//! steps, ingests and reopens, over any options and either files, every such cut reopens to:
+//! operation of any drawn history of commits (with range deletions), flushes, drains, bounded
+//! steps and reopens, over any options and either files, every such cut reopens to:
 //!
-//! - Fence: every commit a returned durable commit, `flush`, checkpoint, ingest or close covered.
-//! - Atomicity: a prefix of the commits and ingests, each whole.
-//! - Order: the two above even when the cut falls inside a checkpoint, a sliced merge or an
-//!   ingest, which sync the log before they write a segment, and the segment before the manifest
-//!   that names it.
-//! - and a store that accepts, fences, and checkpoints later work.
+//! - Fence: every commit a returned durable commit, `flush`, drain or close covered.
+//! - Atomicity: a prefix of the commits, each whole.
+//! - Order: the two above even when the cut falls inside a fold or a sliced merge, which sync the
+//!   log before they write a segment, and the segment before the manifest that names it.
+//! - and a store that accepts, fences, and folds later work.
 
 mod support;
 
@@ -116,7 +115,7 @@ impl Run {
         let mut later = Batch::new();
         later.write(b"later".to_vec(), b"work".to_vec());
         engine.commit(later, true).expect("later commit");
-        engine.checkpoint().expect("later checkpoint");
+        engine.maintenance().drain().expect("later drain");
         drop(engine);
         let again = self.reopen(image, what);
         assert_eq!(again.read(b"later").expect("read"), Some(b"work".to_vec()));
@@ -222,7 +221,7 @@ fn a_failed_durable_sync_ends_the_engine_and_the_files_reopen_to_what_was_fenced
         Err(Error::Indeterminate)
     );
     assert_eq!(engine.read(b"k000"), Err(Error::Ended));
-    assert_eq!(engine.checkpoint(), Err(Error::Ended));
+    assert_eq!(engine.maintenance().drain(), Err(Error::Ended));
     let image = Arc::new(io.image(io.operations(), |_, _| Cut::None));
     assert_eq!(
         content(&Engine::open(image as _, "store").expect("reopen")),

@@ -22,7 +22,7 @@ fn store(rows: u32, size: usize) -> (Arc<MemoryIo>, Engine) {
         }
         engine.commit(batch, false).expect("commit");
     }
-    engine.checkpoint().expect("checkpoint");
+    engine.maintenance().drain().expect("drain");
     drop(engine);
     let engine = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
     (io, engine)
@@ -49,7 +49,7 @@ fn batched(total: u32, first: u32, rows: u32) -> (usize, usize) {
         batch.write(ordered(index), vec![b'v'; 200]);
     }
     engine.commit(batch, false).expect("commit");
-    engine.checkpoint().expect("checkpoint");
+    engine.maintenance().drain().expect("drain");
     drop(engine);
     let engine = Arc::new(Engine::open(Arc::clone(&io) as _, "store").expect("reopen"));
     let keys: Vec<Vec<u8>> = (first..first + rows).map(ordered).collect();
@@ -230,7 +230,7 @@ fn the_cache_holds_at_most_its_budget_of_decoded_blocks() {
         batch.write(key(index), vec![b'v'; 48]);
     }
     engine.commit(batch, false).expect("commit");
-    engine.checkpoint().expect("checkpoint");
+    engine.maintenance().drain().expect("drain");
     for index in (0..40_000).step_by(97) {
         engine.read(&key(index)).expect("read");
     }
@@ -285,7 +285,7 @@ fn a_range_scan_decodes_only_the_blocks_holding_its_keys_at_any_segment_count() 
                 batch.write(family(round, index), vec![b'v'; 48]);
             }
             engine.commit(batch, false).expect("commit");
-            engine.checkpoint().expect("checkpoint");
+            engine.maintenance().drain().expect("drain");
         }
         drop(engine);
         let engine = Engine::open_with(Arc::clone(&io) as _, "store", options).expect("reopen");
@@ -415,7 +415,7 @@ fn a_bounded_scan_over_drawn_segments_returns_what_the_model_holds() {
                 }
             }
             engine.commit(batch, false).expect("commit");
-            engine.checkpoint().expect("checkpoint");
+            engine.maintenance().drain().expect("drain");
         }
         let queries: Vec<Query> = (0..8)
             .map(|_| (drawn_bound(&tc), drawn_bound(&tc), tc.draw(gs::booleans())))

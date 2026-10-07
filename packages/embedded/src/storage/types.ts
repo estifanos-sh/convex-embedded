@@ -433,7 +433,6 @@ export interface MutationSurface {
 
 export interface WalSurface {
   fence: { write(): Promise<void> };
-  write(): Promise<void>;
 }
 
 /** What one maintenance step did: frames of work done, frames still called for, and the next. */

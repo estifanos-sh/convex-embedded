@@ -37,7 +37,7 @@ fn decoded(shape: &Shape) -> Work {
         let store = EmbeddedStore::open(text, "", "").expect("open");
         store.setup(&schema()).expect("setup");
         load(&store, issues);
-        store.wal().write().expect("checkpoint");
+        store.maintenance().drain().expect("drain");
         store.close().expect("close");
     }
     let store = EmbeddedStore::open(text, "", "").expect("reopen");

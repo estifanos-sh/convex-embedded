@@ -597,10 +597,11 @@ fn rejects_corrupt_non_object_data_when_splicing() {
     assert!(store.doc().read("t", "bad").unwrap().is_none());
 }
 
-/// The WAL folds into the main file and truncates on checkpoint, and the data survives a reopen.
+/// The WAL folds into the main file and truncates once maintenance drains, and the data survives
+/// a reopen.
 #[test]
-fn wal_write_truncates_and_preserves_data() {
-    let path = storage::testkit::Scratch::path("wal_write_truncates.db");
+fn a_drain_truncates_the_wal_and_preserves_data() {
+    let path = storage::testkit::Scratch::path("drain_truncates.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     for index in 0..50 {
@@ -624,7 +625,7 @@ fn wal_write_truncates_and_preserves_data() {
     let before = support::log_bytes(&path);
     assert!(before > 0, "commits should have grown the WAL");
 
-    store.wal().write().unwrap();
+    store.maintenance().drain().unwrap();
 
     let after = support::log_bytes(&path);
     assert!(
@@ -647,12 +648,37 @@ fn wal_write_truncates_and_preserves_data() {
         .any(|doc| doc["title"] == "row 49"));
 }
 
+/// A drain folds the log as well as the fold a step left under way: the commits that landed while
+/// a frozen log waited leave the current log once it returns.
+#[test]
+fn a_drain_folds_the_log_behind_a_fold_under_way() {
+    let path = storage::testkit::Scratch::path("drain_behind_fold.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    for index in 0..500 {
+        commit(
+            &store,
+            doc_writes(vec![issue(&store, &format!("a{index:03}"), "row", "open")]),
+        );
+    }
+    let step = store.maintenance().step(1).unwrap();
+    assert!(step.remaining > 0, "one frame left no fold under way");
+    commit(&store, doc_writes(vec![issue(&store, "b", "row", "open")]));
+    store.maintenance().drain().unwrap();
+    assert_eq!(
+        support::log_bytes(&path),
+        0,
+        "a drain left commits in the log"
+    );
+    assert!(read_doc(&store, "issues", "b").is_some());
+}
+
 /// Commits only ever append to the WAL; folding it back into the database is the store's job.
 ///
 /// The engine's automatic checkpoint runs inside whichever commit crosses its frame threshold, and
 /// backfills every page of the WAL in that commit — one synchronous file write per page on the
 /// browser's OPFS. A sustained commit run must therefore keep growing the WAL and leave the
-/// database file untouched until `wal_write` moves the frames across.
+/// database file untouched until maintenance moves the frames across.
 #[test]
 fn commits_only_append_to_the_wal() {
     let path = storage::testkit::Scratch::path("wal_append_only.db");
@@ -684,7 +710,7 @@ fn commits_only_append_to_the_wal() {
         read_doc(&reopened, "issues", "i199").is_some(),
         "a store that closed without checkpointing must recover every row from the WAL alone"
     );
-    reopened.wal().write().unwrap();
+    reopened.maintenance().drain().unwrap();
     assert!(
         support::log_bytes(&path) < previous_wal && support::data_bytes(&path) > database_bytes,
         "the store's checkpoint must move the appended frames into the database"

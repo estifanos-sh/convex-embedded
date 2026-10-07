@@ -37,6 +37,9 @@ exclude_re = [
   # read still answers right; only the projection cost gates (`tests/cost`) see the extra work.
   'replace TextRoot::encode -> String with',
   'replace TextRoot::decode -> Option<Self> with None',
+  # The bench's engine module exists only in the wasm32 build; no native test can call it, and the
+  # Linear bench's `lsm-engine` subject judges it.
+  'crates/lsm/src/wasm.rs:',
   # The OPFS file pool exists only in the browser build; no native test can open one, and the
   # browser lane's incompatible-store test judges it.
   'replace pool -> Result<Arc<dyn lsm::Io>, StorageError> with',

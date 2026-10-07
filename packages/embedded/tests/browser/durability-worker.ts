@@ -28,6 +28,7 @@ import type { WorkerResponse } from "../../src/browser/protocol";
 import type { RunnerPath } from "../../src/runtime/runner";
 import { record as decoded } from "../../src/lib/record";
 import { Worker } from "../../src/browser/runtime";
+import { drain } from "../testkit/drain";
 
 const createDocument = makeFunctionReference<
   "mutation",
@@ -399,7 +400,7 @@ async function record(workload: Workload, storageId: string): Promise<Recording>
         // A cancelled checkpoint: the fold's first write lands and then reports failure, so the
         // fold unwinds with its segment unpublished and is run again.
         recorder.fault = { op: "write", file: "any", mode: "completion" };
-        const cancelled = await state.store.wal.write().then(
+        const cancelled = await drain(state.store).then(
           () => false,
           () => true,
         );
@@ -408,7 +409,7 @@ async function record(workload: Workload, storageId: string): Promise<Recording>
         }
         checkpoints.cancelled += 1;
       }
-      await state.store.wal.write();
+      await drain(state.store);
       checkpoints.completed += 1;
     }
   } finally {
