@@ -185,11 +185,10 @@ impl Written {
         for (name, bytes, blocks) in [
             ("capture", "capture bytes", "capture blocks"),
             ("page", "page bytes", "page blocks"),
-            ("range", "range bytes", "range blocks"),
         ] {
             let frame = self.regions.keystroke(region);
             commit(&self.store, &frame, &format!("key-{name}"));
-            let (usage, _) = HEAP.measure(|| self.read(name, index, (index + 32).min(length)));
+            let (usage, _) = HEAP.measure(|| self.read(name, index));
             work = work.with(bytes, usage.allocated).with(blocks, usage.blocks);
         }
         work
@@ -204,21 +203,15 @@ impl Written {
         )
     }
 
-    /// The read `name`: a capture, a page from a captured position, or a range between two.
-    fn read(&self, name: &str, index: usize, end: usize) -> Value {
+    /// The read `name`: a capture, or a page from a captured position.
+    fn read(&self, name: &str, index: usize) -> Value {
         match name {
             "capture" => self.capture(index),
-            "page" => read(
+            _ => read(
                 self,
                 &self.address,
                 "list",
                 &json!({"position": self.capture(index), "paginationOpts": {"numItems": 16, "cursor": null}}),
-            ),
-            _ => read(
-                self,
-                &self.address,
-                "range",
-                &json!({"from": self.capture(index), "to": self.capture(end)}),
             ),
         }
     }
@@ -245,10 +238,10 @@ fn written(shape: &Shape, steps: &[RegionStep], at: u8) -> Work {
 #[test]
 fn every_store_text_read_costs_its_output_as_it_scales() {
     let mut scaling = Scaling::new(&[Dimension::flat("rounds", 1, 2)]);
-    for counter in ["capture bytes", "page bytes", "range bytes"] {
+    for counter in ["capture bytes", "page bytes"] {
         scaling = scaling.slack(counter, 16 * 1024);
     }
-    for counter in ["capture blocks", "page blocks", "range blocks"] {
+    for counter in ["capture blocks", "page blocks"] {
         scaling = scaling.slack(counter, 64);
     }
     Hegel::new(|tc: TestCase| {

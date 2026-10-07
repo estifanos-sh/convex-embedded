@@ -17,9 +17,6 @@ use merge::{
 };
 use serde::{Deserialize, Serialize};
 
-/// A range is read like a page: at most this many members.
-const RANGE_MEMBERS: usize = 64;
-
 const MAX_PAGE_ITEMS: usize = 64;
 pub(crate) const MAX_PAGE_BYTES: usize = 262_144;
 const MAX_CURSOR_BYTES: usize = 256;
@@ -134,6 +131,17 @@ pub(crate) struct MergeReadPagination {
     pub(crate) cursor: Option<String>,
 }
 
+impl MergeReadPagination {
+    /// The items one page answers: what was asked, at most a page's worth; the rest follow from
+    /// its cursor, as a Convex page does.
+    fn items(&self) -> Result<usize, StorageError> {
+        if self.num_items == 0 {
+            return Err(read_error("page item bound is invalid"));
+        }
+        Ok(self.num_items.min(MAX_PAGE_ITEMS))
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeReadPage<T> {
@@ -182,11 +190,6 @@ struct ListArgs {
 
 struct IdentityArgs {
     id: MergeToken,
-}
-
-struct RangeArgs {
-    from: MergeToken,
-    to: MergeToken,
 }
 
 struct PositionCaptureArgs {
@@ -492,14 +495,6 @@ impl<'a> MergeMaterializedReader<'a> {
                     args.pagination_opts,
                 )?)
             }
-            (ContainerKind::Sequence, "range") => {
-                let args = decode_args::<RangeArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.sequence_range(address, &args)?)
-            }
-            (ContainerKind::Text, "range") => {
-                let args = decode_args::<RangeArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.text_range(address, &args)?)
-            }
             (ContainerKind::Tree, "get") => {
                 let args = decode_args::<IdentityArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.tree_get(address, &args.id)?)
@@ -746,76 +741,6 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    /// The placements of the elements between two captured positions, in order. More than a page
-    /// of members is refused rather than cut short.
-    fn sequence_range(
-        &self,
-        address: &MergeReadContainer,
-        range: &RangeArgs,
-    ) -> Result<Vec<MergeToken>, StorageError> {
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Sequence)?;
-            let (start, end) =
-                self.range_bounds(engine, address, container, PositionKind::Sequence, range)?;
-            engine
-                .materialized()
-                .sequence_page(container, start, end - start)
-                .ok_or_else(|| read_error("sequence is not active"))?
-                .1
-                .into_iter()
-                .map(|entry| {
-                    self.token(
-                        IdentityKind::Position,
-                        required(entry.production_position_id, &entry.position_id)?.operation(),
-                    )
-                })
-                .collect()
-        })
-    }
-
-    /// The scalars shown between two captured positions, in order.
-    fn text_range(
-        &self,
-        address: &MergeReadContainer,
-        range: &RangeArgs,
-    ) -> Result<Vec<MergeReadScalarId>, StorageError> {
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
-            let (start, end) =
-                self.range_bounds(engine, address, container, PositionKind::Text, range)?;
-            engine
-                .materialized()
-                .text_scalars(container, start)
-                .ok_or_else(|| read_error("text is not active"))?
-                .take(end - start)
-                .map(|scalar| {
-                    self.scalar_id(required(scalar.production_scalar_id, &scalar.scalar_id)?)
-                })
-                .collect()
-        })
-    }
-
-    fn range_bounds(
-        &self,
-        engine: &Engine,
-        address: &MergeReadContainer,
-        container: &str,
-        kind: PositionKind,
-        range: &RangeArgs,
-    ) -> Result<(usize, usize), StorageError> {
-        let at = |token| {
-            self.position_start(engine, address, container, (None, None), kind, Some(token))
-        };
-        let (start, end) = (at(&range.from)?, at(&range.to)?);
-        if start > end {
-            return Err(read_error("range boundaries are reversed"));
-        }
-        if end - start > RANGE_MEMBERS {
-            return Err(read_error("range exceeds its member bound"));
-        }
-        Ok((start, end))
-    }
-
     pub(crate) fn tree_get(
         &self,
         address: &MergeReadContainer,
@@ -880,15 +805,13 @@ impl<'a> MergeMaterializedReader<'a> {
                 .ok_or_else(|| read_error("tree is not active"))?;
             let length = tree.list(parent_name.as_deref(), start).len();
             let selector = format!("{selector}:tree.list:{parent_selector}:{position_selector}");
-            if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
-                return Err(read_error("page item bound is invalid"));
-            }
+            let num_items = pagination.items()?;
             let offset = self.page_offset(&selector, pagination.cursor, length)?;
             self.page_from(
                 &selector,
                 length,
                 offset,
-                pagination.num_items,
+                num_items,
                 tree.list(parent_name.as_deref(), start.saturating_add(offset))
                     .map(|entry| self.tree_entry(engine, entry.into_owned())),
             )
@@ -959,9 +882,7 @@ impl<'a> MergeMaterializedReader<'a> {
         position: Option<&MergeToken>,
         pagination: MergeReadPagination,
     ) -> Result<MergeReadPage<MergeReadTextRun>, StorageError> {
-        if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
-            return Err(read_error("page item bound is invalid"));
-        }
+        let num_items = pagination.items()?;
         if let (Some((root, store)), None) = (self.pages, position) {
             let selector = match address {
                 MergeReadContainer::Root { .. } => "root:text.list:start".to_owned(),
@@ -974,7 +895,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 selector,
                 length,
                 offset,
-                pagination.num_items,
+                num_items,
                 root.scalars(store, offset),
                 |marks| self.text_marks(None, marks),
             );
@@ -1004,7 +925,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 &selector,
                 length,
                 offset,
-                pagination.num_items,
+                num_items,
                 scalars.map(Ok),
                 |marks| self.text_marks(Some(engine), marks),
             )
@@ -1598,18 +1519,10 @@ impl<'a> MergeMaterializedReader<'a> {
         pagination: MergeReadPagination,
         fetch: impl FnOnce(usize, usize) -> Result<Vec<Result<T, StorageError>>, StorageError>,
     ) -> Result<MergeReadPage<T>, StorageError> {
-        if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
-            return Err(read_error("page item bound is invalid"));
-        }
+        let num_items = pagination.items()?;
         let offset = self.page_offset(selector, pagination.cursor, length)?;
-        let items = fetch(offset, pagination.num_items)?;
-        self.page_from(
-            selector,
-            length,
-            offset,
-            pagination.num_items,
-            items.into_iter(),
-        )
+        let items = fetch(offset, num_items)?;
+        self.page_from(selector, length, offset, num_items, items.into_iter())
     }
 
     fn page_from<T: BindingResult>(
@@ -2030,16 +1943,6 @@ impl Arguments for IdentityArgs {
     }
 }
 
-impl Arguments for RangeArgs {
-    const FIELDS: &'static [&'static str] = &["from", "to"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            from: args.required("from")?,
-            to: args.required("to")?,
-        })
-    }
-}
-
 impl Arguments for PositionCaptureArgs {
     const FIELDS: &'static [&'static str] = &["index", "affinity", "parentNodeId"];
     fn take(args: &mut Args) -> Result<Self, StorageError> {
@@ -2185,6 +2088,74 @@ mod tests {
         format!("{}:{counter}:{ordinal}", merge::bytes::hex(&actor))
     }
 
+    /// A sequence lists past a page's 64 items a page at a time, in order, each page at most 64.
+    #[test]
+    fn a_sequence_lists_every_item_a_page_at_a_time() {
+        let actor = [2; 16];
+        let mut operations = vec![
+            AuthoredOperation::ContainerCreate { kind: 4 },
+            AuthoredOperation::MapAssign {
+                container: None,
+                key: "items".into(),
+                value: CanonicalValue::Container {
+                    container_id: operation_name(actor, 0, 0),
+                    kind: ContainerKind::Sequence,
+                },
+            },
+        ];
+        operations.extend((0..70_u16).map(|index| AuthoredOperation::SequenceInsert {
+            container: Some(operation(actor, 0, 0)),
+            after: (index > 0).then(|| operation(actor, 0, index + 1)),
+            value: CanonicalValue::String {
+                value: index.to_string(),
+            },
+        }));
+        let mut field = MergeField::default();
+        field
+            .author(MergeFieldKind::Doc, actor, &operations)
+            .unwrap();
+        let reader =
+            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 13, [0x55; 32]);
+        let id = reader
+            .with_engine(|engine| {
+                reader.container_token(
+                    &engine
+                        .container(&operation_name(actor, 0, 0))
+                        .identity()
+                        .unwrap(),
+                )
+            })
+            .unwrap();
+        let mut listed = Vec::new();
+        let mut cursor = serde_json::Value::Null;
+        loop {
+            let request = MergeMaterializedReadRequest::from_json(
+                &serde_json::json!({
+                    "address": {"kind": "sequence", "ref": {"id": id, "kind": "sequence"}},
+                    "method": "list",
+                    "args": {"paginationOpts": {"numItems": 200, "cursor": cursor}},
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let page: serde_json::Value =
+                serde_json::from_str(&reader.execute(request).unwrap().into_json()).unwrap();
+            let items = page["page"].as_array().unwrap();
+            assert!(items.len() <= MAX_PAGE_ITEMS);
+            listed.extend(items.iter().map(|item| item["value"]["value"].clone()));
+            if page["isDone"] == serde_json::json!(true) {
+                break;
+            }
+            cursor = page["continueCursor"].clone();
+        }
+        assert_eq!(
+            listed,
+            (0..70)
+                .map(|index: u16| serde_json::json!(index.to_string()))
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn count_result_is_checked_before_crossing_the_storage_boundary() {
         assert_eq!(checked_count("-1".to_owned()).unwrap(), "-1");
@@ -2287,7 +2258,8 @@ mod tests {
                     Ok((selector, values))
                 })
                 .unwrap();
-            for num_items in [1, 3, 64] {
+            // Past a page's 64 items a page answers 64 and its cursor the rest.
+            for num_items in [1, 3, 64, 65, 200] {
                 let mut cursor = None;
                 loop {
                     let actual = reader
@@ -2312,6 +2284,7 @@ mod tests {
                         serde_json::to_value(&actual).unwrap(),
                         serde_json::to_value(&expected).unwrap()
                     );
+                    assert!(actual.page.len() <= num_items.min(MAX_PAGE_ITEMS));
                     for entry in &actual.page {
                         assert_eq!(
                             serde_json::to_value(

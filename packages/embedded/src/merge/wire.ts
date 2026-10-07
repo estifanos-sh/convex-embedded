@@ -39,10 +39,6 @@ type Paged = { paginationOpts: PaginationOpts };
 type Placed<S, K extends "sequence" | "text" | "tree"> = { position?: Position<S, K> };
 type Capture = { index: bigint; affinity: "left" | "right" };
 type Locate = { index: bigint };
-type Range<S, K extends "sequence" | "text"> = {
-  from: Position<S, K>;
-  to: Position<S, K>;
-};
 type TextScalar<S> = { id: ScalarId<S>; value: string };
 type TextMark<S> = {
   key: string;
@@ -71,7 +67,6 @@ interface Kinds<S> {
     list: Read<Paged & Placed<S, "sequence">, Page<SequenceEntry<S, Value<S>>>>;
     "position.capture": Read<Capture, Position<S, "sequence">>;
     locate: Read<Locate, SequenceEntry<S, Value<S>> | null>;
-    range: Read<Range<S, "sequence">, readonly Identity<S, "position:sequence">[]>;
   };
   tree: {
     get: Read<{ id: NodeId<S> }, TreeEntry<S, Value<S>> | null>;
@@ -87,7 +82,6 @@ interface Kinds<S> {
     "position.capture": Read<Capture, Position<S, "text">>;
     locate: Read<Locate, TextScalar<S> | null>;
     "mark.list": Read<{ scalarId: ScalarSelector<S> } & Paged, Page<TextMark<S>>>;
-    range: Read<Range<S, "text">, readonly ScalarId<S>[]>;
   };
 }
 type Methods<S, K extends ContainerKind> = Kinds<S>[K];
@@ -390,7 +384,6 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
       get: nullable(sequenceEntry<S>),
       list: page(sequenceEntry<S>),
       locate: nullable(sequenceEntry<S>),
-      range: list((input) => decodeIdentity<S, "position:sequence">(input), "range members"),
       ...position,
     },
     tree: {
@@ -404,7 +397,6 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
       list: page(textRun<S>),
       ...position,
       "mark.list": page(textMark<S>),
-      range: list((input) => scalarId<S>(input), "range members"),
     },
   };
 };
