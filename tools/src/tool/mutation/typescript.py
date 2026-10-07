@@ -159,13 +159,13 @@ class Typescript:
     def projects(self, path: str, selection: tuple[str, ...]) -> tuple[str, ...]:
         """Return the lanes `selection` runs: those holding a named test file, else `path`'s.
 
-        A project vitest starts costs its setup even when it runs no file, so a run of named
-        files starts only the lanes those files are in.
+        A run of named files starts exactly the lanes those files are in, which need not be the
+        source's own: a law in any lane may execute its line. A project vitest starts costs its
+        setup even when it runs no file, so no other lane starts.
         """
-        lanes = self.lanes(path)
         named = {part.split("/")[1] for part in selection[1:] if part.startswith("tests/")}
-        held = tuple(lane for lane in lanes if lane in named)
-        return held if selection[:1] == ("run",) and held else lanes
+        held = tuple(lane for lane in Vitest.NODE if lane in named)
+        return held if selection[:1] == ("run",) and held else self.lanes(path)
 
     def lanes(self, path: str) -> tuple[str, ...]:
         """Return the Node lanes `Vitest.affected` selects for a mutated file."""

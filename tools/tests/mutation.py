@@ -465,3 +465,28 @@ def test_a_mutant_s_executing_files_run_fastest_first_in_doubling_runs(tmp_path:
         Typescript.PATIENCE * coverage.seconds(stage.selection[1:]) + Typescript.MARGIN
         for stage in stages
     ]
+
+
+def test_each_run_starts_the_lanes_its_executing_files_are_in_whatever_the_source_s_own(
+    tmp_path: Path,
+) -> None:
+    """A component source's own lane is the server's, yet laws in other lanes execute its lines."""
+    workspace = Workspace(tmp_path)
+    path = "packages/embedded/src/component/materialize.ts"
+    files = {
+        "tests/unit/fields.ts": 1.0,
+        "tests/storage/native.ts": 2.0,
+        "tests/runtime/refusal.ts": 3.0,
+        "tests/server/page.ts": 4.0,
+        "tests/server/log.ts": 5.0,
+    }
+    coverage = Coverage({"src/component/materialize.ts": {1: tuple(files)}}, files)
+    typescript = Typescript(workspace, Shell(tmp_path), Output())
+    judge = Scripted(workspace, Shell(tmp_path), Copy(tmp_path / "copy"), 1)
+    mutant = _mutant(1, path)
+    assert typescript.lanes(path) == ("server",)
+    [ladder] = typescript.ladder(mutant, coverage)
+    stages = typescript.stages(judge, [mutant], {mutant.name: ladder}, coverage)[mutant.name]
+    for stage in stages:
+        held = {file.split("/")[1] for file in stage.selection[1:]}
+        assert set(stage.lanes) == held, stage
