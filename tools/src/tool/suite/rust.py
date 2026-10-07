@@ -16,14 +16,15 @@ if TYPE_CHECKING:
 
 
 class Rust:
-    """The Rust tests under nextest, or the release-profile cost gates.
+    """The Rust tests under nextest, or the release-profile cost gates, also under nextest.
 
     Either runs under a private TMPDIR that it must leave empty.
     """
 
     SELECTION = ("--workspace", "--all-features", "--locked")
-    # Each crate's release-only gates: `bench`, and the `cost` gates a debug build ignores.
-    COST = ("bench", "cost")
+    # Each crate's release-only gates: `bench`, and the `cost` gates a debug build ignores. The
+    # nextest profile runs these binaries one at a time, since they count process-wide work.
+    COST = "binary(bench) | binary(cost)"
     WHOLE = frozenset({"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"})
     LISTED = 20
 
@@ -32,19 +33,10 @@ class Rust:
         self.shell = shell
 
     def run(self, extra: list[str], *, changed: bool, cost: bool) -> Tally | None:
-        """Run the tests; return what nextest ran, or `None` when nothing (or cargo test) ran."""
+        """Run the tests; return what nextest ran, or `None` when nothing ran."""
         if cost:
-            gates = [arg for gate in self.COST for arg in ("--test", gate)]
-            # The cost gates count process-wide work and allocations, so they run one at a time,
-            # as nextest's threads-required runs them; past the harness's own `--` the caller's
-            # arguments still reach the test binaries.
-            harness = (
-                [*extra, "--test-threads=1"]
-                if "--" in extra
-                else [*extra, "--", "--test-threads=1"]
-            )
-            self.hygienic(["cargo", "test", "--release", *self.SELECTION, *gates], harness)
-            return None
+            command = ["cargo", "nextest", "run", "--cargo-profile", "release", *self.SELECTION]
+            return self.hygienic(command, self.select(extra, self.COST))
         affected = None
         if changed:
             affected = self.affected()

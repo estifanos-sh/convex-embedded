@@ -96,7 +96,7 @@ Tool: vitest via vp, run by `tool test`
 
 Tool: cargo-nextest (`.config/nextest.toml`)
 
-`uv run tool test rust` runs the workspace; `--changed` only the crates the working-copy change (`jj diff`) touches and their dependents; `--cost` the release-profile cost gates; every run is under a private TMPDIR and fails if it leaves an entry there; arguments after `--` go to nextest; `cargo nextest run --no-fail-fast -p <crate>` for one crate. Timing and cost gates run alone by config, so do not retry or serialize them by hand; never plain `cargo test` for suites (it stops at the first failing binary). Tests build on the optimized dev profile in `Cargo.toml` (about 5x faster runs); a test that fails only there is a race or a cost bug it exposed, never a reason to deoptimize
+`uv run tool test rust` runs the workspace; `--changed` only the crates the working-copy change (`jj diff`) touches and their dependents; `--cost` the release-profile cost gates, the `bench` and `cost` binaries under nextest's release profile, one at a time, so `-E` and name filters narrow them as they narrow every other test; every run is under a private TMPDIR and fails if it leaves an entry there; arguments after `--` go to nextest; `cargo nextest run --no-fail-fast -p <crate>` for one crate. Timing and cost gates run alone by config, so do not retry or serialize them by hand; never plain `cargo test` for suites (it stops at the first failing binary). Tests build on the optimized dev profile in `Cargo.toml` (about 5x faster runs); a test that fails only there is a race or a cost bug it exposed, never a reason to deoptimize
 
 ### Full validation
 

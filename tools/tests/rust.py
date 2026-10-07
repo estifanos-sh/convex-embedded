@@ -1,4 +1,12 @@
+from typing import TYPE_CHECKING
+
+from recorder import Recorder
+
+from tool.core.workspace import Workspace
 from tool.suite.rust import Rust
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_a_package_selection_becomes_a_filter_over_the_workspace_build() -> None:
@@ -40,3 +48,15 @@ def test_arguments_after_the_test_binary_separator_are_the_binary_s() -> None:
     selected = Rust.select(["-p", "merge", "--", "-E", "--exact"])
 
     assert selected == ["-E", "package(merge)", "--", "-E", "--exact"]
+
+
+def test_the_cost_gates_run_under_nextest_in_release_and_take_its_filtersets(
+    tmp_path: Path,
+) -> None:
+    """One runner: a filterset narrows the cost gates as it narrows every other test."""
+    shell = Recorder(tmp_path, statuses=[0, 0])
+    Rust(Workspace(tmp_path), shell).run(["-E", "test(marks)"], changed=False, cost=True)
+    build, run = (args for args, _ in shell.calls)
+    assert build[:5] == ["cargo", "nextest", "run", "--cargo-profile", "release"]
+    assert "--no-run" in build
+    assert run[run.index("-E") + 1] == f"({Rust.COST}) & (test(marks))"
