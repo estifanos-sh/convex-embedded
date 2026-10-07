@@ -5,8 +5,9 @@ const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
 export function base64(bytes: Uint8Array): string {
   let out = "";
   for (let at = 0; at < bytes.length; at += 3) {
-    const [x = 0, y = 0, z = 0] = bytes.subarray(at, at + 3);
-    const triple = (x << 16) | (y << 8) | z;
+    const triple = bytes
+      .subarray(at, at + 3)
+      .reduce((bits, byte, index) => bits | (byte << (16 - 8 * index)), 0);
     const width = Math.min(3, bytes.length - at);
     out += BASE64.charAt((triple >> 18) & 0x3f) + BASE64.charAt((triple >> 12) & 0x3f);
     out += width > 1 ? BASE64.charAt((triple >> 6) & 0x3f) : "=";

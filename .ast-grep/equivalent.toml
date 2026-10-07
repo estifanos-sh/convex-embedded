@@ -124,3 +124,22 @@ rule = "number-down"
 line = "const delayMs = immediate ? 0 : START_BACKOFF.wait(attempt - 1);"
 match = "0"
 reason = "a timer's delay below zero is clamped to zero, so an immediate retry is scheduled the same"
+
+[[equivalent]]
+file = "packages/embedded/src/lib/base64.ts"
+rule = "number-up"
+line = "const DIGITS = new Int8Array(128).fill(-1);"
+match = "1"
+reason = "a code that is no digit only has to read as negative, and -2 is as negative as -1"
+
+[[equivalent]]
+file = "packages/embedded/src/lib/base64.ts"
+rule = "number-down"
+line = "for (let index = 0; index < BASE64.length; index++) DIGITS[BASE64.charCodeAt(index)] = index;"
+reason = "charCodeAt(-1) is NaN, and a typed array ignores a write at a NaN index"
+
+[[equivalent]]
+file = "packages/embedded/src/lib/base64.ts"
+rule = "lt-le"
+line = "for (let index = 0; index < BASE64.length; index++) DIGITS[BASE64.charCodeAt(index)] = index;"
+reason = "charCodeAt(64) is NaN, and a typed array ignores a write at a NaN index"
