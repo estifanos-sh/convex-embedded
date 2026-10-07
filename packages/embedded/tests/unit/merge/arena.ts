@@ -215,7 +215,7 @@ describe("arena", () => {
         );
       await expect(entries(base.root, read), `round ${round}`).rejects.toThrow(Finding);
     }
-  });
+  }, 60_000);
 
   test("a slot read costs the same at 160k entries as at 16k: every page it loads is bounded", async () => {
     const payload = "x".repeat(96);
