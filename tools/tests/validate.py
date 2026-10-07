@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import re
@@ -10,17 +11,23 @@ import pytest
 from recorder import NAME, Recorder
 from repo import Repo
 
+from tool.commands.test import Test as Lanes
 from tool.commands.validate import Step, Validate
 from tool.core.error import FailureError
+from tool.core.outcome import Outcome
 from tool.core.output import Output
 from tool.core.report import Report
 from tool.core.scoring import Scoring
 from tool.core.shell import Shell
 from tool.core.tree import Tree
 from tool.core.workspace import Workspace
+from tool.mutation.coverage import Coverage
 from tool.mutation.typescript import Typescript
+from tool.suite.vitest import Vitest
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tool.mutation.scope import Scope
 
 
@@ -331,3 +338,80 @@ def test_validate_scores_the_typescript_change_and_then_only_its_survivors(
         validate.mutants()
 
     assert asked == [((source,), None), ((source,), ("lost",)), ((source,), None)]
+
+
+def _bodies(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *changed: str,
+) -> tuple[dict[str, Callable[[Shell], object]], Shell]:
+    """Return the step bodies `validate --changed` runs for a change writing `changed`."""
+    repo = Repo(tmp_path)
+    for path in changed:
+        (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo.root / path).write_text("export const a = 1;\n")
+    bodies: dict[str, Callable[[Shell], object]] = {}
+
+    def run(
+        _report: Report,
+        chosen: dict[str, Callable[[Shell], object]],
+        *_: object,
+        **__: object,
+    ) -> None:
+        bodies.update(chosen)
+
+    monkeypatch.setattr(Report, "run", run)
+    shell = Shell(repo.root, repo.env, output=Output())
+    Validate(Workspace(repo.root), shell, Output()).run(
+        "t",
+        changed=True,
+        no_cache=True,
+        out=tmp_path / "r",
+    )
+    return bodies, shell
+
+
+def test_a_node_lane_maps_coverage_for_the_mutants_step_when_it_scores_typescript(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bodies, shell = _bodies(tmp_path, monkeypatch, "packages/embedded/src/lib/a.ts")
+    seen: list[str | None] = []
+
+    def lane(test: Lanes, _name: str, **_: object) -> Outcome:
+        seen.append(test.shell.env.get(Coverage.ENV))
+        (Path(test.shell.env[Coverage.ENV]) / "t.json").write_text(
+            json.dumps({"test": "tests/unit/a.ts", "covered": {"src/lib/a.ts": [1]}}),
+        )
+        return Outcome()
+
+    monkeypatch.setattr(Lanes, "lane", lane)
+    monkeypatch.setattr(Coverage, "timed", staticmethod(lambda *_: {"tests/unit/a.ts": 2.0}))
+    bodies["unit"](shell)
+    workspace = Workspace(shell.cwd)
+    key = Coverage.key(workspace, shell)
+    assert seen == [str(workspace.scratch / Coverage.STORE / key / "unit")]
+
+    def ran(*_: object, **__: object) -> None:
+        pytest.fail("the mutants step ran a lane the lane step had mapped")
+
+    monkeypatch.setattr(Vitest, "run", ran)
+    mapped = Coverage.open(workspace, shell, ["unit"])
+    assert mapped.lines == {"src/lib/a.ts": {1: ("tests/unit/a.ts",)}}
+    assert mapped.durations == {"tests/unit/a.ts": 2.0}
+
+
+def test_a_change_no_typescript_mutant_scores_runs_its_lanes_without_coverage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bodies, shell = _bodies(tmp_path, monkeypatch, "packages/embedded/tests/unit/a.ts")
+    seen: list[str | None] = []
+
+    def lane(test: Lanes, _name: str, **_: object) -> Outcome:
+        seen.append(test.shell.env.get(Coverage.ENV))
+        return Outcome()
+
+    monkeypatch.setattr(Lanes, "lane", lane)
+    bodies["unit"](shell)
+    assert seen == [None]

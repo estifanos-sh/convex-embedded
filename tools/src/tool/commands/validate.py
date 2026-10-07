@@ -29,6 +29,7 @@ from tool.core.scoring import Scoring
 from tool.core.tally import Tally
 from tool.core.tree import Tree
 from tool.core.verdicts import Verdicts
+from tool.mutation.coverage import Coverage
 from tool.mutation.scope import Scope
 from tool.mutation.typescript import Typescript
 from tool.suite.private import Private
@@ -297,7 +298,8 @@ class Validate(Command):
         picked = [step.value for step in only or ()]
         dropped = [step.value for step in skip or ()]
         if changed:
-            paths = self.touched()
+            patch = self.patch()
+            paths = re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE)
             bodies = self.changed(Vitest.affected(paths), paths)
         elif landing is not None:
             bodies = self.landing(
@@ -315,6 +317,12 @@ class Validate(Command):
             *(step for step in self.STEPS if dev and step not in self.DEV),
         }
         chosen = {step: bodies[step] for step in picked or bodies if step not in skipped}
+        if changed and "mutants" in chosen and Scope.changed(patch).paths:
+            key = Coverage.key(self.workspace, self.shell)
+            chosen = {
+                step: self.covered(step, key) if step in Vitest.NODE else body
+                for step, body in chosen.items()
+            }
         needs = (
             {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})} if changed else self.NEEDS
         )
@@ -563,11 +571,10 @@ class Validate(Command):
         order = (*self.STEPS, "dist", "demo", "affected")
         return {step: bodies[step] for step in order if step in wanted}
 
-    def touched(self) -> list[str]:
-        """Return the paths this checkout's change touches, as `affected` and mutants see it."""
+    def patch(self) -> str:
+        """Return this checkout's change as `affected` and mutants see it."""
         mutants = Mutants(self.workspace, self.shell, self.output)
-        patch = Mutants.relevant(self.shell.read("jj", "diff", "--git", *mutants.lane()))
-        return re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE)
+        return Mutants.relevant(self.shell.read("jj", "diff", "--git", *mutants.lane()))
 
     def mutants(self) -> None:
         """Score the change's Rust mutants and, when it touches the package, its TypeScript ones.
@@ -642,6 +649,23 @@ class Validate(Command):
 
     def project(self, name: str) -> Body:
         return lambda shell: Test(self.workspace, shell, self.output).project(name)
+
+    def covered(self, name: str, key: str) -> Body:
+        """Run the Node lane `name` with coverage on, so the mutants step judges from its run.
+
+        The mutants step maps each line to the tests that execute it by running the lanes with
+        coverage on; a lane step that passes with it on is that run, so no lane runs twice.
+        """
+
+        def body(shell: Shell) -> Outcome:
+            directory = Coverage.lane(self.workspace, key, name)
+            covering = shell.with_env(Coverage.env(directory))
+            outcome = Test(self.workspace, covering, self.output).lane(name)
+            if outcome.ok:
+                Coverage.record(self.workspace, key, name)
+            return outcome
+
+        return body
 
     def lane(self, name: str, filters: tuple[str, ...] = ()) -> Body:
         if name in self.BROWSER:
