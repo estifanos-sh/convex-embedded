@@ -24,9 +24,6 @@ const MAX_ARRAY_LENGTH = 8192;
 const MAX_OBJECT_FIELDS = 1024;
 const MAX_NESTING_DEPTH = 16;
 
-// Hermes has no isWellFormed; a string it cannot check is admitted.
-const HAS_IS_WELL_FORMED = typeof String.prototype.isWellFormed === "function";
-
 export interface Frozen {
   bytes: number;
   shareable: boolean;
@@ -42,6 +39,22 @@ export class StoredMark {
 
 /** Convex values as the runtime holds them: checked, copied, compared, frozen, and carried as text. */
 export class Value {
+  /**
+   * Whether `text` pairs every surrogate, checked by the code units themselves on every host:
+   * Hermes has no `String.prototype.isWellFormed`, and the device refuses what the deployment does.
+   */
+  static wellFormed(text: string): boolean {
+    for (let at = 0; at < text.length; at += 1) {
+      const unit = text.charCodeAt(at);
+      if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+      if (unit < 0xd800 || unit > 0xdbff) continue;
+      const next = text.charCodeAt(at + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      at += 1;
+    }
+    return true;
+  }
+
   static readonly view = Symbol("value.view");
   /**
    * Marks a frozen, binary-free document the store's row decoder built from bytes the artifact
@@ -307,7 +320,7 @@ class Walk {
     }
     switch (typeof value) {
       case "string":
-        if (HAS_IS_WELL_FORMED && !value.isWellFormed()) {
+        if (!Value.wellFormed(value)) {
           throw new EmbeddedInvalidArgumentError(
             `${path}: string is not valid Unicode (contains an unpaired surrogate).`,
           );

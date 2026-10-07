@@ -27,6 +27,14 @@ type At = { table: string; rowId: string; field: string; kind: MergeKind };
  * same transaction, so nothing moves the writer between the two.
  */
 export class Writer {
+  /**
+   * No base the writer can name leaves at most `MAX_CHANGES` actors past it, so the group cannot be
+   * authored (AGENTS.md, "Admission laws", Witness).
+   */
+  static #unwitnessed(): never {
+    throw inadmissible("limitExceeded");
+  }
+
   readonly #fields: Fields;
 
   constructor(
@@ -95,7 +103,10 @@ export class Writer {
       operations,
       next.found === null
         ? undefined
-        : await new Nodes(this.ctx, next.found, next.clock.paths).witness(next.clock, next.actor),
+        : ((await new Nodes(this.ctx, next.found, next.clock.paths).witness(
+            next.clock,
+            next.actor,
+          )) ?? Writer.#unwitnessed()),
     );
     return { next, frame };
   }

@@ -350,7 +350,7 @@ describe("the work a local query does", () => {
     store.clearReadCacheForBench();
     calls.counts.clear();
     crossings.counts.clear();
-    const walked = vi.spyOn(String.prototype, "isWellFormed");
+    const walked = vi.spyOn(Value, "wellFormed");
     const walks = new Walks();
     let result: unknown;
     try {
@@ -367,7 +367,7 @@ describe("the work a local query does", () => {
     expect(Object.fromEntries(reads)).toEqual({ "doc.read": 4, "doc.page.read": 1 });
     const crossed = [...crossings.counts].filter(([path]) => !path.startsWith("schedule."));
     expect(Object.fromEntries(crossed)).toEqual({ "doc.batch.read": 2 });
-    const rowStrings = walked.mock.contexts.filter((text) => /^issue \d+$/.test(String(text)));
+    const rowStrings = walked.mock.calls.filter(([text]) => /^issue \d+$/.test(text));
     expect(rowStrings).toEqual([]);
   });
 });

@@ -49,9 +49,9 @@ export class Materialize {
     if (field.kind === "text" && !rich(shape)) {
       const projection = await Projection.open(this.ctx, field, tail, this.arena);
       const value = await projection?.value();
-      if (projection !== undefined && value !== undefined) {
-        return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
-      }
+      if (projection === undefined || value === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "A field's order cannot render its text.");
+      return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
     }
     const view = await View.open(this.ctx, field, tail, this.arena);
     const value = await view?.value(rootKind(field.kind), shape);

@@ -1,7 +1,10 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { Value } from "../../src/runtime/value";
 import { describe, expect, test } from "vitest";
 
 import { validateJson } from "../../src/runtime/validate";
+import { settings } from "../testkit/merge/history";
 import { Editor, type EditorPort } from "../../src/merge/editor";
 
 describe("convex value limits", () => {
@@ -31,6 +34,31 @@ describe("convex value limits", () => {
   test("rejects strings with unpaired surrogates", () => {
     expect(() => Value.check({ s: "\uD800" })).toThrow(/Unicode/);
     expect(() => Value.check({ s: "ok" })).not.toThrow();
+  });
+
+  /**
+   * Law: a string is admitted exactly when it pairs every surrogate, on every host: one without
+   * `String.prototype.isWellFormed` (Hermes) refuses a lone surrogate as the deployment does.
+   */
+  test("a string is admitted exactly when its surrogates pair, whatever the host provides", () => {
+    hegel.test((tc) => {
+      const units = tc.draw(
+        gs.arrays(gs.sampledFrom([0x61, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xd83d, 0xde00, 0xffff]), {
+          maxSize: 8,
+        }),
+      );
+      const text = String.fromCharCode(...units);
+      const expected = text.isWellFormed();
+      const native = Object.getOwnPropertyDescriptor(String.prototype, "isWellFormed");
+      Reflect.deleteProperty(String.prototype, "isWellFormed");
+      try {
+        expect(Value.wellFormed(text)).toBe(expected);
+        if (expected) expect(() => Value.check({ s: text })).not.toThrow();
+        else expect(() => Value.check({ s: text })).toThrow(/Unicode/);
+      } finally {
+        if (native !== undefined) Object.defineProperty(String.prototype, "isWellFormed", native);
+      }
+    }, settings(200));
   });
 });
 

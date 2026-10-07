@@ -28,27 +28,6 @@ export function fieldValue(document: unknown, field: string): unknown {
   return cursor;
 }
 
-function highSurrogate(unit: number): boolean {
-  return unit >= 0xd800 && unit <= 0xdbff;
-}
-
-function lowSurrogate(unit: number): boolean {
-  return unit >= 0xdc00 && unit <= 0xdfff;
-}
-
-export function hasUnpairedSurrogate(text: string): boolean {
-  for (let i = 0; i < text.length; i += 1) {
-    const unit = text.charCodeAt(i);
-    if (highSurrogate(unit)) {
-      if (!lowSurrogate(text.charCodeAt(i + 1))) return true;
-      i += 1;
-    } else if (lowSurrogate(unit)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function emptyMergeValue(
   kind: EmbeddedMergeKind,
   marks?: boolean,

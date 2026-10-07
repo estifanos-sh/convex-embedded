@@ -91,7 +91,7 @@ test("a point read's row decodes to the same frozen document a page holds", () =
 
 test("a function result check walks no field of a decoded row, and still bounds its depth", () => {
   const page = decodePage(rowPage(issues(50)));
-  const walked = vi.spyOn(String.prototype, "isWellFormed");
+  const walked = vi.spyOn(Value, "wellFormed");
   try {
     Value.check({ page: page.docs, isDone: true });
     expect(walked).not.toHaveBeenCalled();

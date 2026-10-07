@@ -32,7 +32,6 @@ import {
   type EmbeddedInsertDocument,
   emptyMergeValue,
   fieldValue,
-  hasUnpairedSurrogate,
 } from "../schema/field";
 import * as wire from "../merge/wire";
 import { Query, type QueryOverlay, type ReadTracker, shown, typed } from "./query";
@@ -923,7 +922,7 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
         `insert: ${def.name}.${meta.field} initial rich text carries no marks; mark it in a later mutation`,
       );
     }
-    if (meta.kind === "text" && typeof initial === "string" && hasUnpairedSurrogate(initial)) {
+    if (meta.kind === "text" && typeof initial === "string" && !Value.wellFormed(initial)) {
       throw new EmbeddedInvalidArgumentError(
         `insert: ${def.name}.${meta.field} initial text is not valid Unicode (contains an unpaired surrogate)`,
       );

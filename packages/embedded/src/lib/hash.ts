@@ -3,17 +3,16 @@ import { Value } from "../runtime/value";
 
 import { sha256Bytes } from "./sha";
 
-const SYNCHRONOUS_DIGEST_MAX_BYTES = 2048;
-
 export async function hashValue(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(canonicalJson(value));
-  if (bytes.length <= SYNCHRONOUS_DIGEST_MAX_BYTES) return sha256Bytes(bytes);
-  return await bytesHash(bytes);
+  return sha256Bytes(new TextEncoder().encode(canonicalJson(value)));
 }
 
 export async function bytesHash(bytes: BufferSource): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return sha256Bytes(
+    ArrayBuffer.isView(bytes)
+      ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : new Uint8Array(bytes),
+  );
 }
 
 export async function hashDocument(
