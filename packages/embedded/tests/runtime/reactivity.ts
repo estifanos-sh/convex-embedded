@@ -58,6 +58,7 @@ const appSchema = defineSchema({
   channels: defineTable({ name: v.string() }),
   people: defineTable({ name: v.string() }),
   posts: defineTable({ owner: v.id("people") }).index("by_owner", ["owner"]),
+  events: defineTable({ at: v.number() }).index("by_at", ["at"]),
   messages: defineTable({ channel: v.string(), title: v.string() }).index("by_channel", [
     "channel",
   ]),
@@ -74,6 +75,24 @@ const functions = {
         .query("messages")
         .withIndex("by_channel", (q) => q.eq("channel", channel))
         .collect(),
+  }),
+  between: query({
+    args: { lo: v.number(), hi: v.number() },
+    handler: async (ctx, { lo, hi }) =>
+      await ctx.db
+        .query("events")
+        .withIndex("by_at", (q) => q.gte("at", lo).lt("at", hi))
+        .collect(),
+  }),
+  page: query({
+    args: { lo: v.number(), hi: v.number() },
+    handler: async (ctx, { lo, hi }) =>
+      (
+        await ctx.db
+          .query("events")
+          .withIndex("by_at", (q) => q.gte("at", lo).lt("at", hi))
+          .paginate({ numItems: 2, cursor: null })
+      ).page,
   }),
   posts: query({
     args: { page: v.object({ numItems: v.number(), cursor: v.union(v.string(), v.null()) }) },
@@ -259,10 +278,11 @@ test("a remote change re-derives no subscription whose mapped ids it cannot move
       const core = new Core({ reactivity: functions }, store, runtimeSchema, { remote: true });
       const watch = new Watch(core, new Queries(core));
       const values = new Map<string, unknown>();
-      for (const id of ids)
+      const stops = ids.map((id) =>
         watch.open("reactivity:one", { id }, (value) => values.set(id, value), undefined, {
           remoteScope: () => true,
-        });
+        }),
+      );
       await until(() => values.size >= watches);
       await watch.publish();
       await quiet();
@@ -307,9 +327,81 @@ test("a remote change re-derives no subscription whose mapped ids it cannot move
       expect(
         store.scope?.subscriptions.map((entry) => (entry.args as { id: string }).id).toSorted(),
       ).toEqual(ids.map((_, at) => hostedIdNamed(`moved${at}q`)).toSorted());
+      expect(watch.idle).toBe(false);
+      for (const stop of stops) stop();
+      await quiet();
+      expect(watch.idle).toBe(true);
       return { remoteHashes };
     },
   );
+});
+
+/**
+ * A write reaches the range reads and pages whose window of index keys holds it, never every
+ * range read or page of its table: each watch reads its own stretch of a time index, and a write
+ * inside one stretch evaluates one watch's bounds however many are open.
+ */
+test("a write reaches the ranges and pages whose window holds it, as it scales", async () => {
+  for (const name of ["between", "page"] as const)
+    await new Scaling([Scaling.linear("watches", 10, 20)], { steady: ["bounds", "reruns"] }).run(
+      3,
+      async (shape) => {
+        const watches = shape["watches"] ?? 0;
+        const store = new RetainedResultStore(runtimeSchema, true);
+        const event = (key: string, at: number, time: number): StoredDoc => ({
+          _id: localIdForKey("events", key),
+          _creationTime: time,
+          at,
+        });
+        for (let stretch = 0; stretch < watches; stretch += 1)
+          for (let row = 0; row < 4; row += 1) {
+            const doc = event(`e${stretch}.${row}`, stretch * 10 + row * 2, stretch * 4 + row + 1);
+            store.docs.set(doc._id, doc);
+          }
+        const core = new Core({ reactivity: functions }, store, runtimeSchema, { remote: true });
+        const watch = new Watch(core, new Queries(core));
+        let reruns = 0;
+        core.trace.subscribe((span) => {
+          if (span.name === "watch.rerun" && span.end !== undefined) reruns += 1;
+        });
+        const values = new Map<number, unknown>();
+        const stops = Array.from({ length: watches }, (_, stretch) =>
+          watch.open(`reactivity:${name}`, { lo: stretch * 10, hi: stretch * 10 + 10 }, (value) =>
+            values.set(stretch, value),
+          ),
+        );
+        await until(() => values.size >= watches);
+        await quiet();
+        const probe = event("probe", 1, watches * 4 + 1);
+        counted.probe = probe._id;
+        store.docs.set(probe._id, probe);
+        reruns = 0;
+        counted.bounds = 0;
+        watch.invalidate(
+          Change.batch({
+            docWrites: [
+              {
+                table: "events",
+                id: probe._id,
+                data: { at: probe.at },
+                cols: [],
+                creationTime: probe._creationTime,
+              },
+            ],
+            deletes: [],
+          }),
+        );
+        await until(() => rows(values.get(0)) >= (name === "page" ? 2 : 5));
+        await quiet();
+        expect(reruns).toBe(1);
+        const cost = { bounds: counted.bounds, reruns };
+        expect(watch.idle).toBe(false);
+        for (const stop of stops) stop();
+        await quiet();
+        expect(watch.idle).toBe(true);
+        return cost;
+      },
+    );
 });
 
 /**

@@ -68,6 +68,8 @@ export class ReadSet implements ReadTracker {
 
   table(): void {}
 
+  range(): void {}
+
   point(base: BaseVersion): void {
     const key = `${base.table}\u0000${base.id}`;
     const prior = this.points.get(key);

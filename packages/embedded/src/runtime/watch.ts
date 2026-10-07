@@ -189,6 +189,11 @@ export class Watch {
     private readonly query: Queries,
   ) {}
 
+  /** Whether nothing is filed under any watch: what every watch closing leaves. */
+  get idle(): boolean {
+    return this.readers.empty && [...this.moving.values()].every((watchers) => watchers.size === 0);
+  }
+
   /** Whether any watcher or change listener would see a commit's rows. */
   get observed(): boolean {
     return this.watchers.size > 0 || this.changes.observed;

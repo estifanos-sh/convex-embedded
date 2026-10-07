@@ -40,6 +40,7 @@ import { fieldValue } from "../schema/field";
 import type { Disclosure } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
 import { Value } from "./value";
+import { type End, type Interval, Intervals } from "./intervals";
 import { column } from "./doc";
 import type { Ordered } from "./ordered";
 
@@ -59,7 +60,15 @@ export interface ScanPoint {
 export interface ReadTracker {
   doc?(table: string, id: string): void;
   table(table: string): void;
-  scan?(table: string, match: (doc: StoredDoc) => boolean, point?: ScanPoint): void;
+  scan?(table: string, match: (doc: StoredDoc) => boolean, point: ScanPoint): void;
+  /** A read of the rows whose `fields` key on `index` lies inside `interval`. */
+  range(
+    table: string,
+    index: string,
+    fields: readonly string[],
+    interval: Interval,
+    match: (doc: StoredDoc) => boolean,
+  ): void;
   point?(base: BaseVersion): void;
   /**
    * Marks a collaborative field the function writes: its group merges from the cut its context
@@ -286,6 +295,8 @@ const SEARCH_ORDER = ["$score", "_creationTime", "_id"] as const;
 
 type KeyTuple = readonly unknown[];
 
+/** The index a read without `withIndex` walks: every row by creation time. */
+const CREATION_INDEX = "by_creation_time";
 const FIRST_PAGE = 64;
 const MIN_PAGE = 16;
 
@@ -297,6 +308,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   private bounds: Bound[] | undefined;
   private indexName: string | undefined;
   private indexFields: string[] = [];
+  /** Set by `paginate`, which tracks the window its page covers once it has read it. */
+  private windowed = false;
   private consumed = false;
   private limitCount: number | undefined;
   private orderDir: "asc" | "desc" = "asc";
@@ -481,6 +494,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const after = start === undefined ? undefined : await query.standing(start, orderFields);
     const endKey =
       end === undefined || end.end ? undefined : await query.standing(end, orderFields);
+    query.windowed = query.searching === undefined && query.bounds?.[0]?.kind !== "eq";
     const batches =
       query.searching === undefined
         ? query.batches(after, options.numItems)
@@ -501,6 +515,11 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       }
     }
     const last = page.at(-1);
+    if (query.windowed)
+      query.trackWindow(
+        after,
+        endKey ?? (exhausted || last === undefined ? undefined : query.key(last, orderFields)),
+      );
     const continueCursor =
       endCursor !== null
         ? endCursor
@@ -868,19 +887,76 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   // An index-bounded read is tracked by its bounds so a later write invalidates the watcher only
-  // when the written row can fall inside them; anything else reads the table wholesale.
+  // when the written row can fall inside them: a leading equality by its value, a range by its
+  // interval of keys. A page is tracked by the window of keys it covers once `paginate` has read
+  // it; anything else reads the table wholesale.
   private track(): void {
-    if (this.tracker === undefined) return;
-    if (this.tracker.scan === undefined || this.indexName === undefined || !this.bounds?.length) {
-      this.tracker.table(this.def.name);
+    const tracker = this.tracker;
+    if (tracker === undefined) return;
+    const [first] = this.bounds ?? [];
+    const field = this.indexFields[0];
+    if (first?.kind === "eq" && field !== undefined && tracker.scan !== undefined) {
+      tracker.scan(this.def.name, (doc) => this.matchesBounds(doc), {
+        field,
+        value: first.value,
+      });
       return;
     }
-    const [first] = this.bounds;
-    const field = this.indexFields[0];
-    this.tracker.scan(
+    if (this.windowed) return;
+    if (first?.kind === "range") {
+      tracker.range(
+        this.def.name,
+        this.indexName ?? CREATION_INDEX,
+        this.orderFields(),
+        this.boundInterval(),
+        (doc) => this.matchesBounds(doc),
+      );
+      return;
+    }
+    tracker.table(this.def.name);
+  }
+
+  /** The keys the leading range bound admits, as an interval over the index's first field. */
+  private boundInterval(): Interval {
+    const [first] = this.bounds ?? [];
+    if (first?.kind !== "range") return { lower: undefined, upper: undefined };
+    return {
+      lower:
+        first.lowerInclusive === undefined
+          ? undefined
+          : { key: [first.lower], side: first.lowerInclusive ? -1 : 1 },
+      upper:
+        first.upperInclusive === undefined
+          ? undefined
+          : { key: [first.upper], side: first.upperInclusive ? 1 : -1 },
+    };
+  }
+
+  /**
+   * Tracks a page's window: the keys past its start up to the key it stops at (its pinned end, or
+   * the last row when it stopped full), unbounded where it read to the range's end, narrowed to
+   * the leading range bound on a side it leaves open.
+   */
+  private trackWindow(after: KeyTuple | undefined, cut: KeyTuple | undefined): void {
+    const tracker = this.tracker;
+    if (tracker === undefined) return;
+    const bound = this.boundInterval();
+    // The row a page starts past stays out of it and the row it stops at stays in, so in key
+    // order both ends stand after their rows ascending and before them descending.
+    const side = this.orderDir === "desc" ? -1 : 1;
+    const start: End | undefined = after === undefined ? undefined : { key: after, side };
+    const stop: End | undefined = cut === undefined ? undefined : { key: cut, side };
+    const interval: Interval =
+      this.orderDir === "desc"
+        ? { lower: stop ?? bound.lower, upper: start ?? bound.upper }
+        : { lower: start ?? bound.lower, upper: stop ?? bound.upper };
+    const fields = this.orderFields();
+    tracker.range(
       this.def.name,
-      (doc) => this.matchesBounds(doc),
-      first?.kind === "eq" && field !== undefined ? { field, value: first.value } : undefined,
+      this.indexName ?? CREATION_INDEX,
+      fields,
+      interval,
+      (doc) => this.matchesBounds(doc) && Intervals.holds(interval, this.key(doc, fields)),
     );
   }
 
