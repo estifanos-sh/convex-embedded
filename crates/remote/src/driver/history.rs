@@ -474,18 +474,29 @@ pub fn apply_checkpoint_page(fetch: &mut MergeFetch, result: FunctionResult) -> 
         return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
     };
     let MergeFetch {
-        checkpoint,
+        checkpoint: slot,
         cursor,
         bytes,
         ordinal,
         effects,
         effect_ids,
     } = fetch;
-    let checkpoint = checkpoint
-        .as_ref()
+    let checkpoint = slot
+        .clone()
         .ok_or_else(|| RemoteError::protocol("an image page arrived for no image"))?;
-    let page = pull::CheckpointPage::decode(value)?.ok_or(RemoteError::StaleCheckpoint)?;
-    if page.checkpoint != *checkpoint {
+    let page = match pull::CheckpointAnswer::decode(value)? {
+        pull::CheckpointAnswer::Page(page) => page,
+        // The image moved on mid-transfer: the fetch starts again on the newest one it offers.
+        pull::CheckpointAnswer::Stale(offered) => {
+            let fold = offered.ok_or(RemoteError::StaleCheckpoint)?;
+            effects.clear();
+            effect_ids.clear();
+            *ordinal = 0;
+            install(fold, slot, bytes, cursor);
+            return Ok(false);
+        }
+    };
+    if page.checkpoint != checkpoint {
         return Err(RemoteError::protocol(
             "checkpoint changed during immutable transfer",
         ));

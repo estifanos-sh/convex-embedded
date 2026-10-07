@@ -44,9 +44,6 @@ const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
 /// Retired replicas one store read takes up.
 const RETIRED_BATCH: usize = 8;
-/// Times one entry's pages are opened again for history that went stale before the entry is held
-/// as failed: a manifest that keeps moving under every fetch never converges either.
-pub(crate) const STALE_RESTARTS: usize = 4;
 
 /// A held page's watch subscription, and the answer the lane last took up from it.
 struct PageWatch {
@@ -240,8 +237,9 @@ pub struct RowsLane {
     /// The same pages by `function \0 row id` of their last item, for a later page named by the
     /// row its local cursor stands after.
     lasts: BTreeSet<(String, String)>,
-    /// The manifest each entry's page last went stale on, and how many times it restarted.
-    stale: BTreeMap<String, (usize, Vec<pull::PullMerge>)>,
+    /// The manifest each entry's page last went stale on: a restart that meets it again moved
+    /// nothing, so the entry is held instead.
+    stale: BTreeMap<String, Vec<pull::PullMerge>>,
     /// Entries whose page the store refused, read whole again since and not yet landed.
     rereading: BTreeSet<String>,
     /// Each refused page's retries so far and when it is read again, by page; and each entry
@@ -1857,8 +1855,8 @@ impl RowsLane {
     /// one answer's merge history could not be prepared: the deployment believes this replica
     /// holds what it answered, and none of it was staged. History that went stale is a restart
     /// signal, so those entries open again in the same turn and their rows stay until they do;
-    /// any other failure, or a restart that meets the same stale manifest or keeps restarting,
-    /// holds the entry back, its refusal reported once, and opens it again later, ever less
+    /// any other failure, or a restart that meets the same stale manifest again, holds the entry
+    /// back, its refusal reported once, and opens it again later, ever less
     /// often, until it lands.
     #[cold]
     #[inline(never)]
@@ -1879,13 +1877,8 @@ impl RowsLane {
             PageAnswer::Rows { page, .. } => page.merge.clone(),
             _ => Vec::new(),
         };
-        let restarts = self.stale.get(&scope).map_or(0, |(restarts, _)| *restarts);
         let restart = matches!(error, RemoteError::StaleCheckpoint)
-            && restarts < STALE_RESTARTS
-            && self
-                .stale
-                .get(&scope)
-                .is_none_or(|(_, last)| *last != merge);
+            && self.stale.get(&scope).is_none_or(|last| *last != merge);
         for (answer, _) in answers {
             if !self.pages.contains_key(answer.page_id()) {
                 self.closing.insert(answer.page_id().to_owned());
@@ -1920,7 +1913,7 @@ impl RowsLane {
                     self.opening.insert(entry);
                 }
             }
-            self.stale.insert(scope, (restarts + 1, merge));
+            self.stale.insert(scope, merge);
             self.reopening = true;
             return Ok(tick);
         }

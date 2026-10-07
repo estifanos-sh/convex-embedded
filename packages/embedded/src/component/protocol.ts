@@ -174,7 +174,10 @@ export const causalRead = query({
 export const checkpointRead = query({
   args: { ...fieldRequest, checkpointId: v.id("blobs") },
   returns: v.union(
-    v.object({ kind: v.literal("stale") }),
+    v.object({
+      kind: v.literal("stale"),
+      checkpoint: mergeCheckpointManifestValidator.optional(),
+    }),
     v.object({
       checkpoint: mergeCheckpointManifestValidator,
       chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),

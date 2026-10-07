@@ -51,6 +51,9 @@ export class Pull {
   async checkpoint(request: FieldRequest & { checkpointId: Id<"blobs">; cursor: string | null }) {
     const field = await this.#fields.read(request);
     if (!field || field.detached) return { kind: "stale" as const };
+    // An image that moved on is answered with the field's newest, which the reader pages instead.
+    const newest = Fields.manifest(await this.#fields.checkpoint(field));
+    const stale = { kind: "stale" as const, checkpoint: newest };
     const image = this.ctx.db.normalizeId("blobs", request.checkpointId);
     const checkpoint =
       image === null
@@ -61,14 +64,14 @@ export class Pull {
             .first();
     const manifest = checkpoint === null ? undefined : Fields.manifest(checkpoint);
     if (image === null || !checkpoint || field._id !== checkpoint.fieldId || !manifest)
-      return { kind: "stale" as const };
+      return stale;
     const cursor = request.cursor ?? "chunks:0";
     if (cursor.startsWith("chunks:")) {
       const ordinal = Number(cursor.slice("chunks:".length));
       if (!Number.isSafeInteger(ordinal) || ordinal < 0)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge checkpoint chunk cursor is invalid.");
       const blob = await this.ctx.db.get("blobs", image);
-      if (blob === null) return { kind: "stale" as const };
+      if (blob === null) return stale;
       const page = await new Blobs(this.ctx).slice(
         blob,
         ordinal,
@@ -82,7 +85,7 @@ export class Pull {
         chunks.length !== Math.min(MAX_PULL_CHECKPOINT_CHUNKS, blob.chunks - ordinal) ||
         chunks.some((chunk, index) => chunk.ordinal !== ordinal + index)
       )
-        return { kind: "stale" as const };
+        return stale;
       return {
         checkpoint: manifest,
         chunks: chunks.map(({ ordinal, bytes, hash }) => ({ ordinal, bytes, hash })),

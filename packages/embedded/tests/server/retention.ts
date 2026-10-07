@@ -77,7 +77,7 @@ async function hold(host: Host, reason: Reason, checkpointId?: Id<"checkpoints">
 }
 
 describe("history retention", () => {
-  test("a device reading a replaced state image is told stale, deterministically", async () => {
+  test("a device reading a replaced state image is told stale with the newest, deterministically", async () => {
     const host = new Host();
     for (let run = 0; run < 32; run += 1) await add(host);
     await host.scheduled();
@@ -99,7 +99,8 @@ describe("history retention", () => {
         cursor: null,
       });
     const answers = await Promise.all([read(), read()]);
-    expect(answers[0]).toEqual({ kind: "stale" });
+    const [newest] = (await checkpoints(host)).toReversed();
+    expect(answers[0]).toMatchObject({ kind: "stale", checkpoint: { id: newest?.image } });
     expect(answers[1]).toEqual(answers[0]);
   });
 });

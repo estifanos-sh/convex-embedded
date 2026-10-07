@@ -90,7 +90,9 @@ fn decode_reads_a_bounded_checkpoint_page_and_a_stale_outcome() {
         "isDone": false,
     }))
     .unwrap();
-    let page = CheckpointPage::decode(value).unwrap().unwrap();
+    let CheckpointAnswer::Page(page) = CheckpointAnswer::decode(value).unwrap() else {
+        panic!("a page decodes as a page");
+    };
     assert_eq!(page.checkpoint.id, "ready-1");
     assert_eq!(page.chunks[0].ordinal, 0);
     assert_eq!(page.chunks[0].bytes, vec![1, 2]);
@@ -98,7 +100,19 @@ fn decode_reads_a_bounded_checkpoint_page_and_a_stale_outcome() {
     assert!(!page.is_done);
 
     let stale = Value::try_from(json!({ "kind": "stale" })).unwrap();
-    assert_eq!(CheckpointPage::decode(stale).unwrap(), None);
+    assert!(matches!(
+        CheckpointAnswer::decode(stale).unwrap(),
+        CheckpointAnswer::Stale(None)
+    ));
+    let moved = Value::try_from(json!({
+        "kind": "stale",
+        "checkpoint": { "id": "ready-2", "throughCursor": "cursor-9", "bytes": 4, "hash": "h" },
+    }))
+    .unwrap();
+    assert!(matches!(
+        CheckpointAnswer::decode(moved).unwrap(),
+        CheckpointAnswer::Stale(Some(newest)) if newest.id == "ready-2"
+    ));
     assert!(matches!(
         causal(&json!({ "kind": "stale" })).unwrap(),
         CausalAnswer::Stale(None)

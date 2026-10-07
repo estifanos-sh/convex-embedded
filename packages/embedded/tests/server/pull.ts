@@ -64,12 +64,9 @@ async function reads(shape: Shape, groups: number, recent: number) {
     ctx.runQuery(api.protocol.checkpointRead, { ...at, checkpointId, cursor: null }),
   );
   if ("kind" in chunks.result) throw new Error("the checkpoint read is stale");
+  const resumed = chunks.result.continueCursor ?? null;
   const past = await host.measure((ctx) =>
-    ctx.runQuery(api.protocol.checkpointRead, {
-      ...at,
-      checkpointId,
-      cursor: chunks.result.continueCursor ?? null,
-    }),
+    ctx.runQuery(api.protocol.checkpointRead, { ...at, checkpointId, cursor: resumed }),
   );
   if ("kind" in past.result) throw new Error("the read past the checkpoint is stale");
   // A replica that held all but the field's last `recent` pushes asks for the rest, or for as many

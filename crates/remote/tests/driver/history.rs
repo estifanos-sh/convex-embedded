@@ -109,35 +109,132 @@ fn an_unsatisfiable_page_history_is_reported_once_and_not_re_attempted() {
     );
 }
 
-/// History that goes stale under every restart, because the manifest moves on each time the page
-/// opens, is bounded like one that never moves: the entry restarts a fixed number of times, then
-/// is held and reported once.
+/// History that goes stale under each restart, because the manifest moves on each time the page
+/// opens, restarts as often as it moves: each restart answers a newer manifest, never a counter,
+/// and the page lands once the manifest holds still.
 #[test]
-fn a_manifest_that_moves_under_every_restart_is_held_after_its_restarts() {
-    let restarts = remote::driver::testkit::STALE_RESTARTS;
-    let mut model = documents_model(&["srv1"]);
-    model.merge.insert(
-        "srv1".to_owned(),
-        (0..=restarts + 1)
-            .map(|index| causal_manifest("srv1", &format!("cursor-{index}")))
-            .collect(),
-    );
-    model.history = (0..=restarts + 1)
-        .map(|_| Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap())
-        .collect();
-    let mut device = Device::with_schema(
-        "remote-moving-stale-manifest.db",
-        documents_merge_schema(),
-        model,
-    );
+fn a_manifest_that_moves_restarts_until_it_holds_still() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let moves = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
+        let payload = minted_initial(&format!("remote-moving-manifest-mint-{moves}.db"));
+        let mut model = documents_model(&["srv1"]);
+        model.merge.insert(
+            "srv1".to_owned(),
+            (0..=moves)
+                .map(|index| causal_manifest("srv1", &format!("cursor-{index}")))
+                .collect(),
+        );
+        model.history = (0..moves)
+            .map(|_| Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap())
+            .collect();
+        model.history.push_back(effects_page(&[(
+            "remote:initial",
+            &format!("cursor-{moves}"),
+            &payload,
+        )]));
+        let mut device = Device::with_schema(
+            &format!("remote-moving-stale-manifest-{moves}.db"),
+            documents_merge_schema(),
+            model,
+        );
 
-    let tick = device.watch(prefetch_descriptor());
+        let tick = device.watch(prefetch_descriptor());
 
-    assert_eq!(refused(&tick).len(), 1);
-    assert_eq!(device.driver().read_pending().unwrap().refused, 1);
-    let model = device.model();
-    assert_eq!(model.counters.history_reads, restarts + 1);
-    assert_eq!(model.counters.opens, restarts + 1);
+        assert!(refused(&tick).is_empty(), "moves={moves}: never held");
+        assert_eq!(
+            device.driver().read_pending().unwrap(),
+            RemotePending::default()
+        );
+        let model = device.model();
+        assert_eq!(model.counters.opens, moves + 1, "moves={moves}");
+        assert!(model.history.is_empty(), "moves={moves}");
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(12)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+/// An image that moves on while a replica pages it is answered `stale` with the field's newest
+/// image, and the transfer starts again on that one at once: nothing paged of the old image is
+/// kept, and the new one completes as any transfer does.
+#[test]
+fn an_image_that_moves_mid_transfer_switches_to_the_newest_one() {
+    let manifest = |id: &str, bytes: &[u8]| {
+        serde_json::json!({
+            "id": id,
+            "throughCursor": null,
+            "bytes": bytes.len(),
+            "hash": remote::codec::sha256_hex(bytes),
+        })
+    };
+    let (a, c) = ([1u8, 2, 3, 4], [5u8, 6, 7]);
+    let mut fetch = remote::driver::history::MergeFetch {
+        checkpoint: Some(serde_json::from_value(manifest("checkpoint-a", &a)).unwrap()),
+        cursor: None,
+        bytes: Vec::new(),
+        ordinal: 0,
+        effects: Vec::new(),
+        effect_ids: std::collections::BTreeSet::new(),
+    };
+    let first = checkpoint_page(
+        "checkpoint-a",
+        &a,
+        None,
+        &serde_json::json!([{
+            "ordinal": 0,
+            "bytes": { "$bytes": "AQI=" },
+            "hash": remote::codec::sha256_hex(&a[..2]),
+        }]),
+        &serde_json::json!([]),
+        Some("chunk:0"),
+        false,
+    );
+    assert!(matches!(
+        remote::driver::history::apply_checkpoint_page(&mut fetch, FunctionResult::Value(first)),
+        Ok(false)
+    ));
+    let stale = Value::try_from(serde_json::json!({
+        "kind": "stale",
+        "checkpoint": manifest("checkpoint-c", &c),
+    }))
+    .unwrap();
+    assert!(matches!(
+        remote::driver::history::apply_checkpoint_page(&mut fetch, FunctionResult::Value(stale)),
+        Ok(false)
+    ));
+    assert_eq!(
+        fetch
+            .checkpoint
+            .as_ref()
+            .map(|checkpoint| checkpoint.id.as_str()),
+        Some("checkpoint-c")
+    );
+    assert_eq!(
+        (fetch.bytes.len(), fetch.ordinal, fetch.cursor.as_deref()),
+        (0, 0, None)
+    );
+    let whole = checkpoint_page(
+        "checkpoint-c",
+        &c,
+        None,
+        &serde_json::json!([{
+            "ordinal": 0,
+            "bytes": { "$bytes": "BQYH" },
+            "hash": remote::codec::sha256_hex(&c),
+        }]),
+        &serde_json::json!([]),
+        None,
+        true,
+    );
+    assert!(matches!(
+        remote::driver::history::apply_checkpoint_page(&mut fetch, FunctionResult::Value(whole)),
+        Ok(true)
+    ));
+    assert_eq!(fetch.bytes, c);
 }
 
 /// A replicated query that throws — its row deleted on the deployment while a device still holds

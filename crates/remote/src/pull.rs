@@ -341,9 +341,19 @@ impl PullPage {
     }
 }
 
-impl CheckpointPage {
-    pub fn decode(value: Value) -> RemoteResult<Option<Self>> {
-        Ok(History::decode(value)?.ok())
+/// An image read's answer: a page of the image and the tail past its cut, or `Stale` when the
+/// image moved on, offering the field's newest image when it has one.
+pub enum CheckpointAnswer {
+    Page(CheckpointPage),
+    Stale(Option<PullCheckpoint>),
+}
+
+impl CheckpointAnswer {
+    pub fn decode(value: Value) -> RemoteResult<Self> {
+        Ok(match History::decode(value)? {
+            Ok(page) => Self::Page(page),
+            Err(offered) => Self::Stale(offered),
+        })
     }
 }
 

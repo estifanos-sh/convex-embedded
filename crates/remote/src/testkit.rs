@@ -185,7 +185,7 @@ fn response(kind: &str, input: &JsonValue) -> Result<(), String> {
                 .map_err(error)?;
         }
         "checkpoint" => {
-            pull::CheckpointPage::decode(value(input)?).map_err(error)?;
+            pull::CheckpointAnswer::decode(value(input)?).map_err(error)?;
         }
         "causal" => {
             pull::CausalAnswer::decode_batch(value(input)?).map_err(error)?;
