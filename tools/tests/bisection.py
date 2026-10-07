@@ -5,9 +5,13 @@ import pytest
 from repo import Repo
 
 from tool.commands.bisect import Bisect, Probe, Trial
+from tool.commands.main import Main
 from tool.commands.validate import Validate
+from tool.core.budget import LANDING
+from tool.core.checkout import Checkout
 from tool.core.error import InvalidError
 from tool.core.output import Output
+from tool.core.report import Report
 from tool.core.shell import Shell
 from tool.core.workspace import Workspace
 
@@ -72,3 +76,26 @@ def test_a_test_filter_judges_only_a_vitest_lane(tmp_path: Path) -> None:
 
     with pytest.raises(InvalidError, match="--file and --name"):
         bisect.run("a", "b", lane=Probe.RUST, name="anything")
+
+
+def test_main_certifies_with_the_landing_slots_ahead_of_lane_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`tool main` runs as a landing does: lane work holding every shared slot never delays it."""
+    seen: list[str | None] = []
+    workspace = Workspace(tmp_path)
+    shell = Shell(tmp_path, {})
+
+    def at(_checkout: Checkout, _name: str, _revision: str) -> tuple[Workspace, Shell]:
+        return workspace, shell
+
+    def hosted(validate: Validate, *_: object, **__: object) -> Report:
+        seen.append(validate.shell.env.get(LANDING))
+        return Report.open("main", tmp_path / "report")
+
+    monkeypatch.setattr(Checkout, "at", at)
+    monkeypatch.setattr(Validate, "hosted", hosted)
+    monkeypatch.setattr(Main, "one", lambda *_: "0" * 40)
+    Main(workspace, shell, Output()).run()
+    assert seen == ["1"]

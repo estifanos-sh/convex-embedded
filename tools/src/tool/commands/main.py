@@ -4,6 +4,7 @@ import typer
 
 from tool.commands.bisect import Bisect, Probe
 from tool.commands.validate import Validate
+from tool.core.budget import LANDING
 from tool.core.checkout import Checkout
 from tool.core.command import Command
 from tool.core.error import FailureError
@@ -44,6 +45,8 @@ class Main(Command):
         """Run the slow suites at main's head; on failure bisect each failing step from green."""
         head = self.one("main", "commit_id")
         checkout, shell = Checkout(self.workspace, self.shell, self.output).at(self.CHECKOUT, head)
+        # Certifying main is landing work: its steps take the budget's landing slots ahead of lanes.
+        shell = shell.with_env({LANDING: "1"})
         out = self.workspace.scratch / "main" / head[:12]
         report = Validate(checkout, shell, self.output).hosted(
             set(self.SLOW),
@@ -62,7 +65,7 @@ class Main(Command):
         if green and green != head:
             for step in failed:
                 if step in {probe.value for probe in Probe}:
-                    Bisect(self.workspace, self.shell, self.output).run(
+                    Bisect(self.workspace, self.shell.with_env({LANDING: "1"}), self.output).run(
                         green,
                         head,
                         lane=Probe(step),
