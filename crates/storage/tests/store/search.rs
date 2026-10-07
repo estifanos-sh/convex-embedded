@@ -1107,3 +1107,114 @@ fn edits_anywhere_in_a_long_text_index_as_its_rendered_words() {
     .settings(support::settings(40))
     .run();
 }
+
+/// The ids a search for `text` over the body ranks, with no filter.
+fn found(store: &EmbeddedStore, text: &str) -> Vec<String> {
+    let query = Query {
+        text: text.to_owned(),
+        words: vec![text.to_owned()],
+        team: Filter::Any,
+    };
+    answer(
+        store,
+        &spec(&query, None, usize::MAX, (Vec::new(), Vec::new())),
+    )
+    .0
+    .into_iter()
+    .map(|(id, _, _)| id)
+    .collect()
+}
+
+static REJECTED_CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A settlement that rejects a write takes the words its group wrote out of the text's search
+/// index in the transaction that settles it: the field renders without them, and so does every
+/// search over it, while the words the field kept stay found.
+#[test]
+fn a_rejected_write_leaves_no_word_it_wrote_in_the_search_index() {
+    Hegel::new(|tc: TestCase| {
+        let kept = VOCABULARY[tc.draw(gs::integers::<usize>().max_value(VOCABULARY.len() - 2))];
+        let refused = VOCABULARY[tc.draw(gs::integers::<usize>().max_value(VOCABULARY.len() - 2))];
+        tc.assume(!kept.starts_with(refused) && !refused.starts_with(kept));
+        let case = REJECTED_CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = storage::testkit::Scratch::path(&format!("search_rejected_{case}.db"));
+        let store = EmbeddedStore::open(path.to_str().expect("path"), "", "").expect("open");
+        store.setup(&text_schema()).expect("setup");
+        store
+            .doc()
+            .commit(
+                storage::WriteBatch {
+                    doc_writes: vec![DocWrite {
+                        table: "notes".into(),
+                        id: "t1".into(),
+                        data: team_data(None),
+                        cols: Vec::new(),
+                        creation_time: 1_000.0,
+                    }],
+                    fresh_ids: vec![row_key("t1")],
+                    ..storage::WriteBatch::default()
+                },
+                &support::inserting("insert-t1".to_owned()),
+            )
+            .expect("insert");
+        splice_body(&store, "t1", 0, 0, kept);
+        let at = storage::FieldAt::new("notes", "t1", "body");
+        let operation =
+            support::splice(&store, &at, kept.chars().count(), 0, &format!(" {refused}"));
+        let committed = store
+            .doc()
+            .commit(
+                storage::WriteBatch {
+                    merge_ops: vec![storage::MergeOp {
+                        row: row_key("t1"),
+                        field: "body".into(),
+                        seed: None,
+                        operation,
+                    }],
+                    ..storage::WriteBatch::default()
+                },
+                &support::terminal_options(
+                    storage::MutationCall {
+                        args: "{}".into(),
+                        mutation_id: "refused".into(),
+                        name: "notes:edit".into(),
+                    },
+                    "null",
+                    false,
+                    Some((
+                        r#"{"mutationId":"refused","commitSeq":0,"merge":[]}"#.into(),
+                        1,
+                    )),
+                ),
+            )
+            .expect("refused splice");
+        assert_eq!(found(&store, refused), vec!["t1".to_owned()]);
+        store
+            .remote()
+            .settlement()
+            .write(&storage::RemoteSettlementWrite {
+                mutation_id: "refused".into(),
+                expected_commit_seq: committed.commit_seq,
+                now_ms: 2,
+                outcome: storage::RemoteSettlementOutcome::Rejected {
+                    rejection: storage::Rejection::Rejected,
+                    schedules: Vec::new(),
+                    targets: Vec::new(),
+                    projections: Vec::new(),
+                },
+            })
+            .expect("reject");
+        assert_eq!(
+            found(&store, refused),
+            Vec::<String>::new(),
+            "{refused} after the rejection"
+        );
+        assert_eq!(
+            found(&store, kept),
+            vec!["t1".to_owned()],
+            "{kept} after the rejection"
+        );
+    })
+    .settings(support::settings(20))
+    .run();
+}

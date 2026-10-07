@@ -44,15 +44,14 @@ pub(crate) type PageDigest = [u8; 32];
     )
 )]
 pub trait PageStore {
-    fn read(&self, digest: &PageDigest) -> Option<Vec<u8>>;
+    fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, StorageError>;
+}
 
+/// The insertion index a stored projection keeps beside its pages.
+pub(crate) trait PageIndex {
     /// The label of the chunk holding offset `offset` of insertion `insert`, and the ordinal of
-    /// its leaf in that chunk, from the index the projection keeps beside its pages; `None` where
-    /// it holds none.
-    fn locate(&self, insert: &str, offset: u16) -> Option<(String, usize)> {
-        let _ = (insert, offset);
-        None
-    }
+    /// its leaf in that chunk; `None` where the index holds none.
+    fn locate(&self, insert: &str, offset: u16) -> Result<Option<(String, usize)>, StorageError>;
 }
 
 /// What a build changed in the insertion index: the chunks rebuilt or dropped, whose index rows
@@ -88,8 +87,8 @@ pub(crate) struct Window {
     )
 )]
 impl PageStore for HashMap<PageDigest, Vec<u8>> {
-    fn read(&self, digest: &PageDigest) -> Option<Vec<u8>> {
-        self.get(digest).cloned()
+    fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, StorageError> {
+        Ok(self.get(digest).cloned())
     }
 }
 
@@ -570,8 +569,10 @@ impl Paged for Entry {
     }
 }
 
+#[cold]
+#[inline(never)]
 fn corrupt(reason: &str) -> StorageError {
-    StorageError::Unsatisfiable(format!("text projection refused: {reason}"))
+    StorageError::Invariant(format!("text projection refused: {reason}"))
 }
 
 /// Whether a node of `level` ends after the item whose first scalar is `first`: drawn from that
@@ -621,13 +622,13 @@ struct Memo<'a> {
 }
 
 impl PageStore for Memo<'_> {
-    fn read(&self, digest: &PageDigest) -> Option<Vec<u8>> {
+    fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, StorageError> {
         if let Some(page) = self.read.borrow().get(digest) {
-            return page.clone();
+            return Ok(page.clone());
         }
-        let page = self.store.read(digest);
+        let page = self.store.read(digest)?;
         self.read.borrow_mut().insert(*digest, page.clone());
-        page
+        Ok(page)
     }
 }
 
@@ -1297,6 +1298,7 @@ impl TextRoot {
     pub(crate) fn scalar(
         &self,
         store: &dyn PageStore,
+        index: &dyn PageIndex,
         id: &str,
     ) -> Result<Option<MaterializedTextScalar>, StorageError> {
         let Some((insert, offset)) = id
@@ -1305,7 +1307,7 @@ impl TextRoot {
         else {
             return Ok(None);
         };
-        let Some((label, leaf)) = store.locate(insert, offset) else {
+        let Some((label, leaf)) = index.locate(insert, offset)? else {
             return Ok(None);
         };
         if self.nodes.is_empty() {
@@ -1393,7 +1395,7 @@ fn named(text: &str) -> Result<PageDigest, StorageError> {
 fn fetch<T: Paged>(store: &dyn PageStore, named: &str) -> Result<Vec<T>, StorageError> {
     let expected = self::named(named)?;
     let bytes = store
-        .read(&expected)
+        .read(&expected)?
         .ok_or_else(|| corrupt("a named page is missing"))?;
     if digest(&bytes) != expected {
         return Err(corrupt(

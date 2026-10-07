@@ -2,6 +2,9 @@ use crate::support;
 use base64::Engine as _;
 use std::cell::Cell;
 
+use hegel::generators as gs;
+use hegel::TestCase;
+
 use serde_json::{json, Value as Json};
 
 use storage::testkit::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
@@ -100,23 +103,23 @@ fn splice(store: &EmbeddedStore, index: i64, delete: i64, insert: &str, first: b
 }
 
 fn page(store: &EmbeddedStore, cursor: Option<&str>) -> Json {
-    let result = store
-        .merge()
-        .materialized()
-        .read(
-            &AT,
-            MergeMaterializedReadRequest::from_json(
-                &json!({
-                    "address": {"kind": "text"},
-                    "method": "list",
-                    "args": {"paginationOpts": {"numItems": 64, "cursor": cursor}},
-                })
-                .to_string(),
-            )
-            .expect("request"),
+    try_page(store, cursor).expect("read")
+}
+
+fn try_page(store: &EmbeddedStore, cursor: Option<&str>) -> Result<Json, storage::StorageError> {
+    let result = store.merge().materialized().read(
+        &AT,
+        MergeMaterializedReadRequest::from_json(
+            &json!({
+                "address": {"kind": "text"},
+                "method": "list",
+                "args": {"paginationOpts": {"numItems": 64, "cursor": cursor}},
+            })
+            .to_string(),
         )
-        .expect("read");
-    serde_json::from_str(&result.into_json()).expect("json")
+        .expect("request"),
+    )?;
+    Ok(serde_json::from_str(&result.into_json()).expect("json"))
 }
 
 /// Every page of the text, following continuation cursors.
@@ -231,8 +234,6 @@ fn every_edit_leaves_the_projection_equal_to_the_hydrated_read() {
     assert_eq!(pages(&reopened), hydrated(&reopened));
 }
 
-/// A root naming another manifest version, or another layout, is never served; a corrupt page
-/// refuses and the read falls back to hydration, which answers correctly.
 /// Rewrites every stored projection page's `q`s as `r`s: pages that still parse, but not as
 /// the digests that name them.
 fn corrupt_pages(store: &EmbeddedStore) -> Result<(), storage::StorageError> {
@@ -244,35 +245,84 @@ fn corrupt_pages(store: &EmbeddedStore) -> Result<(), storage::StorageError> {
     })
 }
 
+/// A drawn text of 1 to 1,500 scalars, at least one of them a `q`.
+fn drawn_text(tc: &TestCase) -> String {
+    const LETTERS: [char; 6] = ['q', 'a', 'z', ' ', 'é', '字'];
+    let letters: Vec<usize> = tc.draw(
+        gs::vecs(gs::integers::<usize>().max_value(LETTERS.len() - 1))
+            .min_size(1)
+            .max_size(1_500),
+    );
+    std::iter::once('q')
+        .chain(letters.into_iter().map(|at| LETTERS[at]))
+        .collect()
+}
+
+static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A store at a fresh path holding `text`, reopened so nothing of it is cached.
+fn reopened(text: &str) -> (std::path::PathBuf, Vec<Json>) {
+    let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = storage::testkit::Scratch::path(&format!("projection_hostile_{case}.db"));
+    let store = open(&path);
+    splice(&store, 0, 0, text, true);
+    let expected = hydrated(&store);
+    drop(store);
+    (path, expected)
+}
+
+/// A root naming another manifest version, or another layout, is never served: the read that
+/// finds one answers from a projection it builds in its place, so the text keeps one read path
+/// and every later read pages it.
 #[test]
-fn stale_roots_are_never_served_and_corrupt_pages_fall_back() {
+fn a_root_that_no_longer_describes_its_text_is_rebuilt_by_the_read_that_finds_it() {
     type Tamper = fn(&EmbeddedStore) -> Result<(), storage::StorageError>;
-    let tampers: [(Tamper, &str); 3] = [
-        (
-            |store| {
-                store.projection_roots_rewrite(&|version, layout| (version - 1, layout.to_owned()))
-            },
-            "a root of an older version",
-        ),
-        (
-            |store| store.projection_roots_rewrite(&|version, _| (version, "retired".to_owned())),
-            "a root of another layout",
-        ),
-        (corrupt_pages, "a corrupt page"),
+    let tampers: [Tamper; 2] = [
+        |store| store.projection_roots_rewrite(&|version, layout| (version - 1, layout.to_owned())),
+        |store| store.projection_roots_rewrite(&|version, _| (version, "retired".to_owned())),
     ];
-    for (tamper, what) in tampers {
-        let path =
-            storage::testkit::Scratch::path(&format!("projection_hostile_{}.db", what.len()));
-        let store = open(&path);
-        splice(&store, 0, 0, &"q".repeat(500), true);
-        let expected = hydrated(&store);
-        drop(store);
+    hegel::Hegel::new(|tc: TestCase| {
+        let text = drawn_text(&tc);
+        let tamper = tampers[tc.draw(gs::integers::<usize>().max_value(1))];
+        let (path, expected) = reopened(&text);
         let store = open(&path);
         tamper(&store).expect("tamper");
+        assert_eq!(store.projection_canonical(&AT).expect("canonical"), None);
+        assert_eq!(pages(&store), expected);
+        let (stored, canonical) = store
+            .projection_canonical(&AT)
+            .expect("canonical")
+            .expect("the read rebuilt the projection");
+        assert_eq!(stored, canonical);
+        PAGE_READS.with(|count| count.set(0));
+        PAGE_BYTES.with(|count| count.set(0));
+        assert_eq!(pages(&store), expected);
+        assert!(PAGE_READS.with(Cell::get) > 0, "a later read did not page");
+        assert!(
+            PAGE_BYTES.with(Cell::get) > 0,
+            "a later read counted no page bytes"
+        );
+    })
+    .settings(support::settings(12))
+    .run();
+}
+
+/// A page that does not hash to the digest its parent names refuses the read as
+/// `EMBEDDED_INVARIANT`: corruption is reported, never read around by hydrating the field.
+#[test]
+fn a_corrupt_page_refuses_the_read_as_an_invariant() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let text = drawn_text(&tc);
+        let (path, _) = reopened(&text);
+        let store = open(&path);
+        corrupt_pages(&store).expect("tamper");
         HYDRATIONS.with(|count| count.set(0));
-        assert_eq!(pages(&store), expected, "{what}");
-        assert!(HYDRATIONS.with(Cell::get) > 0, "{what} was served");
-    }
+        let refused = try_page(&store, None).expect_err("a corrupt page was served");
+        assert_eq!(refused.code(), "EMBEDDED_INVARIANT", "{refused}");
+        assert_eq!(HYDRATIONS.with(Cell::get), 0, "the read hydrated around it");
+    })
+    .settings(support::settings(12))
+    .run();
 }
 
 /// An edit rewrites the pages under the order chunks it wrote, plus an interior page and the
@@ -417,7 +467,7 @@ fn get(store: &EmbeddedStore, id: &Json) -> Json {
 }
 
 /// A point read by identity answers from the projection exactly what hydration answers, for
-/// every listed scalar, and for one an edit retracted.
+/// every listed scalar, and for one an edit retracted; every scalar the text still lists reads.
 #[test]
 fn point_reads_by_identity_equal_the_hydrated_read() {
     let path = storage::testkit::Scratch::path("projection_get.db");
@@ -440,6 +490,12 @@ fn point_reads_by_identity_equal_the_hydrated_read() {
         before.iter().any(|id| get(&store, id).is_null()),
         "a retracted scalar reads as absent"
     );
+    for id in ids(&pages(&store)).iter().step_by(7) {
+        assert!(
+            !get(&store, id).is_null(),
+            "the listed scalar {id} reads as absent"
+        );
+    }
 }
 
 /// A point read by identity reads the root, one interior, one chunk page and the leaves of one

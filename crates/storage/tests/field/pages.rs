@@ -16,11 +16,13 @@ struct Counted<'a> {
 }
 
 impl PageStore for Counted<'_> {
-    fn read(&self, digest: &PageDigest) -> Option<Vec<u8>> {
-        let page = self.pages.get(digest).cloned()?;
+    fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, storage::StorageError> {
+        let Some(page) = self.pages.get(digest).cloned() else {
+            return Ok(None);
+        };
         self.reads.set(self.reads.get() + 1);
         self.bytes.set(self.bytes.get() + page.len());
-        Some(page)
+        Ok(Some(page))
     }
 }
 

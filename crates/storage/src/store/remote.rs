@@ -1,12 +1,12 @@
 use super::{
     hex, json_array_values, json_array_values_mut, json_decode, json_str,
-    merge_effect_reference_encode, merge_hydrated_field_key, origin_key, result_disclosed_rows,
-    result_paths_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, CommitOptions,
-    CommitResult, CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet,
-    IdMapping, IdMappingContent, Ident, MutationStatus, OriginKind, ProjectionRemoteIdMapping,
-    RemoteMember, RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChangeOp, RowHead, Sha256,
-    StorageError, SubscriptionState, TableDef, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
+    merge_effect_reference_encode, origin_key, result_disclosed_rows, result_paths_encode,
+    ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult,
+    CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping,
+    IdMappingContent, Ident, MutationStatus, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
+    RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, ResultEntry, RowChangeOp, RowHead, Sha256, StorageError,
+    SubscriptionState, TableDef, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
@@ -1312,11 +1312,7 @@ impl Txn<'_> {
             manifest.accepted_frontier = accepted.frontier();
             manifest.frontier = hydrated.frontier();
             self.merge_manifest_write(&manifest)?;
-            self.store().hydrated_field_cache.lock().insert(
-                merge_hydrated_field_key(&manifest),
-                hydrated,
-                bytes,
-            );
+            self.hydrated_field_stage(&manifest, hydrated, bytes)?;
         }
         Ok(())
     }

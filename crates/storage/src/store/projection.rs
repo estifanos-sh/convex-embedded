@@ -1,16 +1,16 @@
-//! A text's paged projection, persisted beside its field's history: a root text field's, and
-//! each text container of a paged document's.
+//! A root text field's paged projection, persisted beside its history.
 //!
 //! The projection is written through in the transaction that stages the field at a new manifest
 //! version, so a rollback drops it together with the manifest. Its root names the scope it was
-//! derived for — manifest version and layout — and a read uses it only while both still hold; anything else falls back to hydrating the history. Pages are content addressed
+//! derived for — manifest version and layout — and a read uses it only while both still hold; a
+//! read that finds neither rebuilds it from the field first. Pages are content addressed
 //! within their field: a version that changes one leaf writes that leaf, its interior page and a
 //! root, and the pages the superseded root named and the new one does not are deleted with it.
 
 use merge::hash::HashMap;
 
 use super::{StorageError, Txn};
-use crate::field::{changes, Located, MergeField, PageStore, TextRoot};
+use crate::field::{changes, Located, MergeField, PageIndex, PageStore, TextRoot};
 use crate::keyspace::merge::Place;
 use crate::types::{MergeFieldKind, MergeFieldManifest};
 
@@ -76,9 +76,9 @@ impl<'a, 'txn> StoredPages<'a, 'txn> {
 }
 
 impl PageStore for StoredPages<'_, '_> {
-    fn read(&self, digest: &[u8; 32]) -> Option<Vec<u8>> {
+    fn read(&self, digest: &[u8; 32]) -> Result<Option<Vec<u8>>, StorageError> {
         if let Some(page) = self.fresh.and_then(|fresh| fresh.get(digest)) {
-            return Some(page.clone());
+            return Ok(Some(page.clone()));
         }
         #[cfg(feature = "testkit")]
         PAGE_READS.with(|reads| reads.set(reads.get() + 1));
@@ -86,24 +86,23 @@ impl PageStore for StoredPages<'_, '_> {
         let page = self
             .txn
             .driver
-            .keys(&mut |keys| keys.projection_page_read(self.place(&identity), digest))
-            .ok()
-            .flatten();
+            .keys(&mut |keys| keys.projection_page_read(self.place(&identity), digest))?;
         #[cfg(feature = "testkit")]
         PAGE_BYTES.with(|bytes| bytes.set(bytes.get() + page.as_ref().map_or(0, Vec::len)));
-        page
+        Ok(page)
     }
+}
 
-    fn locate(&self, insert: &str, offset: u16) -> Option<(String, usize)> {
+impl PageIndex for StoredPages<'_, '_> {
+    fn locate(&self, insert: &str, offset: u16) -> Result<Option<(String, usize)>, StorageError> {
         let identity = self.txn.identity_key.read();
-        self.txn
+        Ok(self
+            .txn
             .driver
             .keys(&mut |keys| {
                 keys.projection_index_locate(self.place(&identity), insert, i64::from(offset))
-            })
-            .ok()
-            .flatten()
-            .map(|(label, leaf)| (label, usize::try_from(leaf).unwrap_or(usize::MAX)))
+            })?
+            .map(|(label, leaf)| (label, usize::try_from(leaf).unwrap_or(usize::MAX))))
     }
 }
 
@@ -176,6 +175,24 @@ impl Txn<'_> {
                     .flatten()
             },
         ))
+    }
+
+    /// The projection root of `manifest`'s text at its version, built from the field first when
+    /// the stored one describes another version or layout, or none is stored.
+    pub(super) fn merge_projection_current(
+        &self,
+        manifest: &MergeFieldManifest,
+        text: Projected,
+    ) -> Result<TextRoot, StorageError> {
+        if let Some(root) = self.merge_projection_root(manifest, text)? {
+            return Ok(root);
+        }
+        self.merge_field_current_read(manifest, |doc| {
+            self.merge_projection_write(manifest, doc, false)
+        })?;
+        self.merge_projection_root(manifest, text)?.ok_or_else(|| {
+            StorageError::Invariant("a text's projection does not describe its field".to_owned())
+        })
     }
 
     /// Write the projection of `doc` at `manifest`'s version: a root text field's text.

@@ -1,7 +1,7 @@
 #[cfg(feature = "testkit")]
 use super::project::InertReason;
 use super::{MergeField, MergeScalarSelector, MergeToken, ScopedCursor};
-use crate::field::{PageStore, TextRoot};
+use crate::field::{PageIndex, PageStore, TextRoot};
 use crate::store::projection::Projected;
 use crate::{MergeFieldKind, StorageError};
 use base64::Engine as _;
@@ -273,7 +273,7 @@ pub(crate) struct MergeMaterializedReader<'a> {
     /// A root text's paged projection, which answers [`projectable`] requests without the field.
     ///
     /// [`projectable`]: MergeMaterializedReadRequest::projectable
-    pages: Option<(&'a TextRoot, &'a dyn PageStore)>,
+    pages: Option<(&'a TextRoot, &'a dyn PageStore, &'a dyn PageIndex)>,
     root_kind: MergeFieldKind,
     scope: CausalScope,
     version: i64,
@@ -316,18 +316,20 @@ impl<'a> MergeMaterializedReader<'a> {
         }
     }
 
-    /// A reader answering from a root text's paged projection alone; any request that needs the
-    /// field refuses, and the caller hydrates instead.
+    /// A reader answering from a root text's paged projection alone: a text listed from its start
+    /// or a scalar read by identity, the requests [`MergeMaterializedReadRequest::projected`]
+    /// names.
     pub(crate) fn paged(
         root: &'a TextRoot,
         store: &'a dyn PageStore,
+        index: &'a dyn PageIndex,
         scope: CausalScope,
         version: i64,
         cursor_key: [u8; 32],
     ) -> Self {
         Self {
             field: None,
-            pages: Some((root, store)),
+            pages: Some((root, store, index)),
             root_kind: MergeFieldKind::Text,
             scope,
             version,
@@ -826,7 +828,7 @@ impl<'a> MergeMaterializedReader<'a> {
         index: usize,
     ) -> Result<Option<MergeReadTextScalar>, StorageError> {
         let scalar = match self.pages {
-            Some((root, store)) => root.scalars(store, index).next().transpose()?,
+            Some((root, store, _)) => root.scalars(store, index).next().transpose()?,
             None => self.with_engine(|engine| {
                 let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
                 engine
@@ -864,7 +866,7 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<Option<MergeReadTextScalar>, StorageError> {
         let id = self.checked_scalar_id(id)?;
         let scalar = match (self.pages, address) {
-            (Some((root, store)), _) => root.scalar(store, &scalar_name(&id)?)?,
+            (Some((root, store, located)), _) => root.scalar(store, located, &scalar_name(&id)?)?,
             _ => self.with_engine(|engine| {
                 let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
                 engine
@@ -883,7 +885,7 @@ impl<'a> MergeMaterializedReader<'a> {
         pagination: MergeReadPagination,
     ) -> Result<MergeReadPage<MergeReadTextRun>, StorageError> {
         let num_items = pagination.items()?;
-        if let (Some((root, store)), None) = (self.pages, position) {
+        if let (Some((root, store, _)), None) = (self.pages, position) {
             let selector = match address {
                 MergeReadContainer::Root { .. } => "root:text.list:start".to_owned(),
                 MergeReadContainer::Dynamic { id, .. } => format!("{}:text.list:start", id.key),
