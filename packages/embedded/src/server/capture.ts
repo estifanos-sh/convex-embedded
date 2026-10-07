@@ -32,8 +32,6 @@ export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
 export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
 type Address = { table: string; rowId: string };
 
-const MAX_CAPTURED_ROWS = 1_024;
-
 export function memberKey(table: string, rowId: string): string {
   return `${table}\u0000${rowId}`;
 }
@@ -316,7 +314,6 @@ export class Capture implements HostedWriter {
           }),
           ...Capture.#sync(values[index]?.[SYNC_FIELD]),
         });
-        this.assertBound();
       }
       return this.disclosure?.watch(table, materialized, declared) ?? materialized;
     });
@@ -341,7 +338,6 @@ export class Capture implements HostedWriter {
       if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
       this.nested.set(key, row);
     }
-    this.assertBound();
   }
 
   /**
@@ -498,15 +494,6 @@ export class Capture implements HostedWriter {
       return [tableOrId, idOrValue, maybeValue];
     }
     return [...this.located(tableOrId), idOrValue];
-  }
-
-  private assertBound(): void {
-    if (this.#members.length > MAX_CAPTURED_ROWS) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`,
-      );
-    }
   }
 
   /**

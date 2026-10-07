@@ -25,3 +25,17 @@ export const files = (ctx: { storage: unknown }): FileActions => ctx.storage as 
 
 export const system = (db: { system: unknown }): Reader<SystemDataModel> =>
   db.system as Reader<SystemDataModel>;
+
+/** A fresh transaction's metrics under Convex's default limits, for a fake context's `meta`. */
+export const transactionMetrics = async () => {
+  const metric = (limit: number) => ({ used: 0, remaining: limit });
+  return {
+    bytesRead: metric(16 << 20),
+    bytesWritten: metric(16 << 20),
+    databaseQueries: metric(4_096),
+    documentsRead: metric(32_000),
+    documentsWritten: metric(16_000),
+    functionsScheduled: metric(1_000),
+    scheduledFunctionArgsBytes: metric(16 << 20),
+  };
+};

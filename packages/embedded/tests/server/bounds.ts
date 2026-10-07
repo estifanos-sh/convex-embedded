@@ -1,4 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
+import { transactionMetrics } from "../testkit/context";
 import * as gs from "@hegeldev/hegel/generators";
 import { ConvexError, v } from "convex/values";
 import { expect, test } from "vitest";
@@ -77,6 +78,7 @@ test("a hosted row that would cross a Convex document's 1 MiB bound is refused t
         meta: {
           getFunctionMetadata: async () => ({ name: "notes:write", visibility: "public" }),
           getRequestMetadata: async () => ({ requestId: "request" }),
+          getTransactionMetrics: transactionMetrics,
         },
         runMutation: async () => null,
       },

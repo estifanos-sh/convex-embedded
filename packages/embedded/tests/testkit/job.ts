@@ -1,5 +1,6 @@
 import type { GenericMutationCtx } from "convex/server";
 
+import { transactionMetrics } from "./context";
 import { api } from "../../src/component/_generated/api";
 import type { DataModel } from "../../src/component/_generated/dataModel";
 import { component as componentApi, path, protocol, reference } from "./component";
@@ -86,6 +87,7 @@ export class Job {
           visibility,
         }),
         getRequestMetadata: async () => ({ requestId: "request-1" }),
+        getTransactionMetrics: transactionMetrics,
       },
       runQuery: async (called: unknown, args: never) => {
         const at = path(called) ?? "";

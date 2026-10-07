@@ -1,4 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
+import { transactionMetrics } from "../testkit/context";
 import * as gs from "@hegeldev/hegel/generators";
 import { v } from "convex/values";
 import { expect, test } from "vitest";
@@ -164,6 +165,7 @@ class Deployment {
           visibility: "public" as const,
         }),
         getRequestMetadata: async () => ({ requestId: "request-1" }),
+        getTransactionMetrics: transactionMetrics,
       },
       scheduler: {},
       storage: {},

@@ -220,6 +220,8 @@ function settlement<Fields extends PropertyValidators>(fields: Fields) {
           code: v.literal("EMBEDDED_INADMISSIBLE"),
           /** Why the append was refused: the whole durable disposition. */
           refusal: admissionCodeValidator,
+          /** Bounded diagnostic text, such as the Convex limit a replay would cross. */
+          reason: v.string().optional(),
         }),
       ),
     }),

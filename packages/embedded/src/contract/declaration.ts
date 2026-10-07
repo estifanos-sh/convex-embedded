@@ -106,7 +106,7 @@ export const WIRE_DECLARATION = {
       uploadArgs: "sha256:b7a315ee6dac6ccb6aafb8572a4ae209d1c42fe4a4d335377c15c3e8f1a24cec",
       pageReturns: "sha256:1c3fa2e981fc2fbd4801350d0dce6b995db35b83abf4a3e35e7293ecc77e7c2a",
       pullReturns: "sha256:4ee8e23fe3b6b24eab67a1c0b65789758a66a37a27d1a471511137ff1eabf35a",
-      pushReturns: "sha256:9ad63e61559117192eed5431f86a10b3e4066dfd05abf54dafe09c2fee16553f",
+      pushReturns: "sha256:a8ad7c83fda9e53d69945e05375b371dbb67118a7a9b2ce02de035cfc1ddc90a",
       uploadReturns: "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986",
     },
     discriminators: {

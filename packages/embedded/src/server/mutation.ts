@@ -34,6 +34,7 @@ import { RevisionCapture } from "./revision";
 import { Allocations } from "./allocation";
 import { mergeWitnesses } from "./witness";
 import { Mirror } from "./mirror";
+import { Budget } from "./budget";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -94,7 +95,11 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         requestMetadata === undefined
       ) {
         const edits = new Edits(ctx, capture, installation);
-        const result = await handler(hostedIntentCtx(ctx, capture, installation), authoredArgs);
+        const result = await Promise.resolve(
+          handler(hostedIntentCtx(ctx, capture, installation), authoredArgs),
+        ).catch(async (error: unknown) => {
+          throw (await Budget.refusedHosted(ctx.meta, error)) ?? error;
+        });
         await edits.author();
         await new Mirror(ctx, installation, capture).write(
           [...edits.edited(), ...capture.initializers()],
@@ -163,6 +168,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         );
       } catch (error) {
         if (replayFailureOf(error, true) !== null) throw error;
+        const refusal = await Budget.refused(ctx.meta, error);
+        if (refusal !== undefined)
+          throw replayFailure("EMBEDDED_INADMISSIBLE", [], refusal, "limitExceeded");
         effects.faulted();
         throw replayFailure(
           "EMBEDDED_REJECTED",

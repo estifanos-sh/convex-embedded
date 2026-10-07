@@ -1,3 +1,4 @@
+import { Budget } from "./budget";
 import { ConvexError, v, type Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 import {
@@ -31,8 +32,6 @@ import {
   type ReplayFailureCode,
   type Settlement,
 } from "./replay";
-
-const MAX_TRACKED_ROWS = 1_024;
 
 const pushRequestValidator = v.union(
   v.object({
@@ -108,8 +107,14 @@ export class Push {
           `Embedded mutation argument ${REPLAY_FIELD} is reserved.`,
         );
       }
+      // The replay runs under what the transaction has left less what settling it refused
+      // spends, so a replay past a Convex limit settles typed here rather than failing the push.
       const settlement = replayedSettlement(
-        await ctx.runMutation(target, { ...authoredArgs, [REPLAY_FIELD]: replay }),
+        await ctx.runMutation(
+          target,
+          { ...authoredArgs, [REPLAY_FIELD]: replay },
+          { transactionLimits: Budget.nested(await ctx.meta.getTransactionMetrics()) },
+        ),
       );
       if (settlement === undefined) {
         throw new ConvexError({
@@ -123,6 +128,9 @@ export class Push {
       if (duplicate !== null) {
         return withCarriedEffectRows(replay.merge, await this.refreshed(ctx, duplicate));
       }
+      // A replay past a Convex limit outside its handler (its commit, its rows' copies) fails
+      // its nested transaction untyped; it settles refused as one its handler hit does.
+      const refusal = await Budget.refused(ctx.meta, error);
       const failure = replayFailureOf(error, true) ?? {
         code: "EMBEDDED_REJECTED" as const,
         targets: [],
@@ -134,12 +142,10 @@ export class Push {
         ctx,
         failure.code === "EMBEDDED_REBASE" ? uniqueTargets(failure.targets) : [],
       );
-      const settlement = failureSettlement(
-        replay.mutationId,
-        failure.code,
-        failure.reason,
-        failure.refusal,
-      );
+      const settlement =
+        refusal === undefined
+          ? failureSettlement(replay.mutationId, failure.code, failure.reason, failure.refusal)
+          : failureSettlement(replay.mutationId, "EMBEDDED_INADMISSIBLE", refusal, "limitExceeded");
       try {
         return await ctx.runMutation(component.protocol.commit, {
           request: {
@@ -171,12 +177,6 @@ export class Push {
     targets: Array<{ table: string; rowId: string }>,
   ): Promise<Change[]> {
     const { tableNames } = this.installation;
-    if (targets.length > MAX_TRACKED_ROWS) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Embedded failure settlement accepts at most ${MAX_TRACKED_ROWS} targets.`,
-      );
-    }
     const allowed = new Set(tableNames);
     const changes: Change[] = [];
     for (const { table, rowId } of targets) {
@@ -241,7 +241,7 @@ function failureSettlement(
     // A refusal the component did not name is no admission verdict it can stand behind.
     return refusal === undefined
       ? { ...base, outcome: "rejected", error: { code: "EMBEDDED_REJECTED", ...detail } }
-      : { ...base, outcome: "rejected", error: { code, refusal } };
+      : { ...base, outcome: "rejected", error: { code, refusal, ...detail } };
   }
   return { ...base, outcome: "rejected", error: { code, ...detail } };
 }

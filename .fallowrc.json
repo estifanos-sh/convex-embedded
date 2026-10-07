@@ -37,6 +37,7 @@
     "packages/embedded/tests/testkit/app.ts",
     "packages/embedded/tests/testkit/notes.ts",
     "packages/embedded/tests/testkit/span.ts",
+    "packages/embedded/tests/testkit/budget.ts",
     "packages/embedded/tests/testkit/carried.ts",
     "packages/embedded/tests/testkit/structured.ts",
     "packages/embedded/tests/testkit/wide.ts",

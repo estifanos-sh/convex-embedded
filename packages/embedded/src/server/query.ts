@@ -32,17 +32,11 @@ import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
 import { Disclosure } from "../schema/disclosure";
+import { Budget } from "./budget";
 import { REPLICA_TABLE, Revisions } from "../component/revision";
 
 const TRANSPORT_FIELD = "embeddedTransport";
-const MAX_CAPTURED_ROWS = 1_024;
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
-
-const NESTED_TRANSACTION_LIMITS: TransactionLimits = {
-  bytesRead: 8 * 1_024 * 1_024,
-  databaseQueries: 2_048,
-  documentsRead: 2_048,
-};
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
 export type FunctionManifest = Record<
@@ -247,7 +241,17 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         let disclosure: Disclosure;
         try {
           ({ value: result, disclosure } = await Disclosure.run(pass, transport?.bare === true));
-        } catch (error) {
+        } catch (thrown) {
+          // A run past a Convex limit is refused typed, naming the limit, as a write is.
+          const refusal = await Budget.refused(ctx.meta, thrown);
+          const error =
+            refusal === undefined
+              ? thrown
+              : new ConvexError({
+                  code: "EMBEDDED_INADMISSIBLE",
+                  refusal: "limitExceeded",
+                  message: refusal,
+                });
           if (transport?.page !== true) throw error;
           return {
             embeddedResult: "refused" as const,
@@ -301,7 +305,7 @@ export async function invokeQueryCapture(
   component: EmbeddedComponent,
   functionName: string,
   args: unknown,
-  limits: TransactionLimits = NESTED_TRANSACTION_LIMITS,
+  limits: TransactionLimits | undefined = undefined,
   page = false,
   boundary?: Boundary,
   measure?: Boundary,
@@ -381,9 +385,9 @@ async function runQuery(
   ctx: GenericQueryCtx<GenericDataModel>,
   reference: FunctionReference<"query", "public" | "internal">,
   args: Record<string, unknown>,
-  limits: TransactionLimits = NESTED_TRANSACTION_LIMITS,
+  limits?: TransactionLimits,
 ): Promise<unknown> {
-  return await ctx.runQuery(reference, args, { transactionLimits: limits });
+  return await ctx.runQuery(reference, args, { transactionLimits: limits ?? {} });
 }
 
 function ineligibleQuery(message: string): ConvexError<{ code: string; message: string }> {
@@ -597,12 +601,6 @@ function matchResult(
       const candidate = byId.get(fields._id);
       if (candidate !== undefined && canonicalJson(fields) === candidate.canonical) {
         resultRows.push({ path, table: candidate.table, rowId: fields._id });
-        if (resultRows.length > MAX_CAPTURED_ROWS) {
-          throw hostedError(
-            "EMBEDDED_INVALID_ARGUMENT",
-            `Embedded query returned more than ${MAX_CAPTURED_ROWS} documents.`,
-          );
-        }
         return null;
       }
     }

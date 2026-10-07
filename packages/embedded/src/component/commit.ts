@@ -31,7 +31,7 @@ import type {
   writtenValidator,
 } from "./model";
 import type { Doc, Id, MutationCtx } from "./server";
-import { MAX_MATERIALIZE_FIELDS, MAX_ROWS, MAX_SOURCE_EFFECTS } from "./bounds";
+import { MAX_SOURCE_EFFECTS } from "./bounds";
 
 type Field = Doc<"fields">;
 type Request = Infer<typeof commitRequestValidator>;
@@ -283,12 +283,6 @@ export class Commit {
   }
 
   #bounds(request: Request): void {
-    if (request.changes.length > MAX_ROWS) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Embedded commit accepts at most ${MAX_ROWS} row changes.`,
-      );
-    }
     if (request.kind !== "apply") return;
     if (request.merge.length > MAX_SOURCE_EFFECTS)
       throw hostedError(
@@ -315,8 +309,6 @@ export class Commit {
       targets.add(target);
     }
     const ids = new Set<string>();
-    const fields = new Set<string>();
-    const actors = new Set<string>();
     for (const effect of request.merge) {
       if (ids.has(effect.effectId))
         throw hostedError(
@@ -324,14 +316,6 @@ export class Commit {
           "Embedded commit carries a duplicate merge effect ID.",
         );
       ids.add(effect.effectId);
-      fields.add(JSON.stringify([effect.table, effect.rowId, effect.field]));
-      actors.add(effect.actorId);
-    }
-    if (fields.size > MAX_MATERIALIZE_FIELDS || actors.size > MAX_MATERIALIZE_FIELDS) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "Embedded commit exceeds its merge field or actor bounds.",
-      );
     }
   }
 

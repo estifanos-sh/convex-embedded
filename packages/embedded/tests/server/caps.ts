@@ -1,6 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { bytesHash } from "../../src/lib/hash";
@@ -123,20 +122,13 @@ async function counted(writers: number): Promise<MergeEffect[]> {
 }
 
 /**
- * One commit names at most 128 writers, as many as one materialization reads fields: a commit
- * of 128 concurrent writers of one field applies, and one of 129 is refused typed.
+ * A commit names as many writers as its transaction holds: concurrent writers of one field past
+ * the 128 a commit once took all apply in one commit.
  */
-test("a commit names at most 128 writers", async () => {
+test("a commit names as many writers as its transaction holds", async () => {
   await hegel.testAsync(async (tc) => {
-    const writers = tc.draw(gs.integers({ minValue: 127, maxValue: 129 }));
-    const pushed = new Host().push(await counted(writers));
-    if (writers <= 128) expect((await pushed).result.outcome).toBe("applied");
-    else
-      await expect(pushed).rejects.toSatisfy(
-        (error: unknown) =>
-          error instanceof ConvexError &&
-          (error.data as { code?: unknown }).code === "EMBEDDED_INVALID_ARGUMENT",
-      );
+    const writers = tc.draw(gs.integers({ minValue: 120, maxValue: 300 }));
+    expect((await new Host().push(await counted(writers))).result.outcome).toBe("applied");
   }, settings(6));
 });
 

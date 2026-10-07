@@ -17,7 +17,7 @@ import * as fn from "../testkit/registered";
 import { branded } from "../testkit/id";
 import { at, bytes, fields, forged, rows as listed, text } from "../testkit/value";
 import { shape } from "../testkit/wire";
-import { routedQueryCtx } from "../testkit/context";
+import { transactionMetrics, routedQueryCtx } from "../testkit/context";
 
 import { defineEmbedded } from "../../src/server/define";
 import { ACTOR, frame } from "../testkit/merge/group";
@@ -108,6 +108,7 @@ function documentQueryContext(document: Record<string, unknown>) {
         type: "query" as const,
         visibility: "public" as const,
       }),
+      getTransactionMetrics: transactionMetrics,
     },
   };
 }
@@ -452,6 +453,7 @@ describe("server surface", () => {
             type: "query" as const,
             visibility: "public" as const,
           }),
+          getTransactionMetrics: transactionMetrics,
         },
         runQuery: async (reference: unknown, args: unknown) =>
           reference === component.protocol.materialize
@@ -564,6 +566,7 @@ describe("server surface", () => {
             type: "query" as const,
             visibility: "public" as const,
           }),
+          getTransactionMetrics: transactionMetrics,
         },
         runQuery: async (reference: unknown) => {
           throw new Error("title-only list must not hydrate body histories");
@@ -605,6 +608,7 @@ describe("server surface", () => {
           type: "query" as const,
           visibility: "public" as const,
         }),
+        getTransactionMetrics: transactionMetrics,
       },
       runQuery: async (reference: unknown, args: unknown) => {
         if (path(reference) === "documents:read") return await fn.invoke(query, ctx, args);
@@ -871,12 +875,18 @@ describe("server surface", () => {
     }, settings(200));
   });
 
-  test("fails an oversized encoded result with the member-page bound", async () => {
-    const doc = { _id: "documents:1", _creationTime: 1, title: "T" };
-    const items = Array.from({ length: 1_025 }, () => doc);
-    await expect(
-      skeletonOf({ items }, [{ table: "documents", rowId: "documents:1", fields: doc }]),
-    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
+  test("completes a result naming more rows than the 1,024 a result once held", async () => {
+    await hegel.testAsync(async (tc) => {
+      const doc = { _id: "documents:1", _creationTime: 1, title: "T" };
+      const items = Array.from(
+        { length: tc.draw(gs.integers({ minValue: 1_025, maxValue: 3_000 })) },
+        () => doc,
+      );
+      const completed = await skeletonOf({ items }, [
+        { table: "documents", rowId: "documents:1", fields: doc },
+      ]);
+      expect(completed.resultRows).toHaveLength(items.length);
+    }, settings(4));
   });
 
   const replayHarness = async (
@@ -1004,6 +1014,7 @@ describe("server surface", () => {
           visibility: "public" as const,
         }),
         getRequestMetadata: async () => ({ requestId: "request-1" }),
+        getTransactionMetrics: transactionMetrics,
       },
       scheduler: {},
       storage: {},
@@ -1771,6 +1782,7 @@ describe("server surface", () => {
           type: "query" as const,
           visibility,
         }),
+        getTransactionMetrics: transactionMetrics,
       },
       runQuery: async () => "components/embedded",
     });
@@ -1862,6 +1874,7 @@ describe("server surface", () => {
           type: "query" as const,
           visibility,
         }),
+        getTransactionMetrics: transactionMetrics,
       },
       runQuery: async (reference: unknown, args: unknown) => {
         if (reference === component.protocol.materialize) {
@@ -1972,6 +1985,7 @@ describe("server surface", () => {
           },
           meta: {
             getFunctionMetadata: async () => ({ name: "documents:search", visibility: "public" }),
+            getTransactionMetrics: transactionMetrics,
           },
         },
         {},
@@ -1997,6 +2011,7 @@ describe("server surface", () => {
           },
           meta: {
             getFunctionMetadata: async () => ({ name: "documents:read", visibility: "public" }),
+            getTransactionMetrics: transactionMetrics,
           },
         },
         { id: remoteId },
@@ -2032,6 +2047,7 @@ describe("server surface", () => {
     const handle = (value: unknown) => (ctx: unknown, args: unknown) => fn.invoke(value, ctx, args);
     const meta = (visibility: "public" | "internal") => ({
       getFunctionMetadata: async () => ({ name: "documents:index", visibility }),
+      getTransactionMetrics: transactionMetrics,
     });
 
     await expect(handle(query)({ db, meta: meta("public") }, {})).rejects.toThrow(
@@ -2066,6 +2082,7 @@ describe("server surface", () => {
           db: {},
           meta: {
             getFunctionMetadata: async () => ({ name: "documents:parent", visibility: "public" }),
+            getTransactionMetrics: transactionMetrics,
           },
           runQuery: async () => {
             calls += 1;
@@ -2120,6 +2137,7 @@ describe("server surface", () => {
       },
       meta: {
         getFunctionMetadata: async () => ({ name: "documents:test", visibility: "internal" }),
+        getTransactionMetrics: transactionMetrics,
       },
       runQuery: async () => [],
     };
@@ -2188,7 +2206,10 @@ describe("server surface", () => {
     let staged = 0;
     const ctx = {
       auth: { getUserIdentity: async () => null },
-      meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
+      meta: {
+        getRequestMetadata: async () => ({ requestId: "request-1" }),
+        getTransactionMetrics: transactionMetrics,
+      },
       runMutation: async () => {
         staged += 1;
         return null;
@@ -2242,7 +2263,10 @@ describe("server surface", () => {
     let targetInvocations = 0;
     const ctx = {
       auth: { getUserIdentity: async () => null },
-      meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
+      meta: {
+        getRequestMetadata: async () => ({ requestId: "request-1" }),
+        getTransactionMetrics: transactionMetrics,
+      },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
         if (reference === commit) return at(args, "request", "settlement");
         targetInvocations += 1;
@@ -2273,7 +2297,10 @@ describe("server surface", () => {
     let committed: Record<string, unknown> | undefined;
     const ctx = {
       auth: { getUserIdentity: async () => null },
-      meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
+      meta: {
+        getRequestMetadata: async () => ({ requestId: "request-1" }),
+        getTransactionMetrics: transactionMetrics,
+      },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
         if (reference === commit) {
           committed = args;
@@ -2323,7 +2350,10 @@ describe("server surface", () => {
       const settlement = { ...base, ...stored };
       const ctx = {
         auth: { getUserIdentity: async () => null },
-        meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
+        meta: {
+          getRequestMetadata: async () => ({ requestId: "request-1" }),
+          getTransactionMetrics: transactionMetrics,
+        },
         runMutation: async () => {
           throw new ConvexError({ code: "EMBEDDED_DUPLICATE", settlement });
         },
@@ -2352,7 +2382,10 @@ describe("server surface", () => {
     };
     const ctx = {
       auth: { getUserIdentity: async () => null },
-      meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
+      meta: {
+        getRequestMetadata: async () => ({ requestId: "request-1" }),
+        getTransactionMetrics: transactionMetrics,
+      },
       runMutation: async (reference: unknown) => {
         if (reference === commit) {
           throw new ConvexError({ code: "EMBEDDED_DUPLICATE", settlement: stored });
@@ -2379,7 +2412,10 @@ describe("server surface", () => {
       let committed: Record<string, unknown> | undefined;
       const ctx = {
         auth: { getUserIdentity: async () => null },
-        meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
+        meta: {
+          getRequestMetadata: async () => ({ requestId: "request-1" }),
+          getTransactionMetrics: transactionMetrics,
+        },
         runMutation: async (reference: unknown, args: Record<string, unknown>) => {
           if (reference === commit) {
             committed = args;

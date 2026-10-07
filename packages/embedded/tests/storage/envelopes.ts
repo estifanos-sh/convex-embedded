@@ -1,4 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
+import { transactionMetrics } from "../testkit/context";
 import * as gs from "@hegeldev/hegel/generators";
 import { defineTable } from "convex/server";
 import { convexToJson, jsonToConvex, v, type JSONValue, type Value } from "convex/values";
@@ -285,7 +286,10 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       push(
         {
           auth: { getUserIdentity: async () => null },
-          meta: { getRequestMetadata: async () => ({ requestId: "request:1" }) },
+          meta: {
+            getRequestMetadata: async () => ({ requestId: "request:1" }),
+            getTransactionMetrics: transactionMetrics,
+          },
           runMutation: async () => settled,
         },
         request({

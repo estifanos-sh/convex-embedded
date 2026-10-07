@@ -566,6 +566,13 @@ checked at runtime as well as by brand; one from another field, container, or ki
   One text insertion holds at most 65,536 scalars, and one retraction or mark covers at most
   65,536 (each scalar addressed by a 16-bit offset); authoring and admission refuse more as
   `limitExceeded` on both sides, and nothing splits the write: the application does.
+  A transaction is bounded by Convex's own limits and nothing else: a replay, a hosted replicated
+  mutation or a replicated query that would cross one (documents scanned, data read, index ranges
+  read, documents written, data written; https://docs.convex.dev/production/state/limits) is
+  refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, naming the limit, before Convex fails it
+  untyped. A pushed replay runs under what its push has left less what settling it spends
+  (`Budget`), so it settles refused in that push, its device archives it as a `rejected`
+  revision, and it is never retried (`tests/server/budget.ts`).
 - Widths: an operation identity is its group's 24 bytes and a 16-bit ordinal (26 bytes), and a
   scalar identity that and a 16-bit offset (28 bytes); every identity token carries them whole. A
   list item's or tree node's `_id` is its creating operation's 26 bytes, base64url without

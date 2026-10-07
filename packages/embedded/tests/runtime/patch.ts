@@ -1,4 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
+import { transactionMetrics } from "../testkit/context";
 import * as gs from "@hegeldev/hegel/generators";
 import { ConvexError, v } from "convex/values";
 import { expect, test } from "vitest";
@@ -383,6 +384,7 @@ async function replay(
         visibility: "public" as const,
       }),
       getRequestMetadata: async () => ({ requestId: "request-1" }),
+      getTransactionMetrics: transactionMetrics,
     },
     scheduler: {},
     storage: {},
