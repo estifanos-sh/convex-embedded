@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use hegel::generators as gs;
 use hegel::TestCase;
+use testkit::{Dimension, Scaling, Work};
 
 use serde_json::{json, Value as Json};
 
@@ -323,6 +324,59 @@ fn a_corrupt_page_refuses_the_read_as_an_invariant() {
     })
     .settings(support::settings(12))
     .run();
+}
+
+/// A text built whole replaces every page filed under it: whatever its superseded root named,
+/// corrupt pages included, the store keeps exactly the pages the build wrote.
+#[test]
+fn a_text_built_whole_keeps_only_the_pages_it_wrote() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let size = tc.draw(gs::integers::<usize>().min_value(1).max_value(6_144));
+        let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = storage::testkit::Scratch::path(&format!("projection_whole_{case}.db"));
+        drop(written(&path, size));
+        let store = open(&path);
+        corrupt_pages(&store).expect("tamper");
+        store
+            .projection_roots_rewrite(&|version, layout| (version - 1, layout.to_owned()))
+            .expect("stale");
+        PAGE_WRITES.with(|count| count.set(0));
+        splice(&store, 0, 0, "edit", false);
+        assert_eq!(
+            store.projection_pages_count().expect("count"),
+            PAGE_WRITES.with(Cell::get)
+        );
+    })
+    .settings(support::settings(6))
+    .run();
+}
+
+/// An edit made after its field left the cache (here, a reopen) updates the projection from the
+/// root it stored, as an edit to a cached field does: it writes the pages it touched, the same at
+/// 10x the text, never the text whole.
+#[test]
+fn an_edit_after_a_reopen_rewrites_the_pages_it_touched_as_it_scales() {
+    Scaling::new(&[Dimension::constant("length", 1_024, 3_072)])
+        .factor(10)
+        .slack("pages", 2)
+        .run(support::settings(3), |shape| {
+            let size = shape.count("length");
+            let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = storage::testkit::Scratch::path(&format!("projection_reopen_{case}.db"));
+            drop(written(&path, size));
+            let store = open(&path);
+            PAGE_WRITES.with(|count| count.set(0));
+            splice(
+                &store,
+                i64::try_from(size / 2).expect("index"),
+                0,
+                "edit",
+                false,
+            );
+            let written = PAGE_WRITES.with(Cell::get);
+            assert_eq!(pages(&store), hydrated(&store));
+            Work::new().with("pages", u64::try_from(written).expect("pages"))
+        });
 }
 
 /// An edit rewrites the pages under the order chunks it wrote, plus an interior page and the

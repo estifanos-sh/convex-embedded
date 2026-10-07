@@ -400,7 +400,9 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
-        self.merge_repository_hydrate_filtered(manifest, true, false)
+        let (doc, bytes) = self.merge_repository_hydrate_filtered(manifest, true, false)?;
+        self.merge_projection_adopt(manifest, &doc)?;
+        Ok((doc, bytes))
     }
 
     /// The field as this store holds it at `manifest`'s version, pending effects included: the

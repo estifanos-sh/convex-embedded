@@ -177,6 +177,23 @@ impl Txn<'_> {
         ))
     }
 
+    /// Records that `doc`, hydrated at `manifest`'s version, is the text the stored projection
+    /// describes when its root is current, so the next edit updates the projection from that root
+    /// rather than building it whole.
+    pub(super) fn merge_projection_adopt(
+        &self,
+        manifest: &MergeFieldManifest,
+        doc: &MergeField,
+    ) -> Result<(), StorageError> {
+        if self
+            .merge_projection_root(manifest, Projected::Root)?
+            .is_some()
+        {
+            doc.text_projected(manifest.kind, &[String::new()], manifest.version)?;
+        }
+        Ok(())
+    }
+
     /// The projection root of `manifest`'s text at its version, built from the field first when
     /// the stored one describes another version or layout, or none is stored.
     pub(super) fn merge_projection_current(
@@ -280,20 +297,7 @@ impl Txn<'_> {
         })?;
         #[cfg(feature = "testkit")]
         PAGE_WRITES.with(|count| count.set(count.get() + pages.len()));
-        let named = StoredPages {
-            fresh: Some(&pages),
-            ..StoredPages::new(self, manifest, text)
-        };
-        // A superseded root whose pages cannot be read (corrupt or already swept) leaves them to
-        // a later rebuild rather than failing the commit.
-        let released = if full {
-            superseded
-                .and_then(|previous| root.released(&previous, &store, &named).ok())
-                .unwrap_or_default()
-        } else {
-            std::mem::take(&mut located.released)
-        };
-        self.merge_projection_release(&store, &released)?;
+        self.merge_projection_release(&store, &located.released, full)?;
         self.merge_projection_index(&store, &located, full)?;
         let root = root.encode();
         let identity = self.identity_key.read();
@@ -316,16 +320,22 @@ impl Txn<'_> {
         Ok(changed)
     }
 
-    /// The superseded root's pages this root no longer names go with it.
+    /// An update deletes the pages its superseded root named and its own does not; a text built
+    /// whole replaces every page filed under it, so no superseded page is read.
     fn merge_projection_release(
         &self,
         store: &StoredPages<'_, '_>,
         released: &[[u8; 32]],
+        full: bool,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            for digest in released {
-                keys.projection_page_delete(store.place(&identity), digest);
+            if full {
+                keys.projection_pages_clear(store.place(&identity));
+            } else {
+                for digest in released {
+                    keys.projection_page_delete(store.place(&identity), digest);
+                }
             }
             Ok(())
         })

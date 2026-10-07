@@ -1324,47 +1324,6 @@ impl TextRoot {
             .find(|scalar| scalar.scalar_id == id))
     }
 
-    /// The pages `previous` names that this root does not, for a projection built whole: every
-    /// page either reaches, compared. An update answers its own in [`Located::released`].
-    pub(crate) fn released(
-        &self,
-        previous: &Self,
-        old: &dyn PageStore,
-        new: &dyn PageStore,
-    ) -> Result<Vec<PageDigest>, StorageError> {
-        let kept = self.pages(new)?;
-        previous
-            .pages(old)?
-            .into_iter()
-            .filter(|page| !kept.contains(page))
-            .map(|page| named(&page))
-            .collect()
-    }
-
-    /// Every page this root reaches.
-    fn pages(&self, store: &dyn PageStore) -> Result<HashSet<String>, StorageError> {
-        let mut pages = HashSet::default();
-        let mut level = self.nodes.clone();
-        for height in (1..=self.height).rev() {
-            let mut below = Vec::new();
-            for node in level {
-                pages.insert(node.digest.clone());
-                if height > 1 {
-                    below.extend(fetch::<Node>(store, &node.digest)?);
-                } else {
-                    for entry in fetch::<Entry>(store, &node.digest)? {
-                        for leaf in fetch::<Leaf>(store, &entry.digest)? {
-                            pages.insert(leaf.digest);
-                        }
-                        pages.insert(entry.digest);
-                    }
-                }
-            }
-            level = below;
-        }
-        Ok(pages)
-    }
-
     /// The scalars from rank `start` onward, read from `store` a page at a time. Each page is
     /// checked against the digest its parent names before any of it is served.
     pub(crate) fn scalars<'a>(

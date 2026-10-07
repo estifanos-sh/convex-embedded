@@ -89,6 +89,11 @@ impl Keys<'_> {
         self.delete(key);
     }
 
+    pub(crate) fn projection_pages_clear(&mut self, place: Place<'_>) {
+        let pages = self.place_key(Table::ProjectionPages, place);
+        self.clear(&pages);
+    }
+
     /// The label and leaf of the last indexed start of `insert` at or before `offset`.
     pub(crate) fn projection_index_locate(
         &mut self,
