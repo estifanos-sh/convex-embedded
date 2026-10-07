@@ -548,3 +548,29 @@ def test_lanes_prepared_at_once_each_drop_the_old_tree_s_coverage_without_failin
     directory = Coverage.lane(workspace, "new", "unit")
     assert directory == store / "new" / "unit"
     assert directory.is_dir()
+
+
+def test_a_mutant_s_map_holds_every_lane_mapped_under_the_tree_not_only_its_file_s(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server source's line is executed by a unit law a validate's unit lane mapped."""
+    workspace = Workspace(tmp_path)
+    monkeypatch.setattr(Coverage, "key", classmethod(lambda _cls, *_: "k"))
+    store = workspace.scratch / Coverage.STORE / "k"
+    for lane, test in (("unit", "tests/unit/restore.ts"), ("server", "tests/server/page.ts")):
+        (store / lane).mkdir(parents=True)
+        (store / lane / Coverage.TIMES).write_text(json.dumps({test: 1.0}))
+        (store / lane / "t.json").write_text(
+            json.dumps({"test": test, "covered": {"src/component/revision.ts": [204]}}),
+        )
+
+    def ran(*_: object, **__: object) -> None:
+        pytest.fail("a lane already mapped under the key ran again")
+
+    monkeypatch.setattr(Vitest, "run", ran)
+    mapped = Coverage.open(workspace, Shell(tmp_path), ["server"])
+    assert mapped.lines["src/component/revision.ts"][204] == (
+        "tests/server/page.ts",
+        "tests/unit/restore.ts",
+    )

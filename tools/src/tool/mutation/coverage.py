@@ -79,16 +79,15 @@ class Coverage:
 
     @classmethod
     def open(cls, workspace: Workspace, shell: Shell, lanes: Iterable[str]) -> Self:
-        """Map `lanes` over this tree, running each lane no earlier run under its key mapped."""
-        chosen = tuple(sorted(set(lanes)))
+        """Map this tree over `lanes` and every lane already mapped under its key.
+
+        A lane no run under the key mapped runs now. Every mapped lane counts, not only the ones a
+        mutated file's own lanes name: a law in any lane may execute its line, and a
+        `validate --changed` maps every lane its change selects.
+        """
         key = cls.key(workspace, shell)
         store = workspace.scratch / cls.STORE
-        kept = store / f"{key}-{'-'.join(chosen)}.json"
-        if kept.is_file():
-            return cls.decode(kept.read_text())
-        for lane in chosen:
-            if (store / key / lane / cls.TIMES).is_file():
-                continue
+        for lane in sorted(set(lanes) - cls.mapped(store / key)):
             directory = cls.lane(workspace, key, lane)
             tally = Vitest(workspace, shell).run(lane, env=cls.env(directory))
             if tally is None or tally.failed or tally.errors or tally.skipped or not tally.executed:
@@ -97,9 +96,20 @@ class Coverage:
                     detail="the unmutated lane must pass to map its lines",
                 )
             cls.record(workspace, key, lane)
+        chosen = sorted(cls.mapped(store / key))
+        kept = store / f"{key}-{'-'.join(chosen)}.json"
+        if kept.is_file():
+            return cls.decode(kept.read_text())
         mapped = cls.merge(store / key / lane for lane in chosen)
         kept.write_text(mapped.encode())
         return mapped
+
+    @classmethod
+    def mapped(cls, directory: Path) -> set[str]:
+        """Return the lanes a run under `directory`'s key mapped whole."""
+        if not directory.is_dir():
+            return set()
+        return {lane.name for lane in directory.iterdir() if (lane / cls.TIMES).is_file()}
 
     @classmethod
     def merge(cls, directories: Iterable[Path]) -> Self:
