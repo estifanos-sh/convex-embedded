@@ -16,6 +16,13 @@ const names = Array.from({ length: FIELDS }, (_, at) => `f${at}`);
 
 export const schema = defineEmbeddedSchema({
   rows: replicatedTable(Object.fromEntries(names.map((name) => [name, e.count()]))),
+  kinds: replicatedTable({
+    count: e.count(),
+    text: e.text(),
+    set: e.set(v.string()),
+    rich: e.text({ marks: true }),
+    doc: e.doc(v.any()),
+  }),
 });
 
 const hosted = defineSchema(schema.tables);
@@ -34,6 +41,12 @@ export const bump = embedded.replicated.mutation({
     await ctx.db.patch(id, Object.fromEntries(names.slice(0, count).map((name) => [name, 1])));
     return null;
   },
+});
+
+/** Inserts a row of every collaborative kind holding `values`. */
+export const kinds = embedded.replicated.mutation({
+  args: { values: v.any() },
+  handler: async (ctx, { values }) => await ctx.db.insert("kinds", values),
 });
 
 export const remove = embedded.replicated.mutation({
@@ -73,6 +86,11 @@ export class Wide {
   /** The row as the app keeps it, its fields' copies included. */
   async row(id: string): Promise<Record<string, unknown> | null> {
     return await this.convex.run(async (ctx) => await ctx.db.get(forged<GenericId<"rows">>(id)));
+  }
+
+  /** A row of the `kinds` table as the app keeps it. */
+  async kinds(id: string): Promise<Record<string, unknown> | null> {
+    return await this.convex.run(async (ctx) => await ctx.db.get(forged<GenericId<"kinds">>(id)));
   }
 
   /** Every field of the row as the component renders it, read in one call per field. */

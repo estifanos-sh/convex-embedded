@@ -93,7 +93,9 @@ export class Mirror {
       // The row as the mutation last read or wrote it: its sync state is unchanged since.
       const current = id === null ? null : await this.capture.row(at.table, id);
       if (id === null || current === null) continue;
-      const patch: Record<string, Value> = {};
+      const patch: Record<string, Value> = Object.fromEntries(
+        this.capture.empties(at.table, at.rowId),
+      );
       const rendered = values.get(key) ?? {};
       for (const field of at.stored) {
         const value = at.rendered.has(field) ? at.rendered.get(field) : rendered[field];

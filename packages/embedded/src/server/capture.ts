@@ -50,6 +50,8 @@ export class Capture implements HostedWriter {
   >();
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
   private readonly initialMerge = new Map<string, Map<string, unknown>>();
+  /** Each inserted row's collaborative fields its insert seeded with their kind's empty value. */
+  readonly #empties = new Map<string, Map<string, Value>>();
   private readonly overlays = new Map<string, GenericDocument>();
   /** Each field this mutation edited, by row: its value with the edits made so far. */
   readonly #previews = new Map<string, Map<string, () => Promise<Value>>>();
@@ -538,6 +540,14 @@ export class Capture implements HostedWriter {
     }
   }
 
+  /**
+   * The collaborative fields the insert of `id` seeded with their kind's empty value: no group
+   * reaches them, and the row keeps that value as a Convex field keeps what its insert wrote.
+   */
+  empties(table: string, id: string): ReadonlyMap<string, Value> {
+    return this.#empties.get(memberKey(table, id)) ?? new Map();
+  }
+
   /** Each collaborative field this mutation wrote, with the last value it wrote there. */
   merged(): readonly { table: string; id: string; field: string; value: Value }[] {
     return [...this.#merged.values()];
@@ -555,18 +565,17 @@ export class Capture implements HostedWriter {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
     const initial = new Map<string, unknown>();
+    const empties = new Map<string, Value>();
     for (const [field, merge] of declared) {
       const { kind } = merge;
       const initialValue = fieldValue(value, field);
-      if (
-        initialValue !== undefined &&
-        canonicalJson(initialValue) !==
-          canonicalJson(emptyMergeValue(kind, merge.kind === "text" && merge.marks === true))
-      ) {
-        initial.set(field, initialValue);
-      }
+      if (initialValue === undefined) continue;
+      const empty = emptyMergeValue(kind, merge.kind === "text" && merge.marks === true);
+      if (canonicalJson(initialValue) === canonicalJson(empty)) empties.set(field, empty);
+      else initial.set(field, initialValue);
     }
     if (initial.size > 0) this.initialMerge.set(memberKey(table, id), initial);
+    this.#empties.set(memberKey(table, id), empties);
   }
 
   private async track(table: string, id: string, plain: boolean): Promise<void> {

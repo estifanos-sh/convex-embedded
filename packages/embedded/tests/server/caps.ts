@@ -144,10 +144,31 @@ test("a row of more collaborative fields than a read takes writes, renders and d
     const id = await wide.mutation<string>("create", {});
     await wide.mutation("bump", { id, count });
     const row = await wide.row(id);
-    // A field no group reached keeps no copy: it reads as its kind's empty value.
-    for (let at = 0; at < FIELDS; at += 1) expect(row?.[`f${at}`] ?? 0).toBe(at < count ? 1 : 0);
+    for (let at = 0; at < FIELDS; at += 1) expect(row?.[`f${at}`]).toBe(at < count ? 1 : 0);
     expect(await wide.rendered(id, `f${count - 1}`)).toBe(1);
     await wide.mutation("remove", { id });
     expect(await wide.row(id)).toBeNull();
   }, settings(4));
+});
+
+/**
+ * A collaborative field reads back what its insert wrote, as a Convex field does: an empty value
+ * (a count of 0, an empty text, set or document) authors no group, and the row keeps it all the
+ * same.
+ */
+test("a row reads back every collaborative value its insert wrote, an empty one included", async () => {
+  await hegel.testAsync(async (tc) => {
+    const empty = () => tc.draw(gs.booleans());
+    const values = {
+      count: empty() ? 0 : tc.draw(gs.integers({ minValue: 1, maxValue: 9 })),
+      text: empty() ? "" : "t",
+      set: empty() ? [] : ["m"],
+      rich: { text: "", marks: [] },
+      doc: empty() ? {} : { k: "v" },
+    };
+    const wide = new Wide();
+    const id = await wide.mutation<string>("kinds", { values });
+    const row = await wide.kinds(id);
+    for (const [field, value] of Object.entries(values)) expect(row?.[field]).toEqual(value);
+  }, settings(12));
 });
