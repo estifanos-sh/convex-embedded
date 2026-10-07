@@ -1,0 +1,4 @@
+file = "packages/embedded/src/merge/diff.ts"
+rule = "number-down"
+line = "for (const [d, band] of [...trace.entries()].slice(1).reverse()) {"
+reason = "round 0 adds an empty insertion at the window's start, and the window starts at the first scalar that differs, so the path's first edit stands there too and the empty one merges into its hunk"

@@ -1,0 +1,4 @@
+file = "packages/embedded/src/merge/diff.ts"
+rule = "number-down"
+line = "const px = band[previous + d] ?? 0;"
+reason = "a round's diagonals share its parity, so k - 1 and k + 1 index -d + 1..d - 1 within the band and the fallback is never read"

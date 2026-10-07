@@ -1,6 +1,6 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { canonicalJson } from "../../src/lib/hash";
 import { DIFF_HUNKS, Diff, type Change } from "../../src/merge/diff";
@@ -69,6 +69,40 @@ test("a text diff changes no more scalars than the splice that wrote it", async 
 });
 
 /**
+ * Two edits apart in a text are diffed apart: the window between the common prefix and suffix is
+ * diffed minimally, so the scalars the splices change are no more than the two edits wrote, and
+ * the text between them is kept.
+ */
+test("a text diff of two edits apart changes no more scalars than they wrote", async () => {
+  await hegel.testAsync(async (tc) => {
+    const base = Array.from(tc.draw(text(40)));
+    const at = tc.draw(gs.integers({ minValue: 0, maxValue: base.length }));
+    const later = tc.draw(gs.integers({ minValue: at, maxValue: base.length }));
+    const removeLater = tc.draw(
+      gs.integers({ minValue: 0, maxValue: Math.min(3, base.length - later) }),
+    );
+    const insertLater = Array.from(tc.draw(text(3)));
+    const removeFirst = tc.draw(gs.integers({ minValue: 0, maxValue: Math.min(3, later - at) }));
+    const insertFirst = Array.from(tc.draw(text(3)));
+    const written = base
+      .toSpliced(later, removeLater, ...insertLater)
+      .toSpliced(at, removeFirst, ...insertFirst);
+    const diff = new Diff("text", base.join(""), written.join(""));
+    expect(spliced(base.join(""), diff.changes)).toBe(written.join(""));
+    for (const change of diff.changes)
+      if (change.type === "splice") expect(change.remove + change.insert.length).toBeGreaterThan(0);
+    const changed = diff.changes.reduce(
+      (total, change) =>
+        total + (change.type === "splice" ? change.remove + Array.from(change.insert).length : 0),
+      0,
+    );
+    expect(changed).toBeLessThanOrEqual(
+      removeFirst + insertFirst.length + removeLater + insertLater.length,
+    );
+  }, settings(400));
+});
+
+/**
  * A keystroke anywhere in a text costs one scan of it and one splice, and a rewrite of the whole
  * text one scan and one hunk: both spend work linear in the text's length.
  */
@@ -99,6 +133,38 @@ test("a keystroke's and a rewrite's diff spend work linear in the text as it sca
       return { keystroke: keystroke.work, rewrite: rewrite.work };
     });
   }, settings(40));
+});
+
+/**
+ * What a text diff copies is bounded by the work it counts, which the gate above holds linear in
+ * the text: Myers' trace keeps each round's band of diagonals, never a copy of the whole array per
+ * round, which made a rewrite that spends its work budget copy as the window to the power 1.5.
+ */
+test("a text diff copies no more memory than twice the work it counts", async () => {
+  await hegel.testAsync((tc) => {
+    const size = tc.draw(gs.integers({ minValue: 1, maxValue: 400 }));
+    const seed = tc.draw(text(16)) || "ab";
+    const other = tc.draw(text(16)) || "ba";
+    const repeat = (from: string) => Array.from(from.repeat(size)).slice(0, size).join("");
+    const [base, written] = [repeat(seed), repeat(other)];
+    let copied = 0;
+    const slice = Int32Array.prototype.slice;
+    const spy = vi.spyOn(Int32Array.prototype, "slice").mockImplementation(function (
+      this: Int32Array,
+      ...args: Parameters<Int32Array["slice"]>
+    ) {
+      const copy = slice.apply(this, args);
+      copied += copy.length;
+      return copy;
+    });
+    try {
+      const diff = new Diff("text", base, written);
+      expect(spliced(base, diff.changes)).toBe(written);
+      expect(copied).toBeLessThanOrEqual(2 * diff.work + 1);
+    } finally {
+      spy.mockRestore();
+    }
+  }, settings(60));
 });
 
 test("a count diff is the written value's delta, and refuses a non-integer", async () => {

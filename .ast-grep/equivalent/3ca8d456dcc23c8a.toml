@@ -1,0 +1,4 @@
+file = "packages/embedded/src/merge/diff.ts"
+rule = "number-up"
+line = "const v = new Int32Array(2 * max + 1);"
+reason = "only a path that matches nothing reaches the outermost diagonals, and it removes the window and inserts it whole, which is the one hunk the diff gives when the search answers nothing; a larger array only holds diagonals no search reaches"

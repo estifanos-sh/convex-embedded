@@ -158,13 +158,14 @@ export class Diff {
     if (n === 0 || m === 0) return undefined;
     const budget = DIFF_WORK * (n + m);
     const max = n + m;
-    const size = 2 * max + 1;
-    let v = new Int32Array(size);
+    const v = new Int32Array(2 * max + 1);
+    // Round d reads only diagonals of the other parity, so it updates `v` in place, and the
+    // backtrack reads round d's input on diagonals -d..d alone, of which diagonal d holds the 0 no
+    // round has reached yet: the trace keeps diagonals -d..d - 1.
     const trace: Int32Array[] = [];
     let spent = 0;
     for (let d = 0; d <= max; d += 1) {
-      trace.push(v.slice());
-      const next = v.slice();
+      trace.push(v.slice(max - d, max + d));
       for (let k = -d; k <= d; k += 2) {
         const down = k === -d || (k !== d && (v[k - 1 + max] ?? 0) < (v[k + 1 + max] ?? 0));
         let x = down ? (v[k + 1 + max] ?? 0) : (v[k - 1 + max] ?? 0) + 1;
@@ -175,13 +176,12 @@ export class Diff {
           spent += 1;
         }
         spent += 1;
-        next[k + max] = x;
+        v[k + max] = x;
         if (x >= n && y >= m) {
           this.#work += spent;
-          return this.#hunks(trace, removed, inserted, max, d, k);
+          return this.#hunks(trace, removed, inserted, k);
         }
       }
-      v = next;
       if (spent > budget) {
         this.#work += spent;
         return undefined;
@@ -195,17 +195,14 @@ export class Diff {
     trace: readonly Int32Array[],
     removed: readonly string[],
     inserted: readonly string[],
-    max: number,
-    end: number,
     last: number,
   ): { index: number; remove: number; insert: string }[] | undefined {
     const edits: { at: number; remove: boolean; value: string }[] = [];
     let k = last;
-    for (let d = end; d > 0; d -= 1) {
-      const v = trace[d] ?? new Int32Array(0);
-      const down = k === -d || (k !== d && (v[k - 1 + max] ?? 0) < (v[k + 1 + max] ?? 0));
+    for (const [d, band] of [...trace.entries()].slice(1).reverse()) {
+      const down = k === -d || (k !== d && (band[k - 1 + d] ?? 0) < (band[k + 1 + d] ?? 0));
       const previous = down ? k + 1 : k - 1;
-      const px = v[previous + max] ?? 0;
+      const px = band[previous + d] ?? 0;
       const py = px - previous;
       if (down) edits.push({ at: px, remove: false, value: inserted[py] ?? "" });
       else edits.push({ at: px, remove: true, value: "" });
