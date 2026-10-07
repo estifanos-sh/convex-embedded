@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 import os
-from typing import TYPE_CHECKING, override
+from pathlib import Path
+import shutil
+from typing import override
 
 import pytest
 
@@ -22,9 +24,6 @@ from tool.mutation.mutant import Mutant
 from tool.mutation.scope import Scope
 from tool.mutation.typescript import Typescript
 from tool.suite.vitest import Vitest
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 SOURCE = "packages/embedded/src/lib/a.ts"
 OTHER = "packages/embedded/src/lib/c.ts"
@@ -496,3 +495,21 @@ def test_each_run_starts_the_lanes_its_executing_files_are_in_whatever_the_sourc
     for stage in stages:
         held = {file.split("/")[1] for file in stage.selection[1:]}
         assert set(stage.lanes) == held, stage
+
+
+def test_lanes_prepared_at_once_each_drop_the_old_tree_s_coverage_without_failing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another lane of a validate may drop an old entry between this one listing and dropping it."""
+    workspace = Workspace(tmp_path)
+    store = workspace.scratch / Coverage.STORE
+    (store / "old" / "unit").mkdir(parents=True)
+    (store / "old-unit.json").write_text("{}")
+    listed = list(store.glob("*"))
+    shutil.rmtree(store / "old")
+    (store / "old-unit.json").unlink()
+    monkeypatch.setattr(Path, "glob", lambda _self, _pattern: iter(listed))
+    directory = Coverage.lane(workspace, "new", "unit")
+    assert directory == store / "new" / "unit"
+    assert directory.is_dir()

@@ -47,15 +47,16 @@ class Coverage:
         """Empty and return the directory `lane`'s run under `key` writes its coverage to.
 
         Only one tree's coverage is kept: preparing a lane under a new key drops every other key's.
+        A validate prepares its lanes at once, so another lane may drop the same entry first.
         """
         store = workspace.scratch / cls.STORE
         for other in store.glob("*"):
             if other.name.startswith(key):
                 continue
             if other.is_dir():
-                shutil.rmtree(other)
+                shutil.rmtree(other, ignore_errors=True)
             else:
-                other.unlink()
+                other.unlink(missing_ok=True)
         directory = store / key / lane
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
