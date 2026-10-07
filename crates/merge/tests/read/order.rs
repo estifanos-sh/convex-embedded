@@ -6,6 +6,8 @@ use merge::{
     AuthoredOperation,
 };
 
+use testkit::{Dimension, Scaling, Work};
+
 use crate::sequence::{fork, same_gap, Sequence};
 use crate::HEAP;
 
@@ -262,4 +264,18 @@ fn pages_skip_zero_weight_subtrees() {
         measured[2].0 < 400,
         "the 100k hidden middle walked {measured:?}"
     );
+}
+
+/// An insert allocates the same whatever the chunk it lands in holds: a chunk of a few items and
+/// one of ten times as many (a chunk holds at most 64 entries, so both shapes are one chunk).
+#[test]
+fn an_insert_allocates_the_same_whatever_its_chunk_holds_as_it_scales() {
+    Scaling::new(&[Dimension::constant("items", 4, 6)])
+        .slack("blocks", 8)
+        .run(testkit::settings(6), |shape| {
+            let mut sequence = Sequence::appended(shape.count("items"));
+            sequence.edit();
+            let (usage, ()) = HEAP.measure(|| sequence.edit());
+            Work::new().with("blocks", usage.blocks)
+        });
 }

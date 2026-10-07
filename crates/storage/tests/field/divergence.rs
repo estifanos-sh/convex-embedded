@@ -24,6 +24,8 @@ use serde_json::{json, Value};
 use storage::*;
 use support::*;
 
+use ::testkit::{Dimension, Scaling, Work};
+
 use crate::HEAP;
 
 const SERVER: &str = "server";
@@ -985,43 +987,29 @@ fn devices_offline_for_long_divergent_histories_converge_without_losing_an_ackno
     .run();
 }
 
-/// The sweep the gate names: counted bytes and allocations per group as devices and offline
-/// branches grow.
-///
-/// Parked: allocations per group still grow with writers, within 2x (3x150 361, 16x150 570,
-/// 16x1000 660, after the cycle law stopped rerunning a refusing tree whole); the term is
-/// unfound, and the split by kind points at list imports under many writers.
+/// What a group costs each device grows with the devices writing a field and the history each
+/// wrote offline by a logarithmic factor at most: allocations per group per device, merged from
+/// every device's branch, at a drawn workload and ten times its devices and its commits.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "release-only scale sweep")]
-fn the_divergence_sweep_reports_counted_cost_per_group() {
-    // `DIVERGENCE_SWEEP=3x1000,16x150,...` runs other points.
-    let points = std::env::var("DIVERGENCE_SWEEP").map_or_else(
-        // One drawn command in six inserts into the document's one list, so a point of more than
-        // about 49,000 commits in all holds a list past the 8,192 items a projection may, and its
-        // read is `limitExceeded` by the bounds law.
-        |_| vec![(3, 150), (8, 500), (16, 1000)],
-        |points| {
-            points
-                .split(',')
-                .map(|point| {
-                    let (devices, commits) = point.split_once('x').unwrap();
-                    (devices.parse().unwrap(), commits.parse().unwrap())
-                })
-                .collect()
-        },
-    );
-    for (devices, commits) in points {
-        let report = diverge(&mut Seed(0x5eed), devices, commits);
-        println!(
-            "divergence {devices}x{commits}: {} groups, {} bytes exchanged ({} per group), {} \
-             bytes held, {} allocations per group per device",
-            report.groups,
-            report.exchanged,
-            report.exchanged / report.groups,
-            report.held,
-            report.allocations_per_group
-        );
-    }
+fn a_group_costs_each_device_the_same_whatever_the_writers_and_history_as_it_scales() {
+    let scaling = Scaling::new(&[
+        Dimension::flat("devices", 3, 4),
+        Dimension::flat("commits", 20, 30),
+    ])
+    .factor(10);
+    hegel::Hegel::new(|tc: TestCase| {
+        let seed = tc.draw(gs::integers::<u64>());
+        scaling.check(&tc, &mut |shape| {
+            let report = diverge(
+                &mut Seed(seed),
+                shape.count("devices"),
+                shape.count("commits"),
+            );
+            Work::new().with("allocations", report.allocations_per_group)
+        });
+    })
+    .settings(support::settings(2))
+    .run();
 }
 
 /// Allocations per group of pulling `size` groups of one device's history into a fresh device,
