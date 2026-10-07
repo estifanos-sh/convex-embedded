@@ -249,13 +249,9 @@ export class Capture implements HostedWriter {
     const rows = values.map((value) => projectWireDoc(this.installation.placements, table, value));
     const merge = this.installation.mergeFields.get(table) ?? new Map();
     const declared = [...merge.keys()];
-    const bare = this.disclosure?.bare === true;
-    const fields = this.disclosure === undefined ? declared : this.disclosure.fields(table);
     const required = new Map(
       [...merge].flatMap(([field, definition]) =>
-        definition.optional !== true && (bare || fields.includes(field))
-          ? [[field, definition]]
-          : [],
+        definition.optional !== true ? [[field, definition]] : [],
       ),
     );
     const missing = values.flatMap((value) =>
@@ -267,12 +263,8 @@ export class Capture implements HostedWriter {
     // it: a read reads the row and nothing per field.
     for (const value of missing) {
       const rowId = String(value._id);
-      if (fields.length === 0) {
-        if (bare) this.overlays.set(memberKey(table, rowId), fillMergeValues(required, {}));
-        continue;
-      }
       const held: Record<string, Value> = {};
-      for (const field of fields) {
+      for (const field of declared) {
         const copy = value[field];
         if (copy !== undefined) held[field] = copy;
       }
@@ -289,8 +281,7 @@ export class Capture implements HostedWriter {
       if (edited === undefined) continue;
       const values: Record<string, Value> = {};
       for (const [field, value] of edited)
-        if (fields.includes(field))
-          values[field] = await this.lineages.hosted(table, field, await value());
+        values[field] = await this.lineages.hosted(table, field, await value());
       previewed.set(key, values);
     }
     return rows.map((row, index) => {

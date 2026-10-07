@@ -692,8 +692,11 @@ reads is what it discloses. A query builds only the fields its handler reads of 
 (a property read, an `in` test, an enumeration of the row's keys, or the row returned), by one
 rule on the device and the deployment (`Disclosure`, `src/schema/disclosure.ts`): a run that reads
 a field it did not build runs again building every field the last run read, and the run that
-misses none answers, its paginated read reused from the first run since Convex answers one per
-function. A field no run reads is never built and replicates as a lazy manifest, so its edits never
+misses none answers. On the deployment a row carries every field's rendered copy, so its run
+builds every declared field at no further read and runs once: Convex answers one paginated read
+per function, which a second run asking from a field it then read could not repeat, so a handler
+may branch on a collaborative value before it paginates (`tests/server/page.ts`). Every page run
+builds its fields; none counts rows with its fields read as empty. A field no run reads is never built and replicates as a lazy manifest, so its edits never
 re-run the query, and a list page's work does not grow with the fields it never reads
 (`tests/server/disclosure.ts`, `tests/runtime/disclosure.ts`, and the parity property
 `tests/unit/disclosure.ts`). Disclosure is the field's authorization: a device reads a field's

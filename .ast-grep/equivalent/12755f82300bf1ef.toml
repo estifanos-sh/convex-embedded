@@ -1,0 +1,4 @@
+file = "packages/embedded/src/server/page.ts"
+rule = "ternary-else"
+line = "before = measured.rows === run.count ? run : await this.run(ctx, at, measured.rows);"
+reason = "a run of the same span for the same row count reads the same rows in the same transaction, so re-running it answers what the run already did"

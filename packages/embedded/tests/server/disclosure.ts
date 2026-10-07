@@ -144,3 +144,36 @@ test("a list page's work does not grow with the bodies it never reads", async ()
   expect(large.work).toEqual(small.work);
   expect(small.work.fields).toEqual(Array.from({ length: 16 }, () => "title"));
 });
+
+test("an optional collaborative field no write set reads as absent, a required one as empty", async () => {
+  const optional = defineEmbeddedSchema({
+    notes: replicatedTable({ owner: v.string(), note: v.optional(e.text()), body: e.text() }),
+  });
+  const embedded = defineEmbedded({ component, schema: optional });
+  const whole = embedded.replicated.query({
+    args: {},
+    returns: v.any(),
+    handler: async (ctx) => await ctx.db.get("notes", branded("notes", "notes:0")),
+  });
+  const row = { _id: "notes:0", _creationTime: 0, owner: "o" };
+  const result = await fn.invoke(
+    whole,
+    {
+      db: {
+        get: async () => row,
+        query: () => ({ collect: async () => [row], take: async () => [row] }),
+        normalizeId: () => null,
+      },
+      meta: {
+        getFunctionMetadata: async () => ({ name: "notes:get", visibility: "public" }),
+      },
+      runQuery: async () => {
+        throw new Error("A read reads nothing past its row.");
+      },
+    },
+    { embeddedTransport: { installation, stack: [] } },
+  );
+  const answered = at(result, "result");
+  expect(answered).toMatchObject({ owner: "o", body: "" });
+  expect(answered).not.toHaveProperty("note");
+});

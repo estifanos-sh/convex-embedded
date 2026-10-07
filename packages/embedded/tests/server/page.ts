@@ -1,6 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
 
+import { record } from "../../src/lib/record";
 import { PAGE_BATCH, PAGE_ROWS } from "../../src/server/page";
 import { App, REPLICA, type PageResult } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
@@ -653,6 +654,49 @@ describe("embedded:page under unfolded history", () => {
 });
 
 describe("embedded:page tiling", () => {
+  test("a handler that branches on a collaborative value tiles its pages as its answer reads", async () => {
+    const app = new App();
+    await app.as("u").run(async (ctx) => {
+      await ctx.runMutation(makeFunctionReference<"mutation">("app:widen"), { count: 1 });
+      await ctx.runMutation(makeFunctionReference<"mutation">("app:note"), {
+        updatedAt: 0,
+        count: 300,
+      });
+    });
+    const [wide] = await app.convex.run(async (ctx) =>
+      (await ctx.db.query("wide").withIndex("by_at").take(1)).map((row) => row._id),
+    );
+    await app.as("u").run(async (ctx) => {
+      await ctx.runMutation(makeFunctionReference<"mutation">("app:touch"), { id: wide, edit: 1 });
+    });
+    await app.settle();
+    const paginationOpts = { numItems: 300, cursor: null };
+    const { answered } = await app.page("u", {
+      kind: "open",
+      functionName: "app:ordered",
+      args: { paginationOpts },
+    });
+    const query = await app.capture("u", "app:ordered", { paginationOpts });
+    const notes = (rows: Array<{ table: string; rowId: string }>) =>
+      rows.filter((row) => row.table === "notes").map((row) => row.rowId);
+    expect(answered.pages.length).toBeGreaterThan(1);
+    expect(answered.pages.flatMap((page) => notes(page.members))).toEqual(notes(query.rows));
+    // Every field is built for the handler, yet each row discloses only what it read: a field it
+    // never read goes as a lazy manifest, never as its content.
+    for (const row of query.rows) {
+      const fields = record(record(row)?.fields) ?? {};
+      const disclosed = record(row)?.disclosedFields;
+      if (row.table === "notes") {
+        expect(disclosed).toEqual([]);
+        expect(fields).not.toHaveProperty("title");
+      } else {
+        expect(disclosed).toEqual(["f1"]);
+        for (const field of ["f0", "f2", "f3", "f4", "f5", "f6", "f7"])
+          expect(fields).not.toHaveProperty(field);
+      }
+    }
+  }, 60_000);
+
   test("a paginated query read page by page holds its rows in order, and stays a full re-run through inserts, deletes and moves at page boundaries", async () => {
     const app = new App();
     await seed(app, ["a", "b"], 150);

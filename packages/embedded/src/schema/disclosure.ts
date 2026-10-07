@@ -20,27 +20,20 @@ export class Disclosure {
   >();
   #missed = false;
 
-  /**
-   * `bare` is a run that only counts rows: a field it reads stands empty, unbuilt, and is never
-   * missed.
-   */
-  constructor(
-    built: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
-    readonly bare = false,
-  ) {
+  constructor(built: ReadonlyMap<string, ReadonlySet<string>> = new Map()) {
     this.#built = built;
   }
 
   /**
-   * Runs `pass` until a run misses no field, each with the fields the last one read. A pass that
-   * throws after a miss threw on a field that was never built, so only a run that missed nothing
-   * answers with its own outcome.
+   * Runs `pass` until a run misses no field, each with the fields the last one read, the first
+   * with `built`. A pass that throws after a miss threw on a field that was never built, so only a
+   * run that missed nothing answers with its own outcome.
    */
   static async run(
     pass: (disclosure: Disclosure) => Promise<unknown>,
-    bare = false,
+    built: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
   ): Promise<{ value: unknown; disclosure: Disclosure }> {
-    let disclosure = new Disclosure(new Map(), bare);
+    let disclosure = new Disclosure(built);
     for (;;) {
       let value: unknown;
       try {
@@ -57,17 +50,12 @@ export class Disclosure {
 
   /** The collaborative fields of `table` this run builds, sorted. */
   fields(table: string): string[] {
-    return this.bare ? [] : [...(this.#built.get(table) ?? [])].sort();
+    return [...(this.#built.get(table) ?? [])].sort();
   }
 
   /** The collaborative fields of `table` the handler read, sorted. */
   disclosed(table: string): string[] {
     return [...(this.#read.get(table) ?? [])].sort();
-  }
-
-  /** Whether the handler read no collaborative field at all. */
-  get empty(): boolean {
-    return this.#read.size === 0;
   }
 
   /** Whether the handler read a field this run did not build. */
@@ -109,7 +97,7 @@ export class Disclosure {
     const read = this.#read.get(table) ?? new Set<string>();
     read.add(field);
     this.#read.set(table, read);
-    if (!this.bare && this.#built.get(table)?.has(field) !== true) this.#missed = true;
+    if (this.#built.get(table)?.has(field) !== true) this.#missed = true;
   }
 
   #next(): Disclosure {
@@ -117,7 +105,7 @@ export class Disclosure {
     for (const [table, fields] of [...this.#built, ...this.#read]) {
       built.set(table, new Set([...(built.get(table) ?? []), ...fields]));
     }
-    return new Disclosure(built, this.bare);
+    return new Disclosure(built);
   }
 
   /**

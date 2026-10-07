@@ -82,8 +82,6 @@ const transportValidator = v.object({
   boundary: v.optional(boundaryValidator),
   /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
   measure: v.optional(boundaryValidator),
-  /** A page's run that only counts rows: their collaborative fields read as empty. */
-  bare: v.optional(v.boolean()),
 });
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
@@ -118,8 +116,6 @@ const transportResultValidator = v.union(
     reads: v.array(readValidator),
     start: v.optional(startValidator),
     measured: v.optional(measuredValidator),
-    /** A bare run left some row's collaborative fields unread. */
-    skipped: v.optional(v.boolean()),
   }),
   v.object({
     embeddedResult: v.literal("refused"),
@@ -148,6 +144,9 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   definition: QueryDefinition<Ctx>,
 ): RegisteredQuery<Visibility, never, unknown> {
   const { component } = installation;
+  const declared = new Map(
+    [...installation.mergeFields].map(([table, fields]) => [table, new Set(fields.keys())]),
+  );
   // The overload typed the handler's context by the application's data model; the projected
   // context built here is dynamic, so the handler takes it as the generic one.
   const handler = definition.handler as QueryHandler;
@@ -238,9 +237,11 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           return await handler(appCtx, authoredArgs);
         };
         let result: unknown;
-        let disclosure: Disclosure;
         try {
-          ({ value: result, disclosure } = await Disclosure.run(pass, transport?.bare === true));
+          // A hosted row carries every collaborative field's rendered copy, so building them all
+          // reads nothing more, and the handler runs once: Convex answers one paginated read per
+          // function, which a run asking again from a field it now reads could not repeat.
+          ({ value: result } = await Disclosure.run(pass, declared));
         } catch (thrown) {
           // A run past a Convex limit is refused typed, naming the limit, as a write is.
           const refusal = await Budget.refused(ctx.meta, thrown);
@@ -270,7 +271,6 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           reads: capture.reads?.list() ?? [],
           ...(capture.start === undefined ? {} : { start: capture.start }),
           ...(capture.measured === undefined ? {} : { measured: capture.measured }),
-          ...(disclosure.bare && !disclosure.empty ? { skipped: true } : {}),
         };
       },
     });
@@ -309,7 +309,6 @@ export async function invokeQueryCapture(
   page = false,
   boundary?: Boundary,
   measure?: Boundary,
-  bare = false,
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
@@ -317,7 +316,6 @@ export async function invokeQueryCapture(
   refused?: string;
   start?: Start;
   measured?: Measured;
-  skipped?: boolean;
 }> {
   const installation = componentIdentity(component);
   const result = transportResult(
@@ -330,7 +328,6 @@ export async function invokeQueryCapture(
         ...(page ? { page } : {}),
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
-        ...(bare ? { bare } : {}),
       }),
       limits,
     ),
@@ -353,7 +350,6 @@ export async function invokeQueryCapture(
     reads: result.reads,
     ...(result.start === undefined ? {} : { start: result.start }),
     ...(result.measured === undefined ? {} : { measured: result.measured }),
-    ...(result.skipped === true ? { skipped: true } : {}),
   };
 }
 

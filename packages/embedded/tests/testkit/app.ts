@@ -162,6 +162,21 @@ export const notes = replicated.query({
   },
 });
 
+/** The notes a page at a time, newest first once the first wide row's count is past zero. */
+export const ordered = replicated.query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const [first] = await ctx.db.query("wide").withIndex("by_at").take(1);
+    const order = first !== undefined && first.f1 > 0 ? "desc" : "asc";
+    const result = await ctx.db
+      .query("notes")
+      .withIndex("by_updatedAt")
+      .order(order)
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map(({ _id }) => ({ _id })) };
+  },
+});
+
 /** Inserts `count` notes from `updatedAt` up, their titles empty until an edit writes them. */
 export const note = replicated.mutation({
   args: { updatedAt: v.number(), count: v.number() },

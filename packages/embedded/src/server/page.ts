@@ -187,11 +187,6 @@ interface Span {
 interface Run {
   span: Span;
   numItems: number | undefined;
-  /**
-   * Whether it left some row's collaborative fields unread: a run only counts rows and finds
-   * cursors until the tiling knows which runs it answers with.
-   */
-  bare: boolean;
   result: unknown;
   rows: QueryRow[];
   reads: Read[];
@@ -473,17 +468,7 @@ export class Page {
     rows: number | undefined,
     budget: number,
   ): Promise<Array<{ input: PageInput; run?: Run }>> {
-    const pieces = await this.pieces(ctx, span, rows, budget);
-    return await Promise.all(
-      pieces.map(async ({ input, run }) =>
-        run === undefined ? { input } : { input, run: await this.full(ctx, run) },
-      ),
-    );
-  }
-
-  /** `run` with its rows' collaborative fields materialized, read again when it ran bare. */
-  private async full(ctx: Reader, run: Run): Promise<Run> {
-    return run.bare ? await this.run(ctx, run.span, run.numItems) : run;
+    return await this.pieces(ctx, span, rows, budget);
   }
 
   private async pieces(
@@ -500,7 +485,7 @@ export class Page {
     const size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
     for (;;) {
       const numItems = left === undefined ? size : Math.min(left, size);
-      const run = await this.run(ctx, at, numItems, { bare: true });
+      const run = await this.run(ctx, at, numItems);
       const { paged, continueCursor } = run;
       if (
         paged === undefined ||
@@ -594,15 +579,12 @@ export class Page {
     let at = span;
     let before: Run | undefined;
     for (;;) {
-      const run = await this.run(ctx, at, numItems, { measure: end, bare: true });
+      const run = await this.run(ctx, at, numItems, { measure: end });
       const { measured, paged, continueCursor } = run;
       if (measured === undefined || run.refused !== undefined) return undefined;
       if (measured.rows === 0) break;
       if (measured.reached || measured.rows < run.count) {
-        before =
-          measured.rows === run.count
-            ? run
-            : await this.run(ctx, at, measured.rows, { bare: true });
+        before = measured.rows === run.count ? run : await this.run(ctx, at, measured.rows);
         break;
       }
       if (paged === undefined || continueCursor === null) return undefined;
@@ -755,7 +737,7 @@ export class Page {
     ctx: Reader,
     span: Span,
     numItems: number | undefined,
-    { measure, bare = false }: { measure?: Boundary; bare?: boolean } = {},
+    { measure }: { measure?: Boundary } = {},
   ): Promise<Run> {
     const pagination = record(span.args.paginationOpts);
     const { endCursor: _asked, ...options } = pagination ?? {};
@@ -773,7 +755,7 @@ export class Page {
                 : { endCursor: StartCursor.decode(span.end.endCursor).cursor }),
             },
           };
-    const { rows, reads, refused, start, measured, skipped, ...ran } = await invokeQueryCapture(
+    const { rows, reads, refused, start, measured, ...ran } = await invokeQueryCapture(
       ctx,
       this.installation.component,
       span.query,
@@ -782,11 +764,7 @@ export class Page {
       true,
       span.boundary,
       measure,
-      bare,
     );
-    // A handler may throw on a field it reads that a bare run left empty; only a run with its
-    // fields materialized is taken at its word.
-    if (bare && refused !== undefined) return await this.run(ctx, span, numItems, { measure });
     const answered = record(ran.result);
     const continueCursor =
       typeof answered?.continueCursor === "string"
@@ -820,7 +798,6 @@ export class Page {
     return {
       span,
       numItems,
-      bare: skipped === true,
       result,
       rows,
       reads: resolved,
