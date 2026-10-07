@@ -204,8 +204,6 @@ pub(super) struct TextState {
     inserts: PersistentMap<Arc<str>, TextInsert>,
     root_children: Children,
     children: PersistentMap<Arc<str>, AnchoredChildren>,
-    linked: PersistentSet<Arc<str>>,
-    parked: PersistentMap<ScalarKey, PersistentVector<Arc<str>>>,
     visible_inserts: PersistentSet<String>,
     retracted: PersistentMap<ScalarKey, usize>,
     retracts: PersistentMap<String, Arc<[ScalarKey]>>,
@@ -279,6 +277,15 @@ impl TextState {
         let insert: Arc<str> = Arc::from(id.as_str());
         let anchor = after_scalar_id.as_deref().and_then(ScalarKey::decode);
         let characters = Characters::new(text);
+        // Admission holds an anchor to its author's context, which folds first, so an insertion
+        // always lands after the one it anchors on.
+        let depth = match &anchor {
+            None => 0,
+            Some(anchor) => match self.inserts.get(&anchor.insert) {
+                Some(held) => held.depth + usize::from(anchor.offset) + 1,
+                None => return,
+            },
+        };
         if characters.is_empty() {
             return;
         }
@@ -290,7 +297,7 @@ impl TextState {
                 anchor: anchor.clone(),
                 priority: priority.clone(),
                 source: op.clone(),
-                depth: 0,
+                depth,
             },
         );
         match &anchor {
@@ -306,44 +313,29 @@ impl TextState {
                     .insert(priority, Arc::clone(&insert));
             }
         }
-        if anchor.as_ref().is_none_or(|anchor| self.linked_key(anchor)) {
-            self.adopt(Arc::clone(&insert));
-        } else if let Some(anchor) = anchor {
-            self.parked
-                .entry(anchor)
-                .or_default()
-                .push_back(Arc::clone(&insert));
-        }
-        if self.linked.contains(&insert) {
-            self.changed();
-            let last = u16::try_from(self.inserts[&insert].characters.len() - 1)
-                .expect("validated text insertion scalar count");
-            let first = ScalarKey {
-                insert: Arc::clone(&insert),
-                offset: 0,
-            };
-            if self.children.contains_key(&insert) {
-                self.rebuild_order();
-                self.chunked = false;
-            } else {
-                let predecessor = self.predecessor(&first);
-                let moved = self.order.insert_after(
-                    predecessor.as_ref(),
-                    &TextSegment {
-                        depth: self.inserts[&insert].depth,
-                        insert,
-                        first: 0,
-                        last,
-                    },
-                    &self.visible_inserts,
-                    &self.retracted,
-                );
-                #[cfg(any(test, feature = "testkit"))]
-                self.work().schedule(moved);
-                #[cfg(not(any(test, feature = "testkit")))]
-                let _ = moved;
-            }
-        }
+        self.changed();
+        let last = u16::try_from(self.inserts[&insert].characters.len() - 1)
+            .expect("validated text insertion scalar count");
+        let first = ScalarKey {
+            insert: Arc::clone(&insert),
+            offset: 0,
+        };
+        let predecessor = self.predecessor(&first);
+        let moved = self.order.insert_after(
+            predecessor.as_ref(),
+            &TextSegment {
+                depth: self.inserts[&insert].depth,
+                insert,
+                first: 0,
+                last,
+            },
+            &self.visible_inserts,
+            &self.retracted,
+        );
+        #[cfg(any(test, feature = "testkit"))]
+        self.work().schedule(moved);
+        #[cfg(not(any(test, feature = "testkit")))]
+        let _ = moved;
     }
 
     /// A window's boundaries as points of the order, or `None` when the order holds one of them
@@ -397,32 +389,6 @@ impl TextState {
             let retractors = self.retractors.entry(key).or_default();
             if !retractors.iter().any(|retractor| retractor.id() == op.id()) {
                 retractors.push_back(op.clone());
-            }
-        }
-    }
-
-    fn adopt(&mut self, insert: Arc<str>) {
-        let mut pending = vec![insert];
-        while let Some(insert) = pending.pop() {
-            if self.linked.insert(Arc::clone(&insert)).is_some() {
-                continue;
-            }
-            let count = self.inserts[&insert].characters.len();
-            let depth = self.inserts[&insert].anchor.as_ref().map_or(0, |anchor| {
-                self.inserts[&anchor.insert].depth + usize::from(anchor.offset) + 1
-            });
-            self.inserts
-                .get_mut(&insert)
-                .expect("adopted insertion")
-                .depth = depth;
-            for offset in 0..count {
-                let key = ScalarKey {
-                    insert: Arc::clone(&insert),
-                    offset: u16::try_from(offset).expect("validated text insertion scalar count"),
-                };
-                if let Some(waiting) = self.parked.remove(&key) {
-                    pending.extend(waiting);
-                }
             }
         }
     }
@@ -489,14 +455,8 @@ impl TextState {
         (usize::from(key.offset) < insert.characters.len()).then_some(key)
     }
 
-    fn linked_key(&self, key: &ScalarKey) -> bool {
-        self.linked.contains(&key.insert)
-    }
-
     pub(super) fn shown(&self, key: &ScalarKey) -> bool {
-        self.linked_key(key)
-            && self.visible_inserts.contains(key.insert.as_ref())
-            && !self.retracted.contains_key(key)
+        self.visible_inserts.contains(key.insert.as_ref()) && !self.retracted.contains_key(key)
     }
 
     fn parent(&self, key: &ScalarKey) -> Option<ScalarKey> {
@@ -733,59 +693,6 @@ impl TextState {
             })
         };
         Some((nearest(&first, false), nearest(&last, true)))
-    }
-
-    fn rebuild_order(&mut self) {
-        let segments = self.causal_segments();
-        #[cfg(test)]
-        self.work().visit(segments.len());
-        self.order
-            .replace(&segments, &self.visible_inserts, &self.retracted);
-    }
-
-    fn causal_segments(&self) -> Vec<TextSegment> {
-        let mut segments = Vec::with_capacity(self.inserts.len());
-        let mut pending = self
-            .root_children
-            .values()
-            .map(|insert| (Arc::clone(insert), 0))
-            .collect::<Vec<_>>();
-        while let Some((insert_id, offset)) = pending.pop() {
-            let insert = &self.inserts[&insert_id];
-            let anchored = self.children.get(&insert_id);
-            let boundary = anchored
-                .and_then(|offsets| offsets.range(offset..).next().map(|(offset, _)| *offset))
-                .unwrap_or_else(|| {
-                    u16::try_from(insert.characters.len() - 1)
-                        .expect("validated text insertion scalar count")
-                });
-            segments.push(TextSegment {
-                insert: Arc::clone(&insert_id),
-                first: offset,
-                last: boundary,
-                depth: insert.depth + usize::from(offset),
-            });
-            if let Some(children) = anchored.and_then(|offsets| offsets.get(&boundary)) {
-                let mut branches = children
-                    .iter()
-                    .map(|(priority, insert)| (priority.clone(), Arc::clone(insert), 0))
-                    .collect::<Vec<_>>();
-                if usize::from(boundary) + 1 < insert.characters.len() {
-                    branches.push((
-                        insert.priority.clone(),
-                        Arc::clone(&insert_id),
-                        boundary + 1,
-                    ));
-                }
-                branches.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-                pending.extend(
-                    branches
-                        .into_iter()
-                        .map(|(_, insert, offset)| (insert, offset)),
-                );
-            }
-        }
-        segments
     }
 
     pub(super) fn cursor(&self, start: usize) -> TextCursor<'_> {

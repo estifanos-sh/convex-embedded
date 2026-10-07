@@ -52,38 +52,6 @@ pub(super) struct TextOrder {
 }
 
 impl TextOrder {
-    pub(super) fn replace(
-        &mut self,
-        segments: &[TextSegment],
-        visible_inserts: &PersistentSet<String>,
-        retracted: &PersistentMap<ScalarKey, usize>,
-    ) {
-        let entries = segments
-            .iter()
-            .flat_map(|segment| Self::pieces(segment, retracted))
-            .map(|segment| OrderEntry {
-                visible: Self::visible(&segment, visible_inserts, retracted),
-                segment,
-            })
-            .collect::<Vec<_>>();
-        let mut locations = PersistentMap::default();
-        let Self {
-            order,
-            written,
-            dropped,
-            ..
-        } = self;
-        order.replace(
-            &entries,
-            &mut Indexed {
-                locations: &mut locations,
-                written,
-                dropped,
-            },
-        );
-        self.locations = locations;
-    }
-
     pub(super) fn insert_after(
         &mut self,
         predecessor: Option<&ScalarKey>,
@@ -576,7 +544,38 @@ mod tests {
 
     use crate::hash::{PersistentMap as HashMap, PersistentSet as HashSet};
 
-    use super::{Item as _, ScalarKey, TextOrder, TextSegment, CHUNK_MAX};
+    use super::{
+        Indexed, Item as _, OrderEntry, PersistentMap, PersistentSet, ScalarKey, TextOrder,
+        TextSegment, CHUNK_MAX,
+    };
+
+    /// An order of `segments` laid out whole, as a test builds one.
+    fn laid(
+        segments: &[TextSegment],
+        visible_inserts: &PersistentSet<String>,
+        retracted: &PersistentMap<ScalarKey, usize>,
+    ) -> TextOrder {
+        let entries = segments
+            .iter()
+            .flat_map(|segment| TextOrder::pieces(segment, retracted))
+            .map(|segment| OrderEntry {
+                visible: TextOrder::visible(&segment, visible_inserts, retracted),
+                segment,
+            })
+            .collect::<Vec<_>>();
+        let mut order = TextOrder::default();
+        let mut locations = PersistentMap::default();
+        order.order.replace(
+            &entries,
+            &mut Indexed {
+                locations: &mut locations,
+                written: &mut order.written,
+                dropped: &mut order.dropped,
+            },
+        );
+        order.locations = locations;
+        order
+    }
 
     #[test]
     fn visible_continuation_skips_zero_weight_subtrees() {
@@ -592,8 +591,7 @@ mod tests {
             let visible = [String::from("insert:0"), format!("insert:{}", count - 1)]
                 .into_iter()
                 .collect();
-            let mut order = TextOrder::default();
-            order.replace(&segments, &visible, &HashMap::default());
+            let order = laid(&segments, &visible, &HashMap::default());
             let mut position = order.position(0);
             assert_eq!(
                 order.next(&mut position).unwrap().insert.as_ref(),
@@ -654,8 +652,7 @@ mod tests {
                 depth: 0,
             },
         ]);
-        let mut order = TextOrder::default();
-        order.replace(&segments, &HashSet::default(), &HashMap::default());
+        let order = laid(&segments, &HashSet::default(), &HashMap::default());
         for index in 0..CHUNK_MAX * 3 {
             let key = ScalarKey {
                 insert: Arc::from(format!("chain:{index}")),
@@ -730,8 +727,7 @@ mod tests {
                 1,
             ),
         ]);
-        let mut order = TextOrder::default();
-        order.replace(&segments, &visible, &retracted);
+        let mut order = laid(&segments, &visible, &retracted);
         let held = order.clone();
         let expected = [(first, 0), (first, 2), (last, 1), (last, 3)];
         for (index, (insert, offset)) in expected.into_iter().enumerate() {
@@ -763,8 +759,7 @@ mod tests {
                 depth: 0,
             })
             .collect::<Vec<_>>();
-        let mut order = TextOrder::default();
-        order.replace(&segments, &HashSet::default(), &HashMap::default());
+        let mut order = laid(&segments, &HashSet::default(), &HashMap::default());
         let predecessor = middle.then(|| ScalarKey {
             insert: Arc::clone(&segments[base / 2].insert),
             offset: 0,
@@ -796,8 +791,7 @@ mod tests {
                 depth: 0,
             })
             .collect::<Vec<_>>();
-        let mut order = TextOrder::default();
-        order.replace(&segments, &HashSet::default(), &HashMap::default());
+        let mut order = laid(&segments, &HashSet::default(), &HashMap::default());
         let mut predecessor = ScalarKey {
             insert: Arc::clone(&segments[base / 2].insert),
             offset: 0,
