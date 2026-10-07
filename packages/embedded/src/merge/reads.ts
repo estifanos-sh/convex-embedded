@@ -54,7 +54,8 @@ export class Reads implements Base {
     const parents: { id: string | null; node: TreeEntry<unknown, unknown>["id"] | null }[] = [
       { id: null, node: null },
     ];
-    for (let parent = parents.shift(); parent !== undefined; parent = parents.shift()) {
+    // The walk appends each node's children to the queue it is iterating, a level at a time.
+    for (const parent of parents) {
       let cursor: string | null = null;
       for (;;) {
         const request: wire.Request<unknown, "tree", "list"> = {

@@ -285,10 +285,10 @@ export class Watch {
   private answered(): void {
     if (this.waiting.length === 0) return;
     const waiting = this.waiting.splice(0);
+    let oldest = Number.POSITIVE_INFINITY;
+    for (const seq of this.owed.values()) oldest = Math.min(oldest, seq);
     for (const waiter of waiting) {
-      let behind = this.notifyQueued;
-      for (const seq of this.owed.values()) if (seq <= waiter.seq) behind = true;
-      if (behind) this.waiting.push(waiter);
+      if (this.notifyQueued || oldest <= waiter.seq) this.waiting.push(waiter);
       else waiter.resolve({ run: this.run, seq: waiter.seq });
     }
   }
