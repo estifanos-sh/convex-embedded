@@ -1,7 +1,6 @@
 use crate::hash::{HashMap, HashSet};
 
 use super::MaterializedTreeEntry;
-use crate::token::PositionAffinity;
 
 #[derive(Default)]
 pub struct TreeRead {
@@ -10,17 +9,12 @@ pub struct TreeRead {
     rendered: HashSet<String>,
     roots: Vec<usize>,
     children: HashMap<String, Vec<usize>>,
-    root_positions: HashMap<String, (usize, bool)>,
-    positions: HashMap<String, HashMap<String, (usize, bool)>>,
     #[cfg(any(test, feature = "testkit"))]
     pub(super) visits: std::sync::atomic::AtomicUsize,
 }
 
 impl TreeRead {
-    pub(super) fn new(
-        entries: Vec<MaterializedTreeEntry>,
-        order: HashMap<Option<&str>, Vec<(&str, bool)>>,
-    ) -> Self {
+    pub(super) fn new(entries: Vec<MaterializedTreeEntry>) -> Self {
         let mut nodes = HashMap::default();
         let rendered = entries.iter().map(|entry| entry.node_id.clone()).collect();
         let mut roots = Vec::new();
@@ -34,30 +28,12 @@ impl TreeRead {
                 None => roots.push(index),
             }
         }
-        let mut root_positions = HashMap::default();
-        let mut positions = HashMap::default();
-        for (parent, placements) in order {
-            let mut before = 0;
-            let mut indexed = HashMap::default();
-            for (id, visible) in placements {
-                indexed.entry(id.to_owned()).or_insert((before, visible));
-                before += usize::from(visible);
-            }
-            match parent {
-                Some(parent) => {
-                    positions.insert(parent.to_owned(), indexed);
-                }
-                None => root_positions = indexed,
-            }
-        }
         Self {
             entries,
             nodes,
             rendered,
             roots,
             children,
-            root_positions,
-            positions,
             #[cfg(any(test, feature = "testkit"))]
             visits: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -95,21 +71,6 @@ impl TreeRead {
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 &self.entries[*index]
             })
-    }
-
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    pub(super) fn position(
-        &self,
-        parent: Option<&str>,
-        anchor: &str,
-        affinity: PositionAffinity,
-    ) -> Option<usize> {
-        let positions = match parent {
-            Some(parent) => self.positions.get(parent)?,
-            None => &self.root_positions,
-        };
-        let (before, visible) = positions.get(anchor)?;
-        Some(before + usize::from(affinity == PositionAffinity::Left && *visible))
     }
 }
 

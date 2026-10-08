@@ -133,26 +133,36 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
         assert_eq!(read.visits().load(Ordering::Relaxed), root_count);
 
         assert_eq!(
-            read.position(Some("node:0"), "move:keeper", PositionAffinity::Right),
+            state
+                .view()
+                .position(Some("node:0"), "move:keeper", PositionAffinity::Right),
             Some(0)
         );
         assert_eq!(
-            read.position(Some("node:0"), "move:keeper", PositionAffinity::Left),
+            state
+                .view()
+                .position(Some("node:0"), "move:keeper", PositionAffinity::Left),
             Some(1)
         );
         assert_eq!(
-            read.position(Some("node:1"), &anchor, PositionAffinity::Right),
+            state
+                .view()
+                .position(Some("node:1"), &anchor, PositionAffinity::Right),
             Some(0)
         );
         assert_eq!(
-            read.position(Some("node:1"), &anchor, PositionAffinity::Left),
+            state
+                .view()
+                .position(Some("node:1"), &anchor, PositionAffinity::Left),
             Some(0)
         );
 
         let (position_time, ()) = measure(|| {
             for _ in 0..1_024 {
                 black_box(
-                    read.position(Some("node:1"), &anchor, PositionAffinity::Right)
+                    state
+                        .view()
+                        .position(Some("node:1"), &anchor, PositionAffinity::Right)
                         .unwrap(),
                 );
             }

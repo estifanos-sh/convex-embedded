@@ -46,7 +46,8 @@ fn drawn(tc: &hegel::TestCase) -> Vec<merge::testkit::Step> {
 }
 
 /// At every prefix of a drawn tree history, delivered as authored, the indexed read agrees with the topology:
-/// each placement's position on either side, each parent's children, and each node's point read.
+/// each rendered child's position on either side is its index, and each parent's children and each
+/// node's point read are the read's.
 #[cfg(feature = "testkit")]
 #[test]
 fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
@@ -70,23 +71,22 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
             for state in engine.tree_states() {
                 let topology = state.topology();
                 let read = state.read();
-                for (parent, order) in &topology.placement_order {
-                    let mut before = 0;
-                    let mut checked = merge::hash::HashSet::default();
-                    for (anchor, visible) in order {
-                        if checked.insert(anchor) {
-                            assert_eq!(
-                                read.position(*parent, anchor, PositionAffinity::Right),
-                                Some(before),
-                                "{anchor}"
-                            );
-                            assert_eq!(
-                                read.position(*parent, anchor, PositionAffinity::Left),
-                                Some(before + usize::from(*visible)),
-                                "{anchor}"
-                            );
-                        }
-                        before += usize::from(*visible);
+                let view = state.view();
+                for parent in
+                    std::iter::once(None).chain(topology.inserts.keys().copied().map(Some))
+                {
+                    for (index, entry) in read.list(parent, 0).enumerate() {
+                        let anchor = entry.position_id.as_str();
+                        assert_eq!(
+                            view.position(parent, anchor, PositionAffinity::Right),
+                            Some(index),
+                            "{anchor}"
+                        );
+                        assert_eq!(
+                            view.position(parent, anchor, PositionAffinity::Left),
+                            Some(index + 1),
+                            "{anchor}"
+                        );
                     }
                 }
                 for parent in

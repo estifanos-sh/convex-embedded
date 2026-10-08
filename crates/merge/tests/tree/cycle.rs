@@ -4,8 +4,12 @@ use merge::testkit::TreeState;
 use merge::token::PositionAffinity;
 use std::borrow::Cow;
 
-/// The incremental view gives the derived topology's answer for every parent's children, every
-/// placement's position on both sides, and every node.
+/// The incremental view gives the derived topology's answer for every parent's children and
+/// every node, and places each placement where an insert anchored after it renders: a child
+/// inserted after a placement, newest in its gap, renders at the placement's left position, and
+/// its right position is one less exactly when the placement itself renders under that parent.
+/// A parent that does not render renders no child, so only a rendered parent's placements are
+/// held to it.
 fn agree(state: &TreeState, nodes: &[String], placements: &[(Option<String>, String)], at: &str) {
     let derived = state.derive_read();
     let view = state.view();
@@ -18,15 +22,53 @@ fn agree(state: &TreeState, nodes: &[String], placements: &[(Option<String>, Str
             let whole: Vec<_> = derived.list(parent, offset).cloned().collect();
             assert_eq!(live, whole, "{at}: children of {parent:?} from {offset}");
         }
-        for (_, placement) in placements {
-            for affinity in [PositionAffinity::Left, PositionAffinity::Right] {
-                assert_eq!(
-                    view.position(parent, placement, affinity),
-                    derived.position(parent, placement, affinity),
-                    "{at}: position {placement} under {parent:?}"
-                );
-            }
+    }
+    for (under, placement) in placements {
+        let parent = under.as_deref();
+        let left = view.position(parent, placement, PositionAffinity::Left);
+        let right = view.position(parent, placement, PositionAffinity::Right);
+        assert_eq!(
+            left.is_some(),
+            right.is_some(),
+            "{at}: {placement} under {parent:?}"
+        );
+        let Some(left) = left else { continue };
+        if parent.is_some_and(|parent| {
+            !derived
+                .entries()
+                .iter()
+                .any(|entry| entry.node_id == parent)
+        }) {
+            continue;
         }
+        let renders = derived
+            .list(parent, 0)
+            .any(|entry| entry.position_id == *placement);
+        assert_eq!(
+            right,
+            Some(left - usize::from(renders)),
+            "{at}: {placement} under {parent:?}"
+        );
+        let mut probed = state.clone();
+        probed.add(&live_op(
+            1_000_000,
+            Operation::TreeInsert {
+                id: "probe".into(),
+                container_id: "tree".into(),
+                node_id: "probe".into(),
+                parent_node_id: under.clone(),
+                after_position_id: Some(placement.clone()),
+                value: CanonicalValue::Null,
+            },
+        ));
+        assert_eq!(
+            probed
+                .view()
+                .list(parent, 0)
+                .position(|entry| entry.node_id == "probe"),
+            Some(left),
+            "{at}: an insert after {placement} under {parent:?}"
+        );
     }
     for entry in derived.entries() {
         let node = entry.production_node_id.unwrap();

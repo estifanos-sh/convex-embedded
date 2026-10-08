@@ -63,7 +63,6 @@ struct Topology<'a> {
     pub children: HashMap<&'a str, Vec<&'a str>>,
     pub inserts: HashMap<&'a str, &'a OpRef>,
     pub placements: HashMap<&'a str, &'a OpRef>,
-    pub placement_order: HashMap<Option<&'a str>, Vec<(&'a str, bool)>>,
 }
 
 impl TreeState {
@@ -336,7 +335,7 @@ impl TreeState {
                 value: value.clone(),
             });
         }
-        TreeRead::new(entries, topology.placement_order)
+        TreeRead::new(entries)
     }
 
     pub(super) fn position_index(
@@ -435,13 +434,6 @@ impl TreeState {
         let mut roots = Vec::new();
         order(None, &by_gap, &selected, &hidden, &mut roots);
 
-        let mut placement_order = HashMap::default();
-        for parent in nodes.iter().copied().map(Some).chain([None]) {
-            let mut ordered = Vec::new();
-            order_all(parent, &by_gap, &selected, &hidden, &mut ordered);
-            placement_order.insert(parent, ordered);
-        }
-
         // A node whose every candidate was exhausted by cycle resolution still exists. It renders
         // at the top rather than vanishing, in a stable order so two replicas agree.
         let mut fallback: Vec<&str> = nodes
@@ -462,7 +454,6 @@ impl TreeState {
             children,
             inserts,
             placements,
-            placement_order,
         }
     }
 }
@@ -585,47 +576,6 @@ fn order<'a>(
                 if selected(node).is_some_and(|winner| winner.id() == id) && !hidden(node) {
                     output.push(node);
                 }
-                pending.push(Step::Leave(id));
-                pending.push(Step::Children(Some(id), 0));
-            }
-        }
-    }
-}
-
-fn order_all<'a>(
-    parent: Option<&'a str>,
-    by_gap: &HashMap<(Option<&'a str>, Option<&'a str>), Vec<&'a OpRef>>,
-    selected: &impl Fn(&str) -> Option<&'a OpRef>,
-    hidden: &impl Fn(&str) -> bool,
-    output: &mut Vec<(&'a str, bool)>,
-) {
-    enum Step<'a> {
-        Children(Option<&'a str>, usize),
-        Leave(&'a str),
-    }
-    let mut visiting = HashSet::<&str>::default();
-    let mut pending = vec![Step::Children(None, 0)];
-    while let Some(step) = pending.pop() {
-        match step {
-            Step::Leave(id) => {
-                visiting.remove(id);
-            }
-            Step::Children(anchor, index) => {
-                let Some(placement) = by_gap
-                    .get(&(parent, anchor))
-                    .and_then(|list| list.get(index))
-                else {
-                    continue;
-                };
-                pending.push(Step::Children(anchor, index + 1));
-                let id = placement.id();
-                if !visiting.insert(id) {
-                    continue;
-                }
-                let node = node_of(placement);
-                let visible = selected(node).is_some_and(|winner| winner.id() == placement.id())
-                    && !hidden(node);
-                output.push((id, visible));
                 pending.push(Step::Leave(id));
                 pending.push(Step::Children(Some(id), 0));
             }
