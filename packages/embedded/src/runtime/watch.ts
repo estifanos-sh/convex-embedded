@@ -151,6 +151,11 @@ export class Watch {
   /** Watchers whose kept subscription read an id mapping, which a remote change can move. */
   /** The watchers whose kept subscription a remote change may move, by the tables it can. */
   private readonly moving = new Map<string, Set<Watcher>>();
+  /**
+   * Watchers whose last run failed before it read anything: no write can change what they read,
+   * so they run again on what can heal them, connecting or a new identity's scope.
+   */
+  private readonly healing = new Set<Watcher>();
   private readonly scope = new Scope<Watcher>();
   /**
    * Where each watched page pinned its end, by `PageCursor.page`: the start of every page chained
@@ -191,7 +196,11 @@ export class Watch {
 
   /** Whether nothing is filed under any watch: what every watch closing leaves. */
   get idle(): boolean {
-    return this.readers.empty && [...this.moving.values()].every((watchers) => watchers.size === 0);
+    return (
+      this.readers.empty &&
+      this.healing.size === 0 &&
+      [...this.moving.values()].every((watchers) => watchers.size === 0)
+    );
   }
 
   /** Whether any watcher or change listener would see a commit's rows. */
@@ -240,6 +249,7 @@ export class Watch {
         }
         this.enroll(watcher, false);
         this.unfile(watcher);
+        this.healing.delete(watcher);
         void this.deleteResult(watcher);
         void this.publish();
       }
@@ -349,6 +359,7 @@ export class Watch {
             });
             if (!watchers.has(watcher.key)) return;
             watcher.pending = false;
+            this.healing.delete(watcher);
             const key = watcher.described?.descriptor?.resultCacheKey;
             const refusal = key === undefined ? undefined : this.refusals.get(key);
             if (refusal !== undefined) throw refusal;
@@ -384,7 +395,7 @@ export class Watch {
         } while (watcher.dirty && watchers.has(watcher.key));
       } catch (error) {
         if (!watchers.has(watcher.key)) return;
-        if (reads.tables.size === 0) for (const key of core.tables) reads.table(key);
+        if (reads.tables.size === 0) this.healing.add(watcher);
         this.track(watcher, reads);
         // A field the device holds only as a manifest is loaded by this watch's own page, which
         // discloses it: while connected the watch loads until the field lands and its table's
@@ -590,7 +601,7 @@ export class Watch {
       const was = this.scoped.has(watcher);
       if (this.core.store.remote !== undefined) this.enroll(watcher, watcher.remoteScope());
       this.keep(watcher, undefined);
-      if (!was && this.scoped.has(watcher)) this.rerun(watcher);
+      if ((!was && this.scoped.has(watcher)) || this.healing.has(watcher)) this.rerun(watcher);
     }
   }
 
