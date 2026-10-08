@@ -47,16 +47,10 @@ pub use engine::{Engine, EngineError, Refusal};
 pub use update::Update;
 pub use wire::{canonical_bytes, decode_group, WireError};
 
+/// The group a frame names, read off its prelude: the frame was decoded whole when it was held.
 pub fn decode_group_id(bytes: &[u8]) -> Result<GroupId, String> {
-    let group = decode_group(bytes).map_err(|error| format!("{error:?}"))?;
-    let actor: [u8; 16] = bytes::decode_hex(&group.actor_id)
-        .map_err(|error| error.to_string())?
-        .try_into()
-        .map_err(|_| "group actor must be exactly 16 bytes".to_owned())?;
-    let actor = identity::ActorId::decode(&actor).map_err(|error| error.to_string())?;
-    let counter = group
-        .counter
-        .parse::<u64>()
-        .map_err(|_| "group counter must be an exact unsigned integer".to_owned())?;
-    Ok(GroupId::from_parts(actor, counter))
+    if bytes.len() < wire::PRELUDE_BYTES {
+        return Err("a group frame is shorter than its prelude".to_owned());
+    }
+    GroupId::decode(&bytes[4..28]).map_err(|error| error.to_string())
 }

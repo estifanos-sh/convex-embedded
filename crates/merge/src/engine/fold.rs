@@ -5,7 +5,7 @@
 //! a mark are both frozen against the view their author had — which is everything already folded
 //! and nothing after it.
 
-use crate::hash::HashSet;
+use crate::hash::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::context::{ContextClock, Unresolved};
@@ -116,8 +116,9 @@ impl Engine {
         let dependencies = std::mem::take(&mut group.dependency_group_ids);
         let operations = std::mem::take(&mut group.operations);
         let record = self.record(&group, dependencies, operations);
+        let nesting = self.nesting(&record.operations);
         if group.context_root.is_some() {
-            if let Err(refusal) = self.judge_group(&record) {
+            if let Err(refusal) = self.judge_group(&record, &nesting) {
                 (self.chain_intact, self.chain_last) = chain;
                 self.refused.insert(group.id.clone(), refusal);
                 return;
@@ -173,7 +174,7 @@ impl Engine {
                 self.sync_activity();
             }
             created |= matches!(op.operation(), Operation::ContainerCreate { .. });
-            self.fold(&op, frozen);
+            self.fold(&op, frozen, &nesting.creates);
         }
         // Text operations own no container, so a group of them alone moves no activation.
         if structural {
@@ -193,16 +194,15 @@ impl Engine {
             group,
             windows,
         } = kept;
+        let (actor_key, counter_number) =
+            (actor_bytes(&group.actor_id), group.counter.parse().ok());
         let record = Arc::new(GroupRecord {
             id: Arc::from(group.id.as_str()),
             actor: Arc::from(group.actor_id.as_str()),
             counter: Arc::from(group.counter.as_str()),
-            actor_key: actor_bytes(&group.actor_id),
-            counter_number: group.counter.parse().ok(),
-            identity: actor_bytes(&group.actor_id)
-                .and_then(|actor| crate::identity::ActorId::decode(&actor).ok())
-                .zip(group.counter.parse().ok())
-                .map(|(actor, counter)| crate::GroupId::from_parts(actor, counter)),
+            actor_key,
+            counter_number,
+            identity: wire_identity(actor_key, counter_number),
             height: usize::try_from(height).unwrap_or(usize::MAX),
             sequence: self.order.len(),
             dependencies: Vec::new(),
@@ -233,6 +233,15 @@ impl Engine {
                 }
             }
         }
+        let depths = if record
+            .operations
+            .iter()
+            .any(|operation| matches!(operation, Operation::ContainerCreate { .. }))
+        {
+            self.nesting(&record.operations).creates
+        } else {
+            HashMap::default()
+        };
         let mut created = false;
         for ordinal in 0..record.operations.len() {
             let op = OpRef {
@@ -247,7 +256,7 @@ impl Engine {
                 _ => {}
             }
             created |= matches!(op.operation(), Operation::ContainerCreate { .. });
-            self.fold(&op, Frozen::Known);
+            self.fold(&op, Frozen::Known, &depths);
         }
         self.sync_activity();
     }
@@ -301,16 +310,15 @@ impl Engine {
         };
         self.chain_intact = chained;
         self.chain_last = Some(group.id.clone());
+        let (actor_key, counter_number) =
+            (actor_bytes(&group.actor_id), group.counter.parse().ok());
         Arc::new(GroupRecord {
             id: Arc::from(group.id.as_str()),
             actor: Arc::from(group.actor_id.as_str()),
             counter: Arc::from(group.counter.as_str()),
-            actor_key: actor_bytes(&group.actor_id),
-            counter_number: group.counter.parse().ok(),
-            identity: actor_bytes(&group.actor_id)
-                .and_then(|actor| crate::identity::ActorId::decode(&actor).ok())
-                .zip(group.counter.parse().ok())
-                .map(|(actor, counter)| crate::GroupId::from_parts(actor, counter)),
+            actor_key,
+            counter_number,
+            identity: wire_identity(actor_key, counter_number),
             height,
             sequence: self.order.len(),
             dependencies,
@@ -351,7 +359,7 @@ impl Engine {
 
     /// One operation, in the order its author wrote it.
     #[inline(never)]
-    fn fold(&mut self, op: &OpRef, frozen: Frozen) {
+    fn fold(&mut self, op: &OpRef, frozen: Frozen, depths: &HashMap<String, usize>) {
         let operation = op.operation();
         if let Operation::TextInsert { container_id, .. } = operation {
             let container = container_id.clone();
@@ -369,7 +377,7 @@ impl Engine {
             }
         }
         self.freeze(op, frozen);
-        self.bind(op);
+        self.bind(op, depths);
     }
 
     /// Compute the parts of an operation that are fixed at authoring time and never move again.
@@ -525,6 +533,11 @@ fn own_chain(group: &Group, context: &super::clock_tree::ClockTree) -> Result<()
         return Err(super::Refusal::ActorChain);
     }
     Ok(())
+}
+
+fn wire_identity(actor: Option<[u8; 16]>, counter: Option<u64>) -> Option<crate::GroupId> {
+    let actor = crate::identity::ActorId::decode(&actor?).ok()?;
+    Some(crate::GroupId::from_parts(actor, counter?))
 }
 
 pub(super) fn actor_bytes(actor: &str) -> Option<[u8; 16]> {

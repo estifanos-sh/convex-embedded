@@ -5,7 +5,7 @@
 //! renders only the operations whose container references all resolve. Collapsing them would make
 //! activation depend on itself.
 
-use crate::hash::HashSet;
+use crate::hash::{HashMap, HashSet};
 use crate::hash::{PersistentMap, PersistentSet};
 use std::sync::Arc;
 
@@ -16,8 +16,9 @@ use super::{
 use crate::protocol::ContainerKind;
 
 impl Engine {
-    /// Count one operation of a group that is visible.
-    pub(super) fn bind(&mut self, op: &OpRef) {
+    /// Count one operation of a group that is visible; `depths` are the render depths of the
+    /// containers its group creates.
+    pub(super) fn bind(&mut self, op: &OpRef, depths: &HashMap<String, usize>) {
         let operation = op.operation();
         if self.admitted.insert(op.key()).is_some() {
             return;
@@ -39,7 +40,7 @@ impl Engine {
                 .entry(owner.to_owned())
                 .or_default()
                 .insert(id.clone());
-            let depth = self.nesting(&op.group.operations).creates.get(id).copied();
+            let depth = depths.get(id).copied();
             if let Some(identity) = identity {
                 self.container_names.insert(identity, id.clone());
             }

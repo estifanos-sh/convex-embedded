@@ -12,14 +12,10 @@ pub struct Group<'a> {
 
 impl Group<'_> {
     fn record(&self) -> Option<&GroupRecord> {
+        let actor = crate::bytes::hex(&self.id.as_bytes()[..16]);
         self.engine
             .reachable
-            .values()
-            .find(|group| {
-                group
-                    .operation_id(0)
-                    .is_some_and(|operation| operation.group() == *self.id)
-            })
+            .get(&format!("{actor}:{}", self.id.counter()))
             .map(AsRef::as_ref)
     }
 

@@ -205,10 +205,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Every law a group must meet against its author's view, judged before any of it folds.
+    /// Every law a group must meet against its author's view, judged before any of it folds;
+    /// `nesting` is how the group nests the field's value.
     pub(super) fn judge_group(
         &self,
         record: &std::sync::Arc<super::GroupRecord>,
+        nesting: &Nesting,
     ) -> Result<(), Refusal> {
         for ordinal in 0..record.operations.len() {
             self.judge_operation(&OpRef {
@@ -217,7 +219,7 @@ impl Engine {
             })?;
         }
         owners(&record.operations)?;
-        if self.nesting(&record.operations).exceeds {
+        if nesting.exceeds {
             return Err(Refusal::LimitExceeded);
         }
         Ok(())
@@ -377,14 +379,29 @@ impl Engine {
             }
             Operation::TextInsert {
                 after_scalar_id, ..
-            } => after_scalar_id
-                .iter()
-                .try_for_each(|scalar| self.judge_scalar(source, scalar, true)),
+            } => after_scalar_id.iter().try_for_each(|scalar| {
+                let (insert, offset) = split_scalar(scalar);
+                within_insert(offset, self.insert_length(source, insert, true)?)
+            }),
             Operation::TextRetract { scalar_ids, .. }
             | Operation::TextMarkAssign { scalar_ids, .. }
-            | Operation::TextMarkRetract { scalar_ids, .. } => scalar_ids
-                .iter()
-                .try_for_each(|scalar| self.judge_scalar(source, scalar, false)),
+            | Operation::TextMarkRetract { scalar_ids, .. } => {
+                // The wire lists a run's scalars together, so each insertion is judged once.
+                let mut judged: Option<(&str, usize)> = None;
+                for scalar in scalar_ids {
+                    let (insert, offset) = split_scalar(scalar);
+                    let length = match judged {
+                        Some((held, length)) if held == insert => length,
+                        _ => {
+                            let length = self.insert_length(source, insert, false)?;
+                            judged = Some((insert, length));
+                            length
+                        }
+                    };
+                    within_insert(offset, length)?;
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -525,18 +542,26 @@ impl Engine {
         }
     }
 
-    /// A scalar: an offset inside one insertion of this text.
-    fn judge_scalar(&self, source: &OpRef, scalar: &str, anchor: bool) -> Result<(), Refusal> {
-        let (insert, offset) = scalar.rsplit_once('/').unwrap_or((scalar, ""));
+    /// The scalars of an insertion of this text a scalar may name an offset inside.
+    fn insert_length(&self, source: &OpRef, insert: &str, anchor: bool) -> Result<usize, Refusal> {
         let Operation::TextInsert { text, .. } =
             self.within(source, insert, Accepts::TextInsert, anchor)?
         else {
             return Err(Refusal::ReferenceKindMismatch);
         };
-        match offset.parse::<usize>() {
-            Ok(offset) if offset < text.chars().count() => Ok(()),
-            _ => Err(Refusal::ScalarOutOfRange),
-        }
+        Ok(text.chars().count())
+    }
+}
+
+/// A scalar's insertion and offset, `insert/offset`.
+fn split_scalar(scalar: &str) -> (&str, &str) {
+    scalar.rsplit_once('/').unwrap_or((scalar, ""))
+}
+
+fn within_insert(offset: &str, length: usize) -> Result<(), Refusal> {
+    match offset.parse::<usize>() {
+        Ok(offset) if offset < length => Ok(()),
+        _ => Err(Refusal::ScalarOutOfRange),
     }
 }
 
