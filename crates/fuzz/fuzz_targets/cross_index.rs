@@ -15,7 +15,7 @@ const ROOT: [Container; 1] = [Container {
 struct Published {
     bytes: Vec<u8>,
     digest: [u8; 32],
-    root: Option<[u8; 32]>,
+    root: [u8; 32],
 }
 
 /// A restore: the bytes must match their digest, and the frames they hold must reach the root the
@@ -94,10 +94,7 @@ fuzz_target!(|data: &[u8]| {
             published.bytes[at] ^= 1 | (target >> 2);
         }
         1 => published.digest[at % 32] ^= 1,
-        _ => match published.root.as_mut() {
-            Some(root) => root[at % 32] ^= 1,
-            None => published.root = Some([0; 32]),
-        },
+        _ => published.root[at % 32] ^= 1,
     }
     assert!(
         restore(&published).is_none(),

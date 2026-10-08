@@ -18,9 +18,7 @@ impl TreeRead {
         let mut roots = Vec::new();
         let mut children: HashMap<String, Vec<usize>> = HashMap::default();
         for (index, entry) in entries.iter().enumerate() {
-            if let Some(node) = entry.production_node_id {
-                nodes.insert(node, index);
-            }
+            nodes.insert(entry.production_node_id, index);
             match entry.parent_node_id.as_deref() {
                 Some(parent) => children.entry(parent.to_owned()).or_default().push(index),
                 None => roots.push(index),

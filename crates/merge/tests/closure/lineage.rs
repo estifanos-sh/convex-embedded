@@ -60,6 +60,6 @@ fn the_empty_root_differs_by_lineage() {
     );
     assert_eq!(
         engine().context_root(),
-        Some(merge::engine::empty_context_root(&FIELD))
+        merge::engine::empty_context_root(&FIELD)
     );
 }

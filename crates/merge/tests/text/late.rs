@@ -21,8 +21,8 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
                     lineage: [0; 32],
                     actor: [0x11; 16],
                     counter: 0,
-                    context_root: engine.context_root().expect("root"),
-                    witness: engine.context_witness(&[0x11; 16]).expect("context"),
+                    context_root: engine.context_root(),
+                    witness: engine.context_witness(&[0x11; 16]),
                 },
                 &[AuthoredOperation::TextInsert {
                     container: None,
@@ -40,8 +40,8 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
                     lineage: [0; 32],
                     actor: [0xaa; 16],
                     counter,
-                    context_root: engine.context_root().expect("root"),
-                    witness: engine.context_witness(&[0xaa; 16]).expect("context"),
+                    context_root: engine.context_root(),
+                    witness: engine.context_witness(&[0xaa; 16]),
                 },
                 &[AuthoredOperation::TextInsert {
                     container: None,

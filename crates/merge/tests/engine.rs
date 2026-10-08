@@ -3,8 +3,8 @@ static HEAP: testkit::Heap = testkit::Heap::new();
 
 #[path = "support/history.rs"]
 mod history;
-#[path = "support/protocol.rs"]
-mod protocol;
+#[path = "support/replica.rs"]
+mod replica;
 
 #[path = "engine/activation.rs"]
 mod activation;

@@ -50,14 +50,9 @@ fn retained_tree(nodes: usize, placements: usize) -> TreeState {
         let counter = group_index + 1;
         let group = Arc::new(GroupRecord {
             id: Arc::from(format!("group:{counter}")),
-            actor: Arc::from("01".repeat(16)),
-            counter: Arc::from(counter.to_string()),
-            actor_key: None,
-            counter_number: None,
-            identity: Some(merge::GroupId::from_parts(actor, counter as u64)),
+            identity: merge::GroupId::from_parts(actor, counter as u64),
             height: counter,
             sequence: group_index,
-            dependencies: Vec::new(),
             operations: chunk.to_vec(),
             closure: Closure::Prefix,
         });
@@ -94,8 +89,7 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
             .iter()
             .find(|entry| entry.node_id == "node:0")
             .unwrap()
-            .production_node_id
-            .unwrap();
+            .production_node_id;
         let anchor = format!("move:{}", (placements - nodes - 1) / 2);
 
         read.visits().store(0, Ordering::Relaxed);
@@ -227,7 +221,7 @@ fn work_after_root_edit(nodes: usize, placements: usize) -> usize {
     let node = view
         .list(None, nodes / 2)
         .next()
-        .and_then(|entry| entry.production_node_id)
+        .map(|entry| entry.production_node_id)
         .unwrap();
     black_box(view.get(&node).unwrap());
     assert_eq!(
@@ -331,7 +325,7 @@ fn work_beside_cycles(nodes: usize, cycles: usize) -> (usize, merge::testkit::Cy
             .list(None, view.list(None, 0).len() / 2)
             .next()
             .unwrap();
-        black_box(view.get(&entry.production_node_id.unwrap()).unwrap());
+        black_box(view.get(&entry.production_node_id).unwrap());
         black_box(view.position(Some(&right), &format!("e:{edit}"), PositionAffinity::Left));
     }
     let _ = setup;
@@ -380,7 +374,7 @@ fn work_among_exhausted(exhausted: usize) -> usize {
     for offset in [1, size / 2, size - 1] {
         let entry = view.list(None, offset).next().unwrap();
         assert_eq!(entry.parent_node_id, None);
-        black_box(view.get(&entry.production_node_id.unwrap()).unwrap());
+        black_box(view.get(&entry.production_node_id).unwrap());
     }
     spent(&state)
 }

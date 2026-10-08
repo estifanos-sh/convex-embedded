@@ -193,12 +193,7 @@ impl MarkTree {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         let height = mark.height.to_le_bytes();
         let ordinal = mark.ordinal.to_le_bytes();
-        for byte in height
-            .iter()
-            .chain(mark.actor.as_bytes())
-            .chain(mark.counter.as_bytes())
-            .chain(&ordinal)
-        {
+        for byte in height.iter().chain(mark.group.as_bytes()).chain(&ordinal) {
             hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
         }
         hash

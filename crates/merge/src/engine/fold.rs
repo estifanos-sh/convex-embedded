@@ -26,62 +26,53 @@ impl Engine {
 
     /// Queue one withheld group, or park it on whatever it is still waiting for.
     ///
-    /// A rooted group waits on the groups its context leaves name, exactly as a labelled group
-    /// waits on its dependencies; once every leaf is applied the root either resolves or names a
-    /// context no replica can hold, and the latter stays withheld.
+    /// A group waits on the groups its witness names; once every one is applied its root either
+    /// resolves or names a context no replica can hold, and the latter is refused.
     fn schedule(&mut self, id: &str) {
         #[cfg(any(test, feature = "testkit"))]
         self.examined.set(self.examined.get() + 1);
         let Some(group) = self.withheld.get(id) else {
             return;
         };
-        let mut unmet: HashSet<String> = group
-            .dependency_group_ids
-            .iter()
-            .filter(|dependency| !self.reachable.contains_key(*dependency))
-            .cloned()
-            .collect();
-        if let Some(root) = group.context_root {
-            for (actor, counter) in ContextClock::named(&group.witness) {
-                let dependency = format!("{}:{counter}", crate::bytes::hex(&actor));
-                if !self.reachable.contains_key(&dependency)
-                    && !self.context.installed(&actor, counter)
-                {
-                    unmet.insert(dependency);
-                }
+        let mut unmet: HashSet<String> = HashSet::default();
+        for (actor, counter) in ContextClock::named(&group.witness) {
+            let dependency = format!("{}:{counter}", crate::bytes::hex(&actor));
+            if !self.reachable.contains_key(&dependency) && !self.context.installed(&actor, counter)
+            {
+                unmet.insert(dependency);
             }
-            if unmet.is_empty() {
-                let verify = !self.trusted.contains(id);
-                let resolved = self
-                    .context
-                    .resolve(&group.lineage, &root, &group.witness, verify)
-                    .map_err(|unresolved| match unresolved {
-                        Unresolved::NonCanonical => Some(super::Refusal::NonCanonical),
-                        Unresolved::Mismatch => Some(super::Refusal::ContextMismatch),
-                        Unresolved::Unknown => None,
-                    })
-                    .and_then(|context| {
-                        own_chain(group, &context.tree)
-                            .map(|()| context)
-                            .map_err(Some)
-                    });
-                match resolved {
-                    Ok(context) => {
-                        self.resolved.insert(id.to_owned(), context);
-                    }
-                    Err(None) => {
-                        // A group the installed image placed is named without the facts that
-                        // resolve it: the group waits for them, as for any group not yet placed.
-                        unmet.insert(UNLEARNED.to_owned());
-                    }
-                    Err(Some(refusal)) => {
-                        // Every group the witness names is placed at a height that never moves,
-                        // so a context that does not resolve now never will.
-                        self.withheld.remove(id);
-                        self.trusted.remove(id);
-                        self.refused.insert(id.to_owned(), refusal);
-                        return;
-                    }
+        }
+        if unmet.is_empty() {
+            let verify = !self.trusted.contains(id);
+            let resolved = self
+                .context
+                .resolve(&group.lineage, &group.context_root, &group.witness, verify)
+                .map_err(|unresolved| match unresolved {
+                    Unresolved::NonCanonical => Some(super::Refusal::NonCanonical),
+                    Unresolved::Mismatch => Some(super::Refusal::ContextMismatch),
+                    Unresolved::Unknown => None,
+                })
+                .and_then(|context| {
+                    own_chain(group, &context.tree)
+                        .map(|()| context)
+                        .map_err(Some)
+                });
+            match resolved {
+                Ok(context) => {
+                    self.resolved.insert(id.to_owned(), context);
+                }
+                Err(None) => {
+                    // A group the installed image placed is named without the facts that
+                    // resolve it: the group waits for them, as for any group not yet placed.
+                    unmet.insert(UNLEARNED.to_owned());
+                }
+                Err(Some(refusal)) => {
+                    // Every group the witness names is placed at a height that never moves,
+                    // so a context that does not resolve now never will.
+                    self.withheld.remove(id);
+                    self.trusted.remove(id);
+                    self.refused.insert(id.to_owned(), refusal);
+                    return;
                 }
             }
         }
@@ -112,30 +103,22 @@ impl Engine {
     fn admit_group(&mut self, mut group: Group) {
         // Admission is judged for the whole group before anything folds: a snapshot to restore
         // would pin every container the group touches and force it to be copied.
-        let chain = (self.chain_intact, self.chain_last.clone());
-        let dependencies = std::mem::take(&mut group.dependency_group_ids);
+        let chain = self.chain_intact;
         let operations = std::mem::take(&mut group.operations);
-        let record = self.record(&group, dependencies, operations);
+        let Some(record) = self.record(&group, operations) else {
+            return;
+        };
         let nesting = self.nesting(&record.operations);
-        if group.context_root.is_some() {
-            if let Err(refusal) = self.judge_group(&record, &nesting) {
-                (self.chain_intact, self.chain_last) = chain;
-                self.refused.insert(group.id.clone(), refusal);
-                return;
-            }
-        }
-        if let Some(identity) = record.identity {
-            let bytes = identity.as_bytes();
-            let counter = identity.counter();
-            self.symbolic_names |=
-                record.id.as_ref() != format!("{}:{counter}", crate::bytes::hex(&bytes[..16]));
+        if let Err(refusal) = self.judge_group(&record, &nesting) {
+            self.chain_intact = chain;
+            self.refused.insert(group.id.clone(), refusal);
+            return;
         }
         self.reachable.insert(group.id.clone(), Arc::clone(&record));
-        self.actors.insert(Arc::clone(&record.actor));
         self.order.push_back(Arc::clone(&record));
         self.context.apply(
-            &group.actor_id,
-            &group.counter,
+            *record.identity.actor().as_bytes(),
+            record.identity.counter(),
             record.height as u64,
             group.context_root,
         );
@@ -194,23 +177,18 @@ impl Engine {
             group,
             windows,
         } = kept;
-        let (actor_key, counter_number) =
-            (actor_bytes(&group.actor_id), group.counter.parse().ok());
+        let Some(identity) = super::group_identity(&group) else {
+            return;
+        };
         let record = Arc::new(GroupRecord {
             id: Arc::from(group.id.as_str()),
-            actor: Arc::from(group.actor_id.as_str()),
-            counter: Arc::from(group.counter.as_str()),
-            actor_key,
-            counter_number,
-            identity: wire_identity(actor_key, counter_number),
+            identity,
             height: usize::try_from(height).unwrap_or(usize::MAX),
             sequence: self.order.len(),
-            dependencies: Vec::new(),
             operations: group.operations,
-            closure: Closure::Explicit(HashSet::default()),
+            closure: Closure::Clock(super::clock_tree::ClockTree::default()),
         });
         self.reachable.insert(group.id, Arc::clone(&record));
-        self.actors.insert(Arc::clone(&record.actor));
         self.order.push_back(Arc::clone(&record));
         for (id, window) in windows {
             let Some(ordinal) = record
@@ -261,84 +239,31 @@ impl Engine {
         self.sync_activity();
     }
 
+    /// The record a ready group is placed by: the height and closure the context `schedule`
+    /// resolved for it gives.
     #[inline(never)]
-    fn record(
-        &mut self,
-        group: &Group,
-        dependencies: Vec<String>,
-        operations: Vec<Operation>,
-    ) -> Arc<GroupRecord> {
-        // A group carrying a context root is placed by what that root resolves to; only a group
-        // spelling its reachability the oracle's way is placed by dependency labels. `schedule`
-        // withholds a root this clock cannot resolve and keeps the resolution of one it can, so
-        // a rooted group here always resolves.
-        let trusted = self.trusted.remove(&group.id).is_some();
-        let context = group.context_root.and_then(|root| {
-            self.resolved.remove(&group.id).or_else(|| {
-                self.context
-                    .resolve(&group.lineage, &root, &group.witness, !trusted)
-                    .ok()
-            })
-        });
-        let (height, prefix_closed) = match &context {
-            Some(context) => (
-                usize::try_from(context.maximum_height).unwrap_or(usize::MAX) + 1,
-                context.prefix_closed && context.applied == self.order.len(),
-            ),
-            None => (
-                dependencies
-                    .iter()
-                    .filter_map(|id| self.reachable.get(id))
-                    .map(|record| record.height)
-                    .max()
-                    .map_or(0, |height| height + 1),
-                match &self.chain_last {
-                    None => self.order.is_empty(),
-                    Some(last) => dependencies.iter().any(|id| id == last),
-                },
-            ),
-        };
-        let chained = self.chain_intact && prefix_closed;
+    fn record(&mut self, group: &Group, operations: Vec<Operation>) -> Option<Arc<GroupRecord>> {
+        self.trusted.remove(&group.id);
+        let context = self.resolved.remove(&group.id)?;
+        let identity = super::group_identity(group)?;
+        let chained =
+            self.chain_intact && context.prefix_closed && context.applied == self.order.len();
+        self.chain_intact = chained;
+        // A chained group's author saw every group placed before it; any other saw each actor's
+        // groups through the counter its context names, whatever order they were delivered in.
         let closure = if chained {
             Closure::Prefix
-        } else if context.is_some() {
-            // Everything the author had applied: each actor's groups through the counter its leaf
-            // names. Order-independent, unlike a delivery prefix.
-            Closure::Clock(context.map_or_else(Default::default, |context| context.tree))
         } else {
-            Closure::Explicit(self.closure_of(&dependencies))
+            Closure::Clock(context.tree)
         };
-        self.chain_intact = chained;
-        self.chain_last = Some(group.id.clone());
-        let (actor_key, counter_number) =
-            (actor_bytes(&group.actor_id), group.counter.parse().ok());
-        Arc::new(GroupRecord {
+        Some(Arc::new(GroupRecord {
             id: Arc::from(group.id.as_str()),
-            actor: Arc::from(group.actor_id.as_str()),
-            counter: Arc::from(group.counter.as_str()),
-            actor_key,
-            counter_number,
-            identity: wire_identity(actor_key, counter_number),
-            height,
+            identity,
+            height: usize::try_from(context.maximum_height).unwrap_or(usize::MAX) + 1,
             sequence: self.order.len(),
-            dependencies,
             operations,
             closure,
-        })
-    }
-
-    fn closure_of(&self, dependencies: &[String]) -> HashSet<Arc<str>> {
-        let mut ids = HashSet::default();
-        let mut pending: Vec<&str> = dependencies.iter().map(String::as_str).collect();
-        while let Some(id) = pending.pop() {
-            let Some(record) = self.reachable.get(id) else {
-                continue;
-            };
-            if ids.insert(Arc::clone(&record.id)) {
-                pending.extend(record.dependencies.iter().map(String::as_str));
-            }
-        }
-        ids
+        }))
     }
 
     pub(super) fn release(&mut self, id: &str) {
@@ -517,12 +442,10 @@ impl Frozen {
     }
 }
 
-/// The delivered group a context leaf names, spelled as the engine keys groups.
 /// The actor-chain law over the rebuilt context, for an own leaf the witness left to its base: a
 /// group's own actor is held through exactly its previous counter, or not at all for its first.
 fn own_chain(group: &Group, context: &super::clock_tree::ClockTree) -> Result<(), super::Refusal> {
-    let (Some(actor), Ok(counter)) = (actor_bytes(&group.actor_id), group.counter.parse::<u64>())
-    else {
+    let Some((actor, counter)) = super::group_key(group) else {
         return Ok(());
     };
     let own = context.get(&actor).map(|leaf| leaf.through_counter);
@@ -533,20 +456,4 @@ fn own_chain(group: &Group, context: &super::clock_tree::ClockTree) -> Result<()
         return Err(super::Refusal::ActorChain);
     }
     Ok(())
-}
-
-fn wire_identity(actor: Option<[u8; 16]>, counter: Option<u64>) -> Option<crate::GroupId> {
-    let actor = crate::identity::ActorId::decode(&actor?).ok()?;
-    Some(crate::GroupId::from_parts(actor, counter?))
-}
-
-pub(super) fn actor_bytes(actor: &str) -> Option<[u8; 16]> {
-    if actor.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (at, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(actor.get(at * 2..at * 2 + 2)?, 16).ok()?;
-    }
-    Some(out)
 }

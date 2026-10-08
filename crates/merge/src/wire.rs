@@ -542,7 +542,7 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
     // Every frame commits to the clock its author held, the empty clock included. The codec reads
     // the digest structurally; whether any clock digests to it is the engine's question, and the
     // all-zero bytes are simply a root no clock produces.
-    let context_root = Some(bytes[28..60].try_into().map_err(|_| WireError::Truncated)?);
+    let context_root = bytes[28..60].try_into().map_err(|_| WireError::Truncated)?;
     let lineage = bytes[60..92].try_into().map_err(|_| WireError::Truncated)?;
     let operation_count = usize::from(u16::from_be_bytes([bytes[92], bytes[93]]));
     if operation_count == 0 {
@@ -575,10 +575,6 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
             id: group_id,
             actor_id,
             counter,
-            // The wire commits to a causal-context root rather than a dependency array. The readable
-            // model's dependency labels are the oracle's notation, so a decoded group has none; its
-            // reachability is the root below, which the engine resolves against its own actor clock.
-            dependency_group_ids: Vec::new(),
             context_root,
             lineage,
             witness,
@@ -847,8 +843,9 @@ pub(crate) fn decode_kept(
         id: group_id,
         actor_id: hex(&group[..ACTOR_BYTES]),
         counter: u64_be(&group[ACTOR_BYTES..]).to_string(),
-        dependency_group_ids: Vec::new(),
-        context_root: None,
+        // An image places its groups at the heights it gives them, so a kept group's context is
+        // never resolved.
+        context_root: [0; 32],
         lineage,
         witness: crate::witness::Witness::default(),
         operations,

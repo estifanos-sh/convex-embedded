@@ -619,8 +619,8 @@ impl Written {
                 lineage: PULLED_LINEAGE,
                 actor,
                 counter: self.counters[writer],
-                context_root: self.engine.context_root().expect("root"),
-                witness: self.engine.context_witness(&actor).expect("witness"),
+                context_root: self.engine.context_root(),
+                witness: self.engine.context_witness(&actor),
             },
             &[merge::AuthoredOperation::TextInsert {
                 container: None,

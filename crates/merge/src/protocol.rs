@@ -91,13 +91,10 @@ pub struct Group {
     pub id: String,
     pub actor_id: String,
     pub counter: String,
-    pub dependency_group_ids: Vec<String>,
-    /// The canonical causal-context root a production group commits to, when it has one.
-    ///
-    /// Never a fixture field: the readable codec spells reachability as dependency labels rather
-    /// than the production frontier shape. A decoded production group carries this instead.
+    /// The canonical causal-context root the group commits to: the digest of the clock its author
+    /// held.
     #[serde(skip)]
-    pub context_root: Option<[u8; 32]>,
+    pub context_root: [u8; 32],
     /// The canonical lineage key of the field the group was authored for; a group belongs to that
     /// field alone.
     #[serde(skip)]

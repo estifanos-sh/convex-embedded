@@ -188,12 +188,9 @@ impl History {
             GroupHeader {
                 actor: ACTORS[who],
                 counter: writer.counter,
-                context_root: writer.engine.context_root()?,
+                context_root: writer.engine.context_root(),
                 lineage: writer.engine.lineage(),
-                witness: writer
-                    .engine
-                    .context_witness(&ACTORS[who])
-                    .unwrap_or_default(),
+                witness: writer.engine.context_witness(&ACTORS[who]),
             },
             self.root,
             Arc::new(writer.history.clone()),

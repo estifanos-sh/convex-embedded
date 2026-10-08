@@ -75,8 +75,8 @@ fn holding(bytes: usize) -> EmbeddedStore {
             lineage,
             actor: ACTOR,
             counter: 0,
-            context_root: field.context_root().expect("root"),
-            witness: field.context_witness(&ACTOR).expect("witness"),
+            context_root: field.context_root(),
+            witness: field.context_witness(&ACTOR),
         },
         &[AuthoredOperation::MapAssign {
             container: None,

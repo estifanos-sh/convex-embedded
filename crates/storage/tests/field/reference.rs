@@ -682,9 +682,9 @@ fn frame(
         &merge::GroupHeader {
             actor,
             counter,
-            context_root: engine.context_root().unwrap(),
+            context_root: engine.context_root(),
             lineage,
-            witness: engine.context_witness(&actor).unwrap_or_default(),
+            witness: engine.context_witness(&actor),
         },
         operations,
     )

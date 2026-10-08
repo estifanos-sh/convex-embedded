@@ -420,8 +420,8 @@ pub(super) fn written(writers: usize, groups: usize) -> Vec<storage::RemoteMerge
                     lineage: LINEAGE,
                     actor,
                     counter: counters[writer],
-                    context_root: engine.context_root().expect("root"),
-                    witness: engine.context_witness(&actor).expect("witness"),
+                    context_root: engine.context_root(),
+                    witness: engine.context_witness(&actor),
                 },
                 &[merge::AuthoredOperation::TextInsert {
                     container: None,

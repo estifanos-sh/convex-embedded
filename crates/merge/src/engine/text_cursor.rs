@@ -34,13 +34,11 @@ impl Iterator for TextCursor<'_> {
                 let mut text = String::new();
                 text.push(first.value);
                 for (length, scalar) in (1_u32..).zip(scalars.by_ref()) {
-                    let contiguous = first.production_scalar_id.as_ref().is_some_and(|first_id| {
-                        scalar.production_scalar_id.as_ref().is_some_and(|next_id| {
-                            first_id.operation_id == next_id.operation_id
-                                && u32::from(first_id.scalar_offset) + length
-                                    == u32::from(next_id.scalar_offset)
-                        })
-                    });
+                    let (first_id, next_id) =
+                        (&first.production_scalar_id, &scalar.production_scalar_id);
+                    let contiguous = first_id.operation_id == next_id.operation_id
+                        && u32::from(first_id.scalar_offset) + length
+                            == u32::from(next_id.scalar_offset);
                     if !contiguous || first.marks != scalar.marks {
                         *pending = Some(scalar);
                         break;

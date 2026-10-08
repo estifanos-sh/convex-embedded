@@ -25,7 +25,7 @@ impl Engine {
         }
         if let Operation::ContainerCreate { id, kind, owner } = operation {
             let owner = owner.operation_id.as_str();
-            let identity = op.production_id().map(crate::ContainerId::from_operation);
+            let identity = crate::ContainerId::from_operation(op.production_id());
             if let Some(container) = self.owner_container(op, owner) {
                 self.owned
                     .entry(container.clone())
@@ -41,9 +41,7 @@ impl Engine {
                 .or_default()
                 .insert(id.clone());
             let depth = depths.get(id).copied();
-            if let Some(identity) = identity {
-                self.container_names.insert(identity, id.clone());
-            }
+            self.container_names.insert(identity, id.clone());
             self.creates.insert(
                 id.clone(),
                 CreateRecord {

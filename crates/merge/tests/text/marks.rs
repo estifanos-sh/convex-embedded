@@ -18,8 +18,8 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
             lineage: [0; 32],
             actor: [0x55; 16],
             counter,
-            context_root: engine.context_root().unwrap(),
-            witness: engine.context_witness(&[0x55; 16]).unwrap(),
+            context_root: engine.context_root(),
+            witness: engine.context_witness(&[0x55; 16]),
         },
         operations,
     )

@@ -29,7 +29,7 @@ impl Group<'_> {
             .reachable
             .values()
             .filter(|group| group.id == target.id || group.knows(target))
-            .filter_map(|group| group.operation_id(0).map(|operation| operation.group()))
+            .map(|group| group.identity)
             .collect()
     }
 }

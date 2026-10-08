@@ -1259,9 +1259,7 @@ fn mark(mark: &MaterializedTextMark) -> Mark {
     Mark {
         key: mark.key.clone(),
         operation: mark.operation_id.clone(),
-        production: mark
-            .production_operation_id
-            .map(|id| merge::bytes::hex(id.as_bytes())),
+        production: Some(merge::bytes::hex(mark.production_operation_id.as_bytes())),
         value: mark.value.clone(),
     }
 }
@@ -1272,48 +1270,24 @@ pub(super) fn runs(scalars: &[MaterializedTextScalar]) -> Result<Vec<Run>, Stora
     let mut runs: Vec<Run> = Vec::new();
     let mut last: Option<&MaterializedTextScalar> = None;
     for scalar in scalars {
-        let (insert, offset) = scalar
-            .scalar_id
-            .rsplit_once('/')
-            .and_then(|(insert, offset)| Some((insert, offset.parse::<u16>().ok()?)))
-            .ok_or_else(|| corrupt("a scalar identity has no offset"))?;
+        let id = scalar.production_scalar_id;
         let continues = last.is_some_and(|previous| {
             previous.marks == scalar.marks
-                && previous.scalar_id.rsplit_once('/').is_some_and(
-                    |(previous_insert, previous_offset)| {
-                        previous_insert == insert
-                            && previous_offset
-                                .parse::<u16>()
-                                .ok()
-                                .and_then(|offset| offset.checked_add(1))
-                                == Some(offset)
-                    },
-                )
-                && match (previous.production_scalar_id, scalar.production_scalar_id) {
-                    (Some(previous), Some(current)) => {
-                        previous.operation_id == current.operation_id
-                            && previous.scalar_offset.checked_add(1) == Some(current.scalar_offset)
-                            && current.scalar_offset == offset
-                    }
-                    (None, None) => true,
-                    _ => false,
-                }
+                && previous.production_scalar_id.operation_id == id.operation_id
+                && previous.production_scalar_id.scalar_offset.checked_add(1)
+                    == Some(id.scalar_offset)
         });
         match runs.last_mut() {
             Some(run) if continues => run.text.push(scalar.value),
             _ => {
-                if scalar
-                    .production_scalar_id
-                    .is_some_and(|id| id.scalar_offset != offset)
-                {
-                    return Err(corrupt("a scalar's production offset is not its offset"));
-                }
+                let (insert, _) = scalar
+                    .scalar_id
+                    .rsplit_once('/')
+                    .ok_or_else(|| corrupt("a scalar identity has no offset"))?;
                 runs.push(Run {
                     insert: insert.to_owned(),
-                    production: scalar
-                        .production_scalar_id
-                        .map(|id| merge::bytes::hex(id.operation_id.as_bytes())),
-                    first: offset,
+                    production: Some(merge::bytes::hex(id.operation_id.as_bytes())),
+                    first: id.scalar_offset,
                     text: scalar.value.to_string(),
                     marks: scalar.marks.iter().map(mark).collect(),
                 });

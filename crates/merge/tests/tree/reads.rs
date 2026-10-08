@@ -1,11 +1,11 @@
 use std::hint::black_box;
 
 use merge::engine::MaterializedPositionAnchor;
-use merge::protocol::{CanonicalValue, Container, ContainerKind, Group, Operation};
+use merge::protocol::{CanonicalValue, ContainerKind};
 use merge::token::{PositionAffinity, PositionKind};
-use merge::Engine;
+use merge::{AuthoredOperation, Engine, NodeId};
 
-use crate::HEAP;
+use crate::{replica::Replica, HEAP};
 
 fn measure(run: impl FnOnce()) -> (usize, usize) {
     let usage = HEAP.measure(run).0;
@@ -15,85 +15,73 @@ fn measure(run: impl FnOnce()) -> (usize, usize) {
     )
 }
 
-fn group(actor: u8, dependencies: &[String], operations: Vec<Operation>) -> Group {
-    let actor_id = format!("{actor:02x}").repeat(16);
-    Group {
-        lineage: [0; 32],
-        id: format!("{actor_id}:1"),
-        actor_id,
-        counter: "1".into(),
-        dependency_group_ids: dependencies.to_vec(),
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations,
-    }
-}
-
-fn fixture() -> (Engine, String, String, String, String) {
-    let mut engine = Engine::new(&[Container {
-        id: "tree".into(),
-        kind: ContainerKind::Tree,
-    }])
-    .unwrap();
-    let seed_id = format!("{}:1", "01".repeat(16));
-    let alice_id = format!("{}:1", "02".repeat(16));
-    let left = format!("{seed_id}:0");
-    let right = format!("{seed_id}:1");
-    let seed = group(
-        1,
-        &[],
-        [left.as_str(), right.as_str()]
-            .into_iter()
-            .map(|node_id| Operation::TreeInsert {
-                id: node_id.into(),
-                container_id: "tree".into(),
-                node_id: node_id.into(),
-                parent_node_id: None,
-                after_position_id: None,
-                value: CanonicalValue::Null,
+/// `left` and `right` at the root; one author moves `left` under `right` sixteen times, each move
+/// after the last, while a concurrent one moves `right` under `left`, which wins the cycle.
+fn fixture() -> (Engine, NodeId, String, String, String, String) {
+    let mut seed = Replica::new(0x01, ContainerKind::Tree);
+    let (group, (left, right)) = seed.write(|author| {
+        let mut node = || {
+            let start = author
+                .position_capture(None, None, 0, PositionAffinity::Left)
+                .expect("the start");
+            author
+                .tree_insert_at(None, &start, CanonicalValue::Null)
+                .expect("a node")
+        };
+        (node(), node())
+    });
+    let names = (
+        group.operations[0].id().to_owned(),
+        group.operations[1].id().to_owned(),
+    );
+    let raw = |node: NodeId| *node.operation().as_bytes();
+    let mut alice = seed.fork(0x02);
+    let placement = |ordinal: u16| {
+        let mut bytes = [0x02; 26];
+        bytes[16..24].copy_from_slice(&0_u64.to_be_bytes());
+        bytes[24..].copy_from_slice(&ordinal.to_be_bytes());
+        bytes
+    };
+    // Each move anchors after the placement the one before it made, which an author refuses as
+    // a move to where the node already stands, so the frame is written past it.
+    let moves = alice.frame(
+        &(0..16)
+            .map(|ordinal| AuthoredOperation::TreeMove {
+                container: None,
+                node: raw(left),
+                parent: Some(raw(right)),
+                after: (ordinal > 0).then(|| placement(ordinal - 1)),
             })
-            .collect(),
+            .collect::<Vec<_>>(),
     );
-    let alice = group(
-        2,
-        std::slice::from_ref(&seed.id),
-        (0..16)
-            .map(|ordinal| Operation::TreeMove {
-                id: format!("{alice_id}:{ordinal}"),
-                container_id: "tree".into(),
-                node_id: left.clone(),
-                parent_node_id: Some(right.clone()),
-                after_position_id: (ordinal > 0).then(|| format!("{alice_id}:{}", ordinal - 1)),
-            })
-            .collect(),
-    );
-    let bob_id = format!("{}:1", "03".repeat(16));
-    let bob = group(
-        3,
-        std::slice::from_ref(&seed.id),
-        vec![Operation::TreeMove {
-            id: format!("{bob_id}:0"),
-            container_id: "tree".into(),
-            node_id: right.clone(),
-            parent_node_id: Some(left.clone()),
-            after_position_id: None,
-        }],
-    );
-    for authored in [&seed, &alice, &bob] {
-        engine.deliver(authored).unwrap();
+    let (concurrent, ()) = seed.fork(0x03).write(|author| {
+        let start = author
+            .position_capture(None, Some(&left), 0, PositionAffinity::Left)
+            .expect("the start under left");
+        author.tree_move_at(None, &right, &start).expect("a move");
+    });
+    let mut engine = seed.engine;
+    for group in [&moves, &concurrent] {
+        engine.deliver(group).unwrap();
     }
-    (engine, left, right, alice_id, bob_id)
+    (
+        engine,
+        left,
+        names.0,
+        names.1,
+        moves.operations[7].id().to_owned(),
+        concurrent.operations[0].id().to_owned(),
+    )
 }
 
 #[test]
 fn borrowed_tree_parent_reads_do_not_allocate() {
-    let (engine, left, right, alice_id, bob_id) = fixture();
-    let read = engine.materialized().tree_read("tree").unwrap();
+    let (engine, node, left, right, anchor, visible_anchor) = fixture();
+    let read = engine.materialized().tree_read("").unwrap();
     let root = read.list(None, 0).next().unwrap();
     assert_eq!(root.node_id, left);
     assert_eq!(read.list(Some(&left), 0).next().unwrap().node_id, right);
     assert_eq!(read.list(Some(&right), 0).len(), 0);
-    let node = root.production_node_id.unwrap();
     let get = measure(|| {
         for _ in 0..1_024 {
             black_box(read.get(&node).unwrap());
@@ -104,13 +92,11 @@ fn borrowed_tree_parent_reads_do_not_allocate() {
             black_box(read.list(Some(&left), 0).next().unwrap());
         }
     });
-    let anchor = format!("{alice_id}:7");
-    let visible_anchor = format!("{bob_id}:0");
     let position_at = |parent, anchor, affinity| {
         engine
             .materialized()
             .position_index(
-                "tree",
+                "",
                 parent,
                 PositionKind::Tree,
                 affinity,

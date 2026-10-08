@@ -153,10 +153,6 @@ impl Engine {
 
     /// The laws a group's own context proves before it waits on anything: it names no group its
     /// update carries later, not itself, and it stands on its actor's previous group.
-    ///
-    /// Only a group committed on the wire is judged: its identities are the operations that
-    /// created them, which is what admission resolves. A group in the readable model's notation
-    /// names containers and elements freely and is the oracle's to check.
     #[cfg_attr(
         not(any(test, feature = "testkit")),
         expect(
@@ -167,13 +163,11 @@ impl Engine {
     pub(super) fn judge_delivery(
         &self,
         group: &Group,
+        (actor, counter): ([u8; 16], u64),
         later: super::Later<'_>,
     ) -> Result<(), Refusal> {
         #[cfg(any(test, feature = "testkit"))]
         self.examined.set(self.examined.get() + 1);
-        if group.context_root.is_none() {
-            return Ok(());
-        }
         let named: Vec<([u8; 16], u64)> =
             super::context::ContextClock::named(&group.witness).collect();
         if named.iter().any(|(actor, counter)| {
@@ -181,11 +175,6 @@ impl Engine {
         }) {
             return Err(Refusal::DependencyCycle);
         }
-        let Some((actor, counter)) =
-            super::fold::actor_bytes(&group.actor_id).zip(group.counter.parse::<u64>().ok())
-        else {
-            return Ok(());
-        };
         // Judged on the frame alone, never on what the field holds, so the code is the same
         // whatever order the context's other groups arrive in. A witness that leaves the own
         // actor to its base is judged by the same law once the base resolves.

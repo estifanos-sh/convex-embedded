@@ -286,22 +286,19 @@ impl Regions {
     }
 
     /// The group header `writer` authors its next group under.
-    fn header(&self, writer: &Writer, who: usize) -> Option<GroupHeader> {
-        Some(GroupHeader {
+    fn header(&self, writer: &Writer, who: usize) -> GroupHeader {
+        GroupHeader {
             actor: ACTORS[who],
             counter: writer.counter,
-            context_root: writer.engine.context_root()?,
+            context_root: writer.engine.context_root(),
             lineage: self.lineage,
-            witness: writer
-                .engine
-                .context_witness(&ACTORS[who])
-                .unwrap_or_default(),
-        })
+            witness: writer.engine.context_witness(&ACTORS[who]),
+        }
     }
 
     fn author(&self, writer: &Writer, who: usize) -> Option<Author> {
         Author::new(
-            self.header(writer, who)?,
+            self.header(writer, who),
             self.root,
             Arc::new(writer.history.clone()),
         )

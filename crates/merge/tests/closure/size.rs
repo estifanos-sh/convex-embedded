@@ -39,8 +39,8 @@ fn author(engine: &Engine, actor: [u8; 16], counter: u64) -> Vec<u8> {
             lineage: LINEAGE,
             actor,
             counter,
-            context_root: engine.context_root().expect("a root"),
-            witness: engine.context_witness(&actor).expect("a witness"),
+            context_root: engine.context_root(),
+            witness: engine.context_witness(&actor),
         },
         &[AuthoredOperation::MapAssign {
             container: None,
@@ -231,8 +231,8 @@ fn authored(engine: &Engine, actor: [u8; 16]) -> Result<Vec<u8>, merge::EncodeEr
             lineage: LINEAGE,
             actor,
             counter: 0,
-            context_root: engine.context_root().expect("a root"),
-            witness: engine.context_witness(&actor).expect("a witness"),
+            context_root: engine.context_root(),
+            witness: engine.context_witness(&actor),
         },
         &[AuthoredOperation::MapAssign {
             container: None,

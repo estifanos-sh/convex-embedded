@@ -1,125 +1,72 @@
 use merge::{
     engine::{EngineError, MaterializedPositionAnchor},
-    protocol::{CanonicalValue, Container, ContainerKind, Group, Operation},
+    protocol::{CanonicalValue, ContainerKind, Group, MarkBoundaryAffinity},
+    testkit::scalar_bytes,
     token::{PositionAffinity, PositionKind},
-    Engine,
+    AuthoredOperation, ScalarId,
 };
 
-fn group(
-    actor: &str,
-    counter: u64,
-    dependencies: Vec<String>,
-    operations: Vec<Operation>,
-) -> Group {
-    Group {
-        lineage: [0; 32],
-        id: format!("{actor}:{counter}"),
-        actor_id: actor.to_owned(),
-        counter: counter.to_string(),
-        dependency_group_ids: dependencies,
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations,
-    }
+use crate::replica::{affinity, insert, Replica};
+
+/// A field whose text holds `text`, written by one seed author in the group it returns.
+fn seeded(text: &str) -> (Replica, Group, Vec<ScalarId>) {
+    let mut seed = Replica::new(0x5e, ContainerKind::Text);
+    let (group, inserted) = seed.write(|author| insert(author, None, None, text));
+    (seed, group, inserted.scalars)
 }
 
-fn insert(
-    actor: &str,
-    counter: u64,
-    dependencies: Vec<String>,
-    after: Option<&str>,
-    text: &str,
-) -> Group {
-    let id = format!("{actor}:{counter}");
-    group(
-        actor,
-        counter,
-        dependencies,
-        vec![Operation::TextInsert {
-            id: format!("{id}:0"),
-            container_id: "text".to_owned(),
-            after_scalar_id: after.map(str::to_owned),
-            text: text.to_owned(),
-        }],
-    )
-}
-
-fn scalar(offset: usize) -> String {
-    format!("seed:1:0/{offset}")
-}
-
-fn engine() -> Engine {
-    Engine::new(&[Container {
-        id: "text".to_owned(),
-        kind: ContainerKind::Text,
-    }])
-    .expect("engine opens")
+fn raw(scalars: &[ScalarId]) -> Vec<[u8; 28]> {
+    let mut raw: Vec<_> = scalars.iter().map(scalar_bytes).collect();
+    raw.sort_unstable();
+    raw
 }
 
 #[test]
 fn a_text_fork_isolatedly_rewires_chunk_boundaries_and_old_anchors() {
-    let seed = insert("seed", 1, Vec::new(), None, &"a".repeat(3_072));
-    let mut base = engine();
-    base.deliver(&seed).expect("seed delivers");
+    let (seed, _, scalars) = seeded(&"a".repeat(3_072));
+    let base = seed.engine.clone();
     let before = serde_json::to_vec(&base.observe()).expect("observation encodes");
     let mut fork = base.clone();
 
-    let boundary = insert("alice", 1, vec![seed.id.clone()], Some(&scalar(1_023)), "B");
-    let left = insert("bob", 1, vec![seed.id.clone()], Some(&scalar(1_022)), "L");
-    let right = insert("carol", 1, vec![seed.id.clone()], Some(&scalar(1_024)), "R");
-    let concurrent_left = insert("dave", 1, vec![seed.id.clone()], Some(&scalar(1_023)), "C1");
-    let concurrent_right = insert("erin", 1, vec![seed.id.clone()], Some(&scalar(1_023)), "C2");
-    for edit in [
-        &right,
-        &concurrent_right,
-        &boundary,
-        &concurrent_left,
-        &left,
-    ] {
-        fork.deliver(edit).expect("boundary insertion delivers");
+    let edit = |actor: u8, after: usize, text: &str| {
+        seed.fork(actor)
+            .write(|author| insert(author, None, Some(&scalars[after]), text))
+            .0
+    };
+    let edits = [
+        edit(0xc3, 1_024, "R"),
+        edit(0xe5, 1_023, "C2"),
+        edit(0xb2, 1_022, "L"),
+        edit(0xd4, 1_023, "C1"),
+    ];
+    let mut alice = seed.fork(0xa1);
+    let (boundary, _) = alice.write(|author| insert(author, None, Some(&scalars[1_023]), "B"));
+    for group in [&edits[0], &edits[1], &boundary, &edits[3], &edits[2]] {
+        fork.deliver(group).expect("boundary insertion delivers");
+    }
+    for group in &edits {
+        alice.learn(group);
     }
 
-    let crossing: Vec<String> = (1_020..=2_050).map(scalar).collect();
-    let mark = group(
-        "alice",
-        2,
-        vec![
-            boundary.id.clone(),
-            left.id.clone(),
-            right.id.clone(),
-            concurrent_left.id,
-            concurrent_right.id,
-        ],
-        vec![Operation::TextMarkAssign {
-            id: "alice:2:0".to_owned(),
-            container_id: "text".to_owned(),
-            scalar_ids: crossing.clone(),
-            key: "strong".to_owned(),
-            value: CanonicalValue::Boolean { value: true },
-            affinity: None,
-        }],
-    );
+    // The run crosses scalars the concurrent insertions placed inside it, which an author never
+    // names as one run, so the frames are written past the author.
+    let crossing = raw(&scalars[1_020..=2_050]);
+    let mark = alice.frame(&[AuthoredOperation::TextMarkAssign {
+        container: None,
+        scalars: crossing.clone(),
+        key: "strong".to_owned(),
+        value: CanonicalValue::Boolean { value: true },
+        affinity: affinity(MarkBoundaryAffinity::Fixed),
+    }]);
     fork.deliver(&mark).expect("cross-chunk mark delivers");
-
-    let retract = group(
-        "alice",
-        3,
-        vec![mark.id.clone()],
-        vec![Operation::TextRetract {
-            id: "alice:3:0".to_owned(),
-            container_id: "text".to_owned(),
-            scalar_ids: crossing,
-        }],
-    );
+    let retract = alice.frame(&[AuthoredOperation::TextRetract {
+        container: None,
+        scalars: crossing,
+    }]);
     fork.deliver(&retract)
         .expect("cross-chunk retraction delivers");
-    let anchored = insert(
-        "alice",
-        4,
-        vec![retract.id.clone()],
-        Some(&scalar(1_023)),
-        "old-anchor",
-    );
+    let (anchored, _) =
+        alice.write(|author| insert(author, None, Some(&scalars[1_023]), "old-anchor"));
     fork.deliver(&anchored)
         .expect("an insertion after a retracted old scalar delivers");
 
@@ -129,7 +76,7 @@ fn a_text_fork_isolatedly_rewires_chunk_boundaries_and_old_anchors() {
     );
     assert!(fork
         .observe()
-        .get("text")
+        .get("")
         .and_then(|value| value.get("text"))
         .and_then(serde_json::Value::as_str)
         .is_some_and(|text| text.contains("old-anchor")));
@@ -137,18 +84,20 @@ fn a_text_fork_isolatedly_rewires_chunk_boundaries_and_old_anchors() {
 
 #[test]
 fn scalar_run_lookup_refuses_noncanonical_unknown_and_overflow_offsets() {
-    let seed = insert("seed", 1, Vec::new(), None, "abc");
-    let mut engine = engine();
-    engine.deliver(&seed).expect("seed delivers");
-
-    for anchor in ["seed:1:0/01", "unknown/1", "seed:1:0/65536"] {
+    let (seed, group, _) = seeded("abc");
+    let insertion = group.operations[0].id();
+    for anchor in [
+        format!("{insertion}/01"),
+        "unknown/1".to_owned(),
+        format!("{insertion}/65536"),
+    ] {
         assert_eq!(
-            engine.materialized().position_index(
-                "text",
+            seed.engine.materialized().position_index(
+                "",
                 None,
                 PositionKind::Text,
                 PositionAffinity::Left,
-                MaterializedPositionAnchor::Scalar(anchor),
+                MaterializedPositionAnchor::Scalar(&anchor),
             ),
             Err(EngineError::UnknownPositionAnchor),
             "{anchor}"
@@ -158,68 +107,43 @@ fn scalar_run_lookup_refuses_noncanonical_unknown_and_overflow_offsets() {
 
 #[test]
 fn text_transaction_rolls_back_and_retries_cascaded_mark_and_retraction_changes() {
-    let seed = insert("seed", 1, Vec::new(), None, "abc");
-    let marked = group(
-        "mark",
-        1,
-        vec![seed.id.clone()],
-        vec![Operation::TextMarkAssign {
-            id: "mark:1:0".to_owned(),
-            container_id: "text".to_owned(),
-            scalar_ids: vec![scalar(0), scalar(1), scalar(2)],
-            key: "strong".to_owned(),
-            value: CanonicalValue::Boolean { value: true },
-            affinity: None,
-        }],
-    );
-    let retracted = group(
-        "retract",
-        1,
-        vec![marked.id.clone()],
-        vec![Operation::TextRetract {
-            id: "retract:1:0".to_owned(),
-            container_id: "text".to_owned(),
-            scalar_ids: vec![scalar(1)],
-        }],
-    );
-    let edit = group(
-        "edit",
-        1,
-        vec![retracted.id.clone()],
-        vec![
-            Operation::TextInsert {
-                id: "edit:1:0".to_owned(),
-                container_id: "text".to_owned(),
-                after_scalar_id: Some(scalar(0)),
-                text: "XY".to_owned(),
-            },
-            Operation::TextRetract {
-                id: "edit:1:1".to_owned(),
-                container_id: "text".to_owned(),
-                scalar_ids: vec![scalar(1), scalar(2)],
-            },
-            Operation::TextMarkAssign {
-                id: "edit:1:2".to_owned(),
-                container_id: "text".to_owned(),
-                scalar_ids: vec![scalar(0)],
-                key: "strong".to_owned(),
-                value: CanonicalValue::Boolean { value: false },
-                affinity: None,
-            },
-        ],
-    );
-    let restore = group(
-        "edit",
-        2,
-        vec![edit.id.clone()],
-        vec![Operation::TextRetract {
-            id: "edit:2:0".to_owned(),
-            container_id: "text".to_owned(),
-            scalar_ids: vec!["edit:1:0/0".to_owned(), "edit:1:0/1".to_owned()],
-        }],
-    );
-    let mut base = engine();
-    for group in [&seed, &marked, &retracted, &restore] {
+    let (mut seed, first, scalars) = seeded("abc");
+    let (marked, ()) = seed.write(|author| {
+        author
+            .text_mark_assign(
+                None,
+                &scalars,
+                "strong",
+                CanonicalValue::Boolean { value: true },
+                affinity(MarkBoundaryAffinity::Fixed),
+            )
+            .expect("mark");
+    });
+    let (retracted, ()) = seed.write(|author| {
+        author.text_retract(None, &scalars[1..2]).expect("retract");
+    });
+    let mut editor = seed.fork(0xed);
+    let (edit, inserted) = editor.write(|author| {
+        let inserted = insert(author, None, Some(&scalars[0]), "XY");
+        author.text_retract(None, &scalars[1..]).expect("retract");
+        author
+            .text_mark_assign(
+                None,
+                &scalars[..1],
+                "strong",
+                CanonicalValue::Boolean { value: false },
+                affinity(MarkBoundaryAffinity::Fixed),
+            )
+            .expect("mark");
+        inserted
+    });
+    let (restore, ()) = editor.write(|author| {
+        author
+            .text_retract(None, &inserted.scalars)
+            .expect("retract");
+    });
+    let mut base = Replica::new(0x0b, ContainerKind::Text).engine;
+    for group in [&first, &marked, &retracted, &restore] {
         base.deliver(group).expect("base delivers");
     }
     let held = base.observe();
@@ -227,7 +151,7 @@ fn text_transaction_rolls_back_and_retries_cascaded_mark_and_retraction_changes(
     let mut direct = base.clone();
     direct.deliver(&edit).expect("direct edit delivers");
     let expected = direct.observe();
-    assert_eq!(expected["text"]["text"], "a");
+    assert_eq!(expected[""]["text"], "a");
 
     let mut refused = base.transaction();
     refused.deliver(&edit).expect("speculative edit delivers");

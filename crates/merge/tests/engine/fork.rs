@@ -3,68 +3,45 @@
 //! state copied per write would make each write cost the map. Bytes allocated are counted on this
 //! thread; wall time is not asserted.
 
-use crate::protocol::{CanonicalValue, Container, ContainerKind, Group, Operation};
+use merge::{
+    protocol::{CanonicalValue, ContainerKind},
+    Author,
+};
 
-use crate::HEAP;
-
-fn group(id: &str, dependencies: &[String], operation: Operation) -> Group {
-    let (actor, counter) = id.split_once(':').expect("group id");
-    Group {
-        lineage: [0; 32],
-        id: id.to_owned(),
-        actor_id: actor.to_owned(),
-        counter: counter.to_owned(),
-        dependency_group_ids: dependencies.to_vec(),
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations: vec![operation],
-    }
-}
+use crate::{replica::Replica, HEAP};
 
 /// Bytes one concurrent write allocates on a fork of an engine whose root container of `kind`
-/// holds `keys` entries.
-fn fork_write_bytes(kind: ContainerKind, keys: usize, write: &dyn Fn(&str) -> Operation) -> u64 {
-    let mut engine = merge::Engine::new(&[Container {
-        id: "root".to_owned(),
-        kind,
-    }])
-    .expect("engine");
+/// holds `keys` entries, written by an author who saw only the first.
+fn fork_write_bytes(kind: ContainerKind, keys: usize, write: &dyn Fn(&mut Author)) -> u64 {
+    let mut a = Replica::new(0xaa, kind);
+    let mut b = None;
     for index in 1..=keys {
-        let dependencies = if index == 1 {
-            Vec::new()
-        } else {
-            vec![format!("a:{}", index - 1)]
-        };
-        engine
-            .deliver(&group(
-                &format!("a:{index}"),
-                &dependencies,
-                match kind {
-                    ContainerKind::Set => Operation::SetAdd {
-                        id: format!("a:{index}:0"),
-                        container_id: "root".to_owned(),
-                        value: CanonicalValue::String {
-                            value: format!("member-{index}"),
-                        },
+        a.write(|author| {
+            match kind {
+                ContainerKind::Set => author.set_add(
+                    None,
+                    CanonicalValue::String {
+                        value: format!("member-{index}"),
                     },
-                    _ => Operation::MapAssign {
-                        id: format!("a:{index}:0"),
-                        container_id: "root".to_owned(),
-                        key: format!("key-{index}"),
-                        value: CanonicalValue::Boolean { value: true },
-                    },
-                },
-            ))
-            .expect("assign");
+                ),
+                _ => author.map_assign(
+                    None,
+                    format!("key-{index}"),
+                    CanonicalValue::Boolean { value: true },
+                ),
+            }
+            .expect("assign")
+        });
+        b.get_or_insert_with(|| a.fork(0xbb));
     }
-    let concurrent = group("b:1", &["a:1".to_owned()], write("b:1:0"));
-    let mut fork = engine.clone();
+    let (concurrent, ()) = b.expect("a first key").write(write);
+    let mut fork = a.engine.clone();
     let (usage, ()) = HEAP.measure(|| fork.deliver(&concurrent).expect("concurrent write"));
     usage.allocated
 }
 
-/// One concurrent write, by the operation id it is given.
-type Write = Box<dyn Fn(&str) -> Operation>;
+/// One concurrent write.
+type Write = Box<dyn Fn(&mut Author)>;
 
 #[test]
 fn a_concurrent_write_on_a_fork_copies_what_it_touches() {
@@ -75,38 +52,31 @@ fn a_concurrent_write_on_a_fork_copies_what_it_touches() {
         (
             "map retract",
             ContainerKind::Map,
-            Box::new(|id| Operation::MapRetract {
-                id: id.to_owned(),
-                container_id: "root".to_owned(),
-                key: "key-1".to_owned(),
+            Box::new(|author| {
+                author.map_retract(None, "key-1").expect("retract");
             }),
         ),
         (
             "map assign",
             ContainerKind::Map,
-            Box::new(|id| Operation::MapAssign {
-                id: id.to_owned(),
-                container_id: "root".to_owned(),
-                key: "key-1".to_owned(),
-                value: CanonicalValue::Boolean { value: false },
+            Box::new(|author| {
+                author
+                    .map_assign(None, "key-1", CanonicalValue::Boolean { value: false })
+                    .expect("assign");
             }),
         ),
         (
             "set retract",
             ContainerKind::Set,
-            Box::new(move |id| Operation::SetRetract {
-                id: id.to_owned(),
-                container_id: "root".to_owned(),
-                value: member(),
+            Box::new(move |author| {
+                author.set_retract(None, member()).expect("retract");
             }),
         ),
         (
             "set add",
             ContainerKind::Set,
-            Box::new(move |id| Operation::SetAdd {
-                id: id.to_owned(),
-                container_id: "root".to_owned(),
-                value: member(),
+            Box::new(move |author| {
+                author.set_add(None, member()).expect("add");
             }),
         ),
     ];

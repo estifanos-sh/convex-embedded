@@ -1,4 +1,4 @@
-//! The fixture spelling of a production identity, looked up in the applied history.
+//! The name the applied groups spell a production identity by.
 
 use super::{Engine, Operation};
 use crate::{ContainerId, NodeId};
@@ -31,33 +31,22 @@ impl<'a> Names<'a> {
         self.find(bytes).map(Operation::id)
     }
 
-    /// The applied operation whose production identity is `bytes`.
-    fn find(self, bytes: &[u8; 26]) -> Option<&'a Operation> {
-        let ordinal = usize::from(u16::from_be_bytes([bytes[24], bytes[25]]));
-        if !self.engine.symbolic_names {
-            let counter = u64::from_be_bytes(bytes[16..24].try_into().ok()?);
-            let group_id = format!("{}:{counter}", crate::bytes::hex(&bytes[..16]));
-            let group = self.engine.reachable.get(&group_id)?;
-            return (group
-                .operation_id(ordinal)
-                .as_ref()
-                .map(crate::OperationId::as_bytes)
-                == Some(bytes))
-            .then(|| group.operations.get(ordinal))
-            .flatten();
-        }
-        self.engine.order.iter().find_map(|group| {
-            group
-                .operation_id(ordinal)
-                .filter(|id| id.as_bytes() == bytes)
-                .and_then(|_| group.operations.get(ordinal))
-        })
-    }
-
     #[must_use]
     pub fn scalar(self, bytes: &[u8; 28]) -> Option<String> {
         let operation = self.operation(bytes[..26].try_into().ok()?)?;
         let offset = u16::from_be_bytes(bytes[26..].try_into().ok()?);
         Some(format!("{operation}/{offset}"))
+    }
+
+    /// The applied operation whose production identity is `bytes`.
+    fn find(self, bytes: &[u8; 26]) -> Option<&'a Operation> {
+        let counter = u64::from_be_bytes(bytes[16..24].try_into().ok()?);
+        let group_id = format!("{}:{counter}", crate::bytes::hex(&bytes[..16]));
+        let ordinal = usize::from(u16::from_be_bytes([bytes[24], bytes[25]]));
+        self.engine
+            .reachable
+            .get(&group_id)?
+            .operations
+            .get(ordinal)
     }
 }

@@ -1,9 +1,11 @@
 use merge::engine::Engine;
 use merge::testkit::{Closure, GroupRecord, OpRef, TreeState};
 use merge::{
-    protocol::{CanonicalValue, Container, ContainerKind, Group, Operation},
+    protocol::{CanonicalValue, Container, ContainerKind, Operation},
     token::PositionAffinity,
 };
+
+use crate::replica::Replica;
 use std::{
     sync::{atomic::Ordering, Arc},
     time::Instant,
@@ -103,9 +105,7 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
                         "{parent:?}"
                     );
                     for entry in &expected {
-                        if let Some(node) = &entry.production_node_id {
-                            assert_eq!(read.get(node), Some(*entry));
-                        }
+                        assert_eq!(read.get(&entry.production_node_id), Some(*entry));
                     }
                 }
             }
@@ -118,6 +118,11 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
             .database(None),
     )
     .run();
+}
+
+/// The group a unit gate's operations stand in.
+fn identity() -> merge::GroupId {
+    merge::GroupId::from_parts(merge::testkit::ActorId::decode(&[0x0c; 16]).unwrap(), 1)
 }
 
 #[test]
@@ -135,14 +140,9 @@ fn cold_deep_chain_topology_visits_scale_with_nodes_in_release() {
             .collect();
         let group = Arc::new(GroupRecord {
             id: Arc::from("chain"),
-            actor: Arc::from("chain"),
-            counter: Arc::from("1"),
-            actor_key: None,
-            counter_number: None,
-            identity: None,
+            identity: identity(),
             height: 1,
             sequence: 0,
-            dependencies: Vec::new(),
             operations,
             closure: Closure::Prefix,
         });
@@ -200,14 +200,9 @@ fn disjoint_cycle_state(size: usize, cycles: usize, retries: usize) -> TreeState
     }
     let group = Arc::new(GroupRecord {
         id: Arc::from("cycles"),
-        actor: Arc::from("cycles"),
-        counter: Arc::from("1"),
-        actor_key: None,
-        counter_number: None,
-        identity: None,
+        identity: identity(),
         height: 1,
         sequence: 0,
-        dependencies: Vec::new(),
         operations,
         closure: Closure::Prefix,
     });
@@ -255,49 +250,29 @@ fn cold_disjoint_cycles_and_fallbacks_have_bounded_work_in_release() {
 #[test]
 fn warm_tree_reads_visit_only_the_requested_entries_at_4k_and_100k() {
     for size in [4_000, 100_000] {
-        let mut engine = Engine::new(&[Container {
-            id: "tree".into(),
-            kind: ContainerKind::Tree,
-        }])
-        .unwrap();
-        let actor = "01".repeat(16);
-        let mut previous = None;
+        let mut writer = Replica::new(0x01, ContainerKind::Tree);
         for base in (0..size).step_by(128) {
-            let counter = base / 128 + 1;
-            let id = format!("{actor}:{counter}");
-            let operations = (0..128.min(size - base))
-                .map(|ordinal| Operation::TreeInsert {
-                    id: format!("{id}:{ordinal}"),
-                    container_id: "tree".into(),
-                    node_id: format!("{id}:{ordinal}"),
-                    parent_node_id: None,
-                    after_position_id: None,
-                    value: CanonicalValue::Null,
-                })
-                .collect();
-            engine
-                .deliver(&Group {
-                    lineage: [0; 32],
-                    id: id.clone(),
-                    actor_id: actor.clone(),
-                    counter: counter.to_string(),
-                    dependency_group_ids: previous.iter().cloned().collect(),
-                    context_root: None,
-                    witness: merge::witness::Witness::default(),
-                    operations,
-                })
-                .unwrap();
-            previous = Some(id);
+            writer.write(|author| {
+                for _ in 0..128.min(size - base) {
+                    let start = author
+                        .position_capture(None, None, 0, PositionAffinity::Left)
+                        .unwrap();
+                    author
+                        .tree_insert_at(None, &start, CanonicalValue::Null)
+                        .unwrap();
+                }
+            });
         }
+        let engine = writer.engine;
         let started = Instant::now();
-        let read = engine.materialized().tree_read("tree").unwrap();
+        let read = engine.materialized().tree_read("").unwrap();
         assert_eq!(read.list(None, 0).len(), size);
         let cold = started.elapsed();
         read.work().store(0, Ordering::Relaxed);
         let started = Instant::now();
         for index in [0, size / 2, size - 1] {
             let entry = read.list(None, index).next().unwrap();
-            assert_eq!(read.get(&entry.production_node_id.unwrap()), Some(entry));
+            assert_eq!(read.get(&entry.production_node_id), Some(entry));
         }
         assert_eq!(read.work().load(Ordering::Relaxed), 9);
         let single = started.elapsed();

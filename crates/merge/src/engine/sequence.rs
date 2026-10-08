@@ -489,11 +489,9 @@ fn sequence_entry(
     };
     MaterializedSequenceEntry {
         element_id: element_id.to_owned(),
-        production_element_id: insert.production_id().map(crate::ElementId::from_operation),
+        production_element_id: crate::ElementId::from_operation(insert.production_id()),
         position_id: placement.id().to_owned(),
-        production_position_id: placement
-            .production_id()
-            .map(crate::PositionId::from_operation),
+        production_position_id: crate::PositionId::from_operation(placement.production_id()),
         value: value.clone(),
     }
 }

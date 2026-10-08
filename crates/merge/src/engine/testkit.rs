@@ -166,8 +166,8 @@ impl Engine {
                 .reachable
                 .get(&group.id)
                 .expect("a carried group is placed");
-            let actor = record.actor_key.expect("an authored actor");
-            let counter = record.counter_number.expect("an authored counter");
+            let actor = *record.identity.actor().as_bytes();
+            let counter = record.identity.counter();
             match latest.iter_mut().find(|(held, _)| *held == actor) {
                 Some((_, through)) => *through = (*through).max(counter),
                 None => latest.push((actor, counter)),

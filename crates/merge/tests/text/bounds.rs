@@ -20,8 +20,8 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
             lineage: [0; 32],
             actor: [0x55; 16],
             counter,
-            context_root: engine.context_root().unwrap(),
-            witness: engine.context_witness(&[0x55; 16]).unwrap(),
+            context_root: engine.context_root(),
+            witness: engine.context_witness(&[0x55; 16]),
         },
         operations,
     )
@@ -64,33 +64,6 @@ fn chain(interior: u64) -> (Engine, Vec<[u8; 26]>) {
         operations.push(operation);
     }
     (text, operations)
-}
-
-#[test]
-fn symbolic_fixture_names_keep_their_wire_identity_lookup() {
-    let mut text = engine();
-    let actor = merge::bytes::hex(&[0x55; 16]);
-    text.deliver(&merge::protocol::Group {
-        lineage: [0; 32],
-        id: "symbolic-group".to_owned(),
-        actor_id: actor,
-        counter: "0".to_owned(),
-        dependency_group_ids: Vec::new(),
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations: vec![merge::protocol::Operation::TextInsert {
-            id: "symbolic-insert".to_owned(),
-            container_id: String::new(),
-            after_scalar_id: None,
-            text: "x".to_owned(),
-        }],
-    })
-    .unwrap();
-    let mut raw = [0; 26];
-    raw[..16].fill(0x55);
-    assert_eq!(text.names().operation(&raw), Some("symbolic-insert"));
-    raw[..16].fill(0x66);
-    assert_eq!(text.names().operation(&raw), None);
 }
 
 #[test]
@@ -236,8 +209,8 @@ fn authored(engine: &Engine, actor: u8, counter: u64, operations: &[AuthoredOper
             lineage: [0; 32],
             actor: [actor; 16],
             counter,
-            context_root: engine.context_root().unwrap(),
-            witness: engine.context_witness(&[actor; 16]).unwrap(),
+            context_root: engine.context_root(),
+            witness: engine.context_witness(&[actor; 16]),
         },
         operations,
     )

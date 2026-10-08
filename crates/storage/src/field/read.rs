@@ -518,7 +518,9 @@ impl<'a> MergeMaterializedReader<'a> {
                     })?
                     .container(&container_id)
                     .identity()
-                    .map_err(engine_error)?;
+                    .ok_or_else(|| {
+                        read_error("a container reference names no created container")
+                    })?;
                 MergeValue::Container {
                     id: self.container_token(&id)?,
                     kind,
@@ -552,10 +554,7 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<MergeReadMapEntry, StorageError> {
         Ok(MergeReadMapEntry {
             key: entry.key,
-            operation_id: self.operation_token(&required(
-                entry.production_operation_id,
-                &entry.operation_id,
-            )?)?,
+            operation_id: self.operation_token(&entry.production_operation_id)?,
             value: self.value(Some(engine), entry.value)?,
         })
     }
@@ -568,11 +567,11 @@ impl<'a> MergeMaterializedReader<'a> {
         Ok(MergeReadSequenceEntry {
             id: self.token(
                 IdentityKind::Element,
-                required(entry.production_element_id, &entry.element_id)?.operation(),
+                entry.production_element_id.operation(),
             )?,
             position_id: self.token(
                 IdentityKind::Position,
-                required(entry.production_position_id, &entry.position_id)?.operation(),
+                entry.production_position_id.operation(),
             )?,
             value: self.value(Some(engine), entry.value)?,
         })
@@ -583,20 +582,16 @@ impl<'a> MergeMaterializedReader<'a> {
         engine: &Engine,
         entry: merge::engine::MaterializedTreeEntry,
     ) -> Result<MergeReadTreeEntry, StorageError> {
-        let parent_node_id = match (entry.parent_node_id, entry.production_parent_node_id) {
-            (None, None) => None,
-            (Some(_), Some(parent)) => Some(self.token(IdentityKind::Node, parent.operation())?),
-            (raw, _) => return Err(read_error(format!("missing production identity {raw:?}"))),
-        };
+        let parent_node_id = entry
+            .production_parent_node_id
+            .map(|parent| self.token(IdentityKind::Node, parent.operation()))
+            .transpose()?;
         Ok(MergeReadTreeEntry {
-            id: self.token(
-                IdentityKind::Node,
-                required(entry.production_node_id, &entry.node_id)?.operation(),
-            )?,
+            id: self.token(IdentityKind::Node, entry.production_node_id.operation())?,
             parent_node_id,
             position_id: self.token(
                 IdentityKind::Position,
-                required(entry.production_position_id, &entry.position_id)?.operation(),
+                entry.production_position_id.operation(),
             )?,
             value: self.value(Some(engine), entry.value)?,
         })
@@ -607,7 +602,7 @@ impl<'a> MergeMaterializedReader<'a> {
         scalar: &merge::engine::MaterializedTextScalar,
     ) -> Result<MergeReadTextScalar, StorageError> {
         Ok(MergeReadTextScalar {
-            id: self.scalar_id(required(scalar.production_scalar_id, &scalar.scalar_id)?)?,
+            id: self.scalar_id(scalar.production_scalar_id)?,
             value: scalar.value.to_string(),
         })
     }
@@ -977,10 +972,6 @@ impl Arguments for TreeListArgs {
     }
 }
 
-fn required<T>(value: Option<T>, raw: &str) -> Result<T, StorageError> {
-    value.ok_or_else(|| read_error(format!("missing production identity {raw}")))
-}
-
 /// The index a `locate` reads at: a nonnegative integer, spelled as the bigint's text.
 fn locate_index(args: serde_json::Value) -> Result<usize, StorageError> {
     let args = decode_args::<LocateArgs>(args)?;
@@ -1003,10 +994,6 @@ fn capture_index(value: &str) -> Result<u64, StorageError> {
 
 fn read_error(error: impl std::fmt::Display) -> StorageError {
     StorageError::Unsatisfiable(format!("merge materialized read refused: {error}"))
-}
-
-fn engine_error(error: merge::EngineError) -> StorageError {
-    read_error(error)
 }
 
 #[cfg(test)]

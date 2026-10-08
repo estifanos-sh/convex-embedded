@@ -26,8 +26,7 @@ fn maximal_runs(scalars: &[MaterializedTextScalar]) -> usize {
             let (previous_insert, previous_offset) = located(previous);
             !(insert == previous_insert
                 && previous_offset + 1 == offset
-                && previous.marks == scalar.marks
-                && previous.production_scalar_id.is_some() == scalar.production_scalar_id.is_some())
+                && previous.marks == scalar.marks)
         })
         .count()
 }
@@ -127,19 +126,27 @@ fn every_drawn_text_pages_in_maximal_runs() {
 /// scalars at offsets that skip one start a run again.
 #[test]
 fn a_run_holds_one_insertion_s_consecutive_offsets() {
-    let scalar = |id: &str, value: char| MaterializedTextScalar {
-        scalar_id: id.to_owned(),
-        production_scalar_id: None,
-        value,
-        marks: Vec::new(),
+    let scalar = |(insert, offset): (u8, u16)| {
+        let mut bytes = [insert; 26];
+        bytes[16..].fill(0);
+        MaterializedTextScalar {
+            scalar_id: format!("{}:0:0/{offset}", merge::bytes::hex(&bytes[..16])),
+            production_scalar_id: merge::ScalarId {
+                operation_id: merge::OperationId::try_from(bytes.as_slice()).expect("an operation"),
+                scalar_offset: offset,
+            },
+            value: 'a',
+            marks: Vec::new(),
+        }
     };
+    let (x, y) = (0x0a, 0x0b);
     for (ids, runs) in [
-        (vec!["x/0", "x/1", "x/2"], 1),
-        (vec!["x/0", "y/1"], 2),
-        (vec!["x/0", "x/2"], 2),
-        (vec!["x/1", "y/0", "y/1"], 2),
+        (vec![(x, 0), (x, 1), (x, 2)], 1),
+        (vec![(x, 0), (y, 1)], 2),
+        (vec![(x, 0), (x, 2)], 2),
+        (vec![(x, 1), (y, 0), (y, 1)], 2),
     ] {
-        let scalars: Vec<_> = ids.iter().map(|id| scalar(id, 'a')).collect();
+        let scalars: Vec<_> = ids.iter().copied().map(scalar).collect();
         assert_eq!(page_runs(&scalars).expect("a leaf's runs"), runs, "{ids:?}");
         assert_eq!(maximal_runs(&scalars), runs, "{ids:?}");
     }

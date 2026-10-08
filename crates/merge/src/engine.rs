@@ -1,19 +1,14 @@
 //! The incremental merge engine: materialized state that one operation extends.
 //!
-//! [`crate::evaluate`] is the oracle. It replays every operation of every group on every read,
-//! which is the right shape for a conformance subject and the wrong shape for a product: a text
-//! field is read on every index-addressed edit, so a replaying evaluator turns a document's edit
-//! cost into the square of its history.
-//!
-//! This module keeps the answer instead of the derivation. A delivered group is folded into
+//! The engine keeps the answer instead of the derivation. A delivered group is folded into
 //! per-container state once, and a read renders that state. `tests/convergence/drawn.rs` holds it
 //! to one answer under every delivery order of a drawn history, and the package's
 //! `tests/storage/hegel-parity.ts` to the TypeScript engine's answer.
 
 use crate::hash::HashSet;
-use std::{cmp::Ordering, fmt, sync::Arc};
+use std::{fmt, sync::Arc};
 
-use imbl::{OrdSet as PersistentOrdSet, Vector as PersistentVector};
+use imbl::Vector as PersistentVector;
 
 use crate::hash::{PersistentMap, PersistentSet};
 use serde_json::Value;
@@ -87,19 +82,12 @@ pub enum ContainerActivity {
 /// Why the engine refused a scenario rather than answering it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EngineError {
-    MissingProductionIdentity(String),
     UnknownPositionAnchor,
 }
 
 impl fmt::Display for EngineError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingProductionIdentity(id) => {
-                write!(
-                    formatter,
-                    "materialized identity {id} is not production encoded"
-                )
-            }
             Self::UnknownPositionAnchor => write!(formatter, "position anchor is not materialized"),
         }
     }
@@ -107,78 +95,47 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-fn compare_decimal(left: &str, right: &str) -> Ordering {
-    left.len()
-        .cmp(&right.len())
-        .then_with(|| left.as_bytes().cmp(right.as_bytes()))
-}
-
 fn canonical_key(value: &CanonicalValue) -> String {
     serde_json::to_string(value).expect("canonical values serialize")
 }
 
-/// The priority order of the rule, spelled in the fixture's decimal fields.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// The priority order of the rule: height, then the group's identity (its actor's bytes, then
+/// its counter), then the ordinal.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct Priority {
     height: usize,
-    actor: Arc<str>,
-    counter: Arc<str>,
+    group: GroupId,
     ordinal: usize,
-}
-
-impl Ord for Priority {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.height
-            .cmp(&other.height)
-            .then_with(|| self.actor.as_bytes().cmp(other.actor.as_bytes()))
-            .then_with(|| compare_decimal(&self.counter, &other.counter))
-            .then_with(|| self.ordinal.cmp(&other.ordinal))
-    }
-}
-
-impl PartialOrd for Priority {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
 }
 
 /// What a group's author had already merged.
 ///
-/// A chain of groups each depending on the one before it has the same closure as "everything
-/// promoted earlier", so the common single-writer history needs no per-group set at all. A group
-/// carrying a causal context names its closure as one counter per actor, which is what its
-/// author's clock was. Only a group spelling reachability as dependency labels pays for a set.
+/// A chain of groups each standing on the one before it has the same closure as "everything
+/// promoted earlier", so the common single-writer history needs no per-group set at all. Any
+/// other group names its closure as one counter per actor, which is what its author's clock was.
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 enum Closure {
     Prefix,
     /// The author's context, shared with every group authored on the same clock.
     Clock(clock_tree::ClockTree),
-    Explicit(HashSet<Arc<str>>),
 }
 
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct GroupRecord {
     pub id: Arc<str>,
-    pub actor: Arc<str>,
-    pub counter: Arc<str>,
-    /// The wire identity behind `actor` and `counter`, when they spell one.
-    pub actor_key: Option<[u8; 16]>,
-    pub counter_number: Option<u64>,
-    pub identity: Option<crate::GroupId>,
+    pub identity: GroupId,
     pub height: usize,
     pub sequence: usize,
-    pub dependencies: Vec<String>,
     pub operations: Vec<Operation>,
     pub closure: Closure,
 }
 
 impl GroupRecord {
-    fn priority(&self, ordinal: usize) -> Priority {
+    const fn priority(&self, ordinal: usize) -> Priority {
         Priority {
             height: self.height,
-            actor: Arc::clone(&self.actor),
-            counter: Arc::clone(&self.counter),
+            group: self.identity,
             ordinal,
         }
     }
@@ -186,26 +143,32 @@ impl GroupRecord {
     fn knows(&self, other: &Self) -> bool {
         match &self.closure {
             Closure::Prefix => other.sequence < self.sequence,
-            Closure::Clock(through) => {
-                other
-                    .actor_key
-                    .zip(other.counter_number)
-                    .is_some_and(|(actor, counter)| {
-                        through
-                            .get(&actor)
-                            .is_some_and(|last| counter <= last.through_counter)
-                    })
-            }
-            Closure::Explicit(ids) => ids.contains(&other.id),
+            Closure::Clock(through) => through
+                .get(other.identity.actor().as_bytes())
+                .is_some_and(|last| other.identity.counter() <= last.through_counter),
         }
     }
 
-    fn operation_id(&self, ordinal: usize) -> Option<OperationId> {
-        Some(OperationId::from_parts(
-            self.identity?,
-            u16::try_from(ordinal).ok()?,
-        ))
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a group holds at most 256 operations"
+    )]
+    fn operation_id(&self, ordinal: usize) -> OperationId {
+        OperationId::from_parts(self.identity, ordinal as u16)
     }
+}
+
+/// A group's identity from the spelling the wire decoder gives it.
+fn group_key(group: &Group) -> Option<([u8; 16], u64)> {
+    let actor = crate::bytes::decode_hex_array::<16>(&group.actor_id).ok()?;
+    Some((actor, group.counter.parse().ok()?))
+}
+
+/// The group's wire identity, which every group a decoder produced has.
+fn group_identity(group: &Group) -> Option<GroupId> {
+    let (actor, counter) = group_key(group)?;
+    let actor = crate::identity::ActorId::decode(&actor).ok()?;
+    Some(GroupId::from_parts(actor, counter))
 }
 
 type OpKey = (Arc<str>, usize);
@@ -236,7 +199,7 @@ impl OpRef {
         self.operation().id()
     }
 
-    fn production_id(&self) -> Option<OperationId> {
+    fn production_id(&self) -> OperationId {
         self.group.operation_id(self.ordinal)
     }
 
@@ -388,7 +351,7 @@ impl Slot {
 struct CreateRecord {
     kind: ContainerKind,
     owner: String,
-    identity: Option<ContainerId>,
+    identity: ContainerId,
     /// The level the container renders at, fixed by its one publication; `None` when an owner's
     /// own depth was not known when it was created.
     depth: Option<usize>,
@@ -411,7 +374,6 @@ pub struct Engine {
     ready: Vec<String>,
     reachable: PersistentMap<String, Arc<GroupRecord>>,
     order: PersistentVector<Arc<GroupRecord>>,
-    symbolic_names: bool,
     coverage: PersistentMap<String, Vec<String>>,
     windows: PersistentMap<String, Arc<MarkWindow>>,
     /// Marks whose named run skips a scalar their author held: admitted, applying nothing.
@@ -441,9 +403,6 @@ pub struct Engine {
     admitted: PersistentSet<OpKey>,
     rendered: PersistentSet<OpKey>,
     chain_intact: bool,
-    chain_last: Option<String>,
-    /// Every actor with an applied group.
-    actors: PersistentOrdSet<Arc<str>>,
     /// The last delivery of each id admission turned away, with why; none of its operations ever
     /// folds, and a later delivery of the id is judged afresh.
     refused: PersistentMap<String, Refusal>,
@@ -471,7 +430,6 @@ impl Engine {
             ready: Vec::new(),
             reachable: PersistentMap::default(),
             order: PersistentVector::new(),
-            symbolic_names: false,
             coverage: PersistentMap::default(),
             windows: PersistentMap::default(),
             skipped: PersistentMap::default(),
@@ -490,8 +448,6 @@ impl Engine {
             admitted: PersistentSet::default(),
             rendered: PersistentSet::default(),
             chain_intact: true,
-            chain_last: None,
-            actors: PersistentOrdSet::new(),
             refused: PersistentMap::default(),
             #[cfg(any(test, feature = "testkit"))]
             examined: std::cell::Cell::new(0),
@@ -639,13 +595,10 @@ impl Engine {
         self.context.digests()
     }
 
-    /// The causal-context root a group authored against this engine's state commits to.
-    ///
-    /// `None` while the engine holds a group whose actor is not a wire identity: the clock cannot
-    /// represent that group, so no root derived here would name the set this engine actually has.
-    /// The root is bound to the lineage this field is scoped to.
+    /// The causal-context root a group authored against this engine's state commits to, bound to
+    /// the lineage this field is scoped to.
     #[must_use]
-    pub fn context_root(&self) -> Option<[u8; 32]> {
+    pub fn context_root(&self) -> [u8; 32] {
         self.context.root(&self.lineage)
     }
 
@@ -685,7 +638,7 @@ impl Engine {
     /// The witness of [`Self::context_root`] a group `actor` authors here carries: against the
     /// nearest base this engine holds, so its size is what changed since, not the clock's width.
     #[must_use]
-    pub fn context_witness(&self, actor: &[u8; 16]) -> Option<crate::witness::Witness> {
+    pub fn context_witness(&self, actor: &[u8; 16]) -> crate::witness::Witness {
         self.context.witness(actor)
     }
 
@@ -744,9 +697,13 @@ impl Engine {
     }
 
     fn deliver_as(&mut self, group: &Group, trusted: bool, later: Later<'_>) {
+        let Some((actor, counter)) = group_key(group) else {
+            self.refuse(&group.id, Refusal::NonCanonical);
+            return;
+        };
         if self.reachable.contains_key(&group.id)
             || self.withheld.contains_key(&group.id)
-            || self.installed(&group.actor_id, &group.counter)
+            || self.context.installed(&actor, counter)
         {
             return;
         }
@@ -754,7 +711,7 @@ impl Engine {
         // delivery is judged on its own bytes and answers only for itself.
         self.refused.remove(&group.id);
         let verdict = if group.lineage == self.lineage {
-            self.judge_delivery(group, later)
+            self.judge_delivery(group, (actor, counter), later)
         } else {
             Err(Refusal::ForeignField)
         };
@@ -776,16 +733,12 @@ impl Engine {
     #[must_use]
     pub fn applied(&self, group_id: &str) -> bool {
         self.reachable.contains_key(group_id)
-            || group_id
-                .split_once(':')
-                .is_some_and(|(actor, counter)| self.installed(actor, counter))
-    }
-
-    /// Whether the group `actor:counter` lies below the cut an installed image placed.
-    fn installed(&self, actor: &str, counter: &str) -> bool {
-        fold::actor_bytes(actor)
-            .zip(counter.parse::<u64>().ok())
-            .is_some_and(|(actor, counter)| self.context.installed(&actor, counter))
+            || group_id.split_once(':').is_some_and(|(actor, counter)| {
+                crate::bytes::decode_hex_array::<16>(actor)
+                    .ok()
+                    .zip(counter.parse::<u64>().ok())
+                    .is_some_and(|(actor, counter)| self.context.installed(&actor, counter))
+            })
     }
 
     /// The materialized value of every active container.

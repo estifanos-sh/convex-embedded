@@ -44,8 +44,7 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
                 id: format!("{id}:{round}"),
                 actor_id: id.clone(),
                 counter: round.to_string(),
-                dependency_group_ids: Vec::new(),
-                context_root: Some(root),
+                context_root: root,
                 witness: merge::witness::Witness::full(&context),
                 operations: vec![Operation::MapAssign {
                     id: format!("{id}:{round}:0"),
@@ -125,11 +124,7 @@ fn offline_run(wide: u64) -> usize {
         id: format!("{id}:{counter}"),
         actor_id: id.to_owned(),
         counter: counter.to_string(),
-        dependency_group_ids: Vec::new(),
-        context_root: Some(context_digest(
-            &scope,
-            &actor_clock_root(context).expect("clock"),
-        )),
+        context_root: context_digest(&scope, &actor_clock_root(context).expect("clock")),
         witness: merge::witness::Witness::full(context),
         operations: vec![Operation::MapAssign {
             id: format!("{id}:{counter}:0"),

@@ -38,9 +38,8 @@ impl Writer {
             id: id.clone(),
             actor_id: merge::bytes::hex(&self.actor),
             counter: self.counter.to_string(),
-            dependency_group_ids: Vec::new(),
             context_root: engine.context_root(),
-            witness: engine.context_witness(&self.actor).unwrap_or_default(),
+            witness: engine.context_witness(&self.actor),
             operations: operations
                 .into_iter()
                 .enumerate()
@@ -430,11 +429,9 @@ fn editor_history(blocks: usize, per_group: usize) -> Vec<Group> {
                 id: group_id.clone(),
                 actor_id: actor.clone(),
                 counter: a.counter.to_string(),
-                dependency_group_ids: Vec::new(),
                 context_root: engine.context_root(),
                 witness: engine
-                    .context_witness(&merge::bytes::decode_hex_array(&actor).expect("an actor"))
-                    .unwrap_or_default(),
+                    .context_witness(&merge::bytes::decode_hex_array(&actor).expect("an actor")),
                 operations: std::mem::take(&mut operations),
             };
             engine.deliver(&group).expect("editor group");

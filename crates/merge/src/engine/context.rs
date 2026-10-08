@@ -76,9 +76,6 @@ pub(super) struct ContextClock {
     /// The trie root over `leaves`, derived when first asked for: a clock that only ever applies
     /// never needs one.
     root: OnceCell<ClockRoot>,
-    /// Cleared by a group whose actor is not a wire identity, because the clock cannot hold it and
-    /// a root derived without it would name a set this engine does not actually have.
-    usable: bool,
     /// How many roots this clock has digested: the work a cost gate counts.
     digests: Cell<usize>,
     /// Each actor's counter at the cut an installed image placed: every group of that actor
@@ -111,7 +108,6 @@ impl ContextClock {
             work: Cell::new(Work::default()),
             tree: RefCell::new((ClockTree::default(), Vec::new())),
             root: OnceCell::new(),
-            usable: true,
             digests: Cell::new(0),
             installed: OrdMap::new(),
         }
@@ -267,9 +263,6 @@ impl ContextClock {
         witness: &Witness,
         verify: bool,
     ) -> Result<Context, Unresolved> {
-        if !self.usable {
-            return Err(Unresolved::Mismatch);
-        }
         let mut work = self.work.get();
         work.checks += 1;
         let base = match witness.base {
@@ -354,17 +347,14 @@ impl ContextClock {
     }
 
     /// The root a group authored against this engine's current state commits to.
-    pub(super) fn root(&self, lineage: &[u8; 32]) -> Option<[u8; 32]> {
-        self.usable.then(|| self.current_root(lineage))
+    pub(super) fn root(&self, lineage: &[u8; 32]) -> [u8; 32] {
+        self.current_root(lineage)
     }
 
     /// The witness a group `actor` authors on this whole clock carries: against whichever base
     /// leaves the fewest changes — the author's own previous group, the group placed highest, or
     /// nothing — counted by walking only what the candidate's trie does not share with the clock.
-    pub(super) fn witness(&self, actor: &[u8; 16]) -> Option<Witness> {
-        if !self.usable {
-            return None;
-        }
+    pub(super) fn witness(&self, actor: &[u8; 16]) -> Witness {
         let current = self.current_tree();
         let mut best: Option<Witness> = None;
         let mut limit = current.len();
@@ -394,10 +384,10 @@ impl ContextClock {
                 changes: changes.iter().map(Change::of).collect(),
             });
         }
-        Some(best.unwrap_or_else(|| Witness {
+        best.unwrap_or_else(|| Witness {
             base: Base::Empty,
             changes: current.leaves().map(Change::of).collect(),
-        }))
+        })
     }
 
     /// The closure work spent so far, and the cut leaves stored.
@@ -413,21 +403,8 @@ impl ContextClock {
     /// Fold one applied group, authored against the context `root` names, into the clock. A rooted
     /// group's context was interned when it resolved.
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    pub(super) fn apply(
-        &mut self,
-        actor: &str,
-        counter: &str,
-        height: u64,
-        root: Option<[u8; 32]>,
-    ) {
-        if !self.usable {
-            return;
-        }
-        let (Some(actor), Ok(counter)) = (actor_bytes(actor), counter.parse::<u64>()) else {
-            self.usable = false;
-            return;
-        };
-        self.cuts.insert((actor, counter), root);
+    pub(super) fn apply(&mut self, actor: [u8; 16], counter: u64, height: u64, root: [u8; 32]) {
+        self.cuts.insert((actor, counter), Some(root));
         self.heights.insert((actor, counter), height);
         let leaf = self.leaves.entry(actor).or_insert(ActorClockLeaf {
             actor,
@@ -474,19 +451,16 @@ pub fn rescoped_roots(
     groups
         .iter()
         .map(|group| {
-            let root = group.context_root.ok_or(super::Refusal::ContextMismatch)?;
+            let (actor, counter) =
+                super::group_key(group).ok_or(super::Refusal::ContextMismatch)?;
+            let root = group.context_root;
             let context = clock
                 .resolve(&group.lineage, &root, &group.witness, true)
                 .map_err(|unresolved| match unresolved {
                     Unresolved::NonCanonical => super::Refusal::NonCanonical,
                     Unresolved::Mismatch | Unresolved::Unknown => super::Refusal::ContextMismatch,
                 })?;
-            clock.apply(
-                &group.actor_id,
-                &group.counter,
-                context.maximum_height + 1,
-                Some(root),
-            );
+            clock.apply(actor, counter, context.maximum_height + 1, root);
             Ok(context_digest(
                 &CausalScope {
                     lineage_key: lineage.unwrap_or(group.lineage),
@@ -495,16 +469,4 @@ pub fn rescoped_roots(
             ))
         })
         .collect()
-}
-
-/// Sixteen actor bytes from the hex spelling the wire decoder produces.
-fn actor_bytes(actor: &str) -> Option<[u8; 16]> {
-    if actor.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (at, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(actor.get(at * 2..at * 2 + 2)?, 16).ok()?;
-    }
-    Some(out)
 }

@@ -10,7 +10,7 @@ use crate::{ElementId, NodeId, OperationId, PositionId, ScalarId};
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedCellEntry {
     pub operation_id: String,
-    pub production_operation_id: Option<OperationId>,
+    pub production_operation_id: OperationId,
     pub value: CanonicalValue,
 }
 
@@ -42,7 +42,7 @@ impl std::fmt::Display for Discard {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedDiscard {
     pub operation_id: String,
-    pub production_operation_id: Option<OperationId>,
+    pub production_operation_id: OperationId,
     pub reason: Discard,
 }
 
@@ -50,27 +50,27 @@ pub struct MaterializedDiscard {
 pub struct MaterializedMapEntry {
     pub key: String,
     pub operation_id: String,
-    pub production_operation_id: Option<OperationId>,
+    pub production_operation_id: OperationId,
     pub value: CanonicalValue,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedSequenceEntry {
     pub element_id: String,
-    pub production_element_id: Option<ElementId>,
+    pub production_element_id: ElementId,
     pub position_id: String,
-    pub production_position_id: Option<PositionId>,
+    pub production_position_id: PositionId,
     pub value: CanonicalValue,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedTreeEntry {
     pub node_id: String,
-    pub production_node_id: Option<NodeId>,
+    pub production_node_id: NodeId,
     pub parent_node_id: Option<String>,
     pub production_parent_node_id: Option<NodeId>,
     pub position_id: String,
-    pub production_position_id: Option<PositionId>,
+    pub production_position_id: PositionId,
     pub value: CanonicalValue,
 }
 
@@ -78,7 +78,7 @@ pub struct MaterializedTreeEntry {
 pub struct MaterializedTextMark {
     pub key: String,
     pub operation_id: String,
-    pub production_operation_id: Option<OperationId>,
+    pub production_operation_id: OperationId,
     pub value: CanonicalValue,
 }
 
@@ -94,7 +94,7 @@ pub struct TextProjectionChanges {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedTextScalar {
     pub scalar_id: String,
-    pub production_scalar_id: Option<ScalarId>,
+    pub production_scalar_id: ScalarId,
     pub value: char,
     pub marks: Vec<MaterializedTextMark>,
 }
@@ -102,7 +102,7 @@ pub struct MaterializedTextScalar {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedTextSpan {
     pub scalar_id: Arc<str>,
-    pub production_scalar_id: Option<ScalarId>,
+    pub production_scalar_id: ScalarId,
     pub text: String,
     pub marks: Vec<MaterializedTextMark>,
 }
@@ -143,7 +143,7 @@ impl<'a> Materialized<'a> {
                 if live {
                     return None;
                 }
-                op.production_id()
+                Some(op.production_id())
             })
             .collect();
         dormant.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
@@ -161,7 +161,7 @@ impl<'a> Materialized<'a> {
             .filter(|(name, record)| {
                 record.kind == ContainerKind::Text && engine.active.contains(name.as_str())
             })
-            .filter_map(|(name, record)| Some((name.as_str(), record.identity?)))
+            .map(|(name, record)| (name.as_str(), record.identity))
             .collect()
     }
 

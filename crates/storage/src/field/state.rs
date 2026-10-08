@@ -494,12 +494,7 @@ impl MergeField {
         let (_, engine) = engine.as_ref().ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT field has no engine to author against".to_owned())
         })?;
-        match (engine.context_root(), engine.context_witness(actor)) {
-            (Some(root), Some(witness)) => Ok((root, witness)),
-            _ => Err(StorageError::Unsatisfiable(
-                "CRDT field holds a group its clock cannot represent".to_owned(),
-            )),
-        }
+        Ok((engine.context_root(), engine.context_witness(actor)))
     }
 
     /// Author one group into this field and return its canonical bytes.
@@ -1000,26 +995,16 @@ impl MergeField {
             .iter()
             .map(|operation| (*operation.as_bytes(), InertReason::TargetNotLive))
             .collect();
-        inert.extend(
-            engine
-                .materialized()
-                .discarded()
-                .into_iter()
-                .filter_map(|entry| {
-                    let reason = match entry.reason {
-                        merge::engine::Discard::StructuralIdentityNotLive => {
-                            InertReason::StructuralIdentityNotLive
-                        }
-                        merge::engine::Discard::TreeCycle => InertReason::TreeCycle,
-                        merge::engine::Discard::InvalidTextMarkRange => {
-                            InertReason::InvalidTextMarkRange
-                        }
-                    };
-                    entry
-                        .production_operation_id
-                        .map(|operation| (*operation.as_bytes(), reason))
-                }),
-        );
+        inert.extend(engine.materialized().discarded().into_iter().map(|entry| {
+            let reason = match entry.reason {
+                merge::engine::Discard::StructuralIdentityNotLive => {
+                    InertReason::StructuralIdentityNotLive
+                }
+                merge::engine::Discard::TreeCycle => InertReason::TreeCycle,
+                merge::engine::Discard::InvalidTextMarkRange => InertReason::InvalidTextMarkRange,
+            };
+            (*entry.production_operation_id.as_bytes(), reason)
+        }));
         let observed = engine.observe();
         drop(engine);
         if observed.get(ROOT).is_some() {

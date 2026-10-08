@@ -1,6 +1,7 @@
-use crate::document::{covered, group, page, Doc};
+use crate::document::{covered, page, Doc};
+use crate::replica::{insert, name, Replica};
 use merge::engine::Work as Spent;
-use merge::protocol::Operation;
+use merge::protocol::ContainerKind;
 
 const SIZES: [usize; 3] = [4_000, 16_000, 100_000];
 
@@ -48,7 +49,7 @@ fn marked_pages_cost_their_output_and_covering_marks_not_the_text() {
                 let start = size / 2;
                 let (spent, scalars) = page(doc.state(), start, take);
                 assert_eq!(scalars.len(), take);
-                assert_eq!(scalars[0].scalar_id, interior[start - 1]);
+                assert_eq!(scalars[0].scalar_id, name(&interior[start - 1]));
                 assert_eq!(scalars[0].marks.len(), marks.min(4));
                 rows.push((size, marks, take, spent));
             }
@@ -68,13 +69,12 @@ fn marked_pages_skip_hidden_retained_history() {
             for marks in [1, 64] {
                 let (mut doc, interior) = covered(size, run, marks);
                 let middle = size / 2;
-                let mut hidden = interior[..middle].to_vec();
-                hidden.extend_from_slice(&interior[middle + 64..]);
-                doc.retract(&hidden);
+                doc.retract(&interior[..middle]);
+                doc.retract(&interior[middle + 64..]);
                 for take in [1, 64] {
                     let (spent, scalars) = page(doc.state(), 1, take);
                     assert_eq!(scalars.len(), take);
-                    assert_eq!(scalars[0].scalar_id, interior[middle]);
+                    assert_eq!(scalars[0].scalar_id, name(&interior[middle]));
                     rows.push((size, marks, take, spent));
                 }
             }
@@ -93,14 +93,13 @@ fn a_retained_mark_keeps_repeated_appends_and_reads_local() {
     let mut rows = Vec::new();
     for size in SIZES {
         let (mut doc, interior) = covered(size, 64, 1);
-        let mut after = interior[size - 1].clone();
+        let mut after = interior[size - 1];
         let mut total = Spent::default();
         for step in 0..64 {
-            let insert = doc.insert(Some(after), "y".to_owned());
-            after = format!("{insert}/0");
+            after = doc.insert(Some(&after), "y")[0];
             let (spent, scalars) = page(doc.state(), size + step - 62, 64);
             assert_eq!(scalars.len(), 64);
-            assert_eq!(scalars[63].scalar_id, after);
+            assert_eq!(scalars[63].scalar_id, name(&after));
             assert_eq!(scalars[63].marks.len(), 1);
             total.visits += spent.visits;
             total.predicates += spent.predicates;
@@ -121,30 +120,26 @@ fn a_retained_mark_keeps_repeated_appends_and_reads_local() {
 /// Its actor sorts below the chain's at the same height, so it follows the whole subtree.
 fn concurrent_seek(size: usize, anchored: bool) -> usize {
     let mut doc = Doc::new();
-    let mut after = None;
-    let mut chain = Vec::with_capacity(size);
-    for _ in 0..size {
-        let insert = doc.insert(after, "x".to_owned());
-        after = Some(format!("{insert}/0"));
-        chain.push(insert);
+    let first = doc.insert(None, "x")[0];
+    let mut concurrent = if anchored {
+        doc.writer.fork(0x11)
+    } else {
+        Replica::new(0x11, ContainerKind::Text)
+    };
+    let mut after = first;
+    for _ in 1..size {
+        after = doc.insert(Some(&after), "x")[0];
     }
+    let (group, _) =
+        concurrent.write(|author| insert(author, None, anchored.then_some(&first), "z"));
     let state = doc.state();
     state.work().take();
     state
         .examined()
         .store(0, std::sync::atomic::Ordering::Relaxed);
-    let anchor = anchored.then(|| format!("{}/0", chain[0]));
-    doc.engine
-        .deliver(&group(
-            "a:1",
-            if anchored { &["actor:1"] } else { &[] },
-            vec![Operation::TextInsert {
-                id: "a:1:0".to_owned(),
-                container_id: "text".to_owned(),
-                after_scalar_id: anchor,
-                text: "z".to_owned(),
-            }],
-        ))
+    doc.writer
+        .engine
+        .deliver(&group)
         .expect("concurrent insert delivers");
     let state = doc.state();
     let spent = state.work().take();
@@ -173,67 +168,57 @@ fn a_concurrent_insert_seeks_its_predecessor_in_history_flat_work() {
     }
 }
 
-fn insert_at(id: &str, after: Option<&str>, text: &str) -> Operation {
-    Operation::TextInsert {
-        id: id.to_owned(),
-        container_id: "text".to_owned(),
-        after_scalar_id: after.map(str::to_owned),
-        text: text.to_owned(),
-    }
-}
-
 /// Every delivery order of concurrent insertions landing in a gap whose order labels have run
-/// out, beside retracted siblings, renders one text: a first group writes enough
-/// insertions at the document's start to exhaust the labels there and relabel them.
+/// out, beside retracted siblings, renders one text: a first author writes enough insertions at
+/// the document's start to exhaust the labels there and relabel them.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release relabel sweep")]
 fn concurrent_insertions_converge_across_relabel_windows() {
-    let dense = (0..5_000)
-        .map(|ordinal| insert_at(&format!("base:1:{ordinal}"), None, "x"))
-        .collect::<Vec<_>>();
-    let groups = [
-        group("base:1", &[], dense),
-        group("a:1", &[], vec![insert_at("a:1:0", None, "lo")]),
-        group(
-            "zed:1",
-            &["base:1"],
-            vec![
-                insert_at("zed:1:0", None, "hi"),
-                insert_at("zed:1:1", Some("base:1:2500/0"), "mid"),
-                Operation::TextRetract {
-                    id: "zed:1:2".to_owned(),
-                    container_id: "text".to_owned(),
-                    scalar_ids: (2_490..2_500)
-                        .map(|ordinal| format!("base:1:{ordinal}/0"))
-                        .collect(),
-                },
-            ],
-        ),
-        group(
-            "b:1",
-            &["base:1"],
-            vec![insert_at("b:1:0", Some("base:1:2500/0"), "hidden")],
-        ),
-        group(
-            "b:2",
-            &["b:1"],
-            vec![Operation::TextRetract {
-                id: "b:2:0".to_owned(),
-                container_id: "text".to_owned(),
-                scalar_ids: (0..6).map(|offset| format!("b:1:0/{offset}")).collect(),
-            }],
-        ),
-    ];
+    let mut base = Replica::new(0xaa, ContainerKind::Text);
+    let mut dense = Vec::new();
+    let mut scalars = Vec::new();
+    for _ in 0..20 {
+        let (group, inserted) = base.write(|author| {
+            (0..250)
+                .map(|_| insert(author, None, None, "x").scalars[0])
+                .collect::<Vec<_>>()
+        });
+        dense.push(group);
+        scalars.extend(inserted);
+    }
+    let lo = Replica::new(0x11, ContainerKind::Text)
+        .write(|author| insert(author, None, None, "lo"))
+        .0;
+    let hi = base
+        .fork(0xee)
+        .write(|author| {
+            insert(author, None, None, "hi");
+            insert(author, None, Some(&scalars[2_500]), "mid");
+            let gap: Vec<_> = scalars[2_490..2_500].iter().rev().copied().collect();
+            author.text_retract(None, &gap).expect("retract");
+        })
+        .0;
+    let mut hidden = base.fork(0xbb);
+    let (placed, inserted) =
+        hidden.write(|author| insert(author, None, Some(&scalars[2_500]), "hidden"));
+    let (retracted, ()) = hidden.write(|author| {
+        author
+            .text_retract(None, &inserted.scalars)
+            .expect("retract");
+    });
+    let units = [dense, vec![lo], vec![hi], vec![placed], vec![retracted]];
     let mut relabelled = 0;
     let mut rendered = None;
-    let mut order = (0..groups.len()).collect::<Vec<_>>();
+    let mut order = (0..units.len()).collect::<Vec<_>>();
     let mut visit = |order: &[usize]| {
         let mut doc = Doc::new();
         for index in order {
-            doc.engine.deliver(&groups[*index]).expect("group delivers");
+            for group in &units[*index] {
+                doc.writer.engine.deliver(group).expect("group delivers");
+            }
         }
         relabelled += doc.state().work().take().schedule;
-        let observed = doc.engine.observe();
+        let observed = doc.writer.engine.observe();
         match &rendered {
             None => rendered = Some(observed),
             Some(first) => assert_eq!(&observed, first, "delivery {order:?}"),
@@ -241,7 +226,7 @@ fn concurrent_insertions_converge_across_relabel_windows() {
     };
     permute(&mut order, 0, &mut visit);
     assert!(relabelled > 0, "the dense gap never relabelled");
-    let text = rendered.expect("a delivery")["text"]["text"]
+    let text = rendered.expect("a delivery")[""]["text"]
         .as_str()
         .expect("text")
         .to_owned();

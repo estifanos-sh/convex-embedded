@@ -1,6 +1,6 @@
-//! One container of the field, addressed by its fixture name.
+//! One container of the field, addressed by its name.
 
-use super::{ContainerActivity, ContainerKind, Engine, EngineError};
+use super::{ContainerActivity, ContainerKind, Engine};
 use crate::ContainerId;
 
 /// `engine.container(id).activity()`: a root or created container's kind, activity, and identity.
@@ -29,11 +29,11 @@ impl Container<'_> {
     }
 
     /// The wire identity of a created container.
-    pub fn identity(&self) -> Result<ContainerId, EngineError> {
+    #[must_use]
+    pub fn identity(&self) -> Option<ContainerId> {
         self.engine
             .creates
             .get(self.id)
-            .and_then(|record| record.identity)
-            .ok_or_else(|| EngineError::MissingProductionIdentity(self.id.to_owned()))
+            .map(|record| record.identity)
     }
 }

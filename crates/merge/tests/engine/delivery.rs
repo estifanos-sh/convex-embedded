@@ -1,23 +1,12 @@
-use crate::protocol::{CanonicalValue, Container, ContainerKind, ContainerOwner, Group, Operation};
-use merge::{engine::ContainerActivity, Engine};
+use crate::{history, replica::Replica};
+use hegel::{Hegel, TestCase};
+use merge::{
+    engine::ContainerActivity,
+    protocol::{CanonicalValue, Container, ContainerKind, Group, Operation},
+    token::PositionKind,
+    Author, Engine,
+};
 use serde_json::json;
-
-fn counter(id: &str, delta: &str) -> Group {
-    Group {
-        lineage: [0; 32],
-        id: id.to_owned(),
-        actor_id: "alice".to_owned(),
-        counter: "1".to_owned(),
-        dependency_group_ids: Vec::new(),
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations: vec![Operation::CountAdd {
-            id: format!("{id}:0"),
-            container_id: "cnt".to_owned(),
-            delta: delta.to_owned(),
-        }],
-    }
-}
 
 /// The engine has to be able to live wherever the store puts it, and a reference count that
 /// pins it to one thread is the kind of thing only a compile-time check catches.
@@ -27,21 +16,27 @@ fn the_engine_can_cross_a_thread_boundary() {
     assert_send::<Engine>();
 }
 
+fn field(kind: ContainerKind) -> Engine {
+    Engine::new(&[Container {
+        id: String::new(),
+        kind,
+    }])
+    .expect("engine opens")
+}
+
 /// A transport may hand the same group over twice. Counting it twice would be a silent
 /// divergence rather than a failure, so it is pinned.
 #[test]
 fn redelivering_a_group_changes_nothing() {
-    let containers = vec![Container {
-        id: "cnt".to_owned(),
-        kind: ContainerKind::Count,
-    }];
-    let group = counter("alice:1", "5");
-    let mut engine = Engine::new(&containers).expect("engine opens");
+    let (group, ()) = Replica::new(0xaa, ContainerKind::Count).write(|author| {
+        author.count_add(None, "5").expect("add");
+    });
+    let mut engine = field(ContainerKind::Count);
     engine.deliver(&group).expect("first delivery");
     engine.deliver(&group).expect("second delivery");
     assert_eq!(
         engine.observe(),
-        json!({ "cnt": { "kind": "count", "value": "5" } })
+        json!({ "": { "kind": "count", "value": "5" } })
     );
 }
 
@@ -72,40 +67,35 @@ fn an_untouched_root_still_reads_as_its_empty_value() {
 /// waits and then lands.
 #[test]
 fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
-    let containers = vec![Container {
-        id: "reg".to_owned(),
-        kind: ContainerKind::Cell,
-    }];
-    let assign = |id: &str, counter: &str, value: &str, dependencies: Vec<String>| Group {
-        lineage: [0; 32],
-        id: id.to_owned(),
-        actor_id: "alice".to_owned(),
-        counter: counter.to_owned(),
-        dependency_group_ids: dependencies,
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations: vec![Operation::CellAssign {
-            id: format!("{id}:0"),
-            container_id: "reg".to_owned(),
-            value: CanonicalValue::String {
-                value: value.to_owned(),
-            },
-        }],
+    let mut writer = Replica::new(0xaa, ContainerKind::Cell);
+    let mut assign = |value: &str| {
+        writer
+            .write(|author| {
+                author
+                    .cell_assign(
+                        None,
+                        CanonicalValue::String {
+                            value: value.to_owned(),
+                        },
+                    )
+                    .expect("assign");
+            })
+            .0
     };
-    let first = assign("alice:1", "1", "first", Vec::new());
-    let second = assign("alice:2", "2", "second", vec!["alice:1".to_owned()]);
-    let mut engine = Engine::new(&containers).expect("engine opens");
+    let first = assign("first");
+    let second = assign("second");
+    let mut engine = field(ContainerKind::Cell);
     engine.deliver(&second).expect("held");
     assert_eq!(
         engine.observe(),
-        json!({ "reg": { "kind": "cell", "assigned": false } }),
+        json!({ "": { "kind": "cell", "assigned": false } }),
         "a group whose dependency is absent contributes nothing"
     );
     engine.deliver(&first).expect("released");
     assert_eq!(
         engine.observe(),
         json!({
-            "reg": {
+            "": {
                 "kind": "cell",
                 "assigned": true,
                 "value": { "type": "string", "value": "second" }
@@ -114,305 +104,144 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
     );
 }
 
-fn group(id: &str, counter: &str, dependencies: Vec<String>, operations: Vec<Operation>) -> Group {
-    Group {
-        lineage: [0; 32],
-        id: id.to_owned(),
-        actor_id: "alice".to_owned(),
-        counter: counter.to_owned(),
-        dependency_group_ids: dependencies,
-        context_root: None,
-        witness: merge::witness::Witness::default(),
-        operations,
-    }
+/// One group creating a map and publishing it by the placement `place` writes: the placement's
+/// identity, its name, and the map's name.
+fn placed<T>(
+    writer: &mut Replica,
+    place: impl FnOnce(&mut Author, CanonicalValue) -> T,
+) -> (T, String, String) {
+    let (group, placed) = writer.write(|author| {
+        let map = author.container_create(ContainerKind::Map).expect("a map");
+        let value = author.container_value(&map).expect("its value");
+        place(author, value)
+    });
+    (
+        placed,
+        group.operations[1].id().to_owned(),
+        group.operations[0].id().to_owned(),
+    )
 }
 
-fn container_value(id: &str) -> CanonicalValue {
-    CanonicalValue::Container {
-        container_id: id.to_owned(),
-        kind: ContainerKind::Map,
+/// Every node the tree renders, by name.
+fn rendered_nodes(engine: &Engine) -> Vec<String> {
+    let view = engine.materialized().tree_read("").expect("the root tree");
+    let mut nodes = Vec::new();
+    let mut parents = vec![None];
+    while let Some(parent) = parents.pop() {
+        for entry in view.list(parent.as_deref(), 0) {
+            nodes.push(entry.node_id.clone());
+            parents.push(Some(entry.node_id.clone()));
+        }
     }
-}
-
-fn owned_map(container_id: &str, owner: &str) -> Operation {
-    Operation::ContainerCreate {
-        id: container_id.to_owned(),
-        kind: ContainerKind::Map,
-        owner: ContainerOwner {
-            operation_id: owner.to_owned(),
-            path: Vec::new(),
-        },
-    }
+    nodes
 }
 
 /// A retracted node's value container goes dormant with it, and the insert that carried the value
 /// stops rendering; the gap the node opened is still an anchor for the sibling placed after it.
 #[test]
 fn retracting_a_container_valued_node_keeps_the_sibling_placed_after_it() {
-    let roots = vec![Container {
-        id: "tree".to_owned(),
-        kind: ContainerKind::Tree,
-    }];
-    let insert = |group_id: &str, counter: &str, dependencies: Vec<String>, after: Option<&str>| {
-        let map = format!("{group_id}:0");
-        group(
-            group_id,
-            counter,
-            dependencies,
-            vec![
-                owned_map(&map, &format!("{group_id}:1")),
-                Operation::TreeInsert {
-                    id: format!("{group_id}:1"),
-                    container_id: "tree".to_owned(),
-                    node_id: format!("{group_id}:node"),
-                    parent_node_id: None,
-                    after_position_id: after.map(str::to_owned),
-                    value: container_value(&map),
-                },
-            ],
-        )
-    };
-    let one = insert("alice:1", "1", Vec::new(), None);
-    let two = insert("alice:2", "2", vec![one.id.clone()], Some("alice:1:1"));
-    let three = insert("alice:3", "3", vec![two.id.clone()], Some("alice:2:1"));
-    let retract = group(
-        "alice:4",
-        "4",
-        vec![three.id.clone()],
-        vec![Operation::TreeRetract {
-            id: "alice:4:0".to_owned(),
-            container_id: "tree".to_owned(),
-            node_id: "alice:2:node".to_owned(),
-        }],
-    );
-    let mut engine = Engine::new(&roots).expect("engine opens");
-    for group in [&one, &two, &three] {
-        engine.deliver(group).expect("group delivers");
-    }
-    assert_eq!(
-        engine
-            .materialized()
-            .tree("tree")
-            .expect("tree is active")
-            .len(),
-        3
-    );
-    engine.deliver(&retract).expect("retract delivers");
-    let nodes: Vec<String> = engine
-        .materialized()
-        .tree("tree")
-        .expect("tree is active")
-        .into_iter()
-        .map(|entry| entry.node_id)
+    let mut writer = Replica::new(0xaa, ContainerKind::Tree);
+    let nodes: Vec<_> = (0..3)
+        .map(|_| {
+            placed(&mut writer, |author, value| {
+                let end = author
+                    .position_end(None, None, PositionKind::Tree)
+                    .expect("the end");
+                author.tree_insert_at(None, &end, value).expect("a node")
+            })
+        })
         .collect();
-    assert_eq!(nodes, vec!["alice:1:node", "alice:3:node"]);
+    assert_eq!(rendered_nodes(&writer.engine).len(), 3);
+    writer.write(|author| {
+        author.tree_retract(None, &nodes[1].0).expect("retract");
+    });
     assert_eq!(
-        engine.container("alice:2:0").activity(),
+        rendered_nodes(&writer.engine),
+        vec![nodes[0].1.clone(), nodes[2].1.clone()]
+    );
+    assert_eq!(
+        writer.engine.container(&nodes[1].2).activity(),
         Some(ContainerActivity::Dormant)
     );
 }
 
 #[test]
 fn retracting_a_container_valued_element_keeps_the_element_placed_after_it() {
-    let roots = vec![Container {
-        id: "seq".to_owned(),
-        kind: ContainerKind::Sequence,
-    }];
-    let insert = |group_id: &str, counter: &str, dependencies: Vec<String>, after: Option<&str>| {
-        let map = format!("{group_id}:0");
-        group(
-            group_id,
-            counter,
-            dependencies,
-            vec![
-                owned_map(&map, &format!("{group_id}:1")),
-                Operation::SequenceInsert {
-                    id: format!("{group_id}:1"),
-                    container_id: "seq".to_owned(),
-                    element_id: format!("{group_id}:element"),
-                    after_position_id: after.map(str::to_owned),
-                    value: container_value(&map),
-                },
-            ],
-        )
-    };
-    let one = insert("alice:1", "1", Vec::new(), None);
-    let two = insert("alice:2", "2", vec![one.id.clone()], Some("alice:1:1"));
-    let three = insert("alice:3", "3", vec![two.id.clone()], Some("alice:2:1"));
-    let retract = group(
-        "alice:4",
-        "4",
-        vec![three.id.clone()],
-        vec![Operation::SequenceRetract {
-            id: "alice:4:0".to_owned(),
-            container_id: "seq".to_owned(),
-            element_id: "alice:2:element".to_owned(),
-        }],
-    );
-    let mut engine = Engine::new(&roots).expect("engine opens");
-    for group in [&one, &two, &three] {
-        engine.deliver(group).expect("group delivers");
-    }
-    assert_eq!(
-        engine
-            .materialized()
-            .sequence("seq")
-            .expect("sequence is active")
-            .len(),
-        3
-    );
-    engine.deliver(&retract).expect("retract delivers");
-    let elements: Vec<String> = engine
-        .materialized()
-        .sequence("seq")
-        .expect("sequence is active")
-        .into_iter()
-        .map(|entry| entry.element_id)
+    let mut writer = Replica::new(0xaa, ContainerKind::Sequence);
+    let elements: Vec<_> = (0..3)
+        .map(|_| {
+            placed(&mut writer, |author, value| {
+                let end = author
+                    .position_end(None, None, PositionKind::Sequence)
+                    .expect("the end");
+                author
+                    .sequence_insert_at(None, &end, value)
+                    .expect("an element")
+            })
+        })
         .collect();
-    assert_eq!(elements, vec!["alice:1:element", "alice:3:element"]);
+    let rendered = |engine: &Engine| -> Vec<String> {
+        let (_, entries) = engine
+            .materialized()
+            .sequence_page("", 0, usize::MAX)
+            .expect("sequence is active");
+        entries.into_iter().map(|entry| entry.element_id).collect()
+    };
+    assert_eq!(rendered(&writer.engine).len(), 3);
+    writer.write(|author| {
+        author
+            .sequence_retract(None, &elements[1].0)
+            .expect("retract");
+    });
+    assert_eq!(
+        rendered(&writer.engine),
+        vec![elements[0].1.clone(), elements[2].1.clone()]
+    );
 }
 
-/// A deterministic generator, so a failing history is named by its seed and replays exactly.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, bound: usize) -> usize {
-        assert!(bound > 0, "an empty range has nothing to choose");
-        usize::try_from(self.next() % u64::try_from(bound).expect("bound fits"))
-            .expect("below bound")
-    }
-}
-
-/// Activation follows a tree's nodes as they are inserted, moved and retracted:
-/// what it says about each node's container must be what the rendered tree says about the node,
-/// under every one of those operations and in every order the deliveries land.
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one generator drives every tree operation the comparison has to cover"
-)]
-fn activation_agrees_with_the_rendered_tree_under_random_editing() {
-    let mut rng = Rng(0x5eed_1234_abcd);
-    let roots = vec![Container {
-        id: "tree".to_owned(),
-        kind: ContainerKind::Tree,
-    }];
-    for round in 0..60 {
-        let mut engine = Engine::new(&roots).expect("engine opens");
-        let mut groups: Vec<Group> = Vec::new();
-        let mut nodes: Vec<(String, String)> = Vec::new();
-        let mut placements: Vec<(String, Option<String>)> = Vec::new();
-        let actors = ["alice", "bob"];
-        let mut counters = [0_u64, 0_u64];
-        for step in 0..60 {
-            let actor = rng.below(2);
-            counters[actor] += 1;
-            let group_id = format!("{}:{}", actors[actor], counters[actor]);
-            let dependencies: Vec<String> = groups
-                .iter()
-                .rev()
-                .take(rng.below(3))
-                .map(|group| group.id.clone())
-                .collect();
-            let parent = if nodes.is_empty() || rng.below(3) == 0 {
-                None
-            } else {
-                Some(nodes[rng.below(nodes.len())].0.clone())
-            };
-            // An anchor is a gap under the placement's own parent; once in a while one is not,
-            // which authoring refuses and rendering ignores.
-            let under: Vec<&(String, Option<String>)> = placements
-                .iter()
-                .filter(|(_, placed_under)| *placed_under == parent || rng.below(12) == 0)
-                .collect();
-            let anchor = if under.is_empty() || rng.below(3) == 0 {
-                None
-            } else {
-                Some(under[rng.below(under.len())].0.clone())
-            };
-            let choice = rng.below(10);
-            let operations = if choice < 5 || nodes.is_empty() {
-                let map = format!("{group_id}:0");
-                let insert = format!("{group_id}:1");
-                nodes.push((insert.clone(), map.clone()));
-                placements.push((insert.clone(), parent.clone()));
-                vec![
-                    owned_map(&map, &insert),
-                    Operation::TreeInsert {
-                        id: insert.clone(),
-                        container_id: "tree".to_owned(),
-                        node_id: insert,
-                        parent_node_id: parent,
-                        after_position_id: anchor,
-                        value: container_value(&map),
+/// The container each root-tree node publishes, by the node's name.
+fn published(groups: &[Group]) -> Vec<(String, String)> {
+    groups
+        .iter()
+        .flat_map(|group| &group.operations)
+        .filter_map(|operation| match operation {
+            Operation::TreeInsert {
+                node_id,
+                container_id,
+                value:
+                    CanonicalValue::Container {
+                        container_id: published,
+                        ..
                     },
-                ]
-            } else if choice < 7 {
-                let (node, _) = nodes[rng.below(nodes.len())].clone();
-                let id = format!("{group_id}:0");
-                placements.push((id.clone(), parent.clone()));
-                vec![Operation::TreeMove {
-                    id,
-                    container_id: "tree".to_owned(),
-                    node_id: node,
-                    parent_node_id: parent,
-                    after_position_id: anchor,
-                }]
-            } else {
-                let (node, _) = nodes[rng.below(nodes.len())].clone();
-                vec![Operation::TreeRetract {
-                    id: format!("{group_id}:0"),
-                    container_id: "tree".to_owned(),
-                    node_id: node,
-                }]
-            };
-            let mut group = group(
-                &group_id,
-                &counters[actor].to_string(),
-                dependencies,
-                operations,
-            );
-            group.actor_id = actors[actor].to_owned();
-            engine.deliver(&group).expect("group delivers");
-            groups.push(group);
-            let rendered: merge::hash::HashSet<String> = engine
-                .materialized()
-                .tree("tree")
-                .unwrap_or_default()
-                .into_iter()
-                .map(|entry| entry.node_id)
-                .collect();
-            for (node, map) in &nodes {
-                let expected = if rendered.contains(node) {
-                    Some(ContainerActivity::Active)
-                } else {
-                    Some(ContainerActivity::Dormant)
-                };
-                let actual = engine.container(map).activity();
-                assert!(
-                    actual == expected
-                        || (actual.is_none() && expected == Some(ContainerActivity::Dormant)),
-                    "round {round} step {step}: node {node} rendered={} but its map is {actual:?}\n{}",
-                    rendered.contains(node),
-                    groups
-                        .iter()
-                        .map(|group| format!(
-                            "{} deps={:?} {:?}",
-                            group.id,
-                            group.dependency_group_ids,
-                            group.operations
-                        ))
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                ..
+            } if container_id.is_empty() => Some((node_id.clone(), published.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Activation follows a tree's nodes as they are inserted, moved and retracted: at every prefix of
+/// a drawn history, what it says about the container a root-tree node publishes is what the
+/// rendered tree says about the node.
+#[test]
+fn activation_agrees_with_the_rendered_tree_at_every_prefix_of_a_drawn_history() {
+    Hegel::new(|tc: TestCase| {
+        let groups = history::groups(&tc, ContainerKind::Tree);
+        let mut engine = field(ContainerKind::Tree);
+        for (at, group) in groups.iter().enumerate() {
+            engine.deliver(group).expect("a group delivers");
+            let rendered = rendered_nodes(&engine);
+            for (node, container) in published(&groups[..=at]) {
+                let shown = rendered.contains(&node);
+                let activity = engine.container(&container).activity();
+                assert_eq!(
+                    activity == Some(ContainerActivity::Active),
+                    shown,
+                    "group {at}: node {node} rendered={shown} but its container is {activity:?}"
                 );
             }
         }
-    }
+    })
+    .settings(history::settings(200))
+    .run();
 }

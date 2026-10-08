@@ -1,12 +1,11 @@
 use std::hint::black_box;
 
-use merge::protocol::{
-    CanonicalValue, Container, ContainerKind, Group, MarkBoundaryAffinity, Operation,
-    TextMarkAffinity,
-};
-use merge::Engine;
+use merge::protocol::MarkBoundaryAffinity;
 
-use crate::HEAP;
+use crate::{
+    document::{covered, Doc},
+    HEAP,
+};
 
 fn measure(run: impl FnOnce()) -> (usize, usize) {
     let usage = HEAP.measure(run).0;
@@ -16,91 +15,14 @@ fn measure(run: impl FnOnce()) -> (usize, usize) {
     )
 }
 
-struct Doc {
-    engine: Engine,
-    counter: u64,
-}
-
-impl Doc {
-    fn push(&mut self, operation: impl FnOnce(String) -> Operation) -> String {
-        self.counter += 1;
-        let id = format!("actor:{}", self.counter);
-        self.engine
-            .deliver(&Group {
-                lineage: [0; 32],
-                id: id.clone(),
-                actor_id: "actor".to_owned(),
-                counter: self.counter.to_string(),
-                dependency_group_ids: (self.counter > 1)
-                    .then(|| format!("actor:{}", self.counter - 1))
-                    .into_iter()
-                    .collect(),
-                context_root: None,
-                witness: merge::witness::Witness::default(),
-                operations: vec![operation(format!("{id}:0"))],
-            })
-            .unwrap();
-        format!("{id}:0")
-    }
-
-    fn insert(&mut self, after: String, text: String) -> String {
-        self.push(|id| Operation::TextInsert {
-            id,
-            container_id: "text".to_owned(),
-            after_scalar_id: Some(after),
-            text,
-        })
-    }
-}
-
 /// `A`, `size` scalars in insertions of 64, then `B`, under `marks` marks over `A` and `B`
 /// written before the interior, so each of them covers every interior scalar.
 fn document(size: usize, marks: usize, hidden: bool) -> Doc {
-    let mut doc = Doc {
-        engine: Engine::new(&[Container {
-            id: "text".to_owned(),
-            kind: ContainerKind::Text,
-        }])
-        .unwrap(),
-        counter: 0,
-    };
-    let ends = doc.push(|id| Operation::TextInsert {
-        id,
-        container_id: "text".to_owned(),
-        after_scalar_id: None,
-        text: "AB".to_owned(),
-    });
-    for mark in 0..marks {
-        doc.push(|id| Operation::TextMarkAssign {
-            id,
-            container_id: "text".to_owned(),
-            scalar_ids: vec![format!("{ends}/0"), format!("{ends}/1")],
-            key: format!("k{}", mark % 4),
-            value: CanonicalValue::Boolean { value: true },
-            affinity: Some(TextMarkAffinity {
-                start: MarkBoundaryAffinity::Fixed,
-                end: MarkBoundaryAffinity::Fixed,
-            }),
-        });
-    }
-    let mut after = format!("{ends}/0");
-    let mut interior = Vec::new();
-    for _ in 0..size / 64 {
-        let insert = doc.insert(after, "x".repeat(64));
-        interior.extend((0..64).map(|offset| format!("{insert}/{offset}")));
-        after = format!("{insert}/63");
-    }
+    let (mut doc, interior) = covered(size, 64, marks);
     if hidden {
         let middle = interior.len() / 2;
-        let mut retracted = interior[..middle].to_vec();
-        retracted.extend_from_slice(&interior[middle + 64..]);
-        for scalars in retracted.chunks(4_096) {
-            doc.push(|id| Operation::TextRetract {
-                id,
-                container_id: "text".to_owned(),
-                scalar_ids: scalars.to_vec(),
-            });
-        }
+        doc.retract(&interior[..middle]);
+        doc.retract(&interior[middle + 64..]);
     }
     doc
 }
@@ -108,9 +30,10 @@ fn document(size: usize, marks: usize, hidden: bool) -> Doc {
 fn page(doc: &Doc, start: usize, take: usize) -> (usize, usize) {
     measure(|| {
         let page = doc
+            .writer
             .engine
             .materialized()
-            .text_scalars("text", start)
+            .text_scalars("", start)
             .unwrap()
             .take(take)
             .collect::<Vec<_>>();
@@ -155,4 +78,29 @@ fn marked_page_allocations_follow_the_page_not_the_text() {
             warm.0
         );
     }
+}
+
+/// Scalars a 64-scalar marked page steps over from the middle of one `size`-scalar insertion
+/// under four marks each naming every scalar.
+fn page_steps(size: usize) -> usize {
+    let mut doc = Doc::new();
+    // One insertion, so a page entered at its middle has to reach its start inside it.
+    let scalars = doc.insert(None, &"p".repeat(size));
+    for mark in 0..4 {
+        doc.mark(&scalars, &format!("m{mark}"), MarkBoundaryAffinity::Fixed);
+    }
+    let state = doc.state();
+    state.work().take();
+    assert_eq!(state.marked(size / 2).take(64).count(), 64);
+    state.work().take().visits
+}
+
+#[test]
+fn a_marked_page_steps_over_its_own_scalars_only() {
+    let small = page_steps(2_000);
+    let large = page_steps(30_000);
+    assert!(
+        large <= 2 * small,
+        "{large} steps at 30k scalars vs {small} at 2k"
+    );
 }

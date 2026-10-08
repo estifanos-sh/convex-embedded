@@ -226,19 +226,17 @@ impl TreeState {
                 .unwrap_or(topology.inserts[node]);
             entries.push(MaterializedTreeEntry {
                 node_id: node.to_owned(),
-                production_node_id: topology.inserts[node]
-                    .production_id()
-                    .map(crate::NodeId::from_operation),
+                production_node_id: crate::NodeId::from_operation(
+                    topology.inserts[node].production_id(),
+                ),
                 parent_node_id: parent.map(str::to_owned),
-                production_parent_node_id: parent.and_then(|parent| {
-                    topology.inserts[parent]
-                        .production_id()
-                        .map(crate::NodeId::from_operation)
+                production_parent_node_id: parent.map(|parent| {
+                    crate::NodeId::from_operation(topology.inserts[parent].production_id())
                 }),
                 position_id: placement.id().to_owned(),
-                production_position_id: placement
-                    .production_id()
-                    .map(crate::PositionId::from_operation),
+                production_position_id: crate::PositionId::from_operation(
+                    placement.production_id(),
+                ),
                 value: value.clone(),
             });
         }

@@ -9,6 +9,8 @@ mod engine;
 mod forest;
 #[path = "bench/order.rs"]
 mod order;
+#[path = "support/replica.rs"]
+mod replica;
 #[path = "support/sequence.rs"]
 mod sequence;
 #[path = "bench/text.rs"]

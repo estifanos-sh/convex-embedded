@@ -4,8 +4,6 @@ static HEAP: testkit::Heap = testkit::Heap::new();
 #[cfg(feature = "testkit")]
 #[path = "support/history.rs"]
 mod history;
-#[path = "support/protocol.rs"]
-mod protocol;
 
 #[path = "codec/bytes.rs"]
 mod bytes;

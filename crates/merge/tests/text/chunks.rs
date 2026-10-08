@@ -74,8 +74,8 @@ fn deliver(
                 lineage: [0; 32],
                 actor: [actor; 16],
                 counter,
-                context_root: author.context_root().expect("root"),
-                witness: author.context_witness(&[actor; 16]).expect("witness"),
+                context_root: author.context_root(),
+                witness: author.context_witness(&[actor; 16]),
             },
             &[operation],
         )

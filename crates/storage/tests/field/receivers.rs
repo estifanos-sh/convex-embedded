@@ -313,8 +313,8 @@ fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
                 lineage: [0; 32],
                 actor: [actor; 16],
                 counter: 0,
-                context_root: engine.context_root().expect("root"),
-                witness: engine.context_witness(&[actor; 16]).expect("leaves"),
+                context_root: engine.context_root(),
+                witness: engine.context_witness(&[actor; 16]),
             },
             operations,
         )

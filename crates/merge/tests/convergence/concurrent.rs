@@ -81,8 +81,7 @@ fn authored(actor: [u8; 16], counter: u64, seen: &[ActorClockLeaf], operation: O
         id,
         actor_id: actor_id(actor),
         counter: counter.to_string(),
-        dependency_group_ids: Vec::new(),
-        context_root: Some(root(seen)),
+        context_root: root(seen),
         witness: merge::witness::Witness::full(seen),
         operations: vec![operation],
     }
@@ -187,7 +186,7 @@ fn concurrent_tail_deletes_and_appends_merge_the_same_in_every_delivery_order() 
 fn a_missing_leaf_does_not_bypass_a_wrong_context_digest() {
     let a = group(A, 0, None, "A", &[]);
     let mut b = group(B, 0, None, "B", &[leaf(A, 0, 1)]);
-    b.context_root.as_mut().unwrap()[0] ^= 1;
+    b.context_root[0] ^= 1;
     assert_eq!(materialize(&[&a, &b]), "A");
     assert_eq!(materialize(&[&b, &a]), "A");
 }
@@ -251,7 +250,7 @@ fn admitting_work_does_not_revisit_irreparable_contexts() {
         }])
         .unwrap();
         let mut invalid = group(A, 0, None, "?", &[]);
-        invalid.context_root.as_mut().unwrap()[0] ^= 1;
+        invalid.context_root[0] ^= 1;
         for counter in 0..rejected {
             invalid.id = format!("{}:{counter}", actor_id(A));
             invalid.counter = counter.to_string();

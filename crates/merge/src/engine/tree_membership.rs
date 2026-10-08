@@ -287,10 +287,8 @@ impl Membership {
             } => {
                 let node = self.node(node_id);
                 self.records[node].insert = Some(op.clone());
-                if let Some(production) = op.production_id() {
-                    self.production
-                        .insert(crate::NodeId::from_operation(production), node);
-                }
+                self.production
+                    .insert(crate::NodeId::from_operation(op.production_id()), node);
                 let parent = self.under(parent_node_id.as_deref());
                 self.records[node]
                     .candidates
@@ -983,16 +981,13 @@ impl Membership {
         };
         MaterializedTreeEntry {
             node_id: record.id.to_string(),
-            production_node_id: insert.production_id().map(crate::NodeId::from_operation),
+            production_node_id: crate::NodeId::from_operation(insert.production_id()),
             parent_node_id: parent.map(|parent| parent.id.to_string()),
             production_parent_node_id: parent
                 .and_then(|parent| parent.insert.as_ref())
-                .and_then(OpRef::production_id)
-                .map(crate::NodeId::from_operation),
+                .map(|insert| crate::NodeId::from_operation(insert.production_id())),
             position_id: placement.id().to_owned(),
-            production_position_id: placement
-                .production_id()
-                .map(crate::PositionId::from_operation),
+            production_position_id: crate::PositionId::from_operation(placement.production_id()),
             value: value.clone(),
         }
     }

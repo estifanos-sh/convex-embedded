@@ -41,8 +41,8 @@ impl Sequence {
             lineage: [0; 32],
             actor: [0x55; 16],
             counter: self.counter,
-            context_root: self.engine.context_root().unwrap(),
-            witness: self.engine.context_witness(&[0x55; 16]).unwrap(),
+            context_root: self.engine.context_root(),
+            witness: self.engine.context_witness(&[0x55; 16]),
         };
         self.counter += 1;
         self.deliver(&header, operations)
@@ -192,14 +192,14 @@ pub(crate) fn fork(size: usize) -> Sequence {
     let anchor = merge::raw_position(&sequence.placements[0]).unwrap();
     let batches = (0..size).collect::<Vec<_>>();
     for (round, groups) in batches.chunks(FORK * WRITERS).enumerate() {
-        let context_root = sequence.engine.context_root().unwrap();
+        let context_root = sequence.engine.context_root();
         let writers = groups
             .chunks(FORK)
             .enumerate()
             .map(|(writer, _)| {
                 let mut actor = [0x10; 16];
                 actor[8..].copy_from_slice(&u64::try_from(writer + 1).unwrap().to_be_bytes());
-                (actor, sequence.engine.context_witness(&actor).unwrap())
+                (actor, sequence.engine.context_witness(&actor))
             })
             .collect::<Vec<_>>();
         for ((actor, witness), batch) in writers.into_iter().zip(groups.chunks(FORK)) {

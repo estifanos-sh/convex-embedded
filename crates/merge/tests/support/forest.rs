@@ -19,14 +19,9 @@ pub(crate) fn op_at(index: usize, height: usize, actor: u8, operation: Operation
     OpRef {
         group: Arc::new(GroupRecord {
             id: Arc::from(format!("group:{counter}")),
-            actor: Arc::from(format!("{actor:02x}").repeat(16)),
-            counter: Arc::from(counter.to_string()),
-            actor_key: None,
-            counter_number: None,
-            identity: Some(merge::GroupId::from_parts(identity, counter as u64)),
+            identity: merge::GroupId::from_parts(identity, counter as u64),
             height,
             sequence: index,
-            dependencies: Vec::new(),
             operations: vec![operation],
             closure: Closure::Prefix,
         }),

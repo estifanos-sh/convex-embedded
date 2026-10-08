@@ -1,8 +1,8 @@
 //! Law: a write to a container re-examines the children whose owners it moved, never every child
 //! the container holds. The gate counts children activation examined; wall time is not asserted.
 
-use crate::protocol::{CanonicalValue, Container, ContainerKind, ContainerOwner, Group, Operation};
 use merge::engine::Engine;
+use merge::protocol::{CanonicalValue, Container, ContainerKind, ContainerOwner, Group, Operation};
 
 struct Writer {
     actor: [u8; 16],
@@ -18,9 +18,8 @@ impl Writer {
             id: id.clone(),
             actor_id: merge::bytes::hex(&self.actor),
             counter: (self.counter - 1).to_string(),
-            dependency_group_ids: Vec::new(),
             context_root: engine.context_root(),
-            witness: engine.context_witness(&self.actor).unwrap_or_default(),
+            witness: engine.context_witness(&self.actor),
             operations: operations(&id),
         }
     }

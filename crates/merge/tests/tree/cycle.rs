@@ -71,8 +71,11 @@ fn agree(state: &TreeState, nodes: &[String], placements: &[(Option<String>, Str
         );
     }
     for entry in derived.entries() {
-        let node = entry.production_node_id.unwrap();
-        assert_eq!(view.get(&node).as_deref(), Some(entry), "{at}");
+        assert_eq!(
+            view.get(&entry.production_node_id).as_deref(),
+            Some(entry),
+            "{at}"
+        );
     }
 }
 
