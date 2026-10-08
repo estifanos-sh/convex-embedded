@@ -571,7 +571,7 @@ def test_the_keyboard_sets_a_flag_and_runs_the_bench() -> None:
 
 def test_the_keyboard_toggles_changed_picks_steps_and_runs_validate() -> None:
     steps = ("down", "down", "space", *["down"] * 6, "space", "enter")
-    keys = (*_open("validate"), "down", "y", "down", "down", "down", "enter", *steps, "ctrl+r")
+    keys = (*_open("validate"), "down", "y", "down", "down", "enter", *steps, "ctrl+r")
     assert len(keys) <= LONG
     assert _walk(keys) == (
         [["validate", "--changed", "--only", "contract", "--only", "clippy"]],

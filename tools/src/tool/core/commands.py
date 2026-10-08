@@ -70,9 +70,6 @@ class Commands:
         },
     )
 
-    # The exit status of a command line the parser refused.
-    USAGE = 2
-
     def run(self, argv: list[str], screen: Screen | None = None) -> int:
         """Parse `argv`, run the command it names on `screen`, and return its exit status.
 

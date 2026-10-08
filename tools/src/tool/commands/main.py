@@ -14,11 +14,11 @@ if TYPE_CHECKING:
 
 
 class Main(Command):
-    """`tool main`: the slow suites against main's head, bisecting failures from the last green."""
+    """`tool main`: every test step against main's head, bisecting failures from the last green."""
 
     name = "main"
     reads = False
-    summary = "Certify main's head with the slow suites; bisect failures."
+    summary = "Certify main's head with every test step; bisect failures."
     panel = "Integrate"
     examples = (
         ("tool main", "main's head against private local backends"),
@@ -26,9 +26,11 @@ class Main(Command):
     )
     # The scratch workspace main's head is built and tested in; main itself never moves.
     CHECKOUT = "main"
-    # What a landing leaves to main: everything hosted, in a browser or counted at certification
-    # size, and the packaged builds' own checks.
-    SLOW = frozenset({"remote", "demo", *Validate.BROWSER, "cost", "smoke", "expo-export"})
+    # A landing runs no test, so main runs them all: the Rust tests, every vitest lane, the demo,
+    # the browser projects, and the packaged builds' own checks.
+    STEPS = frozenset(
+        {"rust", *Validate.LANES, "demo", *Validate.BROWSER, "smoke", "expo-export"},
+    )
 
     @Command.line
     def run(
@@ -42,14 +44,14 @@ class Main(Command):
             ),
         ] = False,
     ) -> None:
-        """Run the slow suites at main's head; on failure bisect each failing step from green."""
+        """Run every test step at main's head; on failure bisect each failing step from green."""
         head = self.one("main", "commit_id")
         checkout, shell = Checkout(self.workspace, self.shell, self.output).at(self.CHECKOUT, head)
         # Certifying main is landing work: its steps take the budget's landing slots ahead of lanes.
         shell = shell.with_env({LANDING: "1"})
         out = self.workspace.scratch / "main" / head[:12]
         report = Validate(checkout, shell, self.output).hosted(
-            set(self.SLOW),
+            set(self.STEPS),
             "main",
             head[:12],
             out,
@@ -80,7 +82,7 @@ class Main(Command):
 
     @property
     def green(self) -> Path:
-        """Where the last main every slow suite passed at is recorded."""
+        """Where the last main every test step passed at is recorded."""
         return self.workspace.scratch / "main/green"
 
     def one(self, revset: str, field: str) -> str:

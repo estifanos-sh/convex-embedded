@@ -14,7 +14,6 @@ from tool.tui.event import Event
 from tool.tui.feed import Feed
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from multiprocessing.connection import Connection
     from multiprocessing.process import BaseProcess
 
@@ -42,7 +41,6 @@ class Job:
         self.ended: float | None = None
         self.code: int | None = None
         self.cancelled = False
-        self.listeners: list[Callable[[Job, Event], None]] = []
         self.lock = threading.Lock()
         self.process: BaseProcess | None = None
 
@@ -57,11 +55,6 @@ class Job:
     @property
     def ok(self) -> bool:
         return self.code == 0
-
-    def subscribe(self, listener: Callable[[Job, Event], None]) -> None:
-        """Call `listener` from the reader thread with each event from now on."""
-        with self.lock:
-            self.listeners.append(listener)
 
     @staticmethod
     def prepare() -> None:
@@ -96,7 +89,7 @@ class Job:
             self.take(Event("exit", code=self.LOST))
 
     def take(self, event: Event) -> None:
-        """Record one event and pass it on; the exit event ends the job."""
+        """Record one event; the exit event ends the job."""
         with self.lock:
             if event.kind == "live":
                 self.live = event.live
@@ -106,9 +99,6 @@ class Job:
                 self.code = event.code
                 self.ended = time.monotonic()
                 self.live = ()
-            listeners = list(self.listeners)
-        for listener in listeners:
-            listener(self, event)
 
     def cancel(self) -> None:
         if self.process is None or self.process.pid is None or not self.running:

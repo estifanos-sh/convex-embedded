@@ -1,6 +1,5 @@
 import contextlib
 from enum import StrEnum
-from itertools import filterfalse
 import json
 from pathlib import Path
 import re
@@ -63,8 +62,6 @@ class Step(StrEnum):
     COST = "cost"
     BROWSER = "browser"
     WEBKIT = "webkit"
-    PAGED_CHROMIUM = "paged-chromium"
-    PAGED_WEBKIT = "paged-webkit"
     SMOKE = "smoke"
     EXPO_EXPORT = "expo-export"
     DIST = "dist"
@@ -101,15 +98,6 @@ class Validate(Command):
     )
     # The steps that deploy to, or test against, the shared dev and fixture deployments.
     DEPLOYED: ClassVar[frozenset[str]] = frozenset({"deploy", "remote", "demo", *BROWSER})
-    # The development loop: one host build and what it proves, cached like the full run. The WASM,
-    # deploy, hosted and browser steps prove the other targets and run before main moves.
-    TARGETS: ClassVar[frozenset[str]] = frozenset(
-        {"wasm", "wasm-testkit", "deploy", "remote", *BROWSER, "expo-export"},
-    )
-    DEV: ClassVar[tuple[str, ...]] = tuple(filterfalse(TARGETS.__contains__, STEPS))
-    # Steps whose certifications run smaller in the development loop, so a dev pass never stands in
-    # for a full one.
-    CERTIFIED: ClassVar[frozenset[str]] = frozenset({"server"})
     # What each step needs to have passed first; everything else runs at once.
     NEEDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "generate": ("install",),
@@ -195,7 +183,6 @@ class Validate(Command):
     examples = (
         ("tool validate --no-deploy", "every step but the deploy"),
         ("tool validate --changed", "a lane's definition of done"),
-        ("tool validate --dev", "the host-only development loop"),
         ("tool validate --only py dead", "two steps (and nothing they need)"),
     )
 
@@ -216,10 +203,6 @@ class Validate(Command):
                     "clippy, and the Rust tests and vitest lanes the change affects."
                 ),
             ),
-        ] = False,
-        dev: Annotated[
-            bool,
-            typer.Option("--dev", help=f"The development loop, host only: {', '.join(DEV)}."),
         ] = False,
         no_deploy: Annotated[
             bool,
@@ -293,11 +276,7 @@ class Validate(Command):
         if unknown:
             expected = f"among {', '.join(bodies)}"
             raise InvalidError(what="steps", expected=expected, received=sorted(unknown))
-        skipped = {
-            *dropped,
-            *(["deploy"] if no_deploy else []),
-            *(step for step in self.STEPS if dev and step not in self.DEV),
-        }
+        skipped = {*dropped, *(["deploy"] if no_deploy else [])}
         chosen = {step: bodies[step] for step in picked or bodies if step not in skipped}
         if plan:
             self.output.result(json.dumps({"steps": list(chosen)}))
@@ -311,7 +290,6 @@ class Validate(Command):
             name,
             out,
             refresh=no_cache,
-            dev=dev,
             stop=stop,
         )
         return Outcome(
@@ -329,7 +307,6 @@ class Validate(Command):
         out: Path | None = None,
         *,
         refresh: bool = False,
-        dev: bool = False,
         stop: bool = False,
     ) -> Report:
         """Run `chosen` as a graph over `needs`, cached, show it, and return its report.
@@ -339,20 +316,12 @@ class Validate(Command):
         name = name or time.strftime("%Y%m%d-%H%M%S")
         directory = out or self.workspace.scratch / "validate" / name
         report = Report.open(f"{scope} {name}", directory)
-
-        def key(step: str) -> str | None:
-            fingerprint = self.key(step)
-            scaled = dev and step in self.CERTIFIED
-            return fingerprint if fingerprint is None or not scaled else f"{fingerprint}:dev"
-
-        cache = (Verdicts(self.workspace.scratch / "validate/cache"), key)
-        # The development loop runs the limits certifications at a tenth of their size.
-        shell = self.shell.with_env({"EMBEDDED_CERTIFY": "0"}) if dev else self.shell
+        cache = (Verdicts(self.workspace.scratch / "validate/cache"), self.key)
         with contextlib.ExitStack() as held:
             # The tree comes before the lease (`core/tree.py`): a step waiting on the tree while
             # this run holds the lease waits behind a mutants pass that waits for a reader who
             # waits for the lease.
-            shell = held.enter_context(Tree.open(self.workspace).read(shell, scope))
+            shell = held.enter_context(Tree.open(self.workspace).read(self.shell, scope))
             # A deploy and the hosted steps that test it hold the dev lease as one, so no other
             # lane's deploy rotates the contract between them; private backends need none.
             if chosen.keys() & self.DEPLOYED and not Deployments.local(shell):

@@ -11,13 +11,11 @@ class Glyph:
     HIT: ClassVar[str] = "○"
     QUEUED: ClassVar[str] = "·"
     HELD: ClassVar[str] = "●"
-    PARTIAL: ClassVar[str] = "◐"
     FREE: ClassVar[str] = "○"
     CURSOR: ClassVar[str] = "\u203a"
     WARN: ClassVar[str] = "!"
     # The fastest contender in a bench chart.
     BEST: ClassVar[str] = "◆"
-    RULE: ClassVar[str] = "─"
     GUTTER: ClassVar[str] = "│"
     TOP: ClassVar[str] = "╭─"
     BOTTOM: ClassVar[str] = "╰─"

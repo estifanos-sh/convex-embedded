@@ -30,8 +30,6 @@ class Probe(StrEnum):
     DEMO = "demo"
     BROWSER = "browser"
     WEBKIT = "webkit"
-    PAGED_CHROMIUM = "paged-chromium"
-    PAGED_WEBKIT = "paged-webkit"
     SMOKE = "smoke"
     COST = "cost"
     EXPO_EXPORT = "expo-export"

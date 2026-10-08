@@ -81,7 +81,7 @@ def test_every_command_help_renders_its_usage_and_examples(
 
 def test_a_greedy_option_takes_every_word_up_to_the_next_option() -> None:
     spread = Commands.spread(
-        ["validate", "--no-deploy", "--only", "install", "generate", "--dev"],
+        ["validate", "--no-deploy", "--only", "install", "generate", "--no-cache"],
         ("--only", "--skip"),
     )
     assert spread == [
@@ -91,7 +91,7 @@ def test_a_greedy_option_takes_every_word_up_to_the_next_option() -> None:
         "install",
         "--only",
         "generate",
-        "--dev",
+        "--no-cache",
     ]
     assert Commands.spread(["validate", "nightly", "--skip", "deploy"], ("--skip",)) == [
         "validate",
