@@ -67,7 +67,12 @@ struct Exchange {
 }
 
 impl Exchange {
+    /// A fresh exchange whose actors are drawn from one seed and whose maps hash under the fixed
+    /// key, so every shape lays its identities and maps out alike and the blocks counted are the
+    /// same on every run.
     fn new(texts: usize) -> Self {
+        merge::hash::fix(true);
+        storage::testkit::actors(Some(1));
         let source = opened(texts);
         source
             .doc()
@@ -403,6 +408,44 @@ fn a_pulled_group_costs_its_field_beside_an_unfolded_log_as_it_scales() {
                     )
                     .expect("local write");
             }
+            exchange.commit("t0", support::insert_text("end", " new"));
+            exchange.pulled()
+        });
+    })
+    .settings(support::settings(4))
+    .run();
+}
+
+/// A pulled group renders anew the chunk it lands in, marks and all: linear in the marks over that
+/// chunk, never more.
+#[test]
+fn a_pulled_group_costs_the_marks_over_its_chunk_linearly_as_it_scales() {
+    let scaling = Scaling::new(&[Dimension::linear("marks", 4, 12)])
+        .slack("keys", 64)
+        .slack("blocks", 512);
+    Hegel::new(|tc: TestCase| {
+        let span = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
+        scaling.check(&tc, &mut |shape| {
+            let mut exchange = Exchange::new(1);
+            exchange.commit("t0", support::insert_text("start", &"m".repeat(2_000)));
+            for mark in 0..shape.count("marks") {
+                let first = locate(&exchange.source, "t0", (mark * 13) % (2_000 - span));
+                exchange.commit(
+                    "t0",
+                    MergeOperation::Plan {
+                        plan: json!({"commands": [{
+                            "type": "textMarkAssign", "slot": 0, "target": {"type": "root"},
+                            "scalars": [{"ref": {"type": "externalScalar", "selector": first}, "count": span}],
+                            "key": if mark % 2 == 0 { "bold" } else { "italic" },
+                            "value": {"type": "boolean", "value": true},
+                            "affinity": {"start": "fixed", "end": "fixed"},
+                        }], "result": {"type": "null"}})
+                        .to_string(),
+                        group: None,
+                    },
+                );
+            }
+            exchange.pull();
             exchange.commit("t0", support::insert_text("end", " new"));
             exchange.pulled()
         });
