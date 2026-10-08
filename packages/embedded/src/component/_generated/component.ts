@@ -150,7 +150,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:1a4b718698274a35f81037bddbeadcd6244ae31f78d74bad7b917a43a725a2d7";
+                  contractId: "sha256:6ccc91113288c057af9d971f90569cd8a4a7e392730206b6294915f0d4f06799";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -201,7 +201,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:1a4b718698274a35f81037bddbeadcd6244ae31f78d74bad7b917a43a725a2d7";
+                  contractId: "sha256:6ccc91113288c057af9d971f90569cd8a4a7e392730206b6294915f0d4f06799";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -211,6 +211,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                         | { code: "EMBEDDED_REJECTED"; reason?: string }
                         | {
                             code: "EMBEDDED_INADMISSIBLE";
+                            reason?: string;
                             refusal:
                               | "actorChain"
                               | "actorMismatch"
@@ -313,6 +314,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | { code: "EMBEDDED_REJECTED"; reason?: string }
               | {
                   code: "EMBEDDED_INADMISSIBLE";
+                  reason?: string;
                   refusal:
                     | "actorChain"
                     | "actorMismatch"
