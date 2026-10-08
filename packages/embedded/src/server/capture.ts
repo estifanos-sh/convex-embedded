@@ -46,7 +46,7 @@ export class Capture implements HostedWriter {
   private readonly tables: readonly string[];
   private readonly touched = new Map<
     string,
-    { table: string; id: string; inserted: boolean; before: GenericDocument | null; plain: boolean }
+    { table: string; id: string; inserted: boolean; plain: boolean }
   >();
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
   private readonly initialMerge = new Map<string, Map<string, unknown>>();
@@ -138,7 +138,7 @@ export class Capture implements HostedWriter {
     this.recordInitialMerge(table, id, value);
     const key = memberKey(table, id);
     if (!this.touched.has(key)) {
-      this.touched.set(key, { table, id, inserted: true, before: null, plain: true });
+      this.touched.set(key, { table, id, inserted: true, plain: true });
     }
     this.insertOrder.push({ table, id });
     return id;
@@ -159,7 +159,7 @@ export class Capture implements HostedWriter {
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
       return;
     }
-    await this.track(table, id, true);
+    this.track(table, id, true);
     const plain = this.plainValue(table, value);
     const current = await this.row(table, id);
     bounded({ ...current, ...plain });
@@ -174,7 +174,7 @@ export class Capture implements HostedWriter {
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     this.collaborative(table, id, value, true);
-    await this.track(table, id, true);
+    this.track(table, id, true);
     const next: GenericDocument = this.plainValue(table, value);
     // The rendered copies and the row's sync state stay until the groups this replace authors
     // rewrite them.
@@ -190,7 +190,7 @@ export class Capture implements HostedWriter {
 
   async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
     const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
-    await this.track(table, id, true);
+    this.track(table, id, true);
     await this.writer().delete(table, id);
     this.rows.delete(memberKey(table, id));
   }
@@ -369,7 +369,7 @@ export class Capture implements HostedWriter {
   }
 
   inserted(table: string, id: string): boolean {
-    return this.insertOrder.some((insert) => insert.table === table && insert.id === id);
+    return this.touched.get(memberKey(table, id))?.inserted === true;
   }
 
   /** A nested mutation may have moved a collaborative field; its row and value are read again. */
@@ -434,8 +434,8 @@ export class Capture implements HostedWriter {
     this.#previews.set(key, edited);
   }
 
-  async writeMerge(effect: Address): Promise<void> {
-    await this.track(effect.table, effect.rowId, false);
+  writeMerge(effect: Address): void {
+    this.track(effect.table, effect.rowId, false);
   }
 
   /** Rows of collaborative tables this mutation deleted, whose fields the component still holds. */
@@ -569,15 +569,14 @@ export class Capture implements HostedWriter {
     this.#empties.set(memberKey(table, id), empties);
   }
 
-  private async track(table: string, id: string, plain: boolean): Promise<void> {
+  private track(table: string, id: string, plain: boolean): void {
     const key = memberKey(table, id);
     const existing = this.touched.get(key);
     if (existing) {
       if (plain) existing.plain = true;
       return;
     }
-    const before = await this.known(table, id);
-    this.touched.set(key, { table, id, inserted: false, before, plain });
+    this.touched.set(key, { table, id, inserted: false, plain });
   }
 }
 

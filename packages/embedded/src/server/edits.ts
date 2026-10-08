@@ -194,7 +194,7 @@ export class Edits {
       });
       const declared = this.installation.mergeFields.get(at.table)?.get(at.field);
       if (declared?.kind === "set") memberCheck(declared.member, edited.update, at.table, at.rowId);
-      await this.capture.writeMerge({ table: at.table, rowId: at.rowId });
+      this.capture.writeMerge({ table: at.table, rowId: at.rowId });
     }
     for (const [key, { at, ...write }] of this.#documents) {
       if ((await this.capture.known(at.table, at.rowId)) === null)
@@ -206,7 +206,7 @@ export class Edits {
       this.#documents.delete(key);
       if (written.update === undefined) continue;
       this.#rendered.set(key, { at, rendered: written.value });
-      await this.capture.writeMerge({ table: at.table, rowId: at.rowId });
+      this.capture.writeMerge({ table: at.table, rowId: at.rowId });
     }
   }
 

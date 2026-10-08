@@ -18,7 +18,6 @@ import { wireChange } from "./capture";
 import { assertReplicated } from "./query";
 import {
   REPLAY_FIELD,
-  assertWireAfterImages,
   boundedRejectionReason,
   convexErrorData,
   replayFailureOf,
@@ -70,7 +69,7 @@ export class Push {
     ctx: GenericMutationCtx<GenericDataModel>,
     args: Infer<typeof pushRequestValidator>,
   ): Promise<Settlement | null> {
-    const { component, manifest, placements } = this.installation;
+    const { component, manifest } = this.installation;
     if (args.kind === "progress") {
       if (ReplicaId.decode(args.replicaId) === undefined) throw replicaIdRefused();
       currentRuntime(args.runtime);
@@ -84,15 +83,7 @@ export class Push {
     }
     const runtime = currentRuntime(args.runtime);
     if (ReplicaId.decode(args.replicaId) === undefined) throw replicaIdRefused();
-    const identity = await identityAttribute(ctx);
     const { kind: _kind, functionName, args: authoredArgs, ...replay } = args;
-    const { requestId } = await ctx.meta.getRequestMetadata();
-    const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
-      requestId,
-      functionName,
-      authoredArgs,
-      replay,
-    );
     const target = makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
       functionName,
     );
@@ -100,7 +91,6 @@ export class Push {
     // this call only survives its failure, which rolls the replay back and settles here.
     try {
       assertReplicated(manifest, functionName, "mutation");
-      assertWireAfterImages(replay.afterImages, placements);
       if (Object.hasOwn(authoredArgs, REPLAY_FIELD)) {
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
@@ -141,6 +131,16 @@ export class Push {
       const changes = await this.changes(
         ctx,
         failure.code === "EMBEDDED_REBASE" ? uniqueTargets(failure.targets) : [],
+      );
+      const [identity, { requestId }] = await Promise.all([
+        identityAttribute(ctx),
+        ctx.meta.getRequestMetadata(),
+      ]);
+      const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
+        requestId,
+        functionName,
+        authoredArgs,
+        replay,
       );
       const settlement =
         refusal === undefined

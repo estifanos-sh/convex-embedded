@@ -134,7 +134,7 @@ export class EffectCursor {
       row.fields.delete(effect.field);
       if (row.fields.size === 0) rows.splice(rows.indexOf(row), 1);
       this.initialized += 1;
-      await this.capture.writeMerge(this.hosted(effect));
+      this.capture.writeMerge(this.hosted(effect));
     }
     return [...pending].flatMap(([table, rows]) =>
       rows.flatMap(({ rowId, fields }) =>
@@ -243,7 +243,7 @@ export class EffectCursor {
       // A group whose cut predates the checkpoint is judged by its admission alone.
       if ((await this.#cutOf(carried)).stale === true) {
         this.operated.add(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`);
-        await this.capture.writeMerge(this.hosted(effect));
+        this.capture.writeMerge(this.hosted(effect));
         continue;
       }
       // The handler wrote hosted ids; the device's group holds lineage ids.
@@ -288,7 +288,7 @@ export class EffectCursor {
         await new Patch(editor).write(diff);
       }
       this.operated.add(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`);
-      await this.capture.writeMerge(this.hosted(effect));
+      this.capture.writeMerge(this.hosted(effect));
       if (!(await Edit.verify(editor.plan(), frame, rootKind(kind)))) return false;
     }
     return true;
