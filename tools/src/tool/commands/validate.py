@@ -176,10 +176,9 @@ class Validate(Command):
     ARTIFACTS = frozenset({"native", "wasm", "wasm-testkit"})
     # The definition of done for a lane: what its change touches, judged by the same gates CI runs,
     # with the vitest lanes it can break (`Vitest.affected`) on the artifacts they load. The lane
-    # already generated, so the checks and tests run at once. Mutants run last: they assume green
-    # tests, and a pass small enough to score in place rewrites the sources every other step reads,
-    # where a pass in tree copies copies about 1.2 GB and builds cold each time.
-    CHANGED = ("contract", "fmt", "check", "shape", "clippy", "affected", "mutants")
+    # already generated, so the checks and tests run at once. Mutation scoring is no step of it
+    # (AGENTS.md principle 8): `tool mutants` scores doubtful tests by hand.
+    CHANGED = ("contract", "fmt", "check", "shape", "clippy", "affected")
     # What Metro bundles into the Expo demo, or how: a change to one runs the Expo export.
     EXPORTED: ClassVar[re.Pattern[str]] = re.compile(
         r"demos/(expo|app)/|packages/embedded/(src/|package\.json$)|pnpm-",
@@ -230,8 +229,7 @@ class Validate(Command):
                 "--changed",
                 help=(
                     "A lane's definition of done instead: the contract check, rustfmt, vp check, "
-                    "clippy, the Rust tests and vitest lanes the change affects, and "
-                    "cargo-mutants and the TypeScript mutation rules over the change."
+                    "clippy, and the Rust tests and vitest lanes the change affects."
                 ),
             ),
         ] = False,

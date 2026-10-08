@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import re
@@ -23,7 +22,6 @@ from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 from tool.mutation.coverage import Coverage
 from tool.mutation.typescript import Typescript
-from tool.suite.vitest import Vitest
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -122,15 +120,6 @@ def _planned(
         out=tmp_path / "report",
     )
     return planned
-
-
-def test_mutants_in_a_lanes_definition_of_done_starts_after_every_other_step(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    planned = _planned(tmp_path, monkeypatch, "packages/embedded/src/runtime/client.ts")
-
-    assert set(planned["mutants"]) == set(planned) - {"mutants"}
 
 
 def test_a_runtime_change_runs_the_runtime_lane_on_the_native_build(
@@ -369,36 +358,6 @@ def _bodies(
         out=tmp_path / "r",
     )
     return bodies, shell
-
-
-def test_a_node_lane_maps_coverage_for_the_mutants_step_when_it_scores_typescript(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    bodies, shell = _bodies(tmp_path, monkeypatch, "packages/embedded/src/lib/a.ts")
-    seen: list[str | None] = []
-
-    def lane(test: Lanes, _name: str, **_: object) -> Outcome:
-        seen.append(test.shell.env.get(Coverage.ENV))
-        (Path(test.shell.env[Coverage.ENV]) / "t.json").write_text(
-            json.dumps({"test": "tests/unit/a.ts", "covered": {"src/lib/a.ts": [1]}}),
-        )
-        return Outcome()
-
-    monkeypatch.setattr(Lanes, "lane", lane)
-    monkeypatch.setattr(Coverage, "timed", staticmethod(lambda *_: {"tests/unit/a.ts": 2.0}))
-    bodies["unit"](shell)
-    workspace = Workspace(shell.cwd)
-    key = Coverage.key(workspace, shell)
-    assert seen == [str(workspace.scratch / Coverage.STORE / key / "unit")]
-
-    def ran(*_: object, **__: object) -> None:
-        pytest.fail("the mutants step ran a lane the lane step had mapped")
-
-    monkeypatch.setattr(Vitest, "run", ran)
-    mapped = Coverage.open(workspace, shell, ["unit"])
-    assert mapped.lines == {"src/lib/a.ts": {1: ("tests/unit/a.ts",)}}
-    assert mapped.durations == {"tests/unit/a.ts": 2.0}
 
 
 def test_a_change_no_typescript_mutant_scores_runs_its_lanes_without_coverage(

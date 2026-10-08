@@ -60,7 +60,7 @@ Tool: `tool lane` over jj
 
 Tool: `tool validate --changed`
 
-`uv run tool validate --changed` runs the contract check, rustfmt, `vp check`, the shape rules (as a landing does), clippy (both feature sets, test targets included), the `dead` gate when the change touches `packages/`, `demos/` or `tools/`, the Rust tests the change affects, the node vitest lanes it can break (`Vitest.affected`, `tools/src/tool/suite/vitest.py`: `unit`, `storage`, `runtime`, `server`, `surface`, `demo-unit`; any other package path selects every node lane) on the native build (`surface` on the WASM build too), and the Expo export when the change reaches what Metro bundles, then cargo-mutants over the change, and the TypeScript mutation rules over its package sources once all of those passed, in one report; a lane is done when it passes. The hosted, browser and counted lanes run against main's head (`tool main`)
+`uv run tool validate --changed` runs the contract check, rustfmt, `vp check`, the shape rules (as a landing does), clippy (both feature sets, test targets included), the `dead` gate when the change touches `packages/`, `demos/` or `tools/`, the Rust tests the change affects, the node vitest lanes it can break (`Vitest.affected`, `tools/src/tool/suite/vitest.py`: `unit`, `storage`, `runtime`, `server`, `surface`, `demo-unit`; any other package path selects every node lane) on the native build (`surface` on the WASM build too), and and the Expo export when the change reaches what Metro bundles, in one report; a lane is done when it passes. Mutation scoring (`tool mutants`, Rust and `--ts`) is run by hand on lines whose tests are in doubt, never as a step of a lane's definition of done (principle 8). The hosted, browser and counted lanes run against main's head (`tool main`)
 
 ### Setup
 
@@ -318,9 +318,13 @@ no existing one fits, a paid service or credential, or shared infrastructure goe
 7. Cost is what is touched. Every path costs what it reads, writes or returns times a logarithmic
    factor, proven by a counted scaling gate over every size it could multiply; a quadratic is a
    bug fixed red-first.
-8. Typed, tested, measured. Every visible failure is a typed lexicon code; every law is a Hegel
-   property, red before its fix; mutants are caught or listed as true equivalences; size is
-   reported, never gated.
+8. Typed, tested where it pays, measured. Every visible failure is a typed lexicon code. Problems
+   are found by reading the paths (an audit or sweep), not by covering every line: a test is written
+   red-first for a bug or cost problem someone found, and new behaviour is tested once, on the
+   product path, as a Hegel law over drawn inputs. A scaling gate guards a path that was found or
+   changed and whose cost could multiply, never a blanket matrix. A test exercises what the product
+   calls: code only a test reads is deleted, not covered. Mutation scoring is a targeted tool for
+   doubtful tests, never a lane's definition of done. Size is reported, never gated.
 9. Nothing ships for compatibility before release. A protocol or layout change rotates its
    contract and the old path is deleted; there are no aliases or translation paths.
 
