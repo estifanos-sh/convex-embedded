@@ -1507,6 +1507,12 @@ describe("embedded Vite adapter", () => {
     });
   });
 
+  test("bundles the client's worker graph as the module worker it starts", () => {
+    const [configPlugin] = convexEmbedded({ schema: fixtureSchema });
+
+    expect(call(configPlugin, "config")).toMatchObject({ worker: { format: "es" } });
+  });
+
   test("builds a fixture that imports the virtual registry", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(

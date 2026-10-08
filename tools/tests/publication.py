@@ -1,6 +1,7 @@
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import tarfile
 
@@ -131,3 +132,11 @@ def test_verifying_platform_packages_never_assembled_names_the_missing_one(tmp_p
     )
     with pytest.raises(MissingError, match=PLATFORMS[0].name):
         Package(tmp_path).verify_platforms(Mode.VERIFY)
+
+
+def test_the_bun_loader_names_exactly_the_platform_packages_a_release_publishes() -> None:
+    """A branch naming a package no release publishes fails as a missing module, not typed."""
+    root = Path(__file__).resolve().parents[2]
+    loader = (root / "packages/embedded/src/bun/addon.ts").read_text()
+    named = set(re.findall(rf"{re.escape(Platform.PACKAGE)}-([a-z0-9-]+)/", loader))
+    assert named == {platform.target for platform in PLATFORMS}

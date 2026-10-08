@@ -5,7 +5,7 @@ export type { ConvexEmbeddedPluginOptions };
 
 type VitePlugin = {
   config?: () => Record<string, unknown>;
-  generateBundle?: unknown;
+  generateBundle?: (this: unknown, ...args: unknown[]) => void;
   name: string;
   transformIndexHtml?: {
     handler: () => Array<{
@@ -57,6 +57,7 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
             include: ["convex", "convex/server", "convex/values"],
           },
           worker: {
+            format: "es",
             plugins: () => [worker],
           },
           server: {

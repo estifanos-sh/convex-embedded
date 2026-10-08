@@ -10,42 +10,18 @@ function requirePlatformAddon(): unknown {
   if (process.platform === "darwin" && process.arch === "arm64") {
     return require("@estifanos-sh/convex-embedded-darwin-arm64/convex-embedded.node");
   }
-  if (process.platform === "win32" && process.arch === "arm64") {
-    return require("@estifanos-sh/convex-embedded-win32-arm64/convex-embedded.node");
-  }
   if (process.platform === "win32" && process.arch === "x64") {
     return require("@estifanos-sh/convex-embedded-win32-x64/convex-embedded.node");
   }
   if (process.platform === "linux" && process.arch === "arm64") {
-    try {
-      return require("@estifanos-sh/convex-embedded-linux-arm64-gnu/convex-embedded.node");
-    } catch (error) {
-      return requireMuslAddon("linux-arm64-musl", error);
-    }
+    return require("@estifanos-sh/convex-embedded-linux-arm64-gnu/convex-embedded.node");
   }
   if (process.platform === "linux" && process.arch === "x64") {
-    try {
-      return require("@estifanos-sh/convex-embedded-linux-x64-gnu/convex-embedded.node");
-    } catch (error) {
-      return requireMuslAddon("linux-x64-musl", error);
-    }
+    return require("@estifanos-sh/convex-embedded-linux-x64-gnu/convex-embedded.node");
   }
   // This file is transpiled alone and imports nothing, so it cannot reach the typed errors.
   // ast-grep-ignore: no-untyped-error
   throw new Error(
     `@estifanos-sh/convex-embedded does not publish a Bun addon for ${process.platform}-${process.arch}.`,
   );
-}
-
-/**
- * glibc and musl share a `process.platform`/`process.arch` pair, so no comparison Bun can fold at
- * build time tells them apart. This specifier is assembled at runtime and therefore stays out of a
- * compiled binary; a musl single-file build names its addon directly instead.
- */
-function requireMuslAddon(target: string, gnuFailure: unknown): unknown {
-  try {
-    return require(`@estifanos-sh/convex-embedded-${target}/convex-embedded.node`);
-  } catch {
-    throw gnuFailure;
-  }
 }
