@@ -60,7 +60,8 @@ fn result_paths_decode(paths: &[u8]) -> Result<ResultPaths, StorageError> {
         index: 0,
         got,
     };
-    let value = serde_json::from_slice::<serde_json::Value>(paths)
+    let text = std::str::from_utf8(paths).map_err(|error| decode(error.to_string()))?;
+    let value = serde_json::from_str::<serde_json::Value>(text)
         .map_err(|error| decode(error.to_string()))?;
     match value {
         serde_json::Value::Array(rows) => Ok(ResultPaths {
