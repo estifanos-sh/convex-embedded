@@ -54,7 +54,7 @@ Tool: `tool main` over `tool validate` and `tool bisect`
 
 Tool: `tool lane` over jj
 
-`uv run tool lane <name> [--base <rev>]` adds a jj workspace at `~/dev/.rifts/convex-embedded/w-<name>` (or `$CONVEX_EMBEDDED_LANES`), copies every `.env.local`, runs `pnpm install --offline`, builds `dist` through the cached `build:ts` task (about 2 s cold; `vp check` resolves the package through it, and the lane's tracked generated files already match), and names its change `rift: <name>`, so `validate --changed` passes on a fresh lane without `tool generate`; it records the commit it started on as the bookmark `base/<name>`, which jj carries through every rewrite of that commit and `tool stack` deletes once the lane lands
+`uv run tool lane <name> [--base <rev>]` adds a jj workspace starting from `--base`, the local `main` by default (never the integration checkout's `@`, which a landing moves), at `~/dev/.rifts/convex-embedded/w-<name>` (or `$CONVEX_EMBEDDED_LANES`), copies every `.env.local`, runs `pnpm install --offline`, builds `dist` through the cached `build:ts` task (about 2 s cold; `vp check` resolves the package through it, and the lane's tracked generated files already match), and names its change `rift: <name>`, so `validate --changed` passes on a fresh lane without `tool generate`; it records the commit it started on as the bookmark `base/<name>`, which jj carries through every rewrite of that commit and `tool stack` deletes once the lane lands
 
 ### Definition of done for a lane
 

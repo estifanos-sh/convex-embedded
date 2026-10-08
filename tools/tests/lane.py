@@ -40,7 +40,7 @@ class Setup(Shell):
 
 def test_a_new_lane_has_its_package_built_after_its_install(tmp_path: Path) -> None:
     repo = Repo(tmp_path)
-    repo.commit("base")
+    repo.jj("bookmark", "set", "--quiet", "main", "-r", repo.commit("base"))
     env = {**repo.env, "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget")}
     shell = Setup(repo.root, env, output=Output())
     path = tmp_path / "w-lane"

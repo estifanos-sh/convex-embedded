@@ -20,8 +20,8 @@ class Lane(Command):
     summary = "Add a lane: a jj workspace with env files, installed, built."
     panel = "Set up"
     examples = (
-        ("tool lane toolux", "a lane on this checkout's change, at w-toolux"),
-        ("tool lane fix --base main", "a lane starting from the local main"),
+        ("tool lane toolux", "a lane on the local main, at w-toolux"),
+        ("tool lane fix --base rift/toolux", "a lane stacked on another lane's work"),
     )
     SKIP = frozenset({"node_modules", ".jj", ".git", "target", "dist", ".venv"})
 
@@ -30,7 +30,9 @@ class Lane(Command):
         self,
         name: Annotated[str, typer.Argument(help="The lane's name; its change is `rift: NAME`.")],
         *,
-        base: Annotated[str, typer.Option(help="The revision the lane starts from.")] = "@",
+        # Never the integration checkout's `@`: a landing moves it, so a lane started there can
+        # begin on another lane's unlanded work.
+        base: Annotated[str, typer.Option(help="The revision the lane starts from.")] = "main",
         path: Annotated[
             Path | None,
             typer.Option(
