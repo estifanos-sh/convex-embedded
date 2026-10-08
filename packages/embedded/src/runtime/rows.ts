@@ -2,7 +2,7 @@ import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/e
 import { Value } from "./value";
 import type { GenericDataModel } from "convex/server";
 import type { Value as ConvexValue } from "convex/values";
-import type { WriteBatch } from "../storage/types";
+import type { IdMapping, WriteBatch } from "../storage/types";
 import { Change } from "./change";
 import type { Core } from "./core";
 import { Writer } from "./database";
@@ -37,10 +37,8 @@ export class Rows {
         });
         return { cursor: page.cursor, rows: page.docs.map((doc) => Value.object(doc)) };
       }
-      const rows = (await this.system(table)).map((row) => Value.object(row));
-      const start = cursor === null ? 0 : Number(cursor);
-      const end = start + PAGE;
-      return { cursor: end < rows.length ? String(end) : null, rows: rows.slice(start, end) };
+      const page = await this.system(table, cursor);
+      return { cursor: page.cursor, rows: page.rows.map((row) => Value.object(row)) };
     });
   }
 
@@ -118,38 +116,90 @@ export class Rows {
     });
   }
 
-  private async system(table: string): Promise<object[]> {
+  /**
+   * A page of a system table, read through the store a page at a time: each table in its store
+   * key order, past the key the cursor names.
+   */
+  private async system(
+    table: string,
+    cursor: string | null,
+  ): Promise<{ cursor: string | null; rows: object[] }> {
     const service = fullStore(this.core.store);
     switch (table) {
       case "_scheduled_jobs":
-        return (await service.schedule?.read()) ?? [];
+        return Rows.cut((await service.schedule?.read(cursor, PAGE + 1)) ?? [], (job) => job.jobId);
       case "_pending_uploads":
-        return (await service.upload?.read()) ?? [];
+        return Rows.cut(
+          (await service.upload?.read(cursor, PAGE + 1)) ?? [],
+          (upload) => upload.localStorageId,
+        );
       case "_id_mappings":
-        return this.mappings();
-      case "_storage": {
-        if (!service.file) return [];
-        const ids = new Set<string>();
-        for (const mapping of await service.id.page.read("_storage")) ids.add(mapping.localId);
-        for (const upload of (await service.upload?.read()) ?? []) ids.add(upload.localStorageId);
-        const files = [];
-        for (const id of ids) {
-          const metadata = await service.file.read(id);
-          if (metadata) files.push(metadata);
-        }
-        return files;
-      }
+        return await this.mappings(cursor);
+      case "_storage":
+        return await this.files(cursor);
       default:
         throw new EmbeddedInvalidArgumentError(`unknown table: ${table}`);
     }
   }
 
-  private async mappings() {
+  /** A page of `items` read one past it: the page, and the key of its last item when more follow. */
+  private static cut<T>(
+    items: readonly T[],
+    key: (item: T) => string,
+  ): { cursor: string | null; rows: T[] } {
+    const rows = items.slice(0, PAGE);
+    const last = rows.at(-1);
+    return { cursor: items.length > PAGE && last !== undefined ? key(last) : null, rows };
+  }
+
+  /** The mappings of every table in turn: a cursor names a table and the local id past which. */
+  private async mappings(
+    cursor: string | null,
+  ): Promise<{ cursor: string | null; rows: object[] }> {
     const service = fullStore(this.core.store);
-    const mapped = [];
-    for (const table of [...this.core.replicated, "_storage"]) {
-      mapped.push(...(await service.id.page.read(table)));
+    const tables = [...this.core.replicated, "_storage"];
+    const mark = cursor === null ? undefined : Rows.mark(cursor);
+    const start = mark === undefined ? 0 : Math.max(0, tables.indexOf(mark[0]));
+    const rows: IdMapping[] = [];
+    for (const table of tables.slice(start)) {
+      const wanted = PAGE + 1 - rows.length;
+      const after = table === mark?.[0] ? mark[1] : null;
+      const page = await service.id.page.read(table, after, wanted);
+      rows.push(...page);
+      if (rows.length > PAGE) break;
     }
-    return mapped;
+    return Rows.cut(rows, (mapping) => JSON.stringify([mapping.table, mapping.localId]));
+  }
+
+  /** The table and local id a mappings cursor names, or `undefined` for any other text. */
+  private static mark(cursor: string): [string, string] | undefined {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(cursor);
+    } catch {
+      return undefined;
+    }
+    if (!Array.isArray(parsed)) return undefined;
+    const [table, after] = parsed;
+    return typeof table === "string" && typeof after === "string" ? [table, after] : undefined;
+  }
+
+  /**
+   * Files a page at a time, in id order past the cursor: every file the device holds is mapped
+   * from the moment it is stored, an upload still held included, each read for its metadata.
+   */
+  private async files(cursor: string | null): Promise<{ cursor: string | null; rows: object[] }> {
+    const service = fullStore(this.core.store);
+    if (!service.file) return { cursor: null, rows: [] };
+    const page = Rows.cut(
+      await service.id.page.read("_storage", cursor, PAGE + 1),
+      (mapping) => mapping.localId,
+    );
+    const rows: object[] = [];
+    for (const { localId } of page.rows) {
+      const metadata = await service.file.read(localId);
+      if (metadata) rows.push(metadata);
+    }
+    return { cursor: page.cursor, rows };
   }
 }

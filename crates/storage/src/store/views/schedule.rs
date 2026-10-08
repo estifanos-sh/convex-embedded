@@ -29,10 +29,16 @@ impl Schedule<'_> {
         })
     }
 
-    pub fn list(&self) -> Result<Vec<ScheduledJob>, StorageError> {
+    /// Up to `limit` jobs past the job `after`, by id.
+    pub fn page(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ScheduledJob>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| keys.schedule_list(&identity))
+            txn.driver
+                .keys(&mut |keys| keys.schedule_page(&identity, after, limit))
         })
     }
 

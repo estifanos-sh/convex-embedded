@@ -236,17 +236,20 @@ export class NativeStore implements StoreBinding {
           return mapping === null ? undefined : decodeMapping(mapping);
         },
       },
-      page: { read: async (table) => (await id.list(table)).map((entry) => decodeMapping(entry)) },
+      page: {
+        read: async (table, after, limit) =>
+          (await id.list(table, after ?? undefined, limit)).map((entry) => decodeMapping(entry)),
+      },
     };
     this.file = {
       write: async (input) => file.write(input),
       read: async (storageId) => maybe(await file.read(storageId)),
       delete: async (storageId) => file.delete(storageId),
     };
-    this.upload = { read: async () => upload.list() };
+    this.upload = { read: async (after, limit) => upload.list(after ?? undefined, limit) };
     this.schedule = {
       write: async (job) => schedule.write(job),
-      read: async () => schedule.list(),
+      read: async (after, limit) => schedule.list(after ?? undefined, limit),
       wake: { read: async () => maybe(await schedule.wakeRead()) },
       lease: { write: async (nowMs) => maybe(await schedule.leaseWrite(nowMs)) },
       complete: async (jobId, nowMs) => maybe(await schedule.complete(jobId, nowMs)),

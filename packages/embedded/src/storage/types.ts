@@ -469,7 +469,8 @@ export interface IdSurface {
   read(table: string, localId: string): Promise<IdMapping | undefined>;
   /** The mapping hosted id `convexId` names: its live mapping, else the deleted one created last. */
   hosted: { read(table: string, convexId: string): Promise<IdMapping | undefined> };
-  page: { read(table: string): Promise<IdMapping[]> };
+  /** Up to `limit` of `table`'s mappings past the local id `after`, by local id. */
+  page: { read(table: string, after: string | null, limit: number): Promise<IdMapping[]> };
 }
 
 export interface FileSurface {
@@ -479,12 +480,14 @@ export interface FileSurface {
 }
 
 export interface UploadSurface {
-  read(): Promise<PendingUpload[]>;
+  /** Up to `limit` uploads past the upload `after`, by local storage id. */
+  read(after: string | null, limit: number): Promise<PendingUpload[]>;
 }
 
 export interface ScheduleSurface {
   write(job: ScheduledJob): Promise<void>;
-  read(): Promise<ScheduledJob[]>;
+  /** Up to `limit` jobs past the job `after`, by id. */
+  read(after: string | null, limit: number): Promise<ScheduledJob[]>;
   wake: { read(): Promise<number | undefined> };
   lease: { write(nowMs: number): Promise<ScheduledJob | undefined> };
   complete(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;

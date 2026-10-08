@@ -1153,10 +1153,15 @@ impl Handler for EmbeddedStore {
         Ok(self.id().hosted().read(&table, &convex_id)?.map(Into::into))
     }
 
-    fn id_list(&self, table: String) -> Result<Vec<IdMapping>, Failure> {
+    fn id_list(
+        &self,
+        table: String,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<IdMapping>, Failure> {
         Ok(self
             .id()
-            .list(&table)?
+            .page(&table, after.as_deref(), limit as usize)?
             .into_iter()
             .map(Into::into)
             .collect())
@@ -1174,10 +1179,14 @@ impl Handler for EmbeddedStore {
         Ok(self.file().delete(&storage_id)?)
     }
 
-    fn upload_list(&self) -> Result<Vec<PendingUpload>, Failure> {
+    fn upload_list(
+        &self,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<PendingUpload>, Failure> {
         Ok(self
             .upload()
-            .list()?
+            .page(after.as_deref(), limit as usize)?
             .into_iter()
             .map(|upload| PendingUpload {
                 state: match upload.lease.as_str() {
@@ -1198,9 +1207,13 @@ impl Handler for EmbeddedStore {
         Ok(self.schedule().write(&scheduled.try_into()?)?)
     }
 
-    fn schedule_list(&self) -> Result<Vec<ScheduledJob>, Failure> {
+    fn schedule_list(
+        &self,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<ScheduledJob>, Failure> {
         self.schedule()
-            .list()?
+            .page(after.as_deref(), limit as usize)?
             .into_iter()
             .map(TryInto::try_into)
             .collect()

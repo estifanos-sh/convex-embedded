@@ -34,7 +34,7 @@ fn a_scheduled_row_folded_into_a_commit_batch_is_visible_after_commit() {
         .commit(batch, &CommitOptions::default())
         .unwrap();
 
-    let jobs = store.schedule().list().unwrap();
+    let jobs = store.schedule().page(None, usize::MAX).unwrap();
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].job_id, "job:batch");
 }
@@ -68,7 +68,7 @@ fn schedule_cancel_returns_canceled_row() {
     assert_eq!(canceled.state, ScheduledState::Canceled);
     assert_eq!(canceled.updated_time, 110);
     assert_eq!(
-        store.schedule().list().unwrap()[0].state,
+        store.schedule().page(None, usize::MAX).unwrap()[0].state,
         ScheduledState::Canceled
     );
 }
@@ -192,7 +192,7 @@ fn the_next_due_instant_matches_the_row_scan_it_replaces() {
     // The scan the pump used to run, kept here as the reference definition of the answer.
     let scanned = store
         .schedule()
-        .list()
+        .page(None, usize::MAX)
         .unwrap()
         .into_iter()
         .filter_map(|job| match job.state {
@@ -359,7 +359,7 @@ fn a_job_commits_its_effects_once_wherever_the_process_dies() {
         }
         assert!(store
             .schedule()
-            .list()
+            .page(None, usize::MAX)
             .unwrap()
             .iter()
             .all(|job| job.state == ScheduledState::Complete));

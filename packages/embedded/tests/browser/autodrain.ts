@@ -39,7 +39,7 @@ async function run(storageId: string): Promise<AutoDrainResult> {
       new Blob(["auto-drain-bytes"], { type: "text/plain" }),
     );
     const localStorageId = stored.storageId;
-    const staged = (await state.store.upload.read()).some(
+    const staged = (await state.store.upload.read(null, 0xffff_ffff)).some(
       (row) => row.localStorageId === localStorageId,
     );
     if (!staged) throw new Error("upload was not staged as pending before the drain tick");
@@ -65,7 +65,7 @@ async function run(storageId: string): Promise<AutoDrainResult> {
     let drained = false;
     while (getTimerTime() < deadline) {
       await remote.pull(true);
-      const pending = await state.store.upload.read();
+      const pending = await state.store.upload.read(null, 0xffff_ffff);
       if (!pending.some((row) => row.localStorageId === localStorageId)) {
         drained = true;
         break;

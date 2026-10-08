@@ -49,7 +49,7 @@ fn upload_complete_sets_storage_mapping_and_removes_upload() {
         .upload()
         .complete("_storage|local", "_storage|server", 70)
         .unwrap());
-    assert_eq!(store.upload().list().unwrap(), []);
+    assert_eq!(store.upload().page(None, usize::MAX).unwrap(), []);
     assert_eq!(store.remote().pending().read().unwrap().uploads, 0);
     let uploaded = store
         .id()
@@ -117,7 +117,7 @@ fn an_upload_an_ended_instance_claimed_is_claimed_by_the_next() {
         .unwrap();
     assert_eq!(store.upload().lease().held("_storage|local").unwrap(), None);
     assert_eq!(
-        store.upload().list().unwrap()[0].lease,
+        store.upload().page(None, usize::MAX).unwrap()[0].lease,
         UploadLease::Pending
     );
     let again = store
@@ -372,7 +372,7 @@ fn a_file_keeps_its_bytes_until_its_upload_maps_it_whatever_deletes_and_reopens_
             }
             let listed: Vec<String> = store
                 .upload()
-                .list()
+                .page(None, usize::MAX)
                 .unwrap()
                 .into_iter()
                 .map(|upload| upload.local_storage_id)

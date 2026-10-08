@@ -2678,9 +2678,15 @@ function requestIdHostedRead(out: Writer, table: string, convexId: string): void
   out.str(table);
   out.str(convexId);
 }
-function requestIdList(out: Writer, table: string): void {
+function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
   out.u32(45);
   out.str(table);
+  if (after === undefined || after === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(after);
+  }
+  out.u32(limit);
 }
 function requestFileWrite(out: Writer, input: FileStore): void {
   out.u32(46);
@@ -2694,15 +2700,27 @@ function requestFileDelete(out: Writer, storageId: string): void {
   out.u32(48);
   out.str(storageId);
 }
-function requestUploadList(out: Writer): void {
+function requestUploadList(out: Writer, after: string | undefined, limit: number): void {
   out.u32(49);
+  if (after === undefined || after === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(after);
+  }
+  out.u32(limit);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
   out.u32(50);
   writeScheduledJob(out, job);
 }
-function requestScheduleList(out: Writer): void {
+function requestScheduleList(out: Writer, after: string | undefined, limit: number): void {
   out.u32(51);
+  if (after === undefined || after === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(after);
+  }
+  out.u32(limit);
 }
 function requestScheduleWakeRead(out: Writer): void {
   out.u32(52);
@@ -3167,7 +3185,7 @@ export interface NativeId {
   write(mapping: IdMapping): Promise<void>;
   read(table: string, localId: string): Promise<IdMapping | null>;
   hostedRead(table: string, convexId: string): Promise<IdMapping | null>;
-  list(table: string): Promise<IdMapping[]>;
+  list(table: string, after: string | undefined, limit: number): Promise<IdMapping[]>;
 }
 
 class IdCalls implements NativeId {
@@ -3191,9 +3209,9 @@ class IdCalls implements NativeId {
       input.bool() ? readIdMapping(input) : null,
     );
   }
-  async list(table: string): Promise<IdMapping[]> {
+  async list(table: string, after: string | undefined, limit: number): Promise<IdMapping[]> {
     const out = new Writer();
-    requestIdList(out, table);
+    requestIdList(out, table, after, limit);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.list(() => readIdMapping(input)),
     );
@@ -3228,14 +3246,14 @@ class FileCalls implements NativeFile {
 }
 
 export interface NativeUpload {
-  list(): Promise<PendingUpload[]>;
+  list(after: string | undefined, limit: number): Promise<PendingUpload[]>;
 }
 
 class UploadCalls implements NativeUpload {
   constructor(private readonly transport: Transport) {}
-  async list(): Promise<PendingUpload[]> {
+  async list(after: string | undefined, limit: number): Promise<PendingUpload[]> {
     const out = new Writer();
-    requestUploadList(out);
+    requestUploadList(out, after, limit);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.list(() => readPendingUpload(input)),
     );
@@ -3244,7 +3262,7 @@ class UploadCalls implements NativeUpload {
 
 export interface NativeSchedule {
   write(job: ScheduledJob): Promise<void>;
-  list(): Promise<ScheduledJob[]>;
+  list(after: string | undefined, limit: number): Promise<ScheduledJob[]>;
   wakeRead(): Promise<number | null>;
   leaseWrite(nowMs: number): Promise<ScheduledJob | null>;
   complete(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
@@ -3259,9 +3277,9 @@ class ScheduleCalls implements NativeSchedule {
     requestScheduleWrite(out, job);
     return Reader.reply(await this.transport.call(out.finish()), () => undefined);
   }
-  async list(): Promise<ScheduledJob[]> {
+  async list(after: string | undefined, limit: number): Promise<ScheduledJob[]> {
     const out = new Writer();
-    requestScheduleList(out);
+    requestScheduleList(out, after, limit);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.list(() => readScheduledJob(input)),
     );
@@ -3699,13 +3717,13 @@ export interface Operations {
   "id.write": [mapping: IdMapping];
   "id.read": [table: string, localId: string];
   "id.hostedRead": [table: string, convexId: string];
-  "id.list": [table: string];
+  "id.list": [table: string, after: string | undefined, limit: number];
   "file.write": [input: FileStore];
   "file.read": [storageId: string];
   "file.delete": [storageId: string];
-  "upload.list": [];
+  "upload.list": [after: string | undefined, limit: number];
   "schedule.write": [job: ScheduledJob];
-  "schedule.list": [];
+  "schedule.list": [after: string | undefined, limit: number];
   "schedule.wakeRead": [];
   "schedule.leaseWrite": [nowMs: number];
   "schedule.complete": [jobId: string, nowMs: number];

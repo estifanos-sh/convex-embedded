@@ -57,15 +57,6 @@ impl Keys<'_> {
         })
     }
 
-    fn mapping_order_key(&self, identity: &str, mapping: &IdMapping) -> Vec<u8> {
-        self.table(Table::IdMappingsByCreated)
-            .text(identity)
-            .text(&mapping.table)
-            .int(mapping.created_time)
-            .text(&mapping.local_id)
-            .into_bytes()
-    }
-
     pub(crate) fn id_mapping_read(
         &mut self,
         identity: &str,
@@ -107,8 +98,6 @@ impl Keys<'_> {
         if let Some(entry) = self.mapping_index_key(identity, mapping) {
             self.write(entry, Vec::new());
         }
-        let order = self.mapping_order_key(identity, mapping);
-        self.write(order, Vec::new());
         Ok(())
     }
 
@@ -124,21 +113,38 @@ impl Keys<'_> {
         if let Some(entry) = self.mapping_index_key(identity, &held) {
             self.delete(entry);
         }
-        let order = self.mapping_order_key(identity, &held);
-        self.delete(order);
         let key = self.mapping_key(identity, table, local_id).into_bytes();
         self.delete(key);
         Ok(())
     }
 
     /// `table`'s mappings by creation time and local id.
-    pub(crate) fn id_mappings(
+    /// Up to `limit` of `table`'s mappings past the local id `after`, by local id.
+    pub(crate) fn id_mappings_page(
         &mut self,
         identity: &str,
         table: &str,
+        after: Option<&str>,
+        limit: usize,
     ) -> Result<Vec<IdMapping>, StorageError> {
-        let prefix = self.key(Table::IdMappingsByCreated, &[identity, table]);
-        self.id_mappings_indexed(identity, table, &prefix, usize::MAX)
+        let prefix = self.key(Table::IdMappings, &[identity, table]);
+        let after = after.map(|local_id| self.mapping_key(identity, table, local_id).into_bytes());
+        let mut local_ids = Vec::new();
+        self.range(
+            &prefix,
+            after.as_deref(),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, _| {
+                local_ids.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
+        let mut out = Vec::with_capacity(local_ids.len());
+        for local_id in local_ids {
+            out.extend(self.id_mapping_read(identity, table, &local_id)?);
+        }
+        Ok(out)
     }
 
     /// Up to `limit` of `table`'s mappings an index under `prefix` names, in its order: each

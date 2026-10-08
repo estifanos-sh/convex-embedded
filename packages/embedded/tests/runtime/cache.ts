@@ -1063,7 +1063,7 @@ describe("retained-result cache read path", () => {
       expect(await store.result.read(first)).toBeDefined();
 
       await store.identity.write("identity-two");
-      expect(await store.id.page.read("messages")).toEqual([]);
+      expect(await store.id.page.read("messages", null, 0xffff_ffff)).toEqual([]);
       const second = await resultCacheKey({ ...inputs, identity: "identity-two" });
       expect(second).not.toBe(first);
       expect(await store.result.read(second)).toBeUndefined();

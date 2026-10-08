@@ -3537,13 +3537,23 @@ pub trait Handler {
         table: String,
         convex_id: String,
     ) -> Result<Option<IdMapping>, Failure>;
-    fn id_list(&self, table: String) -> Result<Vec<IdMapping>, Failure>;
+    fn id_list(
+        &self,
+        table: String,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<IdMapping>, Failure>;
     fn file_write(&self, input: FileStore) -> Result<(), Failure>;
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure>;
     fn file_delete(&self, storage_id: String) -> Result<(), Failure>;
-    fn upload_list(&self) -> Result<Vec<PendingUpload>, Failure>;
+    fn upload_list(&self, after: Option<String>, limit: u32)
+        -> Result<Vec<PendingUpload>, Failure>;
     fn schedule_write(&self, job: ScheduledJob) -> Result<(), Failure>;
-    fn schedule_list(&self) -> Result<Vec<ScheduledJob>, Failure>;
+    fn schedule_list(
+        &self,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<ScheduledJob>, Failure>;
     fn schedule_wake_read(&self) -> Result<Option<i64>, Failure>;
     fn schedule_lease_write(&self, now_ms: i64) -> Result<Option<ScheduledJob>, Failure>;
     fn schedule_complete(
@@ -4365,8 +4375,10 @@ fn answer_id_hosted_read<H: Handler>(
 #[inline(never)]
 fn answer_id_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
     let table = input.str()?;
+    let after = input.option(&mut |input| input.str())?;
+    let limit = input.u32()?;
     input.finish()?;
-    Ok(match handler.id_list(table) {
+    Ok(match handler.id_list(table, after, limit) {
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
@@ -4412,8 +4424,10 @@ fn answer_file_delete<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
 
 #[inline(never)]
 fn answer_upload_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+    let after = input.option(&mut |input| input.str())?;
+    let limit = input.u32()?;
     input.finish()?;
-    Ok(match handler.upload_list() {
+    Ok(match handler.upload_list(after, limit) {
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
@@ -4441,8 +4455,10 @@ fn answer_schedule_list<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
 ) -> Result<Vec<u8>, Refusal> {
+    let after = input.option(&mut |input| input.str())?;
+    let limit = input.u32()?;
     input.finish()?;
-    Ok(match handler.schedule_list() {
+    Ok(match handler.schedule_list(after, limit) {
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
@@ -5034,6 +5050,8 @@ mod calls {
         },
         IdList {
             table: String,
+            after: Option<String>,
+            limit: u32,
         },
         FileWrite {
             input: FileStore,
@@ -5044,11 +5062,17 @@ mod calls {
         FileDelete {
             storage_id: String,
         },
-        UploadList,
+        UploadList {
+            after: Option<String>,
+            limit: u32,
+        },
         ScheduleWrite {
             job: ScheduledJob,
         },
-        ScheduleList,
+        ScheduleList {
+            after: Option<String>,
+            limit: u32,
+        },
         ScheduleWakeRead,
         ScheduleLeaseWrite {
             now_ms: i64,
@@ -5284,9 +5308,17 @@ mod calls {
                     out.str(table);
                     out.str(convex_id);
                 }
-                Self::IdList { table } => {
+                Self::IdList {
+                    table,
+                    after,
+                    limit,
+                } => {
                     out.u64(45);
                     out.str(table);
+                    out.option(after.as_ref(), &mut |out, v0| {
+                        out.str(v0);
+                    });
+                    out.u32(*limit);
                 }
                 Self::FileWrite { input } => {
                     out.u64(46);
@@ -5300,15 +5332,23 @@ mod calls {
                     out.u64(48);
                     out.str(storage_id);
                 }
-                Self::UploadList => {
+                Self::UploadList { after, limit } => {
                     out.u64(49);
+                    out.option(after.as_ref(), &mut |out, v0| {
+                        out.str(v0);
+                    });
+                    out.u32(*limit);
                 }
                 Self::ScheduleWrite { job } => {
                     out.u64(50);
                     job.encode(out);
                 }
-                Self::ScheduleList => {
+                Self::ScheduleList { after, limit } => {
                     out.u64(51);
+                    out.option(after.as_ref(), &mut |out, v0| {
+                        out.str(v0);
+                    });
+                    out.u32(*limit);
                 }
                 Self::ScheduleWakeRead => {
                     out.u64(52);
@@ -5477,6 +5517,8 @@ mod calls {
                 },
                 45 => Self::IdList {
                     table: input.str()?,
+                    after: input.option(&mut |input| input.str())?,
+                    limit: input.u32()?,
                 },
                 46 => Self::FileWrite {
                     input: FileStore::decode(input)?,
@@ -5487,11 +5529,17 @@ mod calls {
                 48 => Self::FileDelete {
                     storage_id: input.str()?,
                 },
-                49 => Self::UploadList,
+                49 => Self::UploadList {
+                    after: input.option(&mut |input| input.str())?,
+                    limit: input.u32()?,
+                },
                 50 => Self::ScheduleWrite {
                     job: ScheduledJob::decode(input)?,
                 },
-                51 => Self::ScheduleList,
+                51 => Self::ScheduleList {
+                    after: input.option(&mut |input| input.str())?,
+                    limit: input.u32()?,
+                },
                 52 => Self::ScheduleWakeRead,
                 53 => Self::ScheduleLeaseWrite {
                     now_ms: input.i64()?,
@@ -5668,6 +5716,10 @@ mod calls {
                 },
                 45 => Self::IdList {
                     table: tc.draw(gs::text().max_size(12)),
+                    after: tc
+                        .draw(gs::booleans())
+                        .then(|| tc.draw(gs::text().max_size(12))),
+                    limit: tc.draw(gs::integers::<u32>()),
                 },
                 46 => Self::FileWrite {
                     input: FileStore::draw(tc),
@@ -5678,11 +5730,21 @@ mod calls {
                 48 => Self::FileDelete {
                     storage_id: tc.draw(gs::text().max_size(12)),
                 },
-                49 => Self::UploadList,
+                49 => Self::UploadList {
+                    after: tc
+                        .draw(gs::booleans())
+                        .then(|| tc.draw(gs::text().max_size(12))),
+                    limit: tc.draw(gs::integers::<u32>()),
+                },
                 50 => Self::ScheduleWrite {
                     job: ScheduledJob::draw(tc),
                 },
-                51 => Self::ScheduleList,
+                51 => Self::ScheduleList {
+                    after: tc
+                        .draw(gs::booleans())
+                        .then(|| tc.draw(gs::text().max_size(12))),
+                    limit: tc.draw(gs::integers::<u32>()),
+                },
                 52 => Self::ScheduleWakeRead,
                 53 => Self::ScheduleLeaseWrite {
                     now_ms: tc.draw(gs::integers::<i64>()),

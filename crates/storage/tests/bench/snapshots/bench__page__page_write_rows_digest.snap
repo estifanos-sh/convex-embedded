@@ -2,4 +2,4 @@
 source: crates/storage/tests/bench/page.rs
 expression: digest
 ---
-b1667981b7d05f3495bd8cfdc5bd11e06d96e7537201c67211fa157c6ee8f1f5
+bf3554cf9b150918bfe789a0ced7a5391ea1ae8365cd4a90ef8cb71c13076a71

@@ -17,10 +17,16 @@ impl Upload<'_> {
         })
     }
 
-    pub fn list(&self) -> Result<Vec<PendingUpload>, StorageError> {
+    /// Up to `limit` uploads past the upload `after`, by local storage id.
+    pub fn page(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PendingUpload>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| keys.upload_list(&identity))
+            txn.driver
+                .keys(&mut |keys| keys.upload_page(&identity, after, limit))
         })
     }
 

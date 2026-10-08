@@ -541,7 +541,10 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
         })
         .expect("cold pull seed");
 
-    let mappings = store.id().list("issues").expect("read id mappings");
+    let mappings = store
+        .id()
+        .page("issues", None, usize::MAX)
+        .expect("read id mappings");
     let local_id = mappings
         .iter()
         .find(|mapping| mapping.convex_id() == Some("srv-0"))

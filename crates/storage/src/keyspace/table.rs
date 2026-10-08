@@ -61,7 +61,6 @@ pub(crate) enum Table {
     MergeEffectsById = 44,
     RemoteEnvelopes = 45,
     UploadsByCreated = 46,
-    IdMappingsByCreated = 47,
     Counts = 48,
     MutationsBySeq = 49,
     RemoteHeldPages = 50,
@@ -81,7 +80,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    const GENERATION: [Self; 40] = [
+    const GENERATION: [Self; 39] = [
         Self::Meta,
         Self::Commits,
         Self::CommitsByMutation,
@@ -114,7 +113,6 @@ impl Table {
         Self::MergeEffectsById,
         Self::RemoteEnvelopes,
         Self::UploadsByCreated,
-        Self::IdMappingsByCreated,
         Self::Counts,
         Self::MutationsBySeq,
         Self::RemoteHeldPages,

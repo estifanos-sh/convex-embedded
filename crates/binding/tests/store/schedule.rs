@@ -89,7 +89,7 @@ fn a_batch_across_the_call_table_completes_the_job_it_runs() {
             options(),
         )
         .unwrap();
-    let jobs = store.schedule().list().unwrap();
+    let jobs = store.schedule().page(None, usize::MAX).unwrap();
     assert_eq!(jobs[0].state, ScheduledState::Complete);
     assert_eq!(jobs[0].updated_time, 9);
     assert!(store.doc().read("t", "row").unwrap().is_some());
@@ -111,7 +111,7 @@ fn the_pending_uploads_list_across_the_call_table() {
             updated_time: 4,
         })
         .unwrap();
-    let listed = store.upload_list().unwrap();
+    let listed = store.upload_list(None, u32::MAX).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].local_storage_id, "_storage|local");
     assert_eq!(listed[0].state, binding::UploadState::Pending);

@@ -143,7 +143,7 @@ fn device_tables_reject_id_mapping_replication_metadata() {
         .local()
         .read("preferences", "preferences|server")
         .is_err());
-    assert!(store.id().list("preferences").is_err());
+    assert!(store.id().page("preferences", None, usize::MAX).is_err());
     assert!(store
         .id()
         .delete("preferences", "preferences|local")

@@ -2494,19 +2494,21 @@ describe("runtime", () => {
       localId: fileId,
       mapping: "local",
     });
-    expect(await store.upload.read()).toMatchObject([
+    expect(await store.upload.read(null, 0xffff_ffff)).toMatchObject([
       { state: "pending", localStorageId: fileId, size: 3 },
     ]);
 
     await expect(r.action("messages:storeFileThenFail", {})).rejects.toThrow("after file store");
-    expect(await store.upload.read()).toHaveLength(2);
+    expect(await store.upload.read(null, 0xffff_ffff)).toHaveLength(2);
 
     const deleted = text(await r.action("messages:storeThenDeleteFile", {}));
     expect(await r.query("messages:storageMetadata", { id: deleted })).toBeNull();
     expect(await store.file.read(deleted)).toBeUndefined();
     // Its upload is still held, so a replay queued before the delete reaches the hosted file.
     expect((await store.blob.read(deleted))?.byteLength).toBe("delete-me".length);
-    expect((await store.upload.read()).map((upload) => upload.localStorageId)).toContain(deleted);
+    expect(
+      (await store.upload.read(null, 0xffff_ffff)).map((upload) => upload.localStorageId),
+    ).toContain(deleted);
     expect(await store.id.read("_storage", deleted)).toMatchObject({
       localId: deleted,
       mapping: "deleted",
@@ -2589,7 +2591,9 @@ describe("runtime", () => {
         jobId = await r.mutation("messages:scheduleChild", { channel: "observer" });
       });
       expect(jobId).toMatch(/^_scheduled_functions\|/);
-      expect(await store.schedule.read()).toMatchObject([{ jobId, state: "pending" }]);
+      expect(await store.schedule.read(null, 0xffff_ffff)).toMatchObject([
+        { jobId, state: "pending" },
+      ]);
     } finally {
       await store.close();
     }
@@ -2608,7 +2612,9 @@ describe("runtime", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(await r.query("messages:list", { channel: "remote-schedule" })).toEqual([]);
-    expect(await store.schedule.read()).toMatchObject([{ jobId, state: "pending" }]);
+    expect(await store.schedule.read(null, 0xffff_ffff)).toMatchObject([
+      { jobId, state: "pending" },
+    ]);
     await store.close();
   });
 
@@ -2633,7 +2639,7 @@ describe("runtime", () => {
         "_scheduled_jobs",
       ]),
     );
-    expect(await store.schedule.read()).toEqual([]);
+    expect(await store.schedule.read(null, 0xffff_ffff)).toEqual([]);
     unsubscribe();
     await store.close();
   });
@@ -2695,7 +2701,7 @@ describe("runtime", () => {
     await until(
       async () => rows(await r.query("messages:list", { channel: "future-resume" })).length === 1,
     );
-    expect(await store.schedule.read()).toMatchObject([
+    expect(await store.schedule.read(null, 0xffff_ffff)).toMatchObject([
       { jobId: "job:future-resume", state: "complete" },
     ]);
     await store.close();
@@ -2720,7 +2726,9 @@ describe("runtime", () => {
     await until(
       async () => rows(await r.query("messages:list", { channel: "run-at" })).length === 1,
     );
-    expect(await store.schedule.read()).toMatchObject([{ jobId, state: "complete" }]);
+    expect(await store.schedule.read(null, 0xffff_ffff)).toMatchObject([
+      { jobId, state: "complete" },
+    ]);
     await store.close();
   });
 
@@ -2741,7 +2749,7 @@ describe("runtime", () => {
       state: "running",
       updatedTime: now - 5,
     });
-    expect(await store.schedule.read()).toMatchObject([
+    expect(await store.schedule.read(null, 0xffff_ffff)).toMatchObject([
       { jobId: "job:running-resume", state: "running" },
     ]);
     const r = new LocalRunner({ messages }, store, runtimeSchema);
@@ -2749,7 +2757,7 @@ describe("runtime", () => {
     await until(
       async () => rows(await r.query("messages:list", { channel: "running-resume" })).length === 1,
     );
-    expect(await store.schedule.read()).toMatchObject([
+    expect(await store.schedule.read(null, 0xffff_ffff)).toMatchObject([
       { jobId: "job:running-resume", state: "complete" },
     ]);
     await store.close();

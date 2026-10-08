@@ -200,16 +200,33 @@ impl Keys<'_> {
         }
     }
 
-    /// Every upload of `identity`, by creation time and then id.
-    pub(crate) fn upload_list(
+    /// Up to `limit` uploads of `identity` past the upload `after`, by local storage id.
+    pub(crate) fn upload_page(
         &mut self,
         identity: &str,
+        after: Option<&str>,
+        limit: usize,
     ) -> Result<Vec<PendingUpload>, StorageError> {
-        let mut uploads = Vec::new();
-        self.uploads_ordered(identity, &mut |upload| {
-            uploads.push(upload);
-            true
-        })?;
+        let prefix = self.key(Table::Uploads, &[identity]);
+        let after = after.map(|storage_id| {
+            self.key(Table::Uploads, &[identity, storage_id])
+                .into_bytes()
+        });
+        let mut ids = Vec::new();
+        self.range(
+            &prefix,
+            after.as_deref(),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, _| {
+                ids.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
+        let mut uploads = Vec::with_capacity(ids.len());
+        for storage_id in ids {
+            uploads.extend(self.upload_read(identity, &storage_id)?);
+        }
         Ok(uploads)
     }
 

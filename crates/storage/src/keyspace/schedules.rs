@@ -132,28 +132,27 @@ impl Keys<'_> {
         Ok(next)
     }
 
-    /// Every job of `identity`, by due time and then id.
-    pub(crate) fn schedule_list(
+    /// Up to `limit` jobs of `identity` past the job `after`, by id.
+    pub(crate) fn schedule_page(
         &mut self,
         identity: &str,
+        after: Option<&str>,
+        limit: usize,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
         let prefix = self.key(Table::Schedules, &[identity]);
+        let after =
+            after.map(|job_id| self.key(Table::Schedules, &[identity, job_id]).into_bytes());
         let mut jobs = Vec::new();
         self.range(
             &prefix,
-            None,
+            after.as_deref(),
             lsm::Order::Asc,
-            usize::MAX,
+            limit,
             &mut |mut fields, value| {
                 jobs.push(decode(fields.text()?, value)?);
                 Ok(true)
             },
         )?;
-        jobs.sort_by(|a, b| {
-            a.due_time
-                .cmp(&b.due_time)
-                .then_with(|| a.job_id.cmp(&b.job_id))
-        });
         Ok(jobs)
     }
 

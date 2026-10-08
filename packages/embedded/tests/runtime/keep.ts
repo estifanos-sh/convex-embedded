@@ -369,7 +369,9 @@ describe("a runtime nobody asked to maintain anything", () => {
     const path = temporaryPath("keep_no_schedule");
     try {
       await load(path);
-      expect(await durable(path, (store) => store.schedule().list())).toEqual([]);
+      expect(await durable(path, (store) => store.schedule().list(undefined, 0xffff_ffff))).toEqual(
+        [],
+      );
     } finally {
       rmSync(path, { force: true });
     }

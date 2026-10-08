@@ -28,13 +28,19 @@ impl Id<'_> {
         })
     }
 
-    pub fn list(&self, table: &str) -> Result<Vec<IdMapping>, StorageError> {
+    /// Up to `limit` of `table`'s mappings past the local id `after`, by local id.
+    pub fn page(
+        &self,
+        table: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<IdMapping>, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             let identity = txn.identity_key.read();
             txn.driver
-                .keys(&mut |keys| keys.id_mappings(&identity, table))
+                .keys(&mut |keys| keys.id_mappings_page(&identity, table, after, limit))
         })
     }
 
