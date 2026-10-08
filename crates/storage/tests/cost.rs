@@ -19,6 +19,8 @@ mod edges;
 mod files;
 #[path = "cost/history.rs"]
 mod history;
+#[path = "cost/hydrate.rs"]
+mod hydrate;
 #[path = "cost/identity.rs"]
 mod identity;
 #[path = "cost/inert.rs"]
