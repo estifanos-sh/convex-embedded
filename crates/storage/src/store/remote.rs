@@ -447,8 +447,6 @@ impl Txn<'_> {
             field: change.field.clone(),
             kind: change.kind,
             version: 1,
-            frontier: Vec::new(),
-            accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
             held: !change.lazy,
@@ -507,9 +505,6 @@ impl Txn<'_> {
         if !state.new {
             manifest.advance()?;
         }
-        manifest.frontier = materialized.frontier();
-        manifest.accepted_frontier =
-            materialized.frontier_without(&self.merge_pending_group_ids(manifest)?);
         self.merge_manifest_write(manifest)?;
         Ok(true)
     }
@@ -521,7 +516,6 @@ impl Txn<'_> {
         admit_effect: &[bool],
         manifest: &mut crate::types::MergeFieldManifest,
         materialized: &mut crate::field::MergeField,
-        pending: &merge::hash::HashSet<String>,
     ) -> Result<bool, StorageError> {
         let mut wrote_import_group = false;
         let mut learned = false;
@@ -542,8 +536,6 @@ impl Txn<'_> {
             self.merge_checkpoint_learn(&manifest.at(), materialized)?;
         }
         if wrote_import_group {
-            manifest.accepted_frontier = materialized.frontier_without(pending);
-            manifest.frontier = materialized.frontier();
             self.merge_manifest_write(manifest)?;
         }
         Ok(wrote_import_group)
@@ -1017,37 +1009,24 @@ impl Txn<'_> {
     // The settlement says the deployment applied this replica's own effect and nothing more:
     // where it sits in the field's log, and what other authors appended around it, is learned
     // from a pull. Acceptance changes no held group, only which of them are still pending, so the
-    // field carries over from the version before and only the frontiers are recomputed.
+    // field, its manifest and its version stand as they were.
     fn merge_effect_settle(
         &self,
         write: &crate::types::MergeRemoteWrite,
     ) -> Result<(), StorageError> {
-        let mut manifest = self
-            .merge_manifest_read(&FieldAt::new(&write.table, &write.id, &write.field))?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "settled merge field is missing: {}.{}:{}",
-                    write.table, write.field, write.id
-                ))
-            })?;
+        let at = FieldAt::new(&write.table, &write.id, &write.field);
+        let manifest = self.merge_manifest_read(&at)?.ok_or_else(|| {
+            StorageError::Unsatisfiable(format!(
+                "settled merge field is missing: {}.{}:{}",
+                write.table, write.field, write.id
+            ))
+        })?;
         if manifest.kind != write.kind {
             return Err(StorageError::Unsatisfiable(
                 "settled merge effect changed its field kind".to_owned(),
             ));
         }
-        self.merge_effect_accept(
-            &FieldAt::new(&write.table, &write.id, &write.field),
-            &write.effect_id,
-            &write.hash,
-        )?;
-        let (hydrated, bytes) = self.merge_field_current(&manifest)?;
-        manifest.advance()?;
-        manifest.accepted_frontier =
-            hydrated.frontier_without(&self.merge_pending_group_ids(&manifest)?);
-        manifest.frontier = hydrated.frontier();
-        self.merge_manifest_write(&manifest)?;
-        self.hydrated_field_stage(&manifest, hydrated, bytes)?;
-        Ok(())
+        self.merge_effect_accept(&at, &write.effect_id, &write.hash)
     }
 
     pub(super) fn remote_settle_rejected_dirty(
@@ -1307,10 +1286,7 @@ impl Txn<'_> {
                     StorageError::Unsatisfiable("rejected merge manifest is missing".to_owned())
                 })?;
             manifest.advance()?;
-            let (accepted, _) = self.merge_repository_hydrate_accepted(&manifest)?;
             let (hydrated, bytes) = self.merge_repository_hydrate(&manifest)?;
-            manifest.accepted_frontier = accepted.frontier();
-            manifest.frontier = hydrated.frontier();
             self.merge_manifest_write(&manifest)?;
             self.hydrated_field_stage(&manifest, hydrated, bytes)?;
         }
@@ -2117,16 +2093,8 @@ impl Txn<'_> {
             change.accepted_cursor.as_deref(),
             previous_cursor,
         )?;
-        // Every own effect this page settled has been marked above, so the pending set is final
-        // for the imports that follow.
-        let pending = self.merge_pending_group_ids(&manifest)?;
-        let wrote_import_group = self.import_pull_effects(
-            change,
-            &admit_effect,
-            &mut manifest,
-            &mut materialized,
-            &pending,
-        )?;
+        let wrote_import_group =
+            self.import_pull_effects(change, &admit_effect, &mut manifest, &mut materialized)?;
         if !wrote_import_group
             && ((!checkpoint_wrote_manifest && is_new_manifest)
                 || accepted_cursor_changed
@@ -2135,8 +2103,6 @@ impl Txn<'_> {
             if !is_new_manifest || checkpoint_wrote_manifest {
                 manifest.advance()?;
             }
-            manifest.accepted_frontier = materialized.frontier_without(&pending);
-            manifest.frontier = materialized.frontier();
             self.merge_manifest_write(&manifest)?;
         }
         if is_new_manifest

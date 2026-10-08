@@ -463,7 +463,7 @@ impl Txn<'_> {
             append_cursor: None,
             created_time: request.created_time,
         };
-        let next_manifest = self.merge_intent_publish(manifest, &doc, &effect)?;
+        let next_manifest = self.merge_intent_publish(manifest, &effect)?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((Some(effect), next_manifest, doc, bytes))
     }
@@ -505,13 +505,11 @@ impl Txn<'_> {
     fn merge_intent_publish(
         &self,
         manifest: crate::types::MergeFieldManifest,
-        doc: &MergeField,
         effect: &crate::types::MergeEffectRecord,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
         self.merge_effect_append(effect)?;
         let mut next_manifest = manifest;
         next_manifest.advance()?;
-        next_manifest.frontier = doc.frontier();
         self.merge_manifest_write(&next_manifest)?;
         Ok(next_manifest)
     }

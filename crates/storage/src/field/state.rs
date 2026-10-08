@@ -70,8 +70,9 @@ pub(crate) struct MergeField {
     /// field nobody writes to never pays for it; shared with an open author, so a group arriving
     /// while it works copies rather than moves under it.
     history: RefCell<Option<Arc<merge::AuthorHistory>>>,
-    /// The counters held per actor, sorted, kept as groups arrive so the frontier is read off
-    /// them rather than off every group; `None` once a counter is not numeric.
+    /// The counters held per actor, sorted, kept as groups arrive so an actor's next counter and
+    /// the groups past an image's cut are read off them rather than off every group; `None` once
+    /// a counter is not numeric.
     counters: Option<PersistentOrdMap<String, PersistentVector<u64>>>,
     /// Groups no engine has verified, by index: admitted while none was materialized, or
     /// withheld by the one that was. A rebuild verifies these and trusts the rest — every other
@@ -574,81 +575,6 @@ impl MergeField {
         self.validate_group(kind, &frame)?;
         self.admit(kind, &frame)?;
         Ok(frame)
-    }
-
-    /// What this field has applied, as a comparable byte string.
-    ///
-    /// Per actor, the contiguous runs of counters held, so two replicas holding the same groups
-    /// produce the same frontier whatever order they arrived in. Arrival order is not a property of
-    /// the state, and a frontier that depended on it would make identical replicas look divergent.
-    ///
-    /// Runs preserve gaps that a highest-counter-per-actor vector would hide.
-    pub(crate) fn frontier(&self) -> Vec<u8> {
-        self.frontier_without(&merge::hash::HashSet::default())
-    }
-
-    /// The frontier over every held group except `excluded` — the accepted frontier, when the
-    /// excluded groups are the ones still pending hosted acceptance.
-    pub(crate) fn frontier_without(&self, excluded: &merge::hash::HashSet<String>) -> Vec<u8> {
-        let Some(held) = &self.counters else {
-            return self.frontier_by_id(excluded);
-        };
-        let mut out = Vec::new();
-        let empty = PersistentVector::new();
-        let through = self
-            .base
-            .as_deref()
-            .map_or_else(Default::default, |base| base.through.clone());
-        let actors: std::collections::BTreeSet<&String> =
-            held.keys().chain(through.keys()).collect();
-        for actor in actors {
-            let counters = held.get(actor).unwrap_or(&empty);
-            let mut pairs: Vec<(u64, u64)> = Vec::new();
-            // A group below the image's cut is held, and none of its actor's is excluded: they
-            // were placed before anything this replica still waits on.
-            if let Some(&last) = through.get(actor) {
-                pairs.push((0, last));
-            }
-            for &counter in counters {
-                if !excluded.is_empty() && excluded.contains(&format!("{actor}:{counter}")) {
-                    continue;
-                }
-                match pairs.last_mut() {
-                    Some(last) if counter == last.1 + 1 => last.1 = counter,
-                    _ => pairs.push((counter, counter)),
-                }
-            }
-            if pairs.is_empty() {
-                continue;
-            }
-            let length = u32::try_from(actor.len()).unwrap_or(0);
-            out.extend_from_slice(&length.to_be_bytes());
-            out.extend_from_slice(actor.as_bytes());
-            out.extend_from_slice(&u32::try_from(pairs.len()).unwrap_or(0).to_be_bytes());
-            for (first, last) in pairs {
-                out.extend_from_slice(&first.to_be_bytes());
-                out.extend_from_slice(&last.to_be_bytes());
-            }
-        }
-        out
-    }
-
-    /// The frontier a non-numeric counter forces: every id, sorted. Exact but not compact.
-    fn frontier_by_id(&self, excluded: &merge::hash::HashSet<String>) -> Vec<u8> {
-        let mut ids: Vec<&str> = self
-            .groups
-            .iter()
-            .map(|group| group.id.as_str())
-            .filter(|id| !excluded.contains(*id))
-            .collect();
-        ids.sort_unstable();
-        let mut out = Vec::new();
-        for id in ids {
-            let length = u32::try_from(id.len()).unwrap_or(0);
-            out.extend_from_slice(&length.to_be_bytes());
-            out.extend_from_slice(id.as_bytes());
-        }
-        out
     }
 
     /// The bytes of every frame this field holds: what a hydration of it would have read.

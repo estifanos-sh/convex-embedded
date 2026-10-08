@@ -1272,7 +1272,7 @@ fn a_set_member_outside_the_declared_member_schema_is_refused_on_every_device_pa
         .manifest()
         .read(&FieldAt::new("notes", "n1", "body"))
         .unwrap()
-        .is_none_or(|manifest| manifest.frontier.is_empty()));
+        .is_none_or(|manifest| manifest.version == 1));
 }
 
 #[test]

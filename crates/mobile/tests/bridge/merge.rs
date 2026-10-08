@@ -35,7 +35,7 @@ fn body() -> FieldRef {
 }
 
 #[test]
-fn a_manifest_read_returns_its_frontiers_as_bytes_and_refuses_trailing_arguments() {
+fn a_manifest_read_returns_its_version_and_cursor_and_refuses_trailing_arguments() {
     let path = storage::testkit::Scratch::path("mobile-merge-manifest.db");
     let seeded = storage::EmbeddedStore::open(&path.to_string_lossy(), "", "").expect("open");
     seeded.setup(&documents()).expect("setup");
@@ -58,10 +58,8 @@ fn a_manifest_read_returns_its_frontiers_as_bytes_and_refuses_trailing_arguments
             row_id: "document-1".to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Doc,
-            version: 1,
-            frontier: vec![1, 2],
-            accepted_frontier: vec![3, 4],
-            accepted_cursor: None,
+            version: 7,
+            accepted_cursor: Some("cursor:3".to_owned()),
             checkpoint: None,
             held: true,
         },
@@ -77,8 +75,8 @@ fn a_manifest_read_returns_its_frontiers_as_bytes_and_refuses_trailing_arguments
         )
         .expect("merge.manifestRead")
         .expect("the manifest exists");
-    assert_eq!(manifest.frontier, [1, 2]);
-    assert_eq!(manifest.accepted_frontier, [3, 4]);
+    assert_eq!(manifest.version, 7);
+    assert_eq!(manifest.accepted_cursor.as_deref(), Some("cursor:3"));
 
     let mut out = Writer::new();
     StoreCall::MergeManifestRead { field: body() }.encode(&mut out);

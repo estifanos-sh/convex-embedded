@@ -287,8 +287,6 @@ export const BINDING_DECLARATION = {
         field: "str",
         kind: "MergeFieldKind",
         version: "i64",
-        frontier: "bytes",
-        acceptedFrontier: "bytes",
         acceptedCursor: "str?",
         checkpoint: "Checkpoint?",
         held: "bool",

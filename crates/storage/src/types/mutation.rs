@@ -64,8 +64,6 @@ pub struct MergeFieldManifest {
     pub field: String,
     pub kind: MergeFieldKind,
     pub version: i64,
-    pub frontier: Vec<u8>,
-    pub accepted_frontier: Vec<u8>,
     pub accepted_cursor: Option<String>,
     pub checkpoint: Option<MergeCheckpointRef>,
     /// Whether this replica holds the field's history — its own groups, or the

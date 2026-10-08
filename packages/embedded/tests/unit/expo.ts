@@ -71,8 +71,7 @@ describe("Expo native bridge", () => {
             ...address,
             kind: "text",
             version: 9,
-            frontier: new Uint8Array([1]),
-            acceptedFrontier: new Uint8Array([2]),
+            acceptedCursor: "cursor:2",
             held: true,
           }),
         ),
@@ -86,7 +85,7 @@ describe("Expo native bridge", () => {
     await expect(opened.merge.manifest.read(address)).resolves.toMatchObject({
       version: 9,
       held: true,
-      frontier: new Uint8Array([1]),
+      acceptedCursor: "cursor:2",
     });
     await expect(opened.merge.field(address).read([requestJson])).resolves.toEqual([
       { value: "0" },

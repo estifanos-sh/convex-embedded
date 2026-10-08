@@ -669,8 +669,6 @@ class FakeStorage implements RuntimeStorage {
                 field,
                 kind: "text" as const,
                 version: 1,
-                frontier: new Uint8Array(),
-                acceptedFrontier: new Uint8Array(),
                 acceptedCursor,
                 held: true,
               },

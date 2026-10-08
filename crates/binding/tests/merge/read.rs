@@ -87,3 +87,44 @@ fn a_held_rows_field_answers_each_read_and_an_unheld_one_is_target_not_live() {
         }])
     );
 }
+
+#[test]
+fn a_manifest_read_answers_the_field_a_row_holds_and_none_before_it() {
+    let store = store("binding_merge_manifest.db");
+    assert_eq!(store.merge_manifest_read(body()), Ok(None));
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "notes".into(),
+                    id: "n1".into(),
+                    data: storage::testkit::data(r#"{"body":{"title":"a"}}"#),
+                    cols: vec![],
+                    creation_time: 1.0,
+                }],
+                fresh_ids: vec![RowKey {
+                    table: "notes".into(),
+                    document_id: "n1".into(),
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap();
+    let manifest = store
+        .merge_manifest_read(body())
+        .unwrap()
+        .expect("the row's field");
+    assert_eq!(
+        (
+            manifest.table.as_str(),
+            manifest.row_id.as_str(),
+            manifest.field.as_str()
+        ),
+        ("notes", "n1", "body")
+    );
+    assert!(manifest.held);
+    assert!(manifest.version >= 1);
+    assert_eq!(manifest.accepted_cursor, None);
+}

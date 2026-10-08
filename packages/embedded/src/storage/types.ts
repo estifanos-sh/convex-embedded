@@ -366,8 +366,6 @@ export interface MergeManifest {
   field: string;
   kind: MergeFieldKind;
   version: number;
-  frontier: Uint8Array;
-  acceptedFrontier: Uint8Array;
   acceptedCursor?: string;
   checkpoint?: { hash: string; throughCursor?: string };
   /** Whether this replica holds the field's history, rather than a manifest disclosed without it. */

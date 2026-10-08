@@ -79,8 +79,6 @@ fn seed_text_field(store: &EmbeddedStore) {
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
             version: 1,
-            frontier: Vec::new(),
-            accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
             held: true,

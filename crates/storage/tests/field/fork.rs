@@ -111,14 +111,12 @@ fn a_speculative_edit_stays_bounded_from_4k_to_100k_groups() {
 fn a_fork_and_its_base_diverge_without_seeing_each_other() {
     let base = history(8);
     let held = base.frames_checkpoint();
-    let frontier = base.frontier();
 
     let mut fork = base.fork();
     let edit = fork
         .author(MergeFieldKind::Text, ACTOR, &insert("f"))
         .expect("author into the fork");
     assert_eq!(base.frames_checkpoint(), held);
-    assert_eq!(base.frontier(), frontier);
     assert!(!base.holds(&edit).expect("probe the base"));
     assert_eq!(
         base.value_json(MergeFieldKind::Text).expect("read base"),
@@ -173,12 +171,10 @@ fn a_refused_update_on_a_fork_rolls_back_and_a_retry_commits() {
     fork.author(MergeFieldKind::Text, ACTOR, &insert("c"))
         .expect("author the edit that claims the identity first");
     let before = fork.frames_checkpoint();
-    let frontier = fork.frontier();
     let update = merge::checkpoint::Checkpoint::new(vec![good.as_slice(), bad.as_slice()]).encode();
     fork.admit(MergeFieldKind::Text, &update)
         .expect_err("the second frame conflicts, so the whole update is refused");
     assert_eq!(fork.frames_checkpoint(), before);
-    assert_eq!(fork.frontier(), frontier);
     assert!(!fork.holds(&good).expect("probe the fork"));
 
     fork.admit(MergeFieldKind::Text, &good)

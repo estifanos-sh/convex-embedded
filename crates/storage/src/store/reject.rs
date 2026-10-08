@@ -17,7 +17,7 @@ impl Txn<'_> {
         self.merge_lineage_scope(at)?.ok_or_else(|| {
             StorageError::Unsatisfiable("rejected merge lineage is missing".into())
         })?;
-        let (field_state, _) = self.merge_repository_hydrate_filtered(&manifest, true, true)?;
+        let (field_state, _) = self.merge_repository_hydrate_filtered(&manifest, true)?;
         let root = self.merge_effect_read(at, root_effect_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable("rejected merge effect is missing".into())
         })?;

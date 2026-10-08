@@ -1027,8 +1027,6 @@ impl Handler for EmbeddedStore {
                 field: manifest.field,
                 kind: named(manifest.kind),
                 version: manifest.version,
-                frontier: manifest.frontier,
-                accepted_frontier: manifest.accepted_frontier,
                 accepted_cursor: manifest.accepted_cursor,
                 checkpoint: manifest.checkpoint.map(|checkpoint| crate::Checkpoint {
                     hash: checkpoint.hash,

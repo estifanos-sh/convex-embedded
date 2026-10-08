@@ -113,11 +113,6 @@ impl MergeField {
         self.0.author_reserved(kind, actor, counter, operations)
     }
 
-    #[must_use]
-    pub fn frontier(&self) -> Vec<u8> {
-        self.0.frontier()
-    }
-
     /// Every frame the field holds past its image, as one frame checkpoint.
     #[must_use]
     pub fn frames_checkpoint(&self) -> Vec<u8> {

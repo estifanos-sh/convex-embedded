@@ -760,8 +760,6 @@ export function drawManifest(tc: TestCase): Manifest {
   const $field = tc.draw(TEXT);
   const $kind = drawMergeFieldKind(tc);
   const $version = tc.draw(SAFE);
-  const $frontier = Uint8Array.from(tc.draw(BYTES));
-  const $acceptedFrontier = Uint8Array.from(tc.draw(BYTES));
   const $acceptedCursor = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
   const $checkpoint = tc.draw(gs.booleans()) ? drawCheckpoint(tc) : undefined;
   const $held = tc.draw(gs.booleans());
@@ -771,8 +769,6 @@ export function drawManifest(tc: TestCase): Manifest {
     field: $field,
     kind: $kind,
     version: $version,
-    frontier: $frontier,
-    acceptedFrontier: $acceptedFrontier,
     held: $held,
   };
   if ($acceptedCursor !== undefined) result.acceptedCursor = $acceptedCursor;

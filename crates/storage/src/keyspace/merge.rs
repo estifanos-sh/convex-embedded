@@ -1,6 +1,6 @@
 //! A merge field's repository, each record under `[identity][table][row][field]…`:
 //!
-//! - manifest: `[MergeManifest]…` → the field's kind, version, frontiers and checkpoint;
+//! - manifest: `[MergeManifest]…` → the field's kind, version, accepted cursor and checkpoint;
 //! - checkpoint: `[MergeCheckpoint]…` → its kind, hash, cursor and bytes;
 //! - effects: `[MergeEffects]…[created time][effect id]` → the effect, in append order,
 //!   and `[MergeEffectsById]…[effect id]` → its created time, so an effect is found by id;
@@ -57,8 +57,6 @@ fn manifest_encode(manifest: &MergeFieldManifest, updated_ms: i64) -> Vec<u8> {
     Record::default()
         .text(manifest.kind.as_wire())
         .int(manifest.version)
-        .bytes(&manifest.frontier)
-        .bytes(&manifest.accepted_frontier)
         .opt_text(manifest.accepted_cursor.as_deref())
         .opt_text(checkpoint.map(|reference| reference.hash.as_str()))
         .opt_text(checkpoint.and_then(|reference| reference.through_cursor.as_deref()))
@@ -76,8 +74,6 @@ fn manifest_decode(
     let mut values = Values::new(bytes);
     let kind = kind(&mut values)?;
     let version = values.int()?;
-    let frontier = values.bytes()?.to_vec();
-    let accepted_frontier = values.bytes()?.to_vec();
     let accepted_cursor = values.opt_text()?;
     let checkpoint = match (values.opt_text()?, values.opt_text()?) {
         (None, None) => None,
@@ -94,8 +90,6 @@ fn manifest_decode(
         field,
         kind,
         version,
-        frontier,
-        accepted_frontier,
         accepted_cursor,
         checkpoint,
         held: values.flag()?,

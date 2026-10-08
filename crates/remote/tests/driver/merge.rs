@@ -263,8 +263,6 @@ fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
                 field: "body".to_owned(),
                 kind: storage::MergeFieldKind::Text,
                 version: 1,
-                frontier: Vec::new(),
-                accepted_frontier: Vec::new(),
                 accepted_cursor: Some("cursor-9".to_owned()),
                 checkpoint: None,
                 held: true,

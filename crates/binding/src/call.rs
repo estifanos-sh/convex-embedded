@@ -2373,8 +2373,6 @@ pub struct Manifest {
     pub field: String,
     pub kind: MergeFieldKind,
     pub version: i64,
-    pub frontier: Vec<u8>,
-    pub accepted_frontier: Vec<u8>,
     pub accepted_cursor: Option<String>,
     pub checkpoint: Option<Checkpoint>,
     pub held: bool,
@@ -2387,8 +2385,6 @@ impl Manifest {
         out.str(&self.field);
         self.kind.encode(out);
         out.i64(self.version);
-        out.bytes(&self.frontier);
-        out.bytes(&self.accepted_frontier);
         out.option(self.accepted_cursor.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
@@ -2405,8 +2401,6 @@ impl Manifest {
             field: input.str()?,
             kind: MergeFieldKind::decode(input)?,
             version: input.i64()?,
-            frontier: input.bytes()?,
-            accepted_frontier: input.bytes()?,
             accepted_cursor: input.option(&mut |input| input.str())?,
             checkpoint: input.option(&mut |input| Checkpoint::decode(input))?,
             held: input.bool()?,
@@ -2421,8 +2415,6 @@ impl Manifest {
             field: tc.draw(gs::text().max_size(12)),
             kind: MergeFieldKind::draw(tc),
             version: tc.draw(gs::integers::<i64>()),
-            frontier: tc.draw(gs::binary().max_size(12)),
-            accepted_frontier: tc.draw(gs::binary().max_size(12)),
             accepted_cursor: tc
                 .draw(gs::booleans())
                 .then(|| tc.draw(gs::text().max_size(12))),

@@ -366,8 +366,6 @@ impl Txn<'_> {
                 field: at.field.to_owned(),
                 kind,
                 version: 1,
-                frontier: Vec::new(),
-                accepted_frontier: Vec::new(),
                 accepted_cursor: None,
                 checkpoint: None,
                 held: true,
@@ -400,7 +398,7 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
-        let (doc, bytes) = self.merge_repository_hydrate_filtered(manifest, true, false)?;
+        let (doc, bytes) = self.merge_repository_hydrate_filtered(manifest, false)?;
         self.merge_projection_adopt(manifest, &doc)?;
         Ok((doc, bytes))
     }
@@ -456,54 +454,16 @@ impl Txn<'_> {
         Ok((doc, bytes))
     }
 
-    /// The groups this replica authored that the deployment has not accepted yet. Excluding them
-    /// from the held groups' frontier gives the accepted frontier without a second hydration.
-    pub(super) fn merge_pending_group_ids(
-        &self,
-        manifest: &crate::types::MergeFieldManifest,
-    ) -> Result<merge::hash::HashSet<String>, StorageError> {
-        let mut ids = merge::hash::HashSet::default();
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            keys.effects_pending(Place::new(&identity, &manifest.at()), &mut |payload| {
-                let group = merge::decode_group(payload).map_err(|error| {
-                    StorageError::Unsatisfiable(format!(
-                        "pending CRDT effect is not a canonical group: {error:?}"
-                    ))
-                })?;
-                ids.insert(group.id);
-                Ok(true)
-            })
-        })?;
-        Ok(ids)
-    }
-
-    pub(super) fn merge_repository_hydrate_accepted(
-        &self,
-        manifest: &crate::types::MergeFieldManifest,
-    ) -> Result<(MergeField, usize), StorageError> {
-        self.merge_repository_hydrate_filtered(manifest, false, false)
-    }
-
     pub(super) fn merge_repository_hydrate_filtered(
         &self,
         manifest: &crate::types::MergeFieldManifest,
-        include_pending: bool,
         include_rejected: bool,
     ) -> Result<(MergeField, usize), StorageError> {
         #[cfg(feature = "testkit")]
         super::projection::HYDRATIONS.with(|count| count.set(count.get() + 1));
         let checkpoint = self.merge_manifest_checkpoint(manifest)?;
         let mut effects = self.merge_effects_for_manifest(manifest)?;
-        if !include_pending {
-            effects.retain(|effect| {
-                matches!(
-                    effect.status,
-                    crate::types::MergeEffectStatus::Applied
-                        | crate::types::MergeEffectStatus::Accepted
-                )
-            });
-        } else if include_rejected {
+        if include_rejected {
             for effect in &mut effects {
                 if effect.status == crate::types::MergeEffectStatus::Rejected {
                     effect.status = crate::types::MergeEffectStatus::Pending;

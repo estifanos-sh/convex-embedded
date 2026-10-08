@@ -284,8 +284,6 @@ export interface Manifest {
   field: string;
   kind: MergeFieldKind;
   version: number;
-  frontier: Uint8Array;
-  acceptedFrontier: Uint8Array;
   acceptedCursor?: string;
   checkpoint?: Checkpoint;
   held: boolean;
@@ -1826,8 +1824,6 @@ function writeManifest(out: Writer, value: Manifest): void {
   out.str(value.field);
   writeMergeFieldKind(out, value.kind);
   out.i64(value.version);
-  out.bytes(value.frontier);
-  out.bytes(value.acceptedFrontier);
   if (value.acceptedCursor === undefined || value.acceptedCursor === null) out.byte(0);
   else {
     out.byte(1);
@@ -1846,8 +1842,6 @@ function readManifest(input: Reader): Manifest {
   const $field = input.str();
   const $kind = readMergeFieldKind(input);
   const $version = input.i64();
-  const $frontier = input.bytes();
-  const $acceptedFrontier = input.bytes();
   const $acceptedCursor = input.bool() ? input.str() : undefined;
   const $checkpoint = input.bool() ? readCheckpoint(input) : undefined;
   const $held = input.bool();
@@ -1857,8 +1851,6 @@ function readManifest(input: Reader): Manifest {
     field: $field,
     kind: $kind,
     version: $version,
-    frontier: $frontier,
-    acceptedFrontier: $acceptedFrontier,
     held: $held,
   };
   if ($acceptedCursor !== undefined) result.acceptedCursor = $acceptedCursor;
