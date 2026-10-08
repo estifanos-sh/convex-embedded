@@ -409,10 +409,6 @@ fn merge_intent_json(
     seed: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, StorageError> {
     let mut intent = match operation {
-        MergeOperation::FieldMerge { update } => serde_json::json!({
-            "op": "merge",
-            "updateHash": crate::types::payload_digest(update),
-        }),
         MergeOperation::Plan { plan, .. } => serde_json::json!({ "op": "plan", "plan": hex(plan) }),
     };
     if let Some(seed) = seed {

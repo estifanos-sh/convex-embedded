@@ -345,22 +345,7 @@ pub(crate) fn open_merge(dir: &Path) -> EmbeddedStore {
 
 /// Authors one group from `commands` and commits it with its push envelope under `mutation_id`.
 fn author(store: &EmbeddedStore, commands: &serde_json::Value, mutation_id: &str) -> i64 {
-    let executed = store
-        .merge()
-        .author()
-        .execute(
-            MergeFieldAuthorRequest {
-                table: "lists".to_owned(),
-                row_id: "list-1".to_owned(),
-                field: "body".to_owned(),
-                kind: MergeFieldKind::Doc,
-            },
-            MergeAuthorPlan::from_json(
-                &json!({ "commands": commands, "result": {"type": "null"} }).to_string(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+    let plan = json!({ "commands": commands, "result": {"type": "null"} }).to_string();
     store
         .doc()
         .commit(
@@ -372,8 +357,9 @@ fn author(store: &EmbeddedStore, commands: &serde_json::Value, mutation_id: &str
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::FieldMerge {
-                        update: executed.update,
+                    operation: MergeOperation::Plan {
+                        plan: storage::testkit::plan(&plan).expect("plan"),
+                        group: None,
                     },
                 }],
                 ..WriteBatch::default()

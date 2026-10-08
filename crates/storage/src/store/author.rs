@@ -249,24 +249,11 @@ impl Txn<'_> {
             };
             let key = (table.clone(), id.clone(), op.field.clone());
             let at = FieldAt::new(table, id, &op.field);
-            let plan = matches!(op.operation, crate::types::MergeOperation::Plan { .. });
-            // An authored update already carries its field's history; seeding it would stand a
-            // second origin beside it. A plan is seeded only where the field has none yet, as a
-            // field a schema change made collaborative: its reads located the seed's scalars.
-            let authored = matches!(
-                op.operation,
-                crate::types::MergeOperation::FieldMerge { .. }
-            );
-            let reservation = if plan {
-                let group = match &op.operation {
-                    crate::types::MergeOperation::Plan { group, .. } => group.as_deref(),
-                    crate::types::MergeOperation::FieldMerge { .. } => None,
-                };
-                Some(self.merge_plan_reservation(&at, kind, group)?)
-            } else {
-                None
-            };
-            let seed = if kind == crate::types::MergeFieldKind::Doc || authored {
+            let crate::types::MergeOperation::Plan { group, .. } = &op.operation;
+            let reservation = Some(self.merge_plan_reservation(&at, kind, group.as_deref())?);
+            // A plan is seeded only where the field has none yet, as a field a schema change made
+            // collaborative: its reads located the seed's scalars.
+            let seed = if kind == crate::types::MergeFieldKind::Doc {
                 None
             } else {
                 seeds.get(&key).filter(|_| consumed_seeds.insert(key))
@@ -424,7 +411,6 @@ impl Txn<'_> {
             .map_or_else(|| self.merge_repository_hydrate(&manifest), Ok)?;
         let author_actor_id =
             reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
-        let effect_actor_id = self.merge_effect_actor(request)?;
         let mut doc = doc;
         let payload = crate::field::apply_repository_intent(
             &mut doc,
@@ -452,7 +438,7 @@ impl Txn<'_> {
         };
         let effect = crate::types::MergeEffectRecord {
             effect_id: request.effect_id.clone(),
-            actor_id: Some(effect_actor_id),
+            actor_id: Some(request.actor_id.clone()),
             table: request.table.clone(),
             row_id: request.row_id.clone(),
             field: request.field.clone(),
@@ -474,33 +460,9 @@ impl Txn<'_> {
         request: &crate::types::MergeRepositoryIntent,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
         crate::types::MergeRepositoryIntent::decode(request)?;
-        if let crate::types::MergeRepositoryIntentKind::Operation(
-            crate::types::MergeOperation::FieldMerge { update },
-        ) = &request.intent
-        {
-            self.merge_member_check(&request.at(), update)?;
-        }
         let manifest = self.ensure_merge_manifest(request)?;
         require_held(&manifest)?;
         Ok(manifest)
-    }
-
-    fn merge_effect_actor(
-        &self,
-        request: &crate::types::MergeRepositoryIntent,
-    ) -> Result<String, StorageError> {
-        let crate::types::MergeRepositoryIntentKind::Operation(
-            crate::types::MergeOperation::FieldMerge { update },
-        ) = &request.intent
-        else {
-            return Ok(request.actor_id.clone());
-        };
-        let actor_id = crate::field::update_actor(update)?;
-        // An actor writes exactly one field, and a group's bytes name its actor but
-        // not its field: a group whose actor this store minted for another field was authored
-        // there.
-        self.merge_actor_bind(&request.at(), &actor_id)?;
-        Ok(actor_id)
     }
 
     fn merge_intent_publish(
@@ -510,16 +472,14 @@ impl Txn<'_> {
         reservation: Option<&MergeWriterReservation>,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
         self.merge_effect_append(effect)?;
-        // A plan authors under its reservation, which names the writer and counter; an update
-        // authored elsewhere names them only in its bytes.
-        let written = match reservation {
-            Some(reservation) => Some((reservation.actor_id.clone(), reservation.counter)),
-            None => merge::decode_group(&effect.payload)
-                .ok()
-                .and_then(|group| Some((group.actor_id, group.counter.parse::<u64>().ok()?))),
-        };
-        if let Some((actor, counter)) = written {
-            self.merge_writer_state_persist(&effect.at(), &actor, counter)?;
+        // A plan authors under its reservation; an initializer authors as the seed actor, which
+        // no writer is.
+        if let Some(reservation) = reservation {
+            self.merge_writer_state_persist(
+                &effect.at(),
+                &reservation.actor_id,
+                reservation.counter,
+            )?;
         }
         let mut next_manifest = manifest;
         next_manifest.advance()?;

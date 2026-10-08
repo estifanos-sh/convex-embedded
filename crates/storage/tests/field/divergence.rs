@@ -100,6 +100,7 @@ fn execute(
     result: &Value,
     options: &CommitOptions,
 ) -> Result<(Value, CommitResult), StorageError> {
+    let plan = json!({"commands": commands, "result": result}).to_string();
     let executed = store.merge().author().execute(
         MergeFieldAuthorRequest {
             table: "issues".into(),
@@ -107,8 +108,7 @@ fn execute(
             field: "doc".into(),
             kind: MergeFieldKind::Doc,
         },
-        MergeAuthorPlan::from_json(&json!({"commands": commands, "result": result}).to_string())
-            .unwrap(),
+        MergeAuthorPlan::from_json(&plan).unwrap(),
     )?;
     let committed = store.doc().commit(
         WriteBatch {
@@ -119,8 +119,9 @@ fn execute(
                 },
                 field: "doc".into(),
                 seed: None,
-                operation: MergeOperation::FieldMerge {
-                    update: executed.update,
+                operation: MergeOperation::Plan {
+                    plan: storage::testkit::plan(&plan).expect("plan"),
+                    group: None,
                 },
             }],
             ..WriteBatch::default()

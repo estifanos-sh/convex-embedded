@@ -71,10 +71,11 @@ fn author(store: &EmbeddedStore, row: &str, commands: &Value) -> Result<Vec<u8>,
         .update)
 }
 
-fn apply(
+/// Commits `commands` into `row`'s field as one mutation authoring one group.
+fn commit(
     store: &EmbeddedStore,
     row: &str,
-    update: Vec<u8>,
+    commands: &Value,
     mutation: &str,
 ) -> Result<CommitResult, StorageError> {
     store.doc().commit(
@@ -86,7 +87,13 @@ fn apply(
                 },
                 field: "body".to_owned(),
                 seed: None,
-                operation: MergeOperation::FieldMerge { update },
+                operation: MergeOperation::Plan {
+                    plan: storage::testkit::plan(
+                        &json!({ "commands": commands, "result": {"type": "null"} }).to_string(),
+                    )
+                    .expect("plan"),
+                    group: None,
+                },
             }],
             ..WriteBatch::default()
         },
@@ -101,6 +108,16 @@ fn apply(
             None,
         ),
     )
+}
+
+/// The group a commit authored.
+fn group(committed: CommitResult) -> Vec<u8> {
+    committed
+        .merge_ops
+        .into_iter()
+        .next()
+        .expect("one group")
+        .payload
 }
 
 fn published(kind: &str) -> Value {
@@ -141,53 +158,6 @@ fn a_container_published_under_the_wrong_kind_is_refused_at_authoring() {
     let mut commands = published("text");
     commands[1]["value"]["kind"] = json!("sequence");
     assert!(author(&store, "list-1", &commands).is_err());
-}
-
-#[test]
-fn a_group_authored_for_one_field_is_refused_by_another() {
-    let store = store("reference_cross_field.db");
-    let update = author(&store, "list-1", &published("text")).unwrap();
-    assert!(
-        matches!(
-            apply(&store, "list-2", update.clone(), "cross"),
-            Err(StorageError::Inadmissible(refusal)) if refusal.code() == "foreignField"
-        ),
-        "a group authored for list-1 was admitted into list-2",
-    );
-    apply(&store, "list-1", update, "own").unwrap();
-}
-
-#[test]
-fn a_committed_group_stays_bound_to_its_field_across_reopen() {
-    let path = storage::testkit::Scratch::path("reference_cross_field_reopen.db");
-    let update = {
-        let store = open(&path);
-        let update = author(&store, "list-1", &published("text")).unwrap();
-        apply(&store, "list-1", update.clone(), "own").unwrap();
-        update
-    };
-    let store = open(&path);
-    assert!(matches!(
-        apply(&store, "list-2", update, "cross"),
-        Err(StorageError::Inadmissible(refusal)) if refusal.code() == "foreignField"
-    ));
-}
-
-/// Another device's group forwarded into this store binds its actor to the field it landed in, so
-/// the same group forwarded into another field is refused: the store never minted that actor.
-#[test]
-fn a_forwarded_group_is_refused_by_another_field_after_it_landed_in_its_own() {
-    let origin = store("reference_forward_origin.db");
-    let update = author(&origin, "list-1", &published("text")).unwrap();
-    let store = store("reference_forward.db");
-    apply(&store, "list-1", update.clone(), "own").unwrap();
-    assert!(
-        matches!(
-            apply(&store, "list-2", update, "cross"),
-            Err(StorageError::Inadmissible(refusal)) if refusal.code() == "foreignField"
-        ),
-        "a forwarded group for list-1 was admitted into list-2",
-    );
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -265,8 +235,7 @@ fn foreign(result: &Result<RemotePageWriteResult, StorageError>) -> bool {
 #[test]
 fn a_pull_refuses_a_group_this_store_bound_to_another_field() {
     let store = store("reference_pull_own.db");
-    let update = author(&store, "list-1", &published("text")).unwrap();
-    apply(&store, "list-1", update.clone(), "own").unwrap();
+    let update = group(commit(&store, "list-1", &published("text"), "own").unwrap());
     assert!(
         foreign(
             &store
@@ -297,22 +266,11 @@ fn a_pull_refuses_a_group_this_store_bound_to_another_field() {
 }
 
 /// A group names its field's canonical lineage, so a store that has never seen its actor refuses
-/// it in any other field, by forward and by pull alike, and still admits it in its own afterwards.
+/// it in any other field, and still admits it in its own afterwards.
 #[test]
 fn a_group_delivered_to_another_field_before_its_own_is_refused() {
     let origin = store("reference_first_origin.db");
     let update = author(&origin, "list-1", &published("text")).unwrap();
-
-    let forwarded = store("reference_first_forward.db");
-    assert!(
-        matches!(
-            apply(&forwarded, "list-2", update.clone(), "cross"),
-            Err(StorageError::Inadmissible(refusal)) if refusal.code() == "foreignField"
-        ),
-        "a group for list-1 forwarded first into list-2 was admitted",
-    );
-    apply(&forwarded, "list-1", update.clone(), "own").unwrap();
-
     let pulled_first = store("reference_first_pull.db");
     assert!(
         foreign(
@@ -362,8 +320,7 @@ fn authoring_follows_whether_the_store_holds_the_row() {
         let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let store = store(&format!("reference_deleted_author_{case}.db"));
         row(&store, "list-1");
-        let first = author(&store, "list-1", &published("text")).unwrap();
-        apply(&store, "list-1", first, "first").unwrap();
+        commit(&store, "list-1", &published("text"), "first").unwrap();
         let mut held = true;
         let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
         for step in 0..steps {
@@ -374,10 +331,13 @@ fn authoring_follows_whether_the_store_holds_the_row() {
                 row(&store, "list-1");
                 held = true;
             }
-            match author(&store, "list-1", &published("text")) {
-                Ok(update) if held => {
-                    apply(&store, "list-1", update, &format!("step-{step}")).unwrap();
-                }
+            match commit(
+                &store,
+                "list-1",
+                &published("text"),
+                &format!("step-{step}"),
+            ) {
+                Ok(_) if held => {}
                 Err(StorageError::Inadmissible(refusal)) if !held => {
                     assert_eq!(refusal.code(), "targetNotLive");
                 }
@@ -564,8 +524,7 @@ fn a_deleted_rows_field_is_reclaimed_in_bounded_resumable_slices() {
     let store = self::store("reference_reclaim_draft.db");
     let drafted = "list-1";
     row(&store, drafted);
-    let draft = author(&store, drafted, &published("text")).unwrap();
-    apply(&store, drafted, draft, "draft").unwrap();
+    commit(&store, drafted, &published("text"), "draft").unwrap();
     delete(&store, drafted);
     assert_eq!(store.merge().manifest().clear(None, 16).unwrap().cleared, 0);
     assert!(manifest(&store, drafted).is_some());
@@ -578,15 +537,6 @@ fn a_deleted_rows_field_is_reclaimed_in_bounded_resumable_slices() {
 enum Forgery {
     Unpublished,
     Reference,
-}
-
-/// How a group reaches the store: this store's own writer's commit, a forward of another
-/// device's group, or a pull import.
-#[derive(Clone, Copy, Debug)]
-enum Ingest {
-    Commit,
-    Forward,
-    Pull,
 }
 
 /// One operation of `kind` writing into `container`.
@@ -691,25 +641,12 @@ fn frame(
     .unwrap()
 }
 
-fn ingest(store: &EmbeddedStore, path: Ingest, frame: &[u8]) -> Result<(), StorageError> {
-    match path {
-        Ingest::Commit | Ingest::Forward => {
-            apply(store, "list-1", frame.to_vec(), "forged").map(drop)
-        }
-        Ingest::Pull => store
-            .remote()
-            .page()
-            .write(&pulled("list-1", frame, "forged"))
-            .map(drop),
-    }
-}
-
 /// An unpublished container is `ownerNotUnique`, and an operation addressing a non-create
-/// operation as its container `referenceKindMismatch`, for any drawn container kind, on every
-/// device ingest path: this store's own writer's commit, a forward of another device's group,
-/// and a pull. The refusal lands nothing, and the field takes its next group afterwards.
+/// operation as its container `referenceKindMismatch`, for any drawn container kind, when another
+/// device's group is pulled. The refusal lands nothing, and the field takes its next group
+/// afterwards.
 #[test]
-fn an_unpublished_container_or_a_wrong_kind_reference_is_refused_on_every_ingest_path() {
+fn an_unpublished_container_or_a_wrong_kind_reference_is_refused_when_pulled() {
     use hegel::{generators as gs, TestCase};
     let cases = std::sync::atomic::AtomicUsize::new(0);
     hegel::Hegel::new(|tc: TestCase| {
@@ -718,34 +655,29 @@ fn an_unpublished_container_or_a_wrong_kind_reference_is_refused_on_every_ingest
         let forgery = [Forgery::Unpublished, Forgery::Reference]
             [tc.draw(gs::integers::<usize>().max_value(1))];
         let kind = support::history::kind(&tc);
-        let path = [Ingest::Commit, Ingest::Forward, Ingest::Pull]
-            [tc.draw(gs::integers::<usize>().max_value(2))];
-        let own = author(&store, "list-1", &published("text")).unwrap();
-        apply(&store, "list-1", own.clone(), "own").unwrap();
-        let writer: [u8; 16] = own[4..20].try_into().unwrap();
-        let (author_at, held) = match path {
-            Ingest::Commit => ((writer, 1), vec![own]),
-            Ingest::Forward | Ingest::Pull => (([0x44; 16], 0), Vec::new()),
-        };
-        let frame = forged(forgery, kind, author_at, &held, "list-1");
+        commit(&store, "list-1", &published("text"), "own").unwrap();
+        let frame = forged(forgery, kind, ([0x44; 16], 0), &[], "list-1");
         let before = body(&store, "list-1");
         let expected = match forgery {
             Forgery::Unpublished => "ownerNotUnique",
             Forgery::Reference => "referenceKindMismatch",
         };
-        match ingest(&store, path, &frame) {
+        match store
+            .remote()
+            .page()
+            .write(&pulled("list-1", &frame, "forged"))
+        {
             Err(StorageError::Inadmissible(refusal)) => {
-                assert_eq!(refusal.code(), expected, "{path:?} {forgery:?} {kind:?}");
+                assert_eq!(refusal.code(), expected, "{forgery:?} {kind:?}");
             }
-            other => panic!("{path:?} {forgery:?} {kind:?}: answered {other:?}"),
+            other => panic!("{forgery:?} {kind:?}: answered {other:?}"),
         }
         assert_eq!(
             body(&store, "list-1"),
             before,
-            "{path:?}: a refused group lands nothing"
+            "a refused group lands nothing"
         );
-        let next = author(&store, "list-1", &published("cell")).unwrap();
-        apply(&store, "list-1", next, "next").unwrap();
+        commit(&store, "list-1", &published("cell"), "next").unwrap();
     })
     .settings(settings(60))
     .run();
@@ -829,8 +761,8 @@ fn a_position_token_from_another_field_is_refused_at_authoring() {
         ]});
         let mut held = Vec::new();
         for row in ["list-1", "list-2"] {
-            let (update, result) = authored(&store, row, &json!(minting), &result);
-            apply(&store, row, update, &format!("mint-{row}")).unwrap();
+            let (_, result) = authored(&store, row, &json!(minting), &result);
+            commit(&store, row, &json!(minting), &format!("mint-{row}")).unwrap();
             held.push(result);
         }
         let reference = |token: &Value| json!({"type": "external", "token": token});
@@ -872,13 +804,13 @@ fn a_position_token_from_another_field_is_refused_at_authoring() {
             refused.map(|_| ())
         );
         assert_eq!(body(&store, "list-2"), before);
-        let (own, _) = authored(
+        commit(
             &store,
             "list-2",
             &json!([naming(&held[1]["token"])]),
-            &json!({"type": "null"}),
-        );
-        apply(&store, "list-2", own, "own-token").unwrap();
+            "own-token",
+        )
+        .unwrap();
     })
     .settings(settings(30))
     .run();
@@ -1010,7 +942,6 @@ fn a_refused_cell_and_set_group_lands_nothing() {
         let (operations, cell_value, members) = cell_and_set_writes(&tc, (cell, set));
         let poison = [Poison::Context, Poison::Dangling, Poison::Unpublished]
             [tc.draw(gs::integers::<usize>().max_value(2))];
-        let pull = tc.draw(gs::booleans());
         let held = [base];
         let clean = frame(([0x44; 16], 0), &held, "list-1", &operations);
         let mut poisoned = operations;
@@ -1027,22 +958,14 @@ fn a_refused_cell_and_set_group_lands_nothing() {
             poisoned[merge::Prelude::offset("contextRoot").unwrap()] ^= 0xff;
         }
         let deliver = |update: &[u8], name: &str| -> Result<(), StorageError> {
-            if pull {
-                store
-                    .remote()
-                    .page()
-                    .write(&pulled("list-1", update, name))
-                    .map(drop)
-            } else {
-                apply(&store, "list-1", update.to_vec(), name).map(drop)
-            }
+            store
+                .remote()
+                .page()
+                .write(&pulled("list-1", update, name))
+                .map(drop)
         };
         deliver(&held[0], "c0").unwrap();
-        let row = if pull {
-            row_ids(&store).remove(0)
-        } else {
-            "list-1".to_owned()
-        };
+        let row = row_ids(&store).remove(0);
         let row = row.as_str();
         let at = FieldAt::new("lists", row, "body");
         let effects = || {
@@ -1059,7 +982,7 @@ fn a_refused_cell_and_set_group_lands_nothing() {
         let before = (body(&store, row), effects());
         assert!(
             matches!(deliver(&poisoned, "c1"), Err(StorageError::Inadmissible(_))),
-            "{poison:?} (pull {pull}): the poisoned group was admitted"
+            "{poison:?}: the poisoned group was admitted"
         );
         assert_eq!(
             (body(&store, row), effects()),
@@ -1138,17 +1061,17 @@ impl Partitions {
 
     fn write(&mut self, row: usize, key: u8, value: &str) {
         let local = self.local(row);
-        let update = author(
+        let update = commit(
             &self.store,
             &local,
             &json!([{
                 "type": "mapAssign", "slot": 0, "target": {"type": "root"},
                 "key": format!("k{key}"), "value": {"type": "string", "value": value},
             }]),
+            value,
         )
         .unwrap_or_else(|error| self.failed("authoring", row, &error));
-        apply(&self.store, &local, update.clone(), value).unwrap();
-        self.hosted[row].push(update);
+        self.hosted[row].push(group(update));
     }
 
     fn pull(&mut self, row: usize) {

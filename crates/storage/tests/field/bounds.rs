@@ -4,12 +4,12 @@
 
 use serde_json::{json, Value};
 use storage::{
-    ColValue, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent,
-    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeOp, MergeOperation, MutationCall,
-    RowKey, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    ColValue, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef,
+    MergeFieldKind, MergeOp, MergeOperation, MutationCall, RowKey, StorageError, StoreSchema,
+    TableDef, TablePlacement, WriteBatch,
 };
 
-use crate::support::{plan, terminal_options};
+use crate::support::terminal_options;
 
 const KEYS_PER_GROUP: usize = 128;
 
@@ -93,19 +93,7 @@ fn assign(store: &EmbeddedStore, name: &str, keys: std::ops::Range<usize>) {
                        "key": format!("k{key}"), "value": {"type": "integer", "value": "1"}})
             })
             .collect::<Vec<_>>();
-        let executed = store
-            .merge()
-            .author()
-            .execute(
-                MergeFieldAuthorRequest {
-                    table: "notes".to_owned(),
-                    row_id: "n1".to_owned(),
-                    field: name.to_owned(),
-                    kind: MergeFieldKind::Doc,
-                },
-                plan(json!({ "commands": commands })),
-            )
-            .expect("author");
+        let group = json!({ "commands": commands, "result": {"type": "null"} });
         store
             .doc()
             .commit(
@@ -117,8 +105,9 @@ fn assign(store: &EmbeddedStore, name: &str, keys: std::ops::Range<usize>) {
                         },
                         field: name.to_owned(),
                         seed: None,
-                        operation: MergeOperation::FieldMerge {
-                            update: executed.update,
+                        operation: MergeOperation::Plan {
+                            plan: storage::testkit::plan(&group.to_string()).expect("plan"),
+                            group: None,
                         },
                     }],
                     ..WriteBatch::default()

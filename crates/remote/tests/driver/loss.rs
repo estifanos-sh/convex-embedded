@@ -205,23 +205,6 @@ impl World {
 
     /// One collaborative edit of the row's text, authored through its field's writer.
     fn edit(&self, row: usize) -> Vec<storage::MergeOp> {
-        let executed = self
-            .store
-            .merge()
-            .author()
-            .execute(
-                storage::MergeFieldAuthorRequest {
-                    table: "documents".to_owned(),
-                    row_id: self.locals[row].clone(),
-                    field: "body".to_owned(),
-                    kind: storage::MergeFieldKind::Text,
-                },
-                storage::MergeAuthorPlan::from_json(
-                    r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"x"}],"result":{"type":"null"}}"#,
-                )
-                .unwrap(),
-            )
-            .unwrap();
         vec![storage::MergeOp {
             row: storage::RowKey {
                 table: "documents".to_owned(),
@@ -229,8 +212,9 @@ impl World {
             },
             field: "body".to_owned(),
             seed: None,
-            operation: storage::MergeOperation::FieldMerge {
-                update: executed.update,
+            operation: storage::MergeOperation::Plan {
+                plan: storage::testkit::plan(r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"x"}],"result":{"type":"null"}}"#).expect("plan"),
+                group: None,
             },
         }]
     }

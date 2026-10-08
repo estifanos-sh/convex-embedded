@@ -110,7 +110,6 @@ const trackedRowValidator = v.object({
 const transportResultValidator = v.union(
   v.object({
     embeddedResult: v.literal("eligible"),
-    installation: v.string(),
     result: v.any(),
     rows: v.array(trackedRowValidator),
     reads: v.array(readValidator),
@@ -119,7 +118,6 @@ const transportResultValidator = v.union(
   }),
   v.object({
     embeddedResult: v.literal("refused"),
-    installation: v.string(),
     message: v.string(),
     reads: v.array(readValidator),
   }),
@@ -222,11 +220,6 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                         "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
                       );
                     }
-                    if (nested.installation !== transport.installation) {
-                      throw ineligibleQuery(
-                        "EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.",
-                      );
-                    }
                     run.reads?.add(nested.reads);
                     if (nested.embeddedResult === "refused") throw nestedRefusal(nested.message);
                     run.add(nested.rows);
@@ -256,7 +249,6 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           if (transport?.page !== true) throw error;
           return {
             embeddedResult: "refused" as const,
-            installation: transport.installation,
             message: error instanceof Error ? error.message : String(error),
             reads: capture?.reads?.list() ?? [],
           };
@@ -265,7 +257,6 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         const rows = capture.read();
         return {
           embeddedResult: "eligible" as const,
-          installation: transport.installation,
           result,
           rows,
           reads: capture.reads?.list() ?? [],
@@ -337,9 +328,6 @@ export async function invokeQueryCapture(
   }
   if (result.embeddedResult === "ineligible") {
     throw ineligibleQuery(`EMBEDDED_QUERY_INELIGIBLE: ${result.reason}.`);
-  }
-  if (result.installation !== installation) {
-    throw ineligibleQuery("EMBEDDED_QUERY_INELIGIBLE: target belongs to another installation.");
   }
   if (result.embeddedResult === "refused") {
     return { result: null, rows: [], reads: result.reads, refused: result.message };

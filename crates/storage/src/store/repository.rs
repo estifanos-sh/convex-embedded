@@ -326,7 +326,7 @@ impl Txn<'_> {
                     merge::bytes::hex(&group[..16]),
                     group[16..].try_into().ok().map(u64::from_be_bytes),
                 ),
-                _ => (replica_id.to_owned(), None),
+                crate::types::MergeOperation::Plan { .. } => (replica_id.to_owned(), None),
             };
             let _ = crate::field::apply_repository_intent(
                 &mut doc, field.kind, &actor, counter, &intent,

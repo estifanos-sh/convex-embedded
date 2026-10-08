@@ -771,22 +771,6 @@ fn a_push_insert_preserves_lineage_for_first_local_author() {
     .expect("push options");
     store.doc().commit(batch, &options).expect("insert");
 
-    let authored = store
-        .merge()
-        .author()
-        .execute(
-            MergeFieldAuthorRequest {
-                table: "notes".into(),
-                row_id: "n1".into(),
-                field: "body".into(),
-                kind: MergeFieldKind::Doc,
-            },
-            MergeAuthorPlan::from_json(
-                r#"{"commands":[{"type":"containerCreate","slot":0,"kind":"text"},{"type":"mapAssign","slot":1,"target":{"type":"root"},"key":"body","value":{"type":"container","kind":"text","ref":{"type":"slot","slot":0,"output":"container"}}}],"result":{"type":"null"}}"#,
-            )
-            .expect("plan"),
-        )
-        .expect("first local author");
     store
         .doc()
         .commit(
@@ -798,8 +782,9 @@ fn a_push_insert_preserves_lineage_for_first_local_author() {
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: MergeOperation::FieldMerge {
-                        update: authored.update,
+                    operation: MergeOperation::Plan {
+                        plan: storage::testkit::plan(r#"{"commands":[{"type":"containerCreate","slot":0,"kind":"text"},{"type":"mapAssign","slot":1,"target":{"type":"root"},"key":"body","value":{"type":"container","kind":"text","ref":{"type":"slot","slot":0,"output":"container"}}}],"result":{"type":"null"}}"#).expect("plan"),
+                        group: None,
                     },
                 }],
                 ..WriteBatch::default()
@@ -1030,27 +1015,15 @@ fn hosted_note(store: &EmbeddedStore) {
         .unwrap();
 }
 
-fn body_title_plan(title: &str) -> MergeAuthorPlan {
-    MergeAuthorPlan::from_json(
-        &serde_json::json!({"commands": [
-            {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
-             "value": {"type": "string", "value": title}},
-        ], "result": {"type": "null"}})
-        .to_string(),
-    )
-    .unwrap()
+fn body_title_plan(title: &str) -> String {
+    serde_json::json!({"commands": [
+        {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
+         "value": {"type": "string", "value": title}},
+    ], "result": {"type": "null"}})
+    .to_string()
 }
 
-fn body_request() -> MergeFieldAuthorRequest {
-    MergeFieldAuthorRequest {
-        table: "notes".into(),
-        row_id: "n1".into(),
-        field: "body".into(),
-        kind: MergeFieldKind::Doc,
-    }
-}
-
-fn body_merge(store: &EmbeddedStore, update: Vec<u8>) {
+fn body_commit(store: &EmbeddedStore, plan: &str) {
     store
         .doc()
         .commit(
@@ -1062,7 +1035,10 @@ fn body_merge(store: &EmbeddedStore, update: Vec<u8>) {
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: MergeOperation::FieldMerge { update },
+                    operation: MergeOperation::Plan {
+                        plan: storage::testkit::plan(plan).expect("plan"),
+                        group: None,
+                    },
                 }],
                 ..WriteBatch::default()
             },
@@ -1087,38 +1063,6 @@ fn a_fresh_local_row_reads_its_empty_field_before_any_group() {
     note_insert(&store, "create-n1");
 
     assert_eq!(body_title(&store).unwrap(), serde_json::Value::Null);
-}
-
-#[test]
-fn a_field_whose_history_arrives_only_by_a_foreign_merge_reads_the_merged_value() {
-    let author = EmbeddedStore::open(
-        storage::testkit::Scratch::path("rs_merge_foreign_author.db")
-            .to_str()
-            .unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    hosted_note(&author);
-    let update = author
-        .merge()
-        .author()
-        .execute(body_request(), body_title_plan("shipped"))
-        .unwrap()
-        .update;
-
-    let reader = EmbeddedStore::open(
-        storage::testkit::Scratch::path("rs_merge_foreign_reader.db")
-            .to_str()
-            .unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    hosted_note(&reader);
-    body_merge(&reader, update);
-
-    assert_eq!(body_title(&reader).unwrap()["value"]["value"], "shipped");
 }
 
 #[test]
@@ -1189,26 +1133,7 @@ fn tag_store(name: &str, member: Option<serde_json::Value>) -> EmbeddedStore {
     store
 }
 
-fn tag_add(store: &EmbeddedStore, value: &serde_json::Value) -> Result<Vec<u8>, StorageError> {
-    store
-        .merge()
-        .author()
-        .execute(
-            MergeFieldAuthorRequest {
-                kind: MergeFieldKind::Set,
-                ..body_request()
-            },
-            MergeAuthorPlan::from_json(
-                &serde_json::json!({"commands": [
-                    {"type": "setAdd", "slot": 0, "target": {"type": "root"}, "value": value},
-                ], "result": {"type": "null"}})
-                .to_string(),
-            )?,
-        )
-        .map(|execution| execution.update)
-}
-
-fn tag_merge(store: &EmbeddedStore, update: Vec<u8>) -> Result<(), StorageError> {
+fn tag_add(store: &EmbeddedStore, value: &serde_json::Value) -> Result<(), StorageError> {
     store
         .doc()
         .commit(
@@ -1220,7 +1145,12 @@ fn tag_merge(store: &EmbeddedStore, update: Vec<u8>) -> Result<(), StorageError>
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: MergeOperation::FieldMerge { update },
+                    operation: MergeOperation::Plan {
+                        plan: storage::testkit::plan(&serde_json::json!({"commands": [
+                            {"type": "setAdd", "slot": 0, "target": {"type": "root"}, "value": value},
+                        ], "result": {"type": "null"}}).to_string()).expect("plan"),
+                        group: None,
+                    },
                 }],
                 ..WriteBatch::default()
             },
@@ -1244,7 +1174,7 @@ fn refused<T: std::fmt::Debug>(result: &Result<T, StorageError>) {
 }
 
 #[test]
-fn a_set_member_outside_the_declared_member_schema_is_refused_on_every_device_path() {
+fn a_set_member_outside_the_declared_member_schema_is_refused_when_written() {
     let object = serde_json::json!({"type": "object", "entries": [
         {"key": "a", "value": {"type": "string", "value": "x"}},
     ]});
@@ -1256,24 +1186,8 @@ fn a_set_member_outside_the_declared_member_schema_is_refused_on_every_device_pa
     );
     refused(&tag_add(&typed, &object));
     assert_eq!(tags(&typed), serde_json::json!([]));
-    let accepted = tag_add(&typed, &string).unwrap();
-    tag_merge(&typed, accepted).unwrap();
+    tag_add(&typed, &string).unwrap();
     assert_eq!(tags(&typed), serde_json::json!(["ok"]));
-
-    let untyped = tag_store("rs_member_untyped.db", None);
-    let foreign = tag_add(&untyped, &object).unwrap();
-    let reader = tag_store(
-        "rs_member_reader.db",
-        Some(serde_json::json!({"type": "string"})),
-    );
-    refused(&tag_merge(&reader, foreign));
-    assert_eq!(tags(&reader), serde_json::json!([]));
-    assert!(reader
-        .merge()
-        .manifest()
-        .read(&FieldAt::new("notes", "n1", "body"))
-        .unwrap()
-        .is_none_or(|manifest| manifest.version == 1));
 }
 
 #[test]
@@ -1516,13 +1430,7 @@ fn a_field_of_a_deleted_row_reads_as_target_not_live_though_its_history_is_kept(
     )
     .unwrap();
     hosted_note(&store);
-    let update = store
-        .merge()
-        .author()
-        .execute(body_request(), body_title_plan("shipped"))
-        .unwrap()
-        .update;
-    body_merge(&store, update);
+    body_commit(&store, &body_title_plan("shipped"));
     assert_eq!(body_title(&store).unwrap()["value"]["value"], "shipped");
 
     store

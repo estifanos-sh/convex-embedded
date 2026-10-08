@@ -78,7 +78,8 @@ fn store_at(path: &std::path::Path) -> EmbeddedStore {
     store
 }
 
-fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
+/// Commits `plan` as one mutation authoring one group; the group's bytes.
+fn commit(store: &EmbeddedStore, plan: &Value, mutation_id: &str) -> Vec<u8> {
     store
         .doc()
         .commit(
@@ -90,7 +91,10 @@ fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::FieldMerge { update },
+                    operation: MergeOperation::Plan {
+                        plan: storage::testkit::plan(&plan.to_string()).expect("plan"),
+                        group: None,
+                    },
                 }],
                 ..WriteBatch::default()
             },
@@ -105,7 +109,12 @@ fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
                 None,
             ),
         )
-        .expect("commit");
+        .expect("commit")
+        .merge_ops
+        .into_iter()
+        .next()
+        .expect("one group")
+        .payload
 }
 
 fn median(samples: &mut [u64]) -> u64 {
@@ -113,63 +122,57 @@ fn median(samples: &mut [u64]) -> u64 {
     samples[samples.len() / 2]
 }
 
-fn text_field(store: &EmbeddedStore) -> Value {
-    let created = store
+/// Commits `group` and answers the result it names: authored once for its identities, and
+/// committed under the same writer, so the commit names the same ones.
+fn committed(store: &EmbeddedStore, group: &Value, mutation: &str) -> Value {
+    let result = store
         .merge()
         .author()
-        .execute(
-            request(),
-            plan(json!({"commands": [
-                {"type": "containerCreate", "slot": 0, "kind": "text"},
-                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "text",
-                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
-            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
-        )
-        .expect("create text");
-    let text = created.result.clone();
-    commit(store, created.update, "create");
-    text
+        .execute(request(), plan(group.clone()))
+        .expect("author")
+        .result;
+    commit(store, group, mutation);
+    result
+}
+
+fn text_field(store: &EmbeddedStore) -> Value {
+    committed(
+        store,
+        &json!({"commands": [
+            {"type": "containerCreate", "slot": 0, "kind": "text"},
+            {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "text",
+             "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+        ], "result": {"type": "slot", "slot": 0, "output": "container"}}),
+        "create",
+    )
 }
 
 fn insert_result(store: &EmbeddedStore, text: &Value, chars: &str, mutation: &str) -> Value {
-    let executed = store
-        .merge()
-        .author()
-        .execute(
-            request(),
-            plan(json!({"commands": [{
-                "type": "textInsert",
-                "slot": 0,
-                "target": {"type": "external", "token": text},
-                "anchor": {"type": "end"},
-                "text": chars,
-            }], "result": {"type": "slot", "slot": 0, "output": "operation"}})),
-        )
-        .expect("insert");
-    commit(store, executed.update, mutation);
-    executed.result
+    committed(
+        store,
+        &json!({"commands": [{
+            "type": "textInsert",
+            "slot": 0,
+            "target": {"type": "external", "token": text},
+            "anchor": {"type": "end"},
+            "text": chars,
+        }], "result": {"type": "slot", "slot": 0, "output": "operation"}}),
+        mutation,
+    )
 }
 
 fn insert_at_end(store: &EmbeddedStore, text: &Value, chars: &str, mutation: &str) {
     insert_result(store, text, chars, mutation);
 }
 
-fn keystroke(store: &EmbeddedStore, text: &Value) -> Vec<u8> {
-    store
-        .merge()
-        .author()
-        .execute(
-            request(),
-            plan(json!({"commands": [{
-                "type": "textInsert",
-                "slot": 0,
-                "target": {"type": "external", "token": text},
-                "anchor": {"type": "end"},
-                "text": "z",
-            }]})),
-        )
-        .expect("insert")
-        .update
+fn keystroke(text: &Value) -> Value {
+    json!({"commands": [{
+        "type": "textInsert",
+        "slot": 0,
+        "target": {"type": "external", "token": text},
+        "anchor": {"type": "end"},
+        "text": "z",
+    }], "result": {"type": "null"}})
 }
 
 /// The text's scalar at `index`, or null past its end.
@@ -202,71 +205,46 @@ fn text_of(store: &EmbeddedStore, text: &Value) -> String {
         .collect()
 }
 
-fn retract_runs(store: &EmbeddedStore, text: &Value, runs: &[(&Value, u16, u32)]) -> Vec<u8> {
+fn retract_runs(text: &Value, runs: &[(&Value, u16, u32)]) -> Value {
     let scalars: Vec<Value> = runs
         .iter()
         .map(|(operation, offset, count)| {
             json!({"ref": {"type": "externalScalar", "selector": {"operationId": operation, "scalarOffset": offset}}, "count": count})
         })
         .collect();
-    store
-        .merge()
-        .author()
-        .execute(
-            request(),
-            plan(json!({"commands": [{
-                "type": "textRetract",
-                "slot": 0,
-                "target": {"type": "external", "token": text},
-                "scalars": scalars,
-            }]})),
-        )
-        .expect("retract")
-        .update
+    json!({"commands": [{
+        "type": "textRetract",
+        "slot": 0,
+        "target": {"type": "external", "token": text},
+        "scalars": scalars,
+    }], "result": {"type": "null"}})
 }
 
-/// Authoring and committing one more group must not grow with the field's history. The cached
-/// field carries its engine, so the 400th keystroke costs what the first did; a replay of the
-/// groups on every author showed up here as a hundredfold ratio.
+/// Committing one more group must not grow with the field's history. The cached field carries
+/// its engine, so the 400th keystroke costs what the first did; a replay of the groups on every
+/// commit showed up here as a hundredfold ratio.
 #[test]
-fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
+fn committing_the_four_hundredth_group_costs_what_the_first_did() {
     let store = store("merge-author-bench.db");
     let text = text_field(&store);
-
-    let mut authoring = Vec::new();
+    let keystroke = keystroke(&text);
     let mut committing = Vec::new();
     for index in 0..400 {
-        let (cost, update) = counted(|| keystroke(&store, &text));
-        authoring.push(cost.allocations);
-        let (cost, ()) = counted(|| commit(&store, update, &format!("m{index}")));
+        let (cost, _) = counted(|| commit(&store, &keystroke, &format!("m{index}")));
         committing.push(cost.allocations);
     }
-    let first = authoring.iter().take(8).copied().max().expect("samples");
-    let last = authoring
+    let first = committing.iter().take(8).copied().max().expect("samples");
+    let last = committing
         .iter()
         .rev()
         .take(8)
         .copied()
         .max()
         .expect("samples");
-    let committed_first = committing.iter().take(8).copied().max().expect("samples");
-    let committed = committing
-        .iter()
-        .rev()
-        .take(8)
-        .copied()
-        .max()
-        .expect("samples");
-    println!(
-        "cost matrix: keystroke text groups=8 author={first} commit={committed_first} | groups=400 author={last} commit={committed} (allocations)"
-    );
+    println!("cost matrix: keystroke text groups=8 commit={first} | groups=400 commit={last} (allocations)");
     assert!(
         last < first * 2,
-        "authoring grew with history: {first} allocations first, {last} at 400 groups"
-    );
-    assert!(
-        committed < committed_first * 2,
-        "committing grew with history: {committed_first} allocations first, {committed} at 400 groups"
+        "committing grew with history: {first} allocations first, {last} at 400 groups"
     );
 }
 
@@ -279,13 +257,13 @@ fn a_cold_open_replays_the_history_without_deriving_its_roots_again() {
         let path = storage::testkit::Scratch::path(&format!("merge-cold-open-{groups}.db"));
         let store = store_at(&path);
         let text = text_field(&store);
+        let keystroke = keystroke(&text);
         for index in 0..groups {
-            let update = keystroke(&store, &text);
-            commit(&store, update, &format!("m{index}"));
+            commit(&store, &keystroke, &format!("m{index}"));
         }
         drop(store);
         let reopened = open_schema(&path);
-        counted(|| keystroke(&reopened, &text)).0
+        counted(|| commit(&reopened, &keystroke, "cold")).0
     };
     let small = measure(100);
     let large = measure(1_500);
@@ -308,24 +286,18 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
     let path = storage::testkit::Scratch::path("merge-author-deferred-writer.db");
     let store = store_at(&path);
     let title = |value: &str| {
-        plan(json!({"commands": [
+        json!({"commands": [
             {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
              "value": {"type": "string", "value": value}},
-        ]}))
+        ], "result": {"type": "null"}})
     };
     let counter = |update: &[u8]| merge::decode_group(update).expect("group").counter;
-    let created = store
-        .merge()
-        .author()
-        .execute(request(), title("one"))
-        .expect("author");
-    assert_eq!(counter(&created.update), "0");
-    commit(&store, created.update, "first");
+    assert_eq!(counter(&commit(&store, &title("one"), "first")), "0");
 
     let uncommitted = store
         .merge()
         .author()
-        .execute(request(), title("two"))
+        .execute(request(), plan(title("two")))
         .expect("author without committing");
     assert_eq!(counter(&uncommitted.update), "1");
     drop(store);
@@ -334,7 +306,7 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
     let next = reopened
         .merge()
         .author()
-        .execute(request(), title("three"))
+        .execute(request(), plan(title("three")))
         .expect("author after reopen");
     assert_eq!(
         counter(&next.update),
@@ -359,33 +331,22 @@ fn a_keystroke_costs_the_same_in_a_sixteen_times_longer_text() {
             written += chunk;
             index += 1;
         }
-        let mut authoring = Vec::new();
+        let keystroke = keystroke(&text);
         let mut committing = Vec::new();
         for step in 0..12 {
-            let (cost, update) = counted(|| keystroke(&store, &text));
-            authoring.push(cost.allocations);
-            let (cost, ()) = counted(|| commit(&store, update, &format!("key{step}")));
+            let (cost, _) = counted(|| commit(&store, &keystroke, &format!("key{step}")));
             committing.push(cost.allocations);
         }
-        (median(&mut authoring), median(&mut committing))
+        median(&mut committing)
     };
     let small = measure(1_000);
     let large = measure(16_000);
     println!(
-        "cost matrix: keystroke text scalars=1000 author={} commit={} | scalars=16000 author={} commit={} (allocations)",
-        small.0, small.1, large.0, large.1
+        "cost matrix: keystroke text scalars=1000 commit={small} | scalars=16000 commit={large} (allocations)"
     );
     assert!(
-        large.0 < small.0 * 2,
-        "authoring a keystroke grew with the text: {} allocations at 1k, {} at 16k",
-        small.0,
-        large.0
-    );
-    assert!(
-        large.1 < small.1 * 2,
-        "committing a keystroke grew with the text: {} allocations at 1k, {} at 16k",
-        small.1,
-        large.1
+        large < small * 2,
+        "committing a keystroke grew with the text: {small} allocations at 1k, {large} at 16k"
     );
 }
 
@@ -399,33 +360,22 @@ fn a_keystroke_costs_the_same_after_thirty_times_the_groups() {
         for index in 0..groups {
             insert_at_end(&store, &text, "y", &format!("fill{index}"));
         }
-        let mut authoring = Vec::new();
+        let keystroke = keystroke(&text);
         let mut committing = Vec::new();
         for step in 0..12 {
-            let (cost, update) = counted(|| keystroke(&store, &text));
-            authoring.push(cost.allocations);
-            let (cost, ()) = counted(|| commit(&store, update, &format!("key{step}")));
+            let (cost, _) = counted(|| commit(&store, &keystroke, &format!("key{step}")));
             committing.push(cost.allocations);
         }
-        (median(&mut authoring), median(&mut committing))
+        median(&mut committing)
     };
     let small = measure(100);
     let large = measure(3_000);
     println!(
-        "cost matrix: keystroke text groups=100 author={} commit={} | groups=3000 author={} commit={} (allocations)",
-        small.0, small.1, large.0, large.1
+        "cost matrix: keystroke text groups=100 commit={small} | groups=3000 commit={large} (allocations)"
     );
     assert!(
-        large.0 < small.0 * 2,
-        "authoring grew with the groups: {} allocations at 100, {} at 3000",
-        small.0,
-        large.0
-    );
-    assert!(
-        large.1 < small.1 * 2,
-        "committing grew with the groups: {} allocations at 100, {} at 3000",
-        small.1,
-        large.1
+        large < small * 2,
+        "committing grew with the groups: {small} allocations at 100, {large} at 3000"
     );
 }
 
@@ -439,13 +389,13 @@ fn deleting_a_pasted_document_costs_one_run() {
         let text = text_field(&store);
         let pasted = insert_result(&store, &text, &"p".repeat(scalars), "paste");
         let count = u32::try_from(scalars).expect("paste length");
-        let (cost, update) = counted(|| retract_runs(&store, &text, &[(&pasted, 0, count)]));
+        let delete = retract_runs(&text, &[(&pasted, 0, count)]);
+        let (cost, update) = counted(|| commit(&store, &delete, "delete"));
         assert!(
             update.len() <= 200,
             "delete group is {} bytes",
             update.len()
         );
-        commit(&store, update, "delete");
         assert!(located(&store, &text, 0).is_null(), "the paste is deleted");
         cost
     };
@@ -474,13 +424,13 @@ fn a_delete_may_span_scalars_already_retracted() {
     let written = insert_result(&store, &text, "abcde", "write");
     commit(
         &store,
-        retract_runs(&store, &text, &[(&written, 2, 1)]),
+        &retract_runs(&text, &[(&written, 2, 1)]),
         "delete-c",
     );
     assert_eq!(text_of(&store, &text), "abde");
     commit(
         &store,
-        retract_runs(&store, &text, &[(&written, 1, 1), (&written, 3, 1)]),
+        &retract_runs(&text, &[(&written, 1, 1), (&written, 3, 1)]),
         "delete-bd",
     );
     assert_eq!(text_of(&store, &text), "ae");

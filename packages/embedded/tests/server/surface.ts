@@ -2084,7 +2084,7 @@ describe("server surface", () => {
           },
           runQuery: async () => {
             calls += 1;
-            return { embeddedResult: "eligible", installation: "", result: "forged", rows: [] };
+            return { embeddedResult: "eligible", result: "forged", rows: [] };
           },
         },
         {},

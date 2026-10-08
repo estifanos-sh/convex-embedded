@@ -8,7 +8,7 @@
 use serde_json::Value as JsonValue;
 
 use crate::error::StorageError;
-use crate::field::state::{actor_id_bytes, empty_shaped, hex, MergeField, SEED_ACTOR};
+use crate::field::state::{actor_id_bytes, empty_shaped, MergeField, SEED_ACTOR};
 use crate::field::MergeAuthorPlan;
 use crate::types::{
     MergeCheckpoint, MergeEffectRecord, MergeFieldKind, MergeFieldManifest, MergeOperation,
@@ -199,12 +199,6 @@ fn authored_operation(
             }
             Ok(frame)
         }
-        // An update authored elsewhere is admitted as it stands: re-authoring it would mint a
-        // second identity for operations that already have one, which no merge heals.
-        MergeOperation::FieldMerge { update } => {
-            field.admit(kind, update)?;
-            Ok(update.clone())
-        }
     }
 }
 
@@ -277,32 +271,6 @@ pub(crate) fn apply_repository_intent(
     }
 }
 
-pub(crate) fn update_actor(update: &[u8]) -> Result<String, StorageError> {
-    let mut actor: Option<String> = None;
-    for frame in update_frames(update)? {
-        let group = merge::decode_group(frame).map_err(|error| {
-            StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
-        })?;
-        if group.actor_id == hex(&SEED_ACTOR) {
-            return Err(StorageError::Unsatisfiable(
-                "an authored group cannot use the reserved seed actor".to_owned(),
-            ));
-        }
-        match &actor {
-            None => actor = Some(group.actor_id),
-            Some(held) if *held == group.actor_id => {}
-            Some(_) => {
-                return Err(StorageError::Unsatisfiable(
-                    "a merge update cannot carry groups from more than one actor".to_owned(),
-                ));
-            }
-        }
-    }
-    actor.ok_or_else(|| {
-        StorageError::Unsatisfiable("a merge update must carry at least one group".to_owned())
-    })
-}
-
 /// The frames one update carries: itself, or each frame a length-prefixed container holds.
 ///
 /// A complete group is structurally distinct from a length-delimited container.
@@ -349,6 +317,7 @@ fn whole(value: f64, what: &str) -> Result<i64, StorageError> {
 mod field_tests {
     use super::*;
     use crate::types::MergeRepositoryIntentKind;
+    use merge::bytes::hex;
 
     const ACTOR_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
     const ACTOR_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
@@ -519,43 +488,6 @@ mod field_tests {
                 "actor {actor_id}"
             );
         }
-    }
-
-    /// A forwarded update reaching a field this replica has never held arrives with the row's
-    /// plain value as its seed. The update is already authored: it is admitted over the seed, never
-    /// refused for not being an operation this store can author.
-    #[test]
-    fn a_forwarded_update_is_admitted_over_an_empty_seed() {
-        let mut authored = MergeField::default();
-        let update = apply_repository_intent(
-            &mut authored,
-            MergeFieldKind::Text,
-            ACTOR_A,
-            None,
-            &MergeRepositoryIntentKind::Operation(insert("start", "title")),
-        )
-        .expect("author on the leader")
-        .expect("an authored update");
-        let mut follower = MergeField::default();
-        let returned = apply_repository_intent(
-            &mut follower,
-            MergeFieldKind::Text,
-            ACTOR_B,
-            None,
-            &MergeRepositoryIntentKind::SeededOperation {
-                operation: MergeOperation::FieldMerge {
-                    update: update.clone(),
-                },
-                seed: JsonValue::from(""),
-            },
-        )
-        .expect("admit the forwarded update")
-        .expect("the forwarded update travels");
-        assert_eq!(returned, update);
-        assert_eq!(
-            value(&follower, MergeFieldKind::Text),
-            JsonValue::from("title")
-        );
     }
 
     /// A seeded operation may anchor on a scalar of its own seed: the seed group is what a read
@@ -779,56 +711,5 @@ mod field_tests {
         assert_eq!(value(&field, MergeFieldKind::Text), JsonValue::from(""));
         assert_eq!(value(&field, MergeFieldKind::Count), JsonValue::from(0));
         assert_eq!(value(&field, MergeFieldKind::Set), serde_json::json!([]));
-    }
-
-    /// A re-offer carries however many groups durable state is missing, and they cannot be merged
-    /// into one without changing their identities, so the update it offers is a container.
-    #[test]
-    fn an_update_carrying_several_groups_is_attributed_to_their_one_author() {
-        let mut source = MergeField::default();
-        let one = apply(
-            &mut source,
-            MergeFieldKind::Text,
-            ACTOR_A,
-            insert("start", "one"),
-        )
-        .expect("author one");
-        let two = apply(
-            &mut source,
-            MergeFieldKind::Text,
-            ACTOR_A,
-            insert("end", "two"),
-        )
-        .expect("author two");
-        let actor = update_actor(&Checkpoint::new(vec![&one, &two]).encode())
-            .expect("attribute the container");
-        assert_eq!(actor, update_actor(&one).expect("attribute one frame"));
-    }
-
-    #[test]
-    fn an_update_spanning_two_authors_is_refused() {
-        let mut source = MergeField::default();
-        let mine = apply(
-            &mut source,
-            MergeFieldKind::Text,
-            ACTOR_A,
-            insert("start", "mine"),
-        )
-        .expect("author mine");
-        let theirs = apply(
-            &mut source,
-            MergeFieldKind::Text,
-            ACTOR_B,
-            insert("end", "theirs"),
-        )
-        .expect("author theirs");
-        let error = update_actor(&Checkpoint::new(vec![&mine, &theirs]).encode())
-            .expect_err("refuse two authors");
-        assert!(format!("{error:?}").contains("more than one actor"));
-    }
-
-    #[test]
-    fn an_update_carrying_no_group_is_refused() {
-        update_actor(&[]).expect_err("refuse an empty update");
     }
 }

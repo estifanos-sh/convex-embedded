@@ -2,8 +2,6 @@
 //! `fits` law), never by a read's page: the device store reads a value past a page's bytes whole,
 //! in work linear in the value.
 
-use merge::protocol::{CanonicalValue, Container, ContainerKind};
-use merge::{encode_group, AuthoredOperation, Engine, GroupHeader};
 use serde_json::{json, Value};
 use storage::{
     ColValue, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef,
@@ -14,8 +12,6 @@ use testkit::{Dimension, Scaling, Shape, Work};
 
 use crate::support::terminal_options;
 use crate::HEAP;
-
-const ACTOR: [u8; 16] = [0x55; 16];
 
 fn call(mutation_id: &str) -> MutationCall {
     MutationCall {
@@ -63,30 +59,12 @@ fn holding(bytes: usize) -> EmbeddedStore {
             updated_time: 1,
         })
         .expect("row mapping");
-    let lineage = storage::testkit::final_lineage("notes", "hosted-n1", "body");
-    let field = Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }])
-    .expect("an empty field")
-    .scoped(lineage);
-    let frame = encode_group(
-        &GroupHeader {
-            lineage,
-            actor: ACTOR,
-            counter: 0,
-            context_root: field.context_root(),
-            witness: field.context_witness(&ACTOR),
-        },
-        &[AuthoredOperation::MapAssign {
-            container: None,
-            key: "large".to_owned(),
-            value: CanonicalValue::String {
-                value: "v".repeat(bytes),
-            },
-        }],
-    )
-    .expect("encodes");
+    let plan = serde_json::json!({
+        "commands": [{"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "large",
+                      "value": {"type": "string", "value": "v".repeat(bytes)}}],
+        "result": {"type": "null"},
+    })
+    .to_string();
     store
         .doc()
         .commit(
@@ -105,7 +83,10 @@ fn holding(bytes: usize) -> EmbeddedStore {
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::FieldMerge { update: frame },
+                    operation: MergeOperation::Plan {
+                        plan: storage::testkit::plan(&plan).expect("plan"),
+                        group: None,
+                    },
                 }],
                 ..WriteBatch::default()
             },

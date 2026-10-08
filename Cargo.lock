@@ -708,6 +708,7 @@ dependencies = [
  "futures-util",
  "hegeltest",
  "lsm",
+ "merge",
  "remote",
  "serde",
  "serde_json",

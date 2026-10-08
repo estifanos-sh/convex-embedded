@@ -39,7 +39,6 @@ enum Fault {
 #[derive(Clone, Copy, Debug, hegel::PrettyPrintable)]
 enum Step {
     Author,
-    Splice,
     Turn,
     Reopen,
 }
@@ -361,16 +360,13 @@ impl RemoteTransport for Deployment {
     }
 }
 
-/// One authored mutation: its row, its group's actor, whether its field's writer authored it (a
-/// splice carries its intent and the replica as actor, and the deployment derives its group),
-/// and the step it was authored at.
+/// One authored mutation: its row, its group's actor, and the step it was authored at.
 struct Authored {
     mutation_id: String,
     commit_seq: i64,
     row: usize,
     actor: String,
     effect_id: String,
-    writer: bool,
     at: usize,
 }
 
@@ -467,7 +463,7 @@ impl History {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn author(&mut self, row: usize, verdict: Verdict, writer: bool) {
+    fn author(&mut self, row: usize, verdict: Verdict) {
         let mutation_id = format!("m{}", self.authored.len());
         let store = self.store();
         let call = storage::MutationCall {
@@ -476,31 +472,9 @@ impl History {
             name: "documents:write".to_owned(),
         };
         store.mutation().cache().read(&call).unwrap();
-        let operation = if writer {
-            let executed = store
-                .merge()
-                .author()
-                .execute(
-                    storage::MergeFieldAuthorRequest {
-                        table: "documents".to_owned(),
-                        row_id: self.locals[row].clone(),
-                        field: "body".to_owned(),
-                        kind: storage::MergeFieldKind::Text,
-                    },
-                    storage::MergeAuthorPlan::from_json(
-                        r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"x"}],"result":{"type":"null"}}"#,
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-            storage::MergeOperation::FieldMerge {
-                update: executed.update,
-            }
-        } else {
-            storage::MergeOperation::Plan {
-                plan: storage::testkit::plan(r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"x"}],"result":{"type":"null"}}"#).expect("plan"),
-                group: None,
-            }
+        let operation = storage::MergeOperation::Plan {
+            plan: storage::testkit::plan(r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"x"}],"result":{"type":"null"}}"#).expect("plan"),
+            group: None,
         };
         let committed = store
             .doc()
@@ -550,9 +524,10 @@ impl History {
             mutation_id,
             commit_seq: committed.commit_seq,
             row,
-            actor: queued.merge[0].actor_id.clone(),
+            actor: ::merge::decode_group(&committed.merge_ops[0].payload)
+                .unwrap()
+                .actor_id,
             effect_id: queued.merge[0].effect_id.clone(),
-            writer,
             at: self.steps,
         });
     }
@@ -592,16 +567,6 @@ impl History {
                 mutation_id: settlement.mutation_id,
                 outcome: settlement.outcome,
             }));
-    }
-
-    fn refused(&self, row: usize) -> bool {
-        self.authored.iter().any(|authored| {
-            authored.row == row
-                && self.settlements.iter().any(|settled| {
-                    settled.mutation_id == authored.mutation_id
-                        && settled.outcome != RemoteMutationOutcome::Applied
-                })
-        })
     }
 
     fn reopen(&mut self) {
@@ -704,8 +669,7 @@ fn draw_history(tc: &hegel::TestCase) -> History {
     for _ in 0..restored {
         let row = tc.draw(gs::integers::<usize>().max_value(ROWS.len() - 1));
         let verdict = tc.draw(gs::sampled_from(verdicts.clone()));
-        let writer = tc.draw(gs::booleans());
-        history.author(row, verdict, writer);
+        history.author(row, verdict);
     }
     if restored > 0 && tc.draw(gs::booleans()) {
         let through = tc.draw(gs::integers::<usize>().max_value(restored - 1));
@@ -717,7 +681,6 @@ fn draw_history(tc: &hegel::TestCase) -> History {
         // its predecessor.
         let refused = history.authored[..=through]
             .iter()
-            .filter(|authored| authored.writer)
             .map(|authored| authored.actor.clone())
             .collect::<Vec<_>>();
         let unapplied = history.authored[..=through]
@@ -734,22 +697,14 @@ fn draw_history(tc: &hegel::TestCase) -> History {
         history.steps += 1;
         match tc.draw(gs::sampled_from(vec![
             Step::Author,
-            Step::Splice,
             Step::Turn,
             Step::Turn,
             Step::Reopen,
         ])) {
-            step @ (Step::Author | Step::Splice) => {
+            Step::Author => {
                 let row = tc.draw(gs::integers::<usize>().max_value(ROWS.len() - 1));
-                // A splice authors as the replica, at the counter its field's rendered history
-                // implies; once a group of the field is refused, the next splice mints that
-                // refused group's identity again and settles as `duplicateIdentity` (see the lane
-                // report), so no splice follows a refusal here.
-                if matches!(step, Step::Splice) && history.refused(row) {
-                    continue;
-                }
                 let verdict = tc.draw(gs::sampled_from(verdicts.clone()));
-                history.author(row, verdict, matches!(step, Step::Author));
+                history.author(row, verdict);
             }
             Step::Turn => history.turn(),
             Step::Reopen => history.reopen(),
@@ -878,7 +833,7 @@ fn a_refused_group_moves_its_field_to_a_fresh_actor() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let history = draw_history(&tc);
         let mut fields = BTreeMap::new();
-        for authored in history.authored.iter().filter(|authored| authored.writer) {
+        for authored in &history.authored {
             assert_eq!(
                 *fields.entry(authored.actor.clone()).or_insert(authored.row),
                 authored.row,
@@ -903,7 +858,7 @@ fn a_refused_group_moves_its_field_to_a_fresh_actor() {
             for later in history
                 .authored
                 .iter()
-                .filter(|later| refused.writer && later.writer && later.at > settled.at)
+                .filter(|later| later.at > settled.at)
             {
                 assert_ne!(
                     later.actor, refused.actor,

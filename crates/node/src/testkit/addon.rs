@@ -577,8 +577,9 @@ impl Store {
             .collect())
     }
 
-    /// Lands an update another replica authored in one field of this store, as the group a pull
-    /// delivers: the storage tests' stand-in for the deployment carrying it here.
+    /// Lands an update another replica authored in one field of this store, as a pull delivers
+    /// it: one page holding the row, under the hosted id it is mapped to, and the update as its
+    /// next effect.
     #[napi(js_name = "testkitLand")]
     pub fn testkit_land(
         &self,
@@ -588,24 +589,60 @@ impl Store {
         kind: String,
         update: napi::bindgen_prelude::Uint8Array,
     ) -> napi::Result<()> {
+        static LANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let kind = field_kind(&kind)?;
         let store = self.lane.store()?;
-        let now =
-            storage::wall_ms().map_err(|error| napi::Error::from_reason(error.to_string()))?;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "wall milliseconds fit an i64 for millennia"
-        )]
-        storage::testkit::intent_write(
-            &store,
-            &storage::FieldAt::new(&table, &row_id, &field),
-            kind,
-            &storage::MergeOperation::FieldMerge {
-                update: update.to_vec(),
-            },
-            now as i64,
-        )
-        .map_err(storage_error)?;
+        let Some(storage::IdMappingContent::Mapped { convex_id: server }) = store
+            .id()
+            .read(&table, &row_id)
+            .map_err(storage_error)?
+            .map(|mapping| mapping.mapping)
+        else {
+            return Err(napi::Error::from_reason("a landed row is mapped"));
+        };
+        let lineage = storage::testkit::final_lineage(&table, &server, &field);
+        let landed = LANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let hash = remote::codec::sha256_hex(&update);
+        let write = storage::RemotePageWrite {
+            subscription: format!("{table}:landed"),
+            members: vec![storage::RemoteMember {
+                table: table.clone(),
+                server_document_id: server.clone(),
+            }],
+            projections: vec![storage::AuthoritativeRow {
+                table: table.clone(),
+                local_document_id: None,
+                server_document_id: server.clone(),
+                plain_hash: "plain".to_owned(),
+                projection_hash: "projection".to_owned(),
+                current_root_id: None,
+                current_node_id: None,
+                row: Some(format!(r#"{{"_id":"{server}","_creationTime":1}}"#)),
+                logical_clock: Some(1.0),
+                received_time: 1,
+            }],
+            merge: vec![storage::RemoteMergeChange {
+                table,
+                document_id: server,
+                field,
+                kind,
+                lineage,
+                checkpoint: None,
+                effects: vec![storage::RemoteMergeEffect {
+                    effect_id: format!("landed:{hash}"),
+                    cursor: format!("landed:{landed:020}"),
+                    payload: update.to_vec(),
+                    hash,
+                    learned: None,
+                }],
+                accepted_cursor: None,
+                lazy: false,
+            }],
+            blobs: Vec::new(),
+            received_time: 1,
+            result: None,
+        };
+        store.remote().page().write(&write).map_err(storage_error)?;
         Ok(())
     }
 }

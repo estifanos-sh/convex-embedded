@@ -367,21 +367,3 @@ fn a_job_commits_its_effects_once_wherever_the_process_dies() {
     .settings(support::settings(40))
     .run();
 }
-
-/// A batch read from the binding's JSON keeps the job it completes beside its rows.
-#[test]
-fn a_batch_read_from_json_keeps_the_job_it_completes() {
-    let batch: WriteBatch = serde_json::from_str(
-        r#"{"docWrites":[{"table":"t","id":"row","data":"{}","cols":[],"creationTime":1}],
-            "deletes":[],"completes":{"jobId":"job:1","nowMs":9}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        batch.completes,
-        Some(JobCompletion {
-            job_id: "job:1".into(),
-            now_ms: 9,
-        })
-    );
-    assert_eq!(batch.doc_writes.len(), 1);
-}

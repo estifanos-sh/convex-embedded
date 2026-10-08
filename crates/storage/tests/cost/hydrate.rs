@@ -133,6 +133,7 @@ impl Fixture {
 
     /// Authors `commands` into row `n0`'s document; the plan's `result`.
     pub(super) fn author(&self, commands: &Value, result: &Value) -> Value {
+        let plan = json!({ "commands": commands, "result": result }).to_string();
         let executed = self
             .store
             .merge()
@@ -144,17 +145,15 @@ impl Fixture {
                     field: "doc".to_owned(),
                     kind: MergeFieldKind::Doc,
                 },
-                MergeAuthorPlan::from_json(
-                    &json!({ "commands": commands, "result": result }).to_string(),
-                )
-                .expect("plan"),
+                MergeAuthorPlan::from_json(&plan).expect("plan"),
             )
             .expect("author");
         self.commit(
             "n0",
             "doc",
-            MergeOperation::FieldMerge {
-                update: executed.update,
+            MergeOperation::Plan {
+                plan: storage::testkit::plan(&plan).expect("plan"),
+                group: None,
             },
             &CommitOptions::default(),
         );

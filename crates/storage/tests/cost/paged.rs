@@ -7,7 +7,7 @@ use testkit::{Dimension, Scaling, Shape, Work};
 
 use serde_json::{json, Value};
 use storage::{
-    EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef, MergeFieldKind, MergeOp,
+    EmbeddedStore, IdMapping, IdMappingContent, MergeFieldDef, MergeFieldKind, MergeOp,
     MergeOperation, MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 use support::{plan, request, terminal_options};
@@ -67,7 +67,8 @@ fn store() -> EmbeddedStore {
     store
 }
 
-fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
+/// Commits `plan` into the field as the browser worker does: one mutation authoring one group.
+fn commit(store: &EmbeddedStore, plan: &Value, mutation_id: &str) {
     store
         .doc()
         .commit(
@@ -79,7 +80,10 @@ fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::FieldMerge { update },
+                    operation: MergeOperation::Plan {
+                        plan: storage::testkit::plan(&plan.to_string()).expect("plan"),
+                        group: None,
+                    },
                 }],
                 ..WriteBatch::default()
             },
@@ -97,66 +101,56 @@ fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
         .expect("commit");
 }
 
-/// The worst peak and retained growth of the last groups' author and commit, after `groups`
-/// groups of `chunk` KiB each.
+/// Creates the field's text and answers its container token: the plan is authored once for the
+/// token it names, and committed under the same writer, so the commit names the same container.
+fn created(store: &EmbeddedStore) -> Value {
+    let create = json!({"commands": [
+        {"type": "containerCreate", "slot": 0, "kind": "text"},
+        {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "body",
+         "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+    ], "result": {"type": "slot", "slot": 0, "output": "container"}});
+    let text = store
+        .merge()
+        .author()
+        .execute(request(), plan(create.clone()))
+        .expect("create text")
+        .result;
+    commit(store, &create, "create");
+    text
+}
+
+/// One group appending `text` to the field's text container.
+fn append(container: &Value, text: &str) -> Value {
+    json!({"commands": [{
+        "type": "textInsert",
+        "slot": 0,
+        "target": {"type": "external", "token": container},
+        "anchor": {"type": "end"},
+        "text": text,
+    }], "result": {"type": "null"}})
+}
+
+/// The worst peak and retained growth of the last groups' commits, after `groups` groups of
+/// `chunk` KiB each.
 fn grown(shape: &Shape) -> Work {
     let (groups, chunk) = (shape.count("groups"), shape.count("chunk") * 1024);
     let store = store();
-    let created = store
-        .merge()
-        .author()
-        .execute(
-            request(),
-            plan(json!({"commands": [
-                {"type": "containerCreate", "slot": 0, "kind": "text"},
-                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "body",
-                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
-            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
-        )
-        .expect("create text");
-    let text = created.result.clone();
-    commit(&store, created.update, "create");
+    let text = created(&store);
     let chunk = "x".repeat(chunk);
-    let mut worst = [0usize; 4];
+    let mut worst = [0usize; 2];
     for group in 0..groups {
-        let (author_net, author_peak, executed) = measure(|| {
-            store
-                .merge()
-                .author()
-                .execute(
-                    request(),
-                    plan(json!({"commands": [{
-                        "type": "textInsert",
-                        "slot": 0,
-                        "target": {"type": "external", "token": text},
-                        "anchor": {"type": "end"},
-                        "text": chunk,
-                    }]})),
-                )
-                .expect("insert")
-        });
-        let update = executed.update;
-        let (commit_net, commit_peak, ()) =
-            measure(|| commit(&store, update, &format!("group-{group}")));
+        let group_plan = append(&text, &chunk);
+        let (net, peak, ()) = measure(|| commit(&store, &group_plan, &format!("group-{group}")));
         if group + 4 >= groups {
-            let sample = [
-                author_peak,
-                commit_peak,
-                author_net.max(0).cast_unsigned(),
-                commit_net.max(0).cast_unsigned(),
-            ];
-            for (most, value) in worst.iter_mut().zip(sample) {
+            for (most, value) in worst.iter_mut().zip([peak, net.max(0).cast_unsigned()]) {
                 *most = (*most).max(value);
             }
         }
     }
-    let [author_peak, commit_peak, author_retained, commit_retained] =
-        worst.map(|bytes| u64::try_from(bytes).expect("bytes"));
+    let [peak, retained] = worst.map(|bytes| u64::try_from(bytes).expect("bytes"));
     Work::new()
-        .with("author peak", author_peak)
-        .with("commit peak", commit_peak)
-        .with("author retained", author_retained)
-        .with("commit retained", commit_retained)
+        .with("commit peak", peak)
+        .with("commit retained", retained)
 }
 
 #[test]
@@ -165,98 +159,9 @@ fn a_paged_group_costs_its_own_size_not_the_history_before_it_as_it_scales() {
         Dimension::flat("groups", 4, 16),
         Dimension::linear("chunk", 1, 16),
     ])
-    .slack("author peak", 64 * 1024)
     .slack("commit peak", 64 * 1024)
-    .slack("author retained", 64 * 1024)
     .slack("commit retained", 64 * 1024)
     .run(support::settings(3), grown);
-}
-
-/// The scalar the field's text container renders at `index`, or null past its end.
-fn located(store: &EmbeddedStore, text: &Value, index: usize) -> Value {
-    let result = store
-        .merge()
-        .materialized()
-        .read(
-            &FieldAt::new("notes", "note-1", "body"),
-            storage::testkit::read_request(
-                &json!({
-                    "address": {"kind": "text", "ref": {"id": text, "kind": "text"}},
-                    "method": "locate",
-                    "args": {"index": index.to_string()},
-                })
-                .to_string(),
-            )
-            .expect("request"),
-        )
-        .expect("read");
-    serde_json::from_str(&storage::testkit::read_json(&result)).expect("json")
-}
-
-/// The text's length, the first index it renders nothing at, each scalar read on the way an `x`.
-fn text_bytes(store: &EmbeddedStore, text: &Value) -> usize {
-    let (mut rendered, mut past) = (0, 64 * CHUNK);
-    while past - rendered > 1 {
-        let middle = usize::midpoint(rendered, past);
-        let scalar = located(store, text, middle);
-        if scalar.is_null() {
-            past = middle;
-        } else {
-            assert_eq!(scalar["value"], "x", "the follower's text changed");
-            rendered = middle;
-        }
-    }
-    if located(store, text, 0).is_null() {
-        0
-    } else {
-        past
-    }
-}
-
-/// A follower that has never held the field receives the leader's groups as forwarded updates and
-/// reads the same text: the first update creates its manifest, and its first read derives lineage.
-#[test]
-fn a_follower_reads_the_forwarded_field_exactly() {
-    let leader = store();
-    let created = leader
-        .merge()
-        .author()
-        .execute(
-            request(),
-            plan(json!({"commands": [
-                {"type": "containerCreate", "slot": 0, "kind": "text"},
-                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "body",
-                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
-            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
-        )
-        .expect("create text");
-    let text = created.result.clone();
-    let mut updates = vec![created.update.clone()];
-    commit(&leader, created.update, "create");
-    for group in 0..16 {
-        let executed = leader
-            .merge()
-            .author()
-            .execute(
-                request(),
-                plan(json!({"commands": [{
-                    "type": "textInsert",
-                    "slot": 0,
-                    "target": {"type": "external", "token": text},
-                    "anchor": {"type": "end"},
-                    "text": "x".repeat(CHUNK),
-                }]})),
-            )
-            .expect("insert");
-        updates.push(executed.update.clone());
-        commit(&leader, executed.update, &format!("group-{group}"));
-    }
-    let follower = store();
-    for (index, update) in updates.into_iter().enumerate() {
-        commit(&follower, update, &format!("forwarded-{index}"));
-    }
-    assert_eq!(text_bytes(&leader, &text), 16 * CHUNK);
-    assert_eq!(text_bytes(&follower, &text), 16 * CHUNK);
 }
 
 /// What a paged field keeps per character once its groups are committed: the field's history,
@@ -270,38 +175,11 @@ fn a_follower_reads_the_forwarded_field_exactly() {
 fn a_paged_field_retains_its_text_not_a_copy_per_character() {
     const RETAINED_TENTHS_PER_CHARACTER: usize = 40;
     let store = store();
-    let created = store
-        .merge()
-        .author()
-        .execute(
-            request(),
-            plan(json!({"commands": [
-                {"type": "containerCreate", "slot": 0, "kind": "text"},
-                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "body",
-                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
-            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
-        )
-        .expect("create text");
-    let text = created.result.clone();
-    commit(&store, created.update, "create");
-    let chunk = "x".repeat(CHUNK);
+    let text = created(&store);
+    let group_plan = append(&text, &"x".repeat(CHUNK));
     let (retained, _, ()) = measure(|| {
         for group in 0..GROUPS {
-            let executed = store
-                .merge()
-                .author()
-                .execute(
-                    request(),
-                    plan(json!({"commands": [{
-                        "type": "textInsert",
-                        "slot": 0,
-                        "target": {"type": "external", "token": text},
-                        "anchor": {"type": "end"},
-                        "text": chunk,
-                    }]})),
-                )
-                .expect("insert");
-            commit(&store, executed.update, &format!("group-{group}"));
+            commit(&store, &group_plan, &format!("group-{group}"));
         }
     });
     let tenths = retained.max(0).cast_unsigned() * 10 / (GROUPS * CHUNK);
@@ -316,62 +194,28 @@ fn a_paged_field_retains_its_text_not_a_copy_per_character() {
     );
 }
 
-/// Allocations one keystroke's author and commit make, after `groups` single-character groups.
+/// Allocations one keystroke's commit makes, after `groups` single-character groups.
 fn keystroke_allocations(shape: &Shape) -> Work {
     let groups = shape.count("groups");
     let store = store();
-    let created = store
-        .merge()
-        .author()
-        .execute(
-            request(),
-            plan(json!({"commands": [
-                {"type": "containerCreate", "slot": 0, "kind": "text"},
-                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "body",
-                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
-            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
-        )
-        .expect("create text");
-    let text = created.result.clone();
-    commit(&store, created.update, "create");
-    let keystroke = |store: &EmbeddedStore| {
-        store
-            .merge()
-            .author()
-            .execute(
-                request(),
-                plan(json!({"commands": [{
-                    "type": "textInsert",
-                    "slot": 0,
-                    "target": {"type": "external", "token": text},
-                    "anchor": {"type": "end"},
-                    "text": "y",
-                }]})),
-            )
-            .expect("keystroke")
-            .update
-    };
+    let text = created(&store);
+    let keystroke = append(&text, "y");
     for group in 0..groups {
-        commit(&store, keystroke(&store), &format!("fill-{group}"));
+        commit(&store, &keystroke, &format!("fill-{group}"));
     }
-    let mut authored = Vec::new();
     let mut committed = Vec::new();
     for step in 0..8 {
-        let (authoring, update) = HEAP.measure(|| keystroke(&store));
-        let (committing, ()) = HEAP.measure(|| commit(&store, update, &format!("key-{step}")));
-        authored.push(authoring.blocks);
+        let (committing, ()) = HEAP.measure(|| commit(&store, &keystroke, &format!("key-{step}")));
         committed.push(committing.blocks);
     }
     // The least of eight: a commit that lands on the WAL's periodic checkpoint allocates for it,
     // and that is the log's cadence, not the field's history.
-    Work::new()
-        .with("author", authored.into_iter().min().unwrap_or(0))
-        .with("commit", committed.into_iter().min().unwrap_or(0))
+    Work::new().with("commit", committed.into_iter().min().unwrap_or(0))
 }
 
-/// A keystroke is a run of one scalar. Its author and commit allocate for the keystroke, not for
-/// the single-scalar runs before it: each writes one path through the persistent trees and b-trees
-/// it touches, whose depth is all that may grow.
+/// A keystroke is a run of one scalar. Its commit allocates for the keystroke, not for the
+/// single-scalar runs before it: it writes one path through the persistent trees and b-trees it
+/// touches, whose depth is all that may grow.
 #[test]
 fn a_keystroke_allocates_the_same_whatever_the_groups_before_it_as_it_scales() {
     Scaling::new(&[Dimension::flat("groups", 50, 320)])

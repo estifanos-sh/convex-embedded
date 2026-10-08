@@ -416,55 +416,6 @@ pub struct DocWrite {
     pub creation_time: f64,
 }
 
-impl<'de> Deserialize<'de> for DocWrite {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Wire {
-            table: String,
-            id: String,
-            data: String,
-            cols: Vec<WireColumn>,
-            creation_time: f64,
-        }
-
-        #[derive(Deserialize)]
-        struct WireColumn {
-            name: String,
-            #[serde(flatten)]
-            value: ColValue,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        Ok(DocWrite {
-            table: wire.table,
-            id: wire.id,
-            data: crate::json::parse_pending(&wire.data)
-                .map_err(|error| de::Error::custom(format!("invalid document data: {error}")))?,
-            cols: wire
-                .cols
-                .into_iter()
-                .map(|column| (column.name, column.value))
-                .collect(),
-            creation_time: wire.creation_time,
-        })
-    }
-}
-
-/// A document write as the payload spells it. `pendingCommitTs` is not a member of the domain
-/// type: [`WriteBatch`] records the ordinals it marks, so the flag lives no longer than the
-/// payload does.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireDocWrite {
-    #[serde(flatten)]
-    write: DocWrite,
-    pending_commit_ts: Option<bool>,
-}
-
 /// A delete by id. Mirrors the TS `DeleteIn`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeleteIn {
@@ -489,54 +440,6 @@ pub struct WriteBatch {
     pub completes: Option<super::JobCompletion>,
     /// Payload ordinals whose encoded document/column values require commit timestamp resolution.
     pub commit_ts_doc_writes: Vec<usize>,
-}
-
-impl<'de> Deserialize<'de> for WriteBatch {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Wire {
-            doc_writes: Vec<WireDocWrite>,
-            deletes: Vec<DeleteIn>,
-            #[serde(default)]
-            merge_ops: Vec<MergeOp>,
-            #[serde(default)]
-            merge_seeds: Vec<MergeSeed>,
-            #[serde(default)]
-            fresh_ids: Vec<RowKey>,
-            #[serde(default)]
-            data_only_ids: Vec<RowKey>,
-            #[serde(default)]
-            id_mappings: Vec<IdMapping>,
-            #[serde(default)]
-            schedules: Vec<super::ScheduledJob>,
-            #[serde(default)]
-            completes: Option<super::JobCompletion>,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        Ok(WriteBatch {
-            commit_ts_doc_writes: commit_ts_ordinals(
-                wire.doc_writes.iter().map(|write| write.pending_commit_ts),
-            ),
-            doc_writes: wire
-                .doc_writes
-                .into_iter()
-                .map(|write| write.write)
-                .collect(),
-            deletes: wire.deletes,
-            merge_ops: wire.merge_ops,
-            merge_seeds: wire.merge_seeds,
-            fresh_ids: wire.fresh_ids,
-            data_only_ids: wire.data_only_ids,
-            id_mappings: wire.id_mappings,
-            schedules: wire.schedules,
-            completes: wire.completes,
-        })
-    }
 }
 
 impl WriteBatch {
@@ -641,45 +544,12 @@ impl DocWrite {
     }
 }
 
-/// The payload ordinals whose values a commit must resolve a timestamp for. `crates/node` derives
-/// the same two vectors out of its napi objects in `to_write_batch`.
-fn commit_ts_ordinals(flags: impl Iterator<Item = Option<bool>>) -> Vec<usize> {
-    flags
-        .enumerate()
-        .filter_map(|(ordinal, flag)| (flag == Some(true)).then_some(ordinal))
-        .collect()
-}
-
 /// The plan one inserted document seeds itself with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeSeed {
     pub row: RowKey,
     pub field: String,
     pub plan: Vec<u8>,
-}
-
-impl<'de> Deserialize<'de> for MergeSeed {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        struct Wire {
-            table: String,
-            id: String,
-            field: String,
-            plan: Vec<u8>,
-        }
-        let wire = Wire::deserialize(deserializer)?;
-        Ok(Self {
-            row: RowKey {
-                table: wire.table,
-                document_id: wire.id,
-            },
-            field: wire.field,
-            plan: wire.plan,
-        })
-    }
 }
 
 /// One collaborative edit a batch stages.
@@ -691,58 +561,8 @@ pub struct MergeOp {
     pub operation: MergeOperation,
 }
 
-impl<'de> Deserialize<'de> for MergeOp {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Wire {
-            #[serde(flatten)]
-            row: RowKey,
-            field: String,
-            seed_json: Option<String>,
-            kind: String,
-            update: Option<Vec<u8>>,
-            plan: Option<Vec<u8>>,
-            group: Option<Vec<u8>>,
-        }
-
-        fn required<T, E: de::Error>(value: Option<T>, missing: &str) -> Result<T, E> {
-            value.ok_or_else(|| E::custom(missing))
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        let operation = match wire.kind.as_str() {
-            "field.merge" => MergeOperation::FieldMerge {
-                update: required(wire.update, "field.merge missing update")?,
-            },
-            "field.plan" => MergeOperation::Plan {
-                plan: required(wire.plan, "field.plan missing plan")?,
-                group: wire.group,
-            },
-            other => {
-                return Err(de::Error::custom(format!("invalid merge op kind {other}")));
-            }
-        };
-        Ok(MergeOp {
-            row: wire.row,
-            field: wire.field,
-            seed: wire
-                .seed_json
-                .map(|seed| serde_json::from_str(&seed))
-                .transpose()
-                .map_err(de::Error::custom)?,
-            operation,
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum MergeOperation {
-    /// An update authored elsewhere, admitted as it stands.
-    FieldMerge { update: Vec<u8> },
     /// The edits a mutation made to the field, as a plan the commit authors into one group under
     /// the field's writer: the group `group` names, when the mutation named its identities.
     Plan {
@@ -795,35 +615,6 @@ pub struct IdMapping {
     pub mapping: IdMappingContent,
     pub created_time: i64,
     pub updated_time: i64,
-}
-
-impl<'de> Deserialize<'de> for IdMapping {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Wire {
-            table: String,
-            local_id: String,
-            convex_id: Option<String>,
-            state: String,
-            created_time: i64,
-            updated_time: i64,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        let mapping = IdMappingContent::decode(&wire.state, wire.convex_id)
-            .ok_or_else(|| de::Error::custom(format!("invalid id mapping state {}", wire.state)))?;
-        Ok(IdMapping {
-            table: wire.table,
-            local_id: wire.local_id,
-            mapping,
-            created_time: wire.created_time,
-            updated_time: wire.updated_time,
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

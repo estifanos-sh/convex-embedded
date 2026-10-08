@@ -65,6 +65,7 @@ fn store(name: &str) -> EmbeddedStore {
 }
 
 fn author(store: &EmbeddedStore, commands: &Value, result: &Value, mutation: &str) -> Value {
+    let plan = json!({ "commands": commands, "result": result }).to_string();
     let executed = store
         .merge()
         .author()
@@ -75,10 +76,7 @@ fn author(store: &EmbeddedStore, commands: &Value, result: &Value, mutation: &st
                 field: "body".to_owned(),
                 kind: MergeFieldKind::Doc,
             },
-            MergeAuthorPlan::from_json(
-                &json!({ "commands": commands, "result": result }).to_string(),
-            )
-            .expect("plan"),
+            MergeAuthorPlan::from_json(&plan).expect("plan"),
         )
         .expect("author");
     store
@@ -92,8 +90,9 @@ fn author(store: &EmbeddedStore, commands: &Value, result: &Value, mutation: &st
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::FieldMerge {
-                        update: executed.update,
+                    operation: MergeOperation::Plan {
+                        plan: storage::testkit::plan(&plan).expect("plan"),
+                        group: None,
                     },
                 }],
                 ..WriteBatch::default()

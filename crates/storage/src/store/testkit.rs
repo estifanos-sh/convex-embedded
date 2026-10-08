@@ -286,10 +286,7 @@ pub fn intent_apply(
     store.read(|txn| {
         MergeRepositoryIntent::decode(request)?;
         let reservation = match &request.intent {
-            MergeRepositoryIntentKind::Initializer { .. }
-            | MergeRepositoryIntentKind::Operation(crate::MergeOperation::FieldMerge { .. }) => {
-                None
-            }
+            MergeRepositoryIntentKind::Initializer { .. } => None,
             _ => Some(txn.atomic(|| txn.merge_writer_reserve_field(&request.at(), request.kind))?),
         };
         let (effect, manifest, doc, bytes) =
