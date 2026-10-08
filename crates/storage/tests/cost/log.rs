@@ -144,3 +144,88 @@ fn a_reopen_replays_its_unfolded_log_linearly_as_it_scales() {
     .settings(support::settings(3))
     .run();
 }
+
+static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A store holding, unfolded in its log, `pages` held pages of five pulled rows each and `outbox`
+/// local writes waiting to be pushed.
+fn held(pages: usize, outbox: usize) -> String {
+    let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = path(&format!("log_held_{case}.db"));
+    let store = open(&path);
+    let layout = Pages {
+        page: 5,
+        titles: vec![1],
+        unit: 4,
+    };
+    for at in 0..pages {
+        store
+            .remote()
+            .page()
+            .write(&page(&layout, at * 5, 5))
+            .expect("page");
+    }
+    for row in 0..outbox {
+        let mutation = format!("queued-{row}");
+        store
+            .doc()
+            .commit(
+                storage::WriteBatch {
+                    doc_writes: vec![storage::DocWrite {
+                        table: "issues".to_owned(),
+                        id: format!("local{row}"),
+                        data: storage::testkit::data(r#"{"status":"open"}"#),
+                        cols: Vec::new(),
+                        creation_time: 2.0,
+                    }],
+                    fresh_ids: vec![storage::RowKey {
+                        table: "issues".to_owned(),
+                        document_id: format!("local{row}"),
+                    }],
+                    ..storage::WriteBatch::default()
+                },
+                &support::terminal_options(
+                    storage::MutationCall {
+                        args: "{}".to_owned(),
+                        mutation_id: mutation.clone(),
+                        name: "issues:create".to_owned(),
+                    },
+                    "null",
+                    true,
+                    Some((
+                        format!(r#"{{"mutationId":"{mutation}","commitSeq":0,"merge":[]}}"#),
+                        1,
+                    )),
+                ),
+            )
+            .expect("queued write");
+    }
+    drop(store);
+    path
+}
+
+/// Reopening over an unfolded log of held pages and queued writes replays it linearly in each,
+/// never in their product or square.
+#[test]
+fn a_reopen_replays_held_pages_and_an_outbox_linearly_as_it_scales() {
+    let scaling = Scaling::new(&[
+        Dimension::linear("pages", 10, 30),
+        Dimension::linear("outbox", 10, 30),
+    ])
+    .slack("work", 64)
+    .slack("bytes", 65_536)
+    .slack("blocks", 256);
+    Hegel::new(|tc: TestCase| {
+        scaling.check(&tc, &mut |shape| {
+            merge::hash::fix(true);
+            let path = held(shape.count("pages"), shape.count("outbox"));
+            let (usage, store) = HEAP.measure(|| open(&path));
+            Work::new()
+                .with("work", store.work())
+                .with("bytes", usage.allocated)
+                .with("blocks", usage.blocks)
+        });
+    })
+    .settings(support::settings(4))
+    .run();
+}
