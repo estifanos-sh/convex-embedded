@@ -1,7 +1,7 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { v } from "convex/values";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { Edit, type Anchors } from "../../src/component/merge/edit";
 import { FieldEngine, groupId } from "../../src/component/merge/engine";
@@ -249,4 +249,59 @@ test("a nested write's operations stay flat and its base reads linear in the doc
     };
     await scaling.check(tc, async (drawn) => await cost(drawn["size"] ?? 0));
   }, settings(10));
+}, 300_000);
+
+/**
+ * A keystroke at the start of a text, plain or marked, spends work linear in the text: the write
+ * walks the text once to find what changed and where each character came from, never once per
+ * character. Counted as the elements `Array.from` spells, which every scalar walk of a string goes
+ * through.
+ */
+test("a keystroke in a nested text walks the text a bounded number of times as it scales", async () => {
+  const scaling = new Scaling([Scaling.linear("scalars", 40, 120)], {
+    slack: { title: 64, content: 64 },
+  });
+  await hegel.testAsync(async (tc) => {
+    const typed = tc.draw(gs.sampledFrom(["a", "é", "😀"]));
+    await scaling.check(tc, async (drawn) => {
+      const size = drawn["scalars"] ?? 0;
+      const field = new FieldEngine(LINEAGE);
+      const text = "x".repeat(size);
+      const seeded = await patch(field, new Uint8Array(16).fill(1), {}, {
+        title: text,
+        content: { text, marks: [{ from: 0, to: size, key: "bold", value: true }] },
+      });
+      if (seeded !== undefined) field.import(seeded, "doc");
+      const read = field.materialize("doc", shape) as Doc;
+      const walked = async (written: Doc) => {
+        let spelled = 0;
+        const from = Array.from;
+        const spy = vi.spyOn(Array, "from").mockImplementation(((...args: Parameters<typeof from>) => {
+          const out = from(...args);
+          spelled += out.length;
+          return out;
+        }) as typeof from);
+        try {
+          await patch(field, new Uint8Array(16).fill(2), read, written);
+        } finally {
+          spy.mockRestore();
+        }
+        return spelled;
+      };
+      return {
+        title: await walked({ ...read, title: `${typed}${read.title ?? ""}` }),
+        content: await walked({
+          ...read,
+          content: {
+            text: `${typed}${read.content?.text ?? ""}`,
+            marks: (read.content?.marks ?? []).map((mark) => ({
+              ...mark,
+              from: mark.from + 1,
+              to: mark.to + 1,
+            })),
+          },
+        }),
+      };
+    });
+  }, settings(6));
 }, 300_000);
