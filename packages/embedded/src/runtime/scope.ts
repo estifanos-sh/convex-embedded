@@ -1,5 +1,5 @@
+import { canonicalJson } from "../lib/hash";
 import type { RemoteScope, RemoteSubscription } from "../storage/types";
-import { Ordered } from "./ordered";
 
 interface Held<T> {
   holders: Set<T>;
@@ -7,25 +7,43 @@ interface Held<T> {
 }
 
 /**
- * The hosted subscriptions the remote-scoped watchers form, each with the watchers holding it.
- * The scope moves only when a subscription gains its first holder or loses its last, so a
- * publish that finds it unmoved writes nothing and visits no watcher. The subscriptions are kept
- * in canonical order as they move, so listing them walks them once and sorts nothing.
+ * The hosted subscriptions the remote-scoped watchers form, each with the watchers holding it,
+ * and what the remote actor was last told of them. The actor keys a subscription by its function,
+ * arguments and cursor, so a pull key gathers every subscription the actor holds as one: a write
+ * holds or releases exactly the pull keys that moved since the last, and a write costs what moved,
+ * never the scope held.
  */
 export class Scope<T> {
-  /** Whether the scope differs from the last one listed. */
-  moved = true;
   private readonly held = new Map<string, Held<T>>();
   private readonly results = new Map<string, Set<T>>();
-  private order = new Ordered<string>((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  /** The held subscriptions under each pull key, by their canonical form. */
+  private readonly pulls = new Map<string, Set<string>>();
+  /** The subscription the actor holds under each pull key, with its canonical form. */
+  private readonly sent = new Map<
+    string,
+    { canonical: string; subscription: RemoteSubscription }
+  >();
+  /** The pull keys whose holding moved since the actor was last told. */
+  private readonly dirty = new Set<string>();
+
+  /** Whether the scope differs from what the actor was last told. */
+  get moved(): boolean {
+    return this.dirty.size > 0;
+  }
 
   hold(holder: T, canonical: string, subscription: RemoteSubscription): void {
     let held = this.held.get(canonical);
     if (!held) {
       held = { holders: new Set(), subscription };
       this.held.set(canonical, held);
-      this.order = this.order.insert(canonical);
-      this.moved = true;
+      const pull = Scope.pull(subscription);
+      let canonicals = this.pulls.get(pull);
+      if (!canonicals) {
+        canonicals = new Set();
+        this.pulls.set(pull, canonicals);
+      }
+      canonicals.add(canonical);
+      this.dirty.add(pull);
     }
     held.holders.add(holder);
     let results = this.results.get(subscription.resultCacheKey);
@@ -41,8 +59,11 @@ export class Scope<T> {
     held?.holders.delete(holder);
     if (held?.holders.size === 0) {
       this.held.delete(canonical);
-      this.order = this.order.delete(canonical);
-      this.moved = true;
+      const pull = Scope.pull(subscription);
+      const canonicals = this.pulls.get(pull);
+      canonicals?.delete(canonical);
+      if (canonicals?.size === 0) this.pulls.delete(pull);
+      this.dirty.add(pull);
     }
     const results = this.results.get(subscription.resultCacheKey);
     results?.delete(holder);
@@ -54,14 +75,44 @@ export class Scope<T> {
     return this.results.get(key) ?? new Set();
   }
 
-  /** The scope in canonical order; it is unmoved until the next first hold or last release. */
-  list(): RemoteScope {
-    this.moved = false;
-    const subscriptions: RemoteSubscription[] = [];
-    for (const canonical of this.order.walk(() => true, false)) {
-      const held = this.held.get(canonical);
-      if (held !== undefined) subscriptions.push(held.subscription);
+  /**
+   * What the actor must hear to hold the scope: the pull keys that moved since it was last told,
+   * or with `whole`, for an actor that may hold anything, every pull key held or once sent. Under
+   * a pull key it holds the least canonical subscription held, and releases what it was sent.
+   */
+  write(whole: boolean): RemoteScope {
+    if (whole) {
+      for (const pull of this.pulls.keys()) this.dirty.add(pull);
+      for (const pull of this.sent.keys()) this.dirty.add(pull);
     }
-    return { subscriptions };
+    const hold: RemoteSubscription[] = [];
+    const release: RemoteSubscription[] = [];
+    for (const pull of this.dirty) {
+      let least: string | undefined;
+      for (const canonical of this.pulls.get(pull) ?? [])
+        if (least === undefined || canonical < least) least = canonical;
+      const sent = this.sent.get(pull);
+      const held = least === undefined ? undefined : this.held.get(least);
+      if (least !== undefined && held !== undefined) {
+        if (!whole && sent?.canonical === least) continue;
+        hold.push(held.subscription);
+        this.sent.set(pull, { canonical: least, subscription: held.subscription });
+      } else if (sent !== undefined) {
+        release.push(sent.subscription);
+        this.sent.delete(pull);
+      }
+    }
+    this.dirty.clear();
+    return { hold, release };
+  }
+
+  /** The actor's identity of a subscription: its function, arguments and cursor. */
+  private static pull(subscription: RemoteSubscription): string {
+    const { cursor } = subscription;
+    return canonicalJson([
+      subscription.fn,
+      subscription.args,
+      cursor === undefined ? null : [cursor.path, cursor.boundary],
+    ]);
   }
 }

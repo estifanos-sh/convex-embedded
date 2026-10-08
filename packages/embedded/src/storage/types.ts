@@ -518,8 +518,13 @@ export interface RemoteSubscription {
   };
 }
 
+/**
+ * What moved in the hosted subscriptions a device holds since its remote actor last heard: those
+ * it took on and those it let go. A new actor holds none, so it first hears every one held.
+ */
 export interface RemoteScope {
-  subscriptions: RemoteSubscription[];
+  hold: RemoteSubscription[];
+  release: RemoteSubscription[];
 }
 
 export interface RemoteSurface {

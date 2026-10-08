@@ -216,3 +216,35 @@ fn turn_visits(shape: &Shape) -> Work {
 fn a_turn_visits_what_it_touches_not_the_queries_held_as_it_scales() {
     Scaling::new(&[Dimension::constant("queries", 2, 25)]).run(testkit::settings(3), turn_visits);
 }
+
+/// Allocations and rows-lane visits for a scope write that holds one more query, with `held`
+/// queries already held: a page a scroll opens.
+fn hold_one(shape: &Shape) -> Work {
+    let held = usize::try_from(shape.get("held")).expect("held");
+    let (mut driver, _) = subscribed(0);
+    driver
+        .scope(crate::held((0..held).map(subscription).collect()))
+        .unwrap();
+    let scope = crate::held(vec![subscription(held)]);
+    let before = driver
+        .rows
+        .visits
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let (heap, written) = HEAP.measure(|| driver.scope(scope));
+    written.unwrap();
+    let visits = driver
+        .rows
+        .visits
+        .load(std::sync::atomic::Ordering::Relaxed)
+        - before;
+    Work::new()
+        .with("blocks", heap.blocks)
+        .with("visits", visits)
+}
+
+#[test]
+fn a_scope_write_that_holds_one_more_query_costs_the_same_whatever_is_held_as_it_scales() {
+    Scaling::new(&[Dimension::constant("held", 2, 25)])
+        .slack("blocks", 8)
+        .run(testkit::settings(3), hold_one);
+}

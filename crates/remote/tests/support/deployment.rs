@@ -1041,6 +1041,8 @@ pub(crate) struct Device {
     pub(crate) path: std::path::PathBuf,
     pub(crate) schema: storage::StoreSchema,
     pub(crate) scope: Vec<RemoteSubscription>,
+    /// The scope the running actor holds, as the device last wrote it.
+    pub(crate) written: Vec<RemoteSubscription>,
     pub(crate) model: Arc<Mutex<Model>>,
     /// How long each queued store write waits on the polls of the turns beside it.
     pub(crate) pace: Pace,
@@ -1092,6 +1094,7 @@ impl Device {
             path,
             schema,
             scope: Vec::new(),
+            written: Vec::new(),
             model: Arc::new(Mutex::new(model)),
             pace: Pace::default(),
             watch,
@@ -1140,11 +1143,8 @@ impl Device {
             clock,
             remote::testkit::Unreachable,
         );
-        driver
-            .scope(RemoteScope {
-                subscriptions: self.scope.clone(),
-            })
-            .unwrap();
+        driver.scope(crate::held(self.scope.clone())).unwrap();
+        self.written.clone_from(&self.scope);
         self.driver = Some(driver);
     }
 
@@ -1217,11 +1217,30 @@ impl Device {
     }
 
     pub(crate) fn write_scope(&mut self) -> RemoteTick {
-        let scope = RemoteScope {
-            subscriptions: self.scope.clone(),
-        };
-        self.driver().scope(scope).unwrap();
+        self.scope_write();
         self.settle()
+    }
+
+    /// Writes what moved in the app's scope since the actor last heard it, as the host does.
+    pub(crate) fn scope_write(&mut self) {
+        let key = |subscription: &RemoteSubscription| {
+            remote::driver::testkit::remote_subscription_key(subscription).unwrap()
+        };
+        let next = self.scope.iter().map(key).collect::<BTreeSet<_>>();
+        let release = self
+            .written
+            .iter()
+            .filter(|subscription| !next.contains(&key(subscription)))
+            .cloned()
+            .collect();
+        let hold = self
+            .scope
+            .iter()
+            .filter(|subscription| !self.written.contains(subscription))
+            .cloned()
+            .collect();
+        self.written.clone_from(&self.scope);
+        self.driver().scope(RemoteScope { hold, release }).unwrap();
     }
 
     pub(crate) fn settled(&mut self) -> bool {

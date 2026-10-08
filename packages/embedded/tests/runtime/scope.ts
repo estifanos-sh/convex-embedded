@@ -28,6 +28,8 @@ import { localIdForIndex } from "../testkit/id";
 import { nativeModule, openBinding } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 import { Scaling } from "../testkit/scaling";
+import { Folded, type HeldScope } from "../testkit/scope";
+import type { RemoteScope } from "../../src/storage/types";
 
 const schema = defineEmbeddedSchema({
   messages: replicatedTable({
@@ -229,15 +231,87 @@ describe("local-only watch scope", () => {
     );
   }, 120_000);
 
+  /**
+   * A page a scroll opens adds one hosted subscription: the scope write it costs carries that one,
+   * whatever the device already holds, and the actor hears every subscription held in all.
+   */
+  test("a watch that holds one more subscription writes only it, whatever is held, as it scales", async () => {
+    await new Scaling([Scaling.constant("held", 2, 6)], { slack: { bytes: 16 } }).run(
+      3,
+      async (shape) => {
+        const held = shape["held"] ?? 0;
+        const path = temporaryPath("scope-hold");
+        const inner = await openBinding(nativeModule().Store, path);
+        const written: string[] = [];
+        const remote = inner.remote();
+        Object.defineProperty(remote, "scopeWrite", {
+          configurable: true,
+          value: (json: string): Promise<void> => {
+            written.push(json);
+            return Promise.resolve();
+          },
+          writable: true,
+        });
+        Object.defineProperty(inner, "remote", {
+          configurable: true,
+          value: () => remote,
+          writable: true,
+        });
+        const store = new Store(new NativeStore(inner));
+        try {
+          await store.setup(runtimeSchema);
+          for (let index = 0; index <= held; index += 1) {
+            await store.id.write({
+              table: "messages",
+              localId: localIdForIndex("messages", index),
+              mapping: "mapped",
+              convexId: `hosted${index}`,
+              createdTime: 1,
+              updatedTime: 1,
+            });
+          }
+          const { runner } = runnerWithEvents(store);
+          const watch = (index: number) =>
+            runner.watch(
+              countFor,
+              { channel: "c0", id: localIdForIndex("messages", index) },
+              () => undefined,
+              () => undefined,
+              { remoteScope: () => true },
+            );
+          const stops = Array.from({ length: held }, (_, index) => watch(index));
+          await drain(new Map());
+          const before = written.length;
+          stops.push(watch(held));
+          await drain(new Map());
+          const folded = new Folded();
+          let scope: HeldScope = { subscriptions: [] };
+          for (const json of written) scope = folded.take(JSON.parse(json) as RemoteScope);
+          expect(scope.subscriptions).toHaveLength(held + 1);
+          for (const stop of stops) stop();
+          const added = written.slice(before);
+          return {
+            writes: added.length,
+            bytes: added.reduce((sum, json) => sum + json.length, 0),
+          };
+        } finally {
+          await store.close();
+          for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
+        }
+      },
+    );
+  }, 120_000);
+
   test("publishes a subscription once its id is mapped, whichever change follows", async () => {
     const path = temporaryPath("scope-mapping");
     const inner = await openBinding(nativeModule().Store, path);
-    const published: Array<{ subscriptions: Array<{ args: { id: string } }> }> = [];
+    const published: HeldScope[] = [];
+    const folded = new Folded();
     const remote = inner.remote();
     Object.defineProperty(remote, "scopeWrite", {
       configurable: true,
       value: (json: string): Promise<void> => {
-        published.push(JSON.parse(json) as (typeof published)[number]);
+        published.push(folded.take(JSON.parse(json) as RemoteScope));
         return Promise.resolve();
       },
       writable: true,
@@ -248,7 +322,8 @@ describe("local-only watch scope", () => {
       writable: true,
     });
     const store = new Store(new NativeStore(inner));
-    const ids = () => published.at(-1)?.subscriptions.map((entry) => entry.args.id) ?? [];
+    const ids = () =>
+      published.at(-1)?.subscriptions.map((entry) => (entry.args as { id: string }).id) ?? [];
     const map = (convexId: string) =>
       store.id.write({
         table: "messages",
@@ -353,12 +428,13 @@ describe("local-only watch scope", () => {
   test("publishes every healthy watcher when one watcher's descriptor throws", async () => {
     const path = temporaryPath("scope-isolation");
     const inner = await openBinding(nativeModule().Store, path);
-    const published: Array<{ subscriptions: Array<{ fn: string }> }> = [];
+    const published: HeldScope[] = [];
+    const folded = new Folded();
     const remote = inner.remote();
     Object.defineProperty(remote, "scopeWrite", {
       configurable: true,
       value: (json: string): Promise<void> => {
-        published.push(JSON.parse(json) as (typeof published)[number]);
+        published.push(folded.take(JSON.parse(json) as RemoteScope));
         return Promise.resolve();
       },
       writable: true,

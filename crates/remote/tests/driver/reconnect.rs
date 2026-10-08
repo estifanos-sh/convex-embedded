@@ -400,9 +400,7 @@ fn partitioned(tc: &hegel::TestCase, held: bool) -> Arc<Mutex<Network>> {
     let handle = driver.handle();
     if held {
         handle
-            .queue_scope_write(RemoteScope {
-                subscriptions: vec![deployment::subscription(0, 1)],
-            })
+            .queue_scope_write(crate::held(vec![deployment::subscription(0, 1)]))
             .unwrap();
     }
     let mut actor = driver.run(|_| {}).boxed();

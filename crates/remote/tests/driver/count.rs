@@ -123,11 +123,7 @@ fn a_turn_reports_as_sent_exactly_what_reached_the_deployment() {
                         .write(&format!("r{slot:06}"), Some(Row::new(group, "written")));
                 }
             }
-            let subscriptions = device.scope.clone();
-            device
-                .driver()
-                .scope(RemoteScope { subscriptions })
-                .unwrap();
+            device.scope_write();
             turns(&mut device, &tc);
         }
     })

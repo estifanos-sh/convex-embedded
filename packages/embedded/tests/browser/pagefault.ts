@@ -76,7 +76,8 @@ export interface MalformedResult {
 }
 
 const SCOPE = {
-  subscriptions: [{ args: { limit: 64 }, fn: "documents:read", resultCacheKey: "" }],
+  hold: [{ args: { limit: 64 }, fn: "documents:read", resultCacheKey: "" }],
+  release: [],
 };
 
 self.onmessage = (event: MessageEvent<PageFaultRequest>) => {

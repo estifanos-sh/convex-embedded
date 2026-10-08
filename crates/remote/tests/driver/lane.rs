@@ -13,11 +13,7 @@ fn a_permanent_storage_pull_failure_reports_the_stores_own_code() {
         FailingClock(|| storage::StorageError::Clock),
         remote::testkit::Unreachable,
     );
-    driver
-        .scope(RemoteScope {
-            subscriptions: vec![subscription(0, 1)],
-        })
-        .unwrap();
+    driver.scope(crate::held(vec![subscription(0, 1)])).unwrap();
 
     let error = crate::task::block_on(driver.pull(|| false))
         .expect_err("a page cannot be staged without the store's clock");

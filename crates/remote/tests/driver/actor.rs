@@ -795,11 +795,7 @@ fn an_indeterminate_page_commit_ends_the_actor_before_it_retries_the_page() {
             remote::testkit::Unreachable,
         );
         driver.session.connected = true;
-        driver
-            .scope(RemoteScope {
-                subscriptions: vec![subscription],
-            })
-            .unwrap();
+        driver.scope(crate::held(vec![subscription])).unwrap();
         let handle = driver.handle();
         let actor = crate::task::spawn(driver.run(|_| {}));
 

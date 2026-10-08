@@ -1372,6 +1372,14 @@ impl remote::RemoteClock for FailingClock {
 }
 
 /// The pull lane's scope, keyed as a scope write keys it.
+/// A scope write that holds `subscriptions` and releases nothing: what a new actor first hears.
+fn held(subscriptions: Vec<RemoteSubscription>) -> RemoteScope {
+    RemoteScope {
+        hold: subscriptions,
+        release: Vec::new(),
+    }
+}
+
 fn keyed(subscriptions: Vec<RemoteSubscription>) -> BTreeMap<String, RemoteSubscription> {
     subscriptions
         .into_iter()

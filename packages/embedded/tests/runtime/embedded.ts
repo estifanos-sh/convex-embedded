@@ -1,4 +1,5 @@
 import { Value, commitTsPlaceholder } from "../../src/runtime/value";
+import { Folded, type HeldScope } from "../testkit/scope";
 import { Failure } from "../../src/runtime/failure";
 import { nextUpdate, reported, settled, temporaryPath as tmp, until } from "../testkit/runtime";
 import { at, big, fields, forged, pluck, rows, text } from "../testkit/value";
@@ -34,7 +35,6 @@ import type {
   IdMapping,
   MutationCall,
   MutationRecord,
-  RemoteScope,
   RemoteSurface,
   RuntimeStorage,
   DocPage,
@@ -595,7 +595,8 @@ function subscribeToLiveMessages(r: Runner): {
  * Every real `RemoteSurface` is one `StoreAdapter` object literal, so a fake omits no member; the
  * lanes this one drives never reach past `scope.write` (the rule).
  */
-function scopeRecordingRemote(scopes: RemoteScope[]): RemoteSurface {
+function scopeRecordingRemote(scopes: HeldScope[]): RemoteSurface {
+  const folded = new Folded();
   return {
     close: async () => undefined,
     start: async () => undefined,
@@ -603,7 +604,7 @@ function scopeRecordingRemote(scopes: RemoteScope[]): RemoteSurface {
     identity: () => Promise.reject(new Error("scope-recording remote has no identity")),
     scope: {
       write: async (scope) => {
-        scopes.push(scope);
+        scopes.push(folded.take(scope));
       },
     },
   };
@@ -3339,7 +3340,7 @@ describe("runtime", () => {
   });
 
   test("onUpdate publishes and revokes one exact hosted query subscription", async () => {
-    const remoteScopes: RemoteScope[] = [];
+    const remoteScopes: HeldScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
@@ -3379,7 +3380,7 @@ describe("runtime", () => {
   });
 
   test("onUpdate publishes overlapping queries as independent subscriptions", async () => {
-    const remoteScopes: RemoteScope[] = [];
+    const remoteScopes: HeldScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
@@ -3399,7 +3400,7 @@ describe("runtime", () => {
   });
 
   test("onUpdate translates validator-declared query ids in remote scope args", async () => {
-    const remoteScopes: RemoteScope[] = [];
+    const remoteScopes: HeldScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
@@ -3433,7 +3434,7 @@ describe("runtime", () => {
   });
 
   test("onUpdate publishes an offline pagination boundary for pre-subscription resolution", async () => {
-    const remoteScopes: RemoteScope[] = [];
+    const remoteScopes: HeldScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
@@ -3485,7 +3486,7 @@ describe("runtime", () => {
   });
 
   test("remote invalidation discovers newly matching rows without changing the subscription", async () => {
-    const remoteScopes: RemoteScope[] = [];
+    const remoteScopes: HeldScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });

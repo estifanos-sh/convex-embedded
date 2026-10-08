@@ -298,11 +298,7 @@ fn a_reopened_driver_releases_the_rows_of_a_failed_page() {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
     );
-    driver
-        .scope(RemoteScope {
-            subscriptions: Vec::new(),
-        })
-        .unwrap();
+    driver.scope(crate::held(Vec::new())).unwrap();
     driver.resolve_attempts().unwrap();
     assert!(
         driver.subscriptions.writes.pending.contains_key(&key),
@@ -480,11 +476,7 @@ fn a_reopened_driver_replays_offline_writes_only_after_the_uncertain_page_is_rew
                     lost: lost.clone(),
                 },
             );
-            driver
-                .scope(RemoteScope {
-                    subscriptions: device.scope.clone(),
-                })
-                .unwrap();
+            driver.scope(crate::held(device.scope.clone())).unwrap();
 
             for _ in 0..(OFFLINE_WRITES * 2) {
                 if resident {
@@ -943,9 +935,7 @@ fn pending_scope_counts_waiting_entries_and_every_owed_write() {
         TraceTransport { trace },
     );
     driver
-        .scope(RemoteScope {
-            subscriptions: vec![subscription(0, 1), subscription(1, 1)],
-        })
+        .scope(crate::held(vec![subscription(0, 1), subscription(1, 1)]))
         .unwrap();
     driver.subscriptions.writes.stage_last(PendingRemoteWrite {
         pull_changes: 0,

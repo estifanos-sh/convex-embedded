@@ -350,6 +350,7 @@ fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
         path,
         schema: storage::testkit::schema(),
         scope,
+        written: Vec::new(),
         model,
         pace: Pace::default(),
         watch: false,
@@ -1663,11 +1664,7 @@ fn a_pinned_page_grown_re_tiles_in_bounded_re_runs() {
 
 /// Writes the app's scope and runs a few turns with the socket down, each refused at connect.
 fn offline_turns(device: &mut Device) {
-    let subscriptions = device.scope.clone();
-    device
-        .driver()
-        .scope(RemoteScope { subscriptions })
-        .unwrap();
+    device.scope_write();
     for _ in 0..3 {
         let turn = crate::task::block_on(device.driver().pull(|| false));
         assert!(
@@ -1810,11 +1807,7 @@ fn a_moved_pin_reopens_the_page_where_the_device_pinned_it_and_keeps_its_rows() 
                 let store = device.driver().db();
                 let kept = retained(&mut device, &entry);
                 device.scope = vec![next.clone()];
-                let subscriptions = device.scope.clone();
-                device
-                    .driver()
-                    .scope(RemoteScope { subscriptions })
-                    .unwrap();
+                device.scope_write();
                 loop {
                     crate::task::block_on(device.driver().pull(|| false)).unwrap();
                     if device.settled() {
@@ -2527,11 +2520,8 @@ fn a_restored_page_leaves_only_once_its_query_is_dropped_in_the_session() {
                         .iter()
                         .map(|group| subscription(*group, B))
                         .collect::<Vec<_>>();
-                    device.scope.clone_from(&subscriptions);
-                    device
-                        .driver()
-                        .scope(RemoteScope { subscriptions })
-                        .unwrap();
+                    device.scope = subscriptions;
+                    device.scope_write();
                 } else {
                     task::block_on(device.driver().pull(|| false)).unwrap();
                 }

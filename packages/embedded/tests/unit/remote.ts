@@ -1372,7 +1372,7 @@ describe("the browser loop over the shared remote schedule", () => {
         pulls += 1;
         return tick({ pullAttempted: 0 });
       },
-      scope: { write: async (_scope: { subscriptions: unknown[] }) => undefined },
+      scope: { write: async (_scope: { hold: unknown[]; release: unknown[] }) => undefined },
     };
     const state = workerState({ store: { remote } });
 
@@ -1384,7 +1384,7 @@ describe("the browser loop over the shared remote schedule", () => {
       await vi.advanceTimersByTimeAsync(550);
       expect(pulls).toBe(idlePulls);
 
-      await remote.scope.write({ subscriptions: [] });
+      await remote.scope.write({ hold: [], release: [] });
       await vi.advanceTimersByTimeAsync(0);
       state.remote.stop();
 

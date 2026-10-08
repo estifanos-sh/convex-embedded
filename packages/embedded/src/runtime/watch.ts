@@ -676,10 +676,10 @@ export class Watch {
       await this.settle(await this.identityKey());
       if (version !== this.remoteScopeVersion) return;
       if (!this.scope.moved && refresh === 0) return;
-      const scope = this.scope.list();
+      const scope = this.scope.write(refresh > 0);
       this.remoteScopeWritten = true;
+      // A write the actor may not have taken up is followed by the whole scope.
       await remote.scope.write(scope).catch((error) => {
-        this.scope.moved = true;
         this.remoteScopeRefresh += 1;
         this.remoteError(error);
       });

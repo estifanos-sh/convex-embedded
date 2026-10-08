@@ -1,5 +1,6 @@
 import { convexToJson, type Value } from "convex/values";
 
+import { Folded, type HeldScope } from "./scope";
 import { FakeRemote } from "./fake/remote";
 import { emptyMergeStorage, hostedMapping, orderedRows } from "./storage";
 import type {
@@ -57,11 +58,12 @@ export class RetainedResultStore implements RuntimeStorage {
   readonly bases = new Map<string, StoredDoc>();
   readonly ids = new Map<string, IdMapping>();
   readonly results = new Map<string, ResultEntry>();
-  scope: RemoteScope | undefined;
+  scope: HeldScope | undefined;
+  private readonly folded = new Folded();
   resultReads = 0;
 
   /** The first subscription of the published scope; an unpublished scope fails the test here. */
-  get subscription(): RemoteScope["subscriptions"][number] {
+  get subscription(): HeldScope["subscriptions"][number] {
     const subscription = this.scope?.subscriptions[0];
     if (!subscription) throw new Error("scope not published");
     return subscription;
@@ -138,7 +140,7 @@ export class RetainedResultStore implements RuntimeStorage {
     return new FakeRemote({
       scope: {
         write: (scope: RemoteScope): Promise<void> => {
-          this.scope = scope;
+          this.scope = this.folded.take(scope);
           return Promise.resolve();
         },
       },

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future as _,
     task::Poll,
     time::Duration,
@@ -111,10 +111,13 @@ pub struct RemoteCursor {
     pub boundary: serde_json::Value,
 }
 
-/// The exact set of hosted query subscriptions a host publishes.
+/// A change to the hosted query subscriptions a host publishes: the subscriptions it took on and
+/// those it let go since its last write. A new actor holds none, so its first write holds every
+/// subscription; a subscription held again replaces the one held under its key.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteScope {
-    pub subscriptions: Vec<RemoteSubscription>,
+    pub hold: Vec<RemoteSubscription>,
+    pub release: Vec<RemoteSubscription>,
 }
 
 impl RemoteScope {
@@ -129,8 +132,14 @@ impl RemoteScope {
 
     fn fields(json: &str) -> RemoteResult<Self> {
         let mut scope = Fields::open(Fields::parse(json, "scope")?, "scope")?;
-        let subscriptions = scope
-            .array("subscriptions")?
+        Ok(Self {
+            hold: Self::subscriptions(scope.array("hold")?)?,
+            release: Self::subscriptions(scope.array("release")?)?,
+        })
+    }
+
+    fn subscriptions(values: Vec<serde_json::Value>) -> RemoteResult<Vec<RemoteSubscription>> {
+        values
             .into_iter()
             .map(|value| {
                 let mut fields = Fields::open(value, "subscription")?;
@@ -151,8 +160,7 @@ impl RemoteScope {
                     end: fields.optional("end"),
                 })
             })
-            .collect::<RemoteResult<_>>()?;
-        Ok(Self { subscriptions })
+            .collect()
     }
 }
 
@@ -242,8 +250,9 @@ impl RemoteHandle {
 
     /// Queue a scope write for a host with no executor of its own to await on.
     ///
-    /// The scope is whole-state and last-write-wins, so the actor applying it a turn later is the
-    /// same observable result as awaiting it; only an actor that has ended refuses it.
+    /// Writes reach the actor in the order they were queued, so the actor applying one a turn
+    /// later is the same observable result as awaiting it; only an actor that has ended refuses
+    /// it, and the host then writes its whole scope to the actor that replaces it.
     pub fn queue_scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
         let (response, _) = oneshot::channel();
         self.commands
@@ -819,20 +828,26 @@ impl RemoteDriver {
     }
 
     pub(crate) fn scope_write(&mut self, scope: RemoteScope) -> RemoteResult<()> {
-        let mut desired = BTreeMap::new();
-        for subscription in scope.subscriptions {
+        let mut released = BTreeSet::new();
+        for subscription in &scope.release {
+            let key = remote_subscription_key(subscription)?;
+            self.subscriptions.scope.remove(&key);
+            released.insert(key);
+        }
+        let mut held = BTreeMap::new();
+        for subscription in scope.hold {
             if subscription.pull_fn.is_empty() {
                 continue;
             }
-            desired
-                .entry(remote_subscription_key(&subscription)?)
-                .or_insert(subscription);
+            let key = remote_subscription_key(&subscription)?;
+            released.remove(&key);
+            self.subscriptions
+                .scope
+                .insert(key.clone(), subscription.clone());
+            held.insert(key, subscription);
         }
         self.scope_written = true;
-        if self.subscriptions.scope != desired {
-            self.rows.rescope(&desired);
-            self.subscriptions.scope = desired;
-        }
+        self.rows.rescope(&released, &held);
         Ok(())
     }
 

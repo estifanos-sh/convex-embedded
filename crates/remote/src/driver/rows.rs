@@ -405,30 +405,38 @@ impl RowsLane {
         }
     }
 
-    /// Takes up a written scope: entries that left it release their pages, and entries it took on
-    /// open theirs. An entry no scope of this session named, restored at open, is not one that
-    /// left. Costs the scope written and the entries holding pages, never a turn.
-    pub fn rescope(&mut self, scope: &BTreeMap<String, RemoteSubscription>) {
+    /// Takes up a scope write: entries it released close their pages, and entries it held open
+    /// theirs or reopen them at a moved pin. An entry no scope of this session named, restored at
+    /// open, is not one that left. Costs the entries the write names, never the scope held.
+    pub fn rescope(
+        &mut self,
+        released: &BTreeSet<String>,
+        held: &BTreeMap<String, RemoteSubscription>,
+    ) {
         self.scoped = true;
-        self.subscribed.extend(scope.keys().cloned());
-        let left = self
-            .standings
-            .keys()
-            .filter(|key| !scope.contains_key(*key))
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in left {
-            let standing = self.standings.remove(&key);
+        for key in released {
+            self.visit();
+            let standing = self.standings.remove(key);
             self.count(standing, None);
-            self.opening.remove(&key);
-            self.orphans.remove(&key);
-            self.stale.remove(&key);
-            self.rereading.remove(&key);
+            self.opening.remove(key);
+            self.orphans.remove(key);
+            self.stale.remove(key);
+            self.rereading.remove(key);
             self.retried(Retry::Entry(key.clone()));
-            self.pins.remove(&key);
-            self.repinning.remove(&key);
+            self.pins.remove(key);
+            self.repinning.remove(key);
+            // The key stays named: pages of it that restore finds later close there.
+            if self.subscribed.contains(key) {
+                let pages = self
+                    .entry_pages(key)
+                    .map(|(_, page_id)| page_id.clone())
+                    .collect::<Vec<_>>();
+                self.closing.extend(pages);
+            }
         }
-        for (key, subscription) in scope {
+        for (key, subscription) in held {
+            self.visit();
+            self.subscribed.insert(key.clone());
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(key.clone());
             }
@@ -458,23 +466,6 @@ impl RowsLane {
             } else if self.entry_pages(key).next().is_none() {
                 self.opening.insert(key.clone());
             }
-        }
-        let mut after = String::new();
-        while let Some(entry) = self
-            .entries
-            .range::<str, _>((Bound::Excluded(after.as_str()), Bound::Unbounded))
-            .next()
-            .map(|(entry, _)| entry.clone())
-        {
-            let held = entry.split('\0').next().unwrap_or_default();
-            if !scope.contains_key(held) && self.subscribed.remove(held) {
-                let pages = self
-                    .entry_pages(held)
-                    .map(|(_, page_id)| page_id.clone())
-                    .collect::<Vec<_>>();
-                self.closing.extend(pages);
-            }
-            after = format!("{held}\u{1}");
         }
     }
 

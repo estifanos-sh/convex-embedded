@@ -169,9 +169,7 @@ fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
         );
         driver.session.connected = true;
         driver
-            .scope(RemoteScope {
-                subscriptions: vec![deployment::subscription(0, 1)],
-            })
+            .scope(crate::held(vec![deployment::subscription(0, 1)]))
             .unwrap();
 
         let tick = driver.ready(false, || false).await.unwrap();

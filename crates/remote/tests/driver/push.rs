@@ -13,9 +13,7 @@ fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed() {
         let actor = crate::task::spawn(driver.run(|_| {}));
 
         handle
-            .queue_scope_write(RemoteScope {
-                subscriptions: vec![deployment::subscription(0, 1)],
-            })
+            .queue_scope_write(crate::held(vec![deployment::subscription(0, 1)]))
             .unwrap();
         let tick = handle.pull_ready(false).await.unwrap();
         assert_eq!(tick.pull_snapshots, 1);
