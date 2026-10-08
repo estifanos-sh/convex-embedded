@@ -297,8 +297,6 @@ type KeyTuple = readonly unknown[];
 
 /** The index a read without `withIndex` walks: every row by creation time. */
 const CREATION_INDEX = "by_creation_time";
-const FIRST_PAGE = 64;
-const MIN_PAGE = 16;
 
 /**
  * One table read as Convex's `QueryInitializer`, which `Reader.query` answers with: the source is
@@ -427,7 +425,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   async collect(): Promise<Doc<DM, T>[]> {
     const query = this.use();
     const docs: StoredDoc[] = [];
-    for await (const batch of query.batches()) docs.push(...batch);
+    for await (const batch of query.batches(undefined, Infinity)) docs.push(...batch);
     // A plain index read is served from the store's frozen rows and shared as it is; staged rows
     // and a filtered result stay the handler's to change, and a guard hiding keys cannot freeze.
     if (query.activeOverlay() === undefined && !query.predicates.length && !query.hidden()) {
@@ -455,7 +453,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       if (pushed !== null) return pushed;
     }
     let n = 0;
-    for await (const batch of query.batches()) n += batch.length;
+    for await (const batch of query.batches(undefined, Infinity)) n += batch.length;
     return n;
   }
 
@@ -597,14 +595,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const staged = overlay ? this.staged(overlay, orderFields, after) : undefined;
     let next = staged?.next().value;
     const slack = overlay?.shadows ?? 0;
-    const hint = limitHint ?? this.limitCount;
-    const firstPage =
-      hint === undefined
-        ? FIRST_PAGE
-        : Math.min(
-            Math.max(hint + slack + (after === undefined ? 0 : 1), MIN_PAGE),
-            DEFAULT_READ_PAGE,
-          );
+    // A read takes what it will consume: its limit, or everything for a collect; an iteration
+    // that may stop at any row starts at one and doubles, so it reads at most twice what it took.
+    const hint = Math.min(limitHint ?? 1, this.limitCount ?? Infinity);
+    const firstPage = Math.min(hint + slack + (after === undefined ? 0 : 1), DEFAULT_READ_PAGE);
 
     let emitted = 0;
     const limit = this.limitCount;
@@ -707,7 +701,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       after === undefined
         ? undefined
         : { score: Number(after[0]), creationTime: Number(after[1]), id: String(after[2]) };
-    let pageSize = Math.min(Math.max(limitHint ?? limit ?? FIRST_PAGE, MIN_PAGE), SEARCH_RESULTS);
+    let pageSize = Math.min(limitHint ?? 1, limit ?? Infinity, SEARCH_RESULTS);
     for (;;) {
       const read = await reader.read({
         table: this.def.name,
