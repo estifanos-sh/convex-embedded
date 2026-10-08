@@ -41,6 +41,8 @@ export class EffectCursor {
   private initialized = 0;
   private readonly initializerEffects: MergeEffect[];
   private readonly intentEffects: MergeEffect[];
+  /** Each device insert's carried seeds, by the local id of its row. */
+  readonly #seeds = new Map<string, MergeEffect[]>();
   private readonly rowBindings = new Map<string, string>();
   private readonly boundRows = new Set<string>();
   private readonly operated = new Set<string>();
@@ -67,6 +69,11 @@ export class EffectCursor {
     const split = boundary === -1 ? effects.length : boundary;
     this.initializerEffects = effects.slice(0, split);
     this.intentEffects = effects.slice(split);
+    for (const effect of this.initializerEffects) {
+      const seeds = this.#seeds.get(effect.rowId);
+      if (seeds === undefined) this.#seeds.set(effect.rowId, [effect]);
+      else seeds.push(effect);
+    }
     if (this.intentEffects.some((effect) => effect.intent.op === "initialize")) {
       throw refused("merge seed initializers must precede every operation effect.");
     }
@@ -97,17 +104,14 @@ export class EffectCursor {
       this.rowBindings.set(localId, id);
       this.boundRows.add(id);
     }
-    const pending = new Map<string, Array<{ rowId: string; fields: Map<string, unknown> }>>();
+    const pending = new Map<string, Map<string, Map<string, unknown>>>();
     for (const value of values) {
       if (this.operated.has(`${value.table}\u0000${value.rowId}\u0000${value.field}`)) continue;
-      const rows = pending.get(value.table) ?? [];
-      const row = rows.find((entry) => entry.rowId === value.rowId) ?? {
-        rowId: value.rowId,
-        fields: new Map<string, unknown>(),
-      };
-      if (!rows.includes(row)) rows.push(row);
-      row.fields.set(value.field, value.value);
+      const rows = pending.get(value.table) ?? new Map<string, Map<string, unknown>>();
       pending.set(value.table, rows);
+      const fields = rows.get(value.rowId) ?? new Map<string, unknown>();
+      rows.set(value.rowId, fields);
+      fields.set(value.field, value.value);
     }
     for (const effect of this.initializerEffects) {
       if (inserts.dropped.has(effect.rowId)) {
@@ -115,29 +119,31 @@ export class EffectCursor {
         this.#dropped.add(effect);
         continue;
       }
-      const rows = pending.get(effect.table) ?? [];
+      const rows = pending.get(effect.table);
       const bound = this.rowBindings.get(effect.rowId);
-      const row = bound === undefined ? rows[0] : rows.find((entry) => entry.rowId === bound);
+      const rowId = bound ?? rows?.keys().next().value;
+      const fields = rowId === undefined ? undefined : rows?.get(rowId);
       const kind = this.mergeFields.get(effect.table)?.get(effect.field)?.kind;
       if (
-        !row ||
+        rowId === undefined ||
+        !fields ||
         !kind ||
-        !row.fields.has(effect.field) ||
+        !fields.has(effect.field) ||
         effect.kind !== kind ||
         effect.actorId !== SEED_ACTOR ||
         canonicalJson("value" in effect.intent ? effect.intent.value : undefined) !==
-          canonicalJson(row.fields.get(effect.field)) ||
-        !this.bindRow(effect, effect.table, row.rowId)
+          canonicalJson(fields.get(effect.field)) ||
+        !this.bindRow(effect, effect.table, rowId)
       ) {
         throw refused("merge initializer does not match its logical insert value.");
       }
-      row.fields.delete(effect.field);
-      if (row.fields.size === 0) rows.splice(rows.indexOf(row), 1);
+      fields.delete(effect.field);
+      if (fields.size === 0) rows?.delete(rowId);
       this.initialized += 1;
       this.capture.writeMerge(this.hosted(effect));
     }
     return [...pending].flatMap(([table, rows]) =>
-      rows.flatMap(({ rowId, fields }) =>
+      [...rows].flatMap(([rowId, fields]) =>
         [...fields].map(([field, value]) => ({ table, rowId, field, value })),
       ),
     );
@@ -147,19 +153,15 @@ export class EffectCursor {
    * Whether the run's row `id` holds every value the device seeded its insert `localId` with;
    * `undefined` when the device seeded nothing there, so its insert takes the run's in order.
    */
-  fits(
-    localId: string,
-    id: string,
-    values: ReadonlyArray<{ table: string; rowId: string; field: string; value: unknown }>,
-  ): boolean | undefined {
-    const seeds = this.initializerEffects.filter((effect) => effect.rowId === localId);
-    if (seeds.length === 0) return undefined;
+  fits(localId: string, id: string, values: ReadonlyMap<string, unknown>): boolean | undefined {
+    const seeds = this.#seeds.get(localId);
+    if (seeds === undefined) return undefined;
     return seeds.every((effect) => {
-      const held = values.find((value) => value.rowId === id && value.field === effect.field);
+      const key = `${id}\u0000${effect.field}`;
       return (
-        held !== undefined &&
+        values.has(key) &&
         canonicalJson("value" in effect.intent ? effect.intent.value : undefined) ===
-          canonicalJson(held.value)
+          canonicalJson(values.get(key))
       );
     });
   }

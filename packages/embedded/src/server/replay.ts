@@ -217,19 +217,30 @@ export function matchInserts(
       "A replay's inserts must be its own mutation's ordinals, in order.",
     );
   const made = new Map<string, string[]>();
-  for (const { table, id } of actual) made.set(table, [...(made.get(table) ?? []), id]);
+  for (const { table, id } of actual) {
+    const rows = made.get(table);
+    if (rows === undefined) made.set(table, [id]);
+    else rows.push(id);
+  }
   const counts = new Map<string, number>();
   for (const { table } of expected) counts.set(table, (counts.get(table) ?? 0) + 1);
   const used = new Set<string>();
+  /** Each table's first run row no device insert has taken. */
+  const first = new Map<string, number>();
   const taken: Array<{ ordinal: number; table: string; id: string; localId?: string }> = [];
   const dropped = new Set<string>();
   for (const { ordinal, table, localId } of expected) {
-    const rows = (made.get(table) ?? []).filter((id) => !used.has(id));
+    const rows = made.get(table) ?? [];
     // Only a run that made more rows of the table than the device did has one to skip.
-    const extra = (made.get(table)?.length ?? 0) > (counts.get(table) ?? 0);
+    const extra = rows.length > (counts.get(table) ?? 0);
     const fitting =
-      localId === undefined || !extra ? undefined : rows.find((id) => fits(localId, id) === true);
-    const id = fitting ?? rows[0];
+      localId === undefined || !extra
+        ? undefined
+        : rows.find((id) => !used.has(id) && fits(localId, id) === true);
+    let at = first.get(table) ?? 0;
+    while (at < rows.length && used.has(rows[at] ?? "")) at += 1;
+    first.set(table, at);
+    const id = fitting ?? rows[at];
     if (id !== undefined) {
       used.add(id);
       taken.push({ ordinal, table, id, ...(localId === undefined ? {} : { localId }) });

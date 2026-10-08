@@ -180,11 +180,14 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         );
       }
       const initial = capture.initializers();
+      const seeded = new Map(
+        initial.map(({ rowId, field, value }) => [`${rowId}\u0000${field}`, value]),
+      );
       const inserts = matchInserts(
         replay.mutationId,
         replay.inserts,
         capture.inserts(),
-        (local, id) => effects.fits(local, id, initial),
+        (local, id) => effects.fits(local, id, seeded),
       );
       for (const { table, id, localId } of inserts.taken) {
         if (localId !== undefined) capture.lineages.inserted(table, id, localId);
