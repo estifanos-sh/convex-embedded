@@ -30,7 +30,6 @@ export interface Committed {
   seq: number;
 }
 export interface WatchUpdateInfo {
-  changedDocIds?: Set<string>;
   /** Where the answer was read: it reflects every commit up to it. */
   at?: Committed;
 }
@@ -330,7 +329,7 @@ export class Watch {
     return running;
   }
 
-  private rerun(watcher: Watcher, change?: Change): void {
+  private rerun(watcher: Watcher): void {
     const { core, query, watchers } = this;
     if (!watchers.has(watcher.key)) return;
     if (watcher.inflight) {
@@ -365,9 +364,6 @@ export class Watch {
             if (refusal !== undefined) throw refusal;
             const served = this.shown(watcher, await this.serve(watcher, value, reads));
             this.pin(watcher, reads, served);
-            const changedDocIds =
-              change && !watcher.dirty ? watcher.reads.changed(change) : undefined;
-            change = undefined;
             this.track(watcher, reads);
             void this.publish();
             if (served.cache) core.trace.change("cache", [...reads.tables]);
@@ -378,7 +374,6 @@ export class Watch {
               for (const subscriber of watcher.subscribers) {
                 callSafely(() =>
                   subscriber.callback(served.shown, {
-                    changedDocIds,
                     // No commit since the run began changed what it read, or it would not
                     // answer, so the answer stands at every commit so far.
                     at: { run: this.run, seq: this.sequence },
@@ -451,7 +446,7 @@ export class Watch {
       for (const watcher of reached) {
         if (watcher.hit(change)) {
           this.owe(watcher, from);
-          this.rerun(watcher, change);
+          this.rerun(watcher);
         } else if (watcher.inflight) watcher.missed = true;
       }
       this.answered();

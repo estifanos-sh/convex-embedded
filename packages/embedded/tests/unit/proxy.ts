@@ -7,6 +7,7 @@ import type { Span } from "../../src/runtime/trace";
 import { WorkerRunner, type WorkerRunnerInit } from "../../src/browser/proxy";
 import type { EmbeddedWorker, WorkerRequest } from "../../src/browser/protocol";
 import { BundleIdentity } from "../../src/browser/identity";
+import { Patch } from "../../src/browser/patch";
 import { Program } from "../../src/browser/program";
 import { settings } from "../testkit/merge/history";
 import { commitSpan, until } from "../testkit/runtime";
@@ -539,3 +540,102 @@ describe("worker runner death surfacing", () => {
 async function settled(): Promise<void> {
   for (let index = 0; index < 5; index += 1) await Promise.resolve();
 }
+
+/**
+ * Law: a page's watches of one query share one subscription to its worker. Under drawn
+ * subscribes, stops, answers (whole or patched) and errors, the worker holds exactly one open
+ * watch per query some subscriber holds and none for any other, every live subscriber has seen
+ * the query's latest answer or error since it joined, and a stopped subscriber hears nothing more.
+ */
+test("a page's watches of one query share one worker subscription under drawn steps", async () => {
+  await hegel.testAsync(async (tc) => {
+    const worker = fakeWorker();
+    const { opened, runner } = runnerOver(worker);
+    await settled();
+    worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
+    await opened;
+    interface Seen {
+      key: number;
+      live: boolean;
+      heard: unknown[];
+      stop: () => void;
+    }
+    const subscribers: Seen[] = [];
+    const latest = new Map<number, { value: unknown } | { error: string }>();
+    const late: number[] = [];
+    const open = (key: number): number[] => {
+      const ids = new Set<number>();
+      for (const request of worker.requests) {
+        if (request.op === "watch.open" && request.args["view"] === key) ids.add(request.watchId);
+        if (request.op === "watch.close") ids.delete(request.watchId);
+      }
+      return [...ids];
+    };
+    const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 24 }));
+    for (let step = 0; step < steps; step += 1) {
+      const key = tc.draw(gs.integers({ minValue: 0, maxValue: 1 }));
+      const kind = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+      if (kind === 0) {
+        const seen: Seen = { key, live: true, heard: [], stop: () => undefined };
+        seen.stop = runner.watch(
+          "documents:read",
+          { view: key },
+          (value) => {
+            if (!seen.live) late.push(seen.key);
+            seen.heard.push({ value });
+          },
+          (error) => {
+            if (!seen.live) late.push(seen.key);
+            seen.heard.push({ error: error instanceof Error ? error.message : String(error) });
+          },
+        );
+        subscribers.push(seen);
+      } else if (kind === 1) {
+        const live = subscribers.filter((seen) => seen.live);
+        if (live.length === 0) continue;
+        const seen = live[tc.draw(gs.integers({ minValue: 0, maxValue: live.length - 1 }))];
+        if (seen === undefined) continue;
+        seen.live = false;
+        seen.stop();
+        // The query's last subscriber gone, its next subscription is a new watch.
+        if (!subscribers.some((each) => each.live && each.key === seen.key))
+          latest.delete(seen.key);
+      } else {
+        const [watchId] = open(key);
+        if (watchId === undefined) continue;
+        if (kind === 2) {
+          const value = { page: [{ _id: `r${step}`, body: `step ${step}` }], key };
+          const previous = latest.get(key);
+          const patch =
+            previous !== undefined && "value" in previous && tc.draw(gs.booleans())
+              ? Patch.between(previous.value, value)
+              : undefined;
+          worker.emit("message", {
+            data:
+              patch === undefined
+                ? { op: "watch.value", value, watchId }
+                : { op: "watch.patch", patch, watchId },
+          });
+          latest.set(key, { value });
+        } else {
+          worker.emit("message", {
+            data: { error: { message: `failed at ${step}` }, op: "watch.error", watchId },
+          });
+          latest.set(key, { error: `failed at ${step}` });
+        }
+      }
+      await settled();
+      for (const each of [0, 1]) {
+        const held = subscribers.some((seen) => seen.live && seen.key === each);
+        expect(open(each)).toHaveLength(held ? 1 : 0);
+      }
+      for (const seen of subscribers.filter((each) => each.live)) {
+        const last = latest.get(seen.key);
+        if (last === undefined) continue;
+        expect(seen.heard.at(-1)).toEqual(last);
+      }
+      expect(late).toEqual([]);
+    }
+    runner.terminate();
+  }, settings(60));
+});

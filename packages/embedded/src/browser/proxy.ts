@@ -24,6 +24,7 @@ import { Trace } from "../runtime/trace";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
 import { runtimeScope, type BundleIdentity } from "./identity";
 import { Opfs } from "./opfs";
+import { Patch } from "./patch";
 import { Program } from "./program";
 import {
   deserializeError,
@@ -36,6 +37,7 @@ import {
   type WorkerResponse,
 } from "./protocol";
 import { record } from "../lib/record";
+import { Value } from "../runtime/value";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { getTimerTime } from "../lib/time";
 
@@ -99,17 +101,28 @@ interface PendingRequest {
   timeoutMs: number | undefined;
 }
 
+interface Subscriber {
+  callback(value: unknown): void;
+  onError(error: unknown): void;
+}
+
+/**
+ * One query the page watches across its worker, however many of the page's subscribers ask for
+ * it: each answer crosses once and is handed to every subscriber here.
+ */
 interface Watch {
   args: Record<string, unknown>;
-  callback(value: unknown): void;
+  key: string;
   lastValue: unknown;
   /** Whether the watch has answered: its first answer stands whatever sequence it was read at. */
   answered?: boolean;
+  /** The error the worker last answered, which a subscriber joining since hears. */
+  failed?: { error: unknown };
   name: string;
-  onError(error: unknown): void;
   options: RunOptions;
   started: boolean;
   stopped: boolean;
+  subscribers: Set<Subscriber>;
 }
 
 type Frame = WorkerRequest extends infer R
@@ -158,6 +171,8 @@ export class WorkerRunner implements EmbeddedRunner {
    */
   private watchdog: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
   private readonly watches = new Map<number, Watch>();
+  /** The id of the watch each query is shared under, by name, arguments and auth. */
+  private readonly shared = new Map<string, number>();
   /** The commit of the newest mutation resolved here: no later answer is read before it. */
   private written: Committed | undefined;
   private readonly listeners = new Map<BrowserEvent, () => void>();
@@ -394,24 +409,46 @@ export class WorkerRunner implements EmbeddedRunner {
     options: RunOptions = {},
   ): StopOnUpdate {
     this.ensureOpen();
-    const watchId = this.nextWatchId++;
-    const watch: Watch = {
-      args,
-      callback,
-      lastValue: undefined,
-      name: functionName(ref),
-      onError,
-      options,
-      started: false,
-      stopped: false,
-    };
-    this.watches.set(watchId, watch);
-    if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
+    const name = functionName(ref);
+    const key = JSON.stringify({
+      args: Value.json(Value.object(args)),
+      auth: options.auth ?? null,
+      name,
+    });
+    const subscriber: Subscriber = { callback, onError };
+    const sharedId = this.shared.get(key);
+    let watchId = sharedId ?? 0;
+    let watch = sharedId === undefined ? undefined : this.watches.get(sharedId);
+    if (watch === undefined) {
+      watchId = this.nextWatchId++;
+      watch = {
+        args,
+        key,
+        lastValue: undefined,
+        name,
+        options,
+        started: false,
+        stopped: false,
+        subscribers: new Set([subscriber]),
+      };
+      this.watches.set(watchId, watch);
+      this.shared.set(key, watchId);
+      if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
+    } else {
+      const joined = watch;
+      joined.subscribers.add(subscriber);
+      queueMicrotask(() => {
+        if (!joined.subscribers.has(subscriber) || joined.stopped) return;
+        if (joined.failed !== undefined) callSafely(() => onError(joined.failed?.error));
+        else if (joined.answered === true) callSafely(() => callback(joined.lastValue));
+      });
+    }
+    const held = watch;
+    const id = watchId;
     return () => {
-      if (watch.stopped) return;
-      watch.stopped = true;
-      this.watches.delete(watchId);
-      if (this.link && watch.started) this.closeWatch(this.link, watchId);
+      if (!held.subscribers.delete(subscriber) || held.subscribers.size > 0) return;
+      this.drop(id, held);
+      if (this.link && held.started) this.closeWatch(this.link, id);
     };
   }
 
@@ -454,6 +491,7 @@ export class WorkerRunner implements EmbeddedRunner {
   private async end(): Promise<void> {
     for (const watch of this.watches.values()) watch.stopped = true;
     this.watches.clear();
+    this.shared.clear();
     this.started?.terminate?.();
     this.started = undefined;
     const link = this.link;
@@ -679,6 +717,7 @@ export class WorkerRunner implements EmbeddedRunner {
 
   private startWatch(link: Link, watchId: number, watch: Watch): void {
     watch.lastValue = undefined;
+    watch.failed = undefined;
     watch.started = false;
     void link.ready
       .then(async () => {
@@ -699,8 +738,8 @@ export class WorkerRunner implements EmbeddedRunner {
       })
       .catch((error: unknown) => {
         if (this.link !== link) return;
-        this.watches.delete(watchId);
-        watch.onError(error);
+        this.drop(watchId, watch);
+        this.fan(watch, (subscriber) => subscriber.onError(error));
       });
   }
 
@@ -814,11 +853,10 @@ export class WorkerRunner implements EmbeddedRunner {
     this.terminate(error);
     for (const watch of this.watches.values()) {
       if (watch.stopped) continue;
-      try {
-        watch.onError(error);
-      } catch {}
+      this.fan(watch, (subscriber) => subscriber.onError(error));
     }
     this.watches.clear();
+    this.shared.clear();
   }
 
   private dispose(link: Link, error: Error, options: { terminate: boolean }): void {
@@ -857,7 +895,10 @@ export class WorkerRunner implements EmbeddedRunner {
         return this.patch(message.watchId, message.patch);
       case "watch.error": {
         const watch = this.watches.get(message.watchId);
-        if (!watch?.stopped) watch?.onError(deserializeError(message.error));
+        if (watch === undefined || watch.stopped) return;
+        const error = deserializeError(message.error);
+        watch.failed = { error };
+        this.fan(watch, (subscriber) => subscriber.onError(error));
         return;
       }
       case "span":
@@ -914,11 +955,10 @@ export class WorkerRunner implements EmbeddedRunner {
     // Another runtime over the store counts its own sequence; its answers follow what it read.
     if (at.run !== written.run || at.seq >= written.seq) return false;
     if (!watch.stopped) {
-      watch.onError(
-        new EmbeddedInvariantError(
-          `A watch answer read at commit ${at.seq} arrived after a write committed at ${written.seq}.`,
-        ),
+      const error = new EmbeddedInvariantError(
+        `A watch answer read at commit ${at.seq} arrived after a write committed at ${written.seq}.`,
       );
+      this.fan(watch, (subscriber) => subscriber.onError(error));
     }
     return true;
   }
@@ -932,19 +972,34 @@ export class WorkerRunner implements EmbeddedRunner {
     const watch = this.watches.get(watchId);
     if (!watch || watch.stopped) return;
     watch.answered = true;
+    watch.failed = undefined;
     watch.lastValue = value;
-    watch.callback(value);
+    this.fan(watch, (subscriber) => subscriber.callback(value));
+  }
+
+  /** Takes a watch out of the page's watches and the query's share. */
+  private drop(watchId: number, watch: Watch): void {
+    watch.stopped = true;
+    this.watches.delete(watchId);
+    if (this.shared.get(watch.key) === watchId) this.shared.delete(watch.key);
+  }
+
+  /** Hands an answer to each subscriber; one that throws keeps it from none of the others. */
+  private fan(watch: Watch, call: (subscriber: Subscriber) => void): void {
+    for (const subscriber of Array.from(watch.subscribers)) callSafely(() => call(subscriber));
   }
 
   private patch(watchId: number, patch: WatchPatch): void {
     const watch = this.watches.get(watchId);
     if (!watch || watch.stopped) return;
     try {
-      const value = applyWatchPatch(watch.lastValue, patch);
+      const value = Patch.apply(watch.lastValue, patch);
+      watch.answered = true;
+      watch.failed = undefined;
       watch.lastValue = value;
-      watch.callback(value);
+      this.fan(watch, (subscriber) => subscriber.callback(value));
     } catch (error) {
-      watch.onError(error);
+      this.fan(watch, (subscriber) => subscriber.onError(error));
     }
   }
 
@@ -1024,18 +1079,8 @@ function workerEventLocation(value: Record<string, unknown>): string {
   return column === undefined ? `${value.filename}:${line}` : `${value.filename}:${line}:${column}`;
 }
 
-function applyWatchPatch(value: unknown, patch: WatchPatch): unknown {
-  if (patch.kind !== "arrayRows" || !Array.isArray(value) || value.length !== patch.length) {
-    throw new EmbeddedInvariantError(
-      "Embedded watch patch cannot be applied to the cached query result.",
-    );
-  }
-  const next = value.slice();
-  for (const change of patch.changes) {
-    if (!Number.isInteger(change.index) || change.index < 0 || change.index >= next.length) {
-      throw new EmbeddedInvariantError("Embedded watch patch contains an invalid row index.");
-    }
-    next[change.index] = change.value;
-  }
-  return next;
+function callSafely(call: () => void): void {
+  try {
+    call();
+  } catch {}
 }

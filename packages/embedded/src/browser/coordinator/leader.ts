@@ -5,6 +5,7 @@ import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../../lib/er
 import { convexToJson } from "convex/values";
 import type { ConnectionFrame } from "../../runtime/connection";
 import { Trace, type Span } from "../../runtime/trace";
+import { Patch } from "../patch";
 import { Recovery } from "../recovery";
 import { assertSameRuntimeIdentity } from "../identity";
 import {
@@ -60,8 +61,8 @@ interface SharedWatch {
 
 interface WatchSubscriber {
   runner: RunnerState;
+  /** The answer last posted to the subscriber; a first answer is patched from nothing. */
   deliveredValue?: unknown;
-  hasDeliveredValue: boolean;
   pendingTimer?: ReturnType<typeof setTimeout>;
   pendingUpdate?: Extract<WorkerResponse, { op: "watch.patch" } | { op: "watch.value" }>;
   pendingValue?: unknown;
@@ -396,7 +397,6 @@ export class Leader {
     const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
     const subscriber: WatchSubscriber = {
       runner,
-      hasDeliveredValue: false,
       remoteConfigured: runner.remoteConfigured,
       watchId: request.watchId,
     };
@@ -533,16 +533,15 @@ function fanoutWatchValue(
   value: unknown,
   info?: WatchUpdateInfo,
 ): void {
+  // Subscribers that last received the same value take the same patch, computed once.
   const patches = new Map<unknown, WatchPatch | undefined>();
   for (const subscriber of subscribers.values()) {
     let patch: WatchPatch | undefined;
-    if (subscriber.pendingUpdate === undefined && subscriber.hasDeliveredValue) {
-      if (patches.has(subscriber.deliveredValue)) {
-        patch = patches.get(subscriber.deliveredValue);
-      } else {
-        patch = arrayRowsPatch(subscriber.deliveredValue, value, info?.changedDocIds);
-        patches.set(subscriber.deliveredValue, patch);
-      }
+    if (patches.has(subscriber.deliveredValue)) {
+      patch = patches.get(subscriber.deliveredValue);
+    } else {
+      patch = Patch.between(subscriber.deliveredValue, value);
+      patches.set(subscriber.deliveredValue, patch);
     }
     enqueueWatchUpdate(subscriber, value, patch, info?.at);
   }
@@ -553,13 +552,8 @@ function queueWatchValue(
   value: unknown,
   info?: WatchUpdateInfo,
 ): void {
-  const patch =
-    subscriber.pendingUpdate === undefined && subscriber.hasDeliveredValue
-      ? arrayRowsPatch(subscriber.deliveredValue, value, info?.changedDocIds)
-      : undefined;
-  enqueueWatchUpdate(subscriber, value, patch, info?.at);
+  enqueueWatchUpdate(subscriber, value, Patch.between(subscriber.deliveredValue, value), info?.at);
 }
-
 function enqueueWatchUpdate(
   subscriber: WatchSubscriber,
   value: unknown,
@@ -591,35 +585,7 @@ function postWatchUpdate(subscriber: WatchSubscriber): void {
   if (update) {
     subscriber.runner.post(update);
     subscriber.deliveredValue = deliveredValue;
-    subscriber.hasDeliveredValue = true;
   }
-}
-
-function arrayRowsPatch(
-  previous: unknown,
-  next: unknown,
-  changedDocIds: Set<string> | undefined,
-): WatchPatch | undefined {
-  if (!Array.isArray(previous) || !Array.isArray(next) || previous.length !== next.length) {
-    return undefined;
-  }
-  if (changedDocIds === undefined || changedDocIds.size === 0 || changedDocIds.size > 8) {
-    return undefined;
-  }
-  const byId = new Map<string, { index: number; value: unknown }>();
-  for (let index = 0; index < next.length; index += 1) {
-    const previousId = rowId(previous[index]);
-    const nextId = rowId(next[index]);
-    if (previousId === undefined || previousId !== nextId) return undefined;
-    if (changedDocIds.has(nextId)) byId.set(nextId, { index, value: next[index] });
-  }
-  if (byId.size !== changedDocIds.size) return undefined;
-  return { changes: [...byId.values()], kind: "arrayRows", length: next.length };
-}
-
-function rowId(value: unknown): string | undefined {
-  const id = record(value)?._id;
-  return typeof id === "string" ? id : undefined;
 }
 
 function clearPendingWatchUpdate(subscriber: WatchSubscriber | undefined): void {

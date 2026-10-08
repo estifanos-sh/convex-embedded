@@ -139,11 +139,20 @@ export interface SerializedError {
   convex?: string;
 }
 
-export type WatchPatch = {
-  changes: Array<{ index: number; value: unknown }>;
-  kind: "arrayRows";
-  length: number;
-};
+/**
+ * One edit of a watch answer at `path` (object keys and array indexes from the root): a value set
+ * or a key removed there, or the window `[at, at + cut)` of the array or string there replaced by
+ * `insert`.
+ */
+export type WatchEdit =
+  | { path: Array<string | number>; value: unknown }
+  | { path: Array<string | number>; remove: true }
+  | { at: number; cut: number; insert: string | unknown[]; path: Array<string | number> };
+
+/** The edits that turn the answer a subscriber last received into the new one. */
+export interface WatchPatch {
+  edits: WatchEdit[];
+}
 
 export function deserializeError(error: SerializedError): Error {
   if (error.convex !== undefined) {

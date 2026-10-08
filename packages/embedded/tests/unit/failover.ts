@@ -28,7 +28,7 @@ async function failover(tabs: number, watches: number, promotion = 0): Promise<S
   const open: Tab[] = Array.from({ length: tabs }, (_, at) => origin.tab(`t${at}`));
   const probes = open.map((tab) => tab.open());
   expect(await origin.until(() => probes.every((probe) => probe.settled), 10_000)).toBe(true);
-  for (const tab of open) for (let at = 1; at < watches; at += 1) tab.watch();
+  for (const tab of open) for (let at = 1; at < watches; at += 1) tab.watch({ view: `${at}` });
   const before = open[0]?.write("before");
   expect(await origin.until(() => before?.settled === true, 2_000)).toBe(true);
   await origin.until(() => open.every((tab) => tab.rows.includes("before")), 2_000);

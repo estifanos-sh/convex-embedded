@@ -513,18 +513,6 @@ const messages = {
     args: { name: v.string() },
     handler: (ctx, args) => ctx.db.insert("tags", { name: args.name }),
   }),
-  gatedRows: query({
-    args: { channel: v.string() },
-    handler: async (ctx, args) => {
-      const rows = await ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .collect();
-      gatedStarted?.();
-      if (gatedRelease) await gatedRelease;
-      return rows.map((row) => row.body);
-    },
-  }),
   gatedPair: query({
     args: { channel: v.string() },
     handler: async (ctx, args) => {
@@ -3255,56 +3243,6 @@ describe("runtime", () => {
     release();
     await Promise.all([b, t2]);
     expect(updates.at(-1)).toEqual({ bodies: ["a", "b"], tags: ["t1", "t2"] });
-
-    off();
-    gatedRelease = undefined;
-    gatedStarted = undefined;
-  });
-
-  test("onUpdate does not name a superseded commit's rows on a later rerun", async () => {
-    const r = await runner("rt_on_update_midrun_changed_ids.db");
-    const first = text(
-      await r.mutation("messages:send", {
-        body: "a",
-        channel: "live",
-      }),
-    );
-    const second = text(
-      await r.mutation("messages:send", {
-        body: "b",
-        channel: "live",
-      }),
-    );
-    const updates: { bodies: unknown[]; changed: string[] | undefined }[] = [];
-    const off = r.watch("messages:gatedRows", { channel: "live" }, (value, info) => {
-      updates.push({
-        bodies: rows(value),
-        changed: info?.changedDocIds ? [...info.changedDocIds] : undefined,
-      });
-    });
-    expect((await nextUpdate(updates, 0)).bodies).toEqual(["a", "b"]);
-
-    let release!: () => void;
-    const park = (): Promise<void> => {
-      gatedRelease = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      return new Promise<void>((resolve) => {
-        gatedStarted = resolve;
-      });
-    };
-
-    const parked = park();
-    const renamed = r.mutation("messages:rename", { id: first, body: "a1" });
-    await parked;
-    const again = r.mutation("messages:rename", { id: second, body: "b1" });
-    release();
-    await Promise.all([renamed, again]);
-
-    const last = updates.at(-1);
-    expect(last?.bodies).toEqual(["a1", "b1"]);
-    // The rerun after the second write names only what that write changed, never the first's row.
-    expect(last?.changed ?? []).not.toContain(first);
 
     off();
     gatedRelease = undefined;

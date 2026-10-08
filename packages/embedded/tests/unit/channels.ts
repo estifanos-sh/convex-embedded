@@ -46,6 +46,38 @@ test("a follower's read reaches only its leader, whatever the tabs, as it scales
 });
 
 /**
+ * A tab joining an origin seeks its leader, attaches, opens its watch and hears its first answer:
+ * work that stays the same however many tabs are already open and whatever they watch.
+ */
+test("a tab joins at the same work whatever tabs and watches are open, as it scales", async () => {
+  await new Scaling([Scaling.constant("tabs", 2, 4), Scaling.constant("watches", 1, 3)]).run(
+    4,
+    async (shape) => {
+      const { counter, origin, tabs } = await opened(shape["tabs"] ?? 0);
+      for (const tab of tabs)
+        for (let at = 1; at < (shape["watches"] ?? 0); at += 1) tab.watch({ view: `${at}` });
+      await origin.until(() => false, 100);
+      origin.log = [];
+      counter.counting = true;
+      const joined = origin.tab("joined");
+      const probe = joined.open();
+      expect(await origin.until(() => probe.settled && joined.seen.length > 0, 10_000)).toBe(true);
+      await origin.until(() => false, 100);
+      counter.counting = false;
+      const messages = origin.log.filter((line) => line.includes(" => ")).length;
+      origin.log = undefined;
+      return {
+        delivered: counter.work.delivered,
+        handled: counter.work.handled,
+        bytes: counter.work.bytes,
+        messages,
+        posted: counter.work.posted,
+      };
+    },
+  );
+});
+
+/**
  * A watch answer reaches its subscribers and no one else: one frame per follower watch of the
  * query, whatever the tabs that hold no watch of it.
  */
@@ -58,7 +90,7 @@ test("a watch answer is delivered once to each follower subscriber", async () =>
     for (const tab of tabs) {
       if (tab === owner) continue;
       const extra = tc.draw(gs.integers({ minValue: 0, maxValue: 2 }));
-      for (let at = 0; at < extra; at += 1) tab.watch();
+      for (let at = 0; at < extra; at += 1) tab.watch({ view: `${at}` });
       subscribers += 1 + extra;
     }
     await origin.until(() => false, 100);

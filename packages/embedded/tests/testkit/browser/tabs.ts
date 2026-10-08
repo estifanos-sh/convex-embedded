@@ -342,6 +342,8 @@ export class Disk {
   }
   private readonly moves = new Signal<string>(EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
   readonly rows: string[] = [];
+  /** What a watch of the documents answers over the rows: the rows themselves by default. */
+  answer: (rows: readonly string[]) => unknown = (rows) => rows.slice();
   /** The writes committed with a push owed, oldest first: the store's durable replay queue. */
   readonly queued: string[] = [];
   /** Every write the deployment received, in arrival order; a body twice is a second push. */
@@ -422,7 +424,7 @@ export class Disk {
         local: { configured: false },
         query: async () => {
           await running();
-          return this.rows.slice();
+          return this.answer(this.rows);
         },
         mutation: async (_name, args, options) => {
           await running();
@@ -440,7 +442,10 @@ export class Disk {
           if (term !== this.fence) {
             this.fault(`"${body}" was applied under fence ${term} while fence ${this.fence} leads`);
           }
-          this.rows.push(body);
+          // A write naming a row's place edits that row in place, as a keystroke does.
+          const at: unknown = Reflect.get(Object(args), "at");
+          if (typeof at === "number") this.rows[at] = body;
+          else this.rows.push(body);
           this.queued.push(body);
           this.owners.set(body, this.partition);
           for (const listener of this.listeners) listener();
@@ -453,7 +458,7 @@ export class Disk {
         watch: (_name, _args, callback) => {
           let stopped = false;
           const listener = () => {
-            const rows = this.rows.slice();
+            const rows = this.answer(this.rows);
             setTimeout(() => {
               if (!stopped) callback(rows);
             }, 0);
@@ -548,6 +553,8 @@ export class Origin {
   schedule: Schedule = new Immediate();
   /** Every compile of the artifact: a page's, or a worker's that was handed none. */
   compiles = 0;
+  /** Told of every message a worker posts to its page. */
+  posted: (response: WorkerResponse) => void = () => undefined;
 
   /** `hosted`: every tab configures replication, so each leader pushes what the store queues. */
   constructor(readonly hosted = false) {
@@ -691,17 +698,23 @@ export class Tab {
     );
   }
 
-  watch(): () => void {
+  /** Watches the documents; watches under the same `args` share one subscription to the worker. */
+  watch(args: Record<string, string> = {}): () => void {
     return this.runner.watch(
       "documents:read",
-      {},
-      (value) => this.seen.push(Array.isArray(value) ? value.map(String) : []),
+      args,
+      (value) => this.seen.push(bodies(value)),
       (error) => this.errors.push(error),
     );
   }
 
   write(body: string): Probe<unknown> {
     return new Probe(this.runner.mutation("documents:write", { body }));
+  }
+
+  /** Rewrites the row at `at` with `body`, as a keystroke edits one row's text. */
+  edit(at: number, body: string): Probe<unknown> {
+    return new Probe(this.runner.mutation("documents:write", { at, body }));
   }
 
   read(): Probe<unknown> {
@@ -840,6 +853,7 @@ export class Hosted implements EmbeddedWorker {
 
   private post(response: WorkerResponse): void {
     if (!this.agent.alive || this.agent.stopped) return;
+    this.tab.origin.posted(response);
     const copy = structuredClone(response);
     setTimeout(
       () => {
@@ -858,6 +872,15 @@ export class Hosted implements EmbeddedWorker {
 /** The smallest module the artifact's compile can stand in for: the header alone. */
 const EMPTY_MODULE = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
+/** The row bodies a watch answer holds: the rows, or a page's rows. */
+function bodies(value: unknown): string[] {
+  const rows: unknown = Array.isArray(value) ? value : Reflect.get(Object(value), "page");
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row: unknown) =>
+    typeof row === "string" ? row : String(Reflect.get(Object(row), "body")),
+  );
+}
+
 function summary(message: object): string {
   return JSON.stringify(message, (key, value: unknown) =>
     key === "identity" || key === "coordinationId" || key === "stack" ? undefined : value,
@@ -874,16 +897,35 @@ export interface Work {
   handled: number;
   /** Watches replayed to a leader, as handled `watch.open` requests. */
   replayed: number;
+  /** The serialized bytes of the frames delivered. */
+  bytes: number;
+  /** Messages a worker posted to its page. */
+  posts: number;
+  /** The serialized bytes of the messages a worker posted to its page. */
+  posted: number;
 }
 
 /** Counts what crosses every channel endpoint the workers open, from `counting` on. */
 export class Counter {
   counting = false;
-  readonly work: Work = { delivered: 0, handled: 0, replayed: 0, sent: 0 };
+  readonly work: Work = {
+    bytes: 0,
+    delivered: 0,
+    handled: 0,
+    posted: 0,
+    posts: 0,
+    replayed: 0,
+    sent: 0,
+  };
 
   constructor(origin: Origin) {
     const open = origin.channels.open.bind(origin.channels);
     origin.channels.open = (agent, name) => this.endpoint(open(agent, name));
+    origin.posted = (response) => {
+      if (!this.counting) return;
+      this.work.posts += 1;
+      this.work.posted += size(response);
+    };
   }
 
   private endpoint(endpoint: Endpoint): Endpoint {
@@ -896,6 +938,7 @@ export class Counter {
     endpoint.receive = (frame) => {
       if (this.counting && endpoint.open) {
         this.work.delivered += 1;
+        this.work.bytes += size(frame);
         if (endpoint.listening) {
           this.work.handled += 1;
           if (frame.op === "request" && frame.request.op === "watch.open") this.work.replayed += 1;
@@ -905,4 +948,9 @@ export class Counter {
     };
     return endpoint;
   }
+}
+
+/** A message's size as the structured clone carries it, measured as its JSON. */
+function size(message: object): number {
+  return JSON.stringify(message).length;
 }
