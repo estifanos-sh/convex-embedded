@@ -1,6 +1,6 @@
 import { vu32, vu64 } from "../../merge/bytes";
 import { decodeScalarText, ROOT } from "../../merge/frame";
-import { compareBytes, concat, unhex } from "../../merge/identity";
+import { compareBytes, unhex } from "../../merge/identity";
 import { Held } from "./held";
 import { Window } from "./marks";
 import { Order } from "./order";
@@ -36,8 +36,22 @@ export interface Learned {
  * and its writers, never its history. `crates/merge/src/image.rs` reads it and documents the bytes.
  */
 export class Image {
-  static framed(this: void, bytes: Uint8Array): Uint8Array {
-    return concat(vu32(bytes.length), bytes);
+  /** The parts as one buffer, copied once; an image's parts are too many to spread as arguments. */
+  static #join(parts: readonly Uint8Array[]): Uint8Array {
+    let length = 0;
+    for (const part of parts) length += part.length;
+    const output = new Uint8Array(length);
+    let at = 0;
+    for (const part of parts) {
+      output.set(part, at);
+      at += part.length;
+    }
+    return output;
+  }
+
+  /** `bytes` behind its length, as parts of the encoding. */
+  static #framed(this: void, bytes: Uint8Array): Uint8Array[] {
+    return [vu32(bytes.length), bytes];
   }
 
   /** `actor:counter:ordinal` as its twenty-six bytes. */
@@ -47,53 +61,51 @@ export class Image {
     return bytes.subarray(0, 26);
   }
 
-  static #bound(anchor: string | null, inclusive: boolean): Uint8Array {
-    if (anchor === null) return Uint8Array.of(0x00);
+  static #bound(anchor: string | null, inclusive: boolean): Uint8Array[] {
+    if (anchor === null) return [Uint8Array.of(0x00)];
     const scalar = decodeScalarText(anchor);
     if (scalar === undefined) throw new Finding(`arena mark anchor ${anchor} is malformed`);
-    return concat(Uint8Array.of(inclusive ? 0x02 : 0x01), scalar);
+    return [Uint8Array.of(inclusive ? 0x02 : 0x01), scalar];
   }
 
-  static #window(encoded: string | undefined): Uint8Array {
-    if (encoded === undefined) return Uint8Array.of(0x00);
+  static #window(encoded: string | undefined): Uint8Array[] {
+    if (encoded === undefined) return [Uint8Array.of(0x00)];
     const window = Window.decode(encoded);
-    if (window.kind === "skip") return Uint8Array.of(0x01);
-    if (window.kind === "named") return Uint8Array.of(0x02);
-    return concat(Uint8Array.of(0x03), Image.#bound(...window.start), Image.#bound(...window.end));
+    if (window.kind === "skip") return [Uint8Array.of(0x01)];
+    if (window.kind === "named") return [Uint8Array.of(0x02)];
+    return [Uint8Array.of(0x03), ...Image.#bound(...window.start), ...Image.#bound(...window.end)];
   }
 
-  static #facts(facts: readonly Fact[]): Uint8Array {
-    return concat(
+  static #facts(facts: readonly Fact[]): Uint8Array[] {
+    return [
       vu32(facts.length),
-      ...facts.map((fact) =>
-        concat(
-          fact.actor,
-          vu64(fact.counter),
-          vu64(fact.height),
-          fact.cut === undefined ? Uint8Array.of(0x00) : concat(Uint8Array.of(0x01), fact.cut),
-        ),
-      ),
-    );
+      ...facts.flatMap((fact) => [
+        fact.actor,
+        vu64(fact.counter),
+        vu64(fact.height),
+        ...(fact.cut === undefined ? [Uint8Array.of(0x00)] : [Uint8Array.of(0x01), fact.cut]),
+      ]),
+    ];
   }
 
-  static #contexts(contexts: readonly Filed[]): Uint8Array {
-    return concat(
+  static #contexts(contexts: readonly Filed[]): Uint8Array[] {
+    return [
       vu32(contexts.length),
-      ...contexts.map(([root, summary]) => concat(root, Image.framed(summary))),
-    );
+      ...contexts.flatMap(([root, summary]) => [root, ...Image.#framed(summary)]),
+    ];
   }
 
-  static #nodes(nodes: readonly Uint8Array[]): Uint8Array {
-    return concat(vu32(nodes.length), ...nodes.map(Image.framed));
+  static #nodes(nodes: readonly Uint8Array[]): Uint8Array[] {
+    return [vu32(nodes.length), ...nodes.flatMap(Image.#framed)];
   }
 
   /** What a frame's witness names below a cut, as `merge::image::Learned` reads it. */
   static learned(this: void, learned: Learned): Uint8Array {
-    return concat(
-      Image.#facts(learned.facts),
-      Image.#contexts(learned.contexts),
-      Image.#nodes(learned.nodes),
-    );
+    return Image.#join([
+      ...Image.#facts(learned.facts),
+      ...Image.#contexts(learned.contexts),
+      ...Image.#nodes(learned.nodes),
+    ]);
   }
 
   /**
@@ -112,21 +124,21 @@ export class Image {
     const pieces = new Map(entries);
     const groups = new Map<
       string,
-      { id: Uint8Array; height: bigint; kept: [number, Uint8Array, Uint8Array][] }
+      { id: Uint8Array; height: bigint; kept: [number, Uint8Array, Uint8Array[]][] }
     >();
     const counts: Uint8Array[] = [];
+    let counted = 0;
     for (const [key, payload] of entries) {
       const slot: unknown = JSON.parse(key);
       const [tag, container]: unknown[] = Array.isArray(slot) ? slot : [];
       if (tag === "count" && typeof container === "string") {
         if (!/^-?(0|[1-9][0-9]*)$/.test(payload)) throw new Finding("arena count is malformed");
+        counted += 1;
         counts.push(
-          concat(
-            container === ROOT
-              ? Uint8Array.of(0x00)
-              : concat(Uint8Array.of(0x01), Image.operation(container)),
-            Image.framed(utf8.encode(payload)),
-          ),
+          ...(container === ROOT
+            ? [Uint8Array.of(0x00)]
+            : [Uint8Array.of(0x01), Image.operation(container)]),
+          ...Image.#framed(utf8.encode(payload)),
         );
         continue;
       }
@@ -136,16 +148,15 @@ export class Image {
         const [actor = "", counter = "", ordinal = ""] = held.id.split(":");
         if (!DIGITS.test(ordinal)) throw new Finding(`arena operation ${held.id} is malformed`);
         const group = `${actor}:${counter}`;
-        const entry = groups.get(group) ?? {
-          id: Image.operation(held.id).subarray(0, 24),
-          height: held.height,
-          kept: [],
-        };
+        let entry = groups.get(group);
+        if (entry === undefined) {
+          entry = { id: Image.operation(held.id).subarray(0, 24), height: held.height, kept: [] };
+          groups.set(group, entry);
+        }
         if (entry.height !== held.height) {
           throw new Finding(`arena group ${group} holds two heights`);
         }
         entry.kept.push([Number(ordinal), unhex(held.bytes), Image.#window(held.window)]);
-        groups.set(group, entry);
       }
     }
     const ordered = [...groups.values()].toSorted(
@@ -154,28 +165,22 @@ export class Image {
         compareBytes(left.id, right.id),
     );
     const facts = args.facts.toSorted((left, right) => compareBytes(left.actor, right.actor));
-    return concat(
+    const out: Uint8Array[] = [
       Uint8Array.of(IMAGE_TAG),
       args.lineage,
-      Image.#facts(facts),
-      Image.#contexts(args.contexts),
-      Image.#nodes(args.nodes),
+      ...Image.#facts(facts),
+      ...Image.#contexts(args.contexts),
+      ...Image.#nodes(args.nodes),
       vu32(ordered.length),
-      ...ordered.map(({ id, height, kept }) =>
-        concat(
-          id,
-          vu64(height),
-          vu32(kept.length),
-          ...kept
-            .toSorted(([left], [right]) => left - right)
-            .map(([ordinal, operation, window]) =>
-              concat(vu32(ordinal), Image.framed(operation), window),
-            ),
-        ),
-      ),
-      vu32(counts.length),
-      ...counts,
-      vu32(0),
-    );
+    ];
+    for (const { id, height, kept } of ordered) {
+      out.push(id, vu64(height), vu32(kept.length));
+      for (const [ordinal, operation, window] of kept.toSorted(([left], [right]) => left - right))
+        out.push(vu32(ordinal), ...Image.#framed(operation), ...window);
+    }
+    out.push(vu32(counted));
+    for (const part of counts) out.push(part);
+    out.push(vu32(0));
+    return Image.#join(out);
   }
 }

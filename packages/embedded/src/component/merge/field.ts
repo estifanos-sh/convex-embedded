@@ -330,6 +330,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const leaves = [...trie.leaves()];
     const facts: Fact[] = [];
     const contexts: Filed[] = [];
+    const filed = new Set<string>();
     const bodies = new Map<string, Uint8Array>();
     for (const leaf of leaves) {
       const group = await this.ctx.db
@@ -347,7 +348,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         height: leaf.height,
         cut: unhex(root),
       });
-      if (contexts.some(([held]) => hex(held) === root)) continue;
+      if (filed.has(root)) continue;
+      filed.add(root);
       const row = await this.ctx.db
         .query("contexts")
         .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", field._id).eq("root", root))
