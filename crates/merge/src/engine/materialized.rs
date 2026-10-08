@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{Engine, EngineError, KindState, Slot, TextState};
 use crate::protocol::{CanonicalValue, ContainerKind};
-use crate::token::{PositionAffinity, PositionAnchor, PositionKind, PositionTokenValue};
+use crate::token::{PositionAffinity, PositionKind};
 use crate::{ElementId, NodeId, OperationId, PositionId, ScalarId};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -14,15 +14,8 @@ pub struct MaterializedCellEntry {
     pub value: CanonicalValue,
 }
 
-/// One set member with the live add a reader names it by: the least by operation bytes, so every
-/// replica holding the same adds names the same one.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedSetEntry {
-    pub operation_id: String,
-    pub production_operation_id: Option<OperationId>,
-}
-
 /// Why a tree operation holds no place.
+#[cfg(feature = "testkit")]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Discard {
     /// The move names a node that is retracted or was never introduced.
@@ -33,6 +26,7 @@ pub enum Discard {
     InvalidTextMarkRange,
 }
 
+#[cfg(feature = "testkit")]
 impl std::fmt::Display for Discard {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
@@ -44,6 +38,7 @@ impl std::fmt::Display for Discard {
 }
 
 /// One tree operation that holds no place, and why.
+#[cfg(feature = "testkit")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedDiscard {
     pub operation_id: String,
@@ -130,6 +125,7 @@ impl<'a> Materialized<'a> {
     /// Every counted operation whose container is not active: an edit that landed in a container
     /// a concurrent group retired. It stays held and renders nothing. Sorted by identity bytes, so
     /// every replica holding the same operations names them in the same order.
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub fn dormant(self) -> Vec<OperationId> {
         let engine = self.engine;
@@ -194,19 +190,6 @@ impl<'a> Materialized<'a> {
             unreachable!("the slot kind was checked")
         };
         Some(state.values())
-    }
-
-    #[must_use]
-    pub fn set_entry(
-        self,
-        container_id: &str,
-        member: &CanonicalValue,
-    ) -> Option<Option<MaterializedSetEntry>> {
-        let slot = self.slot(container_id, ContainerKind::Set)?;
-        let KindState::Set(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entry(member))
     }
 
     #[must_use]
@@ -311,6 +294,7 @@ impl<'a> Materialized<'a> {
 
     /// Every tree operation of an active container that holds no place, and every mark of an active
     /// text container that applies nothing, in identity order.
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub fn discarded(self) -> Vec<MaterializedDiscard> {
         let mut discarded: Vec<MaterializedDiscard> = self
@@ -507,44 +491,6 @@ impl<'a> Materialized<'a> {
         index.ok_or(EngineError::UnknownPositionAnchor).map(Some)
     }
 
-    pub fn position_token_index(
-        self,
-        container_id: &str,
-        parent_node_id: Option<&str>,
-        token: &PositionTokenValue,
-    ) -> Result<Option<usize>, EngineError> {
-        let names = self.engine.names();
-        let anchor = match &token.anchor {
-            PositionAnchor::Start => MaterializedPositionAnchor::Start,
-            PositionAnchor::End => MaterializedPositionAnchor::End,
-            PositionAnchor::Position(bytes) => {
-                let anchor = names
-                    .operation(bytes)
-                    .ok_or(EngineError::UnknownPositionAnchor)?;
-                MaterializedPositionAnchor::Position(anchor)
-            }
-            PositionAnchor::Scalar(bytes) => {
-                let anchor = names
-                    .scalar(bytes)
-                    .ok_or(EngineError::UnknownPositionAnchor)?;
-                return self.position_index(
-                    container_id,
-                    parent_node_id,
-                    token.kind,
-                    token.affinity,
-                    MaterializedPositionAnchor::Scalar(&anchor),
-                );
-            }
-        };
-        self.position_index(
-            container_id,
-            parent_node_id,
-            token.kind,
-            token.affinity,
-            anchor,
-        )
-    }
-
     fn slot(self, container_id: &str, kind: ContainerKind) -> Option<&'a Slot> {
         let container = self.engine.container(container_id);
         (container.activity() == Some(super::ContainerActivity::Active)
@@ -554,6 +500,7 @@ impl<'a> Materialized<'a> {
 }
 
 /// `actor:counter:ordinal` by actor, then counter and ordinal as numbers: identity-byte order.
+#[cfg(feature = "testkit")]
 fn identity_order(left: &str, right: &str) -> std::cmp::Ordering {
     let parts = |id: &str| {
         let mut parts = id.split(':');

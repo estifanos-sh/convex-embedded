@@ -20,52 +20,37 @@ impl<'a> Names<'a> {
 
     #[must_use]
     pub fn node(self, node_id: &NodeId) -> Option<&'a str> {
-        self.engine.order.iter().find_map(|group| {
-            group
-                .operations
-                .iter()
-                .enumerate()
-                .find_map(|(ordinal, operation)| {
-                    let Operation::TreeInsert { node_id: name, .. } = operation else {
-                        return None;
-                    };
-                    group
-                        .operation_id(ordinal)
-                        .map(NodeId::from_operation)
-                        .filter(|candidate| candidate == node_id)
-                        .map(|_| name.as_str())
-                })
-        })
+        match self.find(node_id.operation().as_bytes())? {
+            Operation::TreeInsert { node_id, .. } => Some(node_id),
+            _ => None,
+        }
     }
 
     #[must_use]
     pub fn operation(self, bytes: &[u8; 26]) -> Option<&'a str> {
+        self.find(bytes).map(Operation::id)
+    }
+
+    /// The applied operation whose production identity is `bytes`.
+    fn find(self, bytes: &[u8; 26]) -> Option<&'a Operation> {
+        let ordinal = usize::from(u16::from_be_bytes([bytes[24], bytes[25]]));
         if !self.engine.symbolic_names {
             let counter = u64::from_be_bytes(bytes[16..24].try_into().ok()?);
             let group_id = format!("{}:{counter}", crate::bytes::hex(&bytes[..16]));
             let group = self.engine.reachable.get(&group_id)?;
-            let ordinal = usize::from(u16::from_be_bytes([bytes[24], bytes[25]]));
-            if group
+            return (group
                 .operation_id(ordinal)
                 .as_ref()
                 .map(crate::OperationId::as_bytes)
-                == Some(bytes)
-            {
-                return group.operations.get(ordinal).map(Operation::id);
-            }
-            return None;
+                == Some(bytes))
+            .then(|| group.operations.get(ordinal))
+            .flatten();
         }
         self.engine.order.iter().find_map(|group| {
             group
-                .operations
-                .iter()
-                .enumerate()
-                .find_map(|(ordinal, operation)| {
-                    group
-                        .operation_id(ordinal)
-                        .filter(|id| id.as_bytes() == bytes)
-                        .map(|_| operation.id())
-                })
+                .operation_id(ordinal)
+                .filter(|id| id.as_bytes() == bytes)
+                .and_then(|_| group.operations.get(ordinal))
         })
     }
 

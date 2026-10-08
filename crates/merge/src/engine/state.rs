@@ -269,22 +269,6 @@ impl SetState {
         json!({ "kind": "set", "values": self.values().iter().map(super::CanonicalValue::observe).collect::<Vec<_>>() })
     }
 
-    pub(super) fn entry(
-        &self,
-        member: &super::CanonicalValue,
-    ) -> Option<super::MaterializedSetEntry> {
-        let winner = self
-            .live
-            .get(&canonical_key(member))?
-            .iter()
-            .filter_map(|id| self.adds.get(id))
-            .min_by_key(|op| op.production_id().map(|id| *id.as_bytes()))?;
-        Some(super::MaterializedSetEntry {
-            operation_id: winner.id().to_owned(),
-            production_operation_id: winner.production_id(),
-        })
-    }
-
     pub(super) fn contains(&self, member: &super::CanonicalValue) -> bool {
         self.live.contains_key(&canonical_key(member))
     }

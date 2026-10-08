@@ -35,11 +35,12 @@ mod fold;
 mod later;
 pub use later::Later;
 mod materialized;
+#[cfg(feature = "testkit")]
+pub use materialized::{Discard, MaterializedDiscard};
 pub use materialized::{
-    Discard, Materialized, MaterializedCellEntry, MaterializedDiscard, MaterializedMapEntry,
-    MaterializedPositionAnchor, MaterializedSequenceEntry, MaterializedSetEntry,
-    MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan, MaterializedTreeEntry,
-    TextProjectionChanges,
+    Materialized, MaterializedCellEntry, MaterializedMapEntry, MaterializedPositionAnchor,
+    MaterializedSequenceEntry, MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan,
+    MaterializedTreeEntry, TextProjectionChanges,
 };
 pub use text_scalars::MarkedScalars;
 mod names;

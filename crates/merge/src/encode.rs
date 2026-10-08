@@ -453,34 +453,26 @@ pub fn encode_group(
     if operations.len() > 256 {
         return Err(EncodeError::TooManyOperations);
     }
-    let mut body = Vec::new();
+    let mut frame = vec![0; Prelude::BYTES];
     for operation in operations {
-        encode_operation(operation, &mut body)?;
+        encode_operation(operation, &mut frame)?;
     }
-
     if header.witness.changes.len() > crate::witness::MAX_CHANGES {
         return Err(EncodeError::TooManyChanges);
     }
-    let mut witness = Vec::new();
-    header.witness.encode(&mut witness);
-    let leaves = witness.len();
-    let mut frame = Vec::with_capacity(crate::wire::PRELUDE_BYTES + body.len() + leaves);
+    header.witness.encode(&mut frame);
     let mut group_id = [0_u8; 24];
     group_id[..16].copy_from_slice(&header.actor);
     group_id[16..].copy_from_slice(&header.counter.to_be_bytes());
-    frame.extend_from_slice(
-        &Prelude {
-            declared_bytes: u32::try_from(crate::wire::PRELUDE_BYTES + body.len() + leaves)
-                .expect("frame length"),
-            group_id,
-            context_root: header.context_root,
-            field_lineage: header.lineage,
-            operation_count: u16::try_from(operations.len()).expect("operation count"),
-        }
-        .encode(),
-    );
-    frame.extend_from_slice(&body);
-    frame.extend_from_slice(&witness);
+    let prelude = Prelude {
+        declared_bytes: u32::try_from(frame.len()).expect("frame length"),
+        group_id,
+        context_root: header.context_root,
+        field_lineage: header.lineage,
+        operation_count: u16::try_from(operations.len()).expect("operation count"),
+    }
+    .encode();
+    frame[..Prelude::BYTES].copy_from_slice(&prelude);
     Ok(frame)
 }
 

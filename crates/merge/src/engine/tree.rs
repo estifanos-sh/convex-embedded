@@ -20,7 +20,9 @@ use serde_json::{Map, Value};
 
 use crate::token::PositionAffinity;
 
-use super::{Discard, MaterializedTreeEntry, OpRef, Operation, Priority, TreeRead};
+#[cfg(feature = "testkit")]
+use super::Discard;
+use super::{MaterializedTreeEntry, OpRef, Operation, Priority, TreeRead};
 
 #[path = "tree_cycle.rs"]
 mod cycle;
@@ -138,6 +140,7 @@ impl TreeState {
 
     /// Every tree operation that holds no place: a move of a node retracted or never introduced,
     /// and a placement the cycle law refused, read off membership.
+    #[cfg(feature = "testkit")]
     pub(super) fn discarded(&self) -> Vec<(&OpRef, Discard)> {
         let mut inserts = HashSet::<&str>::default();
         let mut removed = HashSet::<&str>::default();
