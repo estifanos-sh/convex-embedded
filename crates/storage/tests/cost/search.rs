@@ -523,3 +523,179 @@ fn holds(store: &EmbeddedStore, word: &str) -> bool {
         .ids
         .is_empty()
 }
+
+static PULLED_CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The hosted id of the row a pulled text belongs to.
+const PULLED_ROW: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
+/// The lineage the pulled text's frames name.
+const PULLED_LINEAGE: [u8; 32] = [0x1c; 32];
+
+/// A page of the texts table holding the pulled row, carrying `effects` of its body.
+fn pulled(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageWrite {
+    storage::RemotePageWrite {
+        subscription: "texts:pulled".into(),
+        members: vec![storage::RemoteMember {
+            table: "texts".into(),
+            server_document_id: PULLED_ROW.into(),
+        }],
+        projections: vec![storage::AuthoritativeRow {
+            table: "texts".into(),
+            local_document_id: None,
+            server_document_id: PULLED_ROW.into(),
+            plain_hash: "plain".into(),
+            projection_hash: "projection".into(),
+            current_root_id: None,
+            current_node_id: None,
+            row: Some(format!(
+                r#"{{"_id":"{PULLED_ROW}","_creationTime":1,"body":"","note":""}}"#
+            )),
+            logical_clock: Some(1.0),
+            received_time: 10,
+        }],
+        merge: vec![storage::RemoteMergeChange {
+            table: "texts".into(),
+            document_id: PULLED_ROW.into(),
+            field: "body".into(),
+            kind: storage::MergeFieldKind::Text,
+            lineage: PULLED_LINEAGE,
+            checkpoint: None,
+            effects,
+            accepted_cursor: None,
+            lazy: false,
+        }],
+        blobs: Vec::new(),
+        received_time: 10,
+        result: None,
+    }
+}
+
+/// A text written by several actors, a word a group, and the effects that carry each group.
+struct Written {
+    engine: merge::Engine,
+    counters: Vec<u64>,
+    last: Option<[u8; 28]>,
+    effects: usize,
+}
+
+impl Written {
+    fn new() -> Self {
+        Self {
+            engine: merge::Engine::new(&[merge::protocol::Container {
+                id: String::new(),
+                kind: merge::protocol::ContainerKind::Text,
+            }])
+            .expect("text engine")
+            .scoped(PULLED_LINEAGE),
+            counters: Vec::new(),
+            last: None,
+            effects: 0,
+        }
+    }
+
+    /// The effect of a group `writer` authors appending `word`.
+    fn append(&mut self, writer: usize, word: &str) -> storage::RemoteMergeEffect {
+        use sha2::Digest as _;
+        if self.counters.len() <= writer {
+            self.counters.resize(writer + 1, 0);
+        }
+        let actor = [u8::try_from(writer + 1).expect("writer"); 16];
+        let frame = merge::encode_group(
+            &merge::GroupHeader {
+                lineage: PULLED_LINEAGE,
+                actor,
+                counter: self.counters[writer],
+                context_root: self.engine.context_root().expect("root"),
+                witness: self.engine.context_witness(&actor).expect("witness"),
+            },
+            &[merge::AuthoredOperation::TextInsert {
+                container: None,
+                after: self.last,
+                text: word.to_owned(),
+            }],
+        )
+        .expect("frame");
+        self.counters[writer] += 1;
+        let group = merge::decode_group(&frame).expect("group");
+        self.engine.deliver(&group).expect("deliver");
+        self.last = Some(
+            merge::raw_scalar(&format!("{}:0/{}", group.id, word.chars().count() - 1))
+                .expect("scalar"),
+        );
+        let hash = merge::bytes::hex(&sha2::Sha256::digest(&frame));
+        self.effects += 1;
+        storage::RemoteMergeEffect {
+            learned: None,
+            effect_id: format!("pulled:{hash}"),
+            cursor: format!("0:{:08}", self.effects),
+            payload: frame,
+            hash,
+        }
+    }
+}
+
+/// A pulled group of a searched text is indexed at the cost of the words it writes, and a search
+/// of the text costs its terms, however long the text's history and however many actors wrote it.
+#[test]
+fn a_pulled_group_of_a_searched_text_is_indexed_at_its_own_cost_as_it_scales() {
+    let scaling = Scaling::new(&[
+        Dimension::constant("writers", 2, 4),
+        Dimension::constant("history", 4, 12),
+    ])
+    .slack("search", 8);
+    Hegel::new(|tc: TestCase| {
+        let word = tc.draw(gs::integers::<usize>().max_value(MATCHED.len() - 1));
+        scaling.check(&tc, &mut |shape| {
+            let case = PULLED_CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let store = EmbeddedStore::open(
+                storage::testkit::Scratch::path(&format!("search_pulled_{case}"))
+                    .to_str()
+                    .expect("path"),
+                "",
+                "",
+            )
+            .expect("open");
+            store.setup(&text_schema()).expect("setup");
+            let mut text = Written::new();
+            let writers = shape.count("writers");
+            let effects: Vec<_> = (0..writers * shape.count("history"))
+                .map(|at| text.append(at % writers, &format!(" {}{at}", FILLER[at % FILLER.len()])))
+                .collect();
+            store
+                .remote()
+                .page()
+                .write(&pulled(effects))
+                .expect("history");
+            let before = storage::testkit::TEXT_INDEX_WORK.with(std::cell::Cell::get);
+            let last = text.append(0, &format!(" {}", MATCHED[word]));
+            store
+                .remote()
+                .page()
+                .write(&pulled(vec![last]))
+                .expect("a group");
+            let indexed = storage::testkit::TEXT_INDEX_WORK.with(std::cell::Cell::get) - before;
+            assert!(indexed > 0, "the group moves the index");
+            let before = store.work();
+            let found = store
+                .doc()
+                .search()
+                .read(&SearchSpec {
+                    table: "texts".to_owned(),
+                    index: "search_body".to_owned(),
+                    query: MATCHED[word].to_owned(),
+                    limit: 8,
+                    ..SearchSpec::default()
+                })
+                .expect("search");
+            assert_eq!(found.ids.len(), 1, "the pulled word is found");
+            let search = store.work() - before;
+            eprintln!(
+                "GATE writers={writers} history={} index={indexed} search={search}",
+                shape.count("history")
+            );
+            Work::new().with("index", indexed).with("search", search)
+        });
+    })
+    .settings(support::settings(6))
+    .run();
+}
