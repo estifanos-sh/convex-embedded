@@ -23,6 +23,8 @@ mod history;
 mod hydrate;
 #[path = "cost/identity.rs"]
 mod identity;
+#[path = "cost/import.rs"]
+mod import;
 #[path = "cost/inert.rs"]
 mod inert;
 #[path = "cost/ledger.rs"]
