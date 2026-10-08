@@ -124,6 +124,7 @@ impl<V: Clone> Layer<V> {
     }
 
     /// The bytes the layer's keys and ranges hold, with `value` bytes for each value.
+    #[cfg(feature = "testkit")]
     pub(crate) fn bytes(&self, value: impl Fn(&V) -> usize) -> usize {
         self.points
             .iter()

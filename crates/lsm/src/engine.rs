@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
 use crate::filter;
-use crate::frame::{Held, Item, Op, Place, Source};
+use crate::frame::{Held, Item, Op, Source};
 use crate::log::Log;
 use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
@@ -82,6 +82,7 @@ impl Batch {
 
 /// Bytes the engine holds in memory: its memtable's keys and values, the decoded segment blocks
 /// it caches, and its segments' block indexes.
+#[cfg(feature = "testkit")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     pub memtable: usize,
@@ -937,11 +938,12 @@ impl Engine {
     }
 
     /// What the engine holds in memory.
+    #[cfg(feature = "testkit")]
     pub fn memory(&self) -> Result<Memory, Error> {
         let state = self.state()?;
         let held = |held: &Held| match held {
             Held::Value(value) => value.len(),
-            Held::At(_) => std::mem::size_of::<Place>(),
+            Held::At(_) => std::mem::size_of::<crate::frame::Place>(),
         };
         Ok(Memory {
             memtable: state.memtable.bytes(held)
@@ -994,6 +996,7 @@ impl Engine {
 
     /// The files the engine keeps: its manifest, its current log, and the segments the manifest
     /// names.
+    #[cfg(feature = "testkit")]
     pub fn files(&self) -> Result<Vec<String>, Error> {
         let state = self.state()?;
         let mut files = vec![

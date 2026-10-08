@@ -32,9 +32,9 @@ mod segment;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+pub use engine::{Batch, Engine, Options, Order, Row, Step, Transaction};
 #[cfg(feature = "testkit")]
-pub use engine::Stored;
-pub use engine::{Batch, Engine, Memory, Options, Order, Row, Step, Transaction};
+pub use engine::{Memory, Stored};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsIo;

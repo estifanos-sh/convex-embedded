@@ -800,6 +800,7 @@ impl Segment {
     }
 
     /// The bytes the segment's block index and filter hold in memory.
+    #[cfg(feature = "testkit")]
     pub(crate) fn index_bytes(&self) -> usize {
         let table = &self.table;
         table

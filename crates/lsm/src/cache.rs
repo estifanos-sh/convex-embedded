@@ -150,6 +150,7 @@ impl Cache {
         }
     }
 
+    #[cfg(feature = "testkit")]
     pub(crate) fn bytes(&self) -> usize {
         self.state
             .lock()
