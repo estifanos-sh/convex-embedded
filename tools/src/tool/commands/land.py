@@ -46,7 +46,6 @@ class Land(Command):
     # across an update when a lane's operation leaves it stale.
     began = 0.0
     # What the integration checkout's working copy held when `began` was taken.
-    recorded = ""
     summary = "Land lanes: stack, validate what they affect, move main."
     panel = "Integrate"
     examples = (
@@ -81,6 +80,9 @@ class Land(Command):
         with self.hold(" ".join(lanes)):
             self.start()
             remaining = list(lanes)
+            for lane in [lane for lane in remaining if self.held(lane)]:
+                fates[lane] = "already landed"
+                remaining.remove(lane)
             while remaining:
                 try:
                     batch = self.batch(remaining, full=full)
@@ -101,7 +103,7 @@ class Land(Command):
         for lane in lanes:
             self.output.result(f"{lane}: {fates[lane]}")
         self.output.result(f"main is {self.one('main', 'change_id')}")
-        unlanded = [lane for lane in lanes if fates[lane] != "landed"]
+        unlanded = [lane for lane in lanes if fates[lane] not in {"landed", "already landed"}]
         if unlanded:
             raise FailureError(
                 what=f"landing {' '.join(unlanded)}",
@@ -175,6 +177,19 @@ class Land(Command):
                 fix="run it from the `default` workspace",
             )
 
+    def held(self, lane: str) -> bool:
+        """Whether main already holds `lane`, as a landing leaves a lane it landed.
+
+        Its bookmark is gone, and its working copy is empty on a commit main holds, or main's own.
+        """
+        stack = Stack(self.workspace, self.shell, self.output)
+        if stack.listed(f'bookmarks(exact:"rift/{lane}")'):
+            return False
+        workspaces = self.shell.read("jj", "workspace", "list", "-T", 'name ++ "\\n"').split()
+        return lane in workspaces and bool(
+            stack.listed(f"{lane}@ & empty() & (::main)+") or stack.listed(f"{lane}@ & ::main"),
+        )
+
     def batch(self, lanes: list[str], *, full: bool) -> Batch:
         """Land the longest prefix of `lanes` that stacks onto main with no hand-written conflict.
 
@@ -209,7 +224,6 @@ class Land(Command):
         # Every other workspace is snapshotted before anything is rewritten, and each one the
         # landing (or its rollback) leaves stale is updated with its edits kept.
         self.began = time.time()
-        self.recorded = self.one("@", "commit_id")
         copies = Copies(self.shell, self.output)
         marks = copies.record()
         try:
@@ -242,8 +256,9 @@ class Land(Command):
     def rollback(self, start: str, marker: str) -> None:
         """Undo every operation the landing ran since `start`, and nothing a lane ran.
 
-        With no other operation since, the repository is restored to `start` as it was; else
-        each of the landing's own is reverted, newest first, and the lane's work stays.
+        Each of the landing's own operations is reverted, newest first, never the repository
+        restored to `start`: a lane's operation may land at any moment, between reading the log
+        and undoing it too, and a restore would undo it with the landing's.
         """
         self.fresh()
         listed = self.shell.read(
@@ -256,29 +271,20 @@ class Land(Command):
             'id ++ " " ++ user ++ "\\n"',
         )
         ours: list[str] = []
-        foreign = 0
         for line in listed.splitlines():
             operation, user = line.split(" ", 1)
             if operation == start:
                 break
             if user.startswith(f"{marker}@"):
                 ours.append(operation)
-            else:
-                foreign += 1
         try:
-            if not foreign:
-                self.shell.run("jj", "op", "restore", "--quiet", start)
-            else:
-                self.output.warning(
-                    f"land: {foreign} operations ran beside the landing; reverting only its own",
-                )
-                for operation in ours:
-                    self.shell.run("jj", "op", "revert", "--quiet", operation)
+            for operation in ours:
+                self.shell.run("jj", "op", "revert", "--quiet", operation)
         except Exception:
-            self.output.warning(f"land: the rollback failed; `jj op restore {start}` finishes it")
+            self.output.warning(f"land: the rollback failed; revert its operations since {start}")
             raise
         self.output.warning(
-            f"land: rolled back to operation {start[:12]}; main stays at "
+            f"land: reverted its {len(ours)} operations since {start[:12]}; main stays at "
             f"{self.one('main', 'change_id')}",
         )
 
@@ -291,7 +297,6 @@ class Land(Command):
         self.confined(own, base, top)
         self.shell.run("jj", "new", "--quiet", top)
         self.began = time.time()
-        self.recorded = self.one("@", "commit_id")
         self.shell.run("pnpm", "install", "--offline")
         # The stacked tree's own `tool` generates and validates it, never this process's: a lane
         # that changes `tools/` (a gate, the affected-steps table) is judged by its own code.
@@ -546,5 +551,4 @@ class Land(Command):
             "the integration checkout",
             root,
             self.began,
-            self.recorded,
         )

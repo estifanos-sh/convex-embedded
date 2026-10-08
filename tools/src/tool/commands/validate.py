@@ -179,7 +179,7 @@ class Validate(Command):
     # already generated, so the checks and tests run at once. Mutants run last: they assume green
     # tests, and a pass small enough to score in place rewrites the sources every other step reads,
     # where a pass in tree copies copies about 1.2 GB and builds cold each time.
-    CHANGED = ("contract", "fmt", "check", "clippy", "affected", "mutants")
+    CHANGED = ("contract", "fmt", "check", "shape", "clippy", "affected", "mutants")
     # What Metro bundles into the Expo demo, or how: a change to one runs the Expo export.
     EXPORTED: ClassVar[re.Pattern[str]] = re.compile(
         r"demos/(expo|app)/|packages/embedded/(src/|package\.json$)|pnpm-",

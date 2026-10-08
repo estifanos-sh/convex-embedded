@@ -282,6 +282,22 @@ class Shell:
             stderr.decode(errors="replace"),
         )
 
+    def raw(self, *args: Arg, cwd: Path | None = None) -> bytes:
+        """Run a command that must succeed; return its standard output exactly as it wrote it."""
+        command = self.argv(args)
+        process = self.launch(command, cwd or self.cwd, self.env, subprocess.PIPE, subprocess.PIPE)
+        try:
+            stdout, stderr = process.communicate()
+        finally:
+            self.settle(process)
+        if process.returncode != 0:
+            raise FailureError(
+                what=self.label(command),
+                code=process.returncode,
+                detail=stderr.decode(errors="replace").strip(),
+            )
+        return stdout
+
     def spawn(self, *args: Arg, log: Path, env: Env | None = None, piped: bool = False) -> Process:
         """Start a command without waiting for it, its output appended to `log`.
 

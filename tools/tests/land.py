@@ -1,8 +1,9 @@
 import contextlib
+from dataclasses import dataclass
 import json
 import os
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -13,6 +14,7 @@ from repo import Repo
 from tool.commands.land import Land
 from tool.commands.validate import Validate
 from tool.core.budget import LEASE
+from tool.core.copies import Copies
 from tool.core.deployments import LEASED, Deployments
 from tool.core.dist import HELD
 from tool.core.error import FailureError, RefusalError, ToolError
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from tool.core.report import Body
+    from tool.core.shell import Arg, Env
 
 # What a landing never runs: `tool main` runs these against main's head.
 SLOW = {"deploy", "remote", "demo", "browser", "webkit", "cost", "smoke", "expo-export"}
@@ -835,3 +838,104 @@ def test_a_landing_refuses_to_move_a_main_that_moved_under_it(
     expected = "landed elsewhere" if how == "advance" else "main rewritten"
     assert repo.described("main") == [expected]
     assert "a" not in repo.described("::main")
+
+
+@dataclass(frozen=True, slots=True)
+class Racing(Shell):
+    """A shell under which a lane runs jj the moment the rollback has read the operation log."""
+
+    lane: Path | None = None
+
+    @override
+    def read(
+        self,
+        *args: Arg,
+        cwd: Path | None = None,
+        env: Env | None = None,
+        check: bool = True,
+    ) -> str:
+        out = Shell.read(self, *args, cwd=cwd, env=env, check=check)
+        listing = [str(arg) for arg in args]
+        if self.lane is not None and listing[-5:-3] == ["op", "log"] and "-n" not in listing:
+            Shell(self.lane, {**self.env, "JJ_OP_USERNAME": "lane"}).run(
+                "jj",
+                "new",
+                "--quiet",
+                "-m",
+                "raced",
+            )
+        return out
+
+
+def test_a_rollback_keeps_a_lane_s_operation_that_lands_while_it_undoes(tmp_path: Path) -> None:
+    """A lane's operation between the rollback reading the log and undoing it survives it."""
+    repo, land = _landable(tmp_path, "exit 1\n")
+    racing = Racing(repo.root, repo.env, output=Output(), lane=tmp_path / "b")
+    land = Land(land.workspace, racing, Output())
+
+    with pytest.raises(ToolError):
+        land.run(["a"])
+
+    assert repo.described("b@") == ["raced"]
+    assert repo.field("@-", "commit_id") == repo.field("main", "commit_id")
+
+
+def test_a_stale_lane_is_carried_only_its_own_edits_never_what_its_checkouts_wrote(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lane checks a commit out itself, then an operation elsewhere rewinds it, leaving it stale.
+
+    The files its own checkout wrote are that checkout's, not edits: the update brings the
+    workspace to what the rewind left, and only a file the agent wrote past its last checkout,
+    never an ignored one, is carried across.
+    """
+    repo = Repo(tmp_path)
+    repo.commit("f")
+    (repo.root / ".gitignore").write_text("__pycache__/\n")
+    repo.jj("bookmark", "set", "main", "-r", "@")
+    other = repo.commit("g", "main")
+    (repo.root / "f").write_text("main moved f")
+    repo.jj("new", "--quiet", "main")
+    repo.lane("c", "main")
+    lane = tmp_path / "c"
+    before = repo.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id")
+    # The lane's own checkout writes `f` and `g` as `other` holds them.
+    repo.jj("new", "--quiet", other, cwd=lane)
+    (lane / "__pycache__").mkdir()
+    (lane / "__pycache__/x.pyc").write_bytes(b"\x00compiled")
+    (lane / "mine").write_text("the agent's own edit")
+    # An operation elsewhere rewinds the repository past the lane's checkout.
+    repo.jj("--ignore-working-copy", "op", "restore", before.strip())
+    warned: list[str] = []
+    monkeypatch.setattr(Output, "warning", lambda _self, line: warned.append(line))
+    output = Output()
+
+    # Every file counts as written since the snapshot: what is carried is decided by content alone.
+    Copies(Shell(repo.root, repo.env, output=output), output).carry("c", lane, 0.0)
+
+    assert (lane / "f").read_text() == "f"
+    assert not (lane / "g").exists()
+    assert (lane / "mine").read_text() == "the agent's own edit"
+    [said] = [line for line in warned if "carrying" in line]
+    assert "f" not in said.split("carrying ", 1)[1].split(", ")
+    assert "__pycache__" not in said
+    assert "stale" not in repo.jj("status", cwd=lane).lower()
+
+
+def test_a_lane_main_already_holds_is_reported_landed_and_the_rest_land(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lane landed earlier, its bookmark cleaned up, never refuses a run that names it again."""
+    repo, land = _landable(tmp_path, "exit 0\n")
+    # `x` landed earlier: its bookmark is gone and its working copy stands empty on main.
+    repo.workspace("x", "main")
+    said: list[str] = []
+    monkeypatch.setattr(Output, "result", lambda _self, text="": said.append(str(text)))
+    land = Land(land.workspace, land.shell, Output())
+
+    land.run(["x", "a"])
+
+    assert "x: already landed" in said
+    assert "a: landed" in said
