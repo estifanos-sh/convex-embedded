@@ -1,4 +1,5 @@
-import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
+import { EmbeddedInvalidArgumentError } from "../lib/error";
+import { commitTsPlaceholder } from "../lib/commit";
 import { record } from "../lib/record";
 import {
   CommitTsPlaceholder,
@@ -9,13 +10,6 @@ import {
   type Value as ConvexValue,
 } from "convex/values";
 import { pendingColumn } from "../storage/types";
-
-// Convex decodes every `$commitTs` to one shared instance; identity comparisons rely on that.
-const placeholder = jsonToConvex({ $commitTs: null });
-if (!(placeholder instanceof CommitTsPlaceholder)) {
-  throw new EmbeddedInvariantError("convex/values did not decode $commitTs to its placeholder");
-}
-export const commitTsPlaceholder: CommitTsPlaceholder = placeholder;
 
 const MAX_FIELD_NAME_LENGTH = 1024;
 const MIN_INT64 = -(1n << 63n);

@@ -188,7 +188,7 @@ export class Edits {
       if (editor.empty || group === undefined) continue;
       const edited = await this.ctx.runMutation(this.installation.component.protocol.edit, {
         ...at,
-        plan: editor.plan(),
+        plan: editor.plan().slice().buffer,
         group: group.slice().buffer,
       });
       const declared = this.installation.mergeFields.get(at.table)?.get(at.field);
@@ -228,7 +228,7 @@ export class Edits {
         this.capture.preview(at.table, at.rowId, at.field, async () =>
           this.ctx.runQuery(this.installation.component.protocol.preview, {
             ...at,
-            source: { plan: editor.plan(), group: opened.group.slice().buffer },
+            source: { plan: editor.plan().slice().buffer, group: opened.group.slice().buffer },
           }),
         );
         return opened;

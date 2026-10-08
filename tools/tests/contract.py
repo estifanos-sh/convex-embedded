@@ -14,6 +14,7 @@ from tool.core.shell import Shell
 from tool.core.workspace import Workspace
 
 COMPONENT = "packages/embedded/src/component/_generated/component.ts"
+RUST = {"crates/binding/src/call.rs": "fn call() {}\n"}
 
 
 class Emitted:
@@ -27,6 +28,9 @@ class Emitted:
 
     def testkit(self) -> str:
         return "export const testkit = 1;\n"
+
+    def commands(self, _root: str) -> str:
+        return "export const commands = 1;\n"
 
 
 def declared(bounds: tuple[int, int, int]) -> Declaration:
@@ -75,11 +79,13 @@ def test_staging_applies_the_declaration_before_any_identity_is_derived(
     (root / COMPONENT).write_text(f'contractId: "{Contract.PENDING}"\n')
     monkeypatch.setattr(module, "TypeScript", Emitted)
     monkeypatch.setattr(Declaration, "binding", property(lambda _: None))
-    monkeypatch.setattr(Contract, "format", staticmethod(lambda *_: "fn call() {}\n"))
+    monkeypatch.setattr(Declaration, "plan", property(lambda _: None))
+    monkeypatch.setattr(Declaration, "root", property(lambda _: "Commands"))
+    monkeypatch.setattr(Contract, "format", staticmethod(lambda *_: RUST))
     monkeypatch.setattr(Shell, "run", lambda *_, **__: None)
     workspace = Workspace(root)
     shell = Shell(root)
-    for path, content in Contract.render(declared(before), "fn call() {}\n", root, ids).items():
+    for path, content in Contract.render(declared(before), RUST, root, ids).items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     held = {path: path.read_text() for path in root.rglob("*") if path.is_file()}
@@ -87,7 +93,7 @@ def test_staging_applies_the_declaration_before_any_identity_is_derived(
     monkeypatch.setattr(Declaration, "open", classmethod(lambda *_: declared(after)))
     staged = Contract.stage(workspace, shell)
 
-    wanted = Contract.render(declared(after), "fn call() {}\n", root, ids)
+    wanted = Contract.render(declared(after), RUST, root, ids)
     for path, content in wanted.items():
         assert Canonical.mask(path.read_text()) == Canonical.mask(content)
         if path not in staged:

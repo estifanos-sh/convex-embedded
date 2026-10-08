@@ -217,7 +217,7 @@ export class Commit {
   async edit(request: EditRequest): Promise<Edited> {
     const { next, frame } = await new Writer(this.ctx, this.#arena).author(
       request,
-      request.plan,
+      new Uint8Array(request.plan),
       new Uint8Array(request.group),
     );
     const payload = frame.bytes.slice().buffer;
@@ -276,7 +276,11 @@ export class Commit {
       throw error;
     }
     if (editor.empty) return {};
-    const { update } = await this.edit({ ...at, plan: editor.plan(), group: group.slice().buffer });
+    const { update } = await this.edit({
+      ...at,
+      plan: editor.plan().slice().buffer,
+      group: group.slice().buffer,
+    });
     const [read] = await new Materialize(this.ctx, this.#arena).read([
       {
         ...at,

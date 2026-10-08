@@ -1,7 +1,8 @@
 import type { Value as ConvexValue } from "convex/values";
 
-import { commitTsPlaceholder, StoredMark, Value } from "../runtime/value";
-import { Reader } from "./reader";
+import { commitTsPlaceholder } from "../lib/commit";
+import { StoredMark, Value } from "../runtime/value";
+import { Reader } from "../lib/reader";
 import type { StoredDoc } from "./types";
 
 const ID = "_id";

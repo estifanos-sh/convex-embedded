@@ -413,7 +413,7 @@ fn merge_intent_json(
             "op": "merge",
             "updateHash": crate::types::payload_digest(update),
         }),
-        MergeOperation::Plan { plan, .. } => serde_json::json!({ "op": "plan", "plan": plan }),
+        MergeOperation::Plan { plan, .. } => serde_json::json!({ "op": "plan", "plan": hex(plan) }),
     };
     if let Some(seed) = seed {
         intent

@@ -1,6 +1,6 @@
 import { EmbeddedError, EmbeddedInvariantError, StoreEndedError, errorMessage } from "../lib/error";
-import { Reader } from "../storage/reader";
-import { Writer } from "../storage/writer";
+import { Reader } from "../lib/reader";
+import { Writer } from "../lib/writer";
 
 /** A function the module exports: every argument and result is an `i32`. */
 type Export = (...args: number[]) => number;

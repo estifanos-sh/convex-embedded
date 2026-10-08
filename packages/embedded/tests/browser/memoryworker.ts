@@ -10,7 +10,7 @@ import { Worker } from "../../src/browser/runtime";
 import { WasmStore } from "../../src/browser/store";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { record } from "../../src/lib/record";
-import { Reader } from "../../src/storage/reader";
+import { Reader } from "../../src/lib/reader";
 import { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { localIdForIndex } from "../testkit/id";

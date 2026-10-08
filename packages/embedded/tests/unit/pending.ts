@@ -1,4 +1,5 @@
-import { Value, commitTsPlaceholder } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
+import { Value } from "../../src/runtime/value";
 import { convexToJson, jsonToConvex, v } from "convex/values";
 import { describe, expect, test } from "vitest";
 

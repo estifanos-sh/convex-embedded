@@ -252,7 +252,10 @@ fn mark(store: &EmbeddedStore, listed: &[Json], marks: &[(usize, usize, bool)]) 
                     field: "body".to_owned(),
                     seed: None,
                     operation: storage::MergeOperation::Plan {
-                        plan: json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+                        plan: storage::testkit::plan(
+                            &json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+                        )
+                        .expect("plan"),
                         group: None,
                     },
                 }],

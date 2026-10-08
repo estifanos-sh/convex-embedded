@@ -79,7 +79,7 @@ export interface MergeOp {
   id: string;
   field: string;
   seed: unknown;
-  plan: string;
+  plan: Uint8Array;
   group: Uint8Array;
 }
 
@@ -88,7 +88,7 @@ export interface MergeSeed {
   table: string;
   id: string;
   field: string;
-  plan: string;
+  plan: Uint8Array;
 }
 
 export interface WriteBatch {

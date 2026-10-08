@@ -189,8 +189,7 @@ fn authored_operation(
 ) -> Result<Vec<u8>, StorageError> {
     match operation {
         MergeOperation::Plan { plan, .. } => {
-            let frame =
-                field.author_plan(kind, actor, counter, MergeAuthorPlan::from_json(plan)?)?;
+            let frame = field.author_plan(kind, actor, counter, MergeAuthorPlan::decode(plan)?)?;
             // A count that cannot be read back as a number is a field the application can no
             // longer see, so the sum an edit reaches must stay inside i64.
             if kind == MergeFieldKind::Count && i64::try_from(field.count()?).is_err() {
@@ -231,7 +230,7 @@ pub(crate) fn apply_repository_intent(
             }
             if let Some(plan) = plan {
                 return field
-                    .author_plan(kind, SEED_ACTOR, None, MergeAuthorPlan::from_json(plan)?)
+                    .author_plan(kind, SEED_ACTOR, None, MergeAuthorPlan::decode(plan)?)
                     .map(Some);
             }
             let operations = seed_operations(kind, value)?;
@@ -357,7 +356,10 @@ mod field_tests {
 
     fn plan(commands: &JsonValue) -> MergeOperation {
         MergeOperation::Plan {
-            plan: serde_json::json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+            plan: crate::field::plan(
+                &serde_json::json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+            )
+            .expect("a spelled plan"),
             group: None,
         }
     }

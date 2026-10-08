@@ -1,7 +1,7 @@
 /** A component commit as a replica sends it, over the in-memory component database. */
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { commitTsPlaceholder } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
 import { database } from "./database";
 
 export type CommitEffect = {

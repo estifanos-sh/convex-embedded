@@ -1,5 +1,17 @@
-import { type ContainerKind } from "./operation";
-import { base64 } from "../lib/base64";
+import {
+  encodeCommands,
+  type Affinity,
+  type Anchor,
+  type Boundary,
+  type Command,
+  type Item,
+  type Output,
+  type Reference,
+  type Run,
+  type Target,
+  type Token,
+} from "./commands";
+import { CONTAINER_KINDS, type ContainerKind } from "./operation";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 
 /** The commands one plan holds, as the device store's `AUTHOR_PLAN_MAX_COMMANDS` bounds it. */
@@ -115,39 +127,6 @@ export type PlanValue =
   | PlanContainer<ContainerKind>
   | readonly PlanValue[]
   | { readonly [key: string]: PlanValue };
-/**
- * The restricted plain-data tree returned by a plan callback for receipt resolution.
- *
- * @remarks Functions, Maps, handles, and arbitrary instances are excluded so no user-owned
- * runtime graph has to be traversed or mutated when plan symbols resolve.
- */
-export type PlanResult =
-  | null
-  | boolean
-  | string
-  | bigint
-  | number
-  | PlanToken
-  | PlanSymbol<string>
-  | readonly PlanResult[]
-  | { readonly [key: string]: PlanResult };
-/**
- * Replaces each plan-local symbol in a callback result with its copied causal identity.
- *
- * @typeParam Value The synchronous plain-data result returned from the planning callback.
- * @remarks This preserves the callback's object and array shape while converting every plan
- * symbol into the durable token that the authoring receipt returned.
- */
-export type ResolvePlanResult<Value> =
-  Value extends PlanSymbol<string>
-    ? PlanToken
-    : Value extends readonly (infer Item)[]
-      ? readonly ResolvePlanResult<Item>[]
-      : Value extends object
-        ? { readonly [Key in keyof Value]: ResolvePlanResult<Value[Key]> }
-        : Value;
-
-type Affinity = { start: "fixed" | "expand"; end: "fixed" | "expand" };
 
 /**
  * The synchronous command builder passed to `field.author`.
@@ -293,23 +272,6 @@ export interface PlanGroup<
   };
 }
 
-/**
- * The one-shot worker request produced by a plan callback.
- *
- * @internal
- */
-export type PlanCommands = {
-  readonly commands: readonly Record<string, unknown>[];
-  readonly result: unknown;
-};
-/**
- * The worker receipt that resolves a plan callback's projected symbols.
- *
- * @internal
- */
-export type PlanExecution = { readonly id: PlanToken; readonly result: unknown };
-
-type Wire = Record<string, unknown>;
 type Args<Method> = Method extends (args: infer A) => unknown ? A : never;
 
 const ROOT = -1;
@@ -337,15 +299,12 @@ const plainRecord = (value: unknown): value is Record<string, unknown> => {
   return prototype === Object.prototype || prototype === null;
 };
 
-const external = (input: unknown): Wire => {
+const external = (input: unknown): { readonly type: "external"; readonly token: Token } => {
   const copied = copiedToken(input);
-  return {
-    type: "external",
-    token: { bytes: Array.from(new Uint8Array(copied.bytes)), key: copied.key },
-  };
+  return { type: "external", token: { bytes: new Uint8Array(copied.bytes), key: copied.key } };
 };
 
-const output = (kind: string): string => {
+const output = (kind: string): Output => {
   if (kind.startsWith("container:")) return "container";
   if (kind === "text-write" || kind === "operation") return "operation";
   if (kind === "sequence-element") return "element";
@@ -353,26 +312,23 @@ const output = (kind: string): string => {
   return "position";
 };
 
-const primitive = (input: unknown): Wire | undefined => {
+const containerKind = (kind: unknown): ContainerKind => {
+  const known = CONTAINER_KINDS.find((candidate) => candidate === kind);
+  if (known === undefined) throw new EmbeddedInvalidArgumentError("Invalid planned container");
+  return known;
+};
+
+const primitive = (input: unknown): Item | undefined => {
   if (input === null) return { type: "null" };
-  if (typeof input === "boolean" || typeof input === "string")
-    return { type: typeof input, value: input };
-  if (typeof input === "bigint") return { type: "integer", value: input.toString() };
-  if (typeof input === "number") {
-    const bytes = new DataView(new ArrayBuffer(8));
-    bytes.setFloat64(0, input);
-    return {
-      type: "float",
-      bits: (Number.isNaN(input) ? 0x7ff8000000000000n : bytes.getBigUint64(0))
-        .toString(16)
-        .padStart(16, "0"),
-    };
-  }
-  if (input instanceof ArrayBuffer) return { type: "bytes", base64: base64(new Uint8Array(input)) };
+  if (typeof input === "boolean") return { type: "boolean", value: input };
+  if (typeof input === "string") return { type: "string", value: input };
+  if (typeof input === "bigint") return { type: "integer", value: input };
+  if (typeof input === "number") return { type: "float", value: input };
+  if (input instanceof ArrayBuffer) return { type: "bytes", value: new Uint8Array(input.slice(0)) };
   return undefined;
 };
 
-const boundary = (value: unknown): "fixed" | "expand" =>
+const boundary = (value: unknown): Boundary =>
   value === "fixed" || value === "expand"
     ? value
     : (() => {
@@ -382,14 +338,13 @@ const boundary = (value: unknown): "fixed" | "expand" =>
       })();
 
 /**
- * One group's plan: the builder the callback authors through, the wire commands it staged, and
- * the receipt resolution that turns its projected symbols into copied identities.
+ * One group's plan: the builder the callback authors through and the commands it staged.
  *
  * @internal
  */
 export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   readonly group: PlanGroup<RootKind, RootSetMember>;
-  readonly #commands: Wire[] = [];
+  readonly #commands: Command[] = [];
   readonly #root: PlanSymbol<string>;
 
   constructor(readonly rootKind: ContainerKind) {
@@ -521,7 +476,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
           this.#placed("tree-node", "tree-placement", {
             type: "treeInsert",
             target: this.#target(args.target, "container:tree"),
-            parent: args.parent === null ? null : this.#ref(args.parent, "tree-node"),
+            parent: args.parent === null ? undefined : this.#ref(args.parent, "tree-node"),
             anchor: this.#anchor(args.at, (anchor) => this.#ref(anchor, "tree-placement")),
             value: this.#value(args.value),
           }),
@@ -530,7 +485,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
             type: "treeMove",
             target: this.#target(args.target, "container:tree"),
             node: this.#ref(args.node, "tree-node"),
-            parent: args.parent === null ? null : this.#ref(args.parent, "tree-node"),
+            parent: args.parent === null ? undefined : this.#ref(args.parent, "tree-node"),
             anchor: this.#anchor(args.at, (anchor) => this.#ref(anchor, "tree-placement")),
           }),
         retract: (args: Args<PlanGroup["tree"]["retract"]>) =>
@@ -563,43 +518,17 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     return this.#commands.length;
   }
 
-  /** The staged commands and projected result, as the worker executes them. */
-  commands<Result extends PlanResult>(result: Result): PlanCommands {
-    return Object.freeze({
-      commands: Object.freeze([...this.#commands]),
-      result: this.#projection(result),
-    });
+  /** The staged commands, encoded as the engines execute them. */
+  encode(): Uint8Array {
+    return encodeCommands({ commands: this.#commands });
   }
 
-  /** The callback's result with every symbol and token replaced by the receipt's copied identity. */
-  resolve<Result extends PlanResult>(
-    template: Result,
-    execution: PlanExecution,
-  ): ResolvePlanResult<Result> {
-    const resolved = (expected: unknown, actual: unknown): unknown => {
-      if (expected instanceof PlanSymbol || concrete(expected)) return copiedToken(actual);
-      if (Array.isArray(expected)) {
-        if (!Array.isArray(actual))
-          throw new EmbeddedInvariantError("Invalid planned result array");
-        return Object.freeze(expected.map((item, index) => resolved(item, actual[index])));
-      }
-      if (!plainRecord(expected)) return expected;
-      if (!plainRecord(actual)) throw new EmbeddedInvariantError("Invalid planned result object");
-      return Object.freeze(
-        Object.fromEntries(
-          Object.keys(expected).map((key) => [key, resolved(expected[key], actual[key])]),
-        ),
-      );
-    };
-    return resolved(template, execution.result) as ResolvePlanResult<Result>;
-  }
-
-  #push(command: Wire): number {
+  #push(command: Command): number {
     if (this.#commands.length >= PLAN_COMMANDS)
       throw new EmbeddedInvalidArgumentError(
         `A mutation edits one field with at most ${PLAN_COMMANDS} commands`,
       );
-    this.#commands.push(Object.freeze({ ...command, slot: this.#commands.length }));
+    this.#commands.push(command);
     return this.#commands.length - 1;
   }
 
@@ -615,7 +544,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     return raw;
   }
 
-  #operation(command: Wire): PlanSymbol<"operation"> {
+  #operation(command: Command): PlanSymbol<"operation"> {
     return new PlanSymbol(this, "operation", this.#push(command));
   }
 
@@ -623,7 +552,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   #placed<Id extends string, PositionId extends string>(
     idKind: Id,
     positionKind: PositionId,
-    command: Wire,
+    command: Command,
   ): { readonly id: PlanSymbol<Id>; readonly positionId: PlanSymbol<PositionId> } {
     const slot = this.#push(command);
     return Object.freeze({
@@ -641,13 +570,13 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     return value;
   }
 
-  #target(input: unknown, kind: string): Wire {
+  #target(input: unknown, kind: string): Target {
     const symbol = this.#symbol(input, kind);
     if (symbol === undefined) return external(input);
     return symbol.slot === ROOT ? { type: "root" } : { type: "slot", slot: symbol.slot };
   }
 
-  #ref(input: unknown, ...kinds: readonly string[]): Wire {
+  #ref(input: unknown, ...kinds: readonly string[]): Reference {
     const symbol = this.#symbol(input, ...kinds);
     if (symbol === undefined) return external(input);
     if (symbol.slot === ROOT)
@@ -655,20 +584,17 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     return { type: "slot", slot: symbol.slot, output: output(symbol.kind) };
   }
 
-  #scalar(input: PlanScalar): Wire {
+  #scalar(input: PlanScalar): Reference {
     const offset = input?.scalarOffset;
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 65535)
       throw new EmbeddedInvalidArgumentError("Invalid planned scalar selector");
     const symbol = this.#symbol(input.operationId, "text-write");
     return symbol === undefined
-      ? {
-          type: "externalScalar",
-          selector: { operationId: external(input.operationId).token, scalarOffset: offset },
-        }
-      : { type: "slot", slot: symbol.slot, output: "scalar", scalarOffset: offset };
+      ? { type: "externalScalar", operation: external(input.operationId).token, offset }
+      : { type: "scalar", slot: symbol.slot, offset };
   }
 
-  #scalars(values: readonly PlanScalarRun[]): Wire[] {
+  #scalars(values: readonly PlanScalarRun[]): Run[] {
     if (!Array.isArray(values) || values.length === 0)
       throw new EmbeddedInvalidArgumentError("Invalid planned scalar selection");
     return values.map((value) => {
@@ -679,10 +605,10 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     });
   }
 
-  #anchor<Anchor>(
-    input: { readonly type: string; readonly anchor?: Anchor },
-    ref: (anchor: Anchor) => Wire,
-  ): Wire {
+  #anchor<Named>(
+    input: { readonly type: string; readonly anchor?: Named },
+    ref: (anchor: Named) => Reference,
+  ): Anchor {
     if (input?.type === "start" || input?.type === "end") return { type: input.type };
     if ((input?.type !== "before" && input?.type !== "after") || input.anchor === undefined)
       throw new EmbeddedInvalidArgumentError("Invalid relative position");
@@ -703,7 +629,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   }
 
   /** An authored value, tagged; a plan-local container or a concrete ref becomes a reference. */
-  #value(input: unknown): Wire {
+  #value(input: unknown): Item {
     const tagged = primitive(input);
     if (tagged !== undefined) return tagged;
     const symbol = this.#symbol(input);
@@ -712,37 +638,19 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
         throw new EmbeddedInvalidArgumentError("Plan value is not a container");
       return {
         type: "container",
-        kind: symbol.kind.slice("container:".length),
+        kind: containerKind(symbol.kind.slice("container:".length)),
         ref: this.#ref(input),
       };
     }
-    if (concrete(input)) return external(input);
     if (Array.isArray(input))
       return { type: "array", items: input.map((item) => this.#value(item)) };
-    if (!plainRecord(input)) throw new EmbeddedInvalidArgumentError("Invalid planned value");
+    if (concrete(input) !== undefined || !plainRecord(input))
+      throw new EmbeddedInvalidArgumentError("Invalid planned value");
     if ("id" in input && "kind" in input && concrete(input.id) !== undefined)
-      return { type: "container", kind: input.kind, ref: external(input.id) };
+      return { type: "container", kind: containerKind(input.kind), ref: external(input.id) };
     return {
       type: "object",
       entries: Object.entries(input).map(([key, value]) => ({ key, value: this.#value(value) })),
-    };
-  }
-
-  #projection(input: unknown): Wire {
-    if (this.#symbol(input) !== undefined) return this.#ref(input);
-    if (concrete(input)) return external(input);
-    const tagged = primitive(input);
-    if (tagged !== undefined) return tagged;
-    if (Array.isArray(input))
-      return { type: "array", items: input.map((item) => this.#projection(item)) };
-    if (!plainRecord(input))
-      throw new EmbeddedInvalidArgumentError("Group result must be a plain projected value");
-    return {
-      type: "object",
-      entries: Object.entries(input).map(([key, value]) => ({
-        key,
-        value: this.#projection(value),
-      })),
     };
   }
 }

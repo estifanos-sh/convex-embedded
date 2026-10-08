@@ -81,7 +81,7 @@ export class Writer {
    * The group `plan` authors as the writer's next, `group`, standing on the field as it is: the
    * frame a mutation no device ran commits, or previews before it does.
    */
-  async author(at: At, plan: string, group: Uint8Array) {
+  async author(at: At, plan: Uint8Array, group: Uint8Array) {
     const next = await this.next(at);
     if (compareBytes(groupId(next.actor, next.counter), group) !== 0)
       throw hostedError(
@@ -118,12 +118,16 @@ export class Writer {
   async preview(
     at: At,
     source:
-      | { readonly plan: string; readonly group: ArrayBuffer }
+      | { readonly plan: ArrayBuffer; readonly group: ArrayBuffer }
       | { readonly update: ArrayBuffer; readonly operations: number },
   ): Promise<unknown> {
     const materialize = new Materialize(this.ctx, this.arena);
     if ("plan" in source) {
-      const { next, frame } = await this.author(at, source.plan, new Uint8Array(source.group));
+      const { next, frame } = await this.author(
+        at,
+        new Uint8Array(source.plan),
+        new Uint8Array(source.group),
+      );
       return await materialize.preview(next.found, at.kind, frame);
     }
     const carried = Frame.decode(new Uint8Array(source.update));

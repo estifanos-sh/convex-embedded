@@ -238,14 +238,14 @@ fn a_text_takes_an_edit_flat_beside_marks_elsewhere_as_it_scales() {
                     "n0",
                     "t0",
                     MergeOperation::Plan {
-                        plan: json!({"commands": [{
+                        plan: storage::testkit::plan(&json!({"commands": [{
                             "type": "textMarkAssign", "slot": 0, "target": {"type": "root"},
                             "scalars": [{"ref": {"type": "externalScalar", "selector": first}, "count": span}],
                             "key": if mark % 2 == 0 { "bold" } else { "italic" },
                             "value": {"type": "boolean", "value": true},
                             "affinity": {"start": "fixed", "end": "fixed"},
                         }], "result": {"type": "null"}})
-                        .to_string(),
+                        .to_string()).expect("plan"),
                         group: None,
                     },
                     &CommitOptions::default(),

@@ -3,7 +3,7 @@
 import { convexToJson, type Value } from "convex/values";
 
 import schema from "../../src/component/schema";
-import { commitTsPlaceholder } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
 import { at, forged, rows as listed, text } from "./value";
 
 export type Row = Record<string, unknown> & { _id: string };

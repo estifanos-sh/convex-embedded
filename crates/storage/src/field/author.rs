@@ -1,15 +1,21 @@
 use merge::hash::HashMap;
 
+use base64::Engine as _;
 use merge::checkpoint::CausalScope;
-use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry, TextMarkAffinity};
+use merge::protocol::{
+    CanonicalValue, ContainerKind, MarkBoundaryAffinity, ObjectEntry, TextMarkAffinity,
+};
 use merge::token::{
     GroupTokenValue, IdentityKind, IdentityTokenValue, PositionAffinity, PositionContainer,
     PositionKind, PositionTokenValue, TokenRefusal,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value as Json;
+use value::Reader;
 
-use super::fields::Fields;
+use super::commands::{
+    Affinity, Anchor, Boundary, Command, Commands, Item, Kind, Output, Reference, Run, Target,
+    Token,
+};
 use super::{MergeObjectEntry, MergeValue};
 use crate::store::MergeGroupDraft;
 use crate::{MergeFieldKind, StorageError};
@@ -96,707 +102,36 @@ const AUTHOR_PLAN_MAX_COMMANDS: usize = 256;
 /// The scalars one insert may write, and so the furthest a run into it may reach.
 const MAX_RUN_SCALARS: usize = 65_536;
 
+/// A mutation's edits to one field, as the binary plan `PLAN_DECLARATION` declares.
 #[derive(Debug)]
 pub struct MergeAuthorPlan {
-    commands: Vec<MergeAuthorCommand>,
-    result: MergeAuthorProjection,
+    commands: Vec<Command>,
+    #[cfg(feature = "testkit")]
+    pub(crate) result: Option<super::spelling::Projection>,
 }
 
 impl MergeAuthorPlan {
-    pub fn from_json(json: &str) -> Result<Self, StorageError> {
-        let value = serde_json::from_str::<Json>(json)
-            .map_err(|error| author_error(format!("invalid author plan: {error}")))?;
-        let mut fields = Fields::open(value, &["commands", "result"], plan_error)?;
-        let plan = Self {
-            commands: fields
-                .array("commands")?
-                .into_iter()
-                .map(MergeAuthorCommand::decode)
-                .collect::<Result<_, _>>()?,
-            result: MergeAuthorProjection::decode(fields.required("result")?)?,
-        };
+    pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut input = Reader::new(bytes);
+        let plan = Commands::decode(&mut input)
+            .and_then(|plan| input.finish().map(|()| plan))
+            .map_err(|refusal| author_error(format!("invalid author plan: {refusal}")))?;
         if plan.commands.len() > AUTHOR_PLAN_MAX_COMMANDS {
             return Err(author_error("plan exceeds its command limit"));
         }
-        Ok(plan)
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn plan_error(message: &str) -> StorageError {
-    author_error(format!("invalid author plan: {message}"))
-}
-
-impl MergeAuthorCommand {
-    /// A command as the plan's JSON spells it, `type` naming the variant; a field the variant does
-    /// not name refuses.
-    fn decode(value: Json) -> Result<Self, StorageError> {
-        let kind = Fields::tag(&value).to_owned();
-        let command = if kind.starts_with("text") {
-            Self::texts(&kind, value)?
-        } else if kind.starts_with("sequence") || kind.starts_with("tree") {
-            Self::orders(&kind, value)?
-        } else {
-            Self::values(&kind, value)?
-        };
-        command.ok_or_else(|| plan_error(&format!("unknown command type `{kind}`")))
-    }
-
-    /// A command writing a container, cell, count, set or map.
-    #[inline(never)]
-    fn values(kind: &str, value: Json) -> Result<Option<Self>, StorageError> {
-        let named: &[&str] = match kind {
-            "containerCreate" => &["type", "slot", "kind"],
-            "cellAssign" | "setAdd" | "setRetract" => &["type", "slot", "target", "value"],
-            "countAdd" => &["type", "slot", "target", "delta"],
-            "mapAssign" => &["type", "slot", "target", "key", "value"],
-            "mapRetract" => &["type", "slot", "target", "key"],
-            _ => return Ok(None),
-        };
-        let mut fields = Fields::open(value, named, plan_error)?;
-        let slot = fields.u32("slot")?;
-        if kind == "containerCreate" {
-            return Ok(Some(Self::ContainerCreate {
-                slot,
-                kind: fields.kind("kind")?,
-            }));
-        }
-        let target = MergeAuthorTarget::decode(fields.required("target")?)?;
-        Ok(Some(match kind {
-            "cellAssign" => Self::CellAssign {
-                slot,
-                target,
-                value: MergeAuthorPlanValue::decode(fields.required("value")?)?,
-            },
-            "countAdd" => Self::CountAdd {
-                slot,
-                target,
-                delta: fields.string("delta")?,
-            },
-            "setAdd" => Self::SetAdd {
-                slot,
-                target,
-                value: MergeAuthorPlanValue::decode(fields.required("value")?)?,
-            },
-            "setRetract" => Self::SetRetract {
-                slot,
-                target,
-                value: MergeAuthorPlanValue::decode(fields.required("value")?)?,
-            },
-            "mapAssign" => Self::MapAssign {
-                slot,
-                target,
-                key: fields.string("key")?,
-                value: MergeAuthorPlanValue::decode(fields.required("value")?)?,
-            },
-            _ => Self::MapRetract {
-                slot,
-                target,
-                key: fields.string("key")?,
-            },
-        }))
-    }
-
-    /// A command placing or retracting in a sequence or tree.
-    #[inline(never)]
-    fn orders(kind: &str, value: Json) -> Result<Option<Self>, StorageError> {
-        let named: &[&str] = match kind {
-            "sequenceInsert" => &["type", "slot", "target", "anchor", "value"],
-            "sequenceMove" => &["type", "slot", "target", "element", "anchor"],
-            "sequenceRetract" => &["type", "slot", "target", "element"],
-            "treeInsert" => &["type", "slot", "target", "parent", "anchor", "value"],
-            "treeMove" => &["type", "slot", "target", "node", "parent", "anchor"],
-            "treeRetract" => &["type", "slot", "target", "node"],
-            _ => return Ok(None),
-        };
-        let mut fields = Fields::open(value, named, plan_error)?;
-        let slot = fields.u32("slot")?;
-        let target = MergeAuthorTarget::decode(fields.required("target")?)?;
-        let anchor = |fields: &mut Fields| MergeAuthorAnchor::decode(fields.required("anchor")?);
-        let reference =
-            |fields: &mut Fields, name| MergeAuthorReference::decode(fields.required(name)?);
-        let parent = |fields: &mut Fields| {
-            fields
-                .optional("parent")
-                .map(MergeAuthorReference::decode)
-                .transpose()
-        };
-        Ok(Some(match kind {
-            "sequenceInsert" => Self::SequenceInsert {
-                slot,
-                target,
-                anchor: anchor(&mut fields)?,
-                value: MergeAuthorPlanValue::decode(fields.required("value")?)?,
-            },
-            "sequenceMove" => Self::SequenceMove {
-                slot,
-                target,
-                element: reference(&mut fields, "element")?,
-                anchor: anchor(&mut fields)?,
-            },
-            "sequenceRetract" => Self::SequenceRetract {
-                slot,
-                target,
-                element: reference(&mut fields, "element")?,
-            },
-            "treeInsert" => Self::TreeInsert {
-                slot,
-                target,
-                parent: parent(&mut fields)?,
-                anchor: anchor(&mut fields)?,
-                value: MergeAuthorPlanValue::decode(fields.required("value")?)?,
-            },
-            "treeMove" => Self::TreeMove {
-                slot,
-                target,
-                node: reference(&mut fields, "node")?,
-                parent: parent(&mut fields)?,
-                anchor: anchor(&mut fields)?,
-            },
-            _ => Self::TreeRetract {
-                slot,
-                target,
-                node: reference(&mut fields, "node")?,
-            },
-        }))
-    }
-
-    /// A command inserting, marking or retracting in a text.
-    #[inline(never)]
-    fn texts(kind: &str, value: Json) -> Result<Option<Self>, StorageError> {
-        let named: &[&str] = match kind {
-            "textInsert" => &["type", "slot", "target", "anchor", "text"],
-            "textMarkAssign" => &[
-                "type", "slot", "target", "scalars", "key", "value", "affinity",
-            ],
-            "textRetract" => &["type", "slot", "target", "scalars"],
-            "textMarkRetract" => &["type", "slot", "target", "scalars", "key", "affinity"],
-            _ => return Ok(None),
-        };
-        let mut fields = Fields::open(value, named, plan_error)?;
-        let slot = fields.u32("slot")?;
-        let target = MergeAuthorTarget::decode(fields.required("target")?)?;
-        if kind == "textInsert" {
-            return Ok(Some(Self::TextInsert {
-                slot,
-                target,
-                anchor: MergeAuthorAnchor::decode(fields.required("anchor")?)?,
-                text: fields.string("text")?,
-            }));
-        }
-        let scalars = fields
-            .array("scalars")?
-            .into_iter()
-            .map(MergeAuthorScalarRun::decode)
-            .collect::<Result<_, _>>()?;
-        Ok(Some(match kind {
-            "textMarkAssign" => Self::TextMarkAssign {
-                slot,
-                target,
-                scalars,
-                key: fields.string("key")?,
-                value: MergeAuthorPlanValue::decode(fields.required("value")?)?,
-                affinity: fields.affinity("affinity")?,
-            },
-            "textRetract" => Self::TextRetract {
-                slot,
-                target,
-                scalars,
-            },
-            _ => Self::TextMarkRetract {
-                slot,
-                target,
-                scalars,
-                key: fields.string("key")?,
-                affinity: fields.affinity("affinity")?,
-            },
-        }))
-    }
-}
-
-impl MergeAuthorPlanValue {
-    /// A plan value as its JSON spells it, `type` naming the variant.
-    fn decode(value: Json) -> Result<Self, StorageError> {
-        let kind = Fields::tag(&value).to_owned();
-        let named = match kind.as_str() {
-            "null" => &["type"][..],
-            "boolean" | "string" | "integer" => &["type", "value"][..],
-            "float" => &["type", "bits"][..],
-            "bytes" => &["type", "base64"][..],
-            "container" => &["type", "kind", "ref"][..],
-            "array" => &["type", "items"][..],
-            "object" => &["type", "entries"][..],
-            _ => return Err(plan_error(&format!("unknown value type `{kind}`"))),
-        };
-        let mut fields = Fields::open(value, named, plan_error)?;
-        Ok(match kind.as_str() {
-            "null" => Self::Null,
-            "boolean" => Self::Boolean {
-                value: fields.boolean("value")?,
-            },
-            "string" => Self::String {
-                value: fields.string("value")?,
-            },
-            "integer" => Self::Integer {
-                value: fields.string("value")?,
-            },
-            "float" => Self::Float {
-                bits: fields.string("bits")?,
-            },
-            "bytes" => Self::Bytes {
-                base64: fields.string("base64")?,
-            },
-            "container" => Self::Container {
-                kind: fields.kind("kind")?,
-                reference: MergeAuthorReference::decode(fields.required("ref")?)?,
-            },
-            "array" => Self::Array {
-                items: fields
-                    .array("items")?
-                    .into_iter()
-                    .map(Self::decode)
-                    .collect::<Result<_, _>>()?,
-            },
-            _ => Self::Object {
-                entries: fields
-                    .array("entries")?
-                    .into_iter()
-                    .map(|entry| {
-                        let mut entry = Fields::open(entry, &["key", "value"], plan_error)?;
-                        Ok(MergeAuthorPlanObjectEntry {
-                            key: entry.string("key")?,
-                            value: Self::decode(entry.required("value")?)?,
-                        })
-                    })
-                    .collect::<Result<_, StorageError>>()?,
-            },
-        })
-    }
-}
-
-impl MergeToken {
-    /// A token as its JSON spells it: its bytes as base64 text, or as an array of bytes, and its key.
-    pub(crate) fn decode(
-        value: Json,
-        refuse: fn(&str) -> StorageError,
-    ) -> Result<Self, StorageError> {
-        let mut fields = Fields::open(value, &["bytes", "key"], refuse)?;
         Ok(Self {
-            bytes: fields.bytes("bytes")?,
-            key: fields.string("key")?,
+            commands: plan.commands,
+            #[cfg(feature = "testkit")]
+            result: None,
         })
     }
 }
 
-impl MergeAuthorTarget {
-    fn decode(value: Json) -> Result<Self, StorageError> {
-        let kind = Fields::tag(&value).to_owned();
-        Ok(match kind.as_str() {
-            "root" => {
-                Fields::open(value, &["type"], plan_error)?;
-                Self::Root
-            }
-            "slot" => Self::Slot {
-                slot: Fields::open(value, &["type", "slot"], plan_error)?.u32("slot")?,
-            },
-            "external" => Self::External {
-                token: Fields::open(value, &["type", "token"], plan_error)?.token("token")?,
-            },
-            _ => return Err(plan_error(&format!("unknown target type `{kind}`"))),
-        })
-    }
-}
-
-impl MergeAuthorAnchor {
-    fn decode(value: Json) -> Result<Self, StorageError> {
-        let kind = Fields::tag(&value).to_owned();
-        let named: &[&str] = match kind.as_str() {
-            "start" | "end" => &["type"],
-            "before" | "after" => &["type", "ref"],
-            _ => return Err(plan_error(&format!("unknown anchor type `{kind}`"))),
-        };
-        let mut fields = Fields::open(value, named, plan_error)?;
-        Ok(match kind.as_str() {
-            "start" => Self::Start,
-            "end" => Self::End,
-            "before" => Self::Before {
-                reference: MergeAuthorReference::decode(fields.required("ref")?)?,
-            },
-            _ => Self::After {
-                reference: MergeAuthorReference::decode(fields.required("ref")?)?,
-            },
-        })
-    }
-}
-
-impl MergeAuthorReference {
-    fn decode(value: Json) -> Result<Self, StorageError> {
-        let kind = Fields::tag(&value).to_owned();
-        Ok(match kind.as_str() {
-            "external" => Self::External {
-                token: Fields::open(value, &["type", "token"], plan_error)?.token("token")?,
-            },
-            "slot" => {
-                let mut fields = Fields::open(
-                    value,
-                    &["type", "slot", "output", "scalarOffset"],
-                    plan_error,
-                )?;
-                Self::Slot {
-                    slot: fields.u32("slot")?,
-                    output: fields
-                        .optional("output")
-                        .as_ref()
-                        .map(MergeAuthorSlotOutput::decode)
-                        .transpose()?,
-                    scalar_offset: fields.optional_u16("scalarOffset")?,
-                }
-            }
-            "externalScalar" => Self::ExternalScalar {
-                selector: MergeScalarSelector::decode(
-                    Fields::open(value, &["type", "selector"], plan_error)?.required("selector")?,
-                )?,
-            },
-            _ => return Err(plan_error(&format!("unknown reference type `{kind}`"))),
-        })
-    }
-}
-
-impl MergeAuthorSlotOutput {
-    fn decode(value: &Json) -> Result<Self, StorageError> {
-        Ok(match value.as_str().unwrap_or_default() {
-            "container" => Self::Container,
-            "scalar" => Self::Scalar,
-            "position" => Self::Position,
-            "node" => Self::Node,
-            "element" => Self::Element,
-            "operation" => Self::Operation,
-            _ => return Err(plan_error("unknown slot output")),
-        })
-    }
-}
-
-impl MergeAuthorScalarRun {
-    fn decode(value: Json) -> Result<Self, StorageError> {
-        let mut fields = Fields::open(value, &["ref", "count"], plan_error)?;
-        Ok(Self {
-            reference: MergeAuthorReference::decode(fields.required("ref")?)?,
-            count: fields.u32("count")?,
-        })
-    }
-}
-
-impl MergeScalarSelector {
-    fn decode(value: Json) -> Result<Self, StorageError> {
-        let mut fields = Fields::open(value, &["operationId", "scalarOffset"], plan_error)?;
-        Ok(Self {
-            operation_id: fields.token("operationId")?,
-            scalar_offset: fields.u16("scalarOffset")?,
-        })
-    }
-}
-
-impl MergeAuthorProjection {
-    /// The plan's result as its JSON spells it, `type` naming the variant.
-    fn decode(value: Json) -> Result<Self, StorageError> {
-        let kind = Fields::tag(&value).to_owned();
-        let named = match kind.as_str() {
-            "null" => &["type"][..],
-            "boolean" | "string" | "integer" => &["type", "value"][..],
-            "float" => &["type", "bits"][..],
-            "bytes" => &["type", "base64"][..],
-            "external" => &["type", "token"][..],
-            "slot" => &["type", "slot", "output", "scalarOffset"][..],
-            "array" => &["type", "items"][..],
-            "object" => &["type", "entries"][..],
-            _ => return Err(plan_error(&format!("unknown projection type `{kind}`"))),
-        };
-        let mut fields = Fields::open(value, named, plan_error)?;
-        Ok(match kind.as_str() {
-            "null" => Self::Null,
-            "boolean" => Self::Boolean {
-                value: fields.boolean("value")?,
-            },
-            "string" => Self::String {
-                value: fields.string("value")?,
-            },
-            "integer" => Self::Integer {
-                value: fields.string("value")?,
-            },
-            "float" => Self::Float {
-                bits: fields.string("bits")?,
-            },
-            "bytes" => Self::Bytes {
-                base64: fields.string("base64")?,
-            },
-            "external" => Self::External {
-                token: fields.token("token")?,
-            },
-            "slot" => Self::Slot {
-                slot: fields.u32("slot")?,
-                output: MergeAuthorSlotOutput::decode(&fields.required("output")?)?,
-                scalar_offset: fields.optional_u16("scalarOffset")?,
-            },
-            "array" => Self::Array {
-                items: fields
-                    .array("items")?
-                    .into_iter()
-                    .map(Self::decode)
-                    .collect::<Result<_, _>>()?,
-            },
-            _ => Self::Object {
-                entries: fields
-                    .array("entries")?
-                    .into_iter()
-                    .map(|entry| {
-                        let mut entry = Fields::open(entry, &["key", "value"], plan_error)?;
-                        Ok(MergeAuthorProjectionObjectEntry {
-                            key: entry.string("key")?,
-                            value: Self::decode(entry.required("value")?)?,
-                        })
-                    })
-                    .collect::<Result<_, StorageError>>()?,
-            },
-        })
-    }
-}
-
-#[derive(Debug)]
-enum MergeAuthorCommand {
-    ContainerCreate {
-        slot: u32,
-        kind: ContainerKind,
-    },
-    CellAssign {
-        slot: u32,
-        target: MergeAuthorTarget,
-        value: MergeAuthorPlanValue,
-    },
-    CountAdd {
-        slot: u32,
-        target: MergeAuthorTarget,
-        delta: String,
-    },
-    SetAdd {
-        slot: u32,
-        target: MergeAuthorTarget,
-        value: MergeAuthorPlanValue,
-    },
-    SetRetract {
-        slot: u32,
-        target: MergeAuthorTarget,
-        value: MergeAuthorPlanValue,
-    },
-    MapAssign {
-        slot: u32,
-        target: MergeAuthorTarget,
-        key: String,
-        value: MergeAuthorPlanValue,
-    },
-    MapRetract {
-        slot: u32,
-        target: MergeAuthorTarget,
-        key: String,
-    },
-    SequenceInsert {
-        slot: u32,
-        target: MergeAuthorTarget,
-        anchor: MergeAuthorAnchor,
-        value: MergeAuthorPlanValue,
-    },
-    SequenceMove {
-        slot: u32,
-        target: MergeAuthorTarget,
-        element: MergeAuthorReference,
-        anchor: MergeAuthorAnchor,
-    },
-    SequenceRetract {
-        slot: u32,
-        target: MergeAuthorTarget,
-        element: MergeAuthorReference,
-    },
-    TreeInsert {
-        slot: u32,
-        target: MergeAuthorTarget,
-        parent: Option<MergeAuthorReference>,
-        anchor: MergeAuthorAnchor,
-        value: MergeAuthorPlanValue,
-    },
-    TreeMove {
-        slot: u32,
-        target: MergeAuthorTarget,
-        node: MergeAuthorReference,
-        parent: Option<MergeAuthorReference>,
-        anchor: MergeAuthorAnchor,
-    },
-    TreeRetract {
-        slot: u32,
-        target: MergeAuthorTarget,
-        node: MergeAuthorReference,
-    },
-    TextInsert {
-        slot: u32,
-        target: MergeAuthorTarget,
-        anchor: MergeAuthorAnchor,
-        text: String,
-    },
-    TextMarkAssign {
-        slot: u32,
-        target: MergeAuthorTarget,
-        scalars: Vec<MergeAuthorScalarRun>,
-        key: String,
-        value: MergeAuthorPlanValue,
-        affinity: TextMarkAffinity,
-    },
-    TextRetract {
-        slot: u32,
-        target: MergeAuthorTarget,
-        scalars: Vec<MergeAuthorScalarRun>,
-    },
-    TextMarkRetract {
-        slot: u32,
-        target: MergeAuthorTarget,
-        scalars: Vec<MergeAuthorScalarRun>,
-        key: String,
-        affinity: TextMarkAffinity,
-    },
-}
-
-/// `count` scalars from one insert, starting at the scalar `reference` names.
-#[derive(Debug)]
-struct MergeAuthorScalarRun {
-    reference: MergeAuthorReference,
-    count: u32,
-}
-
-#[derive(Debug)]
-enum MergeAuthorTarget {
-    Root,
-    Slot { slot: u32 },
-    External { token: MergeToken },
-}
-
-#[derive(Debug)]
-enum MergeAuthorAnchor {
-    Start,
-    End,
-    Before { reference: MergeAuthorReference },
-    After { reference: MergeAuthorReference },
-}
-
-#[derive(Debug)]
-enum MergeAuthorReference {
-    External {
-        token: MergeToken,
-    },
-    Slot {
-        slot: u32,
-        output: Option<MergeAuthorSlotOutput>,
-        scalar_offset: Option<u16>,
-    },
-    ExternalScalar {
-        selector: MergeScalarSelector,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum MergeAuthorSlotOutput {
-    Container,
-    Scalar,
-    Position,
-    Node,
-    Element,
-    Operation,
-}
-
-#[derive(Debug)]
-enum MergeAuthorPlanValue {
-    Null,
-    Boolean {
-        value: bool,
-    },
-    String {
-        value: String,
-    },
-    Integer {
-        value: String,
-    },
-    Float {
-        bits: String,
-    },
-    Bytes {
-        base64: String,
-    },
-    Container {
-        kind: ContainerKind,
-        reference: MergeAuthorReference,
-    },
-    Array {
-        items: Vec<Self>,
-    },
-    Object {
-        entries: Vec<MergeAuthorPlanObjectEntry>,
-    },
-}
-
-#[derive(Debug)]
-enum MergeAuthorProjection {
-    Null,
-    Boolean {
-        value: bool,
-    },
-    String {
-        value: String,
-    },
-    Integer {
-        value: String,
-    },
-    Float {
-        bits: String,
-    },
-    Bytes {
-        base64: String,
-    },
-    External {
-        token: MergeToken,
-    },
-    Slot {
-        slot: u32,
-        output: MergeAuthorSlotOutput,
-        scalar_offset: Option<u16>,
-    },
-    Array {
-        items: Vec<Self>,
-    },
-    Object {
-        entries: Vec<MergeAuthorProjectionObjectEntry>,
-    },
-}
-
-#[derive(Debug)]
-struct MergeAuthorProjectionObjectEntry {
-    key: String,
-    value: MergeAuthorProjection,
-}
-
-#[derive(Debug)]
-struct MergeAuthorPlanObjectEntry {
-    key: String,
-    value: MergeAuthorPlanValue,
-}
-
-enum MergeAuthorSlot {
+pub(crate) enum MergeAuthorSlot {
     Container(MergeCreatedContainer),
     Operation(MergeToken),
     Text(MergeTextInsertion),
     Placement(MergePlacement),
-}
-
-pub struct MergeAuthorExecution {
-    pub group_id: MergeToken,
-    pub result: serde_json::Value,
-    pub update: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1231,15 +566,17 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
+    /// Authors every command of `plan`; answers what each produced, in order.
     pub(crate) fn execute_plan(
         &mut self,
         plan: MergeAuthorPlan,
-    ) -> Result<serde_json::Value, StorageError> {
-        let mut slots = Vec::new();
+    ) -> Result<Vec<MergeAuthorSlot>, StorageError> {
+        let mut slots = Vec::with_capacity(plan.commands.len());
         for command in plan.commands {
-            self.execute_command(command, &mut slots)?;
+            let produced = self.execute_command(command, &slots)?;
+            slots.push(produced);
         }
-        Self::projection(&slots, plan.result)
+        Ok(slots)
     }
 
     #[expect(
@@ -1248,86 +585,55 @@ impl MergeFieldDraft {
     )]
     fn execute_command(
         &mut self,
-        command: MergeAuthorCommand,
-        slots: &mut Vec<MergeAuthorSlot>,
-    ) -> Result<(), StorageError> {
-        match command {
-            MergeAuthorCommand::ContainerCreate { slot, kind } => {
-                let value = MergeAuthorSlot::Container(self.create_container(kind)?);
-                Self::insert_slot(slots, slot, value)
+        command: Command,
+        slots: &[MergeAuthorSlot],
+    ) -> Result<MergeAuthorSlot, StorageError> {
+        let operation = match command {
+            Command::ContainerCreate { kind } => {
+                return Ok(MergeAuthorSlot::Container(
+                    self.create_container(container_kind(kind)?)?,
+                ));
             }
-            MergeAuthorCommand::CellAssign {
-                slot,
-                target,
-                value,
-            } => {
-                let target = Self::target(slots, &target)?;
-                let operation =
-                    self.cell_assign(target.as_ref(), Self::plan_value(slots, value)?)?;
-                Self::operation_slot(slots, slot, operation)
+            Command::CellAssign { target, value } => {
+                let target = Self::target(slots, target)?;
+                self.cell_assign(target.as_ref(), Self::plan_value(slots, value)?)?
             }
-            MergeAuthorCommand::CountAdd {
-                slot,
-                target,
-                delta,
-            } => {
-                let target = Self::target(slots, &target)?;
-                let operation = self.count_add(target.as_ref(), delta)?;
-                Self::operation_slot(slots, slot, operation)
+            Command::CountAdd { target, delta } => {
+                let target = Self::target(slots, target)?;
+                self.count_add(target.as_ref(), delta)?
             }
-            MergeAuthorCommand::SetAdd {
-                slot,
-                target,
-                value,
-            } => {
-                let target = Self::target(slots, &target)?;
-                let operation = self.set_add(target.as_ref(), Self::plan_value(slots, value)?)?;
-                Self::operation_slot(slots, slot, operation)
+            Command::SetAdd { target, value } => {
+                let target = Self::target(slots, target)?;
+                self.set_add(target.as_ref(), Self::plan_value(slots, value)?)?
             }
-            MergeAuthorCommand::SetRetract {
-                slot,
-                target,
-                value,
-            } => {
-                let target = Self::target(slots, &target)?;
-                let operation =
-                    self.set_retract(target.as_ref(), Self::plan_value(slots, value)?)?;
-                Self::operation_slot(slots, slot, operation)
+            Command::SetRetract { target, value } => {
+                let target = Self::target(slots, target)?;
+                self.set_retract(target.as_ref(), Self::plan_value(slots, value)?)?
             }
-            MergeAuthorCommand::MapAssign {
-                slot,
-                target,
-                key,
-                value,
-            } => {
-                let target = Self::target(slots, &target)?;
-                let operation =
-                    self.map_assign(target.as_ref(), key, Self::plan_value(slots, value)?)?;
-                Self::operation_slot(slots, slot, operation)
+            Command::MapAssign { target, key, value } => {
+                let target = Self::target(slots, target)?;
+                self.map_assign(target.as_ref(), key, Self::plan_value(slots, value)?)?
             }
-            MergeAuthorCommand::MapRetract { slot, target, key } => {
-                let target = Self::target(slots, &target)?;
-                let operation = self.map_retract(target.as_ref(), key)?;
-                Self::operation_slot(slots, slot, operation)
+            Command::MapRetract { target, key } => {
+                let target = Self::target(slots, target)?;
+                self.map_retract(target.as_ref(), key)?
             }
-            MergeAuthorCommand::TextInsert {
-                slot,
+            Command::TextInsert {
                 target,
                 anchor,
                 text,
             } => {
-                let target = Self::target(slots, &target)?;
+                let target = Self::target(slots, target)?;
                 let position = self.plan_text_position(target.as_ref(), &anchor, slots)?;
                 let inserted = self.text_insert_at(target.as_ref(), &position, text)?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Text(inserted))
+                return Ok(MergeAuthorSlot::Text(inserted));
             }
-            MergeAuthorCommand::SequenceInsert {
-                slot,
+            Command::SequenceInsert {
                 target,
                 anchor,
                 value,
             } => {
-                let target = Self::target(slots, &target)?;
+                let target = Self::target(slots, target)?;
                 let position = self.plan_position(
                     target.as_ref(),
                     None,
@@ -1340,16 +646,15 @@ impl MergeFieldDraft {
                     &position,
                     Self::plan_value(slots, value)?,
                 )?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Placement(inserted))
+                return Ok(MergeAuthorSlot::Placement(inserted));
             }
-            MergeAuthorCommand::SequenceMove {
-                slot,
+            Command::SequenceMove {
                 target,
                 element,
                 anchor,
             } => {
-                let target = Self::target(slots, &target)?;
-                let element = Self::element_reference(slots, &element)?;
+                let target = Self::target(slots, target)?;
+                let element = Self::placed(slots, element, Output::Element)?;
                 let position = self.plan_position(
                     target.as_ref(),
                     None,
@@ -1358,29 +663,22 @@ impl MergeFieldDraft {
                     PositionKind::Sequence,
                 )?;
                 let moved = self.sequence_move_at(target.as_ref(), &element, &position)?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Placement(moved))
+                return Ok(MergeAuthorSlot::Placement(moved));
             }
-            MergeAuthorCommand::SequenceRetract {
-                slot,
-                target,
-                element,
-            } => {
-                let target = Self::target(slots, &target)?;
-                let element = Self::element_reference(slots, &element)?;
-                let operation = self.sequence_retract(target.as_ref(), &element)?;
-                Self::operation_slot(slots, slot, operation)
+            Command::SequenceRetract { target, element } => {
+                let target = Self::target(slots, target)?;
+                let element = Self::placed(slots, element, Output::Element)?;
+                self.sequence_retract(target.as_ref(), &element)?
             }
-            MergeAuthorCommand::TreeInsert {
-                slot,
+            Command::TreeInsert {
                 target,
                 parent,
                 anchor,
                 value,
             } => {
-                let target = Self::target(slots, &target)?;
+                let target = Self::target(slots, target)?;
                 let parent = parent
-                    .as_ref()
-                    .map(|reference| Self::node_reference(slots, reference))
+                    .map(|reference| Self::placed(slots, reference, Output::Node))
                     .transpose()?;
                 let position = self.plan_position(
                     target.as_ref(),
@@ -1394,20 +692,18 @@ impl MergeFieldDraft {
                     &position,
                     Self::plan_value(slots, value)?,
                 )?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Placement(inserted))
+                return Ok(MergeAuthorSlot::Placement(inserted));
             }
-            MergeAuthorCommand::TreeMove {
-                slot,
+            Command::TreeMove {
                 target,
                 node,
                 parent,
                 anchor,
             } => {
-                let target = Self::target(slots, &target)?;
-                let node = Self::node_reference(slots, &node)?;
+                let target = Self::target(slots, target)?;
+                let node = Self::placed(slots, node, Output::Node)?;
                 let parent = parent
-                    .as_ref()
-                    .map(|reference| Self::node_reference(slots, reference))
+                    .map(|reference| Self::placed(slots, reference, Output::Node))
                     .transpose()?;
                 let position = self.plan_position(
                     target.as_ref(),
@@ -1417,79 +713,53 @@ impl MergeFieldDraft {
                     PositionKind::Tree,
                 )?;
                 let moved = self.tree_move_at(target.as_ref(), &node, &position)?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Placement(moved))
+                return Ok(MergeAuthorSlot::Placement(moved));
             }
-            MergeAuthorCommand::TreeRetract { slot, target, node } => {
-                let target = Self::target(slots, &target)?;
-                let node = Self::node_reference(slots, &node)?;
-                let operation = self.tree_retract(target.as_ref(), &node)?;
-                Self::operation_slot(slots, slot, operation)
+            Command::TreeRetract { target, node } => {
+                let target = Self::target(slots, target)?;
+                let node = Self::placed(slots, node, Output::Node)?;
+                self.tree_retract(target.as_ref(), &node)?
             }
-            MergeAuthorCommand::TextMarkAssign {
-                slot,
+            Command::TextMarkAssign {
                 target,
                 scalars,
                 key,
                 value,
                 affinity,
             } => {
-                let target = Self::target(slots, &target)?;
-                let scalars = self.scalar_runs(slots, &scalars)?;
-                let operation = self.text_mark_assign(
+                let target = Self::target(slots, target)?;
+                let scalars = self.scalar_runs(slots, scalars)?;
+                self.text_mark_assign(
                     target.as_ref(),
                     &scalars,
                     key,
                     Self::plan_value(slots, value)?,
-                    affinity,
-                )?;
-                Self::operation_slot(slots, slot, operation)
+                    mark_affinity(&affinity),
+                )?
             }
-            MergeAuthorCommand::TextRetract {
-                slot,
-                target,
-                scalars,
-            } => {
-                let target = Self::target(slots, &target)?;
-                let scalars = self.scalar_runs(slots, &scalars)?;
-                let operation = self.text_retract(target.as_ref(), &scalars)?;
-                Self::operation_slot(slots, slot, operation)
+            Command::TextRetract { target, scalars } => {
+                let target = Self::target(slots, target)?;
+                let scalars = self.scalar_runs(slots, scalars)?;
+                self.text_retract(target.as_ref(), &scalars)?
             }
-            MergeAuthorCommand::TextMarkRetract {
-                slot,
+            Command::TextMarkRetract {
                 target,
                 scalars,
                 key,
                 affinity,
             } => {
-                let target = Self::target(slots, &target)?;
-                let scalars = self.scalar_runs(slots, &scalars)?;
-                let operation = self.text_mark_retract(target.as_ref(), &scalars, key, affinity)?;
-                Self::operation_slot(slots, slot, operation)
+                let target = Self::target(slots, target)?;
+                let scalars = self.scalar_runs(slots, scalars)?;
+                self.text_mark_retract(target.as_ref(), &scalars, key, mark_affinity(&affinity))?
             }
-        }
+        };
+        Ok(MergeAuthorSlot::Operation(operation))
     }
 
-    fn insert_slot(
-        slots: &mut Vec<MergeAuthorSlot>,
+    pub(crate) fn slot(
+        slots: &[MergeAuthorSlot],
         slot: u32,
-        value: MergeAuthorSlot,
-    ) -> Result<(), StorageError> {
-        if usize::try_from(slot).ok() != Some(slots.len()) {
-            return Err(author_error("slots must be monotonic"));
-        }
-        slots.push(value);
-        Ok(())
-    }
-
-    fn operation_slot(
-        slots: &mut Vec<MergeAuthorSlot>,
-        slot: u32,
-        operation: MergeToken,
-    ) -> Result<(), StorageError> {
-        Self::insert_slot(slots, slot, MergeAuthorSlot::Operation(operation))
-    }
-
-    fn slot(slots: &[MergeAuthorSlot], slot: u32) -> Result<&MergeAuthorSlot, StorageError> {
+    ) -> Result<&MergeAuthorSlot, StorageError> {
         usize::try_from(slot)
             .ok()
             .and_then(|slot| slots.get(slot))
@@ -1498,12 +768,12 @@ impl MergeFieldDraft {
 
     fn target(
         slots: &[MergeAuthorSlot],
-        target: &MergeAuthorTarget,
+        target: Target,
     ) -> Result<Option<MergeToken>, StorageError> {
         match target {
-            MergeAuthorTarget::Root => Ok(None),
-            MergeAuthorTarget::Slot { slot } => Ok(Some(Self::container_slot(slots, *slot)?)),
-            MergeAuthorTarget::External { token } => Ok(Some(token.clone())),
+            Target::Root => Ok(None),
+            Target::Slot { slot } => Ok(Some(Self::container_slot(slots, slot)?)),
+            Target::External { token } => Ok(Some(merge_token(token))),
         }
     }
 
@@ -1518,22 +788,25 @@ impl MergeFieldDraft {
     fn scalar_runs(
         &self,
         slots: &[MergeAuthorSlot],
-        runs: &[MergeAuthorScalarRun],
+        runs: Vec<Run>,
     ) -> Result<Vec<MergeScalarSelector>, StorageError> {
         let leaves = || author_error("scalar run leaves its insert");
         let mut scalars = Vec::new();
         for run in runs {
-            let start = self.scalar_reference(slots, &run.reference)?;
+            let written = match &run.r#ref {
+                Reference::Scalar { slot, .. } => match Self::slot(slots, *slot)? {
+                    MergeAuthorSlot::Text(insertion) => Some(insertion.scalars.len()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let start = self.scalar_reference(slots, run.r#ref)?;
             let end = usize::from(start.scalar_offset)
                 .checked_add(usize::try_from(run.count).map_err(|_| leaves())?)
                 .filter(|end| run.count > 0 && *end <= MAX_RUN_SCALARS)
                 .ok_or_else(leaves)?;
-            if let MergeAuthorReference::Slot { slot, .. } = run.reference {
-                if let MergeAuthorSlot::Text(insertion) = Self::slot(slots, slot)? {
-                    if end > insertion.scalars.len() {
-                        return Err(leaves());
-                    }
-                }
+            if written.is_some_and(|written| end > written) {
+                return Err(leaves());
             }
             scalars.extend(
                 (start.scalar_offset..)
@@ -1550,88 +823,66 @@ impl MergeFieldDraft {
     fn scalar_reference(
         &self,
         slots: &[MergeAuthorSlot],
-        reference: &MergeAuthorReference,
+        reference: Reference,
     ) -> Result<MergeScalarSelector, StorageError> {
         match reference {
-            MergeAuthorReference::ExternalScalar { selector } => {
-                self.scalar(selector)?;
-                Ok(selector.clone())
+            Reference::ExternalScalar { operation, offset } => {
+                let selector = MergeScalarSelector {
+                    operation_id: merge_token(operation),
+                    scalar_offset: scalar_offset(offset)?,
+                };
+                self.scalar(&selector)?;
+                Ok(selector)
             }
-            MergeAuthorReference::Slot {
-                slot,
-                output,
-                scalar_offset,
-            } if *output == Some(MergeAuthorSlotOutput::Scalar) => {
-                match Self::slot(slots, *slot)? {
-                    MergeAuthorSlot::Text(insertion) => insertion
-                        .scalars
-                        .get(usize::from(scalar_offset.ok_or_else(|| {
-                            author_error("scalar slot needs an offset")
-                        })?))
-                        .cloned()
-                        .ok_or_else(|| author_error("scalar slot offset is unknown")),
-                    _ => Err(author_error("slot is not text")),
-                }
-            }
-            MergeAuthorReference::External { .. } | MergeAuthorReference::Slot { .. } => {
+            Reference::Scalar { slot, offset } => match Self::slot(slots, slot)? {
+                MergeAuthorSlot::Text(insertion) => insertion
+                    .scalars
+                    .get(usize::from(scalar_offset(offset)?))
+                    .cloned()
+                    .ok_or_else(|| author_error("scalar slot offset is unknown")),
+                _ => Err(author_error("slot is not text")),
+            },
+            Reference::External { .. } | Reference::Slot { .. } => {
                 Err(author_error("reference is not a scalar"))
             }
         }
     }
 
-    fn node_reference(
+    /// The element or node `reference` names: one a token names, or one this plan placed.
+    fn placed(
         slots: &[MergeAuthorSlot],
-        reference: &MergeAuthorReference,
+        reference: Reference,
+        output: Output,
     ) -> Result<MergeToken, StorageError> {
         match reference {
-            MergeAuthorReference::External { token } => Ok(token.clone()),
-            MergeAuthorReference::Slot { slot, output, .. }
-                if *output == Some(MergeAuthorSlotOutput::Node) =>
-            {
-                match Self::slot(slots, *slot)? {
-                    MergeAuthorSlot::Placement(placed) => Ok(placed.id.clone()),
-                    _ => Err(author_error("slot is not a placement")),
-                }
-            }
-            _ => Err(author_error("reference is not a node")),
+            Reference::External { token } => Ok(merge_token(token)),
+            Reference::Slot {
+                slot,
+                output: named,
+            } if named == output => match Self::slot(slots, slot)? {
+                MergeAuthorSlot::Placement(placed) => Ok(placed.id.clone()),
+                _ => Err(author_error("slot is not a placement")),
+            },
+            _ => Err(author_error(format!(
+                "reference is not a {}",
+                output.text()
+            ))),
         }
     }
 
-    fn element_reference(
+    fn position_reference(
         slots: &[MergeAuthorSlot],
-        reference: &MergeAuthorReference,
+        reference: &Reference,
     ) -> Result<MergeToken, StorageError> {
         match reference {
-            MergeAuthorReference::External { token } => Ok(token.clone()),
-            MergeAuthorReference::Slot { slot, output, .. }
-                if *output == Some(MergeAuthorSlotOutput::Element) =>
-            {
-                match Self::slot(slots, *slot)? {
-                    MergeAuthorSlot::Placement(placed) => Ok(placed.id.clone()),
-                    _ => Err(author_error("slot is not a placement")),
-                }
-            }
-            MergeAuthorReference::ExternalScalar { .. } => {
-                Err(author_error("reference is not an element"))
-            }
-            MergeAuthorReference::Slot { .. } => Err(author_error("reference is not an element")),
-        }
-    }
-
-    fn position_reference<'s>(
-        slots: &'s [MergeAuthorSlot],
-        reference: &'s MergeAuthorReference,
-    ) -> Result<&'s MergeToken, StorageError> {
-        match reference {
-            MergeAuthorReference::External { token } => Ok(token),
-            MergeAuthorReference::Slot { slot, output, .. }
-                if *output == Some(MergeAuthorSlotOutput::Position) =>
-            {
-                match Self::slot(slots, *slot)? {
-                    MergeAuthorSlot::Placement(placed) => Ok(&placed.position_id),
-                    _ => Err(author_error("slot is not a placement")),
-                }
-            }
+            Reference::External { token } => Ok(merge_token(token.clone())),
+            Reference::Slot {
+                slot,
+                output: Output::Position,
+            } => match Self::slot(slots, *slot)? {
+                MergeAuthorSlot::Placement(placed) => Ok(placed.position_id.clone()),
+                _ => Err(author_error("slot is not a placement")),
+            },
             _ => Err(author_error("reference is not a placement")),
         }
     }
@@ -1639,22 +890,20 @@ impl MergeFieldDraft {
     fn plan_text_position(
         &mut self,
         container: Option<&MergeToken>,
-        anchor: &MergeAuthorAnchor,
+        anchor: &Anchor,
         slots: &[MergeAuthorSlot],
     ) -> Result<MergeToken, StorageError> {
         match anchor {
-            MergeAuthorAnchor::Start => {
-                self.position_capture(container, None, 0, PositionAffinity::Left)
-            }
-            MergeAuthorAnchor::End => self.position_end(container, None, PositionKind::Text),
-            MergeAuthorAnchor::Before { reference } => self.position_relative_scalar(
+            Anchor::Start => self.position_capture(container, None, 0, PositionAffinity::Left),
+            Anchor::End => self.position_end(container, None, PositionKind::Text),
+            Anchor::Before { r#ref } => self.position_relative_scalar(
                 container,
-                &self.scalar_reference(slots, reference)?,
+                &self.scalar_reference(slots, r#ref.clone())?,
                 PositionAffinity::Right,
             ),
-            MergeAuthorAnchor::After { reference } => self.position_relative_scalar(
+            Anchor::After { r#ref } => self.position_relative_scalar(
                 container,
-                &self.scalar_reference(slots, reference)?,
+                &self.scalar_reference(slots, r#ref.clone())?,
                 PositionAffinity::Left,
             ),
         }
@@ -1664,64 +913,68 @@ impl MergeFieldDraft {
         &mut self,
         container: Option<&MergeToken>,
         parent: Option<&MergeToken>,
-        anchor: &MergeAuthorAnchor,
+        anchor: &Anchor,
         slots: &[MergeAuthorSlot],
         kind: PositionKind,
     ) -> Result<MergeToken, StorageError> {
         match anchor {
-            MergeAuthorAnchor::Start => {
-                self.position_capture(container, parent, 0, PositionAffinity::Left)
-            }
-            MergeAuthorAnchor::End => self.position_end(container, parent, kind),
-            MergeAuthorAnchor::Before { reference } => self.position_relative_id(
+            Anchor::Start => self.position_capture(container, parent, 0, PositionAffinity::Left),
+            Anchor::End => self.position_end(container, parent, kind),
+            Anchor::Before { r#ref } => self.position_relative_id(
                 container,
                 parent,
                 kind,
-                Self::position_reference(slots, reference)?,
+                &Self::position_reference(slots, r#ref)?,
                 PositionAffinity::Right,
             ),
-            MergeAuthorAnchor::After { reference } => self.position_relative_id(
+            Anchor::After { r#ref } => self.position_relative_id(
                 container,
                 parent,
                 kind,
-                Self::position_reference(slots, reference)?,
+                &Self::position_reference(slots, r#ref)?,
                 PositionAffinity::Left,
             ),
         }
     }
 
-    fn plan_value(
-        slots: &[MergeAuthorSlot],
-        value: MergeAuthorPlanValue,
-    ) -> Result<MergeValue, StorageError> {
+    fn plan_value(slots: &[MergeAuthorSlot], value: Item) -> Result<MergeValue, StorageError> {
         Ok(match value {
-            MergeAuthorPlanValue::Null => MergeValue::Null,
-            MergeAuthorPlanValue::Boolean { value } => MergeValue::Boolean { value },
-            MergeAuthorPlanValue::String { value } => MergeValue::String { value },
-            MergeAuthorPlanValue::Integer { value } => MergeValue::Integer { value },
-            MergeAuthorPlanValue::Float { bits } => MergeValue::Float { bits },
-            MergeAuthorPlanValue::Bytes { base64 } => MergeValue::Bytes { base64 },
-            MergeAuthorPlanValue::Container { kind, reference } => match reference {
-                MergeAuthorReference::Slot {
-                    slot,
-                    output: Some(MergeAuthorSlotOutput::Container),
-                    ..
-                } => MergeValue::Container {
-                    id: Self::container_slot(slots, slot)?,
-                    kind,
-                },
-                MergeAuthorReference::External { token } => {
-                    MergeValue::Container { id: token, kind }
-                }
-                _ => return Err(author_error("container value needs a container reference")),
+            Item::Null => MergeValue::Null,
+            Item::Boolean { value } => MergeValue::Boolean { value },
+            Item::String { value } => MergeValue::String { value },
+            Item::Integer { value } => MergeValue::Integer {
+                value: value.to_string(),
             },
-            MergeAuthorPlanValue::Array { items } => MergeValue::Array {
+            Item::Float { value } => MergeValue::Float {
+                bits: format!("{:016x}", float_bits(value)),
+            },
+            Item::Bytes { value } => MergeValue::Bytes {
+                base64: base64::engine::general_purpose::STANDARD.encode(value),
+            },
+            Item::Container { kind, r#ref } => {
+                let kind = container_kind(kind)?;
+                match r#ref {
+                    Reference::Slot {
+                        slot,
+                        output: Output::Container,
+                    } => MergeValue::Container {
+                        id: Self::container_slot(slots, slot)?,
+                        kind,
+                    },
+                    Reference::External { token } => MergeValue::Container {
+                        id: merge_token(token),
+                        kind,
+                    },
+                    _ => return Err(author_error("container value needs a container reference")),
+                }
+            }
+            Item::Array { items } => MergeValue::Array {
                 items: items
                     .into_iter()
                     .map(|item| Self::plan_value(slots, item))
                     .collect::<Result<_, _>>()?,
             },
-            MergeAuthorPlanValue::Object { entries } => MergeValue::Object {
+            Item::Object { entries } => MergeValue::Object {
                 entries: entries
                     .into_iter()
                     .map(|entry| {
@@ -1732,78 +985,6 @@ impl MergeFieldDraft {
                     })
                     .collect::<Result<_, StorageError>>()?,
             },
-        })
-    }
-
-    fn projection(
-        slots: &[MergeAuthorSlot],
-        projection: MergeAuthorProjection,
-    ) -> Result<serde_json::Value, StorageError> {
-        Ok(match projection {
-            MergeAuthorProjection::Null => serde_json::Value::Null,
-            MergeAuthorProjection::Boolean { value } => {
-                serde_json::json!({"type": "boolean", "value": value})
-            }
-            MergeAuthorProjection::String { value } => {
-                serde_json::json!({"type": "string", "value": value})
-            }
-            MergeAuthorProjection::Integer { value } => {
-                serde_json::json!({"type": "integer", "value": value})
-            }
-            MergeAuthorProjection::Float { bits } => {
-                serde_json::json!({"type": "float", "bits": bits})
-            }
-            MergeAuthorProjection::Bytes { base64 } => {
-                serde_json::json!({"type": "bytes", "base64": base64})
-            }
-            MergeAuthorProjection::External { token } => {
-                serde_json::to_value(token).map_err(author_error)?
-            }
-            MergeAuthorProjection::Slot {
-                slot,
-                output,
-                scalar_offset,
-            } => match (Self::slot(slots, slot)?, output) {
-                (MergeAuthorSlot::Container(value), MergeAuthorSlotOutput::Container) => {
-                    serde_json::to_value(&value.id)
-                }
-                (MergeAuthorSlot::Operation(value), MergeAuthorSlotOutput::Operation) => {
-                    serde_json::to_value(value)
-                }
-                (MergeAuthorSlot::Text(value), MergeAuthorSlotOutput::Operation) => {
-                    serde_json::to_value(&value.operation_id)
-                }
-                (MergeAuthorSlot::Text(value), MergeAuthorSlotOutput::Scalar) => {
-                    let scalar = value
-                        .scalars
-                        .get(usize::from(scalar_offset.ok_or_else(|| {
-                            author_error("scalar projection needs an offset")
-                        })?))
-                        .ok_or_else(|| author_error("scalar projection offset is unknown"))?;
-                    serde_json::to_value(scalar)
-                }
-                (
-                    MergeAuthorSlot::Placement(value),
-                    MergeAuthorSlotOutput::Element | MergeAuthorSlotOutput::Node,
-                ) => serde_json::to_value(&value.id),
-                (MergeAuthorSlot::Placement(value), MergeAuthorSlotOutput::Position) => {
-                    serde_json::to_value(&value.position_id)
-                }
-                _ => return Err(author_error("projection output does not match its slot")),
-            }
-            .map_err(author_error)?,
-            MergeAuthorProjection::Array { items } => serde_json::Value::Array(
-                items
-                    .into_iter()
-                    .map(|item| Self::projection(slots, item))
-                    .collect::<Result<_, _>>()?,
-            ),
-            MergeAuthorProjection::Object { entries } => serde_json::Value::Object(
-                entries
-                    .into_iter()
-                    .map(|entry| Ok((entry.key, Self::projection(slots, entry.value)?)))
-                    .collect::<Result<_, StorageError>>()?,
-            ),
         })
     }
 
@@ -1988,372 +1169,37 @@ fn author_error(error: impl std::fmt::Display) -> StorageError {
     StorageError::InvalidArgument(format!("merge field authoring refused: {error}"))
 }
 
-#[cfg(test)]
-mod tests {
-    use merge::protocol::MarkBoundaryAffinity;
-    use serde_json::json;
-
-    use super::*;
-
-    fn token() -> Json {
-        json!({ "bytes": "AQID", "key": "k" })
+fn merge_token(token: Token) -> MergeToken {
+    MergeToken {
+        bytes: token.bytes,
+        key: token.key,
     }
+}
 
-    fn expected_token() -> MergeToken {
-        MergeToken {
-            bytes: vec![1, 2, 3],
-            key: "k".to_owned(),
-        }
+fn container_kind(kind: Kind) -> Result<ContainerKind, StorageError> {
+    ContainerKind::decode(kind.text()).ok_or_else(|| author_error("unknown container kind"))
+}
+
+fn mark_affinity(affinity: &Affinity) -> TextMarkAffinity {
+    let boundary = |boundary: &Boundary| match boundary {
+        Boundary::Fixed => MarkBoundaryAffinity::Fixed,
+        Boundary::Expand => MarkBoundaryAffinity::Expand,
+    };
+    TextMarkAffinity {
+        start: boundary(&affinity.start),
+        end: boundary(&affinity.end),
     }
+}
 
-    fn command(value: Json) -> Result<MergeAuthorCommand, StorageError> {
-        MergeAuthorCommand::decode(value)
+/// A float's bits, every NaN the one NaN a value encodes.
+fn float_bits(value: f64) -> u64 {
+    if value.is_nan() {
+        0x7ff8_0000_0000_0000
+    } else {
+        value.to_bits()
     }
+}
 
-    /// Every command reads its own fields, and refuses a field it does not name.
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one table of every command the plan spells, each checked field by field"
-    )]
-    fn every_command_reads_its_variant_and_refuses_a_stranger_field() {
-        use MergeAuthorAnchor::{End, Start};
-        use MergeAuthorCommand as C;
-        use MergeAuthorPlanValue::Null;
-        use MergeAuthorTarget::Root;
-        let root = json!({ "type": "root" });
-        let nothing = json!({ "type": "null" });
-        let reference = json!({ "type": "slot", "slot": 0 });
-        let runs = json!([{ "ref": reference, "count": 2 }]);
-        let affinity = json!({ "start": "fixed", "end": "expand" });
-        let cases = [
-            json!({ "type": "containerCreate", "slot": 4, "kind": "map" }),
-            json!({ "type": "cellAssign", "slot": 4, "target": root, "value": nothing }),
-            json!({ "type": "countAdd", "slot": 4, "target": root, "delta": "-3" }),
-            json!({ "type": "setAdd", "slot": 4, "target": root, "value": nothing }),
-            json!({ "type": "setRetract", "slot": 4, "target": root, "value": nothing }),
-            json!({ "type": "mapAssign", "slot": 4, "target": root, "key": "k", "value": nothing }),
-            json!({ "type": "mapRetract", "slot": 4, "target": root, "key": "k" }),
-            json!({ "type": "sequenceInsert", "slot": 4, "target": root, "anchor": { "type": "start" }, "value": nothing }),
-            json!({ "type": "sequenceMove", "slot": 4, "target": root, "element": reference, "anchor": { "type": "end" } }),
-            json!({ "type": "sequenceRetract", "slot": 4, "target": root, "element": reference }),
-            json!({ "type": "treeInsert", "slot": 4, "target": root, "parent": reference, "anchor": { "type": "start" }, "value": nothing }),
-            json!({ "type": "treeMove", "slot": 4, "target": root, "node": reference, "parent": null, "anchor": { "type": "end" } }),
-            json!({ "type": "treeRetract", "slot": 4, "target": root, "node": reference }),
-            json!({ "type": "textInsert", "slot": 4, "target": root, "anchor": { "type": "start" }, "text": "ab" }),
-            json!({ "type": "textMarkAssign", "slot": 4, "target": root, "scalars": runs, "key": "bold", "value": nothing, "affinity": affinity }),
-            json!({ "type": "textRetract", "slot": 4, "target": root, "scalars": runs }),
-            json!({ "type": "textMarkRetract", "slot": 4, "target": root, "scalars": runs, "key": "bold", "affinity": affinity }),
-        ];
-        let decoded = cases
-            .iter()
-            .map(|case| command(case.clone()).unwrap())
-            .collect::<Vec<_>>();
-        let run = |runs: &[MergeAuthorScalarRun]| {
-            matches!(
-                runs,
-                [MergeAuthorScalarRun {
-                    reference: MergeAuthorReference::Slot {
-                        slot: 0,
-                        output: None,
-                        scalar_offset: None
-                    },
-                    count: 2,
-                }]
-            )
-        };
-        let fixed_expand = |affinity: &TextMarkAffinity| {
-            *affinity
-                == TextMarkAffinity {
-                    start: MarkBoundaryAffinity::Fixed,
-                    end: MarkBoundaryAffinity::Expand,
-                }
-        };
-        let slot = |reference: &MergeAuthorReference| {
-            matches!(
-                reference,
-                MergeAuthorReference::Slot {
-                    slot: 0,
-                    output: None,
-                    scalar_offset: None
-                }
-            )
-        };
-        assert!(matches!(
-            &decoded[0],
-            C::ContainerCreate {
-                slot: 4,
-                kind: ContainerKind::Map
-            }
-        ));
-        assert!(matches!(
-            &decoded[1],
-            C::CellAssign {
-                slot: 4,
-                target: Root,
-                value: Null
-            }
-        ));
-        assert!(
-            matches!(&decoded[2], C::CountAdd { slot: 4, target: Root, delta } if delta == "-3")
-        );
-        assert!(matches!(
-            &decoded[3],
-            C::SetAdd {
-                slot: 4,
-                target: Root,
-                value: Null
-            }
-        ));
-        assert!(matches!(
-            &decoded[4],
-            C::SetRetract {
-                slot: 4,
-                target: Root,
-                value: Null
-            }
-        ));
-        assert!(
-            matches!(&decoded[5], C::MapAssign { slot: 4, target: Root, key, value: Null } if key == "k")
-        );
-        assert!(matches!(&decoded[6], C::MapRetract { slot: 4, target: Root, key } if key == "k"));
-        assert!(matches!(
-            &decoded[7],
-            C::SequenceInsert {
-                slot: 4,
-                target: Root,
-                anchor: Start,
-                value: Null
-            }
-        ));
-        assert!(
-            matches!(&decoded[8], C::SequenceMove { slot: 4, target: Root, element, anchor: End } if slot(element))
-        );
-        assert!(
-            matches!(&decoded[9], C::SequenceRetract { slot: 4, target: Root, element } if slot(element))
-        );
-        assert!(
-            matches!(&decoded[10], C::TreeInsert { slot: 4, target: Root, parent: Some(parent), anchor: Start, value: Null } if slot(parent))
-        );
-        assert!(
-            matches!(&decoded[11], C::TreeMove { slot: 4, target: Root, node, parent: None, anchor: End } if slot(node))
-        );
-        assert!(
-            matches!(&decoded[12], C::TreeRetract { slot: 4, target: Root, node } if slot(node))
-        );
-        assert!(
-            matches!(&decoded[13], C::TextInsert { slot: 4, target: Root, anchor: Start, text } if text == "ab")
-        );
-        assert!(
-            matches!(&decoded[14], C::TextMarkAssign { slot: 4, target: Root, scalars, key, value: Null, affinity } if run(scalars) && key == "bold" && fixed_expand(affinity))
-        );
-        assert!(
-            matches!(&decoded[15], C::TextRetract { slot: 4, target: Root, scalars } if run(scalars))
-        );
-        assert!(
-            matches!(&decoded[16], C::TextMarkRetract { slot: 4, target: Root, scalars, key, affinity } if run(scalars) && key == "bold" && fixed_expand(affinity))
-        );
-        for case in cases {
-            let mut stranger = case.clone();
-            stranger["stranger"] = json!(1);
-            assert!(command(stranger).is_err(), "{case}");
-        }
-        assert!(command(json!({ "type": "textErase", "slot": 0, "target": root })).is_err());
-        assert!(command(json!({ "type": "cellErase", "slot": 0 })).is_err());
-        assert!(command(json!({ "type": "treeErase", "slot": 0 })).is_err());
-        assert!(command(json!([])).is_err());
-    }
-
-    #[test]
-    fn every_target_anchor_and_reference_reads_its_variant() {
-        let target = MergeAuthorTarget::decode;
-        assert!(matches!(
-            target(json!({ "type": "root" })),
-            Ok(MergeAuthorTarget::Root)
-        ));
-        assert!(matches!(
-            target(json!({ "type": "slot", "slot": 3 })),
-            Ok(MergeAuthorTarget::Slot { slot: 3 })
-        ));
-        assert!(
-            matches!(target(json!({ "type": "external", "token": token() })), Ok(MergeAuthorTarget::External { token }) if token == expected_token())
-        );
-        assert!(target(json!({ "type": "root", "slot": 3 })).is_err());
-        assert!(target(json!({ "type": "elsewhere" })).is_err());
-
-        let reference = json!({ "type": "external", "token": token() });
-        let anchor = MergeAuthorAnchor::decode;
-        assert!(matches!(
-            anchor(json!({ "type": "start" })),
-            Ok(MergeAuthorAnchor::Start)
-        ));
-        assert!(matches!(
-            anchor(json!({ "type": "end" })),
-            Ok(MergeAuthorAnchor::End)
-        ));
-        assert!(matches!(
-            anchor(json!({ "type": "before", "ref": reference })),
-            Ok(MergeAuthorAnchor::Before {
-                reference: MergeAuthorReference::External { .. }
-            })
-        ));
-        assert!(matches!(
-            anchor(json!({ "type": "after", "ref": reference })),
-            Ok(MergeAuthorAnchor::After {
-                reference: MergeAuthorReference::External { .. }
-            })
-        ));
-        assert!(anchor(json!({ "type": "start", "ref": reference })).is_err());
-        assert!(anchor(json!({ "type": "middle" })).is_err());
-
-        let read = MergeAuthorReference::decode;
-        assert!(
-            matches!(read(reference.clone()), Ok(MergeAuthorReference::External { token }) if token == expected_token())
-        );
-        assert!(matches!(
-            read(json!({ "type": "slot", "slot": 2, "output": "scalar", "scalarOffset": 5 })),
-            Ok(MergeAuthorReference::Slot {
-                slot: 2,
-                output: Some(MergeAuthorSlotOutput::Scalar),
-                scalar_offset: Some(5)
-            })
-        ));
-        assert!(matches!(
-            read(json!({ "type": "externalScalar", "selector": { "operationId": token(), "scalarOffset": 7 } })),
-            Ok(MergeAuthorReference::ExternalScalar { selector }) if selector.operation_id == expected_token() && selector.scalar_offset == 7
-        ));
-        assert!(
-            read(json!({ "type": "externalScalar", "selector": { "operationId": token() } }))
-                .is_err()
-        );
-        assert!(read(json!({ "type": "slot", "slot": 2, "other": 1 })).is_err());
-        assert!(read(json!({ "type": "nowhere" })).is_err());
-
-        for (name, output) in [
-            ("container", MergeAuthorSlotOutput::Container),
-            ("scalar", MergeAuthorSlotOutput::Scalar),
-            ("position", MergeAuthorSlotOutput::Position),
-            ("node", MergeAuthorSlotOutput::Node),
-            ("element", MergeAuthorSlotOutput::Element),
-            ("operation", MergeAuthorSlotOutput::Operation),
-        ] {
-            assert_eq!(
-                MergeAuthorSlotOutput::decode(&json!(name)).ok(),
-                Some(output)
-            );
-        }
-        assert!(MergeAuthorSlotOutput::decode(&json!("group")).is_err());
-
-        let runs = MergeAuthorScalarRun::decode(json!({ "ref": reference, "count": 3 })).unwrap();
-        assert!(matches!(
-            runs,
-            MergeAuthorScalarRun {
-                reference: MergeAuthorReference::External { .. },
-                count: 3
-            }
-        ));
-    }
-
-    #[test]
-    fn every_value_and_projection_reads_its_variant() {
-        use MergeAuthorPlanValue as V;
-        use MergeAuthorProjection as P;
-        let value = MergeAuthorPlanValue::decode;
-        let reference = json!({ "type": "slot", "slot": 1 });
-        let entry = json!({ "key": "k", "value": { "type": "null" } });
-        assert!(matches!(value(json!({ "type": "null" })), Ok(V::Null)));
-        assert!(matches!(
-            value(json!({ "type": "boolean", "value": true })),
-            Ok(V::Boolean { value: true })
-        ));
-        assert!(
-            matches!(value(json!({ "type": "string", "value": "s" })), Ok(V::String { value }) if value == "s")
-        );
-        assert!(
-            matches!(value(json!({ "type": "integer", "value": "12" })), Ok(V::Integer { value }) if value == "12")
-        );
-        assert!(
-            matches!(value(json!({ "type": "float", "bits": "ff" })), Ok(V::Float { bits }) if bits == "ff")
-        );
-        assert!(
-            matches!(value(json!({ "type": "bytes", "base64": "AQ==" })), Ok(V::Bytes { base64 }) if base64 == "AQ==")
-        );
-        assert!(matches!(
-            value(json!({ "type": "container", "kind": "text", "ref": reference })),
-            Ok(V::Container {
-                kind: ContainerKind::Text,
-                reference: MergeAuthorReference::Slot { slot: 1, .. }
-            })
-        ));
-        assert!(
-            matches!(value(json!({ "type": "array", "items": [{ "type": "null" }] })), Ok(V::Array { items }) if matches!(items[..], [V::Null]))
-        );
-        assert!(
-            matches!(value(json!({ "type": "object", "entries": [entry] })), Ok(V::Object { entries }) if entries.len() == 1 && entries[0].key == "k" && matches!(entries[0].value, V::Null))
-        );
-        assert!(value(json!({ "type": "object", "entries": [{ "key": "k", "value": { "type": "null" }, "more": 1 }] })).is_err());
-        assert!(value(json!({ "type": "null", "value": 1 })).is_err());
-        assert!(value(json!({ "type": "date" })).is_err());
-
-        let projection = MergeAuthorProjection::decode;
-        assert!(matches!(projection(json!({ "type": "null" })), Ok(P::Null)));
-        assert!(matches!(
-            projection(json!({ "type": "boolean", "value": false })),
-            Ok(P::Boolean { value: false })
-        ));
-        assert!(
-            matches!(projection(json!({ "type": "string", "value": "s" })), Ok(P::String { value }) if value == "s")
-        );
-        assert!(
-            matches!(projection(json!({ "type": "integer", "value": "12" })), Ok(P::Integer { value }) if value == "12")
-        );
-        assert!(
-            matches!(projection(json!({ "type": "float", "bits": "ff" })), Ok(P::Float { bits }) if bits == "ff")
-        );
-        assert!(
-            matches!(projection(json!({ "type": "bytes", "base64": "AQ==" })), Ok(P::Bytes { base64 }) if base64 == "AQ==")
-        );
-        assert!(
-            matches!(projection(json!({ "type": "external", "token": token() })), Ok(P::External { token }) if token == expected_token())
-        );
-        assert!(matches!(
-            projection(
-                json!({ "type": "slot", "slot": 2, "output": "position", "scalarOffset": 1 })
-            ),
-            Ok(P::Slot {
-                slot: 2,
-                output: MergeAuthorSlotOutput::Position,
-                scalar_offset: Some(1)
-            })
-        ));
-        assert!(projection(json!({ "type": "slot", "slot": 2 })).is_err());
-        assert!(
-            matches!(projection(json!({ "type": "array", "items": [{ "type": "null" }] })), Ok(P::Array { items }) if matches!(items[..], [P::Null]))
-        );
-        assert!(
-            matches!(projection(json!({ "type": "object", "entries": [entry] })), Ok(P::Object { entries }) if entries.len() == 1 && entries[0].key == "k" && matches!(entries[0].value, P::Null))
-        );
-        assert!(
-            projection(json!({ "type": "container", "kind": "text", "ref": reference })).is_err()
-        );
-        assert!(projection(json!({ "type": "null", "value": 1 })).is_err());
-    }
-
-    #[test]
-    fn a_plan_reads_its_commands_up_to_its_bound() {
-        let plan = |commands: usize| {
-            let commands = (0..commands)
-                .map(|slot| json!({ "type": "containerCreate", "slot": slot, "kind": "map" }))
-                .collect::<Vec<_>>();
-            MergeAuthorPlan::from_json(
-                &json!({ "commands": commands, "result": { "type": "null" } }).to_string(),
-            )
-        };
-        assert_eq!(
-            plan(AUTHOR_PLAN_MAX_COMMANDS).unwrap().commands.len(),
-            AUTHOR_PLAN_MAX_COMMANDS
-        );
-        assert!(plan(AUTHOR_PLAN_MAX_COMMANDS + 1).is_err());
-        assert!(MergeAuthorPlan::from_json("not json").is_err());
-    }
+fn scalar_offset(offset: u32) -> Result<u16, StorageError> {
+    u16::try_from(offset).map_err(|_| author_error("scalar offset past its insert"))
 }

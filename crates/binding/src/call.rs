@@ -557,7 +557,7 @@ pub struct MergeOp {
     pub id: String,
     pub field: String,
     pub seed: String,
-    pub plan: String,
+    pub plan: Vec<u8>,
     pub group: Vec<u8>,
 }
 
@@ -567,7 +567,7 @@ impl MergeOp {
         out.str(&self.id);
         out.str(&self.field);
         out.str(&self.seed);
-        out.str(&self.plan);
+        out.bytes(&self.plan);
         out.bytes(&self.group);
     }
 
@@ -577,7 +577,7 @@ impl MergeOp {
             id: input.str()?,
             field: input.str()?,
             seed: input.str()?,
-            plan: input.str()?,
+            plan: input.bytes()?,
             group: input.bytes()?,
         })
     }
@@ -589,7 +589,7 @@ impl MergeOp {
             id: tc.draw(gs::text().max_size(12)),
             field: tc.draw(gs::text().max_size(12)),
             seed: tc.draw(gs::text().max_size(12)),
-            plan: tc.draw(gs::text().max_size(12)),
+            plan: tc.draw(gs::binary().max_size(12)),
             group: tc.draw(gs::binary().max_size(12)),
         }
     }
@@ -600,7 +600,7 @@ pub struct MergeSeed {
     pub table: String,
     pub id: String,
     pub field: String,
-    pub plan: String,
+    pub plan: Vec<u8>,
 }
 
 impl MergeSeed {
@@ -608,7 +608,7 @@ impl MergeSeed {
         out.str(&self.table);
         out.str(&self.id);
         out.str(&self.field);
-        out.str(&self.plan);
+        out.bytes(&self.plan);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -616,7 +616,7 @@ impl MergeSeed {
             table: input.str()?,
             id: input.str()?,
             field: input.str()?,
-            plan: input.str()?,
+            plan: input.bytes()?,
         })
     }
 
@@ -626,7 +626,7 @@ impl MergeSeed {
             table: tc.draw(gs::text().max_size(12)),
             id: tc.draw(gs::text().max_size(12)),
             field: tc.draw(gs::text().max_size(12)),
-            plan: tc.draw(gs::text().max_size(12)),
+            plan: tc.draw(gs::binary().max_size(12)),
         }
     }
 }

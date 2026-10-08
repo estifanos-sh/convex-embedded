@@ -407,7 +407,7 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
                 // needs a real pending edit.
                 intent: storage::MergeRepositoryIntentKind::Operation(
                     storage::MergeOperation::Plan {
- plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"z"}],"result":{"type":"null"}}"#.to_owned(),
+ plan: storage::testkit::plan(r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"z"}],"result":{"type":"null"}}"#).expect("plan"),
  group: None,
  },
                 ),
@@ -611,7 +611,7 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
                 kind: storage::MergeFieldKind::Text,
                 intent: storage::MergeRepositoryIntentKind::Operation(
                     storage::MergeOperation::Plan {
- plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"end"},"text":"!"}],"result":{"type":"null"}}"#.to_owned(),
+ plan: storage::testkit::plan(r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"end"},"text":"!"}],"result":{"type":"null"}}"#).expect("plan"),
  group: None,
  },
                 ),

@@ -1,7 +1,7 @@
 import type { Addon } from "../storage/native";
 import { EmbeddedInvariantError } from "../lib/error";
-import { Reader } from "../storage/reader";
-import { Writer } from "../storage/writer";
+import { Reader } from "../lib/reader";
+import { Writer } from "../lib/writer";
 import type { WasmInstance } from "./instance";
 
 const encoder = new TextEncoder();

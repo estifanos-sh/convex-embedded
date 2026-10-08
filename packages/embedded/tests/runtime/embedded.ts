@@ -1,4 +1,5 @@
-import { Value, commitTsPlaceholder } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
+import { Value } from "../../src/runtime/value";
 import { Folded, type HeldScope } from "../testkit/scope";
 import { Failure } from "../../src/runtime/failure";
 import { nextUpdate, reported, settled, temporaryPath as tmp, until } from "../testkit/runtime";

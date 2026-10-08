@@ -82,7 +82,7 @@ fn edit(row: &str, field: &str, commands: &Value) -> MergeOp {
         row,
         field,
         MergeOperation::Plan {
-            plan: plan(commands),
+            plan: storage::testkit::plan(&plan(commands)).expect("plan"),
             group: None,
         },
     )
@@ -241,7 +241,7 @@ fn bound(field: &str, commands: &Value, group: Vec<u8>) -> MergeOp {
         "n1",
         field,
         MergeOperation::Plan {
-            plan: plan(commands),
+            plan: storage::testkit::plan(&plan(commands)).expect("plan"),
             group: Some(group),
         },
     )
@@ -325,7 +325,7 @@ fn a_preview_of_a_writer_bound_plan_authors_as_that_group() {
         "n1",
         "body",
         MergeOperation::Plan {
-            plan: plan(&insert("!")),
+            plan: storage::testkit::plan(&plan(&insert("!"))).expect("plan"),
             group: Some(writer.group),
         },
     );
@@ -351,7 +351,7 @@ fn a_preview_of_a_writer_bound_plan_authors_as_that_group() {
                 "n1",
                 "body",
                 MergeOperation::Plan {
-                    plan: plan(&insert("!")),
+                    plan: storage::testkit::plan(&plan(&insert("!"))).expect("plan"),
                     group,
                 },
             )],

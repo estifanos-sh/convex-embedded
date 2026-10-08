@@ -186,7 +186,7 @@ test("a hosted edit at the change bound fits a transaction", async () => {
     await editor.assign({ key: "k", value: 1 });
     return await ctx.runMutation(api.protocol.edit, {
       ...request,
-      plan: editor.plan(),
+      plan: editor.plan().slice().buffer,
       group: writer.group,
     });
   });

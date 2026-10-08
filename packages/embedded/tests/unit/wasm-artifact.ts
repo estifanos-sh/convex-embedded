@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { WasmArtifact } from "../../src/browser/artifact";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
-import { Writer } from "../../src/storage/writer";
+import { Writer } from "../../src/lib/writer";
 
 const source = {
   wasm: new URL("https://artifact.test/index.wasm"),

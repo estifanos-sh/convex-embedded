@@ -297,14 +297,14 @@ fn a_reopened_text_hydrates_linearly_in_its_marks_as_it_scales() {
                 let from = (mark * 7) % (400 - span);
                 let first = locate(&fixture.store, &at, from);
                 let operation = MergeOperation::Plan {
-                    plan: json!({"commands": [{
+                    plan: storage::testkit::plan(&json!({"commands": [{
                         "type": "textMarkAssign", "slot": 0, "target": {"type": "root"},
                         "scalars": [{"ref": {"type": "externalScalar", "selector": first}, "count": span}],
                         "key": if mark % 2 == 0 { "bold" } else { "italic" },
                         "value": {"type": "boolean", "value": true},
                         "affinity": {"start": "fixed", "end": "fixed"},
                     }], "result": {"type": "null"}})
-                    .to_string(),
+                    .to_string()).expect("plan"),
                     group: None,
                 };
                 fixture.commit("n0", "t0", operation, &CommitOptions::default());

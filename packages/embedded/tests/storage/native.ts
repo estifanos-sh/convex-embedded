@@ -2,7 +2,7 @@ import * as hegel from "@hegeldev/hegel";
 import { canonicalJson } from "../../src/lib/hash";
 import type { FieldValue } from "../../src/merge/binding";
 import { Plan } from "../../src/merge/plan";
-import { commitTsPlaceholder } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
 
 import { temporaryPath as tmp } from "../testkit/runtime";
 
@@ -1310,7 +1310,7 @@ describe("a commit that is refused authors nothing", () => {
   const assigned = (name: string) => {
     const plan = new Plan<"map", FieldValue<unknown>>("map");
     plan.group.map.assign({ target: plan.group.root, key: name, value: name });
-    return JSON.stringify(plan.commands(null));
+    return plan.encode();
   };
 
   test("the field's next group still authors and applies", async () => {

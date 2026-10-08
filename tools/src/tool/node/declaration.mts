@@ -4,4 +4,7 @@ import { pathToFileURL } from "node:url";
 const declaration = pathToFileURL(process.argv[2]);
 const { WIRE_DECLARATION } = await import(declaration.href);
 const { BINDING_DECLARATION } = await import(new URL("./binding.ts", declaration).href);
-process.stdout.write(JSON.stringify({ ...WIRE_DECLARATION, binding: BINDING_DECLARATION }));
+const { PLAN_DECLARATION } = await import(new URL("./plan.ts", declaration).href);
+process.stdout.write(
+  JSON.stringify({ ...WIRE_DECLARATION, binding: BINDING_DECLARATION, plan: PLAN_DECLARATION }),
+);

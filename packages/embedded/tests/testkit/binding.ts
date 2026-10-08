@@ -3,7 +3,7 @@ import * as gs from "@hegeldev/hegel/generators";
 import type { TestCase } from "@hegeldev/hegel";
 import type { Value as ConvexValue } from "convex/values";
 
-import { commitTsPlaceholder } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
 import type {
   FieldRef,
   Scalar,
@@ -290,7 +290,7 @@ export function drawMergeOp(tc: TestCase): MergeOp {
   const $id = tc.draw(TEXT);
   const $field = tc.draw(TEXT);
   const $seed = tc.draw(TEXT);
-  const $plan = tc.draw(TEXT);
+  const $plan = Uint8Array.from(tc.draw(BYTES));
   const $group = Uint8Array.from(tc.draw(BYTES));
   const result: MergeOp = {
     table: $table,
@@ -306,7 +306,7 @@ export function drawMergeSeed(tc: TestCase): MergeSeed {
   const $table = tc.draw(TEXT);
   const $id = tc.draw(TEXT);
   const $field = tc.draw(TEXT);
-  const $plan = tc.draw(TEXT);
+  const $plan = Uint8Array.from(tc.draw(BYTES));
   const result: MergeSeed = { table: $table, id: $id, field: $field, plan: $plan };
   return result;
 }

@@ -1,6 +1,7 @@
 import { canonicalJson, hashValue } from "../../src/lib/hash";
 import { Pointer } from "../../src/lib/pointer";
-import { commitTsPlaceholder, Value } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
+import { Value } from "../../src/runtime/value";
 
 const MAX_INT64 = (1n << 63n) - 1n;
 import { describe, expect, test } from "vitest";

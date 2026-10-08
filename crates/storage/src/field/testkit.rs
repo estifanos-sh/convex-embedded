@@ -235,7 +235,7 @@ pub fn read_request(json: &str) -> Result<super::MergeRead, StorageError> {
         (ContainerKind::Tree, "list") => MergeReadMethod::TreeList {
             parent: args
                 .optional("parentNodeId")
-                .map(|parent| super::MergeToken::decode(parent, read_refused))
+                .map(|parent| Fields::merge_token(parent, read_refused))
                 .transpose()?,
             pagination: pagination(&mut args)?,
         },

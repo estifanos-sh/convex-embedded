@@ -761,7 +761,7 @@ fn a_field_that_gained_merge_status_locates_its_seed_and_an_edit_anchors_on_it()
                     field: "title".to_owned(),
                     seed: None,
                     operation: storage::MergeOperation::Plan {
-                        plan: serde_json::json!({
+                        plan: storage::testkit::plan(&serde_json::json!({
                             "commands": [{
                                 "type": "textInsert", "slot": 0, "target": {"type": "root"},
                                 "anchor": {"type": "after", "ref": {"type": "externalScalar", "selector": selector}},
@@ -769,7 +769,7 @@ fn a_field_that_gained_merge_status_locates_its_seed_and_an_edit_anchors_on_it()
                             }],
                             "result": {"type": "null"},
                         })
-                        .to_string(),
+                        .to_string()).expect("plan"),
                         group: None,
                     },
                 }],

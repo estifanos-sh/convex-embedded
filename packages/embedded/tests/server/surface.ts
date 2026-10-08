@@ -1,5 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
-import { commitTsPlaceholder } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
 import * as gs from "@hegeldev/hegel/generators";
 import { FieldEngine } from "../../src/component/merge/engine";
 import {

@@ -17,8 +17,8 @@ import { deserializeError, serializeError } from "../../src/browser/protocol";
 import { TOKEN_CODES } from "../../src/merge/refusal";
 import { Failure } from "../../src/runtime/failure";
 import { connectionError } from "../../src/runtime/connection";
-import { Reader } from "../../src/storage/reader";
-import { Writer } from "../../src/storage/writer";
+import { Reader } from "../../src/lib/reader";
+import { Writer } from "../../src/lib/writer";
 
 test("preserves typed embedded codes across the browser worker boundary", () => {
   const source = new EmbeddedError(

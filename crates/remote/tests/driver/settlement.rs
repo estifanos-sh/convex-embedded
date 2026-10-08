@@ -498,7 +498,7 @@ impl History {
             }
         } else {
             storage::MergeOperation::Plan {
-                plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"x"}],"result":{"type":"null"}}"#.to_owned(),
+                plan: storage::testkit::plan(r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"x"}],"result":{"type":"null"}}"#).expect("plan"),
                 group: None,
             }
         };

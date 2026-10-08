@@ -192,7 +192,7 @@ export class Staged {
   }
 
   /** The plan an inserted row's document seeds itself with, or none once it holds nothing. */
-  seed(table: string, id: string, field: string, plan: string | undefined): void {
+  seed(table: string, id: string, field: string, plan: Uint8Array | undefined): void {
     const key = `${rowKey(table, id)}\u0000${field}`;
     const previous = this.seeds.get(key);
     if (plan === undefined) this.seeds.delete(key);

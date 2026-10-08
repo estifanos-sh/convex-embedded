@@ -301,14 +301,14 @@ fn a_pulled_group_costs_its_place_beside_any_marks_as_it_scales() {
                 exchange.commit(
                     "t0",
                     MergeOperation::Plan {
-                        plan: json!({"commands": [{
+                        plan: storage::testkit::plan(&json!({"commands": [{
                             "type": "textMarkAssign", "slot": 0, "target": {"type": "root"},
                             "scalars": [{"ref": {"type": "externalScalar", "selector": first}, "count": span}],
                             "key": if mark % 2 == 0 { "bold" } else { "italic" },
                             "value": {"type": "boolean", "value": true},
                             "affinity": {"start": "fixed", "end": "fixed"},
                         }], "result": {"type": "null"}})
-                        .to_string(),
+                        .to_string()).expect("plan"),
                         group: None,
                     },
                 );
@@ -433,14 +433,14 @@ fn a_pulled_group_costs_the_marks_over_its_chunk_linearly_as_it_scales() {
                 exchange.commit(
                     "t0",
                     MergeOperation::Plan {
-                        plan: json!({"commands": [{
+                        plan: storage::testkit::plan(&json!({"commands": [{
                             "type": "textMarkAssign", "slot": 0, "target": {"type": "root"},
                             "scalars": [{"ref": {"type": "externalScalar", "selector": first}, "count": span}],
                             "key": if mark % 2 == 0 { "bold" } else { "italic" },
                             "value": {"type": "boolean", "value": true},
                             "affinity": {"start": "fixed", "end": "fixed"},
                         }], "result": {"type": "null"}})
-                        .to_string(),
+                        .to_string()).expect("plan"),
                         group: None,
                     },
                 );

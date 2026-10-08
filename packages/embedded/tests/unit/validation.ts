@@ -1,6 +1,7 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { commitTsPlaceholder, Value } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
+import { Value } from "../../src/runtime/value";
 import { compareValues, v, type Validator } from "convex/values";
 import { describe, expect, test } from "vitest";
 

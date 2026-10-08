@@ -1,4 +1,3 @@
-import { unbase64 } from "../../lib/base64";
 import { ConvexError } from "convex/values";
 
 import { hostedError, tokenRefused } from "../../lib/error";
@@ -6,11 +5,20 @@ import { record } from "../../lib/record";
 import { ROOT, decodeScalarText, operationText, type Frame } from "../../merge/frame";
 import { operationAdmits } from "./engine";
 import { compareBytes, concat } from "../../merge/identity";
+import {
+  decodeCommands,
+  type Affinity,
+  type Anchor,
+  type Command,
+  type Item,
+  type Reference,
+  type Run,
+  type Target,
+  type Token as PlanToken,
+} from "../../merge/commands";
 import { CONTAINER_KINDS, type AuthoredOperation, type ContainerKind } from "../../merge/operation";
 import { Token, type Scope, type TokenKind } from "../../merge/token";
 import type { MergeValue } from "../../merge/value";
-
-type Wire = Record<string, unknown>;
 
 /** What a slot of the plan produced: a container, a text write, or a placement. */
 type Produced =
@@ -60,7 +68,7 @@ export class Edit {
    * Nothing is taken from the frame but its identity and its field. A replay's plan names every
    * anchor it places after, read from the cut its group stands on, so compiling it reads no order.
    */
-  static async verify(plan: string, frame: Frame, root: ContainerKind): Promise<boolean> {
+  static async verify(plan: Uint8Array, frame: Frame, root: ContainerKind): Promise<boolean> {
     const unread = () =>
       Promise.reject(hostedError("EMBEDDED_INVARIANT", "A replay's plan reads no order."));
     let compiled: AuthoredOperation[];
@@ -89,61 +97,62 @@ export class Edit {
 
   /** The operations `plan` authors as the group `group`, its root a `root`, in `scope`. */
   static async compile(
-    plan: string,
+    plan: Uint8Array,
     group: Uint8Array,
     root: ContainerKind,
     scope: Scope,
     anchors: Anchors,
   ): Promise<AuthoredOperation[]> {
     const edit = new Edit(group, root, scope, anchors);
-    await edit.#run(plan);
+    for (const command of decodeCommands(plan).commands) await edit.#command(command);
     return edit.#operations;
   }
 
-  async #run(plan: string): Promise<void> {
-    const parsed = record(JSON.parse(plan));
-    const commands = parsed?.commands;
-    if (!Array.isArray(commands)) throw invalid("An edit's plan holds its commands.");
-    for (const command of commands) await this.#command(record(command) ?? {});
-  }
-
-  async #command(command: Wire): Promise<void> {
+  async #command(command: Command): Promise<void> {
     switch (command.type) {
       case "containerCreate": {
-        const kind = CONTAINER_KINDS.find((known) => known === command.kind);
-        if (kind === undefined) throw invalid("A created container names its kind.");
-        const id = this.#push({ type: "containerCreate", kind: CONTAINER_KINDS.indexOf(kind) });
-        this.#slots.push({ type: "container", id, kind });
+        const id = this.#push({
+          type: "containerCreate",
+          kind: CONTAINER_KINDS.indexOf(command.kind),
+        });
+        this.#slots.push({ type: "container", id, kind: command.kind });
         this.#ends.set(key(id, null), null);
         return;
       }
       case "cellAssign":
+        this.#operate({
+          type: "cellAssign",
+          address: this.#target(command.target, "cell"),
+          value: this.#value(command.value),
+        });
+        return;
       case "mapAssign": {
-        const cell = command.type === "cellAssign";
-        const address = this.#target(command.target, cell ? "cell" : "map");
-        const value = this.#value(command.value);
-        this.#operate(
-          cell
-            ? { type: "cellAssign", address, value }
-            : { type: "mapAssign", address, key: encoder.encode(this.#text(command.key)), value },
-        );
+        const address = this.#target(command.target, "map");
+        this.#operate({
+          type: "mapAssign",
+          address,
+          key: encoder.encode(command.key),
+          value: this.#value(command.value),
+        });
         return;
       }
       case "mapRetract":
         this.#operate({
           type: "mapRetract",
           address: this.#target(command.target, "map"),
-          key: encoder.encode(this.#text(command.key)),
+          key: encoder.encode(command.key),
         });
         return;
-      case "countAdd":
-        if (typeof command.delta !== "string") throw invalid("A count delta is an integer.");
-        this.#operate({
-          type: "countAdd",
-          address: this.#target(command.target, "count"),
-          delta: BigInt(command.delta),
-        });
+      case "countAdd": {
+        let delta: bigint;
+        try {
+          delta = BigInt(command.delta);
+        } catch {
+          throw invalid("A count delta is an integer.");
+        }
+        this.#operate({ type: "countAdd", address: this.#target(command.target, "count"), delta });
         return;
+      }
       case "setAdd":
       case "setRetract":
         this.#operate({
@@ -153,8 +162,7 @@ export class Edit {
         });
         return;
       case "textInsert": {
-        if (typeof command.text !== "string" || command.text.length === 0)
-          throw invalid("Text insertion is empty.");
+        if (command.text.length === 0) throw invalid("Text insertion is empty.");
         const address = this.#target(command.target, "text");
         const at = key(address, null);
         const after = await this.#anchor(at, address, command.anchor, "text");
@@ -199,7 +207,7 @@ export class Edit {
         return;
       case "treeInsert": {
         const address = this.#target(command.target, "tree");
-        const parent = command.parent === null ? null : this.#ref(command.parent, "node");
+        const parent = command.parent === undefined ? null : this.#ref(command.parent, "node");
         const at = key(address, parent);
         const after = await this.#anchor(at, address, command.anchor, "tree");
         const id = this.#push({
@@ -221,25 +229,24 @@ export class Edit {
         });
         return;
       case "textMarkAssign":
-      case "textMarkRetract": {
-        const address = this.#target(command.target, "text");
-        const scalarIds = this.#runs(command.scalars).sort(compareBytes);
-        const markKey = encoder.encode(this.#text(command.key));
-        const affinity = bits(record(command.affinity));
-        this.#operate(
-          command.type === "textMarkAssign"
-            ? {
-                type: "textMarkAssign",
-                address,
-                scalarIds,
-                key: markKey,
-                value: this.#value(command.value),
-                affinity,
-              }
-            : { type: "textMarkRetract", address, scalarIds, key: markKey, affinity },
-        );
+        this.#operate({
+          type: "textMarkAssign",
+          address: this.#target(command.target, "text"),
+          scalarIds: this.#runs(command.scalars).sort(compareBytes),
+          key: encoder.encode(command.key),
+          value: this.#value(command.value),
+          affinity: bits(command.affinity),
+        });
         return;
-      }
+      case "textMarkRetract":
+        this.#operate({
+          type: "textMarkRetract",
+          address: this.#target(command.target, "text"),
+          scalarIds: this.#runs(command.scalars).sort(compareBytes),
+          key: encoder.encode(command.key),
+          affinity: bits(command.affinity),
+        });
+        return;
       case "sequenceMove": {
         const address = this.#target(command.target, "sequence");
         const at = key(address, null);
@@ -256,7 +263,7 @@ export class Edit {
       }
       case "treeMove": {
         const address = this.#target(command.target, "tree");
-        const parent = command.parent === null ? null : this.#ref(command.parent, "node");
+        const parent = command.parent === undefined ? null : this.#ref(command.parent, "node");
         const at = key(address, parent);
         const after = await this.#anchor(at, address, command.anchor, "tree");
         const id = this.#push({
@@ -268,10 +275,7 @@ export class Edit {
         });
         this.#slots.push({ type: "placement", id });
         this.#placed(at, after, id);
-        return;
       }
-      default:
-        throw invalid(`An edit's plan names no command ${String(command.type)}.`);
     }
   }
 
@@ -287,18 +291,15 @@ export class Edit {
     this.#slots.push({ type: "operation" });
   }
 
-  #slot(wire: Wire | undefined): Produced {
-    const slot = wire?.slot;
-    const produced = typeof slot === "number" ? this.#slots[slot] : undefined;
-    if (wire?.type !== "slot" || produced === undefined)
-      throw invalid("A plan reference names an earlier command.");
+  #slot(slot: number): Produced {
+    const produced = this.#slots[slot];
+    if (produced === undefined) throw invalid("A plan reference names an earlier command.");
     return produced;
   }
 
   /** An identity token the plan names: of `kind`, in the field this edit writes. */
-  #token(wire: unknown, kind: TokenKind): Uint8Array {
-    const token = record(wire);
-    const named = Token.decode({ bytes: this.#bytes(token?.bytes), key: this.#text(token?.key) });
+  #token(token: PlanToken, kind: TokenKind): Uint8Array {
+    const named = Token.decode({ bytes: token.bytes.slice().buffer, key: token.key });
     if (named === undefined)
       throw tokenRefused("unknownIdentity", "An edit names a forged identity.");
     this.#scoped(named.scope);
@@ -313,68 +314,55 @@ export class Edit {
   }
 
   /** The container a command addresses: `null` for the root. */
-  #target(wire: unknown, kind: ContainerKind): Uint8Array | null {
-    const target = record(wire);
-    if (target?.type === "root") {
+  #target(target: Target, kind: ContainerKind): Uint8Array | null {
+    if (target.type === "root") {
       if (this.root !== kind) throw invalid(`The root is a ${this.root}, not a ${kind}.`);
       return null;
     }
-    if (target?.type === "external") return this.#token(target.token, "container");
-    const produced = this.#slot(target);
+    if (target.type === "external") return this.#token(target.token, "container");
+    const produced = this.#slot(target.slot);
     if (produced.type !== "container" || produced.kind !== kind)
       throw invalid(`A plan reference is not a ${kind} container.`);
     return produced.id;
   }
 
   /** An element or node the plan names: one it placed, or one a token names. */
-  #ref(wire: unknown, kind: "element" | "node"): Uint8Array {
-    const ref = record(wire);
-    if (ref?.type === "external") return this.#token(ref.token, kind);
-    const produced = this.#slot(ref);
-    if (produced.type !== "placement") throw invalid(`A plan reference is not a ${kind}.`);
+  #ref(ref: Reference, kind: "element" | "node"): Uint8Array {
+    if (ref.type === "external") return this.#token(ref.token, kind);
+    const produced = ref.type === "slot" ? this.#slot(ref.slot) : undefined;
+    if (produced?.type !== "placement") throw invalid(`A plan reference is not a ${kind}.`);
     return produced.id;
   }
 
   /** A text selection's scalars: runs of writes this plan made, or of writes a token names. */
-  #runs(wire: unknown): Uint8Array[] {
-    if (!Array.isArray(wire) || wire.length === 0) throw invalid("A text selection is empty.");
-    return wire.flatMap((entry) => {
-      const run = record(entry);
-      const count = run?.count;
-      if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1)
-        throw invalid("A scalar run counts its scalars.");
-      const first = this.#scalar(run?.ref);
+  #runs(runs: readonly Run[]): Uint8Array[] {
+    if (runs.length === 0) throw invalid("A text selection is empty.");
+    return runs.flatMap((run) => {
+      if (run.count < 1) throw invalid("A scalar run counts its scalars.");
+      const first = this.#scalar(run.ref);
       const offset = offsetOf(first);
-      return Array.from({ length: count }, (_, at) => scalar(first, offset + at));
+      return Array.from({ length: run.count }, (_, at) => scalar(first, offset + at));
     });
   }
 
   /** One scalar the plan names: of a write it made, or of one a token names. */
-  #scalar(wire: unknown): Uint8Array {
-    const ref = record(wire);
-    const selector = ref?.type === "externalScalar" ? record(ref.selector) : ref;
-    const offset = selector?.scalarOffset;
-    if (
-      typeof offset !== "number" ||
-      !Number.isSafeInteger(offset) ||
-      offset < 0 ||
-      offset > 65_535
-    )
-      throw invalid("A scalar selector names its offset.");
-    if (ref?.type === "externalScalar")
-      return scalar(this.#token(selector?.operationId, "operation"), offset);
-    const produced = this.#slot(ref);
-    if (produced.type !== "text" || offset >= produced.scalars)
+  #scalar(ref: Reference): Uint8Array {
+    if (ref.type !== "scalar" && ref.type !== "externalScalar")
       throw invalid("A text anchor is a scalar a write holds.");
-    return scalar(produced.id, offset);
+    if (ref.offset > 65_535) throw invalid("A scalar selector names its offset.");
+    if (ref.type === "externalScalar")
+      return scalar(this.#token(ref.operation, "operation"), ref.offset);
+    const produced = this.#slot(ref.slot);
+    if (produced.type !== "text" || ref.offset >= produced.scalars)
+      throw invalid("A text anchor is a scalar a write holds.");
+    return scalar(produced.id, ref.offset);
   }
 
   /** A placement an anchor names: one this plan made, or one a position token names. */
-  #placement(wire: unknown): Uint8Array {
-    const ref = record(wire);
-    if (ref?.type === "external") return this.#token(ref.token, "position");
-    const produced = this.#slot(ref);
-    if (produced.type !== "placement") throw invalid("A placement anchor is a placement.");
+  #placement(ref: Reference): Uint8Array {
+    if (ref.type === "external") return this.#token(ref.token, "position");
+    const produced = ref.type === "slot" ? this.#slot(ref.slot) : undefined;
+    if (produced?.type !== "placement") throw invalid("A placement anchor is a placement.");
     return produced.id;
   }
 
@@ -385,17 +373,15 @@ export class Edit {
   async #anchor(
     at: string,
     address: Uint8Array | null,
-    wire: unknown,
+    anchor: Anchor,
     family: Family,
   ): Promise<Uint8Array | null> {
-    const anchor = record(wire);
     const container = address === null ? ROOT : operationText(address);
-    if (anchor?.type === "start") return null;
-    if (anchor?.type === "end") return await this.#end(at, container, family);
+    if (anchor.type === "start") return null;
+    if (anchor.type === "end") return await this.#end(at, container, family);
     const text = family === "text";
-    const named = text ? this.#scalar(anchor?.ref) : this.#placement(anchor?.ref);
-    if (anchor?.type === "after") return named;
-    if (anchor?.type !== "before") throw invalid("An anchor is start, end, before or after.");
+    const named = text ? this.#scalar(anchor.ref) : this.#placement(anchor.ref);
+    if (anchor.type === "after") return named;
     if (family === "tree") throw unsupported("an insertion before a tree node");
     if (compareBytes(named.subarray(0, 24), this.group) === 0) {
       if (text && offsetOf(named) > 0) return scalar(named, offsetOf(named) - 1);
@@ -439,62 +425,40 @@ export class Edit {
       this.#ends.set(at, last);
   }
 
-  #text(value: unknown): string {
-    if (typeof value !== "string") throw invalid("A key is a string.");
-    return value;
-  }
-
-  #bytes(value: unknown): ArrayBuffer {
-    if (typeof value === "string") return unbase64(value).buffer;
-    if (Array.isArray(value) && value.every((byte) => typeof byte === "number"))
-      return Uint8Array.from(value).buffer;
-    throw invalid("An identity's bytes are bytes.");
-  }
-
-  #value(wire: unknown): MergeValue {
-    const value = record(wire);
-    switch (value?.type) {
+  #value(item: Item): MergeValue {
+    switch (item.type) {
       case "null":
         return { kind: "null" };
       case "boolean":
-        if (typeof value.value !== "boolean") break;
-        return { kind: "boolean", value: value.value };
+        return { kind: "boolean", value: item.value };
       case "string":
-        if (typeof value.value !== "string") break;
-        return { kind: "string", value: value.value };
+        return { kind: "string", value: item.value };
       case "integer":
-        if (typeof value.value !== "string") break;
-        return { kind: "bigint", value: BigInt(value.value) };
+        return { kind: "bigint", value: item.value };
       case "float":
-        if (typeof value.bits !== "string") break;
-        return { kind: "number", bits: BigInt(`0x${value.bits}`) };
+        return { kind: "number", bits: floatBits(item.value) };
       case "bytes":
-        if (typeof value.base64 !== "string") break;
-        return { kind: "bytes", value: unbase64(value.base64) };
+        return { kind: "bytes", value: item.value };
       case "array":
-        if (!Array.isArray(value.items)) break;
-        return { kind: "array", items: value.items.map((item) => this.#value(item)) };
+        return { kind: "array", items: item.items.map((entry) => this.#value(entry)) };
       case "object": {
-        if (!Array.isArray(value.entries)) break;
-        const entries = value.entries.map((entry) => {
-          const fields = record(entry) ?? {};
-          return { key: this.#text(fields.key), value: this.#value(fields.value) };
-        });
+        const entries = item.entries.map((entry) => ({
+          key: entry.key,
+          value: this.#value(entry.value),
+        }));
         entries.sort((left, right) =>
           compareBytes(encoder.encode(left.key), encoder.encode(right.key)),
         );
         return { kind: "object", entries };
       }
       case "container": {
-        const ref = record(value.ref);
-        if (ref?.type === "external")
-          return { kind: "container", operationId: this.#token(ref.token, "container") };
-        const produced = this.#slot(ref);
-        if (produced.type !== "container") break;
+        if (item.ref.type === "external")
+          return { kind: "container", operationId: this.#token(item.ref.token, "container") };
+        const produced = item.ref.type === "slot" ? this.#slot(item.ref.slot) : undefined;
+        if (produced?.type !== "container") throw invalid("An edit's value is not a plan value.");
         return { kind: "container", operationId: produced.id };
       }
     }
-    throw invalid("An edit's value is not a plan value.");
   }
 }
 
@@ -529,10 +493,14 @@ function invalid(message: string) {
 }
 
 /** A mark's boundary affinity as its operation encodes it: start in the high bit, end in the low. */
-function bits(affinity: Wire | undefined): number {
-  const start = affinity?.["start"];
-  const end = affinity?.["end"];
-  if ((start !== "fixed" && start !== "expand") || (end !== "fixed" && end !== "expand"))
-    throw invalid("A mark names each boundary's affinity.");
-  return (start === "expand" ? 0b10 : 0) | (end === "expand" ? 0b01 : 0);
+function bits(affinity: Affinity): number {
+  return (affinity.start === "expand" ? 0b10 : 0) | (affinity.end === "expand" ? 0b01 : 0);
+}
+
+/** A float's bits, every NaN the one NaN a value encodes. */
+function floatBits(value: number): bigint {
+  if (Number.isNaN(value)) return 0x7ff8000000000000n;
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  return view.getBigUint64(0);
 }

@@ -655,7 +655,7 @@ fn commit_ts_ordinals(flags: impl Iterator<Item = Option<bool>>) -> Vec<usize> {
 pub struct MergeSeed {
     pub row: RowKey,
     pub field: String,
-    pub plan: String,
+    pub plan: Vec<u8>,
 }
 
 impl<'de> Deserialize<'de> for MergeSeed {
@@ -668,7 +668,7 @@ impl<'de> Deserialize<'de> for MergeSeed {
             table: String,
             id: String,
             field: String,
-            plan: String,
+            plan: Vec<u8>,
         }
         let wire = Wire::deserialize(deserializer)?;
         Ok(Self {
@@ -705,7 +705,7 @@ impl<'de> Deserialize<'de> for MergeOp {
             seed_json: Option<String>,
             kind: String,
             update: Option<Vec<u8>>,
-            plan: Option<String>,
+            plan: Option<Vec<u8>>,
             group: Option<Vec<u8>>,
         }
 
@@ -746,7 +746,7 @@ pub enum MergeOperation {
     /// The edits a mutation made to the field, as a plan the commit authors into one group under
     /// the field's writer: the group `group` names, when the mutation named its identities.
     Plan {
-        plan: String,
+        plan: Vec<u8>,
         group: Option<Vec<u8>>,
     },
 }

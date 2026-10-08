@@ -1,6 +1,6 @@
 import { CommitTsPlaceholder } from "convex/values";
 
-import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "./error";
 import { Tag } from "./tag";
 
 const encoder = new TextEncoder();

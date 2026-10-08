@@ -1,3 +1,4 @@
+import { encodeCommands } from "../../src/merge/commands";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { ConvexError } from "convex/values";
@@ -461,18 +462,18 @@ test("verify refuses a plan that does not compile, and an edit never reads a tre
     [{ type: "textInsert", address: null, after: null, text: new TextEncoder().encode("a") }],
   );
   expect(
-    await Edit.verify(JSON.stringify({ commands: [{ type: "forged" }] }), inserted, "text"),
+    await Edit.verify(
+      encodeCommands({ commands: [{ type: "containerCreate", kind: "text" }] }),
+      inserted,
+      "text",
+    ),
   ).toBe(false);
   const tree = Token.identity("container", scope, operationId(OTHER, 0n, 0));
-  const plan = JSON.stringify({
+  const plan = encodeCommands({
     commands: [
       {
         type: "treeInsert",
-        target: {
-          type: "external",
-          token: { bytes: [...new Uint8Array(tree.bytes)], key: tree.key },
-        },
-        parent: null,
+        target: { type: "external", token: { bytes: new Uint8Array(tree.bytes), key: tree.key } },
         anchor: { type: "end" },
         value: { type: "null" },
       },

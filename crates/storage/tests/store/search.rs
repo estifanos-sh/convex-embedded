@@ -1237,8 +1237,11 @@ fn letters_body(store: &EmbeddedStore, id: &str, letters: &[char]) {
                     field: "body".into(),
                     seed: None,
                     operation: storage::MergeOperation::Plan {
-                        plan: serde_json::json!({"commands": commands, "result": {"type": "null"}})
-                            .to_string(),
+                        plan: storage::testkit::plan(
+                            &serde_json::json!({"commands": commands, "result": {"type": "null"}})
+                                .to_string(),
+                        )
+                        .expect("plan"),
                         group: None,
                     },
                 }],

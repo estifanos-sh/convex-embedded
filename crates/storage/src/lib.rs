@@ -19,12 +19,12 @@ pub use contract::{
     WIRE_INBOX_PAGES, WIRE_PAGE_BATCH, WIRE_PAGE_ROWS, WIRE_REASON_CHARS,
 };
 pub use error::StorageError;
+pub use field::commands;
 pub use field::SEED_ACTOR_ID;
 pub use field::{
-    MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeObjectEntry, MergeRead,
-    MergeReadAnswer, MergeReadMapEntry, MergeReadMethod, MergeReadPage, MergeReadPagination,
-    MergeReadScalarId, MergeReadSequenceEntry, MergeReadTextScalar, MergeReadTreeEntry, MergeToken,
-    MergeValue,
+    MergeAuthorPlan, MergeFieldAuthorRequest, MergeObjectEntry, MergeRead, MergeReadAnswer,
+    MergeReadMapEntry, MergeReadMethod, MergeReadPage, MergeReadPagination, MergeReadScalarId,
+    MergeReadSequenceEntry, MergeReadTextScalar, MergeReadTreeEntry, MergeToken, MergeValue,
 };
 pub use merge::protocol::ContainerKind;
 pub use merge::Refusal;

@@ -528,7 +528,7 @@ impl Txn<'_> {
     }
 }
 
-fn plan_of(request: &crate::types::MergeRepositoryIntent) -> Option<&str> {
+fn plan_of(request: &crate::types::MergeRepositoryIntent) -> Option<&[u8]> {
     match &request.intent {
         crate::types::MergeRepositoryIntentKind::Operation(
             crate::types::MergeOperation::Plan { plan, .. },

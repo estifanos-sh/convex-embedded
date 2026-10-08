@@ -19,9 +19,10 @@ type Json = dict[str, Any]
 
 @dataclass(frozen=True, slots=True)
 class Declaration:
-    """`WIRE_DECLARATION` and `BINDING_DECLARATION` as one JSON value.
+    """`WIRE_DECLARATION`, `BINDING_DECLARATION` and `PLAN_DECLARATION` as one JSON value.
 
-    That is the transport surface, its bounds, and the storage binding's call table.
+    That is the transport surface, its bounds, the storage binding's call table, and the codec of
+    an edit's plan.
     """
 
     PATH: ClassVar[str] = "packages/embedded/src/contract/declaration.ts"
@@ -57,6 +58,7 @@ class Declaration:
                 and cls.bounds(data["checkpoint"])
                 and cls.requests(data["requests"])
                 and Binding.decode(data["binding"]) is not None
+                and cls.commands(data["plan"]) is not None
             )
         except KeyError, TypeError, AttributeError, json.JSONDecodeError:
             return None
@@ -102,6 +104,25 @@ class Declaration:
         if not all(type(bound) is int and 0 < bound <= cls.MAX_SAFE_INTEGER for bound in bounds):
             return False
         return requests["owner"] == "server"
+
+    @staticmethod
+    def commands(plan: Json) -> Binding | None:
+        """Return the plan's types as a binding with no operations, its root among them."""
+        binding = Binding.decode({"types": plan["types"], "operations": {}, "host": {}})
+        if binding is None or plan["root"] not in {shape.name for shape in binding.shapes}:
+            return None
+        return binding
+
+    @property
+    def plan(self) -> Binding:
+        plan = self.commands(self.data["plan"])
+        if plan is None:
+            raise InvalidError(what=str(self.PATH), expected="a valid plan declaration")
+        return plan
+
+    @property
+    def root(self) -> str:
+        return str(self.data["plan"]["root"])
 
     @property
     def binding(self) -> Binding:

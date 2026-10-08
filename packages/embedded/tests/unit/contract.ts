@@ -13,6 +13,7 @@ import {
 } from "../../src/contract/generated";
 import { BINDING_DECLARATION } from "../../src/contract/binding";
 import { WIRE_DECLARATION } from "../../src/contract/declaration";
+import { PLAN_DECLARATION } from "../../src/contract/plan";
 import { runtimeRequestValidator } from "../../src/server/replay";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../../src/expo/contract";
 import { defineEmbeddedSchema } from "../../src/schema";
@@ -22,7 +23,11 @@ import { component } from "../testkit/component";
 import { Scratch } from "../testkit/scratch";
 
 const root = resolve(import.meta.dirname, "../../../..");
-const declared = JSON.stringify({ ...WIRE_DECLARATION, binding: BINDING_DECLARATION });
+const declared = JSON.stringify({
+  ...WIRE_DECLARATION,
+  binding: BINDING_DECLARATION,
+  plan: PLAN_DECLARATION,
+});
 
 type Contract = "wire" | "storage" | "mobile" | "browser";
 type Ids = Record<Contract, string>;

@@ -1,3 +1,4 @@
+import { encodeCommands } from "../../src/merge/commands";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { ConvexError } from "convex/values";
@@ -39,13 +40,13 @@ test("a hosted edit refuses a token outside its field with the device's typed re
     const scope: Scope = { lineage };
 
     const answer = async (token: { readonly bytes: ArrayBuffer; readonly key: string }) => {
-      const plan = JSON.stringify({
+      const plan = encodeCommands({
         commands: [
           {
             type: "countAdd",
             target: {
               type: "external",
-              token: { bytes: Array.from(new Uint8Array(token.bytes)), key: token.key },
+              token: { bytes: new Uint8Array(token.bytes), key: token.key },
             },
             delta: "1",
           },

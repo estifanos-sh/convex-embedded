@@ -7,7 +7,7 @@ import { Codec, type Operations } from "../../src/storage/call";
 import { Host } from "../../src/storage/host";
 import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
-import { Writer } from "../../src/storage/writer";
+import { Writer } from "../../src/lib/writer";
 import { at, forged } from "../testkit/value";
 import {
   CURRENT_MOBILE_BRIDGE_CONTRACT_ID,

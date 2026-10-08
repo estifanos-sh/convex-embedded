@@ -722,7 +722,7 @@ fn minted_initial(name: &str) -> Vec<u8> {
         &storage::FieldAt::new("documents", &local_id, "body"),
         storage::MergeFieldKind::Text,
         &storage::MergeOperation::Plan {
- plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"hi"}],"result":{"type":"null"}}"#.to_owned(),
+ plan: storage::testkit::plan(r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"hi"}],"result":{"type":"null"}}"#).expect("plan"),
  group: None,
  },
         1,
@@ -751,7 +751,7 @@ fn minted_chain(name: &str, count: usize) -> Vec<Vec<u8>> {
                 &storage::FieldAt::new("documents", &local_id, "body"),
                 storage::MergeFieldKind::Text,
                 &storage::MergeOperation::Plan {
-                    plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"hi"}],"result":{"type":"null"}}"#.to_owned(),
+                    plan: storage::testkit::plan(r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"hi"}],"result":{"type":"null"}}"#).expect("plan"),
                     group: None,
                 },
                 i64::try_from(now).unwrap(),

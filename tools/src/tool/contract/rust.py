@@ -76,6 +76,8 @@ class Rust:
     }
 
     binding: Binding
+    # The plan's codec is only read and written: nothing draws its values.
+    drawn: bool = True
 
     @staticmethod
     def snake(name: str) -> str:
@@ -193,10 +195,9 @@ class Rust:
             f"impl {shape.name} {{\n"
             f"    pub fn encode(&self, out: &mut Writer) {{\n{writes}    }}\n\n"
             "    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n"
-            f"        Ok(Self{self.literal(shape.fields, 'read')})\n    }}\n\n"
-            f"    {self.DRAWN}"
-            "    pub fn draw(tc: &hegel::TestCase) -> Self {\n"
-            f"        Self{self.literal(shape.fields, 'draw')}\n    }}\n}}\n"
+            f"        Ok(Self{self.literal(shape.fields, 'read')})\n    }}\n"
+            + self.drawing(f"        Self{self.literal(shape.fields, 'draw')}\n")
+            + "}\n"
         )
 
     @staticmethod
@@ -227,11 +228,12 @@ class Rust:
             f"    pub fn encode(&self, out: &mut Writer) {{\n        match self {{\n{writes}"
             "        }\n    }\n\n"
             "    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n"
-            f"        Ok(match input.tag({count})? {{\n{reads}        }})\n    }}\n\n"
-            f"    {self.DRAWN}"
-            "    pub fn draw(tc: &hegel::TestCase) -> Self {\n"
-            f"        match tc.draw(gs::integers::<u64>().max_value({count - 1})) {{\n{draws}"
-            "        }\n    }\n}\n"
+            f"        Ok(match input.tag({count})? {{\n{reads}        }})\n    }}\n"
+            + self.drawing(
+                f"        match tc.draw(gs::integers::<u64>().max_value({count - 1})) {{\n"
+                f"{draws}        }}\n",
+            )
+            + "}\n"
         )
 
     def enum(self, shape: Shape) -> str:
@@ -257,11 +259,27 @@ class Rust:
             "    /// The value's declared spelling.\n"
             "    #[must_use]\n"
             "    pub fn text(self) -> &'static str {\n"
-            f"        match self {{\n{names}        }}\n    }}\n\n"
-            f"    {self.DRAWN}"
-            "    pub fn draw(tc: &hegel::TestCase) -> Self {\n"
-            f"        match tc.draw(gs::integers::<u64>().max_value({count - 1})) {{\n{reads}"
-            "        }\n    }\n}\n"
+            f"        match self {{\n{names}        }}\n    }}\n"
+            + self.drawing(
+                f"        match tc.draw(gs::integers::<u64>().max_value({count - 1})) {{\n"
+                f"{reads}        }}\n",
+            )
+            + "}\n"
+        )
+
+    def drawing(self, body: str) -> str:
+        """Return a type's `draw`, drawing it as `body` does; nothing when values are not drawn."""
+        if not self.drawn:
+            return ""
+        return f"\n    {self.DRAWN}    pub fn draw(tc: &hegel::TestCase) -> Self {{\n{body}    }}\n"
+
+    def commands(self) -> str:
+        """Return the plan's codec: `crates/storage/src/field/commands.rs`."""
+        shapes = "\n".join(self.shape(shape) for shape in self.binding.shapes)
+        return (
+            f"{self.HEADER}"
+            '#![expect(clippy::too_many_lines, reason = "one arm per declared command")]\n\n'
+            f"use value::{{Reader, Refusal, Writer}};\n\n{shapes}"
         )
 
     def shape(self, shape: Shape) -> str:

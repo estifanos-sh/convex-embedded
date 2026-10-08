@@ -605,7 +605,10 @@ pub(crate) fn splice(
         }));
     }
     storage::MergeOperation::Plan {
-        plan: json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+        plan: storage::testkit::plan(
+            &json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+        )
+        .expect("plan"),
         group: None,
     }
 }
@@ -613,14 +616,17 @@ pub(crate) fn splice(
 /// Text inserted at one end of a text root: `start` or `end`.
 pub(crate) fn insert_text(at: &str, text: &str) -> storage::MergeOperation {
     storage::MergeOperation::Plan {
-        plan: json!({
-            "commands": [{
-                "type": "textInsert", "slot": 0, "target": {"type": "root"},
-                "anchor": {"type": at}, "text": text,
-            }],
-            "result": {"type": "null"},
-        })
-        .to_string(),
+        plan: storage::testkit::plan(
+            &json!({
+                "commands": [{
+                    "type": "textInsert", "slot": 0, "target": {"type": "root"},
+                    "anchor": {"type": at}, "text": text,
+                }],
+                "result": {"type": "null"},
+            })
+            .to_string(),
+        )
+        .expect("plan"),
         group: None,
     }
 }

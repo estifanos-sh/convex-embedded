@@ -300,8 +300,8 @@ export class Editor {
   }
 
   /** The plan as the engines execute it. */
-  plan(): string {
-    return JSON.stringify(this.#plan.commands(null));
+  plan(): Uint8Array {
+    return this.#plan.encode();
   }
 
   /** One read of the field as it stood before this mutation's edits. */

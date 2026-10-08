@@ -1,5 +1,5 @@
 import type { Page } from "../../src/storage/call";
-import { Writer } from "../../src/storage/writer";
+import { Writer } from "../../src/lib/writer";
 
 /**
  * A page the artifact would answer for `docs`: each one's fields written as a row under the shape

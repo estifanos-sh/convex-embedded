@@ -105,7 +105,7 @@ export const writerValidator = v.object({
  */
 export const editRequestValidator = v.object({
   ...writerRequestValidator.fields,
-  plan: v.string(),
+  plan: v.bytes(),
   group: v.bytes(),
 });
 
@@ -116,7 +116,7 @@ export const editRequestValidator = v.object({
 export const previewRequestValidator = v.object({
   ...writerRequestValidator.fields,
   source: v.union(
-    v.object({ plan: v.string(), group: v.bytes() }),
+    v.object({ plan: v.bytes(), group: v.bytes() }),
     v.object({ update: v.bytes(), operations: v.number() }),
   ),
 });

@@ -88,14 +88,17 @@ fn edit(store: &EmbeddedStore, operation: MergeOperation) {
 /// Assigns `value` to the document's `title`.
 fn assign(value: &str) -> MergeOperation {
     MergeOperation::Plan {
-        plan: json!({
-            "commands": [{
-                "type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
-                "value": {"type": "string", "value": value},
-            }],
-            "result": {"type": "null"},
-        })
-        .to_string(),
+        plan: storage::testkit::plan(
+            &json!({
+                "commands": [{
+                    "type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
+                    "value": {"type": "string", "value": value},
+                }],
+                "result": {"type": "null"},
+            })
+            .to_string(),
+        )
+        .expect("plan"),
         group: None,
     }
 }

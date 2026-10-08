@@ -1,9 +1,9 @@
 import { expect, test, vi } from "vitest";
 
-import { commitTsPlaceholder } from "../../src/runtime/value";
-import { Reader } from "../../src/storage/reader";
-import { Tag } from "../../src/storage/tag";
-import { Writer } from "../../src/storage/writer";
+import { commitTsPlaceholder } from "../../src/lib/commit";
+import { Reader } from "../../src/lib/reader";
+import { Tag } from "../../src/lib/tag";
+import { Writer } from "../../src/lib/writer";
 
 /** The value encoding's own laws; the generated codec's laws and the parity with Rust cover it too. */
 

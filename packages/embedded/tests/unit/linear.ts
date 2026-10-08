@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import { WasmInstance } from "../../src/browser/instance";
-import { Writer } from "../../src/storage/writer";
+import { Writer } from "../../src/lib/writer";
 
 /**
  * The browser module's call boundary copies each request into linear memory once and each reply

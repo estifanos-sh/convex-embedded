@@ -77,7 +77,10 @@ fn edit(store: &EmbeddedStore, name: &str, commands: &[Value]) {
                     },
                     field: name.to_owned(),
                     seed: None,
-                    operation: MergeOperation::Plan { plan, group: None },
+                    operation: MergeOperation::Plan {
+                        plan: storage::testkit::plan(&plan).expect("plan"),
+                        group: None,
+                    },
                 }],
                 ..WriteBatch::default()
             },

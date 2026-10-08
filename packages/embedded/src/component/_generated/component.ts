@@ -150,7 +150,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:ce78d861bc6413642d3359023fefd81db92e96eb209e6e552cc9f28c8daa20ec";
+                  contractId: "sha256:eaf699d75c2f4b5d6d84b9a915bad03cec2b68c76d4b3e681bfdfee864943321";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -201,7 +201,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:ce78d861bc6413642d3359023fefd81db92e96eb209e6e552cc9f28c8daa20ec";
+                  contractId: "sha256:eaf699d75c2f4b5d6d84b9a915bad03cec2b68c76d4b3e681bfdfee864943321";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -424,7 +424,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           field: string;
           group: ArrayBuffer;
           kind: "text" | "count" | "doc" | "set";
-          plan: string;
+          plan: ArrayBuffer;
           rowId: string;
           table: string;
         },
@@ -481,7 +481,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           kind: "text" | "count" | "doc" | "set";
           rowId: string;
           source:
-            | { group: ArrayBuffer; plan: string }
+            | { group: ArrayBuffer; plan: ArrayBuffer }
             | { operations: number; update: ArrayBuffer };
           table: string;
         },

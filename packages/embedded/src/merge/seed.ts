@@ -21,7 +21,7 @@ export class Seed {
     shape: Extract<Shape, { kind: "map" }>,
     value: unknown,
     scope: Scope,
-  ): Promise<string> {
+  ): Promise<Uint8Array> {
     const editor = new Editor("doc", {
       open: () => Promise.resolve({ group: Seed.group, scope }),
       read: () =>

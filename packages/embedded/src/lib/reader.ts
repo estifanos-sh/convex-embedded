@@ -1,7 +1,7 @@
 import type { Value as ConvexValue } from "convex/values";
 
-import { EmbeddedInvariantError, storageError } from "../lib/error";
-import { commitTsPlaceholder } from "../runtime/value";
+import { EmbeddedInvariantError, storageError } from "./error";
+import { commitTsPlaceholder } from "./commit";
 import { Tag } from "./tag";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });

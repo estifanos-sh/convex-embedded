@@ -1,6 +1,7 @@
 import type { ValidatorJSON } from "convex/values";
 import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
-import { commitTsPlaceholder, Value } from "./value";
+import { commitTsPlaceholder } from "../lib/commit";
+import { Value } from "./value";
 import { owner } from "./doc";
 
 /** Refuses `value` unless it matches the declared validator; `path` names it in the refusal. */

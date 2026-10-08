@@ -152,7 +152,7 @@ struct InitialMergeValue {
     field: String,
     kind: crate::types::MergeFieldKind,
     value: serde_json::Value,
-    plan: Option<String>,
+    plan: Option<Vec<u8>>,
 }
 
 struct DirtyHead {

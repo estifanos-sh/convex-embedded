@@ -1,3 +1,4 @@
+import { decodeCommands } from "../../../src/merge/commands";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { expect, test } from "vitest";
@@ -42,8 +43,8 @@ test("a plan retracts a selection of any number of runs, and refuses a selection
       };
     });
     plan.group.text.retract({ target: plan.group.root, scalars: forged<PlanScalarRun[]>(scalars) });
-    const [command] = plan.commands(null).commands;
-    expect(command?.["scalars"]).toHaveLength(runs);
+    const [command] = decodeCommands(plan.encode()).commands;
+    expect(command?.type === "textRetract" ? command.scalars : []).toHaveLength(runs);
     expect(() =>
       new Plan<"text">("text").group.text.retract({ target: plan.group.root, scalars: [] }),
     ).toThrow(expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }));

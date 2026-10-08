@@ -98,14 +98,13 @@ const raws = new WeakMap<object, object>();
 /** What the testkit artifact adds to a store it opens, read off the raw addon store. */
 interface Testkit {
   testkitLand(table: string, rowId: string, field: string, kind: string, update: Uint8Array): void;
-  testkitDraft(table: string, rowId: string, field: string, kind: string, plan: string): string;
   testkitPageWrite(page: string): string[];
   testkitMergeEffects(table: string, rowId: string, fields: string[]): string;
 }
 
 function testkit(store: Store<NativeStore>): Testkit {
   const raw = raws.get(store);
-  if (raw === undefined || !("testkitLand" in raw) || !("testkitDraft" in raw))
+  if (raw === undefined || !("testkitLand" in raw))
     throw new Error("build the native artifact with testkit");
   // The testkit artifact exports every `Testkit` method beside the one probed.
   return raw as unknown as Testkit;
@@ -129,10 +128,6 @@ export function land(
     throw storageError(error);
   }
 }
-
-/** One group a store's field writer would author next, drafted and not committed. */
-
-/** Drafts a visibility group as `drafted` drafts a plan's. */
 
 /** One field's history as a pulled page carries it, bytes as hex. */
 export interface PulledField {

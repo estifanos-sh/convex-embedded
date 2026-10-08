@@ -36,8 +36,9 @@ class Contract:
 
     declaration: Declaration
     surfaces: Surfaces
-    # The generated Rust as rustfmt writes it, so the checkout's copy compares byte for byte.
-    rust: str
+    # Each generated Rust module by its path, as rustfmt writes it, so the checkout's copy
+    # compares byte for byte.
+    rust: Mapping[str, str]
 
     @classmethod
     def open(
@@ -97,12 +98,17 @@ class Contract:
         return list(staged)
 
     @staticmethod
-    def format(workspace: Workspace, shell: Shell, declaration: Declaration) -> str:
+    def format(workspace: Workspace, shell: Shell, declaration: Declaration) -> dict[str, str]:
+        sources = {
+            "crates/binding/src/call.rs": Rust(declaration.binding).source(),
+            "crates/storage/src/field/commands.rs": Rust(declaration.plan, drawn=False).commands(),
+        }
         with workspace.temporary("embedded-binding-") as out:
-            path = Path(out) / "call.rs"
-            path.write_text(Rust(declaration.binding).source())
-            shell.run("rustfmt", "--edition", "2021", path)
-            return path.read_text()
+            paths = {name: Path(out) / Path(name).name for name in sources}
+            for name, path in paths.items():
+                path.write_text(sources[name])
+            shell.run("rustfmt", "--edition", "2021", *paths.values())
+            return {name: path.read_text() for name, path in paths.items()}
 
     def declared(self, name: str) -> str:
         """Return the canonical text the `name` identity digests."""
@@ -115,11 +121,9 @@ class Contract:
         data = self.declaration.data
         match name:
             case "wire":
-                declared: object = {key: data[key] for key in ("surface", "checkpoint")}
-            case "mobile":
-                declared = {"binding": data["binding"]}
-            case "storage":
-                declared = {"binding": data["binding"]}
+                declared: object = {key: data[key] for key in ("surface", "checkpoint", "plan")}
+            case "mobile" | "storage":
+                declared = {"binding": data["binding"], "plan": data["plan"]}
             case _:
                 declared = {}
         # A generated identity is part of the compiled surface it guards (a public constant, a
@@ -148,7 +152,7 @@ class Contract:
     def render(
         cls,
         declaration: Declaration,
-        rust: str,
+        rust: Mapping[str, str],
         root: Path,
         ids: Mapping[str, str],
     ) -> dict[Path, str]:
@@ -162,8 +166,11 @@ class Contract:
         component = root / "packages/embedded/src/component/_generated/component.ts"
         typescript = TypeScript(declaration.binding)
         return {
-            root / "crates/binding/src/call.rs": rust,
+            **{root / path: text for path, text in rust.items()},
             root / "packages/embedded/src/storage/call.ts": typescript.source(),
+            root / "packages/embedded/src/merge/commands.ts": TypeScript(declaration.plan).commands(
+                declaration.root,
+            ),
             root / "packages/embedded/tests/testkit/binding.ts": typescript.testkit(),
             root / "packages/embedded/src/contract/generated.ts": (
                 f"{header}export const CURRENT_WIRE_CONTRACT_ID = {wire} as const;\n"

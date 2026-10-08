@@ -9,7 +9,8 @@ import {
   type StoredDoc,
   type TableDef,
 } from "../storage/types";
-import { commitTsPlaceholder, Value } from "./value";
+import { commitTsPlaceholder } from "../lib/commit";
+import { Value } from "./value";
 
 const ID_SEP = "|";
 const LOCAL_ID_SHAPE = /^[^|]+\|[0-9a-f]{32}$/;

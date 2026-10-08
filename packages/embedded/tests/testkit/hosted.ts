@@ -220,7 +220,7 @@ export class Host {
       await build(editor);
       return await ctx.runMutation(api.protocol.edit, {
         ...request,
-        plan: editor.plan(),
+        plan: editor.plan().slice().buffer,
         group: writer.group,
       });
     });

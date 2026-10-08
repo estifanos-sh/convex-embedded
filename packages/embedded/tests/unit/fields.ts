@@ -1,4 +1,4 @@
-import { commitTsPlaceholder } from "../../src/runtime/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
 import { describe, expect, test, vi } from "vitest";
 
 /**

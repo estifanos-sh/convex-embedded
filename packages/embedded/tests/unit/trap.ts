@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 import { WasmAddon } from "../../src/browser/addon";
 import { WasmInstance } from "../../src/browser/instance";
 import { EmbeddedError } from "../../src/lib/error";
-import { Writer } from "../../src/storage/writer";
+import { Writer } from "../../src/lib/writer";
 import { settings } from "../testkit/merge/history";
 
 /**

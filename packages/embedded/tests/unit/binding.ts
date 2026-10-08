@@ -3,8 +3,8 @@ import * as gs from "@hegeldev/hegel/generators";
 import { expect, test } from "vitest";
 
 import { Codec, type Types } from "../../src/storage/call";
-import { Reader } from "../../src/storage/reader";
-import { Writer } from "../../src/storage/writer";
+import { Reader } from "../../src/lib/reader";
+import { Writer } from "../../src/lib/writer";
 import { DRAW } from "../testkit/binding";
 import { settings } from "../testkit/merge/history";
 

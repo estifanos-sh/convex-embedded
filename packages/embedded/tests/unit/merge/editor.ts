@@ -1,3 +1,4 @@
+import { decodeCommands } from "../../../src/merge/commands";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
@@ -41,7 +42,7 @@ test("an editor's verbs are one plan whose identities name its one group", async
     id: Token.identity("element", scope, raw(4)),
     positionId: Token.identity("position", scope, raw(4)),
   });
-  const plan: { commands: { type: string }[] } = JSON.parse(doc.plan());
+  const plan = decodeCommands(doc.plan());
   expect(plan.commands.map((command) => command.type)).toEqual([
     "containerCreate",
     "containerCreate",
@@ -58,10 +59,9 @@ test("an identity a verb returned targets and anchors a later verb as the plan's
     at: { type: "after", anchor: { operationId: first.id, scalarOffset: 1 } },
     text: "c",
   });
-  const plan: unknown[] = JSON.parse(text.plan()).commands;
+  const plan = decodeCommands(text.plan()).commands;
   expect(plan).toHaveLength(2);
-  expect(JSON.stringify(plan[1])).toContain('"after"');
-  expect(JSON.stringify(plan[1])).not.toContain(first.id.key);
+  expect(plan[1]).toMatchObject({ anchor: { type: "after", ref: { type: "scalar", slot: 0 } } });
 });
 
 test("an editor with no edit opens no group, and a refused verb stages nothing", async () => {
@@ -100,7 +100,7 @@ test("one field's edits in one mutation hold at most the commands the device sto
   await expect(doc.assign({ key: "over", value: 0 })).rejects.toMatchObject({
     code: "EMBEDDED_INVALID_ARGUMENT",
   });
-  const plan: { commands: unknown[] } = JSON.parse(doc.plan());
+  const plan = decodeCommands(doc.plan());
   expect(plan.commands).toHaveLength(256);
 });
 

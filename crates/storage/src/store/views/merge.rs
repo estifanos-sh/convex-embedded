@@ -95,12 +95,15 @@ impl Field<'_> {
     }
 }
 
+#[cfg(feature = "testkit")]
 impl Author<'_> {
+    /// Drafts the group `plan` authors on the field without committing it.
     pub fn execute(
         &self,
         request: crate::field::MergeFieldAuthorRequest,
-        plan: crate::field::MergeAuthorPlan,
+        mut plan: crate::field::MergeAuthorPlan,
     ) -> Result<crate::field::MergeAuthorExecution, StorageError> {
+        let receipt = plan.result.take();
         self.store.read(|txn| {
             let field = txn.store().merge_author_field(request)?;
             let (result, group_id, update) = txn.atomic(|| {
@@ -115,7 +118,7 @@ impl Author<'_> {
                 let held = txn.merge_manifest_read(&field.at())?;
                 let inner = txn.merge_field_author_open_reserved(field, &reservation)?;
                 let mut draft = crate::field::MergeFieldDraft::new(scope, inner);
-                let result = draft.execute_plan(plan)?;
+                let result = crate::field::receipt(&draft.execute_plan(plan)?, receipt)?;
                 let (scope, inner) = draft.into_parts();
                 let MergeGroupDraft { authority, author } = inner;
                 let authored = author.finish().map_err(StorageError::from)?;

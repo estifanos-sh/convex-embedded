@@ -438,40 +438,6 @@ use crate::lane::storage_error;
 
 #[napi]
 impl Store {
-    /// Drafts one group from a plan on this store's field without committing it, as the field's
-    /// writer would author it next: the storage tests' stand-in for a device that authors a group
-    /// and hands it to its deployment before its own store holds it. Answers
-    /// `{ groupId, result, update }` as JSON, the update as hex.
-    #[napi(js_name = "testkitDraft")]
-    pub fn testkit_draft(
-        &self,
-        table: String,
-        row_id: String,
-        field: String,
-        kind: String,
-        plan: String,
-    ) -> napi::Result<String> {
-        let request = storage::MergeFieldAuthorRequest {
-            table,
-            row_id,
-            field,
-            kind: field_kind(&kind)?,
-        };
-        let store = self.lane.store()?;
-        let plan = storage::MergeAuthorPlan::from_json(&plan).map_err(storage_error)?;
-        let executed = store
-            .merge()
-            .author()
-            .execute(request, plan)
-            .map_err(storage_error)?;
-        Ok(serde_json::json!({
-            "groupId": { "bytes": executed.group_id.bytes, "key": executed.group_id.key },
-            "result": executed.result,
-            "update": merge::bytes::hex(&executed.update),
-        })
-        .to_string())
-    }
-
     /// Every merge effect the collaborative `fields` of `row_id` hold, oldest first, as JSON
     /// `[{ effectId, actorId, table, id, field, kind, payload, hash, intentJson, status }]`, the
     /// payload as hex: the groups a commit authored, as the push queue carries them.

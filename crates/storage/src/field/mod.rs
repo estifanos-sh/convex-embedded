@@ -1,9 +1,11 @@
 mod author;
 mod cache;
 pub(crate) mod canonical;
+pub mod commands;
 #[cfg(feature = "testkit")]
 pub(crate) mod corpus;
 mod cursor;
+#[cfg(feature = "testkit")]
 mod fields;
 mod hydrate;
 mod limits;
@@ -12,6 +14,8 @@ mod member;
 mod project;
 mod read;
 mod row;
+#[cfg(feature = "testkit")]
+mod spelling;
 mod state;
 #[cfg(feature = "testkit")]
 pub mod testkit;
@@ -20,7 +24,11 @@ pub(crate) use text_pages::{changes, Located, PageStore, TextRoot};
 
 pub(crate) use author::MergeFieldDraft;
 pub(crate) use author::{group_token, identity_token};
-pub use author::{MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeToken};
+pub use author::{MergeAuthorPlan, MergeFieldAuthorRequest, MergeToken};
+#[cfg(feature = "testkit")]
+pub(crate) use spelling::receipt;
+#[cfg(feature = "testkit")]
+pub use spelling::{plan, MergeAuthorExecution};
 pub(crate) use state::MergeField;
 pub use state::SEED_ACTOR_ID;
 pub(crate) use state::{actor_id_bytes, SEED_ACTOR};

@@ -54,7 +54,8 @@ import { Reads } from "../merge/reads";
 import { documentShape } from "../schema/shape";
 import { Seed } from "../merge/seed";
 import type { ContainerKind } from "../merge/operation";
-import { commitTsPlaceholder, Value } from "./value";
+import { commitTsPlaceholder } from "../lib/commit";
+import { Value } from "./value";
 
 export type Schema = Map<string, TableDef>;
 

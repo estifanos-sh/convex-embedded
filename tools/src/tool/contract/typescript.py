@@ -508,7 +508,7 @@ function drawValue(tc: TestCase, depth: number): ConvexValue {
         return (
             f"{self.HEADER}"
             'import type { Value as ConvexValue } from "convex/values";\n\n'
-            'import { Reader } from "./reader";\nimport { Writer } from "./writer";\n'
+            'import { Reader } from "../lib/reader";\nimport { Writer } from "../lib/writer";\n'
             f"{self.TRANSPORT}\n"
             + "".join(self.declare(shape) for shape in shapes)
             + "\n"
@@ -522,6 +522,22 @@ function drawValue(tc: TestCase, depth: number): ConvexValue {
             + self.host()
             + "\n"
             + self.names()
+        )
+
+    def commands(self, root: str) -> str:
+        """Return the plan's codec, `src/merge/commands.ts`: its `root` encoded and decoded."""
+        shapes = self.binding.shapes
+        return (
+            f"{self.HEADER}"
+            'import { Reader } from "../lib/reader";\nimport { Writer } from "../lib/writer";\n\n'
+            + "".join(self.declare(shape) for shape in shapes)
+            + "\n"
+            + "".join(self.codec(shape) for shape in shapes)
+            + f"\nexport function encode{root}(value: {root}): Uint8Array {{\n"
+            f"const out = new Writer();\nwrite{root}(out, value);\nreturn out.finish();\n}}\n"
+            f"\nexport function decode{root}(bytes: Uint8Array): {root} {{\n"
+            f"const input = new Reader(bytes);\nconst value = read{root}(input);\n"
+            "input.finish();\nreturn value;\n}\n"
         )
 
     def draw(self, expression: Expression) -> str:
@@ -572,7 +588,7 @@ function drawValue(tc: TestCase, depth: number): ConvexValue {
             'import * as gs from "@hegeldev/hegel/generators";\n'
             'import type { TestCase } from "@hegeldev/hegel";\n'
             'import type { Value as ConvexValue } from "convex/values";\n\n'
-            'import { commitTsPlaceholder } from "../../src/runtime/value";\n'
+            'import { commitTsPlaceholder } from "../../src/lib/commit";\n'
             f"import type {{\n{names}  HostOperations,\n  Operations,\n  Types,\n}}"
             ' from "../../src/storage/call";\n'
             f"{self.DRAWN}\n"
