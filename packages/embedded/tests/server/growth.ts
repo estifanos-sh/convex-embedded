@@ -1,4 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
 import { flat, Workload, type Kind } from "../testkit/fold";
@@ -14,7 +15,6 @@ const SCALES = process.env["EMBEDDED_FOLD_GROWTH_LARGE"] === "1" ? [4_000, 40_00
  * as many as it can, so the two scales compare growth rather than the arena filling in.
  */
 const STATE = 4_096;
-const WRITERS = 3;
 /**
  * The kinds whose arena holds a fixed state while the history grows; sequence, text and tree keep
  * every ordering operation, and their pushes plateau instead (`tests/server/plateau.ts`).
@@ -27,20 +27,21 @@ const BATCH = 40;
 
 /**
  * Every push of a field's history, together, writes bytes linear in that history: the same drawn
- * edits by three writers at 1x and 10x the groups, each applied to the arena as it lands, write at
- * most sixteen times the bytes and documents, and each push's transaction stays within Convex's
- * limits and flat. A push's writes are bounded by its group, so they stay flat while the history
+ * edits by a drawn number of writers at 1x and 10x the groups, each applied to the arena as it
+ * lands, write at most sixteen times the bytes and documents, and each push's transaction stays
+ * within Convex's limits and flat. A push's writes are bounded by its group, so they stay flat while the history
  * grows; the margin over ten is the spread of the drawn edits' writes, and a quadratic path would
  * write a hundred times.
  */
 async function linear(kind: Kind): Promise<void> {
   vi.useFakeTimers();
   await hegel.testAsync(async (tc) => {
+    const writers = tc.draw(gs.integers({ minValue: 2, maxValue: 12 }));
     const written: { groups: number; bytes: number; documents: number }[] = [];
     for (const groups of SCALES) {
       const at: Address = { table: "projects", rowId: `projects:growth-${kind}`, field: "board" };
       const host = new Host();
-      const workload = new Workload(at, kind, WRITERS);
+      const workload = new Workload(at, kind, writers);
       await workload.seed(host, STATE);
       // The seed's pushes are not the history counted.
       const seeded = workload.pushes.length;
