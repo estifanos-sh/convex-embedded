@@ -14,7 +14,7 @@ use crate::{
     codec,
     push::{PushEnvelope, PushOutcome},
     sync::FunctionResult,
-    RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
+    ChangedRow, RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
 };
 
@@ -557,12 +557,8 @@ fn absorb_settlement(
     settled: storage::RemoteSettlementWriteResult,
 ) -> Vec<storage::RetainedRevision> {
     tick.rows_applied += settled.projection.committed.len();
-    for commit in settled.projection.committed {
-        for table in commit.changed_tables {
-            if !tick.changed_tables.contains(&table) {
-                tick.changed_tables.push(table);
-            }
-        }
+    for commit in &settled.projection.committed {
+        tick.changed_rows.extend(ChangedRow::committed(commit));
     }
     let retained = settled.projection.reroots;
     tick.retained_revisions.extend(retained.iter().cloned());

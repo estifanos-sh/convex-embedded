@@ -608,7 +608,12 @@ describe("the resident actor's observer", () => {
     state.recovery = recoveryDouble(state, { arms: [], disarms: [], storeChanges });
 
     state.remote.observe(
-      tick({ changedTables: ["documents"], received: 1, sent: 2, storeJobs: 3 }),
+      tick({
+        changedRows: [{ table: "documents", id: "d", fields: [] }],
+        received: 1,
+        sent: 2,
+        storeJobs: 3,
+      }),
       0,
     );
 
@@ -658,7 +663,7 @@ describe("the resident actor's observer", () => {
       },
     });
 
-    state.remote.observe(tick({ changedTables: ["documents"] }), 2);
+    state.remote.observe(tick({ changedRows: [{ table: "documents", id: "d", fields: [] }] }), 2);
 
     expect(invalidated).toEqual([]);
     expect(state.remote.frame).toBeUndefined();

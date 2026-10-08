@@ -305,7 +305,7 @@ function tickAttributes(tick: RemoteTick): Attributes {
     "push.failed": tick.pushFailed,
     "push.error": tick.pushError,
     rows_applied: tick.rowsApplied,
-    changed_tables: tick.changedTables,
+    changed_tables: [...new Set(tick.changedRows.map((row) => row.table))],
     received: tick.received,
     sent: tick.sent,
     pushed: tick.pushed,

@@ -205,17 +205,27 @@ class Device {
 
   /** The device releases the query it dropped: its rows and retained result leave the store. */
   async release(key: string): Promise<void> {
+    const held = [...this.store.docs.keys()];
     this.store.docs.clear();
     this.store.bases.clear();
     this.store.ids.clear();
     this.store.results.delete(key);
-    await this.tick([]);
+    await this.tick([], held);
   }
 
-  private async tick(changedResults: string[]): Promise<void> {
+  /** A pull that changed `ids`, every row the store holds unless named. */
+  private async tick(
+    changedResults: string[],
+    ids: string[] = [...this.store.docs.keys()],
+  ): Promise<void> {
     await this.quiet(() =>
       consumeRemoteTick(
-        { ...emptyRemoteTick(), changedResults, changedTables: ["messages"], pullAttempted: 1 },
+        {
+          ...emptyRemoteTick(),
+          changedResults,
+          changedRows: ids.map((id) => ({ table: "messages", id, fields: [] })),
+          pullAttempted: 1,
+        },
         this.runner,
       ),
     );

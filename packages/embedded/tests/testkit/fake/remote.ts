@@ -11,7 +11,7 @@ export function emptyRemoteTick(): RemoteTick {
   return {
     changedResults: [],
     refusals: [],
-    changedTables: [],
+    changedRows: [],
     pullAttempted: 0,
     pullChangesApplied: 0,
     pullDiagnostics: 0,

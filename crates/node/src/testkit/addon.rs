@@ -563,7 +563,7 @@ impl Store {
         Ok(written
             .merge
             .into_iter()
-            .map(|row| row.document_id)
+            .map(|field| field.row.document_id)
             .collect())
     }
 

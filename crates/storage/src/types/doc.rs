@@ -885,6 +885,13 @@ pub struct RowKey {
     pub document_id: String,
 }
 
+/// One collaborative field of one row, by the row's local id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldKey {
+    pub row: RowKey,
+    pub field: String,
+}
+
 /// Internal dirty-head diagnostic row exposed to devtools and benchmarks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DirtyHeadDebug {

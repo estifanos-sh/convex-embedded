@@ -53,6 +53,11 @@ export class Disclosure {
     return [...(this.#built.get(table) ?? [])].sort();
   }
 
+  /** The collaborative fields the handler read, by table. */
+  get read(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.#read;
+  }
+
   /** The collaborative fields of `table` the handler read, sorted. */
   disclosed(table: string): string[] {
     return [...(this.#read.get(table) ?? [])].sort();

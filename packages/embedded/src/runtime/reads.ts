@@ -36,6 +36,17 @@ export class Reads implements ReadTracker {
   starts: ReadonlyMap<string, string> | undefined;
   /** The pages whose pinned end a paginated read of the evaluation started at. */
   readonly anchors = new Set<string>();
+  /** The collaborative fields of each table the evaluation read. */
+  readonly disclosed = new Map<InvalidationKey, Set<string>>();
+
+  read(key: InvalidationKey, fields: Iterable<string>): void {
+    let read = this.disclosed.get(key);
+    if (!read) {
+      read = new Set();
+      this.disclosed.set(key, read);
+    }
+    for (const field of fields) read.add(field);
+  }
 
   pinned(key: string): string | undefined {
     return this.ends?.get(key);
@@ -117,7 +128,15 @@ export class Reads implements ReadTracker {
       if (this.whole.has(key)) return undefined;
       const ids = this.docs.get(key);
       const matchers = this.scans.get(key);
+      const narrowed = change.fields.get(key);
+      const read = this.disclosed.get(key);
       for (const [id, doc] of rows) {
+        const fields = narrowed?.get(id);
+        if (fields !== undefined) {
+          // Its keys did not move, so only a reader of the row that read a changed field sees it.
+          if (ids?.has(id) && [...fields].some((field) => read?.has(field))) out.add(id);
+          continue;
+        }
         if (ids?.has(id)) out.add(id);
         else if (doc !== undefined && matchers?.some((match) => match(doc))) return undefined;
       }

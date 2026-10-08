@@ -9,7 +9,7 @@ use super::{
 };
 use crate::data::Data;
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
-use crate::types::{Bound, IdMapping, IdMappingContent};
+use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
     pub(super) column_positions: FxHashMap<String, usize>,
@@ -761,7 +761,22 @@ impl Txn<'_> {
         if let Some(completion) = &batch.completes {
             self.schedule_complete_held(completion)?;
         }
-        let mut result = self.write_commit(changed_tables, changes, options)?;
+        let written = batch
+            .doc_writes
+            .iter()
+            .map(|write| (&write.table, &write.id))
+            .chain(
+                batch
+                    .deletes
+                    .iter()
+                    .map(|delete| (&delete.table, &delete.id)),
+            )
+            .map(|(table, id)| RowKey {
+                table: table.clone(),
+                document_id: id.clone(),
+            })
+            .collect();
+        let mut result = self.write_commit(changed_tables, written, changes, options)?;
         if options.is_local() {
             self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
             if !batch.merge_ops.is_empty() {

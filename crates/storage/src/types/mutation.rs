@@ -581,6 +581,8 @@ pub struct CommitResult {
     /// Allocated only for a transaction which requested `commit_ts`.
     pub commit_ts: Option<i64>,
     pub changed_tables: Vec<String>,
+    /// Every row the batch wrote or deleted.
+    pub rows: Vec<super::doc::RowKey>,
     pub changes: Vec<RowChange>,
     /// merge-field edits this local commit produced, each carrying the Doc update delta the driver
     /// carries verbatim on the one push (`PushCall.merge_ops`). Empty for remote-sourced

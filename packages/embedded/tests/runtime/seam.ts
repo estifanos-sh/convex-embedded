@@ -124,13 +124,13 @@ class SeamStore extends RetainedResultStore {
 const entryOf = (skeleton: Value, rows: Row[] = [], members: Member[] = [], key = "seam") =>
   entry(key, "seam:test", skeleton, rows, members);
 
-function tick(changedTables: string[], changedResults: string[]): RemoteTick {
+function tick(ids: string[], changedResults: string[]): RemoteTick {
   return {
     ...emptyRemoteTick(),
     changedResults,
-    changedTables,
+    changedRows: ids.map((id) => ({ table: "messages", id, fields: [] })),
     pullAttempted: 1,
-    rowsApplied: changedTables.length,
+    rowsApplied: ids.length,
   };
 }
 
@@ -488,7 +488,7 @@ describe("the read seam", () => {
         key,
       ),
     );
-    consumeRemoteTick(tick(["messages"], [key]), r);
+    consumeRemoteTick(tick([id], [key]), r);
 
     expect(await nextUpdate(updates, 1)).toEqual({ rows: [{ _id: id, title: "local" }], total: 1 });
     expect(errors).toEqual([]);

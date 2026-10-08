@@ -215,11 +215,15 @@ function pullResultSkeleton(r: Runner, keys: string[]): void {
   consumeRemoteTick(resultTick(keys), r);
 }
 
-function memberTick(changedTables: string[], changedResults: string[]): RemoteTick {
-  return { ...resultTick(changedResults), changedTables, rowsApplied: changedTables.length };
+function memberTick(ids: string[], changedResults: string[]): RemoteTick {
+  return {
+    ...resultTick(changedResults),
+    changedRows: ids.map((id) => ({ table: "messages", id, fields: [] })),
+    rowsApplied: ids.length,
+  };
 }
-function pullDisclosure(r: Runner, changedTables: string[], changedResults: string[]): void {
-  consumeRemoteTick(memberTick(changedTables, changedResults), r);
+function pullDisclosure(r: Runner, ids: string[], changedResults: string[]): void {
+  consumeRemoteTick(memberTick(ids, changedResults), r);
 }
 
 const watching = (span: Span) => span.name === "watch.notify" || span.name === "watch.rerun";
@@ -1101,7 +1105,7 @@ describe("retained-result cache read path", () => {
     await store.result.write(
       makeEntry(key, null, [{ path: "", table: "messages", rowId: hostedIdNamed("W") }]),
     );
-    pullDisclosure(r, ["messages"], [key]);
+    pullDisclosure(r, [id], [key]);
 
     const served = await nextUpdate(updates, 1);
     expect(at(served, "_id")).toBe(id);

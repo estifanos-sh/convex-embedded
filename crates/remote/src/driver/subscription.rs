@@ -12,7 +12,9 @@ use super::{
     session::Session,
     RemoteSubscription, WriteAdmission,
 };
-use crate::{codec, pull, store::RemoteStoreFuture, RemoteError, RemoteResult, RemoteTick};
+use crate::{
+    codec, pull, store::RemoteStoreFuture, ChangedRow, RemoteError, RemoteResult, RemoteTick,
+};
 
 pub struct PendingRemoteWrite {
     pub pull_changes: usize,
@@ -317,16 +319,14 @@ impl PullLane {
         tick.rows_applied += apply.projection.committed.len();
         tick.retained_revisions.extend(apply.projection.reroots);
         for commit in &apply.projection.committed {
-            for table in &commit.changed_tables {
-                if !tick.changed_tables.contains(table) {
-                    tick.changed_tables.push(table.clone());
-                }
-            }
+            tick.changed_rows.extend(ChangedRow::committed(commit));
         }
-        for change in &apply.merge {
-            if !tick.changed_tables.contains(&change.table) {
-                tick.changed_tables.push(change.table.clone());
-            }
+        for change in apply.merge {
+            tick.changed_rows.push(ChangedRow {
+                table: change.row.table,
+                id: change.row.document_id,
+                fields: vec![change.field],
+            });
         }
         if let Some(key) = apply.result_changed {
             if !tick.changed_results.contains(&key) {

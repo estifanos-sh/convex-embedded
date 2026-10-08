@@ -45,7 +45,7 @@ export class Queries {
     });
     let storage: FileReader | undefined;
     // A query inside a mutation reads through the mutation's writer, which builds every field.
-    const { value } = await Disclosure.run((disclosure) => {
+    const { value, disclosure } = await Disclosure.run((disclosure) => {
       const db =
         tx?.writer(resolved.scope) ??
         new Reader<GenericDataModel>(
@@ -80,6 +80,7 @@ export class Queries {
         ),
       );
     });
+    for (const [table, fields] of disclosure.read) tracker?.read?.(table, fields);
     return fn.result(value, tx !== undefined);
   }
 }

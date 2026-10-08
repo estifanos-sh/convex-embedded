@@ -11,7 +11,7 @@ use super::{
 use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
-use crate::types::RowKey;
+use crate::types::{FieldKey, RowKey};
 use std::sync::Arc;
 
 use crate::types::Sha256Hex;
@@ -2074,7 +2074,7 @@ impl Txn<'_> {
         &self,
         changes: &[crate::types::RemoteMergeChange],
         now_ms: i64,
-    ) -> Result<Vec<RowKey>, StorageError> {
+    ) -> Result<Vec<FieldKey>, StorageError> {
         let mut out = Vec::new();
         for change in changes {
             if let Some(row) = self.remote_pull_merge_change(change, now_ms)? {
@@ -2088,7 +2088,7 @@ impl Txn<'_> {
         &self,
         change: &crate::types::RemoteMergeChange,
         now_ms: i64,
-    ) -> Result<Option<RowKey>, StorageError> {
+    ) -> Result<Option<FieldKey>, StorageError> {
         let groups = pulled_groups(change)?;
         let Some((local_id, pending_delete)) = self.pull_target(change, now_ms)? else {
             return Ok(None);
@@ -2160,9 +2160,12 @@ impl Txn<'_> {
         if !wrote_import_group && !checkpoint_wrote_manifest && !is_new_manifest {
             return Ok(None);
         }
-        Ok(Some(RowKey {
-            table: change.table.clone(),
-            document_id: local_id,
+        Ok(Some(FieldKey {
+            row: RowKey {
+                table: change.table.clone(),
+                document_id: local_id,
+            },
+            field: change.field.clone(),
         }))
     }
 

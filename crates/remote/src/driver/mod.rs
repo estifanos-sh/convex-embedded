@@ -16,7 +16,7 @@ use crate::{
     store::{RemoteClock, RemoteStore},
     transport::{RemoteTransport, TransportEvent},
     upload::RemoteUploader,
-    RemoteError, RemotePending, RemoteResult, RemoteTick,
+    ChangedRow, RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 
 #[cfg(feature = "testkit")]
@@ -797,11 +797,7 @@ impl RemoteDriver {
         tick.rows_applied += released.committed.len();
         tick.retained_revisions.extend(released.reroots);
         for commit in &released.committed {
-            for table in &commit.changed_tables {
-                if !tick.changed_tables.contains(table) {
-                    tick.changed_tables.push(table.clone());
-                }
-            }
+            tick.changed_rows.extend(ChangedRow::committed(commit));
         }
         Ok(())
     }

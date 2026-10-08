@@ -2,12 +2,14 @@ use super::{
     CommitOptions, CommitResult, CommitSource, MutationStatus, RowChange, StorageError, Txn,
 };
 use crate::keyspace::ledger::{MutationRow, Outcome, Seq};
+use crate::types::RowKey;
 
 impl Txn<'_> {
     #[inline(never)]
     pub(super) fn write_commit(
         &self,
         changed_tables: Vec<String>,
+        rows: Vec<RowKey>,
         changes: Vec<RowChange>,
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
@@ -103,6 +105,7 @@ impl Txn<'_> {
             commit_seq,
             commit_ts: None,
             changed_tables,
+            rows,
             changes,
             merge_ops: Vec::new(),
             maintenance: 0,

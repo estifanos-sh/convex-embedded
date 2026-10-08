@@ -8,6 +8,9 @@ import type {
   StoreSchema,
   TableDef,
   RemoteQueryRefusal,
+  ChangedRow,
+  DocAnswer,
+  DocRead,
 } from "../storage/types";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
@@ -76,7 +79,8 @@ export interface Runner {
   close?(): void;
   /** The store's merge port. */
   readonly merge?: MergeFieldPort;
-  invalidate(changedTables: string[], source: CommitSource): void;
+  /** `rows`: the rows a remote turn changed, which reach only the watches that read them. */
+  invalidate(changedTables: string[], source: CommitSource, rows?: readonly ChangedRow[]): void;
   rerun(keys: string[], refusals?: readonly RemoteQueryRefusal[]): void;
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
@@ -355,10 +359,51 @@ export class LocalRunner implements Runner {
     return stored;
   }
 
-  invalidate(changedTables: string[], source: CommitSource): void {
-    if (!changedTables.length) return;
-    this.core.trace.change(source, changedTables);
-    this.watches.invalidate(Change.wholesale(changedTables), source);
+  invalidate(
+    changedTables: string[],
+    source: CommitSource,
+    rows: readonly ChangedRow[] = [],
+  ): void {
+    if (changedTables.length) {
+      this.core.trace.change(source, changedTables);
+      this.watches.invalidate(Change.wholesale(changedTables), source);
+    }
+    if (rows.length) void this.landed(rows, source);
+  }
+
+  /**
+   * Invalidates by the rows a remote turn changed: a whole row with its after image as the store
+   * now holds it, so a write that moves it into a window a watch read reaches that watch, and a
+   * change to some collaborative fields without one, since it moves none of the row's keys.
+   */
+  private async landed(rows: readonly ChangedRow[], source: CommitSource): Promise<void> {
+    const whole = rows.filter((row) => row.fields.length === 0);
+    const reads: DocRead[] = whole.map((row) => ({
+      kind: "doc",
+      table: row.table,
+      id: row.id,
+      merge: [],
+    }));
+    const { doc } = this.store;
+    const answers =
+      doc.batch === undefined
+        ? await Promise.all(
+            whole.map(async (row): Promise<DocAnswer> => ({
+              kind: "doc",
+              doc: await doc.read(row.table, row.id, []),
+            })),
+          )
+        : await doc.batch.read(reads);
+    const change = new Change();
+    for (const [index, row] of whole.entries()) {
+      const answer = answers[index];
+      if (answer?.kind === "doc") change.row(row.table, row.id, answer.doc);
+      else change.add(Change.wholesale([row.table]));
+    }
+    for (const row of rows)
+      if (row.fields.length > 0) change.row(row.table, row.id, undefined, new Set(row.fields));
+    this.core.trace.change(source, [...new Set(rows.map((row) => row.table))]);
+    this.watches.invalidate(change, source);
   }
 
   rerun(keys: string[], refusals: readonly RemoteQueryRefusal[] = []): void {

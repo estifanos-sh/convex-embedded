@@ -19,6 +19,11 @@ export interface Commit {
 export class Change {
   readonly tables = new Set<InvalidationKey>();
   readonly rows = new Map<InvalidationKey, Map<string, StoredDoc | undefined>>();
+  /**
+   * The rows of `rows` whose change was only to these collaborative fields, which moves none of
+   * their index keys: a reader that read none of the fields reads the row as it stood.
+   */
+  readonly fields = new Map<InvalidationKey, Map<string, ReadonlySet<string>>>();
 
   static wholesale(keys: Iterable<InvalidationKey>): Change {
     const change = new Change();
@@ -28,12 +33,22 @@ export class Change {
 
   static batch(batch: WriteBatch): Change {
     const change = new Change();
+    const merged = new Set((batch.mergeOnlyIds ?? []).map((row) => `${row.table}\0${row.id}`));
+    const edited = new Map<string, Set<string>>();
+    for (const op of batch.mergeOps ?? []) {
+      const key = `${op.table}\0${op.id}`;
+      if (!merged.has(key)) continue;
+      let fields = edited.get(key);
+      if (fields === undefined) edited.set(key, (fields = new Set()));
+      fields.add(op.field);
+    }
     for (const write of batch.docWrites) {
-      change.row(write.table, write.id, {
-        ...write.data,
-        _id: write.id,
-        _creationTime: write.creationTime,
-      });
+      change.row(
+        write.table,
+        write.id,
+        { ...write.data, _id: write.id, _creationTime: write.creationTime },
+        edited.get(`${write.table}\0${write.id}`),
+      );
     }
     for (const row of batch.deletes) {
       change.row(row.table, row.id, undefined);
@@ -49,21 +64,43 @@ export class Change {
     for (const key of other.tables) {
       this.tables.add(key);
       this.rows.delete(key);
+      this.fields.delete(key);
     }
     for (const [key, rows] of other.rows) {
       if (this.tables.has(key)) continue;
-      for (const [id, doc] of rows) this.row(key, id, doc);
+      for (const [id, doc] of rows) this.row(key, id, doc, other.fields.get(key)?.get(id));
     }
   }
 
-  // A known after image is kept over a later imageless change to the same row: testing a stale
-  // image against a scan can only over-approximate, dropping it could miss the scan entirely.
-  private row(key: InvalidationKey, id: string, doc: StoredDoc | undefined): void {
+  /**
+   * Records a changed row: `fields` names the collaborative fields that alone changed, and is
+   * left out for a change to the row as a whole, which a later field change never narrows. A
+   * known after image is kept over a later imageless change to the same row: testing a stale
+   * image against a scan can only over-approximate, dropping it could miss the scan entirely.
+   */
+  row(
+    key: InvalidationKey,
+    id: string,
+    doc: StoredDoc | undefined,
+    fields?: ReadonlySet<string>,
+  ): void {
     let rows = this.rows.get(key);
     if (!rows) {
       rows = new Map();
       this.rows.set(key, rows);
     }
-    if (doc !== undefined || !rows.has(id)) rows.set(id, doc);
+    const known = rows.has(id);
+    if (doc !== undefined || !known) rows.set(id, doc);
+    const narrowed = this.fields.get(key);
+    const held = narrowed?.get(id);
+    if (fields === undefined || (known && held === undefined)) {
+      narrowed?.delete(id);
+      return;
+    }
+    if (narrowed === undefined) {
+      this.fields.set(key, new Map([[id, new Set(fields)]]));
+      return;
+    }
+    narrowed.set(id, held === undefined ? new Set(fields) : new Set([...held, ...fields]));
   }
 }

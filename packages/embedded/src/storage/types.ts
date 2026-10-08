@@ -545,9 +545,19 @@ export interface RemoteIdentity {
   contractId: string;
 }
 
+/**
+ * A row a remote turn changed: the whole row when `fields` is empty, else only those
+ * collaborative fields of it, which moves none of its index keys.
+ */
+export interface ChangedRow {
+  table: string;
+  id: string;
+  fields: string[];
+}
+
 export interface RemoteTick {
   connected?: boolean;
-  changedTables: string[];
+  changedRows: ChangedRow[];
   rowsApplied: number;
   pullAttempted: number;
   pullChangesApplied: number;

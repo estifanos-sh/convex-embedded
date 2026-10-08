@@ -351,6 +351,7 @@ export const BINDING_DECLARATION = {
       },
     },
     Reroot: { fields: { table: "str", id: "str", revId: "str" } },
+    ChangedRow: { fields: { table: "str", id: "str", fields: "str[]" } },
     QueryRefusal: { fields: { resultCacheKey: "str", message: "str?" } },
     Cause: { fields: { code: "str?", message: "str" } },
     Outcome: { values: ["applied", "rejected"] },
@@ -379,7 +380,7 @@ export const BINDING_DECLARATION = {
     Tick: {
       fields: {
         connected: "bool?",
-        changedTables: "str[]",
+        changedRows: "ChangedRow[]",
         rowsApplied: "u32",
         pullAttempted: "u32",
         pullChangesApplied: "u32",

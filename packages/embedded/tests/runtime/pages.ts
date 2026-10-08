@@ -18,6 +18,7 @@ import type { Span } from "../../src/runtime/trace";
 import { defineEmbeddedSchema, localTable } from "../../src/schema/define";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
+import type { ChangedRow } from "../../src/storage/types";
 import { emptyRemoteTick } from "../testkit/fake/remote";
 import { defineFunctions } from "../testkit/functions";
 import { hostedIdNamed, localIdForKey } from "../testkit/id";
@@ -370,6 +371,11 @@ class Served {
   readonly updates: PaginationResult<Row>[] = [];
   reads = 0;
 
+  /** Every row the device holds, as a pull that may have moved any of them names them. */
+  changed(): ChangedRow[] {
+    return [...this.store.docs.keys()].map((id) => ({ table: "messages", id, fields: [] }));
+  }
+
   constructor(
     readonly size: number,
     readonly numItems: number,
@@ -441,7 +447,7 @@ class Served {
         {
           ...emptyRemoteTick(),
           changedResults: [key],
-          changedTables: ["messages"],
+          changedRows: this.changed(),
           pullAttempted: 1,
         },
         this.runner,
@@ -688,7 +694,7 @@ describe("a page chained from a provisional end", () => {
             {
               ...emptyRemoteTick(),
               changedResults: [key],
-              changedTables: ["messages"],
+              changedRows: device.changed(),
               pullAttempted: 1,
             },
             device.runner,
@@ -714,7 +720,7 @@ describe("a page chained from a provisional end", () => {
             if (copied) await hosted();
             else {
               consumeRemoteTick(
-                { ...emptyRemoteTick(), changedTables: ["messages"], pullAttempted: 1 },
+                { ...emptyRemoteTick(), changedRows: device.changed(), pullAttempted: 1 },
                 device.runner,
               );
               await quiet();
@@ -993,7 +999,7 @@ describe("a connected device shows the deployment's pages", () => {
               {
                 ...emptyRemoteTick(),
                 changedResults: [key],
-                changedTables: ["messages"],
+                changedRows: device.changed(),
                 pullAttempted: 1,
               },
               device.runner,

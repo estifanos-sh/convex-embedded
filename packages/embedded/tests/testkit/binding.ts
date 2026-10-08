@@ -68,6 +68,7 @@ import type {
   PendingUpload,
   RemoteOptions,
   Reroot,
+  ChangedRow,
   QueryRefusal,
   Cause,
   Outcome,
@@ -926,6 +927,13 @@ export function drawReroot(tc: TestCase): Reroot {
   const result: Reroot = { table: $table, id: $id, revId: $revId };
   return result;
 }
+export function drawChangedRow(tc: TestCase): ChangedRow {
+  const $table = tc.draw(TEXT);
+  const $id = tc.draw(TEXT);
+  const $fields = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+  const result: ChangedRow = { table: $table, id: $id, fields: $fields };
+  return result;
+}
 export function drawQueryRefusal(tc: TestCase): QueryRefusal {
   const $resultCacheKey = tc.draw(TEXT);
   const $message = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
@@ -983,7 +991,7 @@ export function drawPending(tc: TestCase): Pending {
 }
 export function drawTick(tc: TestCase): Tick {
   const $connected = tc.draw(gs.booleans()) ? tc.draw(gs.booleans()) : undefined;
-  const $changedTables = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+  const $changedRows = Array.from({ length: tc.draw(COUNT) }, () => drawChangedRow(tc));
   const $rowsApplied = tc.draw(U32);
   const $pullAttempted = tc.draw(U32);
   const $pullChangesApplied = tc.draw(U32);
@@ -1016,7 +1024,7 @@ export function drawTick(tc: TestCase): Tick {
   const $refusals = Array.from({ length: tc.draw(COUNT) }, () => drawQueryRefusal(tc));
   const $pending = tc.draw(gs.booleans()) ? drawPending(tc) : undefined;
   const result: Tick = {
-    changedTables: $changedTables,
+    changedRows: $changedRows,
     rowsApplied: $rowsApplied,
     pullAttempted: $pullAttempted,
     pullChangesApplied: $pullChangesApplied,
@@ -1142,6 +1150,7 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   PendingUpload: drawPendingUpload,
   RemoteOptions: drawRemoteOptions,
   Reroot: drawReroot,
+  ChangedRow: drawChangedRow,
   QueryRefusal: drawQueryRefusal,
   Cause: drawCause,
   Outcome: drawOutcome,

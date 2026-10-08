@@ -190,6 +190,26 @@ pub struct QueryRefusal {
     pub message: Option<String>,
 }
 
+/// A row one turn changed: the whole row when `fields` is empty, else only those collaborative
+/// fields of it, which moves none of its index keys.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ChangedRow {
+    pub table: String,
+    pub id: String,
+    pub fields: Vec<String>,
+}
+
+impl ChangedRow {
+    /// Every row `commit` wrote or deleted, whole.
+    pub(crate) fn committed(commit: &storage::CommitResult) -> impl Iterator<Item = Self> + '_ {
+        commit.rows.iter().map(|row| Self {
+            table: row.table.clone(),
+            id: row.document_id.clone(),
+            fields: Vec::new(),
+        })
+    }
+}
+
 /// What one driver turn did, reported to the host once the turn's durable work has committed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,7 +217,8 @@ pub struct RemoteTick {
     /// Transport connectivity transition observed by the native actor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connected: Option<bool>,
-    pub changed_tables: Vec<String>,
+    /// The rows the turn changed, each named so a reader of others is not run again.
+    pub changed_rows: Vec<ChangedRow>,
     pub rows_applied: usize,
     pub pull_attempted: usize,
     pub push_accepted: usize,
@@ -271,7 +292,7 @@ pub struct RemoteTick {
 
 impl RemoteTick {
     pub(crate) fn has_observable_progress(&self) -> bool {
-        !self.changed_tables.is_empty()
+        !self.changed_rows.is_empty()
             || self.connected.is_some()
             || self.rows_applied > 0
             || self.push_accepted > 0
@@ -290,11 +311,7 @@ impl RemoteTick {
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
-        for table in other.changed_tables {
-            if !self.changed_tables.contains(&table) {
-                self.changed_tables.push(table);
-            }
-        }
+        self.changed_rows.extend(other.changed_rows);
         for key in other.changed_results {
             if !self.changed_results.contains(&key) {
                 self.changed_results.push(key);

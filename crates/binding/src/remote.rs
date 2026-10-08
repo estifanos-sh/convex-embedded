@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use remote::{RemoteConfig, RemoteError, RemoteTick, RemoteTiming};
 
-use crate::{Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick};
+use crate::{ChangedRow, Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick};
 
 impl From<RemoteError> for Failure {
     #[cold]
@@ -91,7 +91,15 @@ impl From<RemoteTick> for Tick {
     fn from(tick: RemoteTick) -> Self {
         Self {
             connected: tick.connected,
-            changed_tables: tick.changed_tables,
+            changed_rows: tick
+                .changed_rows
+                .into_iter()
+                .map(|row| ChangedRow {
+                    table: row.table,
+                    id: row.id,
+                    fields: row.fields,
+                })
+                .collect(),
             rows_applied: count(tick.rows_applied),
             pull_attempted: count(tick.pull_attempted),
             pull_changes_applied: count(tick.pull_changes_applied),

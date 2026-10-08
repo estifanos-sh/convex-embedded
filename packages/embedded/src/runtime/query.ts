@@ -83,6 +83,8 @@ export interface ReadTracker {
    */
   anchor?(page: string): string | undefined;
   paged?(read: Paged): void;
+  /** The collaborative fields of `table` the evaluation read. */
+  read?(table: string, fields: Iterable<string>): void;
   authority?: ReadAuthority;
 }
 

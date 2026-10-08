@@ -5,7 +5,9 @@ import { FakeRemote } from "./fake/remote";
 import { emptyMergeStorage, hostedMapping, orderedRows } from "./storage";
 import type {
   CountSpec,
+  DocAnswer,
   DocPage,
+  DocRead,
   IdMapping,
   ReadSpec,
   RemoteScope,
@@ -79,6 +81,16 @@ export class RetainedResultStore implements RuntimeStorage {
   readonly doc = {
     read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
       Promise.resolve(this.docs.get(id)),
+    batch: {
+      read: (requests: readonly DocRead[]): Promise<DocAnswer[]> =>
+        Promise.resolve(
+          requests.map((request): DocAnswer =>
+            request.kind === "doc"
+              ? { kind: "doc", doc: this.docs.get(request.id) }
+              : { kind: "error", error: new Error(`the fake reads no ${request.kind} in a batch`) },
+          ),
+        ),
+    },
     version: {
       read: (_table: string, _id: string): Promise<number | undefined> => Promise.resolve(1),
     },

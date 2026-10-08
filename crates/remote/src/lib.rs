@@ -88,7 +88,7 @@ pub use store::NativeStore;
 pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs, SystemClock};
 pub use sync::AuthenticationToken;
 pub use tick::{
-    QueryRefusal, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
+    ChangedRow, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemotePending, RemoteTick,
 };
 pub use transport::{

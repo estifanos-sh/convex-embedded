@@ -362,6 +362,11 @@ export interface Reroot {
   id: string;
   revId: string;
 }
+export interface ChangedRow {
+  table: string;
+  id: string;
+  fields: string[];
+}
 export interface QueryRefusal {
   resultCacheKey: string;
   message?: string;
@@ -391,7 +396,7 @@ export interface Pending {
 }
 export interface Tick {
   connected?: boolean;
-  changedTables: string[];
+  changedRows: ChangedRow[];
   rowsApplied: number;
   pullAttempted: number;
   pullChangesApplied: number;
@@ -2145,6 +2150,21 @@ function readReroot(input: Reader): Reroot {
   const result: Reroot = { table: $table, id: $id, revId: $revId };
   return result;
 }
+function writeChangedRow(out: Writer, value: ChangedRow): void {
+  out.str(value.table);
+  out.str(value.id);
+  out.count(value.fields.length);
+  for (const v0 of value.fields) {
+    out.str(v0);
+  }
+}
+function readChangedRow(input: Reader): ChangedRow {
+  const $table = input.str();
+  const $id = input.str();
+  const $fields = input.list(() => input.str());
+  const result: ChangedRow = { table: $table, id: $id, fields: $fields };
+  return result;
+}
 function writeQueryRefusal(out: Writer, value: QueryRefusal): void {
   out.str(value.resultCacheKey);
   if (value.message === undefined || value.message === null) out.byte(0);
@@ -2270,9 +2290,9 @@ function writeTick(out: Writer, value: Tick): void {
     out.byte(1);
     out.bool(value.connected);
   }
-  out.count(value.changedTables.length);
-  for (const v0 of value.changedTables) {
-    out.str(v0);
+  out.count(value.changedRows.length);
+  for (const v0 of value.changedRows) {
+    writeChangedRow(out, v0);
   }
   out.u32(value.rowsApplied);
   out.u32(value.pullAttempted);
@@ -2332,7 +2352,7 @@ function writeTick(out: Writer, value: Tick): void {
 }
 function readTick(input: Reader): Tick {
   const $connected = input.bool() ? input.bool() : undefined;
-  const $changedTables = input.list(() => input.str());
+  const $changedRows = input.list(() => readChangedRow(input));
   const $rowsApplied = input.u32();
   const $pullAttempted = input.u32();
   const $pullChangesApplied = input.u32();
@@ -2365,7 +2385,7 @@ function readTick(input: Reader): Tick {
   const $refusals = input.list(() => readQueryRefusal(input));
   const $pending = input.bool() ? readPending(input) : undefined;
   const result: Tick = {
-    changedTables: $changedTables,
+    changedRows: $changedRows,
     rowsApplied: $rowsApplied,
     pullAttempted: $pullAttempted,
     pullChangesApplied: $pullChangesApplied,
@@ -3653,6 +3673,7 @@ export interface Types {
   PendingUpload: PendingUpload;
   RemoteOptions: RemoteOptions;
   Reroot: Reroot;
+  ChangedRow: ChangedRow;
   QueryRefusal: QueryRefusal;
   Cause: Cause;
   Outcome: Outcome;
@@ -3809,6 +3830,7 @@ const CODECS: Codecs = {
   PendingUpload: [writePendingUpload, readPendingUpload],
   RemoteOptions: [writeRemoteOptions, readRemoteOptions],
   Reroot: [writeReroot, readReroot],
+  ChangedRow: [writeChangedRow, readChangedRow],
   QueryRefusal: [writeQueryRefusal, readQueryRefusal],
   Cause: [writeCause, readCause],
   Outcome: [writeOutcome, readOutcome],

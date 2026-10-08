@@ -2987,6 +2987,42 @@ impl Reroot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ChangedRow {
+    pub table: String,
+    pub id: String,
+    pub fields: Vec<String>,
+}
+
+impl ChangedRow {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.id);
+        out.list(&self.fields, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            id: input.str()?,
+            fields: input.list(&mut |input| input.str())?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            table: tc.draw(gs::text().max_size(12)),
+            id: tc.draw(gs::text().max_size(12)),
+            fields: (0..tc.draw(count()))
+                .map(|_| tc.draw(gs::text().max_size(12)))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct QueryRefusal {
     pub result_cache_key: String,
     pub message: Option<String>,
@@ -3200,7 +3236,7 @@ impl Pending {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tick {
     pub connected: Option<bool>,
-    pub changed_tables: Vec<String>,
+    pub changed_rows: Vec<ChangedRow>,
     pub rows_applied: u32,
     pub pull_attempted: u32,
     pub pull_changes_applied: u32,
@@ -3239,8 +3275,8 @@ impl Tick {
         out.option(self.connected.as_ref(), &mut |out, v0| {
             out.bool(*v0);
         });
-        out.list(&self.changed_tables, &mut |out, v0| {
-            out.str(v0);
+        out.list(&self.changed_rows, &mut |out, v0| {
+            v0.encode(out);
         });
         out.u32(self.rows_applied);
         out.u32(self.pull_attempted);
@@ -3292,7 +3328,7 @@ impl Tick {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             connected: input.option(&mut |input| input.bool())?,
-            changed_tables: input.list(&mut |input| input.str())?,
+            changed_rows: input.list(&mut |input| ChangedRow::decode(input))?,
             rows_applied: input.u32()?,
             pull_attempted: input.u32()?,
             pull_changes_applied: input.u32()?,
@@ -3331,8 +3367,8 @@ impl Tick {
     pub fn draw(tc: &hegel::TestCase) -> Self {
         Self {
             connected: tc.draw(gs::booleans()).then(|| tc.draw(gs::booleans())),
-            changed_tables: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
+            changed_rows: (0..tc.draw(count()))
+                .map(|_| ChangedRow::draw(tc))
                 .collect(),
             rows_applied: tc.draw(gs::integers::<u32>()),
             pull_attempted: tc.draw(gs::integers::<u32>()),
@@ -6065,6 +6101,7 @@ macro_rules! types {
             PendingUpload,
             RemoteOptions,
             Reroot,
+            ChangedRow,
             QueryRefusal,
             Cause,
             Outcome,
