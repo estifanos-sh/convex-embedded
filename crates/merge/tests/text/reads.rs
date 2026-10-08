@@ -9,7 +9,7 @@ use std::hint::black_box;
 
 use hegel::{generators as gs, tuples, Hegel, TestCase};
 use merge::decode_group;
-use merge::engine::{Engine, MaterializedPositionAnchor, SlotName, Work};
+use merge::engine::{Engine, MaterializedPositionAnchor, Work};
 use merge::protocol::ContainerKind;
 use merge::testkit::{Region, RegionStep, Regions, REGION_BASE};
 use merge::token::{PositionAffinity, PositionKind};
@@ -21,7 +21,6 @@ use crate::{history, HEAP};
 /// A root text's container.
 const TEXT: &str = "";
 const LINEAGE: [u8; 32] = [7; 32];
-const KEYS: [&str; 3] = ["bold", "link", "note"];
 
 /// A drawn round written `rounds` times, and the engine a reader holds it in.
 struct Document {
@@ -172,46 +171,26 @@ fn order_reads(scalar: &str, offset: usize) -> Vec<(&'static str, Read<'_>)> {
 }
 
 /// The reads that weigh the marks over one scalar.
-fn mark_reads<'a>(scalar: &'a str, key: &'a str) -> Vec<(&'static str, Read<'a>)> {
-    let slot = SlotName::Mark { scalar, key };
-    vec![
-        (
-            "marked point",
-            Box::new(move |engine| {
-                black_box(engine.materialized().text_marked_scalar(TEXT, scalar));
-            }),
-        ),
-        (
-            "mark slot",
-            Box::new(move |engine| {
-                black_box(
-                    engine
-                        .materialized()
-                        .contributions(TEXT, slot, false, 0, 16),
-                );
-            }),
-        ),
-        (
-            "mark conflict",
-            Box::new(move |engine| {
-                black_box(engine.materialized().maximal(TEXT, slot));
-            }),
-        ),
-    ]
+fn mark_reads(scalar: &str) -> Vec<(&'static str, Read<'_>)> {
+    vec![(
+        "marked point",
+        Box::new(move |engine| {
+            black_box(engine.materialized().text_marked_scalar(TEXT, scalar));
+        }),
+    )]
 }
 
 /// Every equal-output read of one region, each by name with its cost.
-fn reads(document: &mut Document, region: usize, at: u8, key: u8) -> Vec<(&'static str, Spent)> {
+fn reads(document: &mut Document, region: usize, at: u8) -> Vec<(&'static str, Spent)> {
     let (start, scalar) = located(&document.engine, &document.regions.regions()[region], at);
     let offset = start + usize::from(at) * REGION_BASE / 512;
-    let key = KEYS[usize::from(key) % KEYS.len()];
     // A walk can run past its region into the next, which a short drawn region makes likely: only
     // the last region's walks read the same text at both sizes.
     let last = region + 1 == document.regions.regions().len();
     order_reads(&scalar, offset)
         .into_iter()
         .filter(|(name, _)| last || !matches!(*name, "page" | "runs" | "range"))
-        .chain(mark_reads(&scalar, key))
+        .chain(mark_reads(&scalar))
         .map(|(name, run)| (name, read(document, region, |engine| run(engine)).0))
         .collect()
 }
@@ -230,12 +209,12 @@ fn steps(tc: &TestCase) -> Vec<RegionStep> {
 }
 
 /// Each equal-output read of the first and the last region of a document of the shape's rounds.
-fn region_reads(shape: &Shape, steps: &[RegionStep], at: u8, key: u8) -> Counted {
+fn region_reads(shape: &Shape, steps: &[RegionStep], at: u8) -> Counted {
     let rounds = shape.count("rounds");
     let mut document = Document::new(rounds, steps);
     let mut counted = Counted::new();
     for (label, region) in [("first", 0), ("last", rounds - 1)] {
-        for (name, spent) in reads(&mut document, region, at, key) {
+        for (name, spent) in reads(&mut document, region, at) {
             counted = counted
                 .with(
                     format!("{label} {name} work"),
@@ -258,8 +237,7 @@ fn every_text_read_costs_its_output_as_it_scales() {
     Hegel::new(|tc: TestCase| {
         let steps = steps(&tc);
         let at = tc.draw(gs::integers::<u8>());
-        let key = tc.draw(gs::integers::<u8>());
-        scaling.check(&tc, &mut |shape| region_reads(shape, &steps, at, key));
+        scaling.check(&tc, &mut |shape| region_reads(shape, &steps, at));
     })
     .settings(history::settings(12))
     .run();

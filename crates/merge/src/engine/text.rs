@@ -16,7 +16,6 @@ use super::{
     text_cursor::{TextCursor, TextCursorSource},
     text_keys::VisibleKeys,
     text_mark_index::{MarkIndex, Winners},
-    text_mark_slot::MarkSlot,
     text_mark_tree::{MarkTree, Point},
     text_marks::MarkSweep,
     text_order::{TextOrder, TextOrderPosition},
@@ -790,27 +789,6 @@ impl TextState {
             rank: start,
             winners: None,
         }
-    }
-
-    /// The mark slot of scalar `id` and `key`, or `None` when the text holds no such scalar. A
-    /// scalar the text does not render holds no marks.
-    pub(super) fn mark_slot(&self, id: &str, key: &str) -> Option<MarkSlot<'_>> {
-        let scalar = self.key(id)?;
-        if !self.shown(&scalar) {
-            return Some(MarkSlot::new(Vec::new()));
-        }
-        let covering = self.stab(&scalar);
-        let covering = covering.into_iter();
-        #[cfg(any(test, feature = "testkit"))]
-        let covering = covering.inspect(|_| self.work().predicate(1));
-        #[cfg(any(test, feature = "testkit"))]
-        self.work().predicate(self.marks.named(&scalar).count());
-        let source = &self.inserts.get(&scalar.insert)?.source;
-        Some(MarkSlot::new(self.marks.slot(
-            (source, &scalar),
-            key,
-            covering,
-        )))
     }
 
     /// One visible scalar with its marks, located by rank rather than by rendering the text.

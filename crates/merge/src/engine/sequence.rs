@@ -52,7 +52,6 @@ struct Element {
     retractions: usize,
     /// The placement it renders at now.
     shown: Option<Arc<str>>,
-    contributions: super::contributions::Contributions,
 }
 
 impl Element {
@@ -99,8 +98,6 @@ impl SequenceState {
                 let held = self.elements.entry(Arc::clone(&element)).or_default();
                 held.placements
                     .insert(op.priority(), Arc::clone(&placement));
-                held.contributions.retain(op);
-                held.contributions.live(op);
                 if matches!(op.operation(), Operation::SequenceInsert { .. }) {
                     held.inserts.insert(op.priority(), Arc::clone(&placement));
                 }
@@ -128,51 +125,6 @@ impl SequenceState {
         }
     }
 
-    pub(super) fn contributions(
-        &self,
-        element: &str,
-    ) -> Option<&super::contributions::Contributions> {
-        self.elements.get(element).map(|held| &held.contributions)
-    }
-
-    /// Whether a retraction took `element` out, and the placement it renders at.
-    pub(super) fn placing(&self, element: &str) -> (bool, Option<OpRef>) {
-        self.elements.get(element).map_or((false, None), |held| {
-            (
-                held.retractions > 0,
-                held.shown
-                    .as_ref()
-                    .and_then(|shown| self.placements.get(shown).cloned()),
-            )
-        })
-    }
-
-    /// How the placement `op` stands among its element's placements, or `None` when the
-    /// sequence holds no such one. A placement stranded outside the walk, or a move of an element
-    /// no insert introduces, holds no place, so it is `discarded`.
-    pub(super) fn disposition(&self, op: &OpRef) -> Option<super::Disposition> {
-        let (Operation::SequenceInsert { element_id, .. }
-        | Operation::SequenceMove { element_id, .. }) = op.operation()
-        else {
-            return None;
-        };
-        let held = self.elements.get(element_id.as_str())?;
-        if !held.contributions.holds(op) {
-            return None;
-        }
-        Some(if held.retractions > 0 {
-            super::Disposition::Retracted
-        } else if held.insert().is_none() || !self.locations.contains_key(op.id()) {
-            super::Disposition::Discarded
-        } else if held.shown.as_deref() == Some(op.id()) {
-            super::Disposition::Current
-        } else if held.contributions.maximal(op) {
-            super::Disposition::Concurrent
-        } else {
-            super::Disposition::Replaced
-        })
-    }
-
     pub(super) fn remove(&mut self, op: &OpRef) {
         match op.operation() {
             Operation::SequenceInsert {
@@ -193,7 +145,6 @@ impl SequenceState {
                 if let Some(held) = self.elements.get_mut(&element) {
                     held.placements.remove(&op.priority());
                     held.inserts.remove(&op.priority());
-                    held.contributions.leave(op);
                 }
                 if self.locations.contains_key(&placement) {
                     let anchor = after_position_id.as_deref().map(Arc::<str>::from);

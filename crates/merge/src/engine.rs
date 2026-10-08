@@ -30,17 +30,16 @@ mod bind;
 mod clock_tree;
 mod container;
 pub(crate) mod context;
-mod contributions;
 pub use context::{empty_context_root, rescoped_roots};
 mod fold;
 mod later;
 pub use later::Later;
 mod materialized;
 pub use materialized::{
-    Discard, Disposition, Materialized, MaterializedCellEntry, MaterializedContribution,
-    MaterializedDiscard, MaterializedMapEntry, MaterializedPositionAnchor,
-    MaterializedSequenceEntry, MaterializedSetEntry, MaterializedTextMark, MaterializedTextScalar,
-    MaterializedTextSpan, MaterializedTreeEntry, SlotKind, SlotName, TextProjectionChanges,
+    Discard, Materialized, MaterializedCellEntry, MaterializedDiscard, MaterializedMapEntry,
+    MaterializedPositionAnchor, MaterializedSequenceEntry, MaterializedSetEntry,
+    MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan, MaterializedTreeEntry,
+    TextProjectionChanges,
 };
 pub use text_scalars::MarkedScalars;
 mod names;
@@ -51,7 +50,6 @@ mod text;
 mod text_cursor;
 mod text_keys;
 mod text_mark_index;
-mod text_mark_slot;
 mod text_mark_tree;
 mod text_marks;
 mod text_order;
@@ -249,18 +247,6 @@ impl OpRef {
     }
 }
 
-fn operation_value(operation: &Operation) -> Option<&CanonicalValue> {
-    match operation {
-        Operation::CellAssign { value, .. }
-        | Operation::SetAdd { value, .. }
-        | Operation::MapAssign { value, .. }
-        | Operation::SequenceInsert { value, .. }
-        | Operation::TextMarkAssign { value, .. }
-        | Operation::TreeInsert { value, .. } => Some(value),
-        _ => None,
-    }
-}
-
 fn collect_value_containers(value: &CanonicalValue, into: &mut Vec<String>) {
     match value {
         CanonicalValue::Container { container_id, .. } => into.push(container_id.clone()),
@@ -283,7 +269,13 @@ fn referenced_containers(operation: &Operation) -> Vec<String> {
     if let Some(container_id) = operation.container_id() {
         result.push(container_id.to_owned());
     }
-    if let Some(value) = operation_value(operation) {
+    if let Operation::CellAssign { value, .. }
+    | Operation::SetAdd { value, .. }
+    | Operation::MapAssign { value, .. }
+    | Operation::SequenceInsert { value, .. }
+    | Operation::TextMarkAssign { value, .. }
+    | Operation::TreeInsert { value, .. } = operation
+    {
         collect_value_containers(value, &mut result);
     }
     result

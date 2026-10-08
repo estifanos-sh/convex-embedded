@@ -3,7 +3,6 @@ use std::hint::black_box;
 use hegel::{generators as gs, Hegel, TestCase};
 use merge::{
     decode_group, encode_group,
-    engine::SlotName,
     protocol::{CanonicalValue, Container, ContainerKind},
     AuthoredOperation, Engine, GroupHeader,
 };
@@ -352,36 +351,20 @@ fn cell_of(history: usize, concurrent: usize, values: &[String]) -> Engine {
     cell
 }
 
-/// A cell's value, its conflict, and the first page of its contributions cost the same after ten
-/// times the assignments its writers replaced: the replaced ones are history, never read.
+/// A cell's value costs the same after ten times the assignments its writers replaced: the
+/// replaced ones are history, never read.
 #[test]
 fn cell_reads_cost_the_same_after_ten_times_the_replaced_assignments() {
     Hegel::new(|tc: TestCase| {
         let values = tc.draw(gs::vecs(gs::text().max_size(24)).min_size(1).max_size(6));
         let history = tc.draw(gs::integers::<usize>().min_value(20).max_value(200));
         let concurrent = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
-        let limit = tc.draw(gs::integers::<usize>().min_value(1).max_value(64));
         let reads = |history: usize| {
             let cell = cell_of(history, concurrent, &values);
             let value = point(|| {
                 black_box(cell.materialized().cell("").unwrap());
             });
-            let conflict = point(|| {
-                let (total, page) = cell
-                    .materialized()
-                    .contributions("", SlotName::Cell, true, 0, limit)
-                    .unwrap();
-                assert_eq!(total, concurrent.max(1));
-                black_box(page);
-            });
-            let page = point(|| {
-                black_box(
-                    cell.materialized()
-                        .contributions("", SlotName::Cell, false, 0, limit)
-                        .unwrap(),
-                );
-            });
-            [("value", value), ("conflict", conflict), ("page", page)]
+            [("value", value)]
         };
         for ((label, one), (_, ten)) in reads(history).into_iter().zip(reads(history * 10)) {
             println!("cell {label} history={history} concurrent={concurrent} x1={one} x10={ten}");

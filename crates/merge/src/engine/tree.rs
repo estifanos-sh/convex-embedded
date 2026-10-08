@@ -46,10 +46,6 @@ pub(super) struct TreeState {
     /// for per block a reader opens, and each answer is the same walk until the next operation.
     rendered: OnceLock<Arc<TreeRead>>,
     pub membership: Membership,
-    /// Each node's placements, and how many inserts introduce and retractions take out each node.
-    nodes: crate::hash::PersistentMap<Arc<str>, super::contributions::Contributions>,
-    introduced: crate::hash::PersistentMap<Arc<str>, usize>,
-    retracted: crate::hash::PersistentMap<Arc<str>, usize>,
     /// Placements and nodes a read walked, so cost gates count work rather than time.
     #[cfg(any(test, feature = "testkit"))]
     pub work: Arc<std::sync::atomic::AtomicUsize>,
@@ -73,98 +69,9 @@ impl TreeState {
 
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn add(&mut self, op: &OpRef) {
-        match op.operation() {
-            Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
-                let held = self.nodes.entry(Arc::from(node_id.as_str())).or_default();
-                held.retain(op);
-                held.live(op);
-                if matches!(op.operation(), Operation::TreeInsert { .. }) {
-                    *self
-                        .introduced
-                        .entry(Arc::from(node_id.as_str()))
-                        .or_default() += 1;
-                }
-            }
-            Operation::TreeRetract { node_id, .. } => {
-                *self
-                    .retracted
-                    .entry(Arc::from(node_id.as_str()))
-                    .or_default() += 1;
-            }
-            _ => {}
-        }
         self.operations.insert(op.priority(), op.clone());
         self.rendered = OnceLock::new();
         self.membership.add(op);
-    }
-
-    pub(super) fn contributions(&self, node: &str) -> Option<&super::contributions::Contributions> {
-        self.nodes.get(node)
-    }
-
-    /// The priority of the placement `node` renders at, when it renders.
-    fn selected(&self, node: &str) -> Option<Priority> {
-        self.membership
-            .nodes
-            .get(node)
-            .and_then(|index| self.membership.records[*index].selected.clone())
-    }
-
-    /// Whether a retraction took `node` out: its own, or one of an ancestor, which takes the
-    /// subtree out with it, so the node has a placement to render at and renders at none.
-    fn taken(&self, node: &str, selected: Option<&Priority>) -> bool {
-        self.retracted.contains_key(node) || (selected.is_some() && !self.read().renders(node))
-    }
-
-    /// Whether a retraction took `node` out, and the placement it renders at.
-    pub(super) fn placing(&self, node: &str) -> (bool, Option<OpRef>) {
-        let selected = self.selected(node);
-        if self.taken(node, selected.as_ref()) {
-            return (true, None);
-        }
-        (
-            false,
-            selected.and_then(|selected| self.operations.get(&selected).cloned()),
-        )
-    }
-
-    /// How the placement `op` stands among its node's placements, or `None` when the tree holds
-    /// no such one. The placement the node renders at is its selected one, so a placement the
-    /// cycle law refused, or a move of a node no insert introduces, is `discarded`; every
-    /// placement of a node a retraction took out, its own or an ancestor's, is `retracted`.
-    pub(super) fn disposition(&self, op: &OpRef) -> Option<super::Disposition> {
-        let (Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. }) =
-            op.operation()
-        else {
-            return None;
-        };
-        let node = node_id.as_str();
-        let held = self.nodes.get(node)?;
-        if !held.holds(op) {
-            return None;
-        }
-        if self.retracted.contains_key(node) {
-            return Some(super::Disposition::Retracted);
-        }
-        if !self.introduced.contains_key(node) {
-            return Some(super::Disposition::Discarded);
-        }
-        let selected = self.selected(node);
-        if self.taken(node, selected.as_ref()) {
-            return Some(super::Disposition::Retracted);
-        }
-        let priority = op.priority();
-        Some(match selected {
-            Some(selected) if selected == priority => super::Disposition::Current,
-            Some(selected) if priority < selected => {
-                if held.maximal(op) {
-                    super::Disposition::Concurrent
-                } else {
-                    super::Disposition::Replaced
-                }
-            }
-            _ => super::Disposition::Discarded,
-        })
     }
 
     /// Whether the insert `id` introduces a node that renders.

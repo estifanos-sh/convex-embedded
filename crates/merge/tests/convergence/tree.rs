@@ -132,30 +132,7 @@ fn a_dormant_tree_and_what_its_nodes_publish_render_again_together() {
             for index in order {
                 engine.deliver(&groups[*index]).expect("a group delivers");
             }
-            let held = engine.materialized();
-            let dispositions: Vec<String> = groups
-                .iter()
-                .flat_map(|group| {
-                    let actor = merge::bytes::decode_hex(&group.actor_id).expect("a hex actor");
-                    let counter: u64 = group.counter.parse().expect("a numeric counter");
-                    (0..group.operations.len()).map(move |ordinal| {
-                        let mut bytes = actor.clone();
-                        bytes.extend_from_slice(&counter.to_be_bytes());
-                        bytes.extend_from_slice(
-                            &u16::try_from(ordinal).expect("an ordinal").to_be_bytes(),
-                        );
-                        merge::OperationId::try_from(bytes.as_slice()).expect("an operation id")
-                    })
-                })
-                .map(|operation| {
-                    format!(
-                        "{:?}",
-                        held.contribution(&operation, None)
-                            .map(|contribution| contribution.disposition)
-                    )
-                })
-                .collect();
-            let value = serde_json::json!({ "value": engine.observe(), "held": dispositions });
+            let value = serde_json::json!({ "value": engine.observe() });
             match observed.iter().find(|(length, _)| *length == order.len()) {
                 None => observed.push((order.len(), value)),
                 Some((_, first)) => assert_eq!(&value, first, "{order:?}"),

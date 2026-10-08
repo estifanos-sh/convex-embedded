@@ -1,4 +1,4 @@
-use crate::hash::{HashMap, HashSet};
+use crate::hash::HashMap;
 
 use super::MaterializedTreeEntry;
 
@@ -6,7 +6,6 @@ use super::MaterializedTreeEntry;
 pub struct TreeRead {
     pub(super) entries: Vec<MaterializedTreeEntry>,
     nodes: HashMap<crate::NodeId, usize>,
-    rendered: HashSet<String>,
     roots: Vec<usize>,
     children: HashMap<String, Vec<usize>>,
     #[cfg(any(test, feature = "testkit"))]
@@ -16,7 +15,6 @@ pub struct TreeRead {
 impl TreeRead {
     pub(super) fn new(entries: Vec<MaterializedTreeEntry>) -> Self {
         let mut nodes = HashMap::default();
-        let rendered = entries.iter().map(|entry| entry.node_id.clone()).collect();
         let mut roots = Vec::new();
         let mut children: HashMap<String, Vec<usize>> = HashMap::default();
         for (index, entry) in entries.iter().enumerate() {
@@ -31,17 +29,11 @@ impl TreeRead {
         Self {
             entries,
             nodes,
-            rendered,
             roots,
             children,
             #[cfg(any(test, feature = "testkit"))]
             visits: std::sync::atomic::AtomicUsize::new(0),
         }
-    }
-
-    /// Whether the node named `node` renders.
-    pub(super) fn renders(&self, node: &str) -> bool {
-        self.rendered.contains(node)
     }
 
     #[must_use]
