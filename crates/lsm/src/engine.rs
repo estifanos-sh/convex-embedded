@@ -835,13 +835,13 @@ impl Engine {
         budget: usize,
     ) -> Result<(usize, bool), Error> {
         let mut job = state.jobs.remove(index);
+        let members: Vec<&Segment> = job
+            .inputs
+            .iter()
+            .filter_map(|id| state.segments.iter().find(|segment| segment.id == *id))
+            .collect();
         let mut written: usize = 0;
         let finished = job.exhausted || {
-            let members: Vec<&Segment> = job
-                .inputs
-                .iter()
-                .filter_map(|id| state.segments.iter().find(|segment| segment.id == *id))
-                .collect();
             let resume = job.after.take();
             let lower = resume.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
             let sources = members
@@ -850,12 +850,9 @@ impl Engine {
                 .collect();
             let shadows = members.iter().map(|segment| segment.ranges()).collect();
             let mut merged = Merge::new(sources, shadows, false, &self.cache);
-            loop {
+            let mut last = Vec::new();
+            let exhausted = loop {
                 let Some(entry) = merged.next() else {
-                    if job.after.is_none() {
-                        job.after.clone_from(&resume);
-                    }
-                    job.exhausted = true;
                     break true;
                 };
                 let entry = entry?;
@@ -864,9 +861,6 @@ impl Engine {
                 // last key written; a slice always writes one, so a large entry still advances.
                 let cost = key.len() + value.map_or(0, <[u8]>::len) + 9;
                 if written > 0 && written.saturating_add(cost) > budget {
-                    if job.after.is_none() {
-                        job.after.clone_from(&resume);
-                    }
                     break false;
                 }
                 if !(job.oldest && value.is_none()) {
@@ -875,8 +869,13 @@ impl Engine {
                 }
                 written += cost;
                 job.read += cost as u64;
-                job.after = Some(key.to_vec());
-            }
+                last.clear();
+                last.extend_from_slice(key);
+            };
+            drop(merged);
+            job.after = if written > 0 { Some(last) } else { resume };
+            job.exhausted = exhausted;
+            exhausted
         };
         if !finished {
             state.jobs.insert(index, job);
@@ -886,14 +885,7 @@ impl Engine {
             .builder
             .seal(&job.ranges, budget.saturating_sub(written))?;
         written += sealed;
-        {
-            let members: Vec<&Segment> = job
-                .inputs
-                .iter()
-                .filter_map(|id| state.segments.iter().find(|segment| segment.id == *id))
-                .collect();
-            self.carry(&mut job.builder, &members)?;
-        }
+        self.carry(&mut job.builder, &members)?;
         if !whole {
             state.jobs.insert(index, job);
             return Ok((written, false));
@@ -1172,7 +1164,7 @@ impl Engine {
                     None => fold.builder.push(key, None)?,
                     Some(Held::Value(value)) => fold.builder.push(key, Some(value))?,
                     Some(Held::At(place)) => fold.builder.push(key, Some(&log.read(*place)?))?,
-                };
+                }
                 work += cost;
                 fold.read += cost as u64;
                 last = Some(key);

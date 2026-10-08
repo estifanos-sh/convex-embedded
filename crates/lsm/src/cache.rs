@@ -107,25 +107,25 @@ impl Cache {
     /// Caches a block a merge carries forward from hot blocks it replaces: hit already, so it
     /// outlasts one pass of the ring as they would have.
     pub(crate) fn warm(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
-        self.write(segment, block, decoded, false);
-        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = held.blocks.get_mut(&(segment, block)) {
-            entry.referenced = true;
-        }
+        self.insert((segment, block), decoded, false, true);
     }
 
     /// Caches a decoded block: `cold` when a long scan read it, so it is the first to go.
     pub(crate) fn write(&self, segment: u64, block: usize, decoded: &Arc<Block>, cold: bool) {
+        self.insert((segment, block), decoded, cold, false);
+    }
+
+    fn insert(&self, key: (u64, usize), decoded: &Arc<Block>, cold: bool, referenced: bool) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = (segment, block);
-        if held.blocks.contains_key(&key) {
+        if let Some(entry) = held.blocks.get_mut(&key) {
+            entry.referenced |= referenced;
             return;
         }
         held.blocks.insert(
             key,
             Entry {
                 block: Arc::clone(decoded),
-                referenced: false,
+                referenced,
             },
         );
         if cold {

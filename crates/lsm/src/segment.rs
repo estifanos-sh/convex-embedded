@@ -83,9 +83,9 @@ pub(crate) struct Builder {
     unsynced: u64,
     /// The index table and footer once every entry is in, and how much of it is written.
     tail: Option<Tail>,
-    /// The block closed last, as stored, and whether `closed` has answered it yet: a merge
+    /// The entries of the block closed last, and whether `closed` has answered it yet: a merge
     /// caches it when the blocks it replaces were hot.
-    stored: Vec<u8>,
+    last_block: Vec<u8>,
     fresh: bool,
 }
 
@@ -149,7 +149,7 @@ impl Builder {
             buffered: 0,
             unsynced: 0,
             tail: None,
-            stored: Vec::new(),
+            last_block: Vec::new(),
             fresh: false,
         })
     }
@@ -169,20 +169,20 @@ impl Builder {
     }
 
     /// Caches the block closed last under this segment, as a block reads keep hitting, so the
-    /// segment serves them once it is published. Costs the decode of one block.
+    /// segment serves them once it is published. Costs a copy and a parse of one block.
     pub(crate) fn carry(&self, cache: &Cache) -> Result<(), Error> {
         let Some(number) = self.index.len().checked_sub(1) else {
             return Ok(());
         };
         #[cfg(feature = "testkit")]
         cache.decoded();
-        let block = Arc::new(Block::decode(&self.stored)?);
+        let block = Arc::new(Block::parse(self.last_block.clone(), 0)?);
         cache.warm(self.id, number, &block);
         Ok(())
     }
 
-    /// Appends an entry; entries come sorted and unique by key. Answers the bytes it adds.
-    pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<usize, Error> {
+    /// Appends an entry; entries come sorted and unique by key.
+    pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
         self.hashes.push(filter::hash(key));
         self.work += (key.len() + value.map_or(0, <[u8]>::len) + 9) as u64;
         if self.first.is_none() {
@@ -210,11 +210,10 @@ impl Builder {
             }
             None => varint(&mut self.block, 0),
         }
-        let added = self.block.len() - before;
         if self.block.len() >= BLOCK {
             self.close_block()?;
         }
-        Ok(added)
+        Ok(())
     }
 
     fn close_block(&mut self) -> Result<(), Error> {
@@ -236,16 +235,14 @@ impl Builder {
             at: self.at + self.out.len() as u64,
             size: length(packed.len() + 8),
         });
-        let start = self.out.len();
         self.out
             .extend_from_slice(&length(packed.len()).to_le_bytes());
         self.out
             .extend_from_slice(&crate::checksum::of(packed).to_le_bytes());
         self.out.extend_from_slice(packed);
-        self.stored.clear();
-        self.stored.extend_from_slice(&self.out[start..]);
         self.fresh = true;
         self.buffered += self.block.len();
+        std::mem::swap(&mut self.block, &mut self.last_block);
         self.block.clear();
         if self.buffered >= BLOCK * 4 {
             self.flush()?;
@@ -487,13 +484,17 @@ impl Block {
         }
         let mut at = 8;
         let raw = read_varint(bytes, &mut at).ok_or_else(|| corrupt("size"))?;
-        let bytes = if raw == 0 {
-            bytes[..end].to_vec()
-        } else {
-            let packed = &bytes[at..end];
-            at = 0;
-            Codec::decompress(packed, raw).ok_or_else(|| corrupt("compressed entries"))?
-        };
+        if raw == 0 {
+            return Self::parse(bytes[..end].to_vec(), at);
+        }
+        let entries =
+            Codec::decompress(&bytes[at..end], raw).ok_or_else(|| corrupt("compressed entries"))?;
+        Self::parse(entries, 0)
+    }
+
+    /// The block whose entries lie in `bytes` from `at` to its end.
+    fn parse(bytes: Vec<u8>, mut at: usize) -> Result<Self, Error> {
+        let corrupt = |detail: &str| Error::corrupt("segment block", detail.to_owned());
         let end = bytes.len();
         let body = bytes.as_slice();
         // A row's entry takes hundreds of bytes and an index entry tens: sized for the rows, the
