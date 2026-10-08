@@ -11,6 +11,8 @@ mod batch;
 mod blocks;
 #[path = "cost/detail.rs"]
 mod detail;
+#[path = "cost/device.rs"]
+mod device;
 #[path = "cost/dirty.rs"]
 mod dirty;
 #[path = "cost/edges.rs"]

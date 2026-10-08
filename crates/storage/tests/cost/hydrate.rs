@@ -20,7 +20,7 @@ use crate::HEAP;
 static CASE: AtomicUsize = AtomicUsize::new(0);
 
 /// A table `notes` whose rows hold `texts` collaborative texts, `t0` onward, and a document `doc`.
-fn schema(texts: usize) -> StoreSchema {
+pub(super) fn schema(texts: usize) -> StoreSchema {
     let field = |field: String, kind| MergeFieldDef {
         field,
         kind,
@@ -47,14 +47,14 @@ fn schema(texts: usize) -> StoreSchema {
 }
 
 /// A store at a fresh path, its rows `n0` onward inserted.
-struct Fixture {
+pub(super) struct Fixture {
     path: std::path::PathBuf,
     texts: usize,
-    store: EmbeddedStore,
+    pub(super) store: EmbeddedStore,
 }
 
 impl Fixture {
-    fn new(texts: usize, rows: usize) -> Self {
+    pub(super) fn new(texts: usize, rows: usize) -> Self {
         let case = CASE.fetch_add(1, Ordering::Relaxed);
         let path = storage::testkit::Scratch::path(&format!("hydrate_{case}.db"));
         let store = Self::opened(&path, texts);
@@ -92,14 +92,20 @@ impl Fixture {
     }
 
     /// The store closed and opened again, holding nothing hydrated.
-    fn reopen(self) -> Self {
+    pub(super) fn reopen(self) -> Self {
         self.store.close().expect("close");
         drop(self.store);
         let store = Self::opened(&self.path, self.texts);
         Self { store, ..self }
     }
 
-    fn commit(&self, row: &str, field: &str, operation: MergeOperation, options: &CommitOptions) {
+    pub(super) fn commit(
+        &self,
+        row: &str,
+        field: &str,
+        operation: MergeOperation,
+        options: &CommitOptions,
+    ) {
         self.store
             .doc()
             .commit(
@@ -121,7 +127,7 @@ impl Fixture {
     }
 
     /// Authors `commands` into row `n0`'s document; the plan's `result`.
-    fn author(&self, commands: &Value, result: &Value) -> Value {
+    pub(super) fn author(&self, commands: &Value, result: &Value) -> Value {
         let executed = self
             .store
             .merge()
@@ -185,12 +191,12 @@ impl Fixture {
     }
 }
 
-fn slot(slot: usize, output: &str) -> Value {
+pub(super) fn slot(slot: usize, output: &str) -> Value {
     json!({"type": "slot", "slot": slot, "output": output})
 }
 
 /// A text of `groups` appended words, each its own group.
-fn words(fixture: &Fixture, row: &str, field: &str, groups: usize) {
+pub(super) fn words(fixture: &Fixture, row: &str, field: &str, groups: usize) {
     for at in 0..groups {
         fixture.commit(
             row,
@@ -306,7 +312,7 @@ fn a_reopened_text_hydrates_linearly_in_its_marks_as_it_scales() {
 }
 
 /// The selector of the scalar at `index` in text `at`.
-fn locate(store: &EmbeddedStore, at: &FieldAt<'_>, index: usize) -> Value {
+pub(super) fn locate(store: &EmbeddedStore, at: &FieldAt<'_>, index: usize) -> Value {
     let read = store
         .merge()
         .materialized()
@@ -328,7 +334,7 @@ fn locate(store: &EmbeddedStore, at: &FieldAt<'_>, index: usize) -> Value {
 }
 
 /// A document holding a `kind` (`sequence` or `tree`) of `size` items, inserted 250 a group.
-fn container(fixture: &Fixture, kind: &str, size: usize) {
+pub(super) fn container(fixture: &Fixture, kind: &str, size: usize) {
     let token = fixture.author(
         &json!([
             {"type": "containerCreate", "slot": 0, "kind": kind},
@@ -373,11 +379,11 @@ fn a_reopened_document_hydrates_linearly_in_its_lists_and_trees_as_it_scales() {
     .run();
 }
 
-const HOSTED_ROW: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
-const LINEAGE: [u8; 32] = [0x1c; 32];
+pub(super) const HOSTED_ROW: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
+pub(super) const LINEAGE: [u8; 32] = [0x1c; 32];
 
 /// The local id a pull gives the hosted row, as the store derives it.
-fn pulled_id() -> String {
+pub(super) fn pulled_id() -> String {
     use sha2::Digest as _;
     let mut hash = sha2::Sha256::new();
     hash.update(b"embedded:projection-local-id");
@@ -389,7 +395,7 @@ fn pulled_id() -> String {
 }
 
 /// The effects of `groups` appended words, each group authored by the next of `writers` actors.
-fn written(writers: usize, groups: usize) -> Vec<storage::RemoteMergeEffect> {
+pub(super) fn written(writers: usize, groups: usize) -> Vec<storage::RemoteMergeEffect> {
     use sha2::Digest as _;
     let mut engine = merge::Engine::new(&[merge::protocol::Container {
         id: String::new(),
@@ -438,7 +444,7 @@ fn written(writers: usize, groups: usize) -> Vec<storage::RemoteMergeEffect> {
         .collect()
 }
 
-fn pulled(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageWrite {
+pub(super) fn pulled(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageWrite {
     storage::RemotePageWrite {
         subscription: "notes:pulled".into(),
         members: vec![storage::RemoteMember {
