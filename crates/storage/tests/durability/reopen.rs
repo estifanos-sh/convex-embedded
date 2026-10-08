@@ -58,9 +58,9 @@ fn pull(frames: &[Vec<u8>]) -> RemotePageWrite {
     }
 }
 
-/// The field's rendered value, its full observation (every live container's state, element and
-/// node order, so every resolved anchor and cycle placement).
-fn state(store: &EmbeddedStore) -> (Option<String>, Value) {
+/// The field's rendered value: every live container's state, in element and node order, so every
+/// resolved anchor and cycle placement.
+fn state(store: &EmbeddedStore) -> Option<String> {
     let page = store
         .doc()
         .page()
@@ -72,28 +72,18 @@ fn state(store: &EmbeddedStore) -> (Option<String>, Value) {
     let rows: Vec<Value> = storage::testkit::parse_docs(&page);
     let row = rows[0]["_id"].as_str().unwrap().to_owned();
     let at = FieldAt::new("lists", &row, "body");
-    (
-        store
-            .merge()
-            .value()
-            .read(&at, &[])
-            .unwrap()
-            .map(MergeProjectedValue::into_json),
-        store
-            .merge()
-            .observation()
-            .read(&at)
-            .unwrap()
-            .unwrap()
-            .observation
-            .clone(),
-    )
+    store
+        .merge()
+        .value()
+        .read(&at, &[])
+        .unwrap()
+        .map(|value| storage::json::text(&value))
 }
 
 /// Any drawn document history whose groups publish and edit containers of one drawn kind, held
 /// inert and anchored as concurrency leaves it and opening with a concurrent tree cycle or not,
 /// reads back after a close and reopen (clean, or the handle dropped unclosed) with the same
-/// value, observation and inert operations it read before. Every kind's history holds an inert
+/// value and inert operations it read before. Every kind's history holds an inert
 /// edit in at least one case.
 #[test]
 fn inert_anchor_and_cycle_state_survive_a_reopen_for_every_kind() {

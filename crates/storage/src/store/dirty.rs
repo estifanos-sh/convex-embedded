@@ -1,6 +1,6 @@
 use super::{
-    durable_doc_data, map_json_path, millis, parse_json_row, set_json_path, wall_ms, DirtyHead,
-    MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn, WriteBatch,
+    durable_doc_data, millis, wall_ms, DirtyHead, MergeField, RevKey, RowChangeOp, RowKey,
+    StorageError, TableDef, Txn, WriteBatch,
 };
 use crate::keyspace::revisions::Base;
 
@@ -170,64 +170,51 @@ impl Txn<'_> {
         self.doc_read(&row.table, &row.document_id)
     }
 
+    /// The document's `fields` with the merge `fields` it declares rendered into them.
     pub(super) fn materialize_merge_row_fields(
         &self,
         table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
-        (id, stored): (&str, &str),
+        id: &str,
+        data: &mut crate::data::Fields,
         reader: Reader,
-    ) -> Result<String, StorageError> {
+    ) -> Result<(), StorageError> {
         if fields.is_empty() {
-            return Ok(stored.to_owned());
+            return Ok(());
         }
         let ids = [id.to_owned()];
         let manifests = self.merge_manifests_page_read(&table.name, &ids, fields)?;
-        self.materialize_merge_row_with_manifests(table, fields, (id, stored), &manifests, reader)
+        self.materialize_merge_row_with_manifests(table, fields, id, data, &manifests, reader)
     }
 
+    /// Each document of a page with the merge `fields` its table declares rendered into it.
     pub(super) fn materialize_merge_rows_fields(
         &self,
         table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
-        docs: &[(String, String)],
+        docs: &mut [(String, crate::data::Fields)],
         reader: Reader,
-    ) -> Result<Vec<String>, StorageError> {
+    ) -> Result<(), StorageError> {
         if fields.is_empty() {
-            return Ok(docs.iter().map(|(_, stored)| stored.clone()).collect());
+            return Ok(());
         }
         let ids: Vec<String> = docs.iter().map(|(id, _)| id.clone()).collect();
         let manifests = self.merge_manifests_page_read(&table.name, &ids, fields)?;
-        docs.iter()
-            .map(|(id, stored)| {
-                self.materialize_merge_row_with_manifests(
-                    table,
-                    fields,
-                    (id, stored),
-                    &manifests,
-                    reader,
-                )
-            })
-            .collect()
+        for (id, data) in docs {
+            self.materialize_merge_row_with_manifests(table, fields, id, data, &manifests, reader)?;
+        }
+        Ok(())
     }
 
     fn materialize_merge_row_with_manifests(
         &self,
         table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
-        (id, stored): (&str, &str),
+        id: &str,
+        data: &mut crate::data::Fields,
         manifests: &super::MergeManifestIndex,
         reader: Reader,
-    ) -> Result<String, StorageError> {
-        if fields.is_empty() {
-            return Ok(stored.to_owned());
-        }
-        let serde_json::Value::Object(mut object) = parse_json_row(stored)? else {
-            return Err(StorageError::Decode {
-                expected: "stored document JSON object",
-                index: 0,
-                got: stored.chars().take(16).collect(),
-            });
-        };
+    ) -> Result<(), StorageError> {
         let by_field = manifests.get(id);
         for field in fields {
             let manifest = by_field.and_then(|fields| fields.get(&field.field));
@@ -254,24 +241,21 @@ impl Txn<'_> {
                     Reader::Store => Ok(value),
                 })
                 .transpose()?;
-            let Some(value) = value else {
-                if !field.optional && map_json_path(&object, &field.field).is_none() {
+            let Some(mut value) = value else {
+                if !field.optional && crate::data::Data::path(data, &field.field).is_none() {
                     let empty = crate::field::merge_doc_value(
                         &MergeField::default(),
                         field.kind,
                         field.shape.as_ref(),
                     )?;
-                    set_json_path(&mut object, &field.field, empty);
+                    crate::data::Data::set(data, &field.field, empty);
                 }
                 continue;
             };
-            let mut value = value;
             self.localize_ids(table, &field.field, &mut value)?;
-            set_json_path(&mut object, &field.field, value);
+            crate::data::Data::set(data, &field.field, value);
         }
-        Ok(crate::field::encode_json_iteratively(
-            serde_json::Value::Object(object),
-        ))
+        Ok(())
     }
 
     /// Rewrites each `v.id` the table declares inside a collaborative value from the row's
@@ -282,7 +266,7 @@ impl Txn<'_> {
         &self,
         table: &TableDef,
         field: &str,
-        value: &mut serde_json::Value,
+        value: &mut value::Value,
     ) -> Result<(), StorageError> {
         let Some(validator) = table
             .document
@@ -321,12 +305,12 @@ fn field_validator<'a>(
 /// Each string `value` holds where `validator` declares a `v.id`, with the table it names.
 fn collect_ids<'v>(
     validator: &'v serde_json::Value,
-    value: &'v mut serde_json::Value,
+    value: &'v mut value::Value,
     ids: &mut Vec<(&'v str, &'v mut String)>,
 ) {
     let kind = validator.get("type").and_then(serde_json::Value::as_str);
     match (kind, value) {
-        (Some("id"), serde_json::Value::String(id)) => {
+        (Some("id"), value::Value::String(id)) => {
             if let Some(owner) = validator
                 .get("tableName")
                 .and_then(serde_json::Value::as_str)
@@ -334,7 +318,7 @@ fn collect_ids<'v>(
                 ids.push((owner, id));
             }
         }
-        (Some("object"), serde_json::Value::Object(object)) => {
+        (Some("object"), value::Value::Object(object)) => {
             let Some(fields) = validator
                 .get("value")
                 .and_then(serde_json::Value::as_object)
@@ -347,7 +331,7 @@ fn collect_ids<'v>(
                 } else if name == "children" {
                     // A tree renders each node with the `children` its validator never declares
                     // (a validated object cannot hold an undeclared key), each a node alike.
-                    if let serde_json::Value::Array(nodes) = child {
+                    if let value::Value::Array(nodes) = child {
                         for node in nodes {
                             collect_ids(validator, node, ids);
                         }
@@ -355,14 +339,14 @@ fn collect_ids<'v>(
                 }
             }
         }
-        (Some("array"), serde_json::Value::Array(items)) => {
+        (Some("array"), value::Value::Array(items)) => {
             if let Some(inner) = validator.get("value") {
                 for item in items {
                     collect_ids(inner, item, ids);
                 }
             }
         }
-        (Some("record"), serde_json::Value::Object(object)) => {
+        (Some("record"), value::Value::Object(object)) => {
             if let Some(inner) = validator
                 .get("values")
                 .and_then(|values| values.get("fieldType"))

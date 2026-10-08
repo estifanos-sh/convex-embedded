@@ -16,6 +16,7 @@ use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "testkit")]
 use serde_json::{Map, Value};
 
 use crate::token::PositionAffinity;
@@ -86,6 +87,40 @@ impl TreeState {
         std::mem::take(&mut self.membership.moved)
     }
 
+    /// The rendered nodes in pre-order, each naming its children by index.
+    pub(super) fn observed(&self) -> super::Observed {
+        let topology = self.topology();
+        let mut tree = super::ObservedTree::default();
+        // Each pending node is placed, then its parent learns its index; children are pushed
+        // reversed so they are placed in order.
+        let mut pending: Vec<(&str, Option<usize>)> = topology
+            .roots
+            .iter()
+            .rev()
+            .map(|node| (*node, None))
+            .collect();
+        while let Some((node, parent)) = pending.pop() {
+            let Operation::TreeInsert { value, .. } = topology.inserts[node].operation() else {
+                continue;
+            };
+            let index = tree.nodes.len();
+            tree.nodes.push(super::ObservedNode {
+                id: node.to_owned(),
+                value: value.clone(),
+                children: Vec::new(),
+            });
+            match parent {
+                Some(parent) => tree.nodes[parent].children.push(index),
+                None => tree.roots.push(index),
+            }
+            if let Some(children) = topology.children.get(node) {
+                pending.extend(children.iter().rev().map(|child| (*child, Some(index))));
+            }
+        }
+        super::Observed::Tree(tree)
+    }
+
+    #[cfg(feature = "testkit")]
     pub(super) fn observe(&self) -> Value {
         let topology = self.topology();
         let mut built = HashMap::<&str, Value>::default();

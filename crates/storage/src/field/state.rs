@@ -23,14 +23,15 @@ use merge::{
     protocol::{Group, Operation as ProtocolOperation},
     AuthoredOperation, Engine, GroupHeader, Refusal,
 };
-use serde_json::{json, Map as JsonMap, Value as JsonValue};
+use serde_json::Value as JsonValue;
 
 use crate::error::StorageError;
 use crate::field::materialized::Materialized;
-use crate::field::project::project_container;
+use crate::field::project::project_shaped;
 #[cfg(feature = "testkit")]
 use crate::field::project::{project, InertReason};
 use crate::types::MergeFieldKind;
+use value::Value;
 
 /// The reserved actor for the deterministic seed group.
 ///
@@ -770,14 +771,6 @@ impl MergeField {
         self.install_image(kind, image)
     }
 
-    /// This field read as one container kind, through the engine it keeps materialized.
-    ///
-    /// Only ever called with groups held: a field holding nothing reads as its kind's empty value
-    /// without an engine at all.
-    pub(crate) fn observation(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
-        Ok(self.materialized(kind)?.observe())
-    }
-
     /// Install the engine for this kind, without rendering anything through it.
     ///
     /// Separate from [`Self::observation`] because a caller that only needs the merge state — the
@@ -936,10 +929,8 @@ impl MergeField {
             };
             (*entry.production_operation_id.as_bytes(), reason)
         }));
-        let observed = engine.observe();
-        drop(engine);
-        if observed.get(ROOT).is_some() {
-            for reference in project(&observed, ROOT)?.inert {
+        if engine.observed(ROOT).is_some() {
+            for reference in project(&engine, ROOT)?.inert {
                 let raw = merge::raw_position(&reference.container_id).ok_or_else(|| {
                     StorageError::Unsatisfiable(
                         "an inert reference names no wire identity".to_owned(),
@@ -948,7 +939,7 @@ impl MergeField {
                 inert.push((raw, reference.reason));
             }
         }
-        super::project::drop_json_iteratively(observed);
+        drop(engine);
         inert.sort_unstable();
         inert.dedup();
         Ok(inert)
@@ -971,36 +962,30 @@ impl MergeField {
 
     #[cfg(feature = "testkit")]
     pub(crate) fn value_json(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
-        self.value_json_shaped(kind, None)
+        self.value_shaped(kind, None)
+            .map(|value| crate::json::encode(&value))
     }
 
     /// The field's value as its shape declares it: a text the shape marks rich reads as
     /// `{ text, marks }`.
-    pub(crate) fn value_json_shaped(
+    pub(crate) fn value_shaped(
         &self,
         kind: MergeFieldKind,
         shape: Option<&JsonValue>,
-    ) -> Result<JsonValue, StorageError> {
+    ) -> Result<Value, StorageError> {
         if self.is_empty() {
             return Ok(empty_shaped(kind, shape));
         }
-        // A text's value is its rendered string alone; the observation would name every scalar.
-        // A rich text reads its marks too, so it renders through the observation.
+        let engine = self.materialized(kind)?;
+        // A text's value is its rendered string alone; a rich text reads its marks too.
         if kind == MergeFieldKind::Text && shape.is_none() {
-            let text = self
-                .materialized(kind)?
-                .materialized()
-                .text_string(ROOT)
-                .unwrap_or_default();
-            return Ok(JsonValue::String(text));
+            let text = engine.materialized().text_string(ROOT).unwrap_or_default();
+            return Ok(Value::String(text));
         }
-        let observed = self.observation(kind)?;
-        if observed.get(ROOT).is_none() {
+        if engine.observed(ROOT).is_none() {
             return Ok(empty_shaped(kind, shape));
         }
-        let projected = project_container(&observed, ROOT, shape);
-        super::project::drop_json_iteratively(observed);
-        projected
+        project_shaped(&engine, ROOT, shape).map(|projection| projection.value)
     }
 }
 
@@ -1053,23 +1038,22 @@ fn engine_error(error: &merge::EngineError) -> StorageError {
 
 /// The value a field of each kind reads as while it holds nothing.
 /// A field's empty value as its shape declares it: a rich text's is `{ text: "", marks: [] }`.
-pub(crate) fn empty_shaped(kind: MergeFieldKind, shape: Option<&JsonValue>) -> JsonValue {
+pub(crate) fn empty_shaped(kind: MergeFieldKind, shape: Option<&JsonValue>) -> Value {
     let rich = shape
         .and_then(|shape| shape.get("marks"))
         .and_then(JsonValue::as_bool)
         == Some(true);
     if kind == MergeFieldKind::Text && rich {
-        return json!({ "text": "", "marks": [] });
+        return Value::Object(std::collections::BTreeMap::from([
+            ("text".to_owned(), Value::String(String::new())),
+            ("marks".to_owned(), Value::Array(Vec::new())),
+        ]));
     }
-    empty_value(kind)
-}
-
-pub(crate) fn empty_value(kind: MergeFieldKind) -> JsonValue {
     match kind {
-        MergeFieldKind::Text => JsonValue::String(String::new()),
-        MergeFieldKind::Count => json!(0),
-        MergeFieldKind::Set => JsonValue::Array(Vec::new()),
-        MergeFieldKind::Doc => JsonValue::Object(JsonMap::new()),
+        MergeFieldKind::Text => Value::String(String::new()),
+        MergeFieldKind::Count => Value::Float64(0.0),
+        MergeFieldKind::Set => Value::Array(Vec::new()),
+        MergeFieldKind::Doc => Value::Object(std::collections::BTreeMap::new()),
     }
 }
 
@@ -1402,7 +1386,7 @@ mod tests {
 
         let mut target = MergeField::default();
         target
-            .observation(MergeFieldKind::Text)
+            .value_shaped(MergeFieldKind::Text, None)
             .expect("materialize empty field");
         target
             .validate_group(MergeFieldKind::Text, &frame)

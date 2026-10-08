@@ -9,7 +9,6 @@ scoped! {
     Effect,
     Author,
     ProjectedValue,
-    Observation,
     Materialized,
 }
 
@@ -19,7 +18,6 @@ subviews!(Merge {
     effect: Effect,
     author: Author,
     value: ProjectedValue,
-    observation: Observation,
     materialized: Materialized,
 });
 
@@ -180,7 +178,7 @@ impl ProjectedValue<'_> {
         &self,
         at: &FieldAt<'_>,
         ops: &[MergeOp],
-    ) -> Result<Option<crate::types::MergeProjectedValue>, StorageError> {
+    ) -> Result<Option<value::Value>, StorageError> {
         self.store.read(|txn| {
             let table = txn.store().def(at.table)?;
             let Some(definition) = table
@@ -203,39 +201,6 @@ impl ProjectedValue<'_> {
                     )?;
                     txn.localize_ids(&table, at.field, &mut value)?;
                     crate::field::Bounds::checked(value)
-                        .map(crate::types::MergeProjectedValue::decode)
-                })
-                .transpose()
-        })
-    }
-}
-
-impl Observation<'_> {
-    pub fn read(
-        &self,
-        at: &FieldAt<'_>,
-    ) -> Result<Option<crate::types::MergeObservation>, StorageError> {
-        self.store.read(|txn| {
-            let definition = txn.store().def(at.table)?;
-            let Some(definition) = definition
-                .merge_fields
-                .iter()
-                .find(|candidate| candidate.field == at.field)
-            else {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "{}.{} is not a merge field",
-                    at.table, at.field
-                )));
-            };
-            let manifest = txn.merge_manifest_read(at)?;
-            let replica_id = txn.merge_fork_replica()?;
-            txn.merge_forked_field(at.table, at.row_id, definition, &[], &replica_id)?
-                .map(|doc| {
-                    Ok(crate::types::MergeObservation {
-                        kind: definition.kind,
-                        version: manifest.as_ref().map_or(0, |value| value.version),
-                        observation: doc.observation(definition.kind)?,
-                    })
                 })
                 .transpose()
         })

@@ -3541,7 +3541,7 @@ pub trait Handler {
         &self,
         field: FieldRef,
         ops: Vec<MergeOp>,
-    ) -> Result<Option<String>, Failure>;
+    ) -> Result<Option<Value>, Failure>;
     fn merge_field_has(&self, field: FieldRef) -> Result<bool, Failure>;
     fn merge_field_read_batch(
         &self,
@@ -4147,7 +4147,7 @@ fn answer_merge_value_read<H: Handler>(
             let mut reply = Reply::ok();
             let out = &mut reply;
             out.option(value.as_ref(), &mut |out, v1| {
-                out.str(v1);
+                Value::write(v1, out);
             });
             reply.finish()
         }

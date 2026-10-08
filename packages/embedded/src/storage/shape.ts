@@ -108,10 +108,6 @@ export function decodeJson<T>(text: string): T {
   return JSON.parse(text);
 }
 
-export function decodeJsonValue(text: string | null): unknown {
-  return text === null ? undefined : RuntimeValue.decode(text);
-}
-
 /** A stored document, or `undefined` for none: a document is never `null`, so `null` is none. */
 export function decodeDoc(value: ConvexValue | undefined): StoredDoc | undefined {
   return value === undefined || value === null ? undefined : storedDoc(value);

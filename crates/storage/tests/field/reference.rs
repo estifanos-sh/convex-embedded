@@ -757,7 +757,7 @@ fn body(store: &EmbeddedStore, row: &str) -> Option<String> {
         .value()
         .read(&FieldAt::new("lists", row, "body"), &[])
         .unwrap()
-        .map(MergeProjectedValue::into_json)
+        .map(|value| storage::json::text(&value))
 }
 
 /// Authors `commands` into `row` and returns the group and what its plan's `result` names.
@@ -1171,7 +1171,7 @@ impl Partitions {
             .value()
             .read(&FieldAt::new("lists", &self.local(row), "body"), &[])
             .unwrap()
-            .map(MergeProjectedValue::into_json)
+            .map(|value| storage::json::text(&value))
     }
 
     fn failed(&self, what: &str, row: usize, error: &StorageError) -> ! {

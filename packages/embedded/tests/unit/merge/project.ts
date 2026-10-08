@@ -2,10 +2,6 @@ import { describe, expect, test } from "vitest";
 
 import type { MergeScalar } from "../../../src/merge/model.js";
 import { Materialized, type ObservationTable } from "../../../src/merge/materialize.js";
-import { NativeStore } from "../../../src/storage/native";
-import { Store } from "../../../src/storage/store";
-import { FakeBinding } from "../../testkit/fake/binding";
-import { fields } from "../../testkit/value";
 
 const reference = (id: string, kind: "text" | "count" | "map" = "text"): MergeScalar => ({
   type: "container",
@@ -51,25 +47,4 @@ describe("observation projection", () => {
     };
     expect(new Materialized(table).project("")).toBeNull();
   });
-});
-
-test("the storage adapter decodes projected document float tags", async () => {
-  const binding = new FakeBinding({
-    merge: () => ({
-      valueRead: async () =>
-        JSON.stringify({
-          nan: { $float: "AAAAAAAA+H8=" },
-          negativeInfinity: { $float: "AAAAAAAA8P8=" },
-          negativeZero: { $float: "AAAAAAAAAIA=" },
-          positiveInfinity: { $float: "AAAAAAAA8H8=" },
-        }),
-    }),
-  });
-  const at = { table: "notes", rowId: "note-1", field: "body" };
-  const read = await new Store(new NativeStore(binding)).merge.value.read(at);
-  const value = fields(read);
-  expect(Number.isNaN(value.nan)).toBe(true);
-  expect(value.negativeInfinity).toBe(-Infinity);
-  expect(Object.is(value.negativeZero, -0)).toBe(true);
-  expect(value.positiveInfinity).toBe(Infinity);
 });

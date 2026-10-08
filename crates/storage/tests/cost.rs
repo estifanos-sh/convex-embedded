@@ -27,8 +27,6 @@ mod hydrate;
 mod identity;
 #[path = "cost/import.rs"]
 mod import;
-#[path = "cost/inert.rs"]
-mod inert;
 #[path = "cost/ledger.rs"]
 mod ledger;
 #[path = "cost/list.rs"]

@@ -32,9 +32,6 @@ pub(crate) use hydrate::{apply_repository_intent, hydrate_field, merge_doc_value
 
 pub(crate) use limits::Bounds;
 pub(crate) use member::MemberSchema;
-#[cfg(feature = "testkit")]
-pub(crate) use project::project;
-pub(crate) use project::{drop_json_iteratively, encode_json_iteratively, json_equal_iteratively};
 pub(crate) use read::MergeMaterializedReader;
 pub use read::{MergeMaterializedReadRequest, MergeMaterializedReadResult};
 pub(crate) use read::{MergeObjectEntry, MergeValue};

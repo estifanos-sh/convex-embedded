@@ -317,7 +317,8 @@ no existing one fits, a paid service or credential, or shared infrastructure goe
    held query keeps its rows until the application drops it.
 7. Cost is what is touched. Every path costs what it reads, writes or returns times a logarithmic
    factor, proven by a counted scaling gate over every size it could multiply; a quadratic is a
-   bug fixed red-first.
+   bug fixed red-first. Inside the system a value keeps one representation: nothing is translated
+   between formats or copied between shapes unless an outside party requires it.
 8. Typed, tested where it pays, measured. Every visible failure is a typed lexicon code. Problems
    are found by reading the paths (an audit or sweep), not by covering every line: a test is written
    red-first for a bug or cost problem someone found, and new behaviour is tested once, on the

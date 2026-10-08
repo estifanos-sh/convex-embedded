@@ -331,6 +331,7 @@ pub enum CanonicalValue {
 impl CanonicalValue {
     /// The value as an observation spells it: the JSON its serde form writes, built directly so
     /// the derive is compiled for one output, the canonical text a set keys its members by.
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub fn observe(&self) -> serde_json::Value {
         use serde_json::{Map, Value};

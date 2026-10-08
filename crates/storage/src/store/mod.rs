@@ -280,16 +280,6 @@ fn read_json_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a se
     Some(current)
 }
 
-fn map_json_path<'a>(
-    object: &'a serde_json::Map<String, serde_json::Value>,
-    path: &str,
-) -> Option<&'a serde_json::Value> {
-    match path.split_once('.') {
-        None => object.get(path),
-        Some((head, rest)) => read_json_path(object.get(head)?, rest),
-    }
-}
-
 fn remove_json_path(object: &mut serde_json::Map<String, serde_json::Value>, path: &str) {
     let mut segments = path.split('.').peekable();
     let Some(first) = segments.next() else {
@@ -307,30 +297,6 @@ fn remove_json_path(object: &mut serde_json::Map<String, serde_json::Value>, pat
         current = next;
     }
     current.remove(first);
-}
-
-fn set_json_path(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    path: &str,
-    value: serde_json::Value,
-) {
-    match path.split_once('.') {
-        None => {
-            object.insert(path.to_owned(), value);
-        }
-        Some((head, rest)) => {
-            let child = object
-                .entry(head.to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-            if let serde_json::Value::Object(child) = child {
-                set_json_path(child, rest, value);
-            } else {
-                let mut map = serde_json::Map::new();
-                set_json_path(&mut map, rest, value);
-                *child = serde_json::Value::Object(map);
-            }
-        }
-    }
 }
 
 fn parse_json_row(row: &str) -> Result<serde_json::Value, StorageError> {

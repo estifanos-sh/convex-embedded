@@ -7,6 +7,7 @@ use std::{
 use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
 
 use crate::hash::{PersistentMap, PersistentSet};
+#[cfg(feature = "testkit")]
 use serde_json::{json, Value};
 
 use crate::protocol::TextMarkAffinity;
@@ -719,6 +720,25 @@ impl TextState {
         self.order.next(position)
     }
 
+    pub(super) fn observed(&self) -> super::Observed {
+        let scalars = self.scalars();
+        super::Observed::Text(super::ObservedText {
+            text: scalars.iter().map(|scalar| scalar.value).collect(),
+            marks: scalars
+                .iter()
+                .enumerate()
+                .flat_map(|(at, scalar)| {
+                    scalar.marks.iter().map(move |mark| super::ObservedMark {
+                        at,
+                        key: mark.key.clone(),
+                        value: mark.value.clone(),
+                    })
+                })
+                .collect(),
+        })
+    }
+
+    #[cfg(feature = "testkit")]
     pub(super) fn observe(&self) -> Value {
         let scalars = self.scalars();
         let text: String = scalars.iter().map(|scalar| scalar.value).collect();

@@ -1040,13 +1040,9 @@ impl Handler for EmbeddedStore {
         &self,
         field: FieldRef,
         ops: Vec<MergeOp>,
-    ) -> Result<Option<String>, Failure> {
+    ) -> Result<Option<Value>, Failure> {
         let ops = operations(ops)?;
-        Ok(self
-            .merge()
-            .value()
-            .read(&field.at(), &ops)?
-            .map(storage::MergeProjectedValue::into_json))
+        Ok(self.merge().value().read(&field.at(), &ops)?)
     }
 
     fn merge_field_has(&self, field: FieldRef) -> Result<bool, Failure> {

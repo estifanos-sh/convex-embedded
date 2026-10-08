@@ -18,6 +18,7 @@ use std::sync::Arc;
 use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
 
 use crate::hash::PersistentMap;
+#[cfg(feature = "testkit")]
 use serde_json::{json, Value};
 
 use crate::token::PositionAffinity;
@@ -404,6 +405,16 @@ impl SequenceState {
         std::mem::take(&mut self.moved)
     }
 
+    pub(super) fn observed(&self) -> super::Observed {
+        super::Observed::Sequence(
+            self.entries()
+                .into_iter()
+                .map(|entry| (entry.element_id, entry.value))
+                .collect(),
+        )
+    }
+
+    #[cfg(feature = "testkit")]
     pub(super) fn observe(&self) -> Value {
         let elements: Vec<_> = self
             .entries()

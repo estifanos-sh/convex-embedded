@@ -317,11 +317,11 @@ pub(crate) fn merge_doc_value(
     field: &MergeField,
     kind: MergeFieldKind,
     shape: Option<&JsonValue>,
-) -> Result<JsonValue, StorageError> {
+) -> Result<value::Value, StorageError> {
     if field.is_empty() {
         return Ok(empty_shaped(kind, shape));
     }
-    field.value_json_shaped(kind, shape)
+    field.value_shaped(kind, shape)
 }
 
 // 2^63: the first magnitude i64 cannot hold, and the bound f64 can state exactly.
@@ -387,7 +387,7 @@ mod field_tests {
     }
 
     fn value(field: &MergeField, kind: MergeFieldKind) -> JsonValue {
-        merge_doc_value(field, kind, None).expect("materialize field value")
+        crate::json::encode(&merge_doc_value(field, kind, None).expect("materialize field value"))
     }
 
     #[test]
@@ -641,7 +641,7 @@ mod field_tests {
             }])),
         )
         .expect("apply count add");
-        assert_eq!(value(&counter, MergeFieldKind::Count), JsonValue::from(3.0));
+        assert_eq!(value(&counter, MergeFieldKind::Count), JsonValue::from(3));
 
         let mut set = MergeField::default();
         apply(
@@ -768,7 +768,7 @@ mod field_tests {
             },
         )
         .expect("apply seeded count");
-        assert_eq!(value(&field, MergeFieldKind::Count), JsonValue::from(7.0));
+        assert_eq!(value(&field, MergeFieldKind::Count), JsonValue::from(7));
     }
 
     #[test]

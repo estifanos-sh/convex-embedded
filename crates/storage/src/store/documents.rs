@@ -388,27 +388,14 @@ impl Txn<'_> {
         data: &Data,
         rows: &mut value::Writer,
     ) -> Result<(), StorageError> {
-        let mut stored = Vec::with_capacity(kept.len());
+        let mut docs = Vec::with_capacity(kept.len());
         for (hit, doc) in kept {
             let doc = doc.as_ref().ok_or_else(unread)?;
-            stored.push((
-                hit.id().to_owned(),
-                data.json(hit.id(), hit.creation_time, &doc.data)?,
-            ));
+            docs.push((hit.id().to_owned(), data.decode(&doc.data)?));
         }
-        let rendered = self.materialize_merge_rows_fields(
-            table,
-            fields,
-            &stored,
-            super::dirty::Reader::Caller,
-        )?;
-        for ((hit, _), row) in kept.iter().zip(rendered) {
-            Data::row(
-                rows,
-                hit.id(),
-                hit.creation_time,
-                &rendered_data(data, &row)?,
-            );
+        self.materialize_merge_rows_fields(table, fields, &mut docs, super::dirty::Reader::Caller)?;
+        for ((hit, _), (_, fields)) in kept.iter().zip(docs) {
+            Data::row(rows, hit.id(), hit.creation_time, &data.encode(&fields));
         }
         Ok(())
     }
@@ -490,15 +477,21 @@ impl Txn<'_> {
         let Some(doc) = self.documents(&table, |documents| documents.read(id))? else {
             return Ok(None);
         };
-        let row = table.layout.data.json(id, doc.creation_time, &doc.data)?;
-        let selected = page_merge_fields(&table.def, None);
+        let data = &table.layout.data;
+        let mut fields = data.decode(&doc.data)?;
         self.materialize_merge_row_fields(
             &table.def,
-            &selected,
-            (id, &row),
+            &page_merge_fields(&table.def, None),
+            id,
+            &mut fields,
             super::dirty::Reader::Store,
-        )
-        .map(Some)
+        )?;
+        fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
+        fields.insert(
+            "_creationTime".to_owned(),
+            value::Value::Float64(doc.creation_time),
+        );
+        Ok(Some(crate::json::text(&value::Value::Object(fields))))
     }
 
     /// The document as the row its table stores, materialising only the merge `fields` the
@@ -520,19 +513,15 @@ impl Txn<'_> {
         if selected.is_empty() {
             Data::row(&mut row, id, doc.creation_time, &doc.data);
         } else {
-            let stored = data.json(id, doc.creation_time, &doc.data)?;
-            let rendered = self.materialize_merge_row_fields(
+            let mut fields = data.decode(&doc.data)?;
+            self.materialize_merge_row_fields(
                 &table.def,
                 &selected,
-                (id, &stored),
+                id,
+                &mut fields,
                 super::dirty::Reader::Caller,
             )?;
-            Data::row(
-                &mut row,
-                id,
-                doc.creation_time,
-                &rendered_data(data, &rendered)?,
-            );
+            Data::row(&mut row, id, doc.creation_time, &data.encode(&fields));
         }
         Ok(Some(crate::Row {
             shape: data.names().to_vec(),
@@ -941,17 +930,4 @@ impl Txn<'_> {
         }
         self.documents(table, |documents| documents.delete(&delete.id).map(drop))
     }
-}
-
-/// A materialized row's Convex JSON as its table stores its fields, without its id and creation
-/// time.
-fn rendered_data(data: &Data, row: &str) -> Result<Vec<u8>, StorageError> {
-    let value::Value::Object(mut fields) = crate::json::parse(row)? else {
-        return Err(StorageError::Unsatisfiable(
-            "a materialized row is not an object".to_owned(),
-        ));
-    };
-    fields.remove("_id");
-    fields.remove("_creationTime");
-    Ok(data.encode(&fields))
 }

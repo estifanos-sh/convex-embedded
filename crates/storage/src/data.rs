@@ -11,9 +11,6 @@ use crate::StorageError;
 
 pub(crate) type Fields = BTreeMap<String, Value>;
 
-const ID: &str = "_id";
-const CREATION_TIME: &str = "_creationTime";
-
 #[cold]
 #[inline(never)]
 fn refused(refusal: value::Refusal) -> StorageError {
@@ -71,33 +68,6 @@ impl Data {
 
     pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Fields, StorageError> {
         self.shape.decode(bytes).map_err(refused)
-    }
-
-    /// The document a row materializes as: its fields beside its id and creation time.
-    pub(crate) fn document(
-        &self,
-        id: &str,
-        creation_time: f64,
-        bytes: &[u8],
-    ) -> Result<Value, StorageError> {
-        let mut fields = self.decode(bytes)?;
-        fields.insert(ID.to_owned(), Value::String(id.to_owned()));
-        fields.insert(CREATION_TIME.to_owned(), Value::Float64(creation_time));
-        Ok(Value::Object(fields))
-    }
-
-    /// The document's Convex JSON text, for what keeps documents as JSON.
-    pub(crate) fn json(
-        &self,
-        id: &str,
-        creation_time: f64,
-        bytes: &[u8],
-    ) -> Result<String, StorageError> {
-        Ok(crate::json::text(&self.document(
-            id,
-            creation_time,
-            bytes,
-        )?))
     }
 
     /// The value at a dotted `path` of `fields`.

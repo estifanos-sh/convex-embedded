@@ -11,6 +11,7 @@ use std::{
 };
 
 use num_bigint::BigInt;
+#[cfg(feature = "testkit")]
 use serde_json::{json, Value};
 
 use super::{
@@ -63,6 +64,14 @@ impl CellState {
         self.winner().is_some_and(|winner| winner.id() == id)
     }
 
+    pub(super) fn observed(&self) -> super::Observed {
+        super::Observed::Cell(match self.winner().map(OpRef::operation) {
+            Some(Operation::CellAssign { value, .. }) => Some(value.clone()),
+            _ => None,
+        })
+    }
+
+    #[cfg(feature = "testkit")]
     pub(super) fn observe(&self) -> Value {
         match self.winner().map(OpRef::operation) {
             Some(Operation::CellAssign { value, .. }) => {
@@ -109,6 +118,11 @@ impl CountState {
         self.sum += parse_delta(sum);
     }
 
+    pub(super) fn observed(&self) -> super::Observed {
+        super::Observed::Count(self.sum.to_string())
+    }
+
+    #[cfg(feature = "testkit")]
     pub(super) fn observe(&self) -> Value {
         json!({ "kind": "count", "value": self.sum.to_string() })
     }
@@ -265,6 +279,11 @@ impl SetState {
         })
     }
 
+    pub(super) fn observed(&self) -> super::Observed {
+        super::Observed::Set(self.values())
+    }
+
+    #[cfg(feature = "testkit")]
     pub(super) fn observe(&self) -> Value {
         json!({ "kind": "set", "values": self.values().iter().map(super::CanonicalValue::observe).collect::<Vec<_>>() })
     }
@@ -477,6 +496,22 @@ impl MapState {
             .collect()
     }
 
+    pub(super) fn observed(&self) -> super::Observed {
+        super::Observed::Map(
+            self.keys
+                .iter()
+                .filter_map(|(key, entry)| {
+                    let (_, op) = entry.live.last_key_value()?;
+                    match op.operation() {
+                        Operation::MapAssign { value, .. } => Some((key.clone(), value.clone())),
+                        _ => None,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(feature = "testkit")]
     pub(super) fn observe(&self) -> Value {
         let entries: Vec<_> = self
             .keys

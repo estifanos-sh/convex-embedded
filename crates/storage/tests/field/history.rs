@@ -106,7 +106,7 @@ fn value(store: &EmbeddedStore) -> serde_json::Value {
         .value()
         .read(&FieldAt::new("issues", "source", "body"), &[])
         .expect("the field reads")
-        .map(MergeProjectedValue::into_json)
+        .map(|value| storage::json::text(&value))
         .map(|json| serde_json::from_str(&json).expect("a JSON value"))
         .expect("a value")
 }

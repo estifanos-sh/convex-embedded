@@ -460,7 +460,7 @@ export const BINDING_DECLARATION = {
     "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     "merge.manifestRead": { args: { field: "FieldRef" }, returns: "Manifest?" },
-    "merge.valueRead": { args: { field: "FieldRef", ops: "MergeOp[]" }, returns: "json?" },
+    "merge.valueRead": { args: { field: "FieldRef", ops: "MergeOp[]" }, returns: "value?" },
     "merge.fieldHas": { args: { field: "FieldRef" }, returns: "bool" },
     "merge.fieldReadBatch": {
       args: { field: "FieldRef", requests: "json[]" },

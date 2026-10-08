@@ -3055,7 +3055,7 @@ class DocCalls implements NativeDoc {
 
 export interface NativeMerge {
   manifestRead(field: FieldRef): Promise<Manifest | null>;
-  valueRead(field: FieldRef, ops: readonly MergeOp[]): Promise<string | null>;
+  valueRead(field: FieldRef, ops: readonly MergeOp[]): Promise<ConvexValue | undefined>;
   fieldHas(field: FieldRef): Promise<boolean>;
   fieldReadBatch(field: FieldRef, requests: readonly string[]): Promise<ReadAnswer[]>;
   fieldWriter(request: AuthorRequest): Promise<FieldWriter>;
@@ -3070,11 +3070,11 @@ class MergeCalls implements NativeMerge {
       input.bool() ? readManifest(input) : null,
     );
   }
-  async valueRead(field: FieldRef, ops: readonly MergeOp[]): Promise<string | null> {
+  async valueRead(field: FieldRef, ops: readonly MergeOp[]): Promise<ConvexValue | undefined> {
     const out = new Writer();
     requestMergeValueRead(out, field, ops);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? input.str() : null,
+      input.bool() ? input.value() : undefined,
     );
   }
   async fieldHas(field: FieldRef): Promise<boolean> {

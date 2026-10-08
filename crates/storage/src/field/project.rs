@@ -1,19 +1,26 @@
-//! The application value one materialized observation table reads as.
+//! The application value one field reads as, joined from the engine's containers.
 //!
-//! The engine observes a flat table: one entry per active container, and a container published
-//! inside another crosses as a reference scalar sitting beside its own observation rather than
-//! inside it. That table is the merge answer; it is not a document. This is where the two are
-//! joined, by resolving each reference against the table and inlining what it names.
+//! The engine renders each active container apart: a container published inside another is a
+//! reference scalar beside its own state rather than inside it. This is where the two are joined,
+//! by resolving each reference against the engine and inlining what it names, straight into the
+//! binary value a row holds.
 //!
 //! It mirrors `packages/embedded/src/merge/project.ts` exactly, because the runtime lane reads a
 //! field through this module while the hosted component reads the same groups through that one. A
 //! divergence here is a field that renders one way on the device and another way in the component.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use merge::hash::HashSet;
+use merge::engine::{Observed, ObservedText, ObservedTree};
+use merge::hash::{HashMap, HashSet};
+use merge::protocol::CanonicalValue;
+use merge::Engine;
 use rustc_hash::FxHashSet;
-use serde_json::{json, Map as JsonMap, Number as JsonNumber, Value as JsonValue};
+use serde_json::Value as JsonValue;
+use value::Value;
 
 use crate::error::StorageError;
 
@@ -58,274 +65,157 @@ pub(crate) struct InertReference {
 /// A container's application value, with every reference it rendered inert, each once, in the
 /// order the walk first met it.
 pub(crate) struct Projection {
-    pub(crate) value: JsonValue,
+    pub(crate) value: Value,
     #[cfg_attr(
         not(feature = "testkit"),
-        expect(
-            dead_code,
-            reason = "the inert listing is read by the parity corpus and its cost gate"
-        )
+        expect(dead_code, reason = "the inert listing is read by the parity corpus")
     )]
     pub(crate) inert: Vec<InertReference>,
-    /// Inert references the walk compared or looked up while recording each once: the work a
-    /// cost gate counts.
-    #[cfg_attr(
-        not(feature = "testkit"),
-        expect(
-            dead_code,
-            reason = "the inert listing is read by the parity corpus and its cost gate"
-        )
-    )]
-    pub(crate) work: u64,
 }
 
-/// One container's observation, resolved into the value an application reads.
+/// One container resolved into the value an application reads.
 #[cfg(feature = "testkit")]
-pub(crate) fn project(table: &JsonValue, id: &str) -> Result<Projection, StorageError> {
-    project_shaped(table, id, None)
+pub(crate) fn project(engine: &Engine, id: &str) -> Result<Projection, StorageError> {
+    project_shaped(engine, id, None)
 }
 
 /// A container's value as its field's shape declares it: a text the shape marks rich renders as
 /// `{ text, marks }`, every other one as its string.
 pub(crate) fn project_shaped(
-    table: &JsonValue,
+    engine: &Engine,
     id: &str,
     shape: Option<&JsonValue>,
 ) -> Result<Projection, StorageError> {
     let mut projector = Projector {
-        table,
+        engine,
+        observed: HashMap::default(),
         path: Vec::new(),
         inert: Vec::new(),
         seen: FxHashSet::default(),
-        work: 0,
-        rich: shape.map_or_default(|shape| rich_texts(table, id, shape)),
+        rich: HashSet::default(),
     };
+    if let Some(shape) = shape {
+        projector.rich = projector.rich_texts(id, shape);
+    }
     let value = projector.container(id, 1)?;
     Ok(Projection {
         value,
         inert: projector.inert,
-        work: projector.work,
     })
 }
 
-pub(crate) fn project_container(
-    table: &JsonValue,
-    id: &str,
-    shape: Option<&JsonValue>,
-) -> Result<JsonValue, StorageError> {
-    project_shaped(table, id, shape).map(|projection| projection.value)
-}
-
-/// Every text container the shape declares rich, found by walking the table from `root` beside
-/// the shape: a map's keys, a list's elements and a tree's nodes each carry their own.
-fn rich_texts(table: &JsonValue, root: &str, shape: &JsonValue) -> HashSet<String> {
-    let mut rich = HashSet::default();
-    let mut pending = vec![(root.to_owned(), shape)];
-    while let Some((id, shape)) = pending.pop() {
-        let Some(observed) = table.get(id.as_str()) else {
-            continue;
-        };
-        let referenced = |value: Option<&JsonValue>| {
-            value
-                .filter(|value| value.get("type").and_then(JsonValue::as_str) == Some("container"))
-                .and_then(|value| value.get("containerId"))
-                .and_then(JsonValue::as_str)
-                .map(str::to_owned)
-        };
-        match observed.get("kind").and_then(JsonValue::as_str) {
-            Some("text") => {
-                if shape.get("kind").and_then(JsonValue::as_str) == Some("text")
-                    && shape.get("marks").and_then(JsonValue::as_bool) == Some(true)
-                {
-                    rich.insert(id);
-                }
-            }
-            Some("map") => {
-                for entry in observed
-                    .get("entries")
-                    .and_then(JsonValue::as_array)
-                    .map_or_default(Vec::as_slice)
-                {
-                    let key = entry
-                        .get("key")
-                        .and_then(JsonValue::as_str)
-                        .unwrap_or_default();
-                    let child = shape.get("keys").and_then(|keys| keys.get(key));
-                    if let (Some(child), Some(target)) = (child, referenced(entry.get("value"))) {
-                        pending.push((target, child));
-                    }
-                }
-            }
-            Some("sequence") => {
-                let Some(item) = shape.get("item") else {
-                    continue;
-                };
-                for element in observed
-                    .get("elements")
-                    .and_then(JsonValue::as_array)
-                    .map_or_default(Vec::as_slice)
-                {
-                    if let Some(target) = referenced(element.get("value")) {
-                        pending.push((target, item));
-                    }
-                }
-            }
-            Some("tree") => {
-                let Some(item) = shape.get("item") else {
-                    continue;
-                };
-                let mut nodes: Vec<&JsonValue> = observed
-                    .get("roots")
-                    .and_then(JsonValue::as_array)
-                    .map_or_default(|roots| roots.iter().collect());
-                while let Some(node) = nodes.pop() {
-                    if let Some(target) = referenced(node.get("value")) {
-                        pending.push((target, item));
-                    }
-                    if let Some(children) = node.get("children").and_then(JsonValue::as_array) {
-                        nodes.extend(children.iter());
-                    }
-                }
-            }
-            _ => {}
-        }
+/// The container `value` names, when it is a reference.
+fn referenced(value: &CanonicalValue) -> Option<&str> {
+    match value {
+        CanonicalValue::Container { container_id, .. } => Some(container_id),
+        _ => None,
     }
-    rich
-}
-
-pub(crate) fn drop_json_iteratively(value: JsonValue) {
-    let mut pending = vec![value];
-    while let Some(mut value) = pending.pop() {
-        match &mut value {
-            JsonValue::Array(items) => pending.append(items),
-            JsonValue::Object(fields) => {
-                pending.extend(std::mem::take(fields).into_values());
-            }
-            _ => {}
-        }
-    }
-}
-
-pub(crate) fn encode_json_iteratively(value: JsonValue) -> String {
-    enum Step {
-        Value(JsonValue),
-        Text(String),
-        Static(&'static str),
-    }
-
-    let mut output = String::new();
-    let mut pending = vec![Step::Value(value)];
-    while let Some(step) = pending.pop() {
-        match step {
-            Step::Text(text) => output.push_str(&text),
-            Step::Static(text) => output.push_str(text),
-            Step::Value(JsonValue::Null) => output.push_str("null"),
-            Step::Value(JsonValue::Bool(value)) => {
-                output.push_str(if value { "true" } else { "false" });
-            }
-            Step::Value(JsonValue::Number(value)) => output.push_str(&value.to_string()),
-            Step::Value(JsonValue::String(value)) => {
-                output.push_str(&serde_json::to_string(&value).expect("a JSON string serializes"));
-            }
-            Step::Value(JsonValue::Array(items)) => {
-                output.push('[');
-                pending.push(Step::Static("]"));
-                for (index, item) in items.into_iter().enumerate().rev() {
-                    pending.push(Step::Value(item));
-                    if index > 0 {
-                        pending.push(Step::Static(","));
-                    }
-                }
-            }
-            Step::Value(JsonValue::Object(fields)) => {
-                output.push('{');
-                pending.push(Step::Static("}"));
-                for (index, (key, value)) in fields.into_iter().enumerate().rev() {
-                    pending.push(Step::Value(value));
-                    pending.push(Step::Static(":"));
-                    pending.push(Step::Text(
-                        serde_json::to_string(&key).expect("a JSON key serializes"),
-                    ));
-                    if index > 0 {
-                        pending.push(Step::Static(","));
-                    }
-                }
-            }
-        }
-    }
-    output
-}
-
-pub(crate) fn json_equal_iteratively(left: &JsonValue, right: &JsonValue) -> bool {
-    let mut pending = vec![(left, right)];
-    while let Some((left, right)) = pending.pop() {
-        match (left, right) {
-            (JsonValue::Null, JsonValue::Null) => {}
-            (JsonValue::Bool(left), JsonValue::Bool(right)) if left == right => {}
-            (JsonValue::Number(left), JsonValue::Number(right)) if left == right => {}
-            (JsonValue::String(left), JsonValue::String(right)) if left == right => {}
-            (JsonValue::Array(left), JsonValue::Array(right)) if left.len() == right.len() => {
-                pending.extend(left.iter().zip(right));
-            }
-            (JsonValue::Object(left), JsonValue::Object(right)) if left.len() == right.len() => {
-                for (key, left) in left {
-                    let Some(right) = right.get(key) else {
-                        return false;
-                    };
-                    pending.push((left, right));
-                }
-            }
-            _ => return false,
-        }
-    }
-    true
 }
 
 /// The walk from one container through every reference it publishes.
 struct Projector<'a> {
-    table: &'a JsonValue,
+    engine: &'a Engine,
+    /// Each container the walk has read, so the shape's walk and the render read it once.
+    observed: HashMap<String, Option<Arc<Observed>>>,
     path: Vec<String>,
     inert: Vec<InertReference>,
     /// What `inert` holds, so recording a reference again costs one lookup, not a scan.
     seen: FxHashSet<InertReference>,
-    work: u64,
     /// The text containers the field's shape declares rich.
     rich: HashSet<String>,
 }
 
 impl Projector<'_> {
+    fn observed(&mut self, id: &str) -> Option<Arc<Observed>> {
+        if let Some(observed) = self.observed.get(id) {
+            return observed.clone();
+        }
+        let observed = self.engine.observed(id).map(Arc::new);
+        self.observed.insert(id.to_owned(), observed.clone());
+        observed
+    }
+
+    /// Every text container the shape declares rich, found by walking from `root` beside the
+    /// shape: a map's keys, a list's elements and a tree's nodes each carry their own.
+    fn rich_texts(&mut self, root: &str, shape: &JsonValue) -> HashSet<String> {
+        let mut rich = HashSet::default();
+        let mut pending = vec![(root.to_owned(), shape)];
+        while let Some((id, shape)) = pending.pop() {
+            let Some(observed) = self.observed(&id) else {
+                continue;
+            };
+            match &*observed {
+                Observed::Text(_) => {
+                    if shape.get("kind").and_then(JsonValue::as_str) == Some("text")
+                        && shape.get("marks").and_then(JsonValue::as_bool) == Some(true)
+                    {
+                        rich.insert(id);
+                    }
+                }
+                Observed::Map(entries) => {
+                    for (key, value) in entries {
+                        let child = shape.get("keys").and_then(|keys| keys.get(key));
+                        if let (Some(child), Some(target)) = (child, referenced(value)) {
+                            pending.push((target.to_owned(), child));
+                        }
+                    }
+                }
+                Observed::Sequence(elements) => {
+                    let Some(item) = shape.get("item") else {
+                        continue;
+                    };
+                    for (_, value) in elements {
+                        if let Some(target) = referenced(value) {
+                            pending.push((target.to_owned(), item));
+                        }
+                    }
+                }
+                Observed::Tree(tree) => {
+                    let Some(item) = shape.get("item") else {
+                        continue;
+                    };
+                    for node in &tree.nodes {
+                        if let Some(target) = referenced(&node.value) {
+                            pending.push((target.to_owned(), item));
+                        }
+                    }
+                }
+                Observed::Cell(_) | Observed::Count(_) | Observed::Set(_) => {}
+            }
+        }
+        rich
+    }
+
     /// `id` renders as `null` for `reason`, recorded once.
-    fn inert(&mut self, id: &str, reason: InertReason) -> JsonValue {
+    fn inert(&mut self, id: &str, reason: InertReason) -> Value {
         let inert = InertReference {
             container_id: id.to_owned(),
             reason,
         };
-        self.work += 1;
         if !self.seen.contains(&inert) {
             self.seen.insert(inert.clone());
             self.inert.push(inert);
         }
-        JsonValue::Null
+        Value::Null
     }
 
     /// `id` rendered at `depth`, the nesting level its own array or object would take.
-    fn container(&mut self, id: &str, depth: usize) -> Result<JsonValue, StorageError> {
-        let table = self.table;
-        let Some(observed) = table.get(id) else {
+    fn container(&mut self, id: &str, depth: usize) -> Result<Value, StorageError> {
+        let Some(observed) = self.observed(id) else {
             return Ok(self.inert(id, InertReason::UnknownReference));
         };
         if self.path.iter().any(|seen| seen == id) {
             return Ok(self.inert(id, InertReason::OwnershipCycle));
         }
         let nests = matches!(
-            observed.get("kind").and_then(JsonValue::as_str),
-            Some("map" | "set" | "sequence" | "tree")
+            &*observed,
+            Observed::Map(_) | Observed::Set(_) | Observed::Sequence(_) | Observed::Tree(_)
         );
         if nests && depth > FIELD_DEPTH {
             return Ok(self.inert(id, InertReason::LimitExceeded));
         }
         self.path.push(id.to_owned());
-        let value = self.observe(id, observed, depth);
+        let value = self.observe(id, &observed, depth);
         self.path.pop();
         value
     }
@@ -333,232 +223,171 @@ impl Projector<'_> {
     fn observe(
         &mut self,
         id: &str,
-        observed: &JsonValue,
+        observed: &Observed,
         depth: usize,
-    ) -> Result<JsonValue, StorageError> {
-        match observed.get("kind").and_then(JsonValue::as_str) {
-            Some("text") => {
-                let text = JsonValue::String(
-                    observed
-                        .get("text")
-                        .and_then(JsonValue::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                );
+    ) -> Result<Value, StorageError> {
+        Ok(match observed {
+            Observed::Text(text) => {
                 if !self.rich.contains(id) {
-                    return Ok(text);
+                    return Ok(Value::String(text.text.clone()));
                 }
-                let marks = self.marks(observed, depth)?;
-                Ok(json!({ "text": text, "marks": marks }))
+                let marks = self.marks(text, depth)?;
+                Value::Object(BTreeMap::from([
+                    ("text".to_owned(), Value::String(text.text.clone())),
+                    ("marks".to_owned(), marks),
+                ]))
             }
-            Some("count") => {
-                let exact = observed
-                    .get("value")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or("0");
-                // An exact sum crosses into the application as a number, which is the shape the field
-                // has always had; a total past the safe range is a limit the count itself must carry.
-                Ok(json!(exact.parse::<f64>().unwrap_or(0.0)))
-            }
-            Some("cell") => match observed.get("value") {
-                Some(value) if observed.get("assigned") == Some(&JsonValue::Bool(true)) => {
-                    self.scalar(value, depth)
+            // An exact sum crosses into the application as a number, which is the shape the field
+            // has always had; a total past the safe range is a limit the count itself must carry.
+            Observed::Count(sum) => Value::Float64(sum.parse::<f64>().unwrap_or(0.0)),
+            Observed::Cell(Some(value)) => self.scalar(value, depth)?,
+            Observed::Cell(None) => Value::Null,
+            Observed::Set(values) => {
+                let mut items = Vec::with_capacity(values.len());
+                for value in values {
+                    items.push(self.scalar(value, depth + 1)?);
                 }
-                _ => Ok(JsonValue::Null),
-            },
-            Some("set") => {
-                let mut values = Vec::new();
-                for value in observed
-                    .get("values")
-                    .and_then(JsonValue::as_array)
-                    .map_or_default(Vec::as_slice)
-                {
-                    values.push(self.scalar(value, depth + 1)?);
+                Value::Array(items)
+            }
+            Observed::Map(entries) => {
+                let mut object = BTreeMap::new();
+                for (key, value) in entries {
+                    object.insert(key.clone(), self.scalar(value, depth + 1)?);
                 }
-                Ok(JsonValue::Array(values))
+                Value::Object(object)
             }
-            Some("map") => {
-                let mut object = JsonMap::new();
-                for entry in observed
-                    .get("entries")
-                    .and_then(JsonValue::as_array)
-                    .map_or_default(Vec::as_slice)
-                {
-                    let Some(key) = entry.get("key").and_then(JsonValue::as_str) else {
-                        continue;
-                    };
-                    let value = match entry.get("value") {
-                        Some(value) => self.scalar(value, depth + 1)?,
-                        None => JsonValue::Null,
-                    };
-                    object.insert(key.to_owned(), value);
+            Observed::Sequence(elements) => {
+                let mut items = Vec::with_capacity(elements.len());
+                for (element, value) in elements {
+                    let value = self.scalar(value, depth + 1)?;
+                    items.push(item(element, value));
                 }
-                Ok(JsonValue::Object(object))
+                Value::Array(items)
             }
-            Some("sequence") => {
-                let elements = observed
-                    .get("elements")
-                    .and_then(JsonValue::as_array)
-                    .ok_or_else(|| invalid_observation("sequence elements"))?;
-                let mut projected = Vec::with_capacity(elements.len());
-                for element in elements {
-                    let value = element
-                        .get("value")
-                        .ok_or_else(|| invalid_observation("sequence element value"))?;
-                    let id = element
-                        .get("id")
-                        .and_then(JsonValue::as_str)
-                        .ok_or_else(|| invalid_observation("sequence element id"))?;
-                    projected.push(item(id, self.scalar(value, depth + 1)?));
-                }
-                Ok(JsonValue::Array(projected))
-            }
-            Some("tree") => {
-                let roots = observed
-                    .get("roots")
-                    .and_then(JsonValue::as_array)
-                    .ok_or_else(|| invalid_observation("tree roots"))?;
-                self.nodes(id, roots, depth + 1).map(JsonValue::Array)
-            }
-            _ => Err(StorageError::Unsatisfiable(
-                "merge container observation names no kind".to_owned(),
-            )),
-        }
+            Observed::Tree(tree) => Value::Array(self.nodes(id, tree, &tree.roots, depth + 1)?),
+        })
     }
 
-    /// Tree nodes as `{ _id, ...value, children }` objects at `depth`. A node renders only while its own
-    /// `children` array fits under the bound too, empty or not; past that it is inert. The bound
-    /// is what keeps this recursion shallow.
+    /// Tree nodes as `{ _id, ...value, children }` objects at `depth`. A node renders only while its
+    /// own `children` array fits under the bound too, empty or not; past that it is inert. The
+    /// bound is what keeps this recursion shallow.
     fn nodes(
         &mut self,
-        tree: &str,
-        nodes: &[JsonValue],
+        id: &str,
+        tree: &ObservedTree,
+        nodes: &[usize],
         depth: usize,
-    ) -> Result<Vec<JsonValue>, StorageError> {
+    ) -> Result<Vec<Value>, StorageError> {
         let mut projected = Vec::with_capacity(nodes.len());
-        for node in nodes {
+        for index in nodes {
             if depth + 1 > FIELD_DEPTH {
-                projected.push(self.inert(tree, InertReason::LimitExceeded));
+                projected.push(self.inert(id, InertReason::LimitExceeded));
                 continue;
             }
-            let (id, value, children) = tree_node_parts(node)?;
-            let mut object = match item(id, self.scalar(value, depth + 1)?) {
-                JsonValue::Object(object) if !tagged_object(&object) => object,
-                other => {
-                    let mut object = JsonMap::new();
-                    object.insert("_id".to_owned(), JsonValue::String(item_id(id)));
-                    object.insert("value".to_owned(), other);
-                    object
-                }
+            let node = &tree.nodes[*index];
+            let value = self.scalar(&node.value, depth + 1)?;
+            let mut object = match item(&node.id, value) {
+                Value::Object(object) => object,
+                other => BTreeMap::from([
+                    ("_id".to_owned(), Value::String(item_id(&node.id))),
+                    ("value".to_owned(), other),
+                ]),
             };
             object.insert(
                 "children".to_owned(),
-                JsonValue::Array(self.nodes(tree, children, depth + 2)?),
+                Value::Array(self.nodes(id, tree, &node.children, depth + 2)?),
             );
-            projected.push(JsonValue::Object(object));
+            projected.push(Value::Object(object));
         }
         Ok(projected)
     }
 
     /// A rich text's marks as `{ from, to, key, value }` runs over character offsets: the
     /// scalars one key holds one value on, consecutively, in order of `from` then `key`.
-    fn marks(&mut self, observed: &JsonValue, depth: usize) -> Result<JsonValue, StorageError> {
-        let at: merge::hash::HashMap<&str, usize> = observed
-            .get("scalars")
-            .and_then(JsonValue::as_array)
-            .map_or_default(Vec::as_slice)
-            .iter()
-            .enumerate()
-            .filter_map(|(index, id)| id.as_str().map(|id| (id, index)))
-            .collect();
-        let mut held: Vec<(String, usize, JsonValue)> = Vec::new();
-        for mark in observed
-            .get("marks")
-            .and_then(JsonValue::as_array)
-            .map_or_default(Vec::as_slice)
-        {
-            let (Some(item), Some(key), Some(value)) = (
-                mark.get("item").and_then(JsonValue::as_str),
-                mark.get("key").and_then(JsonValue::as_str),
-                mark.get("value"),
-            ) else {
-                continue;
-            };
-            if let Some(index) = at.get(item) {
-                held.push((key.to_owned(), *index, self.scalar(value, depth + 2)?));
-            }
+    fn marks(&mut self, text: &ObservedText, depth: usize) -> Result<Value, StorageError> {
+        let mut held: Vec<(&str, usize, Value)> = Vec::with_capacity(text.marks.len());
+        for mark in &text.marks {
+            held.push((&mark.key, mark.at, self.scalar(&mark.value, depth + 2)?));
         }
-        held.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
-        let mut runs: Vec<(usize, usize, String, JsonValue)> = Vec::new();
-        for (key, index, value) in held {
+        held.sort_by(|left, right| left.0.cmp(right.0).then(left.1.cmp(&right.1)));
+        let mut runs: Vec<(usize, usize, &str, Value)> = Vec::new();
+        for (key, at, value) in held {
             if let Some(open) = runs.last_mut() {
-                if open.2 == key && open.1 == index && open.3 == value {
-                    open.1 = index + 1;
+                if open.2 == key && open.1 == at && open.3 == value {
+                    open.1 = at + 1;
                     continue;
                 }
             }
-            runs.push((index, index + 1, key, value));
+            runs.push((at, at + 1, key, value));
         }
-        runs.sort_by(|left, right| left.0.cmp(&right.0).then(left.2.cmp(&right.2)));
-        Ok(JsonValue::Array(
+        runs.sort_by(|left, right| left.0.cmp(&right.0).then(left.2.cmp(right.2)));
+        Ok(Value::Array(
             runs.into_iter()
                 .map(|(from, to, key, value)| {
-                    json!({ "from": from, "to": to, "key": key, "value": value })
+                    Value::Object(BTreeMap::from([
+                        ("from".to_owned(), offset(from)),
+                        ("to".to_owned(), offset(to)),
+                        ("key".to_owned(), Value::String(key.to_owned())),
+                        ("value".to_owned(), value),
+                    ]))
                 })
                 .collect(),
         ))
     }
 
-    /// One canonical value as plain JSON at `depth`, with a container reference replaced by what
-    /// it names.
+    /// One canonical value at `depth`, with a container reference replaced by what it names.
     ///
-    /// Dispatch is on the referenced observation's own kind. The reference kind is consistency
-    /// metadata resolved from its container creation, while the observation is the projection source.
-    fn scalar(&mut self, value: &JsonValue, depth: usize) -> Result<JsonValue, StorageError> {
-        let kind = value.get("type").and_then(JsonValue::as_str);
-        if matches!(kind, Some("array" | "object")) && depth > FIELD_DEPTH {
+    /// Dispatch is on the referenced container's own kind. The reference kind is consistency
+    /// metadata resolved from its container creation, while the container is the projection source.
+    fn scalar(&mut self, value: &CanonicalValue, depth: usize) -> Result<Value, StorageError> {
+        let nests = matches!(
+            value,
+            CanonicalValue::Array { .. } | CanonicalValue::Object { .. }
+        );
+        if nests && depth > FIELD_DEPTH {
             let owner = self.path.last().cloned().unwrap_or_default();
             return Ok(self.inert(&owner, InertReason::LimitExceeded));
         }
-        match kind {
-            Some("container") => {
-                let id = value
-                    .get("containerId")
-                    .and_then(JsonValue::as_str)
-                    .ok_or_else(|| unknown_reference("<unnamed>"))?;
-                self.container(id, depth)
+        Ok(match value {
+            CanonicalValue::Container { container_id, .. } => {
+                return self.container(container_id, depth)
             }
-            Some("array") => {
-                let mut items = Vec::new();
-                for item in value
-                    .get("items")
-                    .and_then(JsonValue::as_array)
-                    .map_or_default(Vec::as_slice)
-                {
-                    items.push(self.scalar(item, depth + 1)?);
+            CanonicalValue::Array { items } => {
+                let mut projected = Vec::with_capacity(items.len());
+                for item in items {
+                    projected.push(self.scalar(item, depth + 1)?);
                 }
-                Ok(JsonValue::Array(items))
+                Value::Array(projected)
             }
-            Some("object") => {
-                let mut object = JsonMap::new();
-                for entry in value
-                    .get("entries")
-                    .and_then(JsonValue::as_array)
-                    .map_or_default(Vec::as_slice)
-                {
-                    if let Some(key) = entry.get("key").and_then(JsonValue::as_str) {
-                        let inner = match entry.get("value") {
-                            Some(inner) => self.scalar(inner, depth + 1)?,
-                            None => JsonValue::Null,
-                        };
-                        object.insert(key.to_owned(), inner);
-                    }
+            CanonicalValue::Object { entries } => {
+                let mut object = BTreeMap::new();
+                for entry in entries {
+                    object.insert(entry.key.clone(), self.scalar(&entry.value, depth + 1)?);
                 }
-                Ok(JsonValue::Object(object))
+                Value::Object(object)
             }
-            _ => Ok(plain(value)),
-        }
+            CanonicalValue::Null => Value::Null,
+            CanonicalValue::Boolean { value } => Value::Boolean(*value),
+            CanonicalValue::String { value } => Value::String(value.clone()),
+            CanonicalValue::Integer { value } => {
+                value.parse::<i64>().map_or(Value::Null, Value::Int64)
+            }
+            CanonicalValue::Float { bits } => u64::from_str_radix(bits, 16)
+                .map_or(Value::Null, |raw| Value::Float64(f64::from_bits(raw))),
+            CanonicalValue::Bytes { base64 } => STANDARD
+                .decode(base64)
+                .map(Value::Bytes)
+                .map_err(|_| invalid_value("bytes that are not base64"))?,
+        })
     }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a character offset is far below 2^53"
+)]
+fn offset(at: usize) -> Value {
+    Value::Float64(at as f64)
 }
 
 /// The opaque `_id` an item renders with; an engine name that is not an operation (a fixture's)
@@ -569,101 +398,27 @@ fn item_id(id: &str) -> String {
 
 /// A list item or tree node as it renders: an object value carries its engine identity under the
 /// reserved key `_id`, as a Convex document carries its own; any other value renders as itself.
-fn item(id: &str, value: JsonValue) -> JsonValue {
-    if tagged(&value) {
-        return value;
-    }
-    let JsonValue::Object(fields) = value else {
+fn item(id: &str, value: Value) -> Value {
+    let Value::Object(mut fields) = value else {
         return value;
     };
-    let mut object = JsonMap::with_capacity(fields.len() + 1);
-    object.insert("_id".to_owned(), JsonValue::String(item_id(id)));
-    for (key, entry) in fields {
-        if key != "_id" {
-            object.insert(key, entry);
-        }
-    }
-    JsonValue::Object(object)
+    fields.insert("_id".to_owned(), Value::String(item_id(id)));
+    Value::Object(fields)
 }
 
-fn node_id(node: &JsonValue) -> Result<&str, StorageError> {
-    node.get("id")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| invalid_observation("tree node id"))
-}
-
-fn tree_node_parts(node: &JsonValue) -> Result<(&str, &JsonValue, &[JsonValue]), StorageError> {
-    let id = node_id(node)?;
-    let value = node
-        .get("value")
-        .ok_or_else(|| invalid_observation("tree node value"))?;
-    let children = node
-        .get("children")
-        .and_then(JsonValue::as_array)
-        .ok_or_else(|| invalid_observation("tree node children"))?;
-    Ok((id, value, children))
-}
-
-/// A leaf canonical value: everything that names no other container.
-fn plain(value: &JsonValue) -> JsonValue {
-    match value.get("type").and_then(JsonValue::as_str) {
-        Some("null") => JsonValue::Null,
-        Some("boolean" | "string") => value.get("value").cloned().unwrap_or(JsonValue::Null),
-        Some("integer") => value
-            .get("value")
-            .and_then(JsonValue::as_str)
-            .and_then(|text| text.parse::<i64>().ok())
-            .map_or(
-                JsonValue::Null,
-                |integer| json!({ "$integer": STANDARD.encode(integer.to_le_bytes()) }),
-            ),
-        Some("float") => value
-            .get("bits")
-            .and_then(JsonValue::as_str)
-            .and_then(|bits| u64::from_str_radix(bits, 16).ok())
-            .map_or(JsonValue::Null, application_float),
-        Some("bytes") => value
-            .get("base64")
-            .cloned()
-            .map_or(JsonValue::Null, |base64| json!({ "$bytes": base64 })),
-        _ => value.clone(),
-    }
-}
-
-/// Whether `value` is a leaf in Convex's JSON: an object of one `$`-prefixed key, which renders
-/// an int64, a float JSON cannot spell, or bytes.
-fn tagged(value: &JsonValue) -> bool {
-    value.as_object().is_some_and(tagged_object)
-}
-
-fn tagged_object(object: &JsonMap<String, JsonValue>) -> bool {
-    object.len() == 1 && object.keys().all(|key| key.starts_with('$'))
-}
-
-fn application_float(raw: u64) -> JsonValue {
-    let value = f64::from_bits(raw);
-    if value.is_finite() && raw != (-0.0_f64).to_bits() {
-        return JsonNumber::from_f64(value).map_or(JsonValue::Null, JsonValue::Number);
-    }
-    json!({ "$float": STANDARD.encode(raw.to_le_bytes()) })
-}
-
-fn unknown_reference(id: &str) -> StorageError {
-    StorageError::Unsatisfiable(format!(
-        "merge container reference names no active container: {id}"
-    ))
-}
-
-fn invalid_observation(part: &str) -> StorageError {
-    StorageError::Unsatisfiable(format!("merge container observation has no {part}"))
+#[cold]
+#[inline(never)]
+fn invalid_value(part: &str) -> StorageError {
+    StorageError::Unsatisfiable(format!("merge container holds {part}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::project_container;
+    use std::collections::BTreeMap;
+
     use crate::field::MergeField;
     use crate::types::MergeFieldKind;
-    use serde_json::json;
+    use value::Value;
 
     /// One canonical group frame carrying a nested document, spelled as bytes.
     ///
@@ -688,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn deep_value_owns_and_serializes_a_deep_tree_iteratively() {
+    fn a_tree_deeper_than_a_field_nests_renders_within_the_bound() {
         use merge::protocol::{CanonicalValue, ContainerKind};
         use merge::AuthoredOperation;
 
@@ -730,11 +485,15 @@ mod tests {
                 .expect("deep tree group is valid");
             counter += 1;
         }
-        let encoded = crate::field::encode_json_iteratively(
-            field.observation(MergeFieldKind::Doc).expect("observes"),
-        );
-        assert_eq!(encoded.matches("\"id\":").count(), 2048);
-        assert!(encoded.contains("\"value\":\"2047\""));
+        // The tree is deeper than a field may nest: what renders past the bound is inert, and the
+        // value builds and drops without recursing through all of it.
+        let value = field
+            .value_shaped(MergeFieldKind::Doc, None)
+            .expect("projects");
+        let Value::Object(fields) = &value else {
+            panic!("a document renders as an object");
+        };
+        assert!(matches!(fields.get("outline"), Some(Value::Array(_))));
     }
 
     #[test]
@@ -743,35 +502,32 @@ mod tests {
         field
             .admit(MergeFieldKind::Doc, &bytes_of(NESTED_DOC_FRAME))
             .expect("the frame is canonical");
+        let text = |text: &str| Value::String(text.to_owned());
+        let object = |entries: Vec<(&str, Value)>| {
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect::<BTreeMap<_, _>>(),
+            )
+        };
         assert_eq!(
-            field.value_json(MergeFieldKind::Doc).expect("projects"),
-            json!({ "body": "hello", "meta": { "ref": { "words": [7.0, "x"] } } })
-        );
-    }
-
-    fn reference(id: &str, kind: &str) -> serde_json::Value {
-        json!({ "type": "container", "containerId": id, "kind": kind })
-    }
-
-    #[test]
-    fn a_reference_projects_the_observation_of_the_container_it_names() {
-        let table = json!({
-            "": { "kind": "map", "entries": [
-                { "key": "body", "value": reference("a:1:0", "text") },
-                { "key": "meta", "value": reference("a:1:1", "map") },
-            ] },
-            "a:1:0": { "kind": "text", "text": "hello", "scalars": [], "marks": [] },
-            "a:1:1": { "kind": "map", "entries": [
-                { "key": "tags", "value": { "type": "array", "items": [
-                    { "type": "string", "value": "x" },
-                    reference("a:1:2", "count"),
-                ] } },
-            ] },
-            "a:1:2": { "kind": "count", "value": "7" },
-        });
-        assert_eq!(
-            project_container(&table, "", None).expect("projects"),
-            json!({ "body": "hello", "meta": { "tags": ["x", 7.0] } })
+            field
+                .value_shaped(MergeFieldKind::Doc, None)
+                .expect("projects"),
+            object(vec![
+                ("body", text("hello")),
+                (
+                    "meta",
+                    object(vec![(
+                        "ref",
+                        object(vec![(
+                            "words",
+                            Value::Array(vec![Value::Float64(7.0), text("x")])
+                        )])
+                    )])
+                ),
+            ])
         );
     }
 }

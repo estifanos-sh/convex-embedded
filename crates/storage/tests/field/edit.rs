@@ -254,8 +254,8 @@ fn text(store: &EmbeddedStore) -> String {
             .value()
             .read(&storage::FieldAt::new("notes", "n1", "body"), &[])
             .expect("value")
-            .expect("a written field")
-            .into_json(),
+            .map(|value| storage::json::text(&value))
+            .expect("a written field"),
     )
     .expect("json");
     value.as_str().expect("text").to_owned()
@@ -335,8 +335,8 @@ fn a_preview_of_a_writer_bound_plan_authors_as_that_group() {
             .value()
             .read(&at, &[bang])
             .expect("preview")
-            .expect("value")
-            .into_json(),
+            .map(|value| storage::json::text(&value))
+            .expect("value"),
     )
     .expect("json");
     assert_eq!(previewed, json!("hello!"));

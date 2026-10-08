@@ -2,7 +2,7 @@
 //! field's projection must fit alone (AGENTS.md, "Bounds"). The deployment measures the same way
 //! (`packages/embedded/src/merge/limits.ts`).
 
-use serde_json::Value as JsonValue;
+use value::Value;
 
 use crate::StorageError;
 
@@ -14,21 +14,25 @@ pub(crate) const MAX_PROJECTION_BYTES: usize = 1 << 20;
 pub(crate) struct Bounds;
 
 impl Bounds {
-    /// Whether `value` fits every bound, walked without recursion and stopping at the first bound
-    /// it crosses, so an oversized value costs the bound, not its size.
-    pub(crate) fn fits(value: &JsonValue) -> bool {
+    /// Whether `value` fits every bound, measured as its Convex JSON text would be, walked without
+    /// recursion and stopping at the first bound it crosses, so an oversized value costs the
+    /// bound, not its size.
+    pub(crate) fn fits(value: &Value) -> bool {
+        // A tagged leaf (`{"$integer":"…"}` and the like): its braces, its key and colon, and
+        // its quoted base64.
+        let tagged = |tag: &str, bytes: usize| 2 + tag.len() + 4 + bytes.div_ceil(3) * 4 + 2;
         let mut bytes = 0;
         let mut stack = vec![value];
         while let Some(next) = stack.pop() {
             match next {
-                JsonValue::Array(items) => {
+                Value::Array(items) => {
                     if items.len() > MAX_ARRAY_ITEMS {
                         return false;
                     }
                     bytes += 2 + items.len();
                     stack.extend(items);
                 }
-                JsonValue::Object(entries) => {
+                Value::Object(entries) => {
                     if entries.len() > MAX_OBJECT_FIELDS {
                         return false;
                     }
@@ -38,10 +42,17 @@ impl Bounds {
                         stack.push(item);
                     }
                 }
-                JsonValue::String(text) => bytes += Self::quoted(text),
-                JsonValue::Number(number) => bytes += number.to_string().len(),
-                JsonValue::Bool(true) | JsonValue::Null => bytes += 4,
-                JsonValue::Bool(false) => bytes += 5,
+                Value::String(text) => bytes += Self::quoted(text),
+                Value::Int64(_) => bytes += tagged("$integer", 8),
+                Value::Float64(number) => {
+                    bytes += serde_json::Number::from_f64(*number)
+                        .filter(|_| number.to_bits() != (-0.0_f64).to_bits())
+                        .map_or_else(|| tagged("$float", 8), |number| number.to_string().len());
+                }
+                Value::Bytes(data) => bytes += tagged("$bytes", data.len()),
+                Value::Boolean(true) | Value::Null => bytes += 4,
+                Value::Boolean(false) => bytes += 5,
+                Value::CommitTs => bytes += tagged("$commitTs", 0),
             }
             if bytes > MAX_PROJECTION_BYTES {
                 return false;
@@ -52,11 +63,10 @@ impl Bounds {
 
     /// `value`, or the typed `limitExceeded` when it crosses a bound: what a caller is handed in
     /// place of a projection no row could hold and no write could stage.
-    pub(crate) fn checked(value: JsonValue) -> Result<JsonValue, StorageError> {
+    pub(crate) fn checked(value: Value) -> Result<Value, StorageError> {
         if Self::fits(&value) {
             return Ok(value);
         }
-        super::drop_json_iteratively(value);
         Err(StorageError::Inadmissible(merge::Refusal::LimitExceeded))
     }
 
@@ -75,27 +85,35 @@ impl Bounds {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    use value::Value;
 
     use super::{Bounds, MAX_ARRAY_ITEMS, MAX_OBJECT_FIELDS, MAX_PROJECTION_BYTES};
 
     #[test]
     fn each_bound_admits_its_edge_and_refuses_one_past_it() {
-        let items = |count: usize| json!(vec![0; count]);
+        let items = |count: usize| Value::Array(vec![Value::Float64(0.0); count]);
         assert!(Bounds::fits(&items(MAX_ARRAY_ITEMS)));
         assert!(!Bounds::fits(&items(MAX_ARRAY_ITEMS + 1)));
         let keys = |count: usize| {
-            json!((0..count)
-                .map(|key| (key.to_string(), json!(null)))
-                .collect::<serde_json::Map<_, _>>())
+            Value::Object(
+                (0..count)
+                    .map(|key| (key.to_string(), Value::Null))
+                    .collect::<BTreeMap<_, _>>(),
+            )
         };
         assert!(Bounds::fits(&keys(MAX_OBJECT_FIELDS)));
         assert!(!Bounds::fits(&keys(MAX_OBJECT_FIELDS + 1)));
-        let text = |length: usize| json!("x".repeat(length));
+        let text = |length: usize| Value::String("x".repeat(length));
         assert!(Bounds::fits(&text(MAX_PROJECTION_BYTES - 2)));
         assert!(!Bounds::fits(&text(MAX_PROJECTION_BYTES - 1)));
-        assert!(!Bounds::fits(
-            &json!({ "a": [text(MAX_PROJECTION_BYTES / 2), text(MAX_PROJECTION_BYTES / 2)] })
-        ));
+        assert!(!Bounds::fits(&Value::Object(BTreeMap::from([(
+            "a".to_owned(),
+            Value::Array(vec![
+                text(MAX_PROJECTION_BYTES / 2),
+                text(MAX_PROJECTION_BYTES / 2)
+            ]),
+        )]))));
     }
 }

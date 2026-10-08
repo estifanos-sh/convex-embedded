@@ -425,13 +425,8 @@ struct Held {
 impl Held {
     fn read(store: &EmbeddedStore, row: &str, field: &str) -> Self {
         let at = FieldAt::new("issues", row, field);
-        let value = store
-            .merge()
-            .value()
-            .read(&at, &[])
-            .unwrap()
-            .unwrap()
-            .into_json();
+        let value = store.merge().value().read(&at, &[]).unwrap().unwrap();
+        let value = storage::json::text(&value);
         let state = storage::testkit::export(store, "issues", row, &[])
             .unwrap()
             .into_iter()

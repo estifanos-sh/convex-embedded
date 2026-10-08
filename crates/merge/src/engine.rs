@@ -11,6 +11,7 @@ use std::{fmt, sync::Arc};
 use imbl::Vector as PersistentVector;
 
 use crate::hash::{PersistentMap, PersistentSet};
+#[cfg(feature = "testkit")]
 use serde_json::Value;
 
 use crate::protocol::{
@@ -39,6 +40,8 @@ pub use materialized::{
 };
 pub use text_scalars::MarkedScalars;
 mod names;
+mod observed;
+pub use observed::{Observed, ObservedMark, ObservedNode, ObservedText, ObservedTree};
 pub(crate) mod order;
 mod sequence;
 mod state;
@@ -290,6 +293,19 @@ impl KindState {
         }
     }
 
+    fn observed(&self) -> Observed {
+        match self {
+            Self::Cell(state) => state.observed(),
+            Self::Count(state) => state.observed(),
+            Self::Set(state) => state.observed(),
+            Self::Map(state) => state.observed(),
+            Self::Sequence(state) => state.observed(),
+            Self::Text(state) => state.observed(),
+            Self::Tree(state) => state.observed(),
+        }
+    }
+
+    #[cfg(feature = "testkit")]
     fn observe(&self) -> Value {
         match self {
             Self::Cell(state) => state.observe(),
@@ -361,7 +377,6 @@ struct CreateRecord {
 #[derive(Clone)]
 pub struct Engine {
     lineage: [u8; 32],
-    roots: Vec<Container>,
     root_kinds: PersistentMap<String, ContainerKind>,
     withheld: PersistentMap<String, Group>,
     blocked: PersistentMap<String, HashSet<String>>,
@@ -416,7 +431,6 @@ impl Engine {
     pub fn new(containers: &[Container]) -> Result<Self, EngineError> {
         let mut engine = Self {
             lineage: [0; 32],
-            roots: containers.to_vec(),
             root_kinds: containers
                 .iter()
                 .map(|container| (container.id.clone(), container.kind))
@@ -741,15 +755,24 @@ impl Engine {
             })
     }
 
+    /// What the active container `id` renders, or `None` when no active container has that id.
+    #[must_use]
+    pub fn observed(&self, id: &str) -> Option<Observed> {
+        let rendered = self.root_kinds.contains_key(id)
+            || (self.creates.contains_key(id) && self.active.contains(id));
+        rendered
+            .then(|| self.slots.get(id))
+            .flatten()
+            .map(|slot| slot.out.observed())
+    }
+
     /// The materialized value of every active container.
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub fn observe(&self) -> Value {
         let mut output = serde_json::Map::new();
-        for container in &self.roots {
-            output.insert(
-                container.id.clone(),
-                self.slots[&container.id].out.observe(),
-            );
+        for id in self.root_kinds.keys() {
+            output.insert(id.clone(), self.slots[id].out.observe());
         }
         for id in self.creates.keys() {
             if self.root_kinds.contains_key(id) || !self.active.contains(id) {

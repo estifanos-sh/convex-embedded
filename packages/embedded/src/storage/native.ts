@@ -10,7 +10,6 @@ import {
   decodeDocAnswers,
   decodeRow,
   decodeJson,
-  decodeJsonValue,
   decodeMapping,
   decodeOriginCursor,
   decodePage,
@@ -198,11 +197,9 @@ export class NativeStore implements StoreBinding {
       manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },
       value: {
         read: async (at, ops) =>
-          decodeJsonValue(
-            await merge.valueRead(
-              at,
-              (ops ?? []).map((op) => encodeOp(op)),
-            ),
+          merge.valueRead(
+            at,
+            (ops ?? []).map((op) => encodeOp(op)),
           ),
       },
       writer: {
