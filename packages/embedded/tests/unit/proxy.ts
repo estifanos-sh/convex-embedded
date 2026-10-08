@@ -149,7 +149,7 @@ describe("worker runner death surfacing", () => {
     runner.terminate();
   });
 
-  test("a client starts its worker and compiles the artifact once it is constructed", async () => {
+  test("a client starts its worker once constructed and compiles the artifact once it owns storage", async () => {
     const worker = fakeWorker();
     const source = vi.fn(() => worker);
     const compile = vi.fn(async () => {
@@ -164,7 +164,7 @@ describe("worker runner death surfacing", () => {
     );
 
     expect(source).toHaveBeenCalledTimes(1);
-    expect(compile).toHaveBeenCalledTimes(1);
+    expect(compile).toHaveBeenCalledTimes(0);
     expect(worker.requests).toEqual([]);
     const opened = runner.open();
     opened.catch(() => undefined);

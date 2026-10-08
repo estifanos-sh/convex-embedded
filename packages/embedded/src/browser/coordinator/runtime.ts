@@ -88,6 +88,8 @@ export class Coordinator {
   private readonly lease = Promise.withResolvers<void>();
   /** The module the owner page compiled, once its `program` frame arrives. */
   private readonly program = Promise.withResolvers<ProgramImage | undefined>();
+  /** Whether the page compiles the module: it said so in its init, or once it came to own storage. */
+  private compiling: boolean;
   /** Settles once this worker holds its own lock, which its followers watch for its death. */
   private leased: Promise<void> | undefined;
   private highest: Term | undefined;
@@ -169,6 +171,7 @@ export class Coordinator {
     this.identity = init.identity;
     this.scope = runtimeScope(init.identity);
     this.workerId = init.runnerId;
+    this.compiling = init.compiling === true;
     this.runner = {
       activeMutations: 0,
       id: this.workerId,
@@ -203,6 +206,7 @@ export class Coordinator {
         void this.shutdown();
         return;
       case "owner":
+        if (request.compiling === true) this.compiling = true;
         void this.promote().then(
           () => this.post({ id: request.id, op: "result" }),
           (error) => {
@@ -594,7 +598,11 @@ export class Coordinator {
     // for the lock its followers watch.
     const [lease, opened] = await Promise.allSettled([
       this.leased,
-      this.runtime(this.init, (response) => this.post(response), this.program.promise),
+      this.runtime(
+        { ...this.init, compiling: this.compiling },
+        (response) => this.post(response),
+        this.program.promise,
+      ),
     ]);
     if (lease.status === "rejected") {
       if (opened.status === "fulfilled") await opened.value.close().catch(() => undefined);

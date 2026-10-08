@@ -208,3 +208,37 @@ test("a leader failover hands off its pending writes in work linear in them as i
     });
   }, settings(3));
 });
+
+/**
+ * A browser compiles the artifact for the one worker that opens the store: a follower's page
+ * compiles nothing, since no tab can hand a module to another, and a failover compiles once more
+ * for its successor, whatever the tabs open.
+ */
+test("an origin compiles the artifact once per leader, whatever its tabs, as it scales", async () => {
+  await new Scaling([Scaling.constant("tabs", 2, 4)]).run(3, async (shape) => {
+    const origin = new Origin();
+    const open = Array.from({ length: shape["tabs"] ?? 0 }, (_, at) => origin.tab(`t${at}`));
+    const probes = open.map((tab) => tab.open());
+    expect(await origin.until(() => probes.every((probe) => probe.settled), 10_000)).toBe(true);
+    const opened = origin.compiles;
+    expect(opened).toBe(1);
+    const owner = origin.owner();
+    owner?.close();
+    const rest = open.filter((tab) => tab !== owner);
+    expect(
+      await origin.until(
+        () =>
+          origin.leaders().length === 1 &&
+          rest.every((tab) =>
+            ["leader", "follower"].includes(tab.worker?.coordinator?.state.kind ?? ""),
+          ),
+        20_000,
+      ),
+    ).toBe(true);
+    await origin.until(() => false, 500);
+    expect(origin.faults).toEqual([]);
+    // The successor's page compiles and hands the module over; its worker compiles none.
+    expect(origin.compiles - opened).toBe(1);
+    return { opened, failover: origin.compiles - opened };
+  });
+});

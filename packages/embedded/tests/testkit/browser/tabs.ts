@@ -9,6 +9,7 @@ import {
   type LockManagerLike,
 } from "../../../src/browser/coordinator/protocol";
 import type { EmbeddedWorker, WorkerRequest, WorkerResponse } from "../../../src/browser/protocol";
+import { Program } from "../../../src/browser/program";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../../src/browser/proxy";
 import type { Worker } from "../../../src/browser/runtime";
 import { Signal } from "../../../src/lib/signal";
@@ -545,6 +546,8 @@ export class Origin {
   readonly channels: Channels;
   readonly tabs: Tab[] = [];
   schedule: Schedule = new Immediate();
+  /** Every compile of the artifact: a page's, or a worker's that was handed none. */
+  compiles = 0;
 
   /** `hosted`: every tab configures replication, so each leader pushes what the store queues. */
   constructor(readonly hosted = false) {
@@ -655,11 +658,23 @@ export class Tab {
       removeEventListener: (type, callback) => this.events.get(type)?.delete(callback),
     };
     const remote = origin.hosted ? { url: "https://hosted.example" } : undefined;
-    this.runner = new WorkerRunner({ bundle: origin.bundle, remote }, auth, global, () => {
-      const worker = new Hosted(this, `${name}/w${++this.generation}`);
-      this.workers.push(worker);
-      return worker;
-    });
+    this.runner = new WorkerRunner(
+      { bundle: origin.bundle, remote },
+      auth,
+      global,
+      () => {
+        const worker = new Hosted(this, `${name}/w${++this.generation}`);
+        this.workers.push(worker);
+        return worker;
+      },
+      async () => {
+        origin.compiles += 1;
+        return new Program(new WebAssembly.Module(EMPTY_MODULE), true, {
+          files: [""],
+          initialPages: 1,
+        });
+      },
+    );
   }
 
   /** The live generation's worker. */
@@ -793,7 +808,9 @@ export class Hosted implements EmbeddedWorker {
     const locks: LockManagerLike = {
       request: (name, callback) => origin.locks.request(this.agent, name, {}, callback),
     };
-    const open: OpenRuntime = async () => {
+    const open: OpenRuntime = async (init, _post, handed) => {
+      // A worker its page hands no module compiles its own.
+      if (init.compiling !== true || (await handed) === undefined) origin.compiles += 1;
       await new Promise((resolve) => setTimeout(resolve, origin.schedule.open?.(this.agent) ?? 0));
       await origin.disk.gate;
       return origin.disk.runtime(
@@ -837,6 +854,9 @@ export class Hosted implements EmbeddedWorker {
     );
   }
 }
+
+/** The smallest module the artifact's compile can stand in for: the header alone. */
+const EMPTY_MODULE = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
 function summary(message: object): string {
   return JSON.stringify(message, (key, value: unknown) =>

@@ -163,8 +163,11 @@ export class WorkerRunner implements EmbeddedRunner {
   private readonly listeners = new Map<BrowserEvent, () => void>();
   /** The worker started at construction, until the first generation takes it. */
   private started: EmbeddedWorker | undefined;
-  /** The artifact compiled from construction on; `undefined` once a compile failed. */
-  private readonly compiled: Promise<Program | undefined> | undefined;
+  /**
+   * The artifact, compiled once this page first holds storage: a follower's page never uses one,
+   * and no browser can hand a module to another tab. Resolves `undefined` once a compile failed.
+   */
+  private compiled: Promise<Program | undefined> | undefined;
   /**
    * An offline hint is damped: browsers report `offline` while a connection still works, so the
    * hint holds until the device reports online, a probe sees it online, or a release timer ends.
@@ -190,16 +193,15 @@ export class WorkerRunner implements EmbeddedRunner {
         type: "module",
       });
     },
-    // The page compiles the artifact while its worker's script loads, off the worker's thread,
-    // and an owner hands the module over after its init; `null` leaves the worker to compile it.
-    compile: (() => Promise<Program>) | null = () => Program.open(),
+    // A page that holds storage compiles the artifact off its worker's thread and hands the
+    // module over; `null` leaves the worker to compile it.
+    private readonly compile: (() => Promise<Program>) | null = () => Program.open(),
   ) {
-    // Both start with the client, so an open finds its worker loaded and its module compiled;
-    // neither touches origin storage. A worker that cannot start is reported by `open`.
+    // The worker starts with the client, so an open finds its script loaded; it touches no origin
+    // storage. A worker that cannot start is reported by `open`.
     try {
       this.started = source();
     } catch {}
-    this.compiled = compile?.().catch(() => undefined);
     this.initTimeoutMs = init.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
     const suspend = () => this.suspend();
     const resume = () => void this.resume();
@@ -522,7 +524,7 @@ export class WorkerRunner implements EmbeddedRunner {
     const { init, auth } = this;
     link.ready = link.claim.promise.then(async (storageOwner) => {
       link.owner = storageOwner;
-      const compiling = storageOwner ? this.compiled : undefined;
+      const compiling = storageOwner ? this.program() : undefined;
       const answered = this.request(
         link,
         {
@@ -618,6 +620,12 @@ export class WorkerRunner implements EmbeddedRunner {
       });
   }
 
+  /** The artifact this page compiles once it holds storage, or `undefined` when it compiles none. */
+  private program(): Promise<Program | undefined> | undefined {
+    this.compiled ??= this.compile?.().catch(() => undefined);
+    return this.compiled;
+  }
+
   /** Posts the compiled module, or none when the compile failed; the worker answers nothing. */
   private hand(link: Link, program: Program | undefined): void {
     if (link.ended) return;
@@ -642,7 +650,14 @@ export class WorkerRunner implements EmbeddedRunner {
     await link.posted.promise;
     if (link.owner) return;
     link.owner = true;
-    await this.send(link, { op: "owner" });
+    const compiling = this.program();
+    if (compiling === undefined) {
+      await this.send(link, { op: "owner" });
+      return;
+    }
+    const promoted = this.send(link, { compiling: true, op: "owner" });
+    void compiling.then((program) => this.hand(link, program));
+    await promoted;
   }
 
   private observe(link: Link): void {

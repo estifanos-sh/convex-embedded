@@ -107,7 +107,8 @@ export type WorkerRequest =
       runnerId: string;
       token?: string | null;
     }
-  | { id: number; op: "owner"; runnerId: string }
+  /** `compiling`: the page compiles the artifact's module and posts it in a `program` frame. */
+  | { compiling?: true; id: number; op: "owner"; runnerId: string }
   /** Unanswered; without `program` the page's compile failed and the worker compiles its own. */
   | { id: number; op: "program"; program?: ProgramImage; runnerId: string }
   | { id: number; op: "close"; runnerId: string }
