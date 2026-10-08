@@ -1,5 +1,5 @@
-import type { ContainerRef, SequenceEntry, TreeEntry } from "./binding";
-import type { Editor, LocatedScalar } from "./editor";
+import type { ContainerRef, ScalarSelector, SequenceEntry, TreeEntry } from "./binding";
+import type { Editor } from "./editor";
 import { itemId, operationText } from "./frame";
 import type { Base, BaseElement, BaseNode } from "./nested";
 import type { ContainerKind } from "./operation";
@@ -82,8 +82,10 @@ export class Reads implements Base {
     return found;
   }
 
-  locate(target: Ref<"text"> | null, index: number): Promise<LocatedScalar | null> {
-    return this.editor.text.locate({ target: target ?? this.editor.root, index });
+  async locate(target: Ref<"text"> | null, index: number): Promise<ScalarSelector<unknown> | null> {
+    return (
+      (await this.editor.text.locate({ target: target ?? this.editor.root, index }))?.id ?? null
+    );
   }
 
   /** The `_id` a list item renders: its element's operation, spelled as the projection spells it. */

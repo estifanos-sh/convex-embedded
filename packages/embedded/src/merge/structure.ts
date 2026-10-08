@@ -1,5 +1,4 @@
-import type { ContainerRef } from "./binding";
-import type { LocatedScalar } from "./editor";
+import type { ContainerRef, ScalarSelector } from "./binding";
 import { decodeScalarText, itemId, operationText, ROOT } from "./frame";
 import type { Base, BaseElement, BaseNode } from "./nested";
 import type { ContainerKind } from "./operation";
@@ -81,17 +80,14 @@ export class Structure implements Base {
     return Promise.resolve(found);
   }
 
-  locate(target: Ref<"text"> | null, index: number): Promise<LocatedScalar | null> {
+  locate(target: Ref<"text"> | null, index: number): Promise<ScalarSelector<unknown> | null> {
     const scalars = this.#observed(target)?.["scalars"];
     const text = Array.isArray(scalars) ? (scalars[index] as unknown) : undefined;
     const scalar = typeof text === "string" ? decodeScalarText(text) : undefined;
     if (scalar === undefined) return Promise.resolve(null);
     const operationId = Token.identity("operation", this.scope, scalar.subarray(0, 26));
     const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
-    const id = Token.scalar(operationId, scalarOffset);
-    return Promise.resolve(
-      Object.freeze({ id: Object.freeze({ ...id, operationId, scalarOffset }), value: "" }),
-    );
+    return Promise.resolve(Object.freeze({ operationId, scalarOffset }));
   }
 
   #observed(target: Ref | null): Json | undefined {

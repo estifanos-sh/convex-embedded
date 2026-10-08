@@ -423,10 +423,9 @@ export class EffectCursor {
       const scalar = new Uint8Array(bytes);
       const operationId = Token.identity("operation", scope, scalar.subarray(0, 26));
       const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
-      const id = Token.scalar(operationId, scalarOffset);
       located.set(
         index,
-        Object.freeze({ id: Object.freeze({ ...id, operationId, scalarOffset }), value: "" }),
+        Object.freeze({ id: Object.freeze({ operationId, scalarOffset }), value: "" }),
       );
     });
     return located;

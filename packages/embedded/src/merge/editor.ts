@@ -38,7 +38,7 @@ export type Target<K extends ContainerKind> = ContainerRef<unknown, K> | EditorR
 
 /** The scalar a text renders at an index, and its value. */
 export type LocatedScalar = {
-  readonly id: Identity<unknown, "scalar"> & ScalarSelector<unknown>;
+  readonly id: ScalarSelector<unknown>;
   readonly value: string;
 };
 type Written = { readonly id: OperationId<unknown>; readonly scalarCount: number };

@@ -10,9 +10,10 @@ import type {
   NodeId,
   OperationId,
   ScalarRun,
+  ScalarSelector,
 } from "./binding";
 import { Diff } from "./diff";
-import type { Editor, LocatedScalar, PlacementAnchor, Target } from "./editor";
+import type { Editor, PlacementAnchor, Target } from "./editor";
 import type { ContainerKind } from "./operation";
 
 type Ref<K extends ContainerKind = ContainerKind> = ContainerRef<unknown, K>;
@@ -47,7 +48,7 @@ export interface Base {
   /** Each node of a tree, by the `_id` it renders, in render order, parents before children. */
   nodes(target: Ref<"tree">): Promise<ReadonlyMap<string, BaseNode>>;
   /** The scalar a text renders at an index. */
-  locate(target: Ref<"text"> | null, index: number): Promise<LocatedScalar | null>;
+  locate(target: Ref<"text"> | null, index: number): Promise<ScalarSelector<unknown> | null>;
 }
 
 const EMPTY: Readonly<Record<string, ContainerKind | undefined>> = {
@@ -192,12 +193,13 @@ export class Nested {
     const target: Target<"text"> = ref ?? editor.root;
     const base = marked ? rich(before) : { text: before, marks: [] };
     const written = marked ? rich(after) : { text: after, marks: [] };
-    // Where each written character came from: a base character, or one this write inserted.
+    // Where each written character came from: a base character, or one this write inserted. Only
+    // a rich text's marks read it.
     const origin: ({ base: number } | { operationId: OperationId<unknown>; offset: number })[] = [];
     let kept = 0;
     for (const change of new Diff("text", base.text, written.text).changes) {
       if (change.type !== "splice") continue;
-      for (; kept < change.index; kept += 1) origin.push({ base: kept });
+      if (marked) for (; kept < change.index; kept += 1) origin.push({ base: kept });
       if (change.remove > 0) {
         const scalars: ScalarRun<unknown>[] = [];
         for (let index = change.index; index < change.index + change.remove; index += 1)
@@ -212,13 +214,15 @@ export class Nested {
         at: previous === null ? { type: "start" } : { type: "after", anchor: previous },
         text: change.insert,
       });
-      for (let offset = 0; offset < Array.from(change.insert).length; offset += 1)
+      if (!marked) continue;
+      const length = Array.from(change.insert).length;
+      for (let offset = 0; offset < length; offset += 1)
         origin.push({ operationId: inserted.id, offset });
     }
-    for (let index = kept; index < Array.from(String(base.text)).length; index += 1)
-      origin.push({ base: index });
     if (!marked) return;
-    const had = marksAt(base.marks, Array.from(String(base.text)).length);
+    const length = Array.from(String(base.text)).length;
+    for (let index = kept; index < length; index += 1) origin.push({ base: index });
+    const had = marksAt(base.marks, length);
     const has = marksAt(written.marks, origin.length);
     const keys = [
       ...new Set([...had.flatMap((at) => [...at.keys()]), ...has.flatMap((at) => [...at.keys()])]),
@@ -267,7 +271,7 @@ export class Nested {
     );
     if (located === null)
       throw new EmbeddedInvalidArgumentError(`A text diff names index ${index} past its base.`);
-    return { operationId: located.id.operationId, scalarOffset: located.id.scalarOffset };
+    return located;
   }
 
   /**

@@ -84,9 +84,8 @@ export class HostedField {
     const scalar = new Uint8Array(found.scalar);
     const operationId = Token.identity("operation", scope.scope, scalar.subarray(0, 26));
     const scalarOffset = new DataView(scalar.buffer).getUint16(26);
-    const id = Token.scalar(operationId, scalarOffset);
     const located: LocatedScalar = {
-      id: Object.freeze({ ...id, operationId, scalarOffset }),
+      id: Object.freeze({ operationId, scalarOffset }),
       value: found.value,
     };
     // A text `locate` answers the scalar the text renders there, as the device's reader does.

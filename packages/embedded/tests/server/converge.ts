@@ -267,16 +267,23 @@ test("a keystroke in a nested text walks the text a bounded number of times as i
       const size = drawn["scalars"] ?? 0;
       const field = new FieldEngine(LINEAGE);
       const text = "x".repeat(size);
-      const seeded = await patch(field, new Uint8Array(16).fill(1), {}, {
-        title: text,
-        content: { text, marks: [{ from: 0, to: size, key: "bold", value: true }] },
-      });
+      const seeded = await patch(
+        field,
+        new Uint8Array(16).fill(1),
+        {},
+        {
+          title: text,
+          content: { text, marks: [{ from: 0, to: size, key: "bold", value: true }] },
+        },
+      );
       if (seeded !== undefined) field.import(seeded, "doc");
       const read = field.materialize("doc", shape) as Doc;
       const walked = async (written: Doc) => {
         let spelled = 0;
         const from = Array.from;
-        const spy = vi.spyOn(Array, "from").mockImplementation(((...args: Parameters<typeof from>) => {
+        const spy = vi.spyOn(Array, "from").mockImplementation(((
+          ...args: Parameters<typeof from>
+        ) => {
           const out = from(...args);
           spelled += out.length;
           return out;

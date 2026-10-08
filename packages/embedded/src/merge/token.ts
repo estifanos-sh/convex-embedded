@@ -37,7 +37,7 @@ export class Token {
     raw: Uint8Array,
   ): { readonly bytes: ArrayBuffer; readonly key: string } {
     const bytes = concat(Uint8Array.of(TAGS.indexOf(kind) + 1), scope.lineage, raw);
-    return Object.freeze({ bytes: bytes.slice().buffer, key: key("ci", bytes) });
+    return Object.freeze({ bytes: bytes.buffer, key: key("ci", bytes) });
   }
 
   /** The token naming the group `raw` in `scope`. */
@@ -46,19 +46,7 @@ export class Token {
     raw: Uint8Array,
   ): { readonly bytes: ArrayBuffer; readonly key: string } {
     const bytes = concat(GROUP_MAGIC, scope.lineage, raw);
-    return Object.freeze({ bytes: bytes.slice().buffer, key: key("cg", bytes) });
-  }
-
-  /** The scalar `offset` of the write an operation token names, as a read spells its id. */
-  static scalar(
-    operation: { readonly bytes: ArrayBuffer; readonly key: string },
-    offset: number,
-  ): { readonly bytes: ArrayBuffer; readonly key: string } {
-    const bytes = concat(
-      new Uint8Array(operation.bytes),
-      Uint8Array.of(offset >> 8, offset & 0xff),
-    );
-    return Object.freeze({ bytes: bytes.slice().buffer, key: key("cs", bytes) });
+    return Object.freeze({ bytes: bytes.buffer, key: key("cg", bytes) });
   }
 
   /** What an identity token names, or `undefined` when its bytes or key are not one. */
