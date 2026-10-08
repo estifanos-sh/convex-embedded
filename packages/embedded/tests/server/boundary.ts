@@ -4,6 +4,7 @@ import { expect, test } from "vitest";
 
 import { App, type PageResult } from "../testkit/app";
 import { settings } from "../testkit/merge/history";
+import { Scaling } from "../testkit/scaling";
 
 /**
  * A page a device opens past its own cursor's boundary row holds the rows past that row in the
@@ -97,3 +98,41 @@ test("pages from a drawn boundary among equal index values hold the rows past it
     expect(held(only(rerun.pages))).toEqual(held(first));
   }, settings(40));
 }, 300_000);
+
+/**
+ * A page opened past a boundary among rows tied on the field its index is bounded by reads the
+ * rows it returns and a bounded number of range starts, never the ties before the boundary: what
+ * its transaction reads is constant in them.
+ */
+test("a page past a boundary reads what it returns, not the rows tied before it, as it scales", async () => {
+  await new Scaling([Scaling.constant("ties", 10, 30)]).run(2, async (shape) => {
+    const app = new App();
+    let boundary = "";
+    let created = 0;
+    await app.seed(async (ctx) => {
+      for (let at = 0; at < 3; at += 1) await ctx.db.insert("notes", { updatedAt: 5 });
+      const id = await ctx.db.insert("notes", { updatedAt: 5 });
+      boundary = String(id);
+      const time = (await ctx.db.get("notes", id))?._creationTime;
+      created = typeof time === "number" ? time : 0;
+      for (let at = 0; at < (shape["ties"] ?? 0); at += 1)
+        await ctx.db.insert("notes", { updatedAt: 5 });
+      for (let at = 0; at < 3; at += 1) await ctx.db.insert("notes", { updatedAt: 4 });
+    });
+    const { answered, cost } = await app.page("u", {
+      kind: "open",
+      functionName: "app:notes",
+      args: { paginationOpts: { numItems: 4, cursor: null } },
+      boundary: {
+        rowId: boundary,
+        values: [
+          { field: "updatedAt", value: 5 },
+          { field: "_creationTime", value: created },
+          { field: "_id", value: boundary },
+        ],
+      },
+    });
+    expect(held(only(answered.pages))).toHaveLength(4);
+    return { documentsRead: cost.documentsRead, bytesRead: cost.bytesRead };
+  });
+}, 600_000);
