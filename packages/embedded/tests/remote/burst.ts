@@ -23,7 +23,7 @@ const remoteUrl = fixtureRemoteUrl();
  * Eight devices, and a drawn two to seven, writing one field at once never lose a push to contention: each adds its
  * own members to one document's tags, every push lands (Convex retries a push that loses an OCC
  * race; none runs out of retries), and every replica holds every member. Pushes to one field
- * serialize on the slot rows and arena pages they write; with the backend's log named in
+ * serialize on the tally rows and arena pages they write; with the backend's log named in
  * `EMBEDDED_BACKEND_LOG` the law prints how many retries the burst cost.
  */
 test("concurrent writers of one field never lose a push to contention", async () => {

@@ -148,33 +148,21 @@ export default defineSchema({
     detached: v.boolean(),
     createdAt: v.number(),
     updatedAt: v.number(),
-    /**
-     * Whether every placed group is recorded in `slots`, so its projection is bounded from those
-     * rows; absent, and every append measures the projection exactly.
-     */
-    slotted: v.boolean().optional(),
+    /** The JSON bytes of every container's tally (`tallies`); absent before its first fold. */
+    bytes: v.optional(v.number()),
   }).index("by_table_and_rowid_and_field", ["table", "rowId", "field"]),
 
   /**
-   * The bounds a field's projection is held under: for a map key or cell the priority and JSON
-   * bytes of its highest-priority assignment, and for a bound row (`count`) the keys, items or
-   * bytes it bounds from above.
+   * The tallies a field's projection is held under (`Tallies`): per container its live keys,
+   * items and JSON bytes as its arena last folded them.
    */
-  slots: defineTable({
+  tallies: defineTable({
     fieldId: v.id("fields"),
     container: v.string(),
-    key: v.string(),
-    best: v
-      .object({
-        height: v.int64(),
-        actorId: v.string(),
-        counter: v.int64(),
-        ordinal: v.int64(),
-        bytes: v.number(),
-      })
-      .optional(),
-    count: v.int64().optional(),
-  }).index("by_fieldid_and_container_and_key", ["fieldId", "container", "key"]),
+    keys: v.number(),
+    items: v.number(),
+    bytes: v.number(),
+  }).index("by_fieldid_and_container", ["fieldId", "container"]),
 
   effects: defineTable({
     fieldId: v.id("fields"),

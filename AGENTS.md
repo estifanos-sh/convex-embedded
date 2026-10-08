@@ -561,9 +561,13 @@ checked at runtime as well as by brand; one from another field, container, or ki
 - Bounds: an inline field's projection holds at most 1024 fields per object, 8192 items per
   array, and 1 MiB of JSON (`fits`, measured alike in both languages); an update that would cross
   one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
-  A projection that crosses one anyway (a device's pending groups merged with pulled ones, or a
-  hosted field whose slot rows a restore ended) reads and stages as
-  `limitExceeded`, never as an untyped error. A row is one Convex document and
+  A projection that crosses one anyway (a device's pending groups merged with pulled ones) reads
+  and stages as `limitExceeded`, never as an untyped error. The deployment holds each field under
+  tallies its arena fold keeps (`Tallies`: a map's live keys, a list's rendered items, each
+  container's JSON bytes, exact but for a tree and a retired container, which are bounded from
+  above), so a push measures the projection only when what it adds could cross a bound, and
+  otherwise reads what it changes (`tests/server/bounds.ts`, `tests/server/tallies.ts`). A row is
+  one Convex document and
   holds the same bounds whole (its fields, every inline projection among them, by the same
   `fits`): a device write or a hosted replicated mutation whose row would cross one is
   `limitExceeded` and writes nothing, instead of failing untyped at the deployment's commit.
@@ -1065,7 +1069,7 @@ keeps every ordering operation, so its arena grows with its history by the merge
 bytes plateau once each key it touches has a leaf of its own (`tests/server/plateau.ts`: within
 twice between the slices before the history's midpoint and its end, at 2k groups in the server
 lane and 8k in the cost lane). Pushes to one field already serialize on
-the slot rows they write (a text field's bound row: 3, 21 and about 180 retries for 24, 48 and 96
+the tally rows they write (a text field's own: 3, 21 and about 180 retries for 24, 48 and 96
 pushes from 2, 4 and 8 writers, every one applied), and the arena's directory shares that
 contention. The arena a checkpoint names is the field's state, and nothing else holds it: every push
 applies its groups to it, and it is never rebuilt from history. The arena is persistent: a push

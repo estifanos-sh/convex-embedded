@@ -8,6 +8,7 @@ import { Held } from "./held";
 import type { Lookup } from "./lookup";
 import { Finding, Tree, type TreeRead } from "./tree";
 import { Window } from "./marks";
+import { Measure } from "./measure";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -67,6 +68,8 @@ interface Item {
    * element's while it renders it, so a rendered item holds what it renders.
    */
   value?: MergeScalar;
+  /** The JSON bytes the element renders as, when the item renders it without carrying it. */
+  size?: number;
   readonly run?: Run;
   /** The marks whose windows hold this item whole but not the page it sits in, sorted. */
   marks?: string[];
@@ -81,6 +84,8 @@ interface Child {
   digest: string;
   total: number;
   shown: number;
+  /** The JSON bytes its rendered items add to the container's projection. */
+  bytes: number;
   lowest: Stamp | null;
 }
 
@@ -417,9 +422,18 @@ export class Order {
                     item.element === undefined ? null : id(item.element),
                     scalar(item.value),
                   ]
-                : item.element === undefined
-                  ? [id(item.id), item.height, item.shown]
-                  : [id(item.id), item.height, item.shown, id(item.element)]
+                : item.size !== undefined
+                  ? [
+                      id(item.id),
+                      item.height,
+                      item.shown,
+                      item.element === undefined ? null : id(item.element),
+                      null,
+                      item.size,
+                    ]
+                  : item.element === undefined
+                    ? [id(item.id), item.height, item.shown]
+                    : [id(item.id), item.height, item.shown, id(item.element)]
               : [
                   id(item.id),
                   item.height,
@@ -428,8 +442,10 @@ export class Order {
                   item.run.text,
                 ],
           )
-        : page.children.map(({ key, digest, total, shown, lowest: least }) =>
-            least === null ? [key, digest, total, shown] : [key, digest, total, shown, ...least],
+        : page.children.map(({ key, digest, total, shown, bytes, lowest: least }) =>
+            least === null
+              ? [key, digest, total, shown, bytes]
+              : [key, digest, total, shown, bytes, ...least],
           );
     const marked = page.items.flatMap((item) =>
       item.marks === undefined || item.marks.length === 0
@@ -566,29 +582,36 @@ export class Order {
       if (!Array.isArray(entry)) throw malformed();
       const fields: unknown[] = entry;
       if (level > 0) {
-        const [child, digest, total, shown, height, op, ...rest] = fields;
+        const [child, digest, total, shown, bytes, height, op, ...rest] = fields;
         if (rest.length > 0 || (height === undefined) !== (op === undefined)) throw malformed();
         page.children.push({
           key: text(child),
           digest: text(digest),
           total: count(total),
           shown: count(shown),
+          bytes: count(bytes),
           lowest: height === undefined ? null : [text(height), text(op)],
         });
         continue;
       }
-      const [named, height, third, fourth, fifth, ...rest] = fields;
+      const [named, height, third, fourth, fifth, sixth, ...rest] = fields;
       if (rest.length > 0) throw malformed();
       const name = id(named);
       if (!name.includes("/")) {
         const shown = count(third);
         const value =
-          fifth === undefined
+          fifth === undefined || fifth === null
             ? undefined
             : typeof fifth === "string"
               ? ({ type: "string", value: fifth } as const)
               : Order.#decodeScalar(fifth);
-        if (shown > 1 || (fifth !== undefined && value === undefined)) throw malformed();
+        const size = sixth === undefined ? undefined : count(sixth);
+        if (
+          shown > 1 ||
+          (fifth !== undefined && fifth !== null && value === undefined) ||
+          (fifth === null) !== (size !== undefined)
+        )
+          throw malformed();
         page.items.push({
           id: name,
           height: text(height),
@@ -596,9 +619,11 @@ export class Order {
           shown,
           ...(fourth === undefined || fourth === null ? {} : { element: id(fourth) }),
           ...(value === undefined ? {} : { value }),
+          ...(size === undefined ? {} : { size }),
         });
         continue;
       }
+      if (sixth !== undefined) throw malformed();
       const { op, offset: start } = scalarOf(name);
       if (!Array.isArray(fourth)) throw malformed();
       const hidden = fourth.map((span: unknown): Span => {
@@ -717,24 +742,37 @@ export class Order {
     return { parent, at };
   }
 
-  static #sum(page: Page): { total: number; shown: number; lowest: Stamp | null } {
+  static #sum(page: Page): { total: number; shown: number; bytes: number; lowest: Stamp | null } {
     let total = 0;
     let shown = 0;
+    let bytes = 0;
     let least: Stamp | null = null;
     if (page.level === 0) {
       for (const item of page.items) {
         total += item.items;
         shown += item.shown;
+        bytes += Order.#bytes(item);
         least = lowest(least, stampOf(item));
       }
     } else {
       for (const child of page.children) {
         total += child.total;
         shown += child.shown;
+        bytes += child.bytes;
         least = lowest(least, child.lowest);
       }
     }
-    return { total, shown, lowest: least };
+    return { total, shown, bytes, lowest: least };
+  }
+
+  /**
+   * The JSON bytes an item adds to its container's projection: a run's rendered text, and a
+   * rendered placement its element's value and separator.
+   */
+  static #bytes(item: Item): number {
+    if (item.run !== undefined) return Measure.text(item.run.text);
+    if (item.shown === 0) return 0;
+    return item.value === undefined ? (item.size ?? 0) : Measure.element(item.value);
   }
 
   /** Mark `page` changed and carry its totals to every ancestor. */
@@ -1442,6 +1480,14 @@ export class Order {
     return top === undefined ? 0 : Order.#sum(top).shown;
   }
 
+  /** The items `container` renders and the JSON bytes they add to its projection. */
+  async size(container: string): Promise<{ items: number; bytes: number }> {
+    const top = await this.#topPage(container);
+    if (top === undefined) return { items: 0, bytes: 0 };
+    const { shown, bytes } = Order.#sum(top);
+    return { items: shown, bytes };
+  }
+
   /**
    * The unit the order walks last, rendered or not: a scalar as `op/offset`, a placement by its
    * id; `null` for an empty container. What an insertion at the container's end follows.
@@ -1594,10 +1640,11 @@ export class Order {
     if (item.shown === shown) return;
     item.shown = shown;
     if (item.element !== undefined) {
-      const value =
-        shown === 1 ? (await this.#inserted(container, item.element))?.value : undefined;
-      if (value === undefined) delete item.value;
-      else item.value = value;
+      const inserted = shown === 1 ? await this.#inserted(container, item.element) : undefined;
+      if (inserted?.value === undefined) delete item.value;
+      else item.value = inserted.value;
+      if (inserted?.size === undefined) delete item.size;
+      else item.size = inserted.size;
     }
     await this.#refresh(placed.page);
   }
@@ -1674,7 +1721,7 @@ export class Order {
             height: stamp[0],
             items: 1,
             shown: 1,
-            ...(value === undefined ? {} : { value }),
+            ...(value === undefined ? { size: Measure.element(operation.value) } : { value }),
           });
           return;
         }

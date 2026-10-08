@@ -17,6 +17,10 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { hostedError } from "../../lib/error";
 import { inadmissible } from "../../merge/inadmissible";
 import { Live, type LivePage } from "./live";
+import { Measure, type Tally } from "./measure";
+import { comparePriority } from "../../merge/priority";
+import type { Priority } from "../../merge/model";
+import { scalar } from "../../merge/frame";
 
 /** One frame placed: the height its witness resolved to and the context it rebuilt. */
 export interface Placement {
@@ -40,6 +44,17 @@ export interface ArenaValues {
   readonly order: ReadonlyMap<string, Uint8Array>;
   /** The scalars the order walked one by one, which a scaling gate counts. */
   readonly walked: number;
+  /** What the slice changed in each container's tally, when it was asked to count. */
+  readonly tallies?: ArenaTallies;
+}
+
+/**
+ * How a slice moves its containers' tallies: by how much for a map, set, cell, count or tree,
+ * read off the slots it changes, and what a sequence or text now renders, read off its order.
+ */
+export interface ArenaTallies {
+  readonly deltas: ReadonlyMap<string, Tally>;
+  readonly sizes: ReadonlyMap<string, Tally>;
 }
 
 export interface ArenaPage {
@@ -50,9 +65,16 @@ export interface ArenaPage {
   readonly id?: Id<"arenaPages">;
 }
 
+/** A slot's payload on one side of a slice, and how to read the pieces its contributions keep. */
+interface Slotted {
+  readonly payload: string | undefined;
+  readonly read: (key: string) => Promise<string | undefined>;
+}
+
 /** A fold's arena: the root it publishes and the pages it writes. */
 export interface ArenaFold {
   readonly root: ArenaRoot;
+  readonly tallies: ArenaTallies;
   readonly pages: ArenaPage[];
   readonly removed: {
     readonly tree: ArenaTree;
@@ -353,8 +375,19 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     }[],
     read: { readonly values: TreeRead; readonly order: TreeRead },
     before = 0,
+    counting = false,
   ): Promise<ArenaValues> {
     const steps = new Map<string, ((held: string | undefined) => string | undefined)[]>();
+    const deltas = new Map<string, Tally>();
+    const tally = (container: string, keys: number, items: number, bytes: number) => {
+      const held = deltas.get(container) ?? { keys: 0, items: 0, bytes: 0 };
+      deltas.set(container, {
+        keys: held.keys + keys,
+        items: held.items + items,
+        bytes: held.bytes + bytes,
+      });
+    };
+    const ordered = new Map<string, boolean>();
     // A mark freezes its window where it is placed in the order, after what precedes it there.
     const marks = new Map<
       string,
@@ -441,6 +474,9 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           case "treeInsert":
           case "treeMove":
           case "treeRetract":
+            // A tree is held to every node it was ever given: a bound, measured past it.
+            if (operation.type === "treeInsert")
+              tally(operation.containerId, 0, 1, Measure.node(operation.value));
             step(["tree", operation.containerId, operation.id], own(held));
             break;
           case "textMarkAssign":
@@ -454,6 +490,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           default:
             step(["operation", operation.id], own(held));
         }
+        if (Order.ordering(operation) && "containerId" in operation)
+          ordered.set(
+            operation.containerId,
+            (ordered.get(operation.containerId) ?? false) || operation.type.startsWith("sequence"),
+          );
       }
     }
     const lookup = new Lookup(root, read.values);
@@ -503,6 +544,12 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         throw hostedError("EMBEDDED_INVARIANT", `The arena cannot place ${error.message}.`);
       throw error;
     }
+    const sizes = new Map<string, Tally>();
+    if (counting)
+      for (const [container, sequence] of ordered) {
+        const { items, bytes } = await order.size(container);
+        sizes.set(container, { keys: 0, items: sequence ? items : 0, bytes });
+      }
     const { pages, entries, places, walked } = await order.flush();
     for (const [id, place] of places) {
       step(["operation", id], (payload) => {
@@ -515,10 +562,12 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     // Each slot is read and changed here, so a contribution a slot drops takes the pieces its
     // bytes are kept in with it.
     const changes = new Map<string, (held: string | undefined) => string | undefined>();
+    const tallied: [string, string | undefined, string | undefined][] = [];
     for (const [slot, applied] of steps) {
       const before = slot.startsWith('["bytes"') ? undefined : await lookup.get(slot);
       const after = applied.reduce<string | undefined>((current, apply) => apply(current), before);
       changes.set(slot, () => after);
+      if (counting) tallied.push([slot, before, after]);
       if (before === undefined || slot.startsWith('["count"')) continue;
       const kept = new Set(after === undefined ? [] : Held.decode(after).map(({ id }) => id));
       for (const dropped of Held.decode(before)) {
@@ -527,9 +576,91 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
     }
     for (const [key, value] of entries) changes.set(key, () => value);
+    // A contribution this slice keeps is read as it writes it, one it drops as the index held it.
+    const now = async (key: string) => changes.get(key)?.(undefined) ?? (await lookup.get(key));
+    const then = (key: string) => lookup.get(key);
+    for (const [slot, before, after] of tallied)
+      await Arena.#tally(
+        slot,
+        { payload: before, read: then },
+        { payload: after, read: now },
+        tally,
+      );
     const update = await Tree.update(root, changes, read.values, lookup.pages);
     if (wanted.size > 0) throw new MissingNode([...wanted]);
-    return { update, order: pages, walked };
+    return {
+      update,
+      order: pages,
+      walked,
+      ...(counting ? { tallies: { deltas, sizes } } : {}),
+    };
+  }
+
+  /**
+   * What a slot's change from `before` to `after` moves its container's tally by: a map key's
+   * presence and its rendered entry, a cell's rendered value, a set member's presence, a count's
+   * digits. A slot renders its highest-priority live contribution, read whole with `read`.
+   */
+  static async #tally(
+    slot: string,
+    was: Slotted,
+    is: Slotted,
+    tally: (container: string, keys: number, items: number, bytes: number) => void,
+  ): Promise<void> {
+    const parsed: unknown = JSON.parse(slot);
+    const [kind, container, key]: unknown[] = Array.isArray(parsed) ? parsed : [];
+    if (typeof container !== "string") return;
+    const live = ({ payload }: Slotted) => (payload === undefined ? 0 : 1);
+    const rendered = async ({ payload, read }: Slotted) => {
+      if (payload === undefined) return undefined;
+      let best: Held | undefined;
+      for (const held of Held.decode(payload))
+        if (best === undefined || comparePriority(Arena.#priority(held), Arena.#priority(best)) > 0)
+          best = held;
+      if (best === undefined) return undefined;
+      const authored = (await best.whole(read)).operation;
+      return { id: best.id, value: "value" in authored ? scalar(authored.value) : undefined };
+    };
+    switch (kind) {
+      case "map":
+      case "cell": {
+        const [from, to] = await Promise.all([rendered(was), rendered(is)]);
+        if (from?.id === to?.id) return;
+        const bytes = (held: typeof from) =>
+          held?.value === undefined
+            ? 0
+            : typeof key === "string"
+              ? Measure.entry(key, held.value)
+              : Measure.scalar(held.value);
+        tally(container, kind === "map" ? live(is) - live(was) : 0, 0, bytes(to) - bytes(from));
+        return;
+      }
+      case "set": {
+        const items = live(is) - live(was);
+        if (items === 0) return;
+        const member = await rendered(items > 0 ? is : was);
+        tally(
+          container,
+          0,
+          items,
+          member?.value === undefined ? 0 : items * Measure.item(member.value),
+        );
+        return;
+      }
+      case "count": {
+        const digits = ({ payload }: Slotted) => (payload ?? "0").length;
+        tally(container, 0, 0, digits(is) - digits(was));
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /** A held operation's priority: the height its group was placed at, and its identity. */
+  static #priority(this: void, held: Held): Priority {
+    const { actor, counter, ordinal } = identity(held.id);
+    return [held.height, actor, counter, BigInt(ordinal)];
   }
 
   #range(fieldId: Id<"fields">, tree: ArenaTree, span?: readonly [string, string]) {
@@ -649,6 +780,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     placed: readonly Placement[],
     read: { readonly values: TreeRead; readonly order: TreeRead },
     nodes: Nodes,
+    counting = false,
   ): Promise<ArenaValues> {
     // A settle round that met a context node it had not loaded runs again from the start: it
     // asks for the pages the last round read, which it reads once.
@@ -657,7 +789,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       order: Arena.#remembered(read.order),
     };
     return await nodes.settle(
-      async () => await Arena.values(stood.values, placed, remembered, stood.count),
+      async () => await Arena.values(stood.values, placed, remembered, stood.count, counting),
     );
   }
 
@@ -718,6 +850,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           order: this.#reader(field._id, "order", rows.order),
         },
         nodes,
+        true,
       );
       const pages: ArenaPage[] = [];
       const removed: ArenaFold["removed"] = [];
@@ -745,6 +878,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           causal: causal.digest,
           count: (stood?.count ?? 0) + placements.length,
         },
+        tallies: values.tallies ?? { deltas: new Map(), sizes: new Map() },
         pages,
         removed,
       };

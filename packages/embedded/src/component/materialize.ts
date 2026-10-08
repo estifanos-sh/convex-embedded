@@ -83,7 +83,7 @@ export class Materialize {
 
   /**
    * The value `field` reads as once `frames` land at the placements admission gave them: what
-   * an append is measured by when the field's slot rows cannot bound it.
+   * an append is measured by when the field's tallies cannot bound it.
    */
   async placed(
     field: Doc<"fields">,

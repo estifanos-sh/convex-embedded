@@ -14,7 +14,7 @@ import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import { Admission, type Following, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
-import { Slots } from "./merge/slots";
+import { Tallies } from "./merge/tallies";
 import { Materialize } from "./materialize";
 import { fits } from "../merge/limits";
 import { Writer } from "./merge/writer";
@@ -75,6 +75,8 @@ export class Commit {
     { field: Field; bytes: number; frames: Frame[]; placed: Placed[] }
   >();
   readonly #ledger: Ledger<MutationCtx>;
+  /** Each field's tallies, read once for every effect this commit places on it. */
+  readonly #tallies = new Map<Id<"fields">, Tallies<MutationCtx>>();
   /** The arena pages this call read and wrote, so it reads each one once. */
   readonly #arena: Arena<MutationCtx>;
 
@@ -291,8 +293,9 @@ export class Commit {
    */
   async #apply(): Promise<void> {
     for (const { field, bytes, frames, placed } of this.#pending.values())
-      await this.#fields.apply(field, bytes, frames, placed);
+      await this.#fields.apply(field, bytes, frames, placed, this.#tallies.get(field._id));
     this.#pending.clear();
+    this.#tallies.clear();
   }
 
   #bounds(request: Request): void {
@@ -445,7 +448,7 @@ export class Commit {
     // A deleted row's field is detached: its root is no longer live, so an append is refused in
     // the one refusal vocabulary rather than failing untyped, and its history stays as it was.
     if (found?.detached) throw inadmissible("targetNotLive");
-    const field = found ?? (await this.#fields.create(effect, effect.kind, { slots: true }));
+    const field = found ?? (await this.#fields.create(effect, effect.kind));
     // The lineage, the prior effect, and the placement are independent reads of one field. A
     // replayed effect is settled from `prior` alone: its placement against a clock that already
     // holds it is not consulted, so that outcome is held, not thrown.
@@ -471,7 +474,6 @@ export class Commit {
       return field;
     }
     if (!("groups" in placement)) throw placement.error;
-    const slots = await Slots.plan(this.ctx, field, effect.payload, placement.groups);
     const placed = new Set(placement.groups.map(({ groupId }) => groupId));
     const pending = this.#pending.get(field._id) ?? {
       field,
@@ -483,9 +485,11 @@ export class Commit {
     if (Array.isArray(frames))
       pending.frames.push(...frames.filter(({ group }) => placed.has(group.id)));
     pending.placed.push(...placement.groups);
-    // Rows bound the projection from above; only a field they cannot clear is measured exactly,
-    // with every group this commit places on it before this one.
-    if (slots instanceof Slots && !slots.within) {
+    // Tallies bound the projection from above; only a field they cannot clear is measured
+    // exactly, with every group this commit places on it before this one.
+    const tallies = this.#tallies.get(field._id) ?? new Tallies(this.ctx, field);
+    this.#tallies.set(field._id, tallies);
+    if (!(await tallies.within(pending.frames))) {
       const value = await new Materialize(this.ctx, this.#arena).placed(
         field,
         pending.frames,
@@ -495,9 +499,6 @@ export class Commit {
     }
     this.#pending.set(field._id, pending);
     await this.#effects.write(field, effect, ordinal, placement.groups, replicaId);
-    if (slots === "unrecorded")
-      await this.ctx.db.patch("fields", field._id, { slotted: undefined });
-    else await slots?.write(this.ctx);
     return field;
   }
 

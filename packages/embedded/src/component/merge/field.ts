@@ -16,6 +16,7 @@ import { Effects } from "./effect";
 import type { Placed } from "./admission";
 import type { MergeKind } from "./engine";
 import { hostedError } from "../../lib/error";
+import { Tallies } from "./tallies";
 
 const IMAGE = Reference.make<typeof internal.protocol.image>("protocol:image");
 
@@ -225,6 +226,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     bytes: number,
     frames: readonly Frame[],
     placed: readonly Placed[],
+    tallies: Tallies<MutationCtx> = new Tallies(this.ctx, field),
   ): Promise<void> {
     const checkpoint = await this.checkpoint(field);
     const heights = new Map(placed.map(({ groupId, height }) => [groupId, height]));
@@ -243,6 +245,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       clock,
       arena,
     });
+    await tallies.write(arena.tallies);
   }
 
   /** Write a checkpoint over `current`, carrying its image, and schedule an image when one is due. */
@@ -388,19 +391,13 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     await new Retention(this.ctx).schedule(field._id);
   }
 
-  async create(
-    this: Fields<MutationCtx>,
-    at: Address,
-    kind: MergeKind,
-    { slots = false }: { readonly slots?: boolean } = {},
-  ): Promise<Field> {
+  async create(this: Fields<MutationCtx>, at: Address, kind: MergeKind): Promise<Field> {
     const id = await this.ctx.db.insert("fields", {
       table: at.table,
       rowId: at.rowId,
       field: at.field,
       kind,
       detached: false,
-      ...(slots ? { slotted: true } : {}),
       createdAt: readTime(),
       updatedAt: readTime(),
     });

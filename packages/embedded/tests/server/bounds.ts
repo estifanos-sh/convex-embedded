@@ -102,8 +102,8 @@ test("a hosted row that would cross a Convex document's 1 MiB bound is refused t
 
 /**
  * `rounds` groups each insert `scalars` control characters (six JSON bytes apiece) into a text
- * and the next retracts them, so the field's slot-row bound passes the projection limit while its
- * value stays empty; once every fold has run, one small insertion lands. What that push reads.
+ * and the next retracts them, so the field's history passes the projection limit while its value
+ * stays empty; once every fold has run, one small insertion lands. What that push reads.
  */
 async function measured(rounds: number, scalars: number): Promise<{ cost: Cost; outcome: string }> {
   const host = new Host();
@@ -165,11 +165,11 @@ async function measured(rounds: number, scalars: number): Promise<{ cost: Cost; 
 }
 
 /**
- * A push to a field whose slot rows cannot clear the projection limit is measured against what
- * the field renders, not its history: the bytes it reads do not grow with the retracted text
- * behind it, but for a logarithm.
+ * A push to a field whose history passed the projection limit is bounded by what the field
+ * renders, not its history: the bytes it reads do not grow with the retracted text behind it, but
+ * for a logarithm.
  */
-test("measuring a field past its slot-row bound reads what renders, never its history, as it scales", async () => {
+test("a push to a field whose history passed its bound reads what renders, never its history, as it scales", async () => {
   // Each insertion fits alone; two of them pass the bound.
   const scalars = Math.floor((0.6 * MAX_PROJECTION_BYTES) / 6);
   await new Scaling([Scaling.flat("rounds", 2, 2)]).run(1, async (shape) => {
