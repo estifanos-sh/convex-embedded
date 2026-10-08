@@ -37,6 +37,7 @@ fn an_inbox_lists_at_most_its_bound_and_nothing_else() {
     assert!(Inbox::decode(value(json!({ "pageIds": over }))).is_err());
     assert!(Inbox::decode(value(json!({ "pageIds": [], "more": true }))).is_err());
     assert!(Inbox::decode(value(json!({}))).is_err());
+    assert!(Inbox::decode(value(json!({ "pageIds": ["p1", 2] }))).is_err());
 }
 
 #[test]

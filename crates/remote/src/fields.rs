@@ -178,11 +178,70 @@ impl Fields {
     /// Convex bytes as JSON carries them: `{ "$bytes": base64 }`.
     pub(crate) fn bytes(&mut self, name: &str) -> RemoteResult<Vec<u8>> {
         let value = self.required(name)?;
+        self.marker(name, value)
+    }
+
+    /// Bytes the wire may omit, or spell as `null`.
+    pub(crate) fn optional_bytes(&mut self, name: &str) -> RemoteResult<Option<Vec<u8>>> {
+        self.optional(name)
+            .map(|value| self.marker(name, value))
+            .transpose()
+    }
+
+    fn marker(&self, name: &str, value: JsonValue) -> RemoteResult<Vec<u8>> {
         let mut marker = Self::exact(value, self.what, &["$bytes"])?;
         let text = marker.string("$bytes")?;
         base64::engine::general_purpose::STANDARD
             .decode(text)
             .map_err(|_| self.invalid(name, "base64 bytes"))
+    }
+
+    pub(crate) fn boolean(&mut self, name: &str) -> RemoteResult<bool> {
+        self.required(name)?
+            .as_bool()
+            .ok_or_else(|| self.invalid(name, "a boolean"))
+    }
+
+    /// A boolean the wire may omit, or spell as `null`.
+    pub(crate) fn optional_boolean(&mut self, name: &str) -> RemoteResult<Option<bool>> {
+        self.optional(name)
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| self.invalid(name, "a boolean"))
+            })
+            .transpose()
+    }
+
+    /// A required wire identity: a string that is not empty.
+    pub(crate) fn text(&mut self, name: &str) -> RemoteResult<String> {
+        let text = self.string(name)?;
+        if text.is_empty() {
+            return Err(self.invalid(name, "a nonempty identity"));
+        }
+        Ok(text)
+    }
+
+    /// A cursor the wire must name: `null`, or a nonempty string, never `""`.
+    pub(crate) fn cursor(&mut self, name: &str) -> RemoteResult<Option<String>> {
+        let value = self.required(name)?;
+        self.cursor_of(name, value)
+    }
+
+    /// A cursor the wire may omit: absent, `null`, or a nonempty string, never `""`.
+    pub(crate) fn optional_cursor(&mut self, name: &str) -> RemoteResult<Option<String>> {
+        match self.present(name) {
+            None => Ok(None),
+            Some(value) => self.cursor_of(name, value),
+        }
+    }
+
+    fn cursor_of(&self, name: &str, value: JsonValue) -> RemoteResult<Option<String>> {
+        match value {
+            JsonValue::Null => Ok(None),
+            JsonValue::String(cursor) if !cursor.is_empty() => Ok(Some(cursor)),
+            _ => Err(self.invalid(name, "a nonempty cursor")),
+        }
     }
 
     pub(crate) fn kind(&mut self, name: &str) -> RemoteResult<storage::MergeFieldKind> {
@@ -244,10 +303,6 @@ impl<'de> Visitor<'de> for Strict {
         Ok(JsonValue::String(value.to_owned()))
     }
 
-    fn visit_string<E>(self, value: String) -> Result<JsonValue, E> {
-        Ok(JsonValue::String(value))
-    }
-
     fn visit_unit<E>(self) -> Result<JsonValue, E> {
         Ok(JsonValue::Null)
     }
@@ -270,5 +325,318 @@ impl<'de> Visitor<'de> for Strict {
             fields.insert(key, value);
         }
         Ok(JsonValue::Object(fields))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hegel::generators as gs;
+    use serde_json::json;
+
+    use super::*;
+
+    fn at(value: JsonValue) -> Fields {
+        let mut map = Map::new();
+        map.insert("at".to_owned(), value);
+        Fields::open(JsonValue::Object(map), "test").unwrap()
+    }
+
+    fn absent() -> Fields {
+        Fields::open(json!({}), "test").unwrap()
+    }
+
+    /// What `read` answers for the field present as each value, and absent.
+    fn reads<T: std::fmt::Debug + PartialEq>(
+        read: &dyn Fn(&mut Fields) -> RemoteResult<T>,
+        cases: &[(JsonValue, Option<T>)],
+        missing: Option<&T>,
+    ) {
+        for (value, expected) in cases {
+            assert_eq!(read(&mut at(value.clone())).ok(), *expected, "{value}");
+        }
+        assert_eq!(read(&mut absent()).ok().as_ref(), missing, "absent");
+    }
+
+    fn int64(value: i64) -> JsonValue {
+        JsonValue::from(Value::Int64(value))
+    }
+
+    #[test]
+    fn an_object_opens_and_an_exact_one_names_only_its_fields() {
+        assert!(Fields::open(json!([]), "test").is_err());
+        assert!(Fields::open(json!(null), "test").is_err());
+        assert!(Fields::exact(json!({ "a": 1, "b": 2 }), "test", &["a", "b"]).is_ok());
+        assert!(Fields::exact(json!({ "a": 1, "c": 2 }), "test", &["a", "b"]).is_err());
+        assert!(Fields::exact(json!(7), "test", &["a"]).is_err());
+    }
+
+    #[test]
+    fn a_field_is_present_optional_or_required_by_its_null() {
+        reads(
+            &|fields| Ok(fields.present("at")),
+            &[(json!(null), Some(Some(json!(null))))],
+            Some(&None),
+        );
+        reads(
+            &|fields| Ok(fields.optional("at")),
+            &[(json!(null), Some(None)), (json!(1), Some(Some(json!(1))))],
+            Some(&None),
+        );
+        reads(
+            &|fields| fields.required("at"),
+            &[(json!(null), Some(json!(null))), (json!(1), Some(json!(1)))],
+            None,
+        );
+    }
+
+    #[test]
+    fn text_fields_read_strings_and_refuse_everything_else() {
+        reads(
+            &|fields| fields.string("at"),
+            &[
+                (json!("x"), Some("x".to_owned())),
+                (json!(7), None),
+                (json!(null), None),
+            ],
+            None,
+        );
+        reads(
+            &|fields| fields.optional_string("at"),
+            &[
+                (json!("x"), Some(Some("x".to_owned()))),
+                (json!(null), Some(None)),
+                (json!(7), None),
+            ],
+            Some(&None),
+        );
+        reads(
+            &|fields| fields.present_string("at"),
+            &[
+                (json!("x"), Some(Some("x".to_owned()))),
+                (json!(null), None),
+                (json!(7), None),
+            ],
+            Some(&None),
+        );
+        reads(
+            &|fields| fields.text("at"),
+            &[
+                (json!("x"), Some("x".to_owned())),
+                (json!(""), None),
+                (json!(7), None),
+            ],
+            None,
+        );
+        reads(
+            &|fields| fields.strings("at"),
+            &[
+                (
+                    json!(["a", "b"]),
+                    Some(vec!["a".to_owned(), "b".to_owned()]),
+                ),
+                (json!([]), Some(Vec::new())),
+                (json!(["a", 1]), None),
+                (json!("a"), None),
+            ],
+            None,
+        );
+        reads(
+            &|fields| fields.optional_strings("at"),
+            &[
+                (json!(["a"]), Some(vec!["a".to_owned()])),
+                (json!([1]), None),
+                (json!(null), None),
+                (json!("a"), None),
+            ],
+            Some(&Vec::new()),
+        );
+        reads(
+            &|fields| fields.array("at"),
+            &[(json!([1]), Some(vec![json!(1)])), (json!({}), None)],
+            None,
+        );
+    }
+
+    #[test]
+    fn numbers_read_exactly_the_kind_they_name() {
+        reads(
+            &|fields| fields.f64("at"),
+            &[
+                (json!(1.5), Some(1.5)),
+                (json!(2), Some(2.0)),
+                (json!("1"), None),
+            ],
+            None,
+        );
+        reads(
+            &|fields| fields.i64("at"),
+            &[
+                (json!(5), Some(5)),
+                (json!(-5), Some(-5)),
+                (json!(1.5), None),
+                (json!("5"), None),
+            ],
+            None,
+        );
+        reads(
+            &|fields| fields.usize("at"),
+            &[
+                (json!(3), Some(3)),
+                (json!(0), Some(0)),
+                (json!(-1), None),
+                (json!(1.5), None),
+                (json!("3"), None),
+            ],
+            None,
+        );
+        reads(
+            &|fields| fields.index("at"),
+            &[
+                (json!(3), Some(3)),
+                (json!(42.0), Some(42)),
+                (int64(7), Some(7)),
+                (
+                    json!({ "$integer": int64(9)["$integer"], "other": 1 }),
+                    Some(9),
+                ),
+                (int64(-7), None),
+                (json!(-1.0), None),
+                (json!(1.5), None),
+                (json!(1e300), None),
+                (json!({ "$integer": 7 }), None),
+                (json!({ "$integer": "not base64" }), None),
+                (json!({}), None),
+                (json!("7"), None),
+            ],
+            None,
+        );
+        reads(
+            &|fields| fields.boolean("at"),
+            &[
+                (json!(true), Some(true)),
+                (json!(false), Some(false)),
+                (json!("true"), None),
+            ],
+            None,
+        );
+        reads(
+            &|fields| fields.optional_boolean("at"),
+            &[
+                (json!(true), Some(Some(true))),
+                (json!(false), Some(Some(false))),
+                (json!(null), Some(None)),
+                (json!(1), None),
+            ],
+            Some(&None),
+        );
+    }
+
+    #[test]
+    fn bytes_read_only_the_convex_marker() {
+        let cases = [
+            (json!({ "$bytes": "AQID" }), Some(vec![1, 2, 3])),
+            (json!({ "$bytes": "" }), Some(Vec::new())),
+            (json!({ "$bytes": "not base64!" }), None),
+            (json!({ "$bytes": "AQID", "more": 1 }), None),
+            (json!({ "$bytes": 1 }), None),
+            (json!("AQID"), None),
+            (json!([1, 2, 3]), None),
+        ];
+        reads(&|fields| fields.bytes("at"), &cases, None);
+        let mut optional = cases
+            .iter()
+            .map(|(value, bytes)| (value.clone(), bytes.clone().map(Some)))
+            .collect::<Vec<_>>();
+        optional.push((json!(null), Some(None)));
+        reads(
+            &|fields| fields.optional_bytes("at"),
+            &optional,
+            Some(&None),
+        );
+    }
+
+    #[test]
+    fn a_cursor_is_null_or_nonempty_text() {
+        let cases = [
+            (json!("c1"), Some(Some("c1".to_owned()))),
+            (json!(null), Some(None)),
+            (json!(""), None),
+            (json!(7), None),
+        ];
+        reads(&|fields| fields.cursor("at"), &cases, None);
+        reads(&|fields| fields.optional_cursor("at"), &cases, Some(&None));
+    }
+
+    #[test]
+    fn kinds_and_hex_read_their_closed_spellings() {
+        for kind in [
+            storage::MergeFieldKind::Count,
+            storage::MergeFieldKind::Set,
+            storage::MergeFieldKind::Doc,
+            storage::MergeFieldKind::Text,
+        ] {
+            assert_eq!(at(json!(kind.as_wire())).kind("at").unwrap(), kind);
+        }
+        assert!(at(json!("texts")).kind("at").is_err());
+        let hex = |value: &str, digits, nonzero| at(json!(value)).hex("at", digits, nonzero).ok();
+        assert_eq!(hex("0a1f", 4, true).as_deref(), Some("0a1f"));
+        assert_eq!(hex("0000", 4, false).as_deref(), Some("0000"));
+        assert_eq!(hex("0000", 4, true), None);
+        assert_eq!(hex("0a1", 4, false), None);
+        assert_eq!(hex("0a1f0", 4, false), None);
+        assert_eq!(hex("0A1F", 4, false), None);
+        assert_eq!(hex("0g1f", 4, false), None);
+        assert_eq!(hex("9:1f", 4, false), None);
+        assert!(at(json!(7)).hex("at", 4, false).is_err());
+    }
+
+    fn draw(tc: &hegel::TestCase, depth: usize) -> JsonValue {
+        match tc.draw(gs::integers::<u8>().max_value(if depth == 0 { 4 } else { 6 })) {
+            0 => JsonValue::Null,
+            1 => JsonValue::Bool(tc.draw(gs::booleans())),
+            2 => JsonValue::from(tc.draw(gs::integers::<i64>())),
+            3 => {
+                JsonValue::from(tc.draw(gs::floats::<f64>().allow_nan(false).allow_infinity(false)))
+            }
+            4 => JsonValue::String(tc.draw(gs::text().max_size(6))),
+            5 => JsonValue::Array(
+                (0..tc.draw(gs::integers::<usize>().max_value(3)))
+                    .map(|_| draw(tc, depth - 1))
+                    .collect(),
+            ),
+            _ => JsonValue::Object(
+                (0..tc.draw(gs::integers::<usize>().max_value(3)))
+                    .map(|_| (tc.draw(gs::text().max_size(3)), draw(tc, depth - 1)))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The strict parse reads every JSON text as `serde_json` does, refusing only a key an
+    /// object names twice.
+    #[test]
+    fn a_parse_reads_json_as_serde_json_does() {
+        hegel::Hegel::new(|tc: hegel::TestCase| {
+            let value = draw(&tc, 3);
+            let text = value.to_string();
+            assert_eq!(
+                Fields::parse(&text, "test").unwrap(),
+                serde_json::from_str::<JsonValue>(&text).unwrap()
+            );
+        })
+        .settings(::testkit::settings(200))
+        .run();
+    }
+
+    #[test]
+    fn a_parse_refuses_a_key_named_twice_at_any_depth() {
+        assert!(Fields::parse(r#"{"a":1,"b":{"c":2}}"#, "test").is_ok());
+        assert!(Fields::parse(r#"{"a":1,"a":2}"#, "test").is_err());
+        assert!(Fields::parse(r#"{"b":[{"c":1,"c":1}]}"#, "test").is_err());
+        assert!(Fields::parse(r#"{"a":1} trailing"#, "test").is_err());
+        let refused = Strict
+            .deserialize(serde::de::value::BytesDeserializer::<serde::de::value::Error>::new(b"x"))
+            .unwrap_err();
+        assert!(refused.to_string().contains("expected JSON"), "{refused}");
     }
 }

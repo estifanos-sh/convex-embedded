@@ -1,5 +1,4 @@
-use base64::Engine as _;
-use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
@@ -60,67 +59,8 @@ pub(crate) fn object(json: JsonValue) -> RemoteResult<ConvexArgs> {
 pub(crate) struct Bytes;
 
 impl Bytes {
-    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Marker {
-            #[serde(rename = "$bytes")]
-            bytes: String,
-        }
-        let Marker { bytes } = Marker::deserialize(deserializer)?;
-        base64::engine::general_purpose::STANDARD
-            .decode(bytes)
-            .map_err(D::Error::custom)
-    }
-
-    /// An optional bytes field, absent or `null` when the wire omits it.
-    pub(crate) fn optional<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<Vec<u8>>, D::Error> {
-        #[derive(Deserialize)]
-        struct Present(#[serde(deserialize_with = "Bytes::decode")] Vec<u8>);
-        Ok(Option::<Present>::deserialize(deserializer)?.map(|Present(bytes)| bytes))
-    }
-
     pub(crate) fn encode<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         JsonValue::from(Value::Bytes(bytes.to_vec())).serialize(serializer)
-    }
-}
-
-/// An integral wire number: a double with no fraction, or a Convex `Int64` marker.
-pub(crate) struct Integral;
-
-impl Integral {
-    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Wire {
-            Number(f64),
-            Int64 {
-                #[serde(rename = "$integer")]
-                integer: String,
-            },
-        }
-        match Wire::deserialize(deserializer)? {
-            Wire::Number(value) => Number::decode(value)
-                .ok_or_else(|| D::Error::custom(format!("{value} is not an integer"))),
-            Wire::Int64 { integer } => {
-                match Value::try_from(serde_json::json!({ "$integer": integer })) {
-                    Ok(Value::Int64(value)) => Ok(value),
-                    _ => Err(D::Error::custom("invalid Int64 marker")),
-                }
-            }
-        }
-    }
-}
-
-/// A nonnegative ordinal or byte length on the wire.
-pub(crate) struct Index;
-
-impl Index {
-    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
-        usize::try_from(Integral::decode(deserializer)?)
-            .map_err(|_| D::Error::custom("ordinal must be nonnegative"))
     }
 }
 
@@ -130,46 +70,6 @@ pub(crate) struct Seq(pub(crate) i64);
 impl Serialize for Seq {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         JsonValue::from(Value::Int64(self.0)).serialize(serializer)
-    }
-}
-
-/// A value the wire may omit but never spell as `null`.
-pub(crate) struct Present;
-
-impl Present {
-    pub(crate) fn decode<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: Deserialize<'de>,
-    {
-        T::deserialize(deserializer).map(Some)
-    }
-}
-
-/// A cursor on the wire: absent, `null`, or a nonempty string, never `""`.
-pub(crate) struct Cursor;
-
-impl Cursor {
-    pub(crate) fn decode<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<String>, D::Error> {
-        match Option::<String>::deserialize(deserializer)? {
-            Some(cursor) if cursor.is_empty() => Err(D::Error::custom("cursor is empty")),
-            cursor => Ok(cursor),
-        }
-    }
-}
-
-/// A required wire identity: a string that is not empty.
-pub(crate) struct Text;
-
-impl Text {
-    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        if value.is_empty() {
-            return Err(D::Error::custom("identity is empty"));
-        }
-        Ok(value)
     }
 }
 
@@ -330,33 +230,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_integral_number_is_exactly_an_exact_integer() {
-        assert_eq!(
-            Integral::decode(JsonValue::from(Value::Int64(-7))).unwrap(),
-            -7
-        );
-        assert_eq!(Integral::decode(serde_json::json!(42.0)).unwrap(), 42);
-        for (value, why) in [
-            (1.5_f64, "a fractional float is not an integer"),
-            (1e300, "a magnitude above i64::MAX would saturate"),
-            (-1e300, "a magnitude below i64::MIN would saturate"),
-        ] {
-            assert!(Integral::decode(serde_json::json!(value)).is_err(), "{why}");
-        }
-        assert!(Integral::decode(JsonValue::String("7".to_owned())).is_err());
-    }
-
-    #[test]
-    fn bytes_round_trip_the_convex_marker_and_refuse_bad_base64() {
-        assert_eq!(
-            Bytes::decode(serde_json::json!({ "$bytes": "AQID" })).unwrap(),
-            vec![1, 2, 3]
-        );
-        assert!(Bytes::decode(serde_json::json!({ "$bytes": "not base64!" })).is_err());
-        assert!(Bytes::decode(serde_json::json!([1, 2, 3])).is_err());
-    }
 
     #[test]
     fn hex_pads_every_byte_to_two_digits() {

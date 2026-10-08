@@ -90,7 +90,18 @@ impl Inbox {
                 "embedded:pull inbox carries unknown fields",
             ));
         }
-        let page_ids: Vec<String> = serde_json::from_value(ids.unwrap_or(JsonValue::Null))?;
+        let Some(JsonValue::Array(ids)) = ids else {
+            return Err(RemoteError::protocol("embedded:pull inbox lists no pages"));
+        };
+        let page_ids = ids
+            .into_iter()
+            .map(|id| match id {
+                JsonValue::String(id) => Ok(id),
+                _ => Err(RemoteError::protocol(
+                    "embedded:pull inbox page id is not text",
+                )),
+            })
+            .collect::<RemoteResult<Vec<_>>>()?;
         if page_ids.len() > INBOX_PAGES {
             return Err(RemoteError::protocol(
                 "embedded:pull inbox lists too many pages",
@@ -458,8 +469,7 @@ impl PageAnswer {
         if flag(&fields, "closed") {
             return Ok(Self::Closed { page_id });
         }
-        let removed: Vec<PullMember> =
-            serde_json::from_value(fields.remove("removed").unwrap_or(JsonValue::Null))?;
+        let removed = PullMember::decode_all(fields.remove("removed").unwrap_or(JsonValue::Null))?;
         if let Some(refused) = fields.remove("refused") {
             let JsonValue::String(refused) = refused else {
                 return Err(RemoteError::protocol("embedded:page refusal must be text"));
@@ -482,7 +492,7 @@ impl PageAnswer {
                 ))
             }
         };
-        let page: PullPage = serde_json::from_value(JsonValue::Object(fields))?;
+        let page = PullPage::decode_json(JsonValue::Object(fields))?;
         Ok(Self::Rows {
             page_id,
             page,

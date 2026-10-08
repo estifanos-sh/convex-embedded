@@ -173,7 +173,7 @@ fn an_image_that_moves_mid_transfer_switches_to_the_newest_one() {
     };
     let (a, c) = ([1u8, 2, 3, 4], [5u8, 6, 7]);
     let mut fetch = remote::driver::history::MergeFetch {
-        checkpoint: Some(serde_json::from_value(manifest("checkpoint-a", &a)).unwrap()),
+        checkpoint: Some(checkpoint(&manifest("checkpoint-a", &a))),
         cursor: None,
         bytes: Vec::new(),
         ordinal: 0,
@@ -644,7 +644,7 @@ fn a_checkpoint_transfer_completes_exactly_when_every_page_and_chunk_is_whole() 
             .map(|page| &chunks[page * chunks.len() / pages..(page + 1) * chunks.len() / pages])
             .collect::<Vec<_>>();
         let mut fetch = remote::driver::history::MergeFetch {
-            checkpoint: Some(serde_json::from_value(manifest.clone()).unwrap()),
+            checkpoint: Some(checkpoint(&manifest)),
             cursor: None,
             bytes: Vec::new(),
             ordinal: 0,
@@ -1106,4 +1106,14 @@ fn a_device_behind_a_field_s_newest_commit_catches_up_and_converges() {
             .database(None),
     )
     .run();
+}
+
+/// The image a manifest the deployment would send names.
+fn checkpoint(manifest: &serde_json::Value) -> remote::pull::PullCheckpoint {
+    remote::pull::PullCheckpoint {
+        id: manifest["id"].as_str().unwrap().to_owned(),
+        through_cursor: manifest["throughCursor"].as_str().map(str::to_owned),
+        bytes: usize::try_from(manifest["bytes"].as_u64().unwrap()).unwrap(),
+        hash: manifest["hash"].as_str().unwrap().to_owned(),
+    }
 }

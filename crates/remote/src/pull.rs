@@ -1,19 +1,15 @@
-use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
 use storage::{MergeFieldKind, RowChange, RowChangeOp};
 
 use crate::{
-    codec::{self, Bytes, Cursor, Index, Present, Text},
-    push::RuntimeWireIdentity,
-    sync::Value,
-    ConvexArgs, RemoteError, RemoteResult,
+    codec, fields::Fields, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError,
+    RemoteResult,
 };
 
 /// One authoritative app-row change returned by the retained pull query. Merge bytes travel in
 /// the response's separate `merge` collection so they can carry a checkpoint plus an ordered
 /// payload tail.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(try_from = "PullChangeWire")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PullChange {
     pub row: RowChange,
     pub plain_hash: String,
@@ -22,46 +18,23 @@ pub struct PullChange {
     pub lineage: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase", rename_all_fields = "camelCase")]
-enum PullChangeWire {
-    Put {
-        table: String,
-        row_id: String,
-        plain_hash: String,
-        fields: JsonValue,
-        #[serde(default)]
-        creation_time: Option<JsonValue>,
-        #[serde(default)]
-        lineage: Option<String>,
-    },
-    Del {
-        table: String,
-        row_id: String,
-        plain_hash: String,
-    },
-}
-
-impl TryFrom<PullChangeWire> for PullChange {
-    type Error = RemoteError;
-
-    fn try_from(wire: PullChangeWire) -> RemoteResult<Self> {
-        Ok(match wire {
-            PullChangeWire::Put {
-                table,
-                row_id,
-                plain_hash,
-                fields,
-                creation_time,
-                lineage,
-            } => {
+impl PullChange {
+    fn decode(value: JsonValue) -> RemoteResult<Self> {
+        let mut wire = Fields::open(value, "pull change")?;
+        let op = wire.string("op")?;
+        let table = wire.string("table")?;
+        let row_id = wire.string("rowId")?;
+        let plain_hash = wire.string("plainHash")?;
+        Ok(match op.as_str() {
+            "put" => {
+                let fields = wire.required("fields")?;
                 let JsonValue::Object(mut json) = fields else {
                     return Err(RemoteError::Protocol(format!(
                         "projection fields must be an object, got {fields:?}"
                     )));
                 };
                 json.insert("_id".to_owned(), JsonValue::String(row_id.clone()));
-                if let Some(value) = creation_time {
+                if let Some(value) = wire.optional("creationTime") {
                     json.insert("_creationTime".to_owned(), value);
                 }
                 Self {
@@ -72,14 +45,10 @@ impl TryFrom<PullChangeWire> for PullChange {
                         row: Some(serde_json::to_string(&json)?),
                     },
                     plain_hash,
-                    lineage,
+                    lineage: wire.optional_string("lineage")?,
                 }
             }
-            PullChangeWire::Del {
-                table,
-                row_id,
-                plain_hash,
-            } => Self {
+            "del" => Self {
                 row: RowChange {
                     op: RowChangeOp::Delete,
                     table,
@@ -89,6 +58,7 @@ impl TryFrom<PullChangeWire> for PullChange {
                 plain_hash,
                 lineage: None,
             },
+            _ => return Err(RemoteError::protocol("pull change names an unknown op")),
         })
     }
 }
@@ -97,8 +67,7 @@ impl TryFrom<PullChangeWire> for PullChange {
 /// commit of the field's newest group: a replica that accepted the field through it holds every
 /// group, and any other pulls the history it lacks. A `lazy` entry is a field the query did not
 /// disclose: its kind alone, so a replica can hold the field.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "PullMergeWire")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullMerge {
     pub table: String,
     pub id: String,
@@ -109,26 +78,29 @@ pub struct PullMerge {
     pub latest_cursor: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PullMergeWire {
-    table: String,
-    row_id: String,
-    field: String,
-    kind: MergeFieldKind,
-    lineage: String,
-    #[serde(default)]
-    lazy: Option<bool>,
-    #[serde(default, deserialize_with = "Cursor::decode")]
-    latest_cursor: Option<String>,
-}
-
-impl TryFrom<PullMergeWire> for PullMerge {
-    type Error = RemoteError;
-
-    fn try_from(wire: PullMergeWire) -> RemoteResult<Self> {
-        let lazy = wire.lazy.unwrap_or(false);
-        if lazy && wire.latest_cursor.is_some() {
+impl PullMerge {
+    fn decode(value: JsonValue) -> RemoteResult<Self> {
+        let mut wire = Fields::exact(
+            value,
+            "pull merge",
+            &[
+                "table",
+                "rowId",
+                "field",
+                "kind",
+                "lineage",
+                "lazy",
+                "latestCursor",
+            ],
+        )?;
+        let table = wire.string("table")?;
+        let id = wire.string("rowId")?;
+        let field = wire.string("field")?;
+        let kind = wire.kind("kind")?;
+        let lineage = wire.string("lineage")?;
+        let lazy = wire.optional_boolean("lazy")?.unwrap_or(false);
+        let latest_cursor = wire.optional_cursor("latestCursor")?;
+        if lazy && latest_cursor.is_some() {
             return Err(RemoteError::protocol(
                 "embedded:pull merge lazy manifest carries history",
             ));
@@ -138,13 +110,10 @@ impl TryFrom<PullMergeWire> for PullMerge {
             b'a'..=b'f' => Some(byte - b'a' + 10),
             _ => None,
         };
-        let lineage = (wire.lineage.len() == 64)
+        let lineage = (lineage.len() == 64)
             .then(|| {
                 let mut key = [0_u8; 32];
-                for (slot, pair) in key
-                    .iter_mut()
-                    .zip(wire.lineage.as_bytes().as_chunks::<2>().0)
-                {
+                for (slot, pair) in key.iter_mut().zip(lineage.as_bytes().as_chunks::<2>().0) {
                     *slot = nibble(pair[0])? << 4 | nibble(pair[1])?;
                 }
                 Some(key)
@@ -156,64 +125,119 @@ impl TryFrom<PullMergeWire> for PullMerge {
                 )
             })?;
         Ok(Self {
-            table: wire.table,
-            id: wire.row_id,
-            field: wire.field,
-            kind: wire.kind,
+            table,
+            id,
+            field,
+            kind,
             lineage,
             lazy,
-            latest_cursor: wire.latest_cursor,
+            latest_cursor,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullEffect {
-    #[serde(deserialize_with = "Text::decode")]
     pub effect_id: String,
-    #[serde(deserialize_with = "Text::decode")]
     pub cursor: String,
-    #[serde(deserialize_with = "Bytes::decode")]
     pub bytes: Vec<u8>,
     pub hash: String,
     /// What a replica standing on a state image needs to resolve this effect's witnesses.
-    #[serde(default, deserialize_with = "Bytes::optional")]
     pub learned: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl PullEffect {
+    fn decode(value: JsonValue) -> RemoteResult<Self> {
+        let mut fields = Fields::open(value, "pull effect")?;
+        Ok(Self {
+            effect_id: fields.text("effectId")?,
+            cursor: fields.text("cursor")?,
+            bytes: fields.bytes("bytes")?,
+            hash: fields.string("hash")?,
+            learned: fields.optional_bytes("learned")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullCheckpoint {
     pub id: String,
-    #[serde(default, deserialize_with = "Cursor::decode")]
     pub through_cursor: Option<String>,
-    #[serde(deserialize_with = "Index::decode")]
     pub bytes: usize,
     pub hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+impl PullCheckpoint {
+    fn decode(value: JsonValue) -> RemoteResult<Self> {
+        let mut fields = Fields::open(value, "pull checkpoint")?;
+        Ok(Self {
+            id: fields.string("id")?,
+            through_cursor: fields.optional_cursor("throughCursor")?,
+            bytes: fields.index("bytes")?,
+            hash: fields.string("hash")?,
+        })
+    }
+
+    fn optional(fields: &mut Fields) -> RemoteResult<Option<Self>> {
+        fields.optional("checkpoint").map(Self::decode).transpose()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointPage {
     pub checkpoint: PullCheckpoint,
     pub chunks: Vec<CheckpointChunk>,
     pub effects: Vec<PullEffect>,
-    #[serde(deserialize_with = "Cursor::decode")]
     pub continue_cursor: Option<String>,
     pub is_done: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+impl CheckpointPage {
+    fn decode(value: JsonValue) -> RemoteResult<Self> {
+        let mut fields = Fields::exact(
+            value,
+            "checkpoint page",
+            &[
+                "checkpoint",
+                "chunks",
+                "effects",
+                "continueCursor",
+                "isDone",
+            ],
+        )?;
+        Ok(Self {
+            checkpoint: PullCheckpoint::decode(fields.required("checkpoint")?)?,
+            chunks: each(fields.array("chunks")?, CheckpointChunk::decode)?,
+            effects: each(fields.array("effects")?, PullEffect::decode)?,
+            continue_cursor: fields.cursor("continueCursor")?,
+            is_done: fields.boolean("isDone")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CausalPage {
     pub effects: Vec<PullEffect>,
-    #[serde(deserialize_with = "Cursor::decode")]
     pub continue_cursor: Option<String>,
     pub is_done: bool,
     /// The field's state image, offered when it has one.
-    #[serde(default)]
     pub checkpoint: Option<PullCheckpoint>,
+}
+
+impl CausalPage {
+    fn decode(value: JsonValue) -> RemoteResult<Self> {
+        let mut fields = Fields::exact(
+            value,
+            "causal page",
+            &["effects", "continueCursor", "isDone", "checkpoint"],
+        )?;
+        Ok(Self {
+            effects: each(fields.array("effects")?, PullEffect::decode)?,
+            continue_cursor: fields.cursor("continueCursor")?,
+            is_done: fields.boolean("isDone")?,
+            checkpoint: PullCheckpoint::optional(&mut fields)?,
+        })
+    }
 }
 
 /// A causal read's answer: a page of the log, or `Stale` when the log is gone where the read
@@ -223,22 +247,44 @@ pub enum CausalAnswer {
     Stale(Option<PullCheckpoint>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointChunk {
-    #[serde(deserialize_with = "Index::decode")]
     pub ordinal: usize,
-    #[serde(deserialize_with = "Bytes::decode")]
     pub bytes: Vec<u8>,
     pub hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl CheckpointChunk {
+    fn decode(value: JsonValue) -> RemoteResult<Self> {
+        let mut fields = Fields::open(value, "checkpoint chunk")?;
+        Ok(Self {
+            ordinal: fields.index("ordinal")?,
+            bytes: fields.bytes("bytes")?,
+            hash: fields.string("hash")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullMember {
     pub table: String,
-    #[serde(rename = "rowId")]
     pub id: String,
+}
+
+impl PullMember {
+    /// Every member a wire array names.
+    pub(crate) fn decode_all(value: JsonValue) -> RemoteResult<Vec<Self>> {
+        let JsonValue::Array(items) = value else {
+            return Err(RemoteError::protocol("page members must be an array"));
+        };
+        each(items, |value| {
+            let mut fields = Fields::open(value, "page member")?;
+            Ok(Self {
+                table: fields.string("table")?,
+                id: fields.string("rowId")?,
+            })
+        })
+    }
 }
 
 /// The retained authored-result cache payload of a page: the normalized `result` skeleton
@@ -253,17 +299,32 @@ pub struct PullResult {
 
 /// One `resultRows` address: an RFC 6901 JSON Pointer into the skeleton and the hosted row it
 /// names. `row_id` stays the hosted id verbatim; reconstruction resolves hosted to local.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullResultRow {
     pub path: String,
     pub table: String,
     pub row_id: String,
 }
 
+impl PullResultRow {
+    /// Every address a wire array names.
+    pub(crate) fn decode_all(value: JsonValue) -> RemoteResult<Vec<Self>> {
+        let JsonValue::Array(items) = value else {
+            return Err(RemoteError::protocol("result rows must be an array"));
+        };
+        each(items, |value| {
+            let mut fields = Fields::open(value, "result row")?;
+            Ok(Self {
+                path: fields.string("path")?,
+                table: fields.string("table")?,
+                row_id: fields.string("rowId")?,
+            })
+        })
+    }
+}
+
 /// One complete authorized result from the app-defined retained pull query.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(from = "PullPageWire")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PullPage {
     pub members: Vec<PullMember>,
     pub changes: Vec<PullChange>,
@@ -274,71 +335,49 @@ pub struct PullPage {
     pub read_at: Option<f64>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PullPageWire {
-    members: Vec<PullMember>,
-    changes: Vec<PullChange>,
-    merge: Vec<PullMerge>,
-    #[serde(default, deserialize_with = "Present::decode")]
-    result: Option<JsonValue>,
-    #[serde(default)]
-    result_rows: Option<Vec<PullResultRow>>,
-}
+impl PullPage {
+    pub fn decode(value: Value) -> RemoteResult<Self> {
+        Self::decode_json(JsonValue::from(value))
+    }
 
-impl From<PullPageWire> for PullPage {
-    fn from(wire: PullPageWire) -> Self {
-        Self {
-            members: wire.members,
-            changes: wire.changes,
-            merge: wire.merge,
-            result: wire.result.map(|skeleton| PullResult {
+    pub(crate) fn decode_json(value: JsonValue) -> RemoteResult<Self> {
+        let mut fields = Fields::exact(
+            value,
+            "pull page",
+            &["members", "changes", "merge", "result", "resultRows"],
+        )?;
+        let members = PullMember::decode_all(fields.required("members")?)?;
+        let changes = each(fields.array("changes")?, PullChange::decode)?;
+        let merge = each(fields.array("merge")?, PullMerge::decode)?;
+        let result = fields.present("result");
+        let rows = fields
+            .optional("resultRows")
+            .map(PullResultRow::decode_all)
+            .transpose()?;
+        Ok(Self {
+            members,
+            changes,
+            merge,
+            result: result.map(|skeleton| PullResult {
                 skeleton,
-                rows: wire.result_rows.unwrap_or_default(),
+                rows: rows.unwrap_or_default(),
             }),
             read_at: None,
-        }
-    }
-}
-
-/// A history page, or `None` when the deployment reports the history stale under it.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum History<T> {
-    Stale(Stale),
-    Page(T),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Stale {
-    kind: StaleKind,
-    #[serde(default)]
-    checkpoint: Option<PullCheckpoint>,
-}
-
-#[derive(Deserialize)]
-enum StaleKind {
-    #[serde(rename = "stale")]
-    Stale,
-}
-
-impl<T: serde::de::DeserializeOwned> History<T> {
-    fn decode(value: Value) -> RemoteResult<Result<T, Option<PullCheckpoint>>> {
-        Ok(match codec::decode(value)? {
-            Self::Stale(Stale {
-                kind: StaleKind::Stale,
-                checkpoint,
-            }) => Err(checkpoint),
-            Self::Page(page) => Ok(page),
         })
     }
 }
 
-impl PullPage {
-    pub fn decode(value: Value) -> RemoteResult<Self> {
-        codec::decode(value)
+/// A history answer: the page `decode` reads, or `Err` with the image the deployment offers when
+/// it reports the history stale under the read.
+fn history<T>(
+    value: JsonValue,
+    decode: fn(JsonValue) -> RemoteResult<T>,
+) -> RemoteResult<Result<T, Option<PullCheckpoint>>> {
+    if value.get("kind").and_then(JsonValue::as_str) != Some("stale") {
+        return decode(value).map(Ok);
     }
+    let mut fields = Fields::exact(value, "stale history", &["kind", "checkpoint"])?;
+    Ok(Err(PullCheckpoint::optional(&mut fields)?))
 }
 
 /// An image read's answer: a page of the image and the tail past its cut, or `Stale` when the
@@ -350,33 +389,34 @@ pub enum CheckpointAnswer {
 
 impl CheckpointAnswer {
     pub fn decode(value: Value) -> RemoteResult<Self> {
-        Ok(match History::decode(value)? {
-            Ok(page) => Self::Page(page),
-            Err(offered) => Self::Stale(offered),
-        })
+        Ok(
+            match history(JsonValue::from(value), CheckpointPage::decode)? {
+                Ok(page) => Self::Page(page),
+                Err(offered) => Self::Stale(offered),
+            },
+        )
     }
-}
-
-/// A batched causal read's answer: one answer per field it named, in order.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CausalBatch {
-    answers: Vec<History<CausalPage>>,
 }
 
 impl CausalAnswer {
     /// The answers of a batched causal read, one per field it named, in order.
     pub fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
-        let batch: CausalBatch = codec::decode(value)?;
-        Ok(batch
-            .answers
-            .into_iter()
-            .map(|answer| match answer {
-                History::Page(page) => Self::Page(page),
-                History::Stale(Stale { checkpoint, .. }) => Self::Stale(checkpoint),
+        let mut batch = Fields::exact(JsonValue::from(value), "causal batch", &["answers"])?;
+        each(batch.array("answers")?, |answer| {
+            Ok(match history(answer, CausalPage::decode)? {
+                Ok(page) => Self::Page(page),
+                Err(offered) => Self::Stale(offered),
             })
-            .collect())
+        })
     }
+}
+
+/// Every item of a wire array, each decoded by `decode`.
+fn each<T>(
+    items: Vec<JsonValue>,
+    decode: impl FnMut(JsonValue) -> RemoteResult<T>,
+) -> RemoteResult<Vec<T>> {
+    items.into_iter().map(decode).collect()
 }
 
 /// The page a history read is authorized by: the replica holding it, at its epoch, and its id.

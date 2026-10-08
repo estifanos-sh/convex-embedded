@@ -668,7 +668,7 @@ impl RowsLane {
         let mut value: JsonValue = serde_json::from_str(text)?;
         Ok(pull::PullResult {
             skeleton: value["skeleton"].take(),
-            rows: serde_json::from_value(value["rows"].take())?,
+            rows: pull::PullResultRow::decode_all(value["rows"].take())?,
         })
     }
 
