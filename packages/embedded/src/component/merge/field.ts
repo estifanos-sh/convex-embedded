@@ -655,18 +655,18 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * Record the field's durable identity: its final key, and the provisional key a replica named
-   * it by before the row it belongs to was inserted.
+   * it by before the row it belongs to was inserted. Answers its canonical key.
    */
-  async lineage(this: Fields<MutationCtx>, at: Address, settlement?: Settlement): Promise<void> {
+  async lineage(this: Fields<MutationCtx>, at: Address, settlement?: Settlement): Promise<string> {
     const { table, rowId, field } = at;
     const { finalKey, prior } = await this.#lineage(at);
     const insert = settlement?.inserts.find((row) => row.table === table && row.id === rowId);
-    const key = (await this.#provisional(at)) ?? finalKey;
     if (prior) {
-      if (insert !== undefined && prior.key !== key)
+      if (insert !== undefined && prior.key !== ((await this.#provisional(at)) ?? finalKey))
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge field lineage cannot be rebound.");
-      return;
+      return prior.key;
     }
+    const key = (await this.#provisional(at)) ?? finalKey;
     const aliased = await this.ctx.db
       .query("lineages")
       .withIndex("by_key", (q) => q.eq("key", key))
@@ -677,5 +677,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         "merge provisional lineage already resolves to another field.",
       );
     await this.ctx.db.insert("lineages", { key, finalKey, table, rowId, field });
+    return key;
   }
 }

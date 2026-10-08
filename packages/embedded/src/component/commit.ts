@@ -12,7 +12,7 @@ import { Effects } from "./merge/effect";
 import { SEED_ACTOR, hex, hostedActor, unhex } from "../merge/identity";
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
-import { Admission, type Placed } from "./merge/admission";
+import { Admission, type Following, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
 import { Slots } from "./merge/slots";
 import { Materialize } from "./materialize";
@@ -50,20 +50,17 @@ const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
 const MAX_MERGE_WITNESSES = 8192;
 
 /**
- * The frames an effect's payload carries, or none when its bytes are no update: such an effect is
- * refused by its own admission, in its turn.
+ * The frames an effect's payload carries, or the refusal of bytes that are no update: such an
+ * effect is refused by its own admission, in its turn.
  */
-const groupFrames = (payload: ArrayBuffer): readonly Frame[] => {
+const framesOf = (payload: ArrayBuffer): readonly Frame[] | Refusal => {
   try {
     return Update.decode(new Uint8Array(payload)).frames;
   } catch (error) {
-    if (error instanceof Refusal) return [];
+    if (error instanceof Refusal) return error;
     throw error;
   }
 };
-
-const groupIds = (payload: ArrayBuffer): readonly string[] =>
-  groupFrames(payload).map((frame) => frame.group.id);
 
 /**
  * One replicated mutation's push: its settlement recorded against the replica's ledger, its
@@ -150,23 +147,35 @@ export class Commit {
       await this.#witness(request.replicaId, request.witnesses, targets);
       await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
       const ordinals = new Map<string, number>();
-      const carried = request.merge.map(({ payload }) => groupIds(payload));
+      const carried = request.merge.map(({ payload }) => framesOf(payload));
+      // Each group a field's effects carry, by the last effect that carries it.
+      const last = new Map<string, Map<string, number>>();
+      for (const [index, effect] of request.merge.entries()) {
+        const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
+        const groups = last.get(key) ?? new Map<string, number>();
+        last.set(key, groups);
+        const frames = carried[index];
+        if (Array.isArray(frames)) for (const { group } of frames) groups.set(group.id, index);
+      }
       for (const [index, effect] of request.merge.entries()) {
         if (hostedActor(effect.actorId) !== undefined) {
           throw inadmissible("actorMismatch");
         }
+        // Empty bytes are refused `truncated` by `#write`, as every other ingest path answers.
+        if (effect.payload.byteLength > 0 && effect.hash !== (await bytesHash(effect.payload))) {
+          throw hostedError(
+            "EMBEDDED_INVALID_ARGUMENT",
+            "merge effect hash does not match its causal bytes.",
+          );
+        }
         const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
         const ordinal = ordinals.get(key) ?? 0;
         ordinals.set(key, ordinal + 1);
-        const following = new Set(
-          request.merge.flatMap((other, at) =>
-            at > index && JSON.stringify([other.table, other.rowId, other.field]) === key
-              ? (carried[at] ?? [])
-              : [],
-          ),
-        );
+        const groups = last.get(key);
+        const following = { has: (id: string) => (groups?.get(id) ?? -1) > index };
         const written = await this.#write(
           effect,
+          carried[index] ?? [],
           ordinal,
           request.settlement,
           targets,
@@ -223,6 +232,7 @@ export class Commit {
         hash,
         intent: { op: "merge", updateHash: hash },
       },
+      [frame],
       0,
       undefined,
       [],
@@ -392,11 +402,12 @@ export class Commit {
 
   async #write(
     effect: MergeEffect,
+    frames: readonly Frame[] | Refusal,
     ordinal: number,
     settlement: Request["settlement"] | undefined,
     targets: readonly Target[],
     found: Field | null,
-    following: ReadonlySet<string>,
+    following: Following,
     replicaId: string | undefined,
   ): Promise<Field> {
     // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
@@ -405,12 +416,6 @@ export class Commit {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `merge payload must contain 1-${MAX_MERGE_PAYLOAD_BYTES} bytes.`,
-      );
-    }
-    if (effect.hash !== (await bytesHash(effect.payload))) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "merge effect hash does not match its causal bytes.",
       );
     }
     if (
@@ -444,10 +449,11 @@ export class Commit {
     // The lineage, the prior effect, and the placement are independent reads of one field. A
     // replayed effect is settled from `prior` alone: its placement against a clock that already
     // holds it is not consulted, so that outcome is held, not thrown.
+    const lineage = this.#fields.lineage(effect, settlement);
     const [, prior, placement] = await Promise.all([
-      this.#fields.lineage(effect, settlement),
+      lineage,
       this.#effects.read(field, effect.effectId),
-      this.#place(field, effect, targets, following).then(
+      this.#place(field, effect, frames, lineage, targets, following).then(
         (groups) => ({ groups }),
         (error: unknown) => ({ error }),
       ),
@@ -474,7 +480,8 @@ export class Commit {
       placed: [],
     };
     pending.bytes += effect.payload.byteLength;
-    pending.frames.push(...groupFrames(effect.payload).filter(({ group }) => placed.has(group.id)));
+    if (Array.isArray(frames))
+      pending.frames.push(...frames.filter(({ group }) => placed.has(group.id)));
     pending.placed.push(...placement.groups);
     // Rows bound the projection from above; only a field they cannot clear is measured exactly,
     // with every group this commit places on it before this one.
@@ -502,13 +509,15 @@ export class Commit {
   async #place(
     field: Field,
     effect: MergeEffect,
+    decoded: readonly Frame[] | Refusal,
+    lineage: Promise<string>,
     targets: readonly Target[],
-    following: ReadonlySet<string>,
+    following: Following,
   ): Promise<readonly Placed[]> {
     if (effect.intent.op !== "merge") {
       // An initializer stands only on an empty field, which one row answers.
       if (await this.#fields.occupied(field)) throw inadmissible("intentMismatch");
-      const engine = new FieldEngine(unhex(await this.#fields.canonical(field)));
+      const engine = new FieldEngine(unhex(await lineage));
       const verdict = await engine.verify(
         { kind: effect.kind, actorId: effect.actorId, intent: effect.intent },
         effect.payload,
@@ -526,33 +535,30 @@ export class Commit {
     }
     if (effect.intent.updateHash !== effect.hash) throw inadmissible("intentMismatch");
     if (effect.actorId === SEED_ACTOR) throw inadmissible("actorMismatch");
-    let frames;
-    try {
-      frames = Update.decode(new Uint8Array(effect.payload)).frames;
-    } catch (error) {
-      const code = ADMISSION_CODES.find(
-        (known) => error instanceof Refusal && known === error.code,
-      );
-      if (code === undefined) throw error;
+    if (decoded instanceof Refusal) {
+      const code = ADMISSION_CODES.find((known) => known === decoded.code);
+      if (code === undefined) throw decoded;
       throw inadmissible(code);
     }
+    const frames = decoded;
     if (frames.length === 0) throw inadmissible("emptyGroup");
     if (frames.some((frame) => frame.group.actorId !== effect.actorId)) {
       throw inadmissible("actorMismatch");
     }
-    return await this.#admit(field, effect.kind, frames, targets, following);
+    return await this.#admit(field, effect.kind, frames, await lineage, targets, following);
   }
 
   async #admit(
     field: Field,
     kind: MergeEffect["kind"],
     frames: readonly Frame[],
+    lineage: string,
     targets: readonly Target[],
-    following: ReadonlySet<string>,
+    following: Following,
   ): Promise<readonly Placed[]> {
     // An update is judged from the group rows it names and never reads history: every placed
     // group's row carries what admission reads of it.
-    const admitted = await this.#quick(field, kind, frames, following);
+    const admitted = await this.#quick(field, kind, frames, lineage, following);
     if ("unknown" in admitted)
       throw hostedError("EMBEDDED_INVARIANT", "A placed group's row cannot answer admission.");
     if ("deferred" in admitted) throw this.#deferred(targets);
@@ -568,9 +574,10 @@ export class Commit {
     field: Field,
     kind: MergeEffect["kind"],
     frames: readonly Frame[],
-    following: ReadonlySet<string>,
+    lineage: string,
+    following: Following,
   ) {
-    const rows = await Rows.open(this.ctx, field, await this.#fields.canonical(field), frames);
+    const rows = await Rows.open(this.ctx, field, lineage, frames);
     return await rows.nodes.run(() => new Admission(rows, rootKind(kind)).judge(frames, following));
   }
 

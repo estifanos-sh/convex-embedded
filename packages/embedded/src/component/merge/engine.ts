@@ -325,15 +325,9 @@ export class FieldEngine implements History {
   /**
    * Judge an update the way a push appends it, without holding it: whole or not at all, with a
    * group standing on work this field has not placed deferred to its author's outstanding push.
-   * `following` names the groups the rest of the same atomic request carries, which none of these
-   * may stand on.
    */
-  admit(
-    kind: MergeKind,
-    frames: readonly Frame[],
-    following: ReadonlySet<string> = new Set(),
-  ): Exclude<Judged, { unknown: true }> {
-    return this.#judged(new Admission(this, rootKind(kind)).judge(frames, following));
+  admit(kind: MergeKind, frames: readonly Frame[]): Exclude<Judged, { unknown: true }> {
+    return this.#judged(new Admission(this, rootKind(kind)).judge(frames, new Set()));
   }
 
   /** A judgement against this engine, which holds the whole field and so answers every question. */

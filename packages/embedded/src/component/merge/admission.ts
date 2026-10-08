@@ -61,6 +61,8 @@ type Found = { readonly group: Named; readonly ordinal: number; readonly fact: F
 
 /** The group being judged and the actor clock its author stood on. */
 type Author = { readonly group: Group; readonly clock: Context };
+/** The groups the rest of the same atomic request carries, which none judged here may stand on. */
+export type Following = { has(groupId: string): boolean };
 
 const KIND: Partial<Record<Operation["type"], ContainerKind>> = {
   cellAssign: "cell",
@@ -193,14 +195,14 @@ export class Admission {
    * standing on work not held is held back instead of deferring the update, as history arriving
    * in any order is.
    */
-  judge(frames: readonly Frame[], following: ReadonlySet<string>, withhold = false): Judged {
+  judge(frames: readonly Frame[], following: Following, withhold = false): Judged {
     const pending = new Pending(this.#history);
     const admission = new Admission(pending, this.#root);
     const placed: Placed[] = [];
+    const last = new Map(frames.map((frame, index) => [frame.group.id, index]));
     try {
       for (const [index, frame] of frames.entries()) {
-        const later = new Set(following);
-        for (const next of frames.slice(index + 1)) later.add(next.group.id);
+        const later = (id: string) => following.has(id) || (last.get(id) ?? -1) > index;
         const verdict = admission.#frame(pending, frame, later);
         if ("deferred" in verdict && withhold) {
           pending.place(frame, undefined);
@@ -216,7 +218,7 @@ export class Admission {
     return { placed };
   }
 
-  #frame(pending: Pending, frame: Frame, later: ReadonlySet<string>): Verdict {
+  #frame(pending: Pending, frame: Frame, later: (id: string) => boolean): Verdict {
     const { group } = frame;
     const history = this.#history;
     if (hex(frame.lineage) !== history.lineage) return { refused: "foreignField" };
@@ -245,7 +247,7 @@ export class Admission {
     if (own !== undefined && own >= counter) return { refused: "selfDependency" };
     if (counter > 0n && own !== counter - 1n) return { refused: "actorChain" };
     const candidate = { ...group, dependencyGroupIds: context.dependencies };
-    const law = this.#laws({ group: candidate, clock: context.context }, later);
+    const law = this.#laws({ group: candidate, clock: context.context });
     if (law !== undefined) return { refused: law };
     const known = pending.place(frame, context, nestingOf(candidate, pending).creates);
     return {
@@ -265,10 +267,10 @@ export class Admission {
    * counter N", which claims every group up to N, so a skipped counter would break that closure;
    * the predecessor itself is looked up with the rest of the context.
    */
-  #chain(frame: Frame, later: ReadonlySet<string>): AdmissionCode | undefined {
+  #chain(frame: Frame, later: (id: string) => boolean): AdmissionCode | undefined {
     const { group, witness } = frame;
     const counter = BigInt(group.counter);
-    if (witness.named.some((id) => later.has(id))) return "dependencyCycle";
+    if (witness.named.some(later)) return "dependencyCycle";
     // Judged on the frame alone, never on what the field holds, so the code is the same whatever
     // order the context's other groups arrive in.
     const counters = [
@@ -288,7 +290,7 @@ export class Admission {
   }
 
   /** The first law the author's group breaks, or `undefined` when it may be admitted. */
-  #laws(author: Author, later: ReadonlySet<string>): AdmissionCode | undefined {
+  #laws(author: Author): AdmissionCode | undefined {
     const { group } = author;
     for (const [ordinal, operation] of group.operations.entries()) {
       const code = this.#operation(author, { group, ordinal, operation });
