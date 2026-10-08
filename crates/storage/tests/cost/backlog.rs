@@ -68,3 +68,81 @@ fn draining_a_backlog_costs_what_it_returns_as_it_scales() {
     .slack("claim", 8)
     .run(support::settings(6), backlog);
 }
+
+static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What storing a file, claiming its upload and completing it spend, beside `rows` rows of which
+/// every other one names a file of its own.
+fn uploaded(shape: &Shape) -> Work {
+    let rows = shape.count("rows");
+    let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = storage::testkit::Scratch::path(&format!("upload_{case}.db"));
+    let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
+    store.setup(&storage::testkit::schema()).expect("setup");
+    for from in (0..rows).step_by(100) {
+        store
+            .doc()
+            .commit(
+                storage::WriteBatch {
+                    doc_writes: (from..rows.min(from + 100))
+                        .map(|row| storage::DocWrite {
+                            table: "issues".to_owned(),
+                            id: format!("row{row}"),
+                            data: storage::testkit::data(&format!(
+                                r#"{{"status":"open","file":"_storage|held{}"}}"#,
+                                row / 2
+                            )),
+                            cols: Vec::new(),
+                            creation_time: 1.0,
+                        })
+                        .collect(),
+                    ..storage::WriteBatch::default()
+                },
+                &support::inserting(format!("rows{from}")),
+            )
+            .expect("rows");
+    }
+    let file = storage::FileStore {
+        bytes: vec![7; 64],
+        metadata: storage::FileMetadata {
+            storage_id: "_storage|new".to_owned(),
+            sha256: "0".repeat(64),
+            size: 64,
+            content_type: None,
+            source: None,
+            created_time: 1,
+            updated_time: 1,
+        },
+    };
+    let before = store.work();
+    store.file().write(file).expect("store");
+    let stored = store.work() - before;
+    let before = store.work();
+    store
+        .upload()
+        .lease()
+        .write(UploadLeaseWrite::Claimed { now_ms: 100 })
+        .expect("claim")
+        .expect("a pending upload");
+    let claimed = store.work() - before;
+    let before = store.work();
+    assert!(store
+        .upload()
+        .complete("_storage|new", "hosted-file", 200)
+        .expect("complete"));
+    Work::new()
+        .with("store", stored)
+        .with("claim", claimed)
+        .with("complete", store.work() - before)
+}
+
+/// An upload is stored, claimed and completed at a cost flat in the rows the store holds and the
+/// files they name: completing maps the file's id and rewrites no row that names it.
+#[test]
+fn an_upload_costs_the_same_however_many_rows_the_store_holds_as_it_scales() {
+    Scaling::new(&[Dimension::constant("rows", 100, 300)])
+        .slack("store", 8)
+        .slack("claim", 8)
+        .slack("complete", 8)
+        .run(support::settings(3), uploaded);
+}
