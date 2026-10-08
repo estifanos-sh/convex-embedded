@@ -809,15 +809,17 @@ impl Segment {
             + table.filter.bytes()
     }
 
-    /// Hands what the segment holds for `key` to `visit`, borrowed from its block: the value,
-    /// or `None` for its deletion. Answers whether the segment holds the key.
+    /// Hands what the segment holds for `key`, whose filter hash is `hash`, to `visit`, borrowed
+    /// from its block: the value, or `None` for its deletion. Answers whether the segment holds
+    /// the key.
     pub(crate) fn read(
         &self,
         key: &[u8],
+        hash: u64,
         visit: &mut dyn FnMut(Option<&[u8]>),
     ) -> Result<bool, Error> {
         let table = &self.table;
-        if !table.filter.may_hold(filter::hash(key)) {
+        if !table.filter.may_hold(hash) {
             return Ok(false);
         }
         let Some(block) = table.containing(key) else {
@@ -836,6 +838,7 @@ impl Segment {
     pub(crate) fn read_near(
         &self,
         key: &[u8],
+        hash: u64,
         held: &mut Option<(usize, Arc<Block>)>,
         reach: Reach<'_>,
         seeks: &mut usize,
@@ -846,7 +849,7 @@ impl Segment {
             .as_ref()
             .is_some_and(|(number, _)| table.covers(*number, key));
         if !near {
-            if !table.filter.may_hold(filter::hash(key)) {
+            if !table.filter.may_hold(hash) {
                 return Ok(false);
             }
             let Some(number) = table.containing(key) else {

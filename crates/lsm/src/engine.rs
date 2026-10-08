@@ -4,6 +4,7 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
+use crate::filter;
 use crate::frame::{Held, Item, Op, Place, Source};
 use crate::log::Log;
 use crate::maintenance::{Maintenance, Phase};
@@ -334,8 +335,9 @@ impl Engine {
             }
         }
         let mut live = false;
+        let hash = filter::hash(key);
         for segment in &state.segments {
-            let held = segment.read(key, &mut |value| {
+            let held = segment.read(key, hash, &mut |value| {
                 if let Some(value) = value {
                     visit(value);
                     live = true;
@@ -402,12 +404,14 @@ impl Engine {
                 last,
                 remaining: keys.len() - at,
             };
+            let hash = filter::hash(key);
             for (segment, block) in state.segments.iter().zip(&mut held) {
-                let found = segment.read_near(key, block, reach, &mut seeks, &mut |value| {
-                    if let Some(value) = value {
-                        visit(at, value);
-                    }
-                })?;
+                let found =
+                    segment.read_near(key, hash, block, reach, &mut seeks, &mut |value| {
+                        if let Some(value) = value {
+                            visit(at, value);
+                        }
+                    })?;
                 if found || segment.ranges().covers(key) {
                     break;
                 }
@@ -572,7 +576,7 @@ impl Engine {
         // becomes the commit's error. One that leaves durability unknown ends the engine; any
         // other is retried once the log grows, and surfaces from a maintenance step.
         if state.log.size() >= state.retry {
-            match self.pay(&mut state, appended) {
+            match self.pay(&mut state, appended, pace) {
                 Ok(()) => state.retry = 0,
                 Err(Error::Indeterminate) => state.ended = true,
                 Err(_) => {
@@ -584,19 +588,19 @@ impl Engine {
         Ok(())
     }
 
-    /// A commit's payment toward the work it adds: the pace's bytes of fold and merge for each byte
+    /// A commit's payment toward the work it adds: `pace` bytes of fold and merge for each byte
     /// it appended, twice that while a fold is under way and the log is past its backlog or the
     /// file bound holds the fold back.
     /// A log past its backlog freezes, so its fold runs in these payments rather than whole.
-    fn pay(&self, state: &mut State, appended: u64) -> Result<(), Error> {
+    fn pay(&self, state: &mut State, appended: u64, pace: u64) -> Result<(), Error> {
         let over = state.log.size() > self.options.backlog;
         if over && state.frozen.is_none() {
             self.freeze(state)?;
         }
         let pace = if state.frozen.is_some() && (over || self.held(state)) {
-            2 * self.pace(state)
+            2 * pace
         } else {
-            self.pace(state)
+            pace
         };
         let budget = usize::try_from(appended.saturating_mul(pace)).unwrap_or(usize::MAX);
         let work = self.work(state, budget)?;
