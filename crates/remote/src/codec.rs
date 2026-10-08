@@ -173,36 +173,6 @@ impl Text {
     }
 }
 
-/// A field writer's actor identity: 32 lowercase hex digits, nonzero.
-pub(crate) struct ActorId;
-
-impl ActorId {
-    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        (value.len() == 32 && lowercase_hex(&value) && value.bytes().any(|byte| byte != b'0'))
-            .then_some(value)
-            .ok_or_else(|| D::Error::custom("actorId must be a nonzero lowercase 32-hex actor"))
-    }
-}
-
-/// A lowercase hex SHA-256 digest as the wire carries it.
-pub(crate) struct Sha256Hex;
-
-impl Sha256Hex {
-    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        (value.len() == 64 && lowercase_hex(&value))
-            .then_some(value)
-            .ok_or_else(|| D::Error::custom("hash must be a lowercase hex SHA-256"))
-    }
-}
-
-fn lowercase_hex(value: &str) -> bool {
-    value
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))

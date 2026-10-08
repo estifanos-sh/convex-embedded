@@ -5,7 +5,6 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use futures_channel::oneshot;
-use serde::{de::value::StrDeserializer, Deserialize};
 use storage::{EmbeddedStore, WIRE_ENDPOINT_PUSH};
 use uuid::Uuid;
 
@@ -786,7 +785,7 @@ fn mutation_reuse_prior_outcome(result: &FunctionResult) -> Option<PushOutcome> 
     let Value::String(outcome) = fields.get("priorOutcome")? else {
         return None;
     };
-    PushOutcome::deserialize(StrDeserializer::<serde::de::value::Error>::new(outcome)).ok()
+    PushOutcome::decode(outcome)
 }
 
 pub fn mutation_push_response(

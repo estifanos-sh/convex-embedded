@@ -40,7 +40,7 @@ fn integer(input: &JsonValue, name: &str) -> Result<i64, String> {
 }
 
 fn runtime(input: &JsonValue) -> Result<RuntimeWireIdentity, String> {
-    serde_json::from_value(field(input, "runtime")?.clone()).map_err(|error| error.to_string())
+    RuntimeWireIdentity::decode(field(input, "runtime")?.clone()).map_err(|error| error.to_string())
 }
 
 fn replica(input: &JsonValue) -> Result<ReplicaId, String> {

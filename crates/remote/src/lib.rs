@@ -54,6 +54,7 @@ mod config;
 pub mod driver;
 mod error;
 pub mod executor;
+mod fields;
 #[cfg(feature = "testkit")]
 pub mod protocol;
 seam! {

@@ -160,6 +160,35 @@ fn an_after_image_is_validated_then_sent_without_its_creation_time() {
     }
 }
 
+/// A deleted after-image names its row alone, a value names a nonnegative creation time, and
+/// no other content decodes.
+#[test]
+fn an_after_image_is_a_value_or_a_deletion_and_nothing_else() {
+    let images = |images: serde_json::Value| stored(|value| value["afterImages"] = images);
+    assert_eq!(
+        request(&images(json!([
+            { "content": "deleted", "table": "documents", "rowId": "gone" },
+            { "content": "value", "table": "documents", "rowId": "new", "value": {}, "creationTime": 0 },
+        ])))["afterImages"],
+        json!([
+            { "content": "deleted", "table": "documents", "rowId": "gone" },
+            { "content": "value", "table": "documents", "rowId": "new", "value": {} },
+        ])
+    );
+    for refused in [
+        json!([{ "content": "deleted", "table": "documents", "rowId": "gone", "value": {} }]),
+        json!([{ "content": "moved", "table": "documents", "rowId": "gone" }]),
+        json!([{ "table": "documents", "rowId": "gone" }]),
+        json!([{ "content": "value", "table": "documents", "rowId": "new", "value": {} }]),
+        json!([{ "content": "value", "table": "documents", "rowId": "new", "value": {}, "creationTime": -0.5 }]),
+    ] {
+        assert!(
+            PushEnvelope::decode(&images(refused.clone())).is_err(),
+            "{refused}"
+        );
+    }
+}
+
 #[test]
 fn the_request_carries_replica_progress_as_int64_and_nothing_else() {
     let request = request(&stored(|_| {}));
