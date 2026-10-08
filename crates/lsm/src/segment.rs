@@ -467,7 +467,8 @@ fn read_key(bytes: &[u8], at: &mut usize, base: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl Block {
-    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+    /// The block `bytes` hold, keeping them as its own when they are stored uncompressed.
+    fn decode(mut bytes: Vec<u8>) -> Result<Self, Error> {
         let corrupt = |detail: &str| Error::corrupt("segment block", detail.to_owned());
         let word = |at: usize| -> Result<u32, Error> {
             let field = bytes.get(at..at + 4).ok_or_else(|| corrupt("truncated"))?;
@@ -483,9 +484,10 @@ impl Block {
             return Err(corrupt("checksum"));
         }
         let mut at = 8;
-        let raw = read_varint(bytes, &mut at).ok_or_else(|| corrupt("size"))?;
+        let raw = read_varint(&bytes, &mut at).ok_or_else(|| corrupt("size"))?;
         if raw == 0 {
-            return Self::parse(bytes[..end].to_vec(), at);
+            bytes.truncate(end);
+            return Self::parse(bytes, at);
         }
         let entries =
             Codec::decompress(&bytes[at..end], raw).ok_or_else(|| corrupt("compressed entries"))?;
@@ -771,7 +773,7 @@ impl Segment {
             self.file.read(place.at, &mut bytes)?;
             blocks += u64::from(place.size);
             into.blocks += 1;
-            let block = Block::decode(&bytes)?;
+            let block = Block::decode(bytes)?;
             for at in 0..block.len() {
                 into.entries += 1;
                 into.keys += block.key(at).len() as u64;
@@ -906,14 +908,14 @@ impl Segment {
             let bytes = buffer
                 .get(from..from + place.size as usize)
                 .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
-            let block = self.decode(bytes)?;
+            let block = self.decode(bytes.to_vec())?;
             self.cache.write(self.id, at, &block, false);
             first.get_or_insert(block);
         }
         first.ok_or_else(|| Error::corrupt("segment", "an empty read"))
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<Arc<Block>, Error> {
+    fn decode(&self, bytes: Vec<u8>) -> Result<Arc<Block>, Error> {
         #[cfg(feature = "testkit")]
         self.cache.decoded();
         Block::decode(bytes).map(Arc::new)
@@ -926,7 +928,7 @@ impl Segment {
         let place = &table.index[number];
         let mut bytes = vec![0; place.size as usize];
         self.file.read(place.at, &mut bytes)?;
-        let block = self.decode(&bytes)?;
+        let block = self.decode(bytes)?;
         self.cache.write(self.id, number, &block, false);
         Ok(block)
     }
@@ -1022,7 +1024,7 @@ impl Blocks<'_> {
             .buffer
             .get(from..from + place.size as usize)
             .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
-        let block = segment.decode(bytes)?;
+        let block = segment.decode(bytes.to_vec())?;
         segment
             .cache
             .write(segment.id, number, &block, self.read >= CACHED);

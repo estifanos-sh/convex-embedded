@@ -1323,11 +1323,11 @@ impl Txn<'_> {
 
     pub(super) fn remote_doc_page_write(
         &self,
-        records: &[AuthoritativeRow],
+        records: &[&AuthoritativeRow],
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
-        for record in records {
+        for &record in records {
             let revision;
             let record = if record.table == super::revision::REVISIONS {
                 revision = self.rev_pulled(record)?;
@@ -1829,7 +1829,7 @@ impl Txn<'_> {
                     stale: true,
                 });
             }
-            fresh.push(record.clone());
+            fresh.push(record);
         }
         let mut projection = self.remote_doc_page_write(&fresh)?;
 
@@ -1838,8 +1838,15 @@ impl Txn<'_> {
             .as_deref()
             .map(|entry| {
                 Ok::<_, StorageError>(ResultEntry {
+                    key: entry.key.clone(),
+                    function: entry.function.clone(),
+                    args: entry.args.clone(),
+                    schema_hash: entry.schema_hash.clone(),
+                    module_hash: entry.module_hash.clone(),
+                    skeleton: entry.skeleton.clone(),
                     paths: result_paths_encode(&entry.paths, &pull.members)?,
-                    ..entry.clone()
+                    skeleton_hash: entry.skeleton_hash.clone(),
+                    clock: entry.clock,
                 })
             })
             .transpose()?;
@@ -1915,7 +1922,6 @@ impl Txn<'_> {
                         && member.server_document_id == record.server_document_id
                 })
             })
-            .cloned()
             .collect::<Vec<_>>();
         let adopted = self.remote_doc_page_write(&carried)?;
         projection.committed.extend(adopted.committed);
@@ -2019,7 +2025,7 @@ impl Txn<'_> {
                     settled.push((projection.table.clone(), local_id, projection.received_time));
                 }
             }
-            applicable.push(projection.clone());
+            applicable.push(projection);
         }
         let mut result = self.remote_doc_page_write(&applicable)?;
         for (table, local_id, now_ms) in settled {

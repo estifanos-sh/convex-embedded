@@ -266,11 +266,11 @@ impl Txn<'_> {
             } else {
                 None
             };
-            let seed = (kind != crate::types::MergeFieldKind::Doc
-                && !authored
-                && consumed_seeds.insert(key))
-            .then(|| seeds.get(&(table.clone(), id.clone(), op.field.clone())))
-            .flatten();
+            let seed = if kind == crate::types::MergeFieldKind::Doc || authored {
+                None
+            } else {
+                seeds.get(&key).filter(|_| consumed_seeds.insert(key))
+            };
             let intent = seed.map_or_else(
                 || crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone()),
                 |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {

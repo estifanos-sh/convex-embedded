@@ -393,17 +393,17 @@ impl<'a> MergeMaterializedReader<'a> {
         self.field.with_materialized_engine(self.root_kind, read)
     }
 
-    fn resolve<'engine>(
+    fn resolve<'engine, 'address>(
         &self,
         engine: &'engine Engine,
-        address: &MergeReadContainer,
-    ) -> Result<(&'engine str, String), StorageError> {
+        address: &'address MergeReadContainer,
+    ) -> Result<(&'engine str, &'address str), StorageError> {
         match address {
             MergeReadContainer::Root { kind } => {
                 if engine.container("").kind() != Some(*kind) {
                     return Err(read_error("container kind mismatch"));
                 }
-                Ok(("", "root".to_owned()))
+                Ok(("", "root"))
             }
             MergeReadContainer::Dynamic { id, kind } => {
                 let identity = self.checked_identity(id, IdentityKind::Container)?;
@@ -415,17 +415,17 @@ impl<'a> MergeMaterializedReader<'a> {
                 if engine.container(name).kind() != Some(*kind) {
                     return Err(read_error("container kind mismatch"));
                 }
-                Ok((name, id.key.clone()))
+                Ok((name, id.key.as_str()))
             }
         }
     }
 
-    fn resolve_kind<'engine>(
+    fn resolve_kind<'engine, 'address>(
         &self,
         engine: &'engine Engine,
-        address: &MergeReadContainer,
+        address: &'address MergeReadContainer,
         expected: ContainerKind,
-    ) -> Result<(&'engine str, String), StorageError> {
+    ) -> Result<(&'engine str, &'address str), StorageError> {
         let (container, selector) = self.resolve(engine, address)?;
         if engine.container(container).kind() != Some(expected) {
             return Err(read_error("container kind mismatch"));
