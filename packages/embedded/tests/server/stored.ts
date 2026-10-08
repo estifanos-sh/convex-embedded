@@ -38,7 +38,8 @@ async function open(rows: number, fields: number, edits: number, history: number
  * Law: a hosted read of a collaborative field reads the row it reads anyway. Every field keeps its
  * rendered value in its app row, written with the group that changes it, so a page open reads its
  * rows and a constant, whatever the number of collaborative fields its handler reads, their kinds,
- * the edits each has had and the rows below the page.
+ * the edits each has had and the rows below the page. It holds whatever actors wrote the fields:
+ * a page reads each row's rendered copy, whose size no writer count changes.
  */
 test("a page open reads its rows and a constant, whatever its fields hold", async () => {
   await hegel.testAsync(async (tc) => {
