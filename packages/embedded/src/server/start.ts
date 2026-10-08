@@ -2,10 +2,10 @@ import { record } from "../lib/record";
 import type { Boundary } from "./query";
 
 /**
- * A hosted cursor as a page hands it on. A page that starts at a device's boundary reads its
- * index range narrowed to that boundary, and Convex accepts a cursor only in the query that
- * minted it, so each cursor such a page mints carries the boundary with it: whichever page later
- * continues from the cursor, after a held page or alone, reads the same narrowed query.
+ * A hosted cursor as a page hands it on. A page that starts at a device's boundary seeks the
+ * index ranges past it, and Convex accepts a cursor only in the query that minted it, so each
+ * cursor such a page mints carries the boundary with it: whichever page later continues from the
+ * cursor, after a held page or alone, seeks past the same boundary.
  */
 export class StartCursor {
   private static readonly PREFIX = "~";

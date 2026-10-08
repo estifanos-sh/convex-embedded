@@ -79,6 +79,43 @@ export const issues = replicated.query({
   },
 });
 
+const edge = v.optional(v.object({ team: v.string(), open: v.boolean() }));
+
+/** The members a page at a time, in either order, between drawn bounds on their team. */
+export const ranked = replicated.query({
+  args: {
+    paginationOpts: paginationOptsValidator,
+    order: v.union(v.literal("asc"), v.literal("desc")),
+    lower: edge,
+    upper: edge,
+  },
+  handler: async (ctx, { paginationOpts, order, lower, upper }) => {
+    const page = await ctx.db
+      .query("members")
+      .withIndex("by_team_and_user", (q) => {
+        const from =
+          lower === undefined
+            ? q
+            : lower.open
+              ? q.gt("team", lower.team)
+              : q.gte("team", lower.team);
+        if (upper === undefined) return from;
+        return upper.open ? from.lt("team", upper.team) : from.lte("team", upper.team);
+      })
+      .order(order)
+      .paginate(paginationOpts);
+    return { ...page, page: page.page.map(({ _id }) => ({ _id })) };
+  },
+});
+
+/** Enrolls `user` in `team`. */
+export const enroll = replicated.mutation({
+  args: { team: v.string(), user: v.string() },
+  handler: async (ctx, member) => {
+    await ctx.db.insert("members", member);
+  },
+});
+
 /** A team's issues read whole, beside the paginated reads of the same prefix. */
 export const everything = replicated.query({
   args: { team: v.string() },
@@ -641,6 +678,7 @@ export type PageResult = {
   changes: Array<{ op: string; table: string; rowId: string }>;
   removed: Array<{ table: string; rowId: string }>;
   resultRows: unknown[];
+  result?: unknown;
   continueCursor: string | null;
 };
 
