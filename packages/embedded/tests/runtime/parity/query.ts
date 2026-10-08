@@ -1,4 +1,8 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { settings } from "../../testkit/merge/history";
 
 import { MISSING, Parity, at, ids, type Outcome, type Plan } from "../../testkit/parity";
 
@@ -379,5 +383,67 @@ describe("db.query parity", () => {
       expect(h).toHaveProperty("convex");
       expect(e).toEqual(h);
     }
+  });
+});
+
+/**
+ * Laws over drawn reads: each read answers on the device exactly as Convex answers it, with
+ * `convex-test` standing for the deployment. Filter comparisons and arithmetic are
+ * https://docs.convex.dev/database/reading-data/filters (`q.lt(l, r)` is `l < r`, `q.mod` is
+ * `l % r`); an index range is equalities, then an optional lower and upper bound, read in index
+ * order or reversed by `.order("desc")` (https://docs.convex.dev/database/reading-data/indexes/).
+ */
+describe("db.query answers as Convex does", () => {
+  const comparisons = ["eq", "neq", "lt", "lte", "gt", "gte"] as const;
+  const ranks = [-1, 0, 1, 1.5, 2, 2.5, 3, 4];
+
+  test("a filter comparing a field to a value keeps the rows Convex keeps", async () => {
+    await hegel.testAsync(async (tc) => {
+      const op = tc.draw(gs.sampledFrom(comparisons));
+      const [field, value] = tc.draw(
+        gs.oneOf(
+          gs.tuples(gs.just("rank"), gs.sampledFrom<unknown>(ranks)),
+          gs.tuples(gs.just("kind"), gs.sampledFrom<unknown>(["", "a", "b", "bb", "c", "d"])),
+        ),
+      );
+      const flipped = tc.draw(gs.booleans());
+      const args = flipped ? [value, { f: field }] : [{ f: field }, value];
+      await same(collect({ filters: [{ op, args }] }));
+    }, settings(60));
+  });
+
+  test("filter arithmetic over a field computes what Convex computes", async () => {
+    await hegel.testAsync(async (tc) => {
+      const arithmetic = tc.draw(gs.sampledFrom(["add", "sub", "mul", "div", "mod"]));
+      const operand = tc.draw(gs.sampledFrom([-2, 1, 2, 0.5]));
+      const op = tc.draw(gs.sampledFrom(comparisons));
+      const bound = tc.draw(gs.sampledFrom([-2, 0, 1, 2, 3, 4, 5]));
+      await same(
+        collect({
+          filters: [{ op, args: [{ op: arithmetic, args: [{ f: "rank" }, operand] }, bound] }],
+        }),
+      );
+    }, settings(60));
+  });
+
+  test("an index range with drawn bounds and order reads the rows Convex reads", async () => {
+    await hegel.testAsync(async (tc) => {
+      const kind = tc.draw(gs.sampledFrom(["a", "b", "c", "z"]));
+      const side = gs.optional(
+        gs.record({ value: gs.sampledFrom(ranks), inclusive: gs.booleans() }),
+      );
+      const lower = tc.draw(side);
+      const upper = tc.draw(side);
+      const order = tc.draw(gs.sampledFrom(["asc", "desc"] as const));
+      await same(
+        collect({
+          index: "by_kind_rank",
+          kind,
+          order,
+          ...(lower === null ? {} : { lower }),
+          ...(upper === null ? {} : { upper }),
+        }),
+      );
+    }, settings(60));
   });
 });
