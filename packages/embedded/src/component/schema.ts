@@ -27,9 +27,9 @@ export default defineSchema({
     .index("by_epoch", ["epoch"]),
 
   /**
-   * One topic a clean page's reads depend on, and the keys `lo < key <= hi` it covered there.
-   * Among one replica's holders with one `lo`, the widest sorts last, so a descending read of the
-   * index meets it first.
+   * One topic a clean page's reads depend on, and the keys `own.lo < key <= own.hi` it covered
+   * there, filed under the cluster `lo < key <= hi` of the replica's holders on the topic it
+   * overlaps (`Holders`).
    */
   holders: defineTable({
     topic: v.bytes(),
@@ -38,6 +38,7 @@ export default defineSchema({
     replicaId: v.string(),
     lo: v.bytes(),
     hi: v.bytes(),
+    own: v.object({ lo: v.bytes(), hi: v.bytes() }),
     pageId: v.id("pages"),
   })
     .index("by_topic_and_replicaid_and_lo_and_hi", ["topic", "replicaId", "lo", "hi"])

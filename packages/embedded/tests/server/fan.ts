@@ -279,6 +279,49 @@ describe("rows.changed and rows.fan", () => {
     }
   }, 60_000);
 
+  test("overlapping tilings: a row landing below every window but the one holding it dirties that one alone", async () => {
+    const app = new App();
+    const ids = await app.convex.run(async (ctx) => {
+      const moved: string[] = [];
+      for (let row = 0; row < 6; row += 1) {
+        await ctx.db.insert("issues", { team: "a", title: `a${row}` });
+        moved.push(await ctx.db.insert("issues", { team: "b", title: `b${row}` }));
+      }
+      await ctx.db.insert("members", { team: "a", user: "o0" });
+      return moved;
+    });
+    const tiling = async (order: "asc" | "desc", numItems: number, pages: number) => {
+      const opened: string[] = [];
+      let cursor: string | null = null;
+      for (let index = 0; index < pages; index += 1) {
+        const after = opened.at(-1);
+        const { answered } = await app.page("o0", {
+          kind: "open",
+          replicaId: replica(0),
+          functionName: "app:issues",
+          args: { team: "a", order, paginationOpts: { numItems, cursor } },
+          ...(after === undefined ? {} : { after }),
+        });
+        const [page] = answered.pages;
+        if (page === undefined) throw new Error("no page");
+        opened.push(page.pageId);
+        cursor = page.continueCursor;
+      }
+      return opened;
+    };
+    // An ascending tiling of every row, and a descending one of the last three: each descending
+    // window lies inside an ascending one, so the two tilings overlap.
+    const [first] = await tiling("asc", 3, 2);
+    await tiling("desc", 1, 3);
+    // b0 sorts between a0 and a1: inside the first ascending window, below every descending one.
+    await app.write("o0", { op: "move", id: ids[0], team: "a" });
+    await app.fan();
+    const dirty = (await app.inspect<Held[]>("pages", { replicaId: replica(0) }))
+      .filter((page) => page.dirty)
+      .map((page) => page._id);
+    expect(dirty).toEqual([first]);
+  }, 60_000);
+
   test("a page refused by a unique read of two rows is dirtied when either is deleted", async () => {
     const app = new App();
     await held(app, 1);
