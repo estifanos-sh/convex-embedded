@@ -32,12 +32,6 @@ impl Number {
     }
 }
 
-/// A typed response read back from the Convex value the deployment returned.
-pub(crate) fn decode<T: serde::de::DeserializeOwned>(value: Value) -> RemoteResult<T> {
-    serde_json::from_value(JsonValue::from(value))
-        .map_err(|error| RemoteError::Protocol(error.to_string()))
-}
-
 /// A typed request as the Convex arguments it is sent with.
 pub(crate) fn args(request: &impl Serialize) -> RemoteResult<ConvexArgs> {
     let json = serde_json::to_value(request)

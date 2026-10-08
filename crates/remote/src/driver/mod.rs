@@ -7,12 +7,12 @@ use std::{
 
 use futures_channel::oneshot;
 use futures_util::future::{select, Either};
-use serde::Deserialize;
 
 use crate::channel::{self, Receiver, Sender};
 
 use crate::{
     config::RemoteConfig,
+    fields::Fields,
     store::{RemoteClock, RemoteStore},
     transport::{RemoteTransport, TransportEvent},
     upload::RemoteUploader,
@@ -74,22 +74,18 @@ const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 /// The pull subscription a client publishes (§11 D3): the query `fn(args)` the server re-runs to
 /// authorize, scope, and pull initial state. The server, not the client, computes each read-set, so the
 /// client publishes exact query descriptors rather than a client-computed range.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSubscription {
     /// The `FunctionReference` path of the app query the server re-runs for this subscription.
-    #[serde(rename = "fn")]
     pub pull_fn: String,
     /// The query's args after validator-derived local ids have been translated to hosted ids.
-    #[serde(rename = "args")]
     pub pull_args: serde_json::Value,
     /// TS-authoritative retained-result cache key (Cut 7 §1/§14), stored verbatim by the pull apply.
     pub result_cache_key: String,
     pub cursor: Option<RemoteCursor>,
     /// Where the device pinned the query's page end, as `{ boundary }`: past the boundary row, or
     /// at the end of the range for a `null` one. The deployment's page ends there too. It is no
-    /// part of the entry's key: a pin that moves re-opens the entry's pages in place. It stays
-    /// JSON, as the arguments do, so reading it compiles no visitor of its own.
+    /// part of the entry's key: a pin that moves re-opens the entry's pages in place.
     pub end: Option<serde_json::Value>,
 }
 
@@ -109,22 +105,54 @@ impl RemoteSubscription {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteCursor {
     pub path: String,
     pub boundary: serde_json::Value,
 }
 
 /// The exact set of hosted query subscriptions a host publishes.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteScope {
     pub subscriptions: Vec<RemoteSubscription>,
 }
 
 impl RemoteScope {
     pub fn decode(json: &str) -> RemoteResult<Self> {
-        serde_json::from_str(json)
-            .map_err(|error| RemoteError::Command(format!("scope was not a scope: {error}")))
+        Self::fields(json).map_err(|error| match error {
+            RemoteError::Protocol(message) => {
+                RemoteError::Command(format!("scope was not a scope: {message}"))
+            }
+            other => other,
+        })
+    }
+
+    fn fields(json: &str) -> RemoteResult<Self> {
+        let mut scope = Fields::open(Fields::parse(json, "scope")?, "scope")?;
+        let subscriptions = scope
+            .array("subscriptions")?
+            .into_iter()
+            .map(|value| {
+                let mut fields = Fields::open(value, "subscription")?;
+                Ok(RemoteSubscription {
+                    pull_fn: fields.string("fn")?,
+                    pull_args: fields.required("args")?,
+                    result_cache_key: fields.string("resultCacheKey")?,
+                    cursor: fields
+                        .optional("cursor")
+                        .map(|cursor| {
+                            let mut cursor = Fields::open(cursor, "cursor")?;
+                            Ok::<_, RemoteError>(RemoteCursor {
+                                path: cursor.string("path")?,
+                                boundary: cursor.required("boundary")?,
+                            })
+                        })
+                        .transpose()?,
+                    end: fields.optional("end"),
+                })
+            })
+            .collect::<RemoteResult<_>>()?;
+        Ok(Self { subscriptions })
     }
 }
 

@@ -1,9 +1,13 @@
 use std::{future::Future, pin::Pin};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use serde_json::Value as JsonValue;
 use storage::PendingUpload;
 
-use crate::{codec, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError, RemoteResult};
+use crate::{
+    codec, fields::Fields, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError,
+    RemoteResult,
+};
 
 pub type RemoteUploadFuture<'a> =
     Pin<Box<dyn Future<Output = RemoteResult<RemoteUploadReceipt>> + Send + 'a>>;
@@ -57,14 +61,11 @@ pub(crate) fn args(
     })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct UploadUrl {
-    pub(crate) upload_url: String,
-}
+/// The upload URL the deployment answers: `{ uploadUrl }`.
+pub(crate) struct UploadUrl;
 
 impl UploadUrl {
     pub(crate) fn decode(value: Value) -> RemoteResult<String> {
-        codec::decode(value).map(|url: Self| url.upload_url)
+        Fields::exact(JsonValue::from(value), "upload url", &["uploadUrl"])?.string("uploadUrl")
     }
 }
