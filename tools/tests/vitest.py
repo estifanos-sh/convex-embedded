@@ -27,3 +27,18 @@ def test_no_change_selects_a_hosted_browser_or_counted_lane() -> None:
         "pnpm-lock.yaml",
     ):
         assert set(Vitest.affected([path])) <= set(Vitest.ORDER)
+
+
+def test_a_lane_that_wrote_no_report_says_how_its_process_ended() -> None:
+    """A lane dying silently is named: the signal that killed it, and what a kill means."""
+    for code in (-9, 137):
+        [problem] = Vitest.evidenced("server", None, ended=code).problems
+        assert "killed by signal 9, SIGKILL" in problem
+        assert "out of memory" in problem
+    [problem] = Vitest.evidenced("server", None, ended=-15).problems
+    assert "signal 15, SIGTERM" in problem
+    assert "memory" not in problem
+    [problem] = Vitest.evidenced("server", None, ended=1).problems
+    assert problem.endswith("vitest exited 1.")
+    [problem] = Vitest.evidenced("server", None).problems
+    assert problem.endswith("nothing shows it ran.")

@@ -331,12 +331,13 @@ class Test(Command):
             return self.demo(filters, wipe=wipe)
         extra = ("--maxWorkers=1",) if name == Lane.RUNTIME else ()
         slots = self.SLOTS.get(name, 1)
-        tally = Vitest(self.workspace, self.shell).run(name, *extra, *filters, slots=slots)
+        vitest = Vitest(self.workspace, self.shell)
+        tally = vitest.run(name, *extra, *filters, slots=slots)
         self.shell.output.tally(name, tally)
         if name in self.PLAIN:
             failed = tally is None or tally.failed > 0
             return Outcome(tally, (f"The {name} lane failed.",) if failed else ())
-        return Vitest.evidenced(name, tally, skips=bool(filters))
+        return Vitest.evidenced(name, tally, skips=bool(filters), ended=vitest.exit)
 
     def demo(self, filters: tuple[str, ...], *, wipe: bool = True) -> Outcome:
         """Bundle the demo over a `dist` no build swaps under it, wipe dev, and run the lane.

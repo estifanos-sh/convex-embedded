@@ -1,6 +1,7 @@
 from dataclasses import replace
 import json
 import os
+import signal
 from typing import TYPE_CHECKING, ClassVar
 
 from tool.core.budget import Budget, Lease
@@ -58,9 +59,14 @@ class Vitest:
         ("pnpm-workspace.yaml", ORDER),
     )
 
+    # A shell reports a process a signal ended as 128 plus the signal's number.
+    SIGNALED: ClassVar[int] = 128
+
     def __init__(self, workspace: Workspace, shell: Shell) -> None:
         self.workspace = workspace
         self.shell = shell
+        # How the last run's vitest process ended, so a run that wrote no report says why.
+        self.exit: int | None = None
 
     @classmethod
     def affected(cls, paths: Iterable[str]) -> tuple[str, ...]:
@@ -107,6 +113,7 @@ class Vitest:
                 rerun = Tally.open(again)
                 tally = None if rerun is None else tally + rerun
                 again.unlink(missing_ok=True)
+        self.exit = code
         if tally is not None and code != 0 and tally.failed == 0:
             tally = replace(tally, errors=1)
         if report.exists():
@@ -175,11 +182,42 @@ class Vitest:
         return tuple(file for file in listed if file not in ran)
 
     @staticmethod
-    def evidenced(lane: str, tally: Tally | None, *, skips: bool = False) -> Outcome:
-        """Judge a lane: it passes only by running a test, failing none, and skipping none."""
+    def ended(code: int) -> str:
+        """Say how a process that exited `code` ended, naming a signal and what a kill means.
+
+        A signal comes as the negative number Python reports or as the shell's 128 + N.
+        """
+        signaled = code - Vitest.SIGNALED
+        number = -code if code < 0 else signaled if 0 < signaled <= len(signal.Signals) else None
+        if number is None:
+            return f"exited {code}"
+        try:
+            name = signal.Signals(number).name
+        except ValueError:
+            name = f"signal {number}"
+        cause = (
+            " (the system kills a process so when it runs out of memory)"
+            if number == signal.SIGKILL
+            else ""
+        )
+        return f"was killed by signal {number}, {name}{cause}"
+
+    @staticmethod
+    def evidenced(
+        lane: str,
+        tally: Tally | None,
+        *,
+        skips: bool = False,
+        ended: int | None = None,
+    ) -> Outcome:
+        """Judge a lane: it passes only by running a test, failing none, and skipping none.
+
+        A lane that wrote no report names how its process ended, given `ended`.
+        """
         if tally is None:
+            how = "" if ended is None else f": vitest {Vitest.ended(ended)}"
             return Outcome(
-                problems=(f"The {lane} lane wrote no JSON report, so nothing shows it ran.",),
+                problems=(f"The {lane} lane wrote no JSON report, so nothing shows it ran{how}.",),
             )
         problem = (
             f"The {lane} lane executed no tests."
