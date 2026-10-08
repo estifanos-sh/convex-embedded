@@ -604,15 +604,6 @@ impl Engine {
         Ok(())
     }
 
-    /// One bounded step of a checkpoint, which the host runs as its own job so commits land
-    /// between steps: with nothing pending it freezes the log, then writes up to about `budget`
-    /// bytes of the frozen log's fold, then of the merges the segments call for. Answers the work
-    /// done and the work still pending, which commits since the freeze do not add to.
-    pub fn step(&self, budget: usize) -> Result<Step, Error> {
-        let mut state = self.state()?;
-        self.step_locked(&mut state, budget)
-    }
-
     pub(crate) fn step_locked(&self, state: &mut State, budget: usize) -> Result<Step, Error> {
         state.stepping = false;
         match self.stepped(state, budget) {
@@ -686,12 +677,9 @@ impl Engine {
             .iter()
             .map(|job| job.total.saturating_sub(job.read).max(1))
             .sum::<u64>();
-        let planned = Self::tier(Self::free(state)).map_or(0, |run| {
-            Self::free(state)[run]
-                .iter()
-                .map(|segment| segment.work)
-                .sum()
-        });
+        let free = Self::free(state);
+        let planned =
+            Self::tier(free).map_or(0, |run| free[run].iter().map(|segment| segment.work).sum());
         folding + merging + planned
     }
 
@@ -1027,11 +1015,6 @@ impl Engine {
                 .map(|id| Segment::name(&self.name, *id)),
         );
         Ok(files)
-    }
-
-    /// Bytes the current log holds: what a checkpoint would fold into a segment.
-    pub fn backlog(&self) -> Result<u64, Error> {
-        Ok(self.state()?.log.size())
     }
 
     /// A fresh, empty log file: a crash after an earlier fold or freeze wrote this generation but

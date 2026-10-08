@@ -223,7 +223,8 @@ impl Run {
                     )
                 }
                 Job::Step => {
-                    let (occupancy, step) = meter.job(&engine, || engine.step(STEP).expect("step"));
+                    let (occupancy, step) =
+                        meter.job(&engine, || engine.maintenance().step(STEP).expect("step"));
                     draining = step.remaining > 0;
                     (occupancy, step_bound(workload.files), occupancy.units())
                 }
@@ -237,7 +238,7 @@ impl Run {
             // The host decides once the job returns, so authors that arrived while it ran are
             // queued ahead of the step it queues.
             if host == Host::Paced {
-                draining = draining || engine.backlog().expect("backlog") >= DUE;
+                draining = draining || engine.maintenance().read().expect("read").log >= DUE;
                 if draining && !clock.queued(Job::Step) {
                     clock.push(Job::Step);
                 }
@@ -474,7 +475,7 @@ fn a_merge_keeps_the_hot_blocks_cached() {
                 batch.write(format!("k{index:08}").into_bytes(), value);
                 engine.commit(batch, false).expect("commit");
             }
-            while engine.step(STEP).expect("step").remaining > 0 {}
+            while engine.maintenance().step(STEP).expect("step").remaining > 0 {}
         };
         write(0);
         let hot: Vec<Vec<u8>> = (0..rows)
@@ -545,7 +546,7 @@ fn compared(shape: &Shape, size: usize, every: u32) -> Work {
         }
         let sources = meter.files(".segment.").len() as u64 + 2;
         let (compared, seeks) = engine.compared();
-        let step = engine.step(STEP).expect("step");
+        let step = engine.maintenance().step(STEP).expect("step");
         let (after, sought) = engine.compared();
         let (compared, seeks) = ((after - compared) as u64, (sought - seeks) as u64);
         let entries = step.work as u64 / entry + 1;

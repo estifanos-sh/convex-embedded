@@ -31,7 +31,7 @@ fn a_commit_answers_committed_when_the_fold_it_triggers_fails() {
     let io = Arc::new(MemoryIo::new());
     let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
     big(&engine, 0, 7, false).expect("below the fold bound");
-    assert!(engine.backlog().expect("backlog") < 8 * MIB as u64);
+    assert!(engine.maintenance().read().expect("read").log < 8 * MIB as u64);
     io.fail_writes_after(1);
     assert_eq!(
         big(&engine, 7, 1, true),
@@ -54,7 +54,7 @@ fn a_commit_answers_committed_when_the_fold_it_triggers_fails() {
         .maintenance()
         .drain()
         .expect("a fold once writes succeed again");
-    assert_eq!(engine.backlog().expect("backlog"), 0);
+    assert_eq!(engine.maintenance().read().expect("read").log, 0);
     drop(engine);
     let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
     assert_eq!(keys(&reopened), 8);

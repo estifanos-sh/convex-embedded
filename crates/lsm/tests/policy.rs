@@ -38,10 +38,10 @@ fn the_log_folds_once_its_backlog_passes_eight_mebibytes_and_not_before() {
     let io = Arc::new(MemoryIo::new());
     let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
     write(&engine, 0, 7, MIB);
-    assert!(engine.backlog().expect("backlog") > (7 * MIB) as u64);
+    assert!(engine.maintenance().read().expect("read").log > (7 * MIB) as u64);
     assert_eq!(segments(&io), 0, "the log folded below its backlog bound");
     write(&engine, 7, 1, MIB);
-    assert_eq!(engine.backlog().expect("backlog"), 0);
+    assert_eq!(engine.maintenance().read().expect("read").log, 0);
     assert_eq!(
         segments(&io),
         1,
@@ -57,7 +57,10 @@ fn a_log_of_exactly_eight_mebibytes_does_not_fold() {
     // key, the value's 3-byte length varint and the value, so eight of them end the log at exactly
     // 8 MiB.
     write(&engine, 0, 8, MIB - 30);
-    assert_eq!(engine.backlog().expect("backlog"), (8 * MIB) as u64);
+    assert_eq!(
+        engine.maintenance().read().expect("read").log,
+        (8 * MIB) as u64
+    );
     assert_eq!(segments(&io), 0, "a log at its backlog bound folded");
 }
 
@@ -69,7 +72,7 @@ fn equal_checkpoints_rewrite_each_byte_about_log2_times() {
     let mut logged = 0;
     for round in 0..16 {
         write(&engine, round * 100, 100, 256);
-        logged += engine.backlog().expect("backlog");
+        logged += engine.maintenance().read().expect("read").log;
         engine.maintenance().drain().expect("drain");
     }
     let rewritten = u64::try_from(io.written() - before).expect("bytes") - logged;
@@ -226,7 +229,7 @@ fn a_checkpoint_folds_a_log_holding_only_a_range_deletion() {
     range.delete_range(b"k".to_vec(), b"l".to_vec());
     engine.commit(range, false).expect("range");
     engine.maintenance().drain().expect("fold the range");
-    assert_eq!(engine.backlog().expect("backlog"), 0);
+    assert_eq!(engine.maintenance().read().expect("read").log, 0);
     let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
     assert_eq!(
         reopened

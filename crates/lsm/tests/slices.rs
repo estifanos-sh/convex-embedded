@@ -163,7 +163,7 @@ fn a_small_commit_pays_merge_work_in_proportion_to_its_bytes() {
         if commit % 10 != 9 {
             continue;
         }
-        let backlog = engine.backlog().expect("backlog");
+        let backlog = engine.maintenance().read().expect("read").log;
         let (read, written) = (io.read(), io.written());
         for row in 0..20u32 {
             let mut small = Batch::new();
@@ -174,7 +174,7 @@ fn a_small_commit_pays_merge_work_in_proportion_to_its_bytes() {
             engine.commit(small, false).expect("commit");
         }
         // A window whose commits fold the log pays the fold, which the gate above bounds.
-        if engine.backlog().expect("backlog") < backlog {
+        if engine.maintenance().read().expect("read").log < backlog {
             continue;
         }
         most = most.max(io.read() - read + io.written() - written);
@@ -198,12 +198,15 @@ fn steps_finish_every_merge_under_way_and_then_answer_none_remains() {
     }
     let before = io.written();
     let mut steps = 0;
-    while engine.step(16 * KIB).expect("step").remaining > 0 {
+    while engine.maintenance().step(16 * KIB).expect("step").remaining > 0 {
         steps += 1;
         assert!(steps < 10_000, "steps never finished the merges");
     }
     assert!(io.written() > before, "the steps wrote no merge");
-    assert_eq!(engine.step(16 * KIB).expect("step").remaining, 0);
+    assert_eq!(
+        engine.maintenance().step(16 * KIB).expect("step").remaining,
+        0
+    );
     let after = io.written();
     let mut small = Batch::new();
     small.write(b"small".to_vec(), vec![b's'; 48]);
@@ -295,7 +298,7 @@ fn stepped_through(shape: &Shape) -> Work {
     let mut steps = 0;
     loop {
         let before = io.written();
-        let step = engine.step(STEP).expect("step");
+        let step = engine.maintenance().step(STEP).expect("step");
         most = most.max(io.written() - before);
         steps += 1;
         if step.remaining == 0 {
@@ -347,7 +350,7 @@ fn every_cut_inside_checkpoint_steps_reopens_to_a_fenced_commit_prefix() {
         let durable = commit % 16 == 15;
         engine.commit(batch(commit), durable).expect("commit");
         if commit % 3 == 0 {
-            engine.step(8 * KIB).expect("step");
+            engine.maintenance().step(8 * KIB).expect("step");
         }
         states.push(content(&engine));
         let fenced = if durable {
@@ -380,7 +383,13 @@ fn every_cut_inside_checkpoint_steps_reopens_to_a_fenced_commit_prefix() {
             let mut more = Batch::new();
             more.write(b"more".to_vec(), b"work".to_vec());
             reopened.commit(more, true).expect("more work");
-            while reopened.step(8 * KIB).expect("step").remaining > 0 {}
+            while reopened
+                .maintenance()
+                .step(8 * KIB)
+                .expect("step")
+                .remaining
+                > 0
+            {}
         }
     }
 }

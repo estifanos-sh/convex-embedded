@@ -226,7 +226,7 @@ pub(crate) fn run(engine: Arc<Engine>, step: &Step, open: &dyn Fn() -> Engine) -
         Step::Flush => engine.flush().expect("flush"),
         Step::Drain => engine.maintenance().drain().expect("drain"),
         Step::Slice(budget) => {
-            engine.step(*budget).expect("step");
+            engine.maintenance().step(*budget).expect("step");
         }
         Step::Reopen { close } => {
             if *close {

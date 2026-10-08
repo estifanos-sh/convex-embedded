@@ -1,4 +1,4 @@
-use crate::engine::{Engine, Step};
+use crate::engine::{Engine, State, Step};
 use crate::Error;
 
 /// Where the engine stands in its life: open to commits, closing toward the target its close
@@ -72,9 +72,13 @@ impl<'e> Maintenance<'e> {
 
     pub fn read(&self) -> Result<Load, Error> {
         let state = self.engine.state()?;
+        Ok(self.load(&state))
+    }
+
+    fn load(&self, state: &State) -> Load {
         let backlog = self.engine.options().backlog;
         let log = state.log.size();
-        let extent = Engine::pending(&state);
+        let extent = Engine::pending(state);
         let pressure = if log > backlog {
             Pressure::Hard
         } else if log >= backlog / 2 || (state.debt > 0 && extent > 0) {
@@ -82,14 +86,14 @@ impl<'e> Maintenance<'e> {
         } else {
             Pressure::None
         };
-        Ok(Load {
+        Load {
             debt: state.debt,
             extent,
             log,
             pressure,
             phase: state.phase,
-            files: self.engine.bound(&state),
-        })
+            files: self.engine.bound(state),
+        }
     }
 
     /// Decides whether the host runs a step. A commit's wake while a step it handed out has not
@@ -98,7 +102,8 @@ impl<'e> Maintenance<'e> {
     /// a step handed out earlier was never run. A commit calls for a step under pressure; an idle host takes one while work is
     /// under way or called for, or while the log is worth folding.
     pub fn wake(&self, wake: Wake) -> Result<Next, Error> {
-        let load = self.read()?;
+        let mut state = self.engine.state()?;
+        let load = self.load(&state);
         let backlog = self.engine.options().backlog;
         let most = usize::try_from(backlog / 16).unwrap_or(usize::MAX).max(1);
         let least = (most / 4).max(1);
@@ -109,7 +114,6 @@ impl<'e> Maintenance<'e> {
             Wake::Commit => load.pressure > Pressure::None,
             Wake::Idle => load.extent > 0 || load.log >= backlog / 8,
         };
-        let mut state = self.engine.state()?;
         if !due || (state.stepping && wake == Wake::Commit) {
             return Ok(Next::None);
         }
@@ -150,17 +154,5 @@ impl<'e> Maintenance<'e> {
     pub fn close(&self) -> Result<(u64, u64), Error> {
         let mut state = self.engine.state()?;
         Engine::close_capture(&mut state)
-    }
-
-    /// Captures the log's end as a fence target and returns once the log is synced to it; a
-    /// fence waits behind no maintenance, since a step and a fence are each one job.
-    pub fn fence(&self) -> Result<(u64, u64), Error> {
-        let mut state = self.engine.state()?;
-        let target = (state.manifest.generation, state.log.next());
-        let synced = state.log.sync();
-        if synced.is_err() {
-            state.ended = true;
-        }
-        synced.map(|()| target)
     }
 }

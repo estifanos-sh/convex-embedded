@@ -93,7 +93,7 @@ fn spent(workload: &Workload, shape: &Shape) -> Work {
     let engine = workload.seeded(&dir, count);
     let (mut step, mut work) = (0, 0);
     loop {
-        let (usage, done) = HEAP.measure(|| engine.step(BUDGET).expect("step"));
+        let (usage, done) = HEAP.measure(|| engine.maintenance().step(BUDGET).expect("step"));
         step = step.max(usage.allocated);
         work += done.work;
         assert!(
