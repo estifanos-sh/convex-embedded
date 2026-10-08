@@ -1,6 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { test } from "vitest";
+import { expect, test } from "vitest";
 
 import { Change } from "../../../src/runtime/change";
 import { ReadCache } from "../../../src/storage/cache";
@@ -22,6 +22,7 @@ const runtimeSchema = embedded(
     messages: defineTable({ channel: v.string(), title: v.string() }).index("by_channel", [
       "channel",
     ]),
+    events: defineTable({ at: v.number() }).index("by_at", ["at"]),
   }),
 ).runtime;
 
@@ -80,4 +81,109 @@ test("a write visits the cached pages it can reach, not every page of its table,
   await new Scaling([Scaling.flat("pages", 10, 20)]).run(8, (shape) => ({
     visited: visited(shape["pages"] ?? 0),
   }));
+});
+
+/**
+ * A chain of cached pages over one index, each resumed past the page before it, is reached by a
+ * write only where the written row's key falls: a write inside the first page drops that page and
+ * visits no other, however long the chain, in either order.
+ */
+function chained(pages: number, order: "asc" | "desc"): { dropped: number; visited: number } {
+  const cache = new ReadCache();
+  cache.adoptSchema(runtimeSchema);
+  const event = (key: string, at: number, time: number): StoredDoc => {
+    const id = localIdForKey("events", key);
+    const doc: StoredDoc = { _id: id, _creationTime: time, at };
+    Object.defineProperty(doc, "_id", {
+      enumerable: true,
+      get: () => {
+        counted.ids += 1;
+        return id;
+      },
+    });
+    return doc;
+  };
+  // Rows at even `at`, ascending or descending, cut into pages of ROWS.
+  const rows = Array.from({ length: pages * ROWS }, (_, at) => event(`e${at}`, 2 * at, at + 1));
+  const walked = order === "asc" ? rows : rows.toReversed();
+  let after: StoredDoc | undefined;
+  for (let page = 0; page < pages; page += 1) {
+    const docs = walked.slice(page * ROWS, page * ROWS + ROWS);
+    const spec: ReadSpec = {
+      table: "events",
+      index: "by_at",
+      order,
+      pageSize: ROWS,
+      ...(after === undefined
+        ? {}
+        : { resumeAfterKey: [after["at"] as number, after._creationTime, after._id] }),
+    };
+    cache.writePage(cache.pageSlot(spec), { cursor: "more", docs }, spec);
+    after = docs.at(-1);
+  }
+  const first = walked[1];
+  const at = (first?.["at"] as number) + (order === "asc" ? 1 : -1);
+  const written = event("probe", at, pages * ROWS + 1);
+  const before = cache.stats().entries.page;
+  counted.ids = 0;
+  cache.apply(
+    Change.batch({
+      docWrites: [
+        {
+          table: "events",
+          id: written._id,
+          data: { at },
+          cols: [],
+          creationTime: written._creationTime,
+        },
+      ],
+      deletes: [],
+    }),
+  );
+  return { dropped: before - cache.stats().entries.page, visited: counted.ids };
+}
+
+test("a write reaches the cached page whose window holds it, not the pages after it, as it scales", async () => {
+  for (const order of ["asc", "desc"] as const)
+    await new Scaling([Scaling.flat("pages", 10, 20)], { steady: ["dropped"] }).run(8, (shape) => {
+      const { dropped, visited } = chained(shape["pages"] ?? 0, order);
+      expect(dropped).toBe(1);
+      return { dropped, visited };
+    });
+});
+
+/**
+ * A page read from a cursor stands where that cursor put it, not past a resumed key the read was
+ * also handed: a write before that key, inside the page's bounds, reaches the page.
+ */
+test("a page read from a cursor is not narrowed by a resumed key it did not start past", () => {
+  const cache = new ReadCache();
+  cache.adoptSchema(runtimeSchema);
+  const event = (key: string, at: number): StoredDoc => ({
+    _id: localIdForKey("events", key),
+    _creationTime: at,
+    at,
+  });
+  const spec: ReadSpec = {
+    table: "events",
+    index: "by_at",
+    order: "asc",
+    pageSize: 4,
+    cursor: "from",
+    resumeAfterKey: [9, 9, localIdForKey("events", "far")],
+  };
+  cache.writePage(
+    cache.pageSlot(spec),
+    { cursor: null, docs: [event("a", 2), event("b", 3)] },
+    spec,
+  );
+  const before = cache.stats().entries.page;
+  const written = event("w", 1);
+  cache.apply(
+    Change.batch({
+      docWrites: [{ table: "events", id: written._id, data: { at: 1 }, cols: [], creationTime: 1 }],
+      deletes: [],
+    }),
+  );
+  expect(cache.stats().entries.page).toBe(before - 1);
 });

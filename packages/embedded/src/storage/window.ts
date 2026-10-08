@@ -2,6 +2,7 @@ import { extractColEntries } from "../runtime/doc";
 import { encodeColKey } from "./keys";
 import { pendingColumn } from "./types";
 import type { Bound, ColValue, StoredDoc, TableDef } from "./types";
+import type { End, Interval } from "../runtime/intervals";
 
 const CREATION_TIME_COLUMN = "creation_time_ms";
 
@@ -68,6 +69,8 @@ export class Window {
     readonly order: "asc" | "desc",
     readonly closed: boolean,
     private readonly lastDoc: StoredDoc | undefined,
+    /** The key the page resumed past, as far as the window's columns go, or none from the start. */
+    private readonly start: Uint8Array[] | undefined,
   ) {
     const [first] = bounds;
     this.point = first?.kind === "eq" ? Window.text(encoded(first.value)) : undefined;
@@ -81,6 +84,7 @@ export class Window {
     order: "asc" | "desc",
     closed: boolean,
     last: StoredDoc | undefined,
+    resumed?: readonly ColValue[],
   ): Window | undefined {
     const columns = Window.columns(table, index);
     if (!columns) return undefined;
@@ -95,7 +99,19 @@ export class Window {
       )
         return undefined;
     }
-    return new Window(table, columns, bounds, order, closed, last);
+    const start = resumed
+      ?.slice(0, columns.length)
+      .map((value) => (pendingColumn(value) ? undefined : encoded(value)));
+    if (start?.some((part) => part === undefined)) return undefined;
+    return new Window(
+      table,
+      columns,
+      bounds,
+      order,
+      closed,
+      last,
+      start?.flatMap((part) => (part === undefined ? [] : [part])),
+    );
   }
 
   private static columns(table: TableDef, index: string | undefined): string[] | undefined {
@@ -118,7 +134,7 @@ export class Window {
     return first === undefined ? undefined : Window.text(first);
   }
 
-  /** Encoded bytes as a string of one code unit each: a map key, never shown or decoded. */
+  /** Encoded bytes as a string of one code unit each, ordered as the bytes are: never shown. */
   private static text(bytes: Uint8Array): string {
     let text = "";
     for (const byte of bytes) text += String.fromCharCode(byte);
@@ -133,11 +149,61 @@ export class Window {
       const value = key[index];
       if (value !== undefined && outside(bound, value)) return true;
     }
+    // A row before the key the page resumed past, as far as its columns tell, is not in it; one
+    // that ties it there may still follow it.
+    if (this.start !== undefined) {
+      const against = compareKeys(key, this.start);
+      if (this.order === "asc" ? against < 0 : against > 0) return true;
+    }
     if (!this.closed) return false;
     const last = this.last;
     if (!last) return false;
     const against = compareKeys(key, last);
     return this.order === "asc" ? against > 0 : against < 0;
+  }
+
+  /**
+   * The keys a row can stand at and still appear in the page, in index order: past its start and
+   * up to its last row when it closed, narrowed to a leading range bound on a side it leaves open.
+   */
+  get interval(): Interval {
+    const [first] = this.bounds;
+    const bound: Interval =
+      first?.kind === "range"
+        ? {
+            lower:
+              first.lower === undefined
+                ? undefined
+                : {
+                    key: [Window.text(encoded(first.lower))],
+                    side: first.lowerInclusive === false ? 1 : -1,
+                  },
+            upper:
+              first.upper === undefined
+                ? undefined
+                : {
+                    key: [Window.text(encoded(first.upper))],
+                    side: first.upperInclusive === false ? -1 : 1,
+                  },
+          }
+        : { lower: undefined, upper: undefined };
+    const last = this.closed ? this.last : undefined;
+    // Ends at a resumed key take its ties in, and ends at the last row take that row in.
+    const start = (side: -1 | 1): End | undefined =>
+      this.start === undefined ? undefined : { key: this.start.map(Window.text), side };
+    const stop = (side: -1 | 1): End | undefined =>
+      last === undefined ? undefined : { key: last.map(Window.text), side };
+    return this.order === "asc"
+      ? { lower: start(-1) ?? bound.lower, upper: stop(1) ?? bound.upper }
+      : { lower: stop(-1) ?? bound.lower, upper: start(1) ?? bound.upper };
+  }
+
+  /**
+   * `doc`'s key in the window's columns, comparable with its interval's ends: each value as the
+   * text of its encoded bytes, whose code units order as the bytes do.
+   */
+  keyOf(doc: StoredDoc): string[] | undefined {
+    return this.key(doc)?.map(Window.text);
   }
 
   private get last(): Uint8Array[] | undefined {

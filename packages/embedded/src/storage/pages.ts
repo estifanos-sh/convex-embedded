@@ -1,6 +1,7 @@
 import type { CachedValue } from "./cache";
 import type { DocPage, StoredDoc } from "./types";
-import type { Window } from "./window";
+import { Intervals } from "../runtime/intervals";
+import { Window } from "./window";
 
 interface Held {
   docs: readonly StoredDoc[];
@@ -14,15 +15,25 @@ interface Points {
   window: Window;
 }
 
+/** The pages of one index whose windows have no leading equality, by the keys each can hold. */
+interface Ranges {
+  pages: Intervals<string>;
+  ids: Map<string, number>;
+  window: Window;
+}
+
 /**
  * The cached pages a written row can reach: those holding it, those of its index whose leading
- * equality bound it matches, and those whose window has no such bound. A write visits only these.
+ * equality bound it matches, those whose window of keys holds it, and those with no window. A
+ * write visits only these.
  */
 export class PageIndex {
   private readonly entries = new Map<string, Held>();
   /** The pages holding each row, by table then id: one key alone, or the set of several. */
   private readonly held = new Map<string, Map<string, string | Set<string>>>();
-  private readonly open = new Map<string, Map<string, Window | undefined>>();
+  /** Pages with no window to prove a row outside: every write to their table reaches them. */
+  private readonly open = new Map<string, Set<string>>();
+  private readonly ranges = new Map<string, Map<string, Ranges>>();
   private readonly points = new Map<string, Map<string, Points>>();
 
   add(key: string, entry: CachedValue<DocPage>): void {
@@ -36,9 +47,18 @@ export class PageIndex {
       else if (typeof keys !== "string") keys.add(key);
       else if (keys !== key) rows.set(id, new Set([keys, key]));
     }
-    const point = window?.point;
-    if (window === undefined || point === undefined) {
-      grow(this.open, table, () => new Map<string, Window | undefined>()).set(key, window);
+    if (window === undefined) {
+      grow(this.open, table, () => new Set<string>()).add(key);
+      return;
+    }
+    const point = window.point;
+    if (point === undefined) {
+      const group = grow(
+        grow(this.ranges, table, () => new Map<string, Ranges>()),
+        window.columns.join("\0"),
+        () => ({ pages: new Intervals<string>(), ids: new Map(), window }),
+      );
+      group.ids.set(key, group.pages.add(key, window.interval));
       return;
     }
     const group = grow(
@@ -64,9 +84,21 @@ export class PageIndex {
       }
     }
     if (rows?.size === 0) this.held.delete(table);
-    const point = window?.point;
-    if (window === undefined || point === undefined) {
+    if (window === undefined) {
       shrink(this.open, table, (pages) => pages.delete(key));
+      return;
+    }
+    const point = window.point;
+    if (point === undefined) {
+      const ranges = this.ranges.get(table);
+      const columns = window.columns.join("\0");
+      const group = ranges?.get(columns);
+      const id = group?.ids.get(key);
+      if (ranges === undefined || group === undefined || id === undefined) return;
+      group.ids.delete(key);
+      group.pages.delete(id, window.interval);
+      if (group.ids.size === 0) ranges.delete(columns);
+      if (ranges.size === 0) this.ranges.delete(table);
       return;
     }
     const groups = this.points.get(table);
@@ -78,10 +110,19 @@ export class PageIndex {
     if (groups.size === 0) this.points.delete(table);
   }
 
+  /** How many tables and index groups pages are filed under, beside the pages themselves. */
+  get filed(): number {
+    let count = this.open.size + this.ranges.size + this.points.size;
+    for (const groups of this.ranges.values()) count += groups.size;
+    for (const groups of this.points.values()) count += groups.size;
+    return count;
+  }
+
   clear(): void {
     this.entries.clear();
     this.held.clear();
     this.open.clear();
+    this.ranges.clear();
     this.points.clear();
   }
 
@@ -91,8 +132,14 @@ export class PageIndex {
     if (typeof keys === "string") into.add(keys);
     else for (const key of keys ?? []) into.add(key);
     if (doc === undefined) return;
-    for (const [key, window] of this.open.get(table) ?? []) {
-      if (window === undefined || !window.misses(doc)) into.add(key);
+    for (const key of this.open.get(table) ?? []) into.add(key);
+    for (const group of this.ranges.get(table)?.values() ?? []) {
+      const key = group.window.keyOf(doc);
+      const reached = new Set<string>();
+      if (key === undefined) for (const page of group.ids.keys()) reached.add(page);
+      else group.pages.stab(key, reached);
+      for (const page of reached)
+        if (this.entries.get(page)?.window?.misses(doc) !== true) into.add(page);
     }
     for (const group of this.points.get(table)?.values() ?? []) {
       const head = group.window.head(doc);

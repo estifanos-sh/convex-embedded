@@ -216,6 +216,7 @@ export class ReadCache {
       spec.order,
       spec.pageSize !== undefined && page.docs.length >= spec.pageSize && page.cursor !== null,
       page.docs.at(-1),
+      spec.cursor === undefined ? spec.resumeAfterKey : undefined,
     );
   }
 
