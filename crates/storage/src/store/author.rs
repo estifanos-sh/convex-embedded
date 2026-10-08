@@ -137,28 +137,29 @@ impl Txn<'_> {
     #[inline(never)]
     pub(super) fn capture_initial_merge_wire_ops(
         &self,
-        values: &[InitialMergeValue],
+        values: Vec<InitialMergeValue>,
         commit_seq: i64,
     ) -> Result<Vec<crate::types::MergeWireOp>, StorageError> {
         let mut out = Vec::with_capacity(values.len());
-        for (ordinal, value) in values.iter().enumerate() {
+        for (ordinal, value) in values.into_iter().enumerate() {
             let intent = crate::types::MergeRepositoryIntentKind::Initializer {
-                value: value.value.clone(),
-                plan: value.plan.clone(),
+                value: value.value,
+                plan: value.plan,
             };
+            let effect_id = merge_effect_id_for_intent(
+                commit_seq,
+                ordinal,
+                &FieldAt::new(&value.table, &value.row_id, &value.field),
+                &intent,
+            )?;
             let effect = self
                 .merge_repository_intent_apply(
                     &crate::types::MergeRepositoryIntent {
-                        effect_id: merge_effect_id_for_intent(
-                            commit_seq,
-                            ordinal,
-                            &value.at(),
-                            &intent,
-                        )?,
+                        effect_id,
                         actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
-                        table: value.table.clone(),
-                        row_id: value.row_id.clone(),
-                        field: value.field.clone(),
+                        table: value.table,
+                        row_id: value.row_id,
+                        field: value.field,
                         kind: value.kind,
                         intent,
                         created_time: commit_seq,

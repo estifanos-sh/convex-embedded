@@ -770,9 +770,9 @@ impl Txn<'_> {
             self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
             if !batch.merge_ops.is_empty() {
                 let replica_id = self.replica_id()?;
-                result.merge_ops =
-                    self.capture_initial_merge_wire_ops(&initial_merge, result.commit_seq)?;
                 let offset = initial_merge.len();
+                result.merge_ops =
+                    self.capture_initial_merge_wire_ops(initial_merge, result.commit_seq)?;
                 result.merge_ops.extend(self.capture_merge_wire_ops(
                     batch,
                     replica_id,
@@ -782,7 +782,7 @@ impl Txn<'_> {
                 )?);
             } else if !initial_merge.is_empty() {
                 result.merge_ops =
-                    self.capture_initial_merge_wire_ops(&initial_merge, result.commit_seq)?;
+                    self.capture_initial_merge_wire_ops(initial_merge, result.commit_seq)?;
             }
         }
         if options.is_local() {

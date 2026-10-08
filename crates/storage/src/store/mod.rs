@@ -155,12 +155,6 @@ struct InitialMergeValue {
     plan: Option<String>,
 }
 
-impl InitialMergeValue {
-    fn at(&self) -> FieldAt<'_> {
-        FieldAt::new(&self.table, &self.row_id, &self.field)
-    }
-}
-
 struct DirtyHead {
     row: RowKey,
     change: RowChange,
