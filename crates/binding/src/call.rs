@@ -1185,69 +1185,12 @@ impl RowChange {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct MergeWireOp {
-    pub effect_id: String,
-    pub actor_id: String,
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: MergeFieldKind,
-    pub payload: String,
-    pub hash: String,
-    pub intent: String,
-}
-
-impl MergeWireOp {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.effect_id);
-        out.str(&self.actor_id);
-        out.str(&self.table);
-        out.str(&self.row_id);
-        out.str(&self.field);
-        self.kind.encode(out);
-        out.str(&self.payload);
-        out.str(&self.hash);
-        out.str(&self.intent);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            effect_id: input.str()?,
-            actor_id: input.str()?,
-            table: input.str()?,
-            row_id: input.str()?,
-            field: input.str()?,
-            kind: MergeFieldKind::decode(input)?,
-            payload: input.str()?,
-            hash: input.str()?,
-            intent: input.str()?,
-        })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            effect_id: tc.draw(gs::text().max_size(12)),
-            actor_id: tc.draw(gs::text().max_size(12)),
-            table: tc.draw(gs::text().max_size(12)),
-            row_id: tc.draw(gs::text().max_size(12)),
-            field: tc.draw(gs::text().max_size(12)),
-            kind: MergeFieldKind::draw(tc),
-            payload: tc.draw(gs::text().max_size(12)),
-            hash: tc.draw(gs::text().max_size(12)),
-            intent: tc.draw(gs::text().max_size(12)),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct CommitResult {
     pub changed_tables: Vec<String>,
     pub changes: Vec<RowChange>,
     pub commit_seq: i64,
     pub maintenance: u32,
     pub commit_ts: Option<i64>,
-    pub merge_ops: Vec<MergeWireOp>,
 }
 
 impl CommitResult {
@@ -1263,9 +1206,6 @@ impl CommitResult {
         out.option(self.commit_ts.as_ref(), &mut |out, v0| {
             out.i64(*v0);
         });
-        out.list(&self.merge_ops, &mut |out, v0| {
-            v0.encode(out);
-        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -1275,7 +1215,6 @@ impl CommitResult {
             commit_seq: input.i64()?,
             maintenance: input.u32()?,
             commit_ts: input.option(&mut |input| input.i64())?,
-            merge_ops: input.list(&mut |input| MergeWireOp::decode(input))?,
         })
     }
 
@@ -1291,9 +1230,6 @@ impl CommitResult {
             commit_ts: tc
                 .draw(gs::booleans())
                 .then(|| tc.draw(gs::integers::<i64>())),
-            merge_ops: (0..tc.draw(count()))
-                .map(|_| MergeWireOp::draw(tc))
-                .collect(),
         }
     }
 }
@@ -6773,7 +6709,6 @@ macro_rules! types {
             CommitOptions,
             ChangeOp,
             RowChange,
-            MergeWireOp,
             CommitResult,
             Page,
             Row,

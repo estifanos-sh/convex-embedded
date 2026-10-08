@@ -472,6 +472,50 @@ impl Store {
         .to_string())
     }
 
+    /// Every merge effect the collaborative `fields` of `row_id` hold, oldest first, as JSON
+    /// `[{ effectId, actorId, table, id, field, kind, payload, hash, intentJson, status }]`, the
+    /// payload as hex: the groups a commit authored, as the push queue carries them.
+    #[napi(js_name = "testkitMergeEffects")]
+    pub fn testkit_merge_effects(
+        &self,
+        table: String,
+        row_id: String,
+        fields: Vec<String>,
+    ) -> napi::Result<String> {
+        let store = self.lane.store()?;
+        let mut effects = Vec::new();
+        for field in &fields {
+            let at = storage::FieldAt::new(&table, &row_id, field);
+            let mut after = None;
+            loop {
+                let page = store
+                    .merge()
+                    .effect()
+                    .list_after(&at, after.as_ref(), 256)
+                    .map_err(storage_error)?;
+                for effect in page.entries {
+                    effects.push(serde_json::json!({
+                        "effectId": effect.effect_id,
+                        "actorId": effect.actor_id,
+                        "table": effect.table,
+                        "id": effect.row_id,
+                        "field": effect.field,
+                        "kind": effect.kind.as_wire(),
+                        "payload": merge::bytes::hex(&effect.payload),
+                        "hash": effect.hash,
+                        "intentJson": effect.intent.map(|intent| intent.to_string()),
+                        "status": effect.status.as_wire(),
+                    }));
+                }
+                if page.is_done {
+                    break;
+                }
+                after = page.cursor;
+            }
+        }
+        Ok(serde_json::Value::Array(effects).to_string())
+    }
+
     /// Applies one pulled page carrying a single row and one of its fields, through the store's own
     /// page write: what the driver writes once it has paged a field's history from the deployment.
     /// `page` is JSON `{ table, serverId, row, field, kind, lineage, checkpoint?: { bytes,

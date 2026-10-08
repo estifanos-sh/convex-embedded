@@ -8,7 +8,8 @@ import { Store } from "../../src/storage/store";
 import { EmbeddedClient } from "../../src/runtime/client";
 import type { ConvexEmbeddedClientOptions } from "../../src/node/client";
 import { NativeHost } from "../../src/node/host";
-import type { FieldRef } from "../../src/storage/types";
+import type { FieldRef, WriteBatch } from "../../src/storage/types";
+import { unhex } from "../../src/merge/identity";
 import { type Drawn, FakeBinding } from "./fake/binding";
 
 let cached: ArtifactModule | undefined;
@@ -99,6 +100,7 @@ interface Testkit {
   testkitLand(table: string, rowId: string, field: string, kind: string, update: Uint8Array): void;
   testkitDraft(table: string, rowId: string, field: string, kind: string, plan: string): string;
   testkitPageWrite(page: string): string[];
+  testkitMergeEffects(table: string, rowId: string, fields: string[]): string;
 }
 
 function testkit(store: Store<NativeStore>): Testkit {
@@ -161,4 +163,55 @@ export function pageWrite(store: Store<NativeStore>, page: PulledField): string[
   } catch (error) {
     throw storageError(error);
   }
+}
+
+/** One merge effect a store holds, as its push queue carries it. */
+export interface AuthoredEffect {
+  readonly effectId: string;
+  readonly actorId: string;
+  readonly table: string;
+  readonly id: string;
+  readonly field: string;
+  readonly kind: Kind;
+  readonly payload: Uint8Array;
+  readonly hash: string;
+  readonly intentJson: string | null;
+  readonly status: string;
+}
+
+/**
+ * The effects this store authored on the collaborative fields `batch` wrote, past those `seen`
+ * holds, which it extends: the groups a commit authored. Needs the testkit artifact.
+ */
+export function authored(
+  store: Store<NativeStore>,
+  batch: WriteBatch,
+  seen: Set<string>,
+): AuthoredEffect[] {
+  const fields = new Map<string, { table: string; id: string; fields: Set<string> }>();
+  for (const op of [...(batch.mergeOps ?? []), ...(batch.mergeSeeds ?? [])]) {
+    const key = `${op.table}\u0000${op.id}`;
+    const row = fields.get(key) ?? { table: op.table, id: op.id, fields: new Set<string>() };
+    row.fields.add(op.field);
+    fields.set(key, row);
+  }
+  const effects: AuthoredEffect[] = [];
+  for (const row of fields.values()) {
+    let listed: string;
+    try {
+      listed = testkit(store).testkitMergeEffects(row.table, row.id, [...row.fields]);
+    } catch (error) {
+      throw storageError(error);
+    }
+    const parsed: Array<
+      Omit<AuthoredEffect, "actorId" | "payload"> & { actorId: string | null; payload: string }
+    > = JSON.parse(listed);
+    for (const effect of parsed) {
+      // A pulled effect names no author: only this store's own writes authored one.
+      if (effect.actorId === null || seen.has(effect.effectId)) continue;
+      seen.add(effect.effectId);
+      effects.push({ ...effect, actorId: effect.actorId, payload: unhex(effect.payload) });
+    }
+  }
+  return effects;
 }

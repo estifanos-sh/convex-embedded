@@ -6,17 +6,16 @@ import * as gs from "@hegeldev/hegel/generators";
 import { v, type Infer } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
-import { unbase64 } from "../../src/lib/base64";
 import { hex } from "../../src/merge/identity";
 import { extractColEntries } from "../../src/runtime/doc";
 import { LocalRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { defineEmbedded } from "../../src/server/define";
-import type { CommitMergeWireOp, CommitResult } from "../../src/storage/types";
+
 import { child, component as componentApi, protocol } from "../testkit/component";
 import { settings } from "../testkit/merge/history";
-import { nativeModule, openNativeStore } from "../testkit/native";
+import { authored, nativeModule, openNativeStore, type AuthoredEffect } from "../testkit/native";
 import { nextUpdate, temporaryPath } from "../testkit/runtime";
 import { at, text } from "../testkit/value";
 
@@ -128,12 +127,13 @@ type Device = Awaited<ReturnType<typeof open>>;
 async function open(file: string) {
   const store = await openNativeStore(nativeModule().Store, file);
   await store.setup(layout);
-  const commits: CommitResult[] = [];
+  const commits: Array<{ mergeOps: AuthoredEffect[] }> = [];
   const pushes: Array<Record<string, unknown>> = [];
+  const seen = new Set<string>();
   const committing = store.commit.bind(store);
   store.commit = async (batch, options) => {
     const result = await committing(batch, options);
-    commits.push(result);
+    commits.push({ mergeOps: authored(store, batch, seen) });
     if (options?.source === "local" && options.mutation === "push")
       pushes.push(JSON.parse(options.push.json));
     return result;
@@ -194,8 +194,8 @@ async function list({ runner, store }: Device, rowId: string, refusal: Refusal):
   runner.invalidate(["__e_revisions"], "remote");
 }
 
-const groupsOf = (ops: readonly CommitMergeWireOp[]) =>
-  ops.map((op) => ({ field: op.field, kind: op.kind, bytes: unbase64(op.payload).slice().buffer }));
+const groupsOf = (ops: readonly AuthoredEffect[]) =>
+  ops.map((op) => ({ field: op.field, kind: op.kind, bytes: op.payload.slice().buffer }));
 
 /** A drawn write: inserts anchored at the start, after a scalar the base holds, or after one of
  * its own earlier inserts, and retractions of base scalars. */
@@ -356,9 +356,9 @@ describe("a refused write is kept on its device and restored as a new write", ()
           rowId: hosted,
           field: op.field,
           kind: op.kind,
-          payload: unbase64(op.payload).buffer,
+          payload: op.payload.slice().buffer,
           hash: op.hash,
-          intent: JSON.parse(op.intentJson),
+          intent: JSON.parse(op.intentJson ?? "null"),
         }));
         expect(effects.map((effect) => effect.field).toSorted()).toEqual(
           groups.map((group) => group.field).toSorted(),

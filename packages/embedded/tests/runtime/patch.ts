@@ -7,7 +7,6 @@ import { expect, test } from "vitest";
 import { FieldEngine, groupId } from "../../src/component/merge/engine";
 import { unhex } from "../../src/merge/identity";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { base64, unbase64 } from "../../src/lib/base64";
 import { canonicalJson } from "../../src/lib/hash";
 import { documentShape } from "../../src/schema/shape";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
@@ -16,10 +15,10 @@ import { LocalRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { defineEmbedded } from "../../src/server/define";
-import type { CommitMergeWireOp, CommitResult } from "../../src/storage/types";
+import type { CommitResult } from "../../src/storage/types";
 import { child, component as componentApi, path, protocol } from "../testkit/component";
 import { settings } from "../testkit/merge/history";
-import { nativeModule, openNativeStore } from "../testkit/native";
+import { authored, nativeModule, openNativeStore, type AuthoredEffect } from "../testkit/native";
 import * as fn from "../testkit/registered";
 import { temporaryPath } from "../testkit/runtime";
 import { first, forged, text } from "../testkit/value";
@@ -199,11 +198,12 @@ async function device(name: string) {
   const store = await openNativeStore(nativeModule().Store, temporaryPath(name));
   const layout = schema.analysis.storeSchema;
   await store.setup(layout);
-  const commits: CommitResult[] = [];
+  const commits: Array<CommitResult & { mergeOps: AuthoredEffect[] }> = [];
+  const seen = new Set<string>();
   const committing = store.commit.bind(store);
   store.commit = async (batch, options) => {
     const result = await committing(batch, options);
-    commits.push(result);
+    commits.push({ ...result, mergeOps: authored(store, batch, seen) });
     return result;
   };
   const runner = new LocalRunner({ docs }, store, layout);
@@ -217,14 +217,14 @@ async function device(name: string) {
 class History {
   readonly #updates = new Map<string, ArrayBuffer[]>();
 
-  constructor(ops: readonly CommitMergeWireOp[]) {
+  constructor(ops: readonly AuthoredEffect[]) {
     this.add(ops);
   }
 
-  add(ops: readonly CommitMergeWireOp[]): void {
+  add(ops: readonly AuthoredEffect[]): void {
     for (const op of ops) {
       const updates = this.#updates.get(op.field) ?? [];
-      updates.push(unbase64(op.payload).slice().buffer);
+      updates.push(op.payload.slice().buffer);
       this.#updates.set(op.field, updates);
     }
   }
@@ -339,7 +339,7 @@ const held = (history: History): Record<string, unknown> => {
   return { ...ROW, ...Object.fromEntries(copies) };
 };
 
-const effects = (ops: readonly CommitMergeWireOp[]): Effect[] =>
+const effects = (ops: readonly AuthoredEffect[]): Effect[] =>
   ops.map((op) => ({
     effectId: op.effectId,
     actorId: op.actorId,
@@ -347,9 +347,9 @@ const effects = (ops: readonly CommitMergeWireOp[]): Effect[] =>
     rowId: HOSTED,
     field: op.field,
     kind: op.kind,
-    payload: unbase64(op.payload).slice().buffer,
+    payload: op.payload.slice().buffer,
     hash: op.hash,
-    intent: JSON.parse(op.intentJson),
+    intent: JSON.parse(op.intentJson ?? "null"),
   }));
 
 /** The deployment's run of a replayed mutation: its commit's carried effects, or its refusal. */
@@ -509,7 +509,7 @@ test("drawn patches: the device reads what it wrote, authors one group per chang
         history,
       );
       expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual(
-        ops.map((op) => unbase64(op.payload)),
+        ops.map((op) => op.payload),
       );
       history.add(ops);
       Object.assign(held, values);
@@ -542,7 +542,7 @@ test("a read-then-write replays against the cut its group was authored from, and
         body,
       );
       expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual(
-        ops.map((op) => unbase64(op.payload)),
+        ops.map((op) => op.payload),
       );
       history.add(ops);
     }
@@ -609,7 +609,7 @@ test("a replay racing a concurrent group reads the cut its own group was authore
     const ops = commits.flatMap((result) => result.mergeOps ?? []);
     const [op] = ops;
     if (op === undefined) return;
-    const own = Frame.decode(unbase64(op.payload));
+    const own = Frame.decode(op.payload);
     // Another writer's group authored from the same cut: concurrent with the device's.
     const rival = new Frame(
       {
@@ -620,16 +620,14 @@ test("a replay racing a concurrent group reads the cut its own group was authore
       },
       [{ type: "textInsert", address: null, after: null, text: new TextEncoder().encode("Z") }],
     );
-    history.add([{ ...op, payload: base64(rival.bytes) }]);
+    history.add([{ ...op, payload: rival.bytes }]);
     const replayed = await replay(
       docs.write,
       { id: HOSTED, values: { body }, fail: false },
       effects(ops),
       history,
     );
-    expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual([
-      unbase64(op.payload),
-    ]);
+    expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual([op.payload]);
     history.add(ops);
     const [merged] = history.current({
       rows: [{ table: "docs", rowId: HOSTED, fields: ["body"] }],
@@ -810,7 +808,7 @@ test("drawn document patches: nested texts, lists, trees, counts and sets land a
       expect(ops.length).toBeLessThanOrEqual(1);
       const replayed = await replay(docs.plan, { id: HOSTED, plan }, effects(ops), history);
       expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual(
-        ops.map((op) => unbase64(op.payload)),
+        ops.map((op) => op.payload),
       );
       history.add(ops);
       const row = forged<{ plan: Plan }>(await runner.query("docs:get", { id }));
@@ -881,7 +879,7 @@ test("a rich text field's patches land as written and replay byte for byte", asy
       const ops = commits.slice(before).flatMap((result) => result.mergeOps ?? []);
       const replayed = await replay(docs.rich, { id: HOSTED, content }, effects(ops), history);
       expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual(
-        ops.map((op) => unbase64(op.payload)),
+        ops.map((op) => op.payload),
       );
       history.add(ops);
       held = forged<{ content: Rich }>(await runner.query("docs:get", { id })).content;
@@ -947,7 +945,7 @@ test("every Convex value round-trips through a document, a set, a list and a cel
       const ops = commits.slice(before).flatMap((result) => result.mergeOps ?? []);
       const replayed = await replay(docs.values, { id: HOSTED, ...written }, effects(ops), history);
       expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual(
-        ops.map((op) => unbase64(op.payload)),
+        ops.map((op) => op.payload),
       );
       history.add(ops);
       const row = forged<{
@@ -999,7 +997,7 @@ test("a row inserted with a document of every nested kind seeds it whole, alike 
     const [seed] = seeds;
     if (seed === undefined) throw new Error("an inserted document authored no seed");
     expect(seeds).toHaveLength(1);
-    const payload = unbase64(seed.payload);
+    const payload = seed.payload;
     const frame = Frame.decode(payload);
     const engine = new FieldEngine(frame.lineage);
     const shape = documentShape(
@@ -1023,7 +1021,7 @@ test("a row inserted with a document of every nested kind seeds it whole, alike 
     const carried = commits
       .slice(before)
       .flatMap((result) => result.mergeOps ?? [])
-      .map((op) => ({ ...first(effects([op])), rowId: op.rowId }));
+      .map((op) => ({ ...first(effects([op])), rowId: op.id }));
     const replayed = await replay(docs.insertPlan, { plan, after }, carried, new History([]));
     const [hosted] = replayed.filter((effect) => effect.field === "plan");
     if (hosted === undefined) throw new Error("the replay committed no seed");
@@ -1053,7 +1051,7 @@ test("a document holding a plain value larger than a read page is written, writt
       const ops = commits.slice(before).flatMap((result) => result.mergeOps ?? []);
       const replayed = await replay(docs.values, { id: HOSTED, ...written }, effects(ops), history);
       expect(replayed.map((effect) => new Uint8Array(effect.payload))).toEqual(
-        ops.map((op) => unbase64(op.payload)),
+        ops.map((op) => op.payload),
       );
       history.add(ops);
       const row = forged<{ outline: unknown; plan: { values?: unknown[]; cell?: unknown } }>(

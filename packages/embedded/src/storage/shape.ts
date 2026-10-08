@@ -310,7 +310,6 @@ export function decodeCommit(result: Call.CommitResult): CommitResult {
     }),
     commitSeq: result.commitSeq,
     ...(result.commitTs === undefined ? {} : { commitTs: result.commitTs }),
-    mergeOps: result.mergeOps.map(({ intent, ...op }) => ({ ...op, intentJson: intent })),
   };
 }
 

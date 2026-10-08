@@ -11,7 +11,7 @@ import { e } from "../../src/schema/values";
 import { defineEmbedded } from "../../src/server/define";
 import { child, component as componentApi, protocol } from "../testkit/component";
 import { settings } from "../testkit/merge/history";
-import { nativeModule, openNativeStore } from "../testkit/native";
+import { authored, nativeModule, openNativeStore, type AuthoredEffect } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 import { forged, text } from "../testkit/value";
 
@@ -255,11 +255,12 @@ type Card = { title: string; body: string; votes: number };
 async function device(name: string) {
   const store = await openNativeStore(nativeModule().Store, temporaryPath(name));
   await store.setup(schema.runtime);
-  const commits: CommitResult[] = [];
+  const commits: Array<CommitResult & { mergeOps: AuthoredEffect[] }> = [];
+  const seen = new Set<string>();
   const committing = store.commit.bind(store);
   store.commit = async (batch, options) => {
     const result = await committing(batch, options);
-    commits.push(result);
+    commits.push({ ...result, mergeOps: authored(store, batch, seen) });
     return result;
   };
   const runner = new LocalRunner(

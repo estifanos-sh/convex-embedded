@@ -29,7 +29,6 @@ import type {
   CommitOptions,
   ChangeOp,
   RowChange,
-  MergeWireOp,
   CommitResult,
   Page,
   Row,
@@ -430,42 +429,17 @@ export function drawRowChange(tc: TestCase): RowChange {
   if ($row !== undefined) result.row = $row;
   return result;
 }
-export function drawMergeWireOp(tc: TestCase): MergeWireOp {
-  const $effectId = tc.draw(TEXT);
-  const $actorId = tc.draw(TEXT);
-  const $table = tc.draw(TEXT);
-  const $rowId = tc.draw(TEXT);
-  const $field = tc.draw(TEXT);
-  const $kind = drawMergeFieldKind(tc);
-  const $payload = tc.draw(TEXT);
-  const $hash = tc.draw(TEXT);
-  const $intent = tc.draw(TEXT);
-  const result: MergeWireOp = {
-    effectId: $effectId,
-    actorId: $actorId,
-    table: $table,
-    rowId: $rowId,
-    field: $field,
-    kind: $kind,
-    payload: $payload,
-    hash: $hash,
-    intent: $intent,
-  };
-  return result;
-}
 export function drawCommitResult(tc: TestCase): CommitResult {
   const $changedTables = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
   const $changes = Array.from({ length: tc.draw(COUNT) }, () => drawRowChange(tc));
   const $commitSeq = tc.draw(SAFE);
   const $maintenance = tc.draw(U32);
   const $commitTs = tc.draw(gs.booleans()) ? tc.draw(I64) : undefined;
-  const $mergeOps = Array.from({ length: tc.draw(COUNT) }, () => drawMergeWireOp(tc));
   const result: CommitResult = {
     changedTables: $changedTables,
     changes: $changes,
     commitSeq: $commitSeq,
     maintenance: $maintenance,
-    mergeOps: $mergeOps,
   };
   if ($commitTs !== undefined) result.commitTs = $commitTs;
   return result;
@@ -1344,7 +1318,6 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   CommitOptions: drawCommitOptions,
   ChangeOp: drawChangeOp,
   RowChange: drawRowChange,
-  MergeWireOp: drawMergeWireOp,
   CommitResult: drawCommitResult,
   Page: drawPage,
   Row: drawRow,

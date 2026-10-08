@@ -6,17 +6,15 @@ import { expect, test } from "vitest";
 
 import { FieldEngine } from "../../src/component/merge/engine";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { unbase64 } from "../../src/lib/base64";
 import { Frame } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import { LocalRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { defineEmbedded } from "../../src/server/define";
-import type { CommitMergeWireOp, CommitResult } from "../../src/storage/types";
 import { child, component as componentApi, path, protocol } from "../testkit/component";
 import { settings } from "../testkit/merge/history";
-import { nativeModule, openNativeStore } from "../testkit/native";
+import { authored, nativeModule, openNativeStore, type AuthoredEffect } from "../testkit/native";
 import * as fn from "../testkit/registered";
 import { temporaryPath } from "../testkit/runtime";
 import { forged, text } from "../testkit/value";
@@ -136,7 +134,7 @@ class Deployment {
 
   /** Runs `boards.fill` as its replay: the carried group, the replica's inserts, the commit. */
   async replay(
-    carried: readonly CommitMergeWireOp[],
+    carried: readonly AuthoredEffect[],
     names: readonly string[],
     localIds: readonly string[],
   ) {
@@ -260,9 +258,9 @@ class Deployment {
           rowId: "boards:1",
           field: op.field,
           kind: op.kind,
-          payload: unbase64(op.payload).slice().buffer,
+          payload: op.payload.slice().buffer,
           hash: op.hash,
-          intent: JSON.parse(op.intentJson),
+          intent: JSON.parse(op.intentJson ?? "null"),
         })),
         revisionCheckpoints: [],
         afterImages: [],
@@ -279,11 +277,12 @@ test("ids an offline mutation writes into a collaborative value are lineage ids 
     run += 1;
     const store = await openNativeStore(nativeModule().Store, temporaryPath(`lineage_${run}`));
     await store.setup(schema.analysis.storeSchema);
-    const commits: CommitResult[] = [];
+    const commits: Array<{ mergeOps: AuthoredEffect[] }> = [];
+    const seen = new Set<string>();
     const committing = store.commit.bind(store);
     store.commit = async (batch, options) => {
       const result = await committing(batch, options);
-      commits.push(result);
+      commits.push({ mergeOps: authored(store, batch, seen) });
       return result;
     };
     const runner = new LocalRunner({ boards }, store, schema.analysis.storeSchema);
@@ -291,7 +290,7 @@ test("ids an offline mutation writes into a collaborative value are lineage ids 
       const deployment = new Deployment();
       const board = text(await runner.mutation("boards:create", {}));
       for (const op of commits.flatMap((result) => result.mergeOps ?? []))
-        deployment.updates.push(unbase64(op.payload).slice().buffer);
+        deployment.updates.push(op.payload.slice().buffer);
       const names = tc.draw(
         gs.arrays(
           gs.text({ alphabet: "abcdefgh", minSize: 1, maxSize: 4 }).map((name) => `n${name}`),
@@ -316,9 +315,7 @@ test("ids an offline mutation writes into a collaborative value are lineage ids 
       // The deployment's replay admits the device's bytes as they are.
       const localIds = device.list ?? [];
       const committed = await deployment.replay(ops, names, localIds);
-      expect(committed.map((bytes) => new Uint8Array(bytes))).toEqual(
-        ops.map((op) => unbase64(op.payload)),
-      );
+      expect(committed.map((bytes) => new Uint8Array(bytes))).toEqual(ops.map((op) => op.payload));
 
       // The deployment renders the same value through its ids: each names the row it inserted.
       const held = deployment.value();
@@ -352,11 +349,12 @@ test("a row the deployment created is named by its hosted id in a group, and by 
       temporaryPath(`lineage_hosted_${run}`),
     );
     await store.setup(schema.analysis.storeSchema);
-    const commits: CommitResult[] = [];
+    const commits: Array<{ mergeOps: AuthoredEffect[] }> = [];
+    const seen = new Set<string>();
     const committing = store.commit.bind(store);
     store.commit = async (batch, options) => {
       const result = await committing(batch, options);
-      commits.push(result);
+      commits.push({ mergeOps: authored(store, batch, seen) });
       return result;
     };
     const runner = new LocalRunner({ boards }, store, schema.analysis.storeSchema);
@@ -390,9 +388,9 @@ test("a row the deployment created is named by its hosted id in a group, and by 
       // The group names the row by its hosted id ...
       const first = updates[0];
       if (first === undefined) throw new Error("the board's field holds no group");
-      const frame = Frame.decode(unbase64(first.payload));
+      const frame = Frame.decode(first.payload);
       const engine = new FieldEngine(frame.lineage);
-      for (const op of updates) engine.import(unbase64(op.payload).slice().buffer, "doc");
+      for (const op of updates) engine.import(op.payload.slice().buffer, "doc");
       expect(forged<Board>(engine.materialize("doc", undefined)).list).toEqual([hostedId]);
       // ... and the device renders it as the id it holds the row under, which resolves.
       const device = forged<{ doc: Board }>(await runner.query("boards:get", { id: board })).doc;

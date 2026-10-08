@@ -145,24 +145,12 @@ export interface RowChange {
   id: string;
   row?: ConvexValue;
 }
-export interface MergeWireOp {
-  effectId: string;
-  actorId: string;
-  table: string;
-  rowId: string;
-  field: string;
-  kind: MergeFieldKind;
-  payload: string;
-  hash: string;
-  intent: string;
-}
 export interface CommitResult {
   changedTables: string[];
   changes: RowChange[];
   commitSeq: number;
   maintenance: number;
   commitTs?: bigint;
-  mergeOps: MergeWireOp[];
 }
 export interface Page {
   shape: string[];
@@ -1207,40 +1195,6 @@ function readRowChange(input: Reader): RowChange {
   if ($row !== undefined) result.row = $row;
   return result;
 }
-function writeMergeWireOp(out: Writer, value: MergeWireOp): void {
-  out.str(value.effectId);
-  out.str(value.actorId);
-  out.str(value.table);
-  out.str(value.rowId);
-  out.str(value.field);
-  writeMergeFieldKind(out, value.kind);
-  out.str(value.payload);
-  out.str(value.hash);
-  out.str(value.intent);
-}
-function readMergeWireOp(input: Reader): MergeWireOp {
-  const $effectId = input.str();
-  const $actorId = input.str();
-  const $table = input.str();
-  const $rowId = input.str();
-  const $field = input.str();
-  const $kind = readMergeFieldKind(input);
-  const $payload = input.str();
-  const $hash = input.str();
-  const $intent = input.str();
-  const result: MergeWireOp = {
-    effectId: $effectId,
-    actorId: $actorId,
-    table: $table,
-    rowId: $rowId,
-    field: $field,
-    kind: $kind,
-    payload: $payload,
-    hash: $hash,
-    intent: $intent,
-  };
-  return result;
-}
 function writeCommitResult(out: Writer, value: CommitResult): void {
   out.count(value.changedTables.length);
   for (const v0 of value.changedTables) {
@@ -1257,10 +1211,6 @@ function writeCommitResult(out: Writer, value: CommitResult): void {
     out.byte(1);
     out.bigint(value.commitTs);
   }
-  out.count(value.mergeOps.length);
-  for (const v0 of value.mergeOps) {
-    writeMergeWireOp(out, v0);
-  }
 }
 function readCommitResult(input: Reader): CommitResult {
   const $changedTables = input.list(() => input.str());
@@ -1268,13 +1218,11 @@ function readCommitResult(input: Reader): CommitResult {
   const $commitSeq = input.i64();
   const $maintenance = input.u32();
   const $commitTs = input.bool() ? input.bigint() : undefined;
-  const $mergeOps = input.list(() => readMergeWireOp(input));
   const result: CommitResult = {
     changedTables: $changedTables,
     changes: $changes,
     commitSeq: $commitSeq,
     maintenance: $maintenance,
-    mergeOps: $mergeOps,
   };
   if ($commitTs !== undefined) result.commitTs = $commitTs;
   return result;
@@ -4141,7 +4089,6 @@ export interface Types {
   CommitOptions: CommitOptions;
   ChangeOp: ChangeOp;
   RowChange: RowChange;
-  MergeWireOp: MergeWireOp;
   CommitResult: CommitResult;
   Page: Page;
   Row: Row;
@@ -4310,7 +4257,6 @@ const CODECS: Codecs = {
   CommitOptions: [writeCommitOptions, readCommitOptions],
   ChangeOp: [writeChangeOp, readChangeOp],
   RowChange: [writeRowChange, readRowChange],
-  MergeWireOp: [writeMergeWireOp, readMergeWireOp],
   CommitResult: [writeCommitResult, readCommitResult],
   Page: [writePage, readPage],
   Row: [writeRow, readRow],

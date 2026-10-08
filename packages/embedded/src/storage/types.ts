@@ -176,19 +176,6 @@ export interface CommitResult {
   changes: StorageRowChange[];
   commitSeq: number;
   commitTs?: bigint;
-  mergeOps?: CommitMergeWireOp[];
-}
-
-export interface CommitMergeWireOp {
-  effectId: string;
-  actorId: string;
-  table: string;
-  rowId: string;
-  field: string;
-  kind: MergeFieldKind;
-  payload: string;
-  hash: string;
-  intentJson: string;
 }
 
 export type Bound =

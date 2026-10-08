@@ -4,7 +4,6 @@ import type { GenericDataModel } from "convex/server";
 import { v } from "convex/values";
 import { expect, test, vi } from "vitest";
 
-import { unbase64 } from "../../src/lib/base64";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Staged } from "../../src/runtime/transaction";
@@ -15,7 +14,7 @@ import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import { branded } from "../testkit/id";
 import { settings } from "../testkit/merge/history";
-import { land, nativeModule, openNativeStore } from "../testkit/native";
+import { authored, land, nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
 
 vi.setConfig({ testTimeout: 600_000 });
@@ -58,6 +57,8 @@ type Doc = {
 };
 
 class Device {
+  private readonly seen = new Set<string>();
+
   private constructor(readonly store: Store<NativeStore>) {}
 
   static async open(name: string): Promise<Device> {
@@ -92,8 +93,9 @@ class Device {
     const writer = new Writer<GenericDataModel>(this.store, layout, new Ids(), staged);
     await writer.patch("docs", row, { doc: Value.check(next) });
     await writer.settle();
-    const committed = await this.store.commit(staged.batch());
-    return (committed.mergeOps ?? []).map((op) => unbase64(op.payload));
+    const batch = staged.batch();
+    await this.store.commit(batch);
+    return authored(this.store, batch, this.seen).map((op) => op.payload);
   }
 
   /**

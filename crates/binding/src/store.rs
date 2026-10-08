@@ -1,7 +1,6 @@
 //! The store answering the call table: each operation's arguments converted to the storage
 //! view's own values and its answer back to the declared type.
 
-use base64::Engine as _;
 use storage::{EmbeddedStore, FieldAt, StorageError};
 
 use crate::Value;
@@ -457,21 +456,6 @@ impl CommitResult {
             commit_seq: result.commit_seq,
             maintenance: frames(result.maintenance),
             commit_ts: result.commit_ts,
-            merge_ops: result
-                .merge_ops
-                .into_iter()
-                .map(|op| crate::MergeWireOp {
-                    effect_id: op.effect_id,
-                    actor_id: op.actor_id,
-                    table: op.table,
-                    row_id: op.row_id,
-                    field: op.field,
-                    kind: named(op.kind),
-                    payload: base64::engine::general_purpose::STANDARD.encode(&op.payload),
-                    hash: op.hash,
-                    intent: op.intent.to_string(),
-                })
-                .collect(),
         })
     }
 }

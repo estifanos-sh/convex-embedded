@@ -156,19 +156,6 @@ export const BINDING_DECLARATION = {
     },
     ChangeOp: { values: ["write", "delete"] },
     RowChange: { fields: { op: "ChangeOp", table: "str", id: "str", row: "value?" } },
-    MergeWireOp: {
-      fields: {
-        effectId: "str",
-        actorId: "str",
-        table: "str",
-        rowId: "str",
-        field: "str",
-        kind: "MergeFieldKind",
-        payload: "str",
-        hash: "str",
-        intent: "json",
-      },
-    },
     CommitResult: {
       fields: {
         changedTables: "str[]",
@@ -176,7 +163,6 @@ export const BINDING_DECLARATION = {
         commitSeq: "i64",
         maintenance: "u32",
         commitTs: "bigint?",
-        mergeOps: "MergeWireOp[]",
       },
     },
     Page: {
