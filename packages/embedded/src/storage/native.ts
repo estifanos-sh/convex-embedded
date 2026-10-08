@@ -29,6 +29,7 @@ import {
   encodeOptions,
   encodeOriginPage,
   encodeSchema,
+  encodeScope,
   encodeSearchSpec,
   encodeSpec,
 } from "./shape";
@@ -299,7 +300,7 @@ export class NativeStore implements StoreBinding {
       },
       pull: async (localProgress) => decodeTick(await remote.pull(localProgress)),
       identity: async () => decodeJson(await remote.identity()),
-      scope: { write: async (scope) => remote.scopeWrite(JSON.stringify(scope)) },
+      scope: { write: async (scope) => remote.scopeWrite(encodeScope(scope)) },
     };
     this.leader = { fence: native.fence() };
   }

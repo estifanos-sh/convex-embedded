@@ -6,6 +6,7 @@ import {
   type NativeRemote,
   type NativeMaintenance,
   type RemoteOptions,
+  type Scope,
   type Transport,
 } from "../storage/call";
 import type { Host } from "../storage/host";
@@ -133,7 +134,7 @@ class ExpoRemote implements NativeRemote {
     return this.inner.identity();
   }
 
-  scopeWrite(scope: string) {
+  scopeWrite(scope: Scope) {
     this.failed();
     return this.inner.scopeWrite(scope);
   }

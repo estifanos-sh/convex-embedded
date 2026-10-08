@@ -12,7 +12,6 @@ use crate::channel::{self, Receiver, Sender};
 
 use crate::{
     config::RemoteConfig,
-    fields::Fields,
     store::{RemoteClock, RemoteStore},
     transport::{RemoteTransport, TransportEvent},
     upload::RemoteUploader,
@@ -118,50 +117,6 @@ pub struct RemoteCursor {
 pub struct RemoteScope {
     pub hold: Vec<RemoteSubscription>,
     pub release: Vec<RemoteSubscription>,
-}
-
-impl RemoteScope {
-    pub fn decode(json: &str) -> RemoteResult<Self> {
-        Self::fields(json).map_err(|error| match error {
-            RemoteError::Protocol(message) => {
-                RemoteError::Command(format!("scope was not a scope: {message}"))
-            }
-            other => other,
-        })
-    }
-
-    fn fields(json: &str) -> RemoteResult<Self> {
-        let mut scope = Fields::open(Fields::parse(json, "scope")?, "scope")?;
-        Ok(Self {
-            hold: Self::subscriptions(scope.array("hold")?)?,
-            release: Self::subscriptions(scope.array("release")?)?,
-        })
-    }
-
-    fn subscriptions(values: Vec<serde_json::Value>) -> RemoteResult<Vec<RemoteSubscription>> {
-        values
-            .into_iter()
-            .map(|value| {
-                let mut fields = Fields::open(value, "subscription")?;
-                Ok(RemoteSubscription {
-                    pull_fn: fields.string("fn")?,
-                    pull_args: fields.required("args")?,
-                    result_cache_key: fields.string("resultCacheKey")?,
-                    cursor: fields
-                        .optional("cursor")
-                        .map(|cursor| {
-                            let mut cursor = Fields::open(cursor, "cursor")?;
-                            Ok::<_, RemoteError>(RemoteCursor {
-                                path: cursor.string("path")?,
-                                boundary: cursor.required("boundary")?,
-                            })
-                        })
-                        .transpose()?,
-                    end: fields.optional("end"),
-                })
-            })
-            .collect()
-    }
 }
 
 fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<String> {

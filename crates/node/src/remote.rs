@@ -145,11 +145,11 @@ impl binding::Remote for Lane {
 
     fn remote_scope_write(
         &self,
-        scope: String,
+        scope: binding::Scope,
     ) -> impl Future<Output = Result<(), Failure>> + Send {
         let remote = self.resident();
         async move {
-            let scope = RemoteScope::decode(&scope)?;
+            let scope = RemoteScope::try_from(scope)?;
             Ok(remote?.scope_write(scope).await?)
         }
     }

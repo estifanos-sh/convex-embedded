@@ -184,11 +184,11 @@ impl binding::Remote for Web {
 
     fn remote_scope_write(
         &self,
-        scope: String,
+        scope: binding::Scope,
     ) -> impl Future<Output = Result<(), Failure>> + Send {
         let handle = self.resident().map(|remote| remote.handle());
         async move {
-            let scope = RemoteScope::decode(&scope)?;
+            let scope = RemoteScope::try_from(scope)?;
             Ok(handle??.queue_scope_write(scope)?)
         }
     }

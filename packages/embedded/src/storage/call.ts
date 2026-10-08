@@ -419,6 +419,21 @@ export interface ChangedRow {
   id: string;
   fields: string[];
 }
+export interface Cursor {
+  path: string;
+  boundary: string;
+}
+export interface Subscription {
+  fn: string;
+  args: string;
+  resultCacheKey: string;
+  cursor?: Cursor;
+  end?: string;
+}
+export interface Scope {
+  hold: Subscription[];
+  release: Subscription[];
+}
 export interface QueryRefusal {
   resultCacheKey: string;
   message?: string;
@@ -2620,6 +2635,58 @@ function readChangedRow(input: Reader): ChangedRow {
   const result: ChangedRow = { table: $table, id: $id, fields: $fields };
   return result;
 }
+function writeCursor(out: Writer, value: Cursor): void {
+  out.str(value.path);
+  out.str(value.boundary);
+}
+function readCursor(input: Reader): Cursor {
+  const $path = input.str();
+  const $boundary = input.str();
+  const result: Cursor = { path: $path, boundary: $boundary };
+  return result;
+}
+function writeSubscription(out: Writer, value: Subscription): void {
+  out.str(value.fn);
+  out.str(value.args);
+  out.str(value.resultCacheKey);
+  if (value.cursor === undefined || value.cursor === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeCursor(out, value.cursor);
+  }
+  if (value.end === undefined || value.end === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(value.end);
+  }
+}
+function readSubscription(input: Reader): Subscription {
+  const $fn = input.str();
+  const $args = input.str();
+  const $resultCacheKey = input.str();
+  const $cursor = input.bool() ? readCursor(input) : undefined;
+  const $end = input.bool() ? input.str() : undefined;
+  const result: Subscription = { fn: $fn, args: $args, resultCacheKey: $resultCacheKey };
+  if ($cursor !== undefined) result.cursor = $cursor;
+  if ($end !== undefined) result.end = $end;
+  return result;
+}
+function writeScope(out: Writer, value: Scope): void {
+  out.count(value.hold.length);
+  for (const v0 of value.hold) {
+    writeSubscription(out, v0);
+  }
+  out.count(value.release.length);
+  for (const v0 of value.release) {
+    writeSubscription(out, v0);
+  }
+}
+function readScope(input: Reader): Scope {
+  const $hold = input.list(() => readSubscription(input));
+  const $release = input.list(() => readSubscription(input));
+  const result: Scope = { hold: $hold, release: $release };
+  return result;
+}
 function writeQueryRefusal(out: Writer, value: QueryRefusal): void {
   out.str(value.resultCacheKey);
   if (value.message === undefined || value.message === null) out.byte(0);
@@ -3228,9 +3295,9 @@ function requestRemotePull(out: Writer, localProgress: boolean): void {
 function requestRemoteIdentity(out: Writer): void {
   out.u32(61);
 }
-function requestRemoteScopeWrite(out: Writer, scope: string): void {
+function requestRemoteScopeWrite(out: Writer, scope: Scope): void {
   out.u32(62);
-  out.str(scope);
+  writeScope(out, scope);
 }
 function requestRemoteNext(out: Writer): void {
   out.u32(63);
@@ -3806,7 +3873,7 @@ export interface NativeRemote {
   close(): Promise<void>;
   pull(localProgress: boolean): Promise<Tick>;
   identity(): Promise<string>;
-  scopeWrite(scope: string): Promise<void>;
+  scopeWrite(scope: Scope): Promise<void>;
   next(): Promise<HostRequest[]>;
   answer(id: number, reply: Uint8Array): Promise<void>;
   frame(message: string): Promise<boolean>;
@@ -3836,7 +3903,7 @@ class RemoteCalls implements NativeRemote {
     requestRemoteIdentity(out);
     return Reader.reply(await this.transport.call(out.finish()), (input) => input.str());
   }
-  async scopeWrite(scope: string): Promise<void> {
+  async scopeWrite(scope: Scope): Promise<void> {
     const out = new Writer();
     requestRemoteScopeWrite(out, scope);
     return Reader.reply(await this.transport.call(out.finish()), () => undefined);
@@ -4140,6 +4207,9 @@ export interface Types {
   RemoteOptions: RemoteOptions;
   Reroot: Reroot;
   ChangedRow: ChangedRow;
+  Cursor: Cursor;
+  Subscription: Subscription;
+  Scope: Scope;
   QueryRefusal: QueryRefusal;
   Cause: Cause;
   Outcome: Outcome;
@@ -4213,7 +4283,7 @@ export interface Operations {
   "remote.close": [];
   "remote.pull": [localProgress: boolean];
   "remote.identity": [];
-  "remote.scopeWrite": [scope: string];
+  "remote.scopeWrite": [scope: Scope];
   "remote.next": [];
   "remote.answer": [id: number, reply: Uint8Array];
   "remote.frame": [message: string];
@@ -4308,6 +4378,9 @@ const CODECS: Codecs = {
   RemoteOptions: [writeRemoteOptions, readRemoteOptions],
   Reroot: [writeReroot, readReroot],
   ChangedRow: [writeChangedRow, readChangedRow],
+  Cursor: [writeCursor, readCursor],
+  Subscription: [writeSubscription, readSubscription],
+  Scope: [writeScope, readScope],
   QueryRefusal: [writeQueryRefusal, readQueryRefusal],
   Cause: [writeCause, readCause],
   Outcome: [writeOutcome, readOutcome],

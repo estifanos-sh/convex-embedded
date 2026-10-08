@@ -41,9 +41,9 @@ impl binding::Remote for StoreHost {
 
     fn remote_scope_write(
         &self,
-        scope: String,
+        scope: binding::Scope,
     ) -> impl Future<Output = Result<(), Failure>> + Send {
-        std::future::ready(self.remote().and_then(|remote| remote.scope_write(&scope)))
+        std::future::ready(self.remote().and_then(|remote| remote.scope_write(scope)))
     }
 
     fn remote_next(

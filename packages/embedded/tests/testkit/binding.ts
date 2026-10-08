@@ -80,6 +80,9 @@ import type {
   RemoteOptions,
   Reroot,
   ChangedRow,
+  Cursor,
+  Subscription,
+  Scope,
   QueryRefusal,
   Cause,
   Outcome,
@@ -1141,6 +1144,29 @@ export function drawChangedRow(tc: TestCase): ChangedRow {
   const result: ChangedRow = { table: $table, id: $id, fields: $fields };
   return result;
 }
+export function drawCursor(tc: TestCase): Cursor {
+  const $path = tc.draw(TEXT);
+  const $boundary = tc.draw(TEXT);
+  const result: Cursor = { path: $path, boundary: $boundary };
+  return result;
+}
+export function drawSubscription(tc: TestCase): Subscription {
+  const $fn = tc.draw(TEXT);
+  const $args = tc.draw(TEXT);
+  const $resultCacheKey = tc.draw(TEXT);
+  const $cursor = tc.draw(gs.booleans()) ? drawCursor(tc) : undefined;
+  const $end = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
+  const result: Subscription = { fn: $fn, args: $args, resultCacheKey: $resultCacheKey };
+  if ($cursor !== undefined) result.cursor = $cursor;
+  if ($end !== undefined) result.end = $end;
+  return result;
+}
+export function drawScope(tc: TestCase): Scope {
+  const $hold = Array.from({ length: tc.draw(COUNT) }, () => drawSubscription(tc));
+  const $release = Array.from({ length: tc.draw(COUNT) }, () => drawSubscription(tc));
+  const result: Scope = { hold: $hold, release: $release };
+  return result;
+}
 export function drawQueryRefusal(tc: TestCase): QueryRefusal {
   const $resultCacheKey = tc.draw(TEXT);
   const $message = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
@@ -1369,6 +1395,9 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   RemoteOptions: drawRemoteOptions,
   Reroot: drawReroot,
   ChangedRow: drawChangedRow,
+  Cursor: drawCursor,
+  Subscription: drawSubscription,
+  Scope: drawScope,
   QueryRefusal: drawQueryRefusal,
   Cause: drawCause,
   Outcome: drawOutcome,
@@ -1465,7 +1494,7 @@ export const OPERATIONS: {
   "remote.close": () => [],
   "remote.pull": (tc) => [tc.draw(gs.booleans())],
   "remote.identity": () => [],
-  "remote.scopeWrite": (tc) => [tc.draw(TEXT)],
+  "remote.scopeWrite": (tc) => [drawScope(tc)],
   "remote.next": () => [],
   "remote.answer": (tc) => [tc.draw(U32), Uint8Array.from(tc.draw(BYTES))],
   "remote.frame": (tc) => [tc.draw(TEXT)],

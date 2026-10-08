@@ -2,9 +2,15 @@
 
 use std::time::Duration;
 
-use remote::{RemoteConfig, RemoteError, RemoteTick, RemoteTiming};
+use remote::{
+    RemoteConfig, RemoteCursor, RemoteError, RemoteScope, RemoteSubscription, RemoteTick,
+    RemoteTiming,
+};
 
-use crate::{ChangedRow, Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick};
+use crate::{
+    ChangedRow, Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Scope, Settlement,
+    Subscription, Tick,
+};
 
 impl From<RemoteError> for Failure {
     #[cold]
@@ -38,6 +44,51 @@ impl TryFrom<RemoteOptions> for RemoteConfig {
         };
         Ok(config)
     }
+}
+
+impl TryFrom<Scope> for RemoteScope {
+    type Error = Failure;
+
+    /// The subscriptions a host took on and let go; each query's arguments, cursor boundary and
+    /// pinned end stay the JSON the deployment reads them as.
+    fn try_from(scope: Scope) -> Result<Self, Failure> {
+        let subscriptions = |subscriptions: Vec<Subscription>| {
+            subscriptions
+                .into_iter()
+                .map(|subscription| {
+                    Ok(RemoteSubscription {
+                        pull_fn: subscription.r#fn,
+                        pull_args: json(&subscription.args)?,
+                        result_cache_key: subscription.result_cache_key,
+                        cursor: subscription
+                            .cursor
+                            .map(|cursor| {
+                                Ok::<_, Failure>(RemoteCursor {
+                                    path: cursor.path,
+                                    boundary: json(&cursor.boundary)?,
+                                })
+                            })
+                            .transpose()?,
+                        end: subscription.end.as_deref().map(json).transpose()?,
+                    })
+                })
+                .collect::<Result<Vec<_>, Failure>>()
+        };
+        Ok(Self {
+            hold: subscriptions(scope.hold)?,
+            release: subscriptions(scope.release)?,
+        })
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unparsed(error: &serde_json::Error) -> Failure {
+    RemoteError::Command(format!("scope was not a scope: {error}")).into()
+}
+
+fn json(text: &str) -> Result<serde_json::Value, Failure> {
+    serde_json::from_str(text).map_err(|error| unparsed(&error))
 }
 
 fn count(value: usize) -> u32 {

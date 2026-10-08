@@ -197,8 +197,8 @@ impl RemoteHost {
         Ok(block_on(self.resident.identity())?)
     }
 
-    pub(crate) fn scope_write(&self, json: &str) -> Result<(), Failure> {
-        let scope = RemoteScope::decode(json)?;
+    pub(crate) fn scope_write(&self, scope: binding::Scope) -> Result<(), Failure> {
+        let scope = RemoteScope::try_from(scope)?;
         Ok(block_on(self.resident.scope_write(scope))?)
     }
 

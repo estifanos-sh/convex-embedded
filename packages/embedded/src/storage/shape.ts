@@ -22,6 +22,8 @@ import type {
   MergeOp,
   ReadSpec,
   RemoteMutationSettlement,
+  RemoteScope,
+  RemoteSubscription,
   RemoteTick,
   SearchPage,
   SearchSpec,
@@ -446,6 +448,20 @@ function settlement(value: Call.Settlement): RemoteMutationSettlement {
   if (code === undefined)
     throw new EmbeddedInvariantError(`storage settlement has an unknown code ${value.code}`);
   return { ...caused, outcome: "rejected", code };
+}
+
+/** The subscriptions a scope moves; each query's arguments, boundary and end stay JSON text. */
+export function encodeScope(scope: RemoteScope): Call.Scope {
+  const subscription = (held: RemoteSubscription): Call.Subscription => ({
+    fn: held.fn,
+    args: JSON.stringify(held.args),
+    resultCacheKey: held.resultCacheKey,
+    ...(held.cursor === undefined
+      ? {}
+      : { cursor: { path: held.cursor.path, boundary: JSON.stringify(held.cursor.boundary) } }),
+    ...(held.end === undefined ? {} : { end: JSON.stringify(held.end) }),
+  });
+  return { hold: scope.hold.map(subscription), release: scope.release.map(subscription) };
 }
 
 export function decodeTick(tick: Call.Tick): RemoteTick {

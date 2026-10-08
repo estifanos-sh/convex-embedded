@@ -3672,6 +3672,116 @@ impl ChangedRow {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Cursor {
+    pub path: String,
+    pub boundary: String,
+}
+
+impl Cursor {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.path);
+        out.str(&self.boundary);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            path: input.str()?,
+            boundary: input.str()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            path: tc.draw(gs::text().max_size(12)),
+            boundary: tc.draw(gs::text().max_size(12)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subscription {
+    pub r#fn: String,
+    pub args: String,
+    pub result_cache_key: String,
+    pub cursor: Option<Cursor>,
+    pub end: Option<String>,
+}
+
+impl Subscription {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.r#fn);
+        out.str(&self.args);
+        out.str(&self.result_cache_key);
+        out.option(self.cursor.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(self.end.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            r#fn: input.str()?,
+            args: input.str()?,
+            result_cache_key: input.str()?,
+            cursor: input.option(&mut |input| Cursor::decode(input))?,
+            end: input.option(&mut |input| input.str())?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            r#fn: tc.draw(gs::text().max_size(12)),
+            args: tc.draw(gs::text().max_size(12)),
+            result_cache_key: tc.draw(gs::text().max_size(12)),
+            cursor: tc.draw(gs::booleans()).then(|| Cursor::draw(tc)),
+            end: tc
+                .draw(gs::booleans())
+                .then(|| tc.draw(gs::text().max_size(12))),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scope {
+    pub hold: Vec<Subscription>,
+    pub release: Vec<Subscription>,
+}
+
+impl Scope {
+    pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.hold, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.release, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            hold: input.list(&mut |input| Subscription::decode(input))?,
+            release: input.list(&mut |input| Subscription::decode(input))?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            hold: (0..tc.draw(count()))
+                .map(|_| Subscription::draw(tc))
+                .collect(),
+            release: (0..tc.draw(count()))
+                .map(|_| Subscription::draw(tc))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct QueryRefusal {
     pub result_cache_key: String,
     pub message: Option<String>,
@@ -5276,8 +5386,7 @@ pub trait Remote {
         local_progress: bool,
     ) -> impl Future<Output = Result<Tick, Failure>> + Send;
     fn remote_identity(&self) -> impl Future<Output = Result<String, Failure>> + Send;
-    fn remote_scope_write(&self, scope: String)
-        -> impl Future<Output = Result<(), Failure>> + Send;
+    fn remote_scope_write(&self, scope: Scope) -> impl Future<Output = Result<(), Failure>> + Send;
     fn remote_next(&self) -> impl Future<Output = Result<Vec<HostRequest>, Failure>> + Send;
     fn remote_answer(
         &self,
@@ -5296,7 +5405,7 @@ pub enum RemoteCall {
     RemoteClose,
     RemotePull { local_progress: bool },
     RemoteIdentity,
-    RemoteScopeWrite { scope: String },
+    RemoteScopeWrite { scope: Scope },
     RemoteNext,
     RemoteAnswer { id: u32, reply: Vec<u8> },
     RemoteFrame { message: String },
@@ -5318,7 +5427,7 @@ impl RemoteCall {
             },
             61 => Self::RemoteIdentity,
             62 => Self::RemoteScopeWrite {
-                scope: input.str()?,
+                scope: Scope::decode(input)?,
             },
             63 => Self::RemoteNext,
             64 => Self::RemoteAnswer {
@@ -5579,7 +5688,7 @@ mod calls {
         AuthorRequest, CommitOptions, CountSpec, DispositionWrite, DocReadRequest, FieldRef,
         FileStore, IdMapping, MaintenanceWake, MergeOp, MergeRead, MutationCall, OriginCursor,
         ReadSpec, Reader, Refusal, RemoteCall, RemoteOptions, ResultEntry, ScheduledJob, Schema,
-        SearchSpec, Tick, Upload, WriteBatch, Writer,
+        Scope, SearchSpec, Tick, Upload, WriteBatch, Writer,
     };
 
     #[cfg(feature = "testkit")]
@@ -6461,7 +6570,7 @@ mod calls {
                 }
                 Self::RemoteScopeWrite { scope } => {
                     out.u64(62);
-                    out.str(scope);
+                    scope.encode(out);
                 }
                 Self::RemoteNext => {
                     out.u64(63);
@@ -6497,7 +6606,7 @@ mod calls {
                 },
                 61 => Self::RemoteIdentity,
                 62 => Self::RemoteScopeWrite {
-                    scope: input.str()?,
+                    scope: Scope::decode(input)?,
                 },
                 63 => Self::RemoteNext,
                 64 => Self::RemoteAnswer {
@@ -6527,7 +6636,7 @@ mod calls {
                 },
                 3 => Self::RemoteIdentity,
                 4 => Self::RemoteScopeWrite {
-                    scope: tc.draw(gs::text().max_size(12)),
+                    scope: Scope::draw(tc),
                 },
                 5 => Self::RemoteNext,
                 6 => Self::RemoteAnswer {
@@ -6760,6 +6869,9 @@ macro_rules! types {
             RemoteOptions,
             Reroot,
             ChangedRow,
+            Cursor,
+            Subscription,
+            Scope,
             QueryRefusal,
             Cause,
             Outcome,
