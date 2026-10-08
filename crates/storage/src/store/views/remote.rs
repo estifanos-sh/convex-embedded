@@ -38,23 +38,15 @@ impl Remote<'_> {
     #[doc(hidden)]
     pub fn consumed_seq(&self) -> Result<i64, StorageError> {
         self.store.read(|txn| {
-            let first = txn
-                .push_envelopes(1, Txn::hydrate_push_envelope)?
-                .into_iter()
-                .next();
-            match first {
-                Some(envelope) => {
-                    let commit_seq = serde_json::from_str::<serde_json::Value>(&envelope)
-                        .ok()
-                        .and_then(|value| value.get("commitSeq")?.as_i64())
-                        .filter(|commit_seq| *commit_seq > 0)
-                        .ok_or_else(|| {
-                            StorageError::IncompatibleStore(
-                                "queued push envelope has no positive commit sequence".to_owned(),
-                            )
-                        })?;
-                    Ok(commit_seq - 1)
-                }
+            let identity = txn.identity_key.read();
+            match txn
+                .driver
+                .keys(&mut |keys| keys.remote_seq_low(&identity))?
+            {
+                Some(commit_seq) if commit_seq > 0 => Ok(commit_seq - 1),
+                Some(_) => Err(StorageError::IncompatibleStore(
+                    "queued push envelope has no positive commit sequence".to_owned(),
+                )),
                 None => txn.commit_seq_high(),
             }
         })

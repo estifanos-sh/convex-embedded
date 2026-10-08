@@ -176,6 +176,17 @@ impl Keys<'_> {
         self.count_read(identity, Count::Envelopes)
     }
 
+    /// The commit sequence of the oldest queued push envelope, read off the queue's key alone.
+    pub(crate) fn remote_seq_low(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
+        let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
+        let mut low = None;
+        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+            low = Some(fields.int()?);
+            Ok(false)
+        })?;
+        Ok(low)
+    }
+
     /// The highest commit sequence a queued push envelope holds, or 0.
     pub(crate) fn remote_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
         let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
