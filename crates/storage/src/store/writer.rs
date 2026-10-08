@@ -155,14 +155,6 @@ impl Txn<'_> {
         at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
     ) -> Result<MergeWriterReservation, StorageError> {
-        self.atomic(|| self.merge_writer_reserve_field_in_transaction(at, kind))
-    }
-
-    pub(super) fn merge_writer_reserve_field_in_transaction(
-        &self,
-        at: &FieldAt<'_>,
-        kind: crate::types::MergeFieldKind,
-    ) -> Result<MergeWriterReservation, StorageError> {
         self.ensure_merge_manifest_for(at, kind)?;
         self.merge_writer_reserve_at(at)
     }

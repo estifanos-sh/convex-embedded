@@ -666,12 +666,13 @@ pub fn testkit_field_install(
         });
     }
     let value = field.value_json(kind).map_err(storage_error)?;
-    let stored = field.checkpoint_bytes().map_err(storage_error)?;
-    let mut hydrated = storage::testkit::field::MergeField::default().scoped(lineage);
-    hydrated
-        .admit_hydrated(kind, &stored)
+    let stored = field.image().map_or(0, |image| image.len())
+        + field.learned().map_or(0, |learned| learned.len())
+        + field.frames_checkpoint().len();
+    let hydrated = field
+        .reopened(kind)
+        .and_then(|reopened| reopened.value_json(kind))
         .map_err(storage_error)?;
-    let hydrated = hydrated.value_json(kind).map_err(storage_error)?;
     let text = |value: &str| CanonicalValue::String {
         value: value.to_owned(),
     };
@@ -715,7 +716,7 @@ pub fn testkit_field_install(
         "hydrated": hydrated,
         "replayed": value_replayed,
         "authored": judged,
-        "stored": stored.len(),
+        "stored": stored,
     })
     .to_string())
 }
@@ -781,12 +782,10 @@ pub fn testkit_field_rebase(stages: String) -> napi::Result<String> {
         field.admit(kind, &frame).map_err(storage_error)?;
     }
     let value = field.value_json(kind).map_err(storage_error)?;
-    let stored = field.checkpoint_bytes().map_err(storage_error)?;
-    let mut hydrated = storage::testkit::field::MergeField::default().scoped(lineage);
-    hydrated
-        .admit_hydrated(kind, &stored)
+    let hydrated = field
+        .reopened(kind)
+        .and_then(|reopened| reopened.value_json(kind))
         .map_err(storage_error)?;
-    let hydrated = hydrated.value_json(kind).map_err(storage_error)?;
     let mut replayed = storage::testkit::field::MergeField::default().scoped(lineage);
     for frame in frames(&history)? {
         replayed.admit(kind, &frame).ok();

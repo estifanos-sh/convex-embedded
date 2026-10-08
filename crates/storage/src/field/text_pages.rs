@@ -22,7 +22,7 @@ use crate::keyspace::search::TERM_BYTES;
 
 use merge::engine::{MaterializedTextMark, MaterializedTextScalar, TextProjectionChanges};
 use merge::protocol::CanonicalValue;
-use merge::{OperationId, ScalarId};
+
 use sha2::{Digest, Sha256};
 
 use crate::error::StorageError;
@@ -38,14 +38,7 @@ const ROOT_MOST: usize = 32;
 pub(crate) type PageDigest = [u8; 32];
 
 /// Where a projection's pages live. A durable store answers by digest; a missing page is `None`.
-#[cfg_attr(
-    not(feature = "testkit"),
-    expect(
-        unreachable_pub,
-        reason = "reached from tests/ through the testkit feature"
-    )
-)]
-pub trait PageStore {
+pub(crate) trait PageStore {
     fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, StorageError>;
 }
 
@@ -71,13 +64,6 @@ pub(crate) struct Window {
     start: usize,
 }
 
-#[cfg_attr(
-    feature = "testkit",
-    expect(
-        clippy::implicit_hasher,
-        reason = "the trait is public only to tests/, over this one map"
-    )
-)]
 impl PageStore for HashMap<PageDigest, Vec<u8>> {
     fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, StorageError> {
         Ok(self.get(digest).cloned())
@@ -1238,34 +1224,6 @@ impl TextRoot {
             leaves,
         ))
     }
-
-    pub(crate) fn length(&self) -> usize {
-        self.length
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(crate) fn interior_count(&self) -> usize {
-        self.nodes.len()
-    }
-
-    /// The scalars from rank `start` onward, read from `store` a page at a time. Each page is
-    /// checked against the digest its parent names before any of it is served.
-    pub(crate) fn scalars<'a>(
-        &'a self,
-        store: &'a dyn PageStore,
-        start: usize,
-    ) -> TextPageReader<'a> {
-        TextPageReader {
-            height: self.height,
-            store,
-            nodes: vec![self.nodes.clone().into_iter()],
-            entries: Vec::new().into_iter(),
-            leaves: Vec::new().into_iter(),
-            leaf: Vec::new().into_iter(),
-            skip: start,
-            failed: false,
-        }
-    }
 }
 
 fn named(text: &str) -> Result<PageDigest, StorageError> {
@@ -1295,87 +1253,6 @@ fn fetch<T: Paged>(store: &dyn PageStore, named: &str) -> Result<Vec<T>, Storage
         input.0.is_empty().then_some(items)
     })();
     items.ok_or_else(|| corrupt("a page does not decode"))
-}
-
-/// A walk over a projection's scalars from one rank: whole nodes, chunks and leaves before the
-/// start are skipped by their counts, never read.
-pub(crate) struct TextPageReader<'a> {
-    height: usize,
-    store: &'a dyn PageStore,
-    /// The nodes still to walk on each level, the root's first.
-    nodes: Vec<std::vec::IntoIter<Node>>,
-    entries: std::vec::IntoIter<Entry>,
-    leaves: std::vec::IntoIter<Leaf>,
-    leaf: std::vec::IntoIter<MaterializedTextScalar>,
-    skip: usize,
-    failed: bool,
-}
-
-impl TextPageReader<'_> {
-    fn advance(&mut self) -> Result<bool, StorageError> {
-        loop {
-            if let Some(child) = self.leaves.next() {
-                if self.skip >= child.count {
-                    self.skip -= child.count;
-                    continue;
-                }
-                let mut scalars = expand(fetch(self.store, &child.digest)?)?;
-                scalars.drain(..self.skip);
-                self.skip = 0;
-                self.leaf = scalars.into_iter();
-                return Ok(true);
-            }
-            if let Some(entry) = self.entries.next() {
-                if self.skip >= entry.count {
-                    self.skip -= entry.count;
-                    continue;
-                }
-                self.leaves = fetch::<Leaf>(self.store, &entry.digest)?.into_iter();
-                continue;
-            }
-            let level = self.height + 1 - self.nodes.len();
-            let Some(nodes) = self.nodes.last_mut() else {
-                return Ok(false);
-            };
-            let Some(node) = nodes.next() else {
-                self.nodes.pop();
-                continue;
-            };
-            if self.skip >= node.count {
-                self.skip -= node.count;
-                continue;
-            }
-            if level == 1 {
-                self.entries = fetch::<Entry>(self.store, &node.digest)?.into_iter();
-            } else {
-                self.nodes
-                    .push(fetch::<Node>(self.store, &node.digest)?.into_iter());
-            }
-        }
-    }
-}
-
-impl Iterator for TextPageReader<'_> {
-    type Item = Result<MaterializedTextScalar, StorageError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.failed {
-            return None;
-        }
-        loop {
-            if let Some(scalar) = self.leaf.next() {
-                return Some(Ok(scalar));
-            }
-            match self.advance() {
-                Ok(true) => {}
-                Ok(false) => return None,
-                Err(error) => {
-                    self.failed = true;
-                    return Some(Err(error));
-                }
-            }
-        }
-    }
 }
 
 fn mark(mark: &MaterializedTextMark) -> Mark {
@@ -1445,48 +1322,4 @@ pub(super) fn runs(scalars: &[MaterializedTextScalar]) -> Result<Vec<Run>, Stora
         last = Some(scalar);
     }
     Ok(runs)
-}
-
-/// The scalars a leaf's runs hold.
-fn expand(runs: Vec<Run>) -> Result<Vec<MaterializedTextScalar>, StorageError> {
-    let operation = |text: &str| -> Result<OperationId, StorageError> {
-        OperationId::try_from(unhex(text)?.as_slice())
-            .map_err(|_| corrupt("a page names a malformed operation"))
-    };
-    let mut scalars = Vec::new();
-    for run in runs {
-        let production = run.production.as_deref().map(operation).transpose()?;
-        let marks = run
-            .marks
-            .into_iter()
-            .map(|mark| {
-                Ok(MaterializedTextMark {
-                    key: mark.key,
-                    operation_id: mark.operation,
-                    production_operation_id: mark
-                        .production
-                        .as_deref()
-                        .map(operation)
-                        .transpose()?,
-                    value: mark.value,
-                })
-            })
-            .collect::<Result<Vec<_>, StorageError>>()?;
-        for (at, value) in run.text.chars().enumerate() {
-            let offset = u16::try_from(at)
-                .ok()
-                .and_then(|at| run.first.checked_add(at))
-                .ok_or_else(|| corrupt("a run outgrows its insertion"))?;
-            scalars.push(MaterializedTextScalar {
-                scalar_id: format!("{}/{offset}", run.insert),
-                production_scalar_id: production.map(|operation_id| ScalarId {
-                    operation_id,
-                    scalar_offset: offset,
-                }),
-                value,
-                marks: marks.clone(),
-            });
-        }
-    }
-    Ok(scalars)
 }

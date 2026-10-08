@@ -289,7 +289,7 @@ pub fn intent_apply(
             | MergeRepositoryIntentKind::Operation(crate::MergeOperation::FieldMerge { .. }) => {
                 None
             }
-            _ => Some(txn.merge_writer_reserve_field(&request.at(), request.kind)?),
+            _ => Some(txn.atomic(|| txn.merge_writer_reserve_field(&request.at(), request.kind))?),
         };
         let (effect, manifest, doc, bytes) =
             txn.atomic(|| txn.merge_repository_intent_apply(request, reservation.as_ref()))?;
@@ -662,7 +662,12 @@ pub fn export(
             let Some(doc) = txn.merge_forked_field(table, row_id, field, ops, &replica_id)? else {
                 continue;
             };
-            let bytes = doc.checkpoint_bytes()?;
+            if doc.image().is_some() {
+                return Err(StorageError::Unsatisfiable(
+                    "a field standing on an image exports no frames alone".to_owned(),
+                ));
+            }
+            let bytes = doc.frames_checkpoint();
             values.push(Exported {
                 field: field.field.clone(),
                 kind: field.kind,

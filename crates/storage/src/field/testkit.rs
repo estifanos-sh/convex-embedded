@@ -1,27 +1,20 @@
 //! A merge field and its paged text projection as the crate's own tests drive them: thin views
 //! over the device types, compiled only under the `testkit` feature.
 
-use merge::hash::HashMap;
 use std::sync::Arc;
 
 use merge::checkpoint::CausalScope;
 use merge::engine::MaterializedTextScalar;
 use merge::token::{
-    GroupTokenValue, IdentityKind, IdentityTokenValue, PositionContainer, PositionKind,
-    PositionTokenValue, TokenRefusal,
+    IdentityKind, IdentityTokenValue, PositionContainer, PositionKind, PositionTokenValue,
+    TokenRefusal,
 };
 use merge::{AuthoredOperation, Engine};
 use serde_json::Value as JsonValue;
 
-pub use super::text_pages::PageStore;
-use super::text_pages::{encode, runs, Located, MOST};
+use super::text_pages::runs;
 use crate::error::StorageError;
 use crate::types::MergeFieldKind;
-
-pub type PageDigest = [u8; 32];
-
-/// The most chunk entries one interior page holds.
-pub const INTERIOR_ENTRIES: usize = MOST;
 
 /// The largest page a materialized read answers.
 pub const MAX_PAGE_BYTES: usize = super::read::MAX_PAGE_BYTES;
@@ -89,15 +82,6 @@ impl MergeField {
         self.0.admit_image(kind, image)
     }
 
-    /// Admit a field's own stored bytes, as [`Self::checkpoint_bytes`] spells them.
-    pub fn admit_checkpoint(
-        &mut self,
-        kind: MergeFieldKind,
-        bytes: &[u8],
-    ) -> Result<(), StorageError> {
-        self.0.admit_checkpoint(kind, bytes)
-    }
-
     pub fn admit_hydrated(
         &mut self,
         kind: MergeFieldKind,
@@ -134,8 +118,37 @@ impl MergeField {
         self.0.frontier()
     }
 
-    pub fn checkpoint_bytes(&self) -> Result<Vec<u8>, StorageError> {
-        self.0.checkpoint_bytes()
+    /// Every frame the field holds past its image, as one frame checkpoint.
+    #[must_use]
+    pub fn frames_checkpoint(&self) -> Vec<u8> {
+        self.0.frames_checkpoint()
+    }
+
+    /// The state image the field stands on, when it stands on one.
+    #[must_use]
+    pub fn image(&self) -> Option<Vec<u8>> {
+        self.0.image().map(<[u8]>::to_vec)
+    }
+
+    /// A fresh field reopened from what a store keeps of this one, read as a hydration reads it:
+    /// the image it stands on, what it learned beside it, and each frame since.
+    pub fn reopened(&self, kind: MergeFieldKind) -> Result<Self, StorageError> {
+        let mut field = Self(super::MergeField::default().scoped(self.0.lineage()));
+        if let Some(image) = self.0.image() {
+            field.0.admit_hydrated(kind, image)?;
+        }
+        if let Some(learned) = self.0.learned() {
+            field.0.learn_encoded(kind, &learned)?;
+        }
+        // Each frame is its own delivery, in the order it was held, as hydration reads effects:
+        // one update naming a frame later in it would be a dependency cycle.
+        let frames = self.0.frames_checkpoint();
+        let checkpoint = merge::checkpoint::Checkpoint::decode(&frames)
+            .map_err(|error| StorageError::Unsatisfiable(format!("CRDT {error}")))?;
+        for frame in checkpoint.frames() {
+            field.0.admit_hydrated(kind, frame)?;
+        }
+        Ok(field)
     }
 
     pub fn materialize(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
@@ -155,47 +168,9 @@ impl MergeField {
     }
 }
 
-/// The root of a text's paged projection.
-pub struct TextRoot(super::TextRoot);
-
-impl TextRoot {
-    /// Pages for a text of `chunks` (label, visible count) in order, whose scalars from a rank
-    /// `scalars` answers, written to `pages`.
-    pub fn build(
-        chunks: &[(u128, usize)],
-        scalars: impl Fn(usize, usize) -> Vec<MaterializedTextScalar>,
-        pages: &mut HashMap<PageDigest, Vec<u8>>,
-    ) -> Result<Self, StorageError> {
-        super::TextRoot::build(chunks, scalars, pages, &mut Located::default()).map(Self)
-    }
-
-    #[must_use]
-    pub fn length(&self) -> usize {
-        self.0.length()
-    }
-
-    #[must_use]
-    pub fn interiors(&self) -> usize {
-        self.0.interior_count()
-    }
-
-    pub fn scalars<'a>(
-        &'a self,
-        store: &'a dyn PageStore,
-        start: usize,
-    ) -> impl Iterator<Item = Result<MaterializedTextScalar, StorageError>> + 'a {
-        self.0.scalars(store, start)
-    }
-}
-
 /// How many runs a leaf of `scalars` holds.
 pub fn page_runs(scalars: &[MaterializedTextScalar]) -> Result<usize, StorageError> {
     runs(scalars).map(|runs| runs.len())
-}
-
-/// `scalars` in the leaf page encoding.
-pub fn page_bytes(scalars: &[MaterializedTextScalar]) -> Result<Vec<u8>, StorageError> {
-    Ok(encode(&runs(scalars)?))
 }
 
 impl crate::MergeToken {
@@ -206,11 +181,6 @@ impl crate::MergeToken {
         kind: IdentityKind,
     ) -> Result<IdentityTokenValue, TokenRefusal> {
         self.identity(scope, kind)
-    }
-
-    /// The group this token names at `scope`, or the refusal it draws.
-    pub fn group_at(&self, scope: CausalScope) -> Result<GroupTokenValue, TokenRefusal> {
-        self.group(scope)
     }
 
     /// The position this token names in `container` at `scope`, or the refusal it draws.

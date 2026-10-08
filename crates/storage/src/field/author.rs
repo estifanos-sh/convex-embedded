@@ -54,19 +54,6 @@ impl MergeToken {
         Ok(value)
     }
 
-    /// The group this token names at `scope`. A key that does not seal its bytes names a group
-    /// this scope never issued.
-    pub(crate) fn group(&self, scope: CausalScope) -> Result<GroupTokenValue, TokenRefusal> {
-        if GroupTokenValue::key(&self.bytes) != self.key {
-            return Err(TokenRefusal::UnknownGroup);
-        }
-        let value = GroupTokenValue::decode(&self.bytes).map_err(|_| TokenRefusal::UnknownGroup)?;
-        if value.field_lineage_key != scope.lineage_key {
-            return Err(TokenRefusal::ScopeMismatch);
-        }
-        Ok(value)
-    }
-
     /// The position this token names, captured in `container` at `scope`.
     pub(crate) fn position(
         &self,

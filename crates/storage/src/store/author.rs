@@ -215,7 +215,7 @@ impl Txn<'_> {
             return Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive));
         }
         self.merge_lineage_ensure(at)?;
-        let reservation = self.merge_writer_reserve_field_in_transaction(at, kind)?;
+        let reservation = self.merge_writer_reserve_field(at, kind)?;
         if let Some(group) = group {
             if group != reservation.group()?.as_slice() {
                 return Err(StorageError::Unsatisfiable(

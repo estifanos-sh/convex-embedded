@@ -138,16 +138,6 @@ impl Base {
         self.nodes.iter().map(Vec::as_slice).collect()
     }
 
-    /// The image with what was learned beside it.
-    fn bytes(&self) -> Result<Vec<u8>, StorageError> {
-        if self.facts.is_empty() && self.contexts.is_empty() {
-            return Ok(self.image.clone());
-        }
-        Ok(merge::image::Image::decode(&self.image)
-            .map_err(|error| codec(&error))?
-            .with_learned(&self.facts, &self.contexts(), &self.nodes()))
-    }
-
     /// An engine of `kind` standing on this image and what was learned beside it.
     fn engine(&self, kind: MergeFieldKind) -> Result<Engine, StorageError> {
         let mut engine = Engine::install(&[root_container(kind)], &self.image)
@@ -192,14 +182,6 @@ impl Base {
         })
     }
 }
-
-/// The leading byte of a field held as a state image and the frames placed since: `0x04 ‖ vu32 ‖
-/// image ‖ checkpoint`. A device's own spelling, never sent: a frame checkpoint opens with a
-/// frame's four-byte length, which no frame this field admits starts with.
-const BASED: u8 = 0x04;
-
-/// A field's stored bytes split into the image it stands on and the frames since.
-type Based<'a> = (&'a [u8], &'a [u8]);
 
 impl Default for MergeField {
     fn default() -> Self {
@@ -295,28 +277,10 @@ impl MergeField {
         kind: MergeFieldKind,
         bytes: &[u8],
     ) -> Result<(), StorageError> {
-        if let Some((image, frames)) = Self::based(bytes)? {
-            self.install_image(kind, image)?;
-            return self.admit_since(kind, frames, true);
+        if bytes.first() == Some(&merge::image::IMAGE_TAG) {
+            return self.install_image(kind, bytes);
         }
         self.admit_update(kind, bytes, true)
-    }
-
-    /// The frames a field standing on an image held since, each its own delivery: they are held
-    /// in the order they arrived, which places a frame before a group its witness names whenever
-    /// it was withheld for it.
-    fn admit_since(
-        &mut self,
-        kind: MergeFieldKind,
-        frames: &[u8],
-        trusted: bool,
-    ) -> Result<(), StorageError> {
-        let checkpoint = merge::checkpoint::Checkpoint::decode(frames)
-            .map_err(|error| StorageError::Unsatisfiable(format!("CRDT {error}")))?;
-        for frame in checkpoint.frames() {
-            self.admit_update(kind, frame, trusted)?;
-        }
-        Ok(())
     }
 
     fn held_frame_matches(&self, id: &str, frame: &[u8]) -> Result<bool, StorageError> {
@@ -700,21 +664,16 @@ impl MergeField {
             })
     }
 
-    /// Every group this field holds, as one self-describing byte string: its frames, or the image
-    /// it stands on and the frames since.
-    pub(crate) fn checkpoint_bytes(&self) -> Result<Vec<u8>, StorageError> {
-        let frames =
-            merge::checkpoint::Checkpoint::new(self.frames.iter().map(AsRef::as_ref).collect())
-                .encode();
-        let Some(base) = self.base.as_deref() else {
-            return Ok(frames);
-        };
-        let image = base.bytes()?;
-        let mut out = vec![BASED];
-        merge::bytes::write_varint(u64::try_from(image.len()).unwrap_or(u64::MAX), &mut out);
-        out.extend_from_slice(&image);
-        out.extend_from_slice(&frames);
-        Ok(out)
+    /// Every frame this field holds, as one frame checkpoint: past its image when it stands on one.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn frames_checkpoint(&self) -> Vec<u8> {
+        merge::checkpoint::Checkpoint::new(self.frames.iter().map(AsRef::as_ref).collect()).encode()
+    }
+
+    /// The state image this field stands on, when it stands on one.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn image(&self) -> Option<&[u8]> {
+        self.base.as_deref().map(|base| base.image.as_slice())
     }
 
     /// Stand an empty field on a state image: its groups placed at the cut it names, its clock
@@ -842,15 +801,9 @@ impl MergeField {
     /// field, then admit each held group the image's cut does not cover, having learned what its
     /// witness names from this field's own clock. It costs the image and the held groups past the
     /// cut, never this field's history.
-    fn rebase(
-        &mut self,
-        kind: MergeFieldKind,
-        image: &[u8],
-        frames: &[u8],
-    ) -> Result<(), StorageError> {
+    fn rebase(&mut self, kind: MergeFieldKind, image: &[u8]) -> Result<(), StorageError> {
         let mut rebased = Self::default().scoped(self.lineage);
         rebased.install_image(kind, image)?;
-        rebased.admit_since(kind, frames, false)?;
         let past: Vec<(Arc<Group>, Arc<[u8]>)> = self
             .past(&rebased)
             .into_iter()
@@ -877,26 +830,6 @@ impl MergeField {
         Ok(())
     }
 
-    /// The image and the frames `bytes` hold when they spell a field standing on one.
-    fn based(bytes: &[u8]) -> Result<Option<Based<'_>>, StorageError> {
-        match bytes.first() {
-            Some(&merge::image::IMAGE_TAG) => Ok(Some((bytes, &[]))),
-            Some(&BASED) => {
-                let mut reader = merge::bytes::Reader::new(&bytes[1..]);
-                let length = reader
-                    .vu32()
-                    .ok()
-                    .and_then(|length| usize::try_from(length).ok())
-                    .ok_or_else(|| codec(&merge::WireError::Truncated))?;
-                let image = reader
-                    .take(length)
-                    .ok_or_else(|| codec(&merge::WireError::Truncated))?;
-                Ok(Some((image, reader.rest())))
-            }
-            _ => Ok(None),
-        }
-    }
-
     /// Stand this field on a pulled state image: install it into an empty field, or rebase one that
     /// holds groups onto it. A pull carries the deployment's state, never the history behind it,
     /// so nothing is replayed but the held groups past the image's cut.
@@ -906,46 +839,9 @@ impl MergeField {
         image: &[u8],
     ) -> Result<(), StorageError> {
         if !self.is_empty() {
-            return self.rebase(kind, image, &[]);
+            return self.rebase(kind, image);
         }
         self.install_image(kind, image)
-    }
-
-    /// Admit a field's own stored bytes, as [`Self::checkpoint_bytes`] spells them: its frames, or
-    /// the image it stands on and the frames since. Each frame's root is judged as it places.
-    pub(crate) fn admit_checkpoint(
-        &mut self,
-        kind: MergeFieldKind,
-        bytes: &[u8],
-    ) -> Result<(), StorageError> {
-        if let Some((image, frames)) = Self::based(bytes)? {
-            if !self.is_empty() {
-                return self.rebase(kind, image, frames);
-            }
-            self.install_image(kind, image)?;
-            return self.admit_since(kind, frames, false);
-        }
-        let checkpoint = merge::checkpoint::Checkpoint::decode(bytes)
-            .map_err(|error| StorageError::Unsatisfiable(format!("CRDT {error}")))?;
-        if checkpoint.frames().is_empty() {
-            return Ok(());
-        }
-        let groups = checkpoint
-            .frames()
-            .iter()
-            .map(|frame| decode_group(frame).map_err(|error| codec(&error)))
-            .collect::<Result<Vec<_>, _>>()?;
-        // The root is judged where `admit_frame` would reach it, so every path agrees on the code:
-        // field, then a held identity, and only then the context.
-        for (group, frame) in groups.iter().zip(checkpoint.frames()) {
-            if group.lineage != self.lineage {
-                return Err(StorageError::Inadmissible(Refusal::ForeignField));
-            }
-            self.held_frame_matches(&group.id, frame)?;
-        }
-        // A frame alone cannot prove its root: the witness names groups only a receiver holding
-        // them can rebuild the context from. So checkpoint frames are verified as they place.
-        self.admit_update(kind, bytes, false)
     }
 
     /// This field read as one container kind, through the engine it keeps materialized.
@@ -1559,12 +1455,12 @@ mod tests {
                 }],
             )
             .expect("author a frame");
-        let mut checkpoint = source.checkpoint_bytes().unwrap();
+        let mut checkpoint = source.frames_checkpoint();
         // The root is the 32 bytes before the prelude's end, behind the checkpoint's length.
         checkpoint[4 + 28..4 + 60].fill(0);
         let mut target = MergeField::default();
         let error = target
-            .admit_checkpoint(MergeFieldKind::Text, &checkpoint)
+            .admit(MergeFieldKind::Text, &checkpoint)
             .expect_err("a forged root is refused");
         assert!(
             matches!(
@@ -1624,7 +1520,7 @@ mod tests {
 
         let mut target = MergeField::default();
         target
-            .admit_checkpoint(MergeFieldKind::Text, &source.checkpoint_bytes().unwrap())
+            .admit(MergeFieldKind::Text, &source.frames_checkpoint())
             .expect("hydrate checkpoint");
         target
             .validate_group(MergeFieldKind::Text, &conflicting)
@@ -1663,7 +1559,7 @@ mod tests {
 
         let mut target = MergeField::default();
         target
-            .admit_checkpoint(MergeFieldKind::Text, &checkpoint)
+            .admit(MergeFieldKind::Text, &checkpoint)
             .expect_err("reject conflicting checkpoint");
         assert!(target.is_empty());
     }

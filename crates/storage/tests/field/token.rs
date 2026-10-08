@@ -48,11 +48,11 @@ fn a_token_names_exactly_this_field_and_kind() {
     assert_eq!(refusal(forged), Some("unknownIdentity"));
 }
 
-/// A token answers the device by scope for any drawn lineage and identity: accepted in its own
-/// scope, `scopeMismatch` from another lineage, `wrongIdentityKind` for another kind, and
-/// `unknownIdentity` or `unknownGroup` when its key was forged.
+/// An identity token answers the device by scope for any drawn lineage and identity: accepted in
+/// its own scope, `scopeMismatch` from another lineage, `wrongIdentityKind` for another kind, and
+/// `unknownIdentity` when its key was forged. A device mints group tokens but spends none.
 #[test]
-fn identity_and_group_tokens_answer_by_scope() {
+fn identity_tokens_answer_by_scope() {
     use hegel::{generators as gs, TestCase};
     hegel::Hegel::new(|tc: TestCase| {
         let bytes = |count: usize| {
@@ -68,34 +68,17 @@ fn identity_and_group_tokens_answer_by_scope() {
         raw[0] |= 1;
         let mut moved = raw;
         moved[1] ^= 1;
-        let group = tc.draw(gs::booleans());
         let token = |lineage: [u8; 32], raw: [u8; 26], kind: IdentityKind| -> MergeToken {
-            let bytes = if group {
-                let mut raw_group = [0; 24];
-                raw_group.copy_from_slice(&raw[..24]);
-                merge::token::GroupTokenValue {
-                    field_lineage_key: lineage,
-                    raw_group_id: raw_group,
-                }
-                .encode()
-                .expect("group token")
-                .to_vec()
-            } else {
-                IdentityTokenValue {
-                    kind,
-                    field_lineage_key: lineage,
-                    raw_identity: raw,
-                }
-                .encode()
-                .expect("identity token")
-                .to_vec()
-            };
+            let bytes = IdentityTokenValue {
+                kind,
+                field_lineage_key: lineage,
+                raw_identity: raw,
+            }
+            .encode()
+            .expect("identity token")
+            .to_vec();
             MergeToken {
-                key: if group {
-                    merge::token::GroupTokenValue::key(&bytes)
-                } else {
-                    IdentityTokenValue::key(&bytes)
-                },
+                key: IdentityTokenValue::key(&bytes),
                 bytes,
             }
         };
@@ -103,14 +86,9 @@ fn identity_and_group_tokens_answer_by_scope() {
             let scope = CausalScope {
                 lineage_key: lineage,
             };
-            let verdict = if group {
-                token.group_at(scope).map(|_| ())
-            } else {
-                token
-                    .identity_at(scope, IdentityKind::Operation)
-                    .map(|_| ())
-            };
-            verdict.map_or_else(TokenRefusal::code, |()| "accepted")
+            token
+                .identity_at(scope, IdentityKind::Operation)
+                .map_or_else(TokenRefusal::code, |_| "accepted")
         };
         let own = token(lineage, raw, IdentityKind::Operation);
         assert_eq!(answer(&own), "accepted");
@@ -122,20 +100,11 @@ fn identity_and_group_tokens_answer_by_scope() {
         }
         let mut forged = token(lineage, raw, IdentityKind::Operation);
         forged.key = token(lineage, moved, IdentityKind::Operation).key;
+        assert_eq!(answer(&forged), "unknownIdentity");
         assert_eq!(
-            answer(&forged),
-            if group {
-                "unknownGroup"
-            } else {
-                "unknownIdentity"
-            }
+            answer(&token(lineage, raw, IdentityKind::Node)),
+            "wrongIdentityKind"
         );
-        if !group {
-            assert_eq!(
-                answer(&token(lineage, raw, IdentityKind::Node)),
-                "wrongIdentityKind"
-            );
-        }
     })
     .settings(
         hegel::Settings::new()

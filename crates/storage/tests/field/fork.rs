@@ -66,14 +66,14 @@ fn scale(sizes: &[u64], bound: u64) {
     let mut costs = Vec::new();
     for &groups in sizes {
         let field = history(groups);
-        let held = field.checkpoint_bytes().unwrap();
+        let held = field.frames_checkpoint();
         let _ = edit(&field);
         let started = Instant::now();
         let (cost, fork) = edit(&field);
         let elapsed = started.elapsed();
         assert_eq!(fork.groups(), field.groups() + 1);
         assert_eq!(
-            field.checkpoint_bytes().unwrap(),
+            field.frames_checkpoint(),
             held,
             "the base saw the fork's edit"
         );
@@ -110,14 +110,14 @@ fn a_speculative_edit_stays_bounded_from_4k_to_100k_groups() {
 #[test]
 fn a_fork_and_its_base_diverge_without_seeing_each_other() {
     let base = history(8);
-    let held = base.checkpoint_bytes().unwrap();
+    let held = base.frames_checkpoint();
     let frontier = base.frontier();
 
     let mut fork = base.fork();
     let edit = fork
         .author(MergeFieldKind::Text, ACTOR, &insert("f"))
         .expect("author into the fork");
-    assert_eq!(base.checkpoint_bytes().unwrap(), held);
+    assert_eq!(base.frames_checkpoint(), held);
     assert_eq!(base.frontier(), frontier);
     assert!(!base.holds(&edit).expect("probe the base"));
     assert_eq!(
@@ -150,13 +150,13 @@ fn a_fork_and_its_base_diverge_without_seeing_each_other() {
     );
     fork.admit(MergeFieldKind::Text, &other)
         .expect("the sibling's edit merges into the fork");
-    assert_eq!(base.checkpoint_bytes().unwrap(), held);
+    assert_eq!(base.frames_checkpoint(), held);
 }
 
 #[test]
 fn a_refused_update_on_a_fork_rolls_back_and_a_retry_commits() {
     let base = history(4);
-    let held = base.checkpoint_bytes().unwrap();
+    let held = base.frames_checkpoint();
     let mut fork = base.fork();
     let good = {
         let mut ahead = base.fork();
@@ -172,19 +172,19 @@ fn a_refused_update_on_a_fork_rolls_back_and_a_retry_commits() {
     };
     fork.author(MergeFieldKind::Text, ACTOR, &insert("c"))
         .expect("author the edit that claims the identity first");
-    let before = fork.checkpoint_bytes().unwrap();
+    let before = fork.frames_checkpoint();
     let frontier = fork.frontier();
     let update = merge::checkpoint::Checkpoint::new(vec![good.as_slice(), bad.as_slice()]).encode();
     fork.admit(MergeFieldKind::Text, &update)
         .expect_err("the second frame conflicts, so the whole update is refused");
-    assert_eq!(fork.checkpoint_bytes().unwrap(), before);
+    assert_eq!(fork.frames_checkpoint(), before);
     assert_eq!(fork.frontier(), frontier);
     assert!(!fork.holds(&good).expect("probe the fork"));
 
     fork.admit(MergeFieldKind::Text, &good)
         .expect("the good frame alone commits on retry");
     assert!(fork.holds(&good).expect("probe the fork"));
-    assert_eq!(base.checkpoint_bytes().unwrap(), held);
+    assert_eq!(base.frames_checkpoint(), held);
 }
 
 /// Law: a field hydrated from frames it already verified replays them without digesting a
@@ -193,7 +193,7 @@ fn a_refused_update_on_a_fork_rolls_back_and_a_retry_commits() {
 #[test]
 fn a_hydrated_history_replays_without_deriving_its_roots_again() {
     let hashed = |groups: u64| {
-        let held = history(groups).checkpoint_bytes().unwrap();
+        let held = history(groups).frames_checkpoint();
         let before = merge::hashing::hashes();
         let mut cold = MergeField::default();
         cold.admit_hydrated(MergeFieldKind::Text, &held)

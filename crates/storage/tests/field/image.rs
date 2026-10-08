@@ -1,6 +1,7 @@
 //! A device field standing on a pulled state image reads as the history behind it: installed into
 //! an empty field, rebased under a field that holds groups, taking every later group once it has
-//! learned what that group's witness names below the cut, and surviving its own checkpoint.
+//! learned what that group's witness names below the cut, and reopening from its image, its
+//! learned section and its frames as a hydration reads them.
 //! Images are drawn by `merge::Engine::image` over a drawn text history, whose every operation an
 //! image keeps.
 
@@ -13,8 +14,6 @@ use crate::support;
 
 const LINEAGE: [u8; 32] = [3; 32];
 const TEXT: MergeFieldKind = MergeFieldKind::Text;
-/// The leading byte of a field's stored bytes when it stands on an image.
-const BASED: u8 = 0x04;
 
 fn replayed(frames: &[Vec<u8>]) -> Engine {
     let mut engine = Engine::new(&[Container {
@@ -91,14 +90,6 @@ fn kept(sections: &[Vec<u8>]) -> Option<Vec<u8>> {
     (!kept.is_empty()).then(|| kept.encode())
 }
 
-/// The image a field's stored bytes stand it on: `0x04 ‖ vu32 length ‖ image ‖ frames`.
-fn stored_image(stored: &[u8]) -> Vec<u8> {
-    assert_eq!(stored.first(), Some(&BASED));
-    let mut reader = merge::bytes::Reader::new(&stored[1..]);
-    let length = usize::try_from(reader.vu32().expect("a length")).expect("a length");
-    reader.take(length).expect("the image").to_vec()
-}
-
 #[test]
 fn an_installed_image_reads_as_its_history() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
@@ -130,19 +121,12 @@ fn an_installed_image_reads_as_its_history() {
             ),
             "{foreign:?}"
         );
-        let stored = installed.checkpoint_bytes().expect("a field stores");
-        assert_eq!(stored.first(), Some(&BASED));
-        for hydrated in [true, false] {
-            let mut again = field();
-            if hydrated {
-                again.admit_hydrated(TEXT, &stored)
-            } else {
-                again.admit_checkpoint(TEXT, &stored)
-            }
-            .expect("a stored field reopens");
-            assert_eq!(value(&again), value(&installed));
-            assert_eq!(again.checkpoint_bytes().ok(), Some(stored.clone()));
-        }
+        let mut again = field();
+        again
+            .admit_hydrated(TEXT, &bytes)
+            .expect("a stored image reopens");
+        assert_eq!(value(&again), value(&installed));
+        assert_eq!(again.groups(), 0);
         let mut bare = field();
         bare.admit_image(TEXT, &bytes)
             .expect("a pulled image installs into an empty field");
@@ -184,43 +168,10 @@ fn a_field_on_an_image_takes_the_rest_and_keeps_what_it_learned() {
         assert_eq!(value(&installed), value(&held(&frames)));
         assert_eq!(installed.groups(), frames.len() - cut);
         assert_eq!(installed.learned(), kept(&sections));
-        let stored = installed.checkpoint_bytes().expect("a field stores");
-        let image_bytes = stored_image(&stored);
-        let stood = Image::decode(&image_bytes).expect("the stored image decodes");
-        let base = Image::decode(&prefix).expect("the image decodes");
-        for section in &sections {
-            let learned = Learned::decode(section).expect("a learned section decodes");
-            for fact in &learned.facts {
-                assert!(
-                    base.clock.contains(fact) || stood.learned.contains(fact),
-                    "a learned fact was not stored"
-                );
-            }
-            for context in &learned.contexts {
-                assert!(
-                    stood.contexts.contains(context),
-                    "a learned context was not stored"
-                );
-            }
-            for node in &learned.nodes {
-                assert!(stood.nodes.contains(node), "a learned node was not stored");
-            }
-        }
-        for hydrated in [true, false] {
-            let mut again = field();
-            if hydrated {
-                again.admit_hydrated(TEXT, &stored)
-            } else {
-                again.admit_checkpoint(TEXT, &stored)
-            }
-            .expect("a stored field reopens");
-            assert_eq!(value(&again), value(&installed));
-            assert_eq!(again.groups(), frames.len() - cut);
-        }
         let mut relearned = field();
         relearned
-            .install_image(TEXT, &prefix)
-            .expect("an image installs");
+            .admit_hydrated(TEXT, &prefix)
+            .expect("a stored image reopens");
         if let Some(learned) = installed.learned() {
             relearned
                 .learn_encoded(TEXT, &learned)
@@ -228,9 +179,16 @@ fn a_field_on_an_image_takes_the_rest_and_keeps_what_it_learned() {
             assert_eq!(relearned.learned(), Some(learned));
         }
         for frame in &frames[cut..] {
-            relearned.admit(TEXT, frame).expect("a later frame admits");
+            relearned
+                .admit_hydrated(TEXT, frame)
+                .expect("a held frame reopens");
         }
         assert_eq!(value(&relearned), value(&installed));
+        assert_eq!(relearned.groups(), frames.len() - cut);
+        let reopened = installed.reopened(TEXT).expect("the field reopens");
+        assert_eq!(value(&reopened), value(&installed));
+        assert_eq!(reopened.image(), Some(prefix.clone()));
+        assert_eq!(reopened.learned(), installed.learned());
     })
     .settings(support::settings(100))
     .run();
@@ -287,19 +245,9 @@ fn a_pulled_image_rebases_the_groups_a_field_holds() {
         let holding = tc.draw(hegel::generators::integers::<usize>().max_value(frames.len()));
         let through = cut.max(holding);
         let mut field = held(&frames[..holding]);
-        if tc.draw(hegel::generators::booleans()) {
-            field
-                .admit_image(TEXT, &image(&frames[..cut], false))
-                .expect("a pulled image rebases");
-        } else {
-            let mut stored = MergeField::default().scoped(LINEAGE);
-            stored
-                .install_image(TEXT, &image(&frames[..cut], false))
-                .expect("an image installs");
-            field
-                .admit_checkpoint(TEXT, &stored.checkpoint_bytes().expect("a field stores"))
-                .expect("a stored image rebases");
-        }
+        field
+            .admit_image(TEXT, &image(&frames[..cut], false))
+            .expect("a pulled image rebases");
         assert_eq!(value(&field), value(&held(&frames[..through])));
         assert_eq!(field.groups(), through - cut);
         take(&mut field, &replayed(&frames), &frames[through..]);
@@ -310,7 +258,8 @@ fn a_pulled_image_rebases_the_groups_a_field_holds() {
 }
 
 /// Facts learned without a context (the groups stood on nothing new) are kept beside the image
-/// as surely as facts with one: the field's learned section and its stored image carry them.
+/// as surely as facts with one: the field's learned section carries them, and reopens a field
+/// standing on the image with them.
 #[test]
 fn a_field_keeps_facts_it_learns_without_contexts() {
     let mut learned_any = 0;
@@ -328,22 +277,23 @@ fn a_field_keeps_facts_it_learns_without_contexts() {
             .install_image(TEXT, &bare)
             .expect("an image installs");
         let section = Learned {
-            facts: facts.clone(),
+            facts,
             ..Learned::default()
         }
         .encode();
         installed
             .learn_encoded(TEXT, &section)
             .expect("facts alone learn");
-        assert_eq!(installed.learned(), Some(section));
-        let stored = installed.checkpoint_bytes().expect("a field stores");
-        let stood = stored_image(&stored);
-        assert_eq!(
-            Image::decode(&stood)
-                .expect("the stored image decodes")
-                .learned,
-            facts
-        );
+        assert_eq!(installed.learned(), Some(section.clone()));
+        let mut again = field();
+        again
+            .admit_hydrated(TEXT, &bare)
+            .expect("a stored image reopens");
+        again
+            .learn_encoded(TEXT, &section)
+            .expect("its learned section learns again");
+        assert_eq!(again.learned(), Some(section));
+        assert_eq!(value(&again), value(&installed));
         learned_any += 1;
     })
     .settings(support::settings(100))

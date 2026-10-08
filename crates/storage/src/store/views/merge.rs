@@ -112,8 +112,7 @@ impl Author<'_> {
                     return Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive));
                 }
                 let scope = txn.merge_lineage_ensure(&field.at())?;
-                let reservation =
-                    txn.merge_writer_reserve_field_in_transaction(&field.at(), field.kind)?;
+                let reservation = txn.merge_writer_reserve_field(&field.at(), field.kind)?;
                 let kind = field.kind;
                 let held = txn.merge_manifest_read(&field.at())?;
                 let inner = txn.merge_field_author_open_reserved(field, &reservation)?;
