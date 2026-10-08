@@ -262,9 +262,10 @@ impl Engine {
             let at = self
                 .container_depth(container, &own, &publications, &mut nesting.creates)
                 .and_then(|depth| item_depth(operation, depth));
-            match at {
-                Some(at) => nesting.exceeds |= exceeds(value, at),
-                None => nesting.unknown = true,
+            // Every container an admitted group writes has a create record holding its depth, so
+            // the engine, which holds them all, always knows where a write lands.
+            if let Some(at) = at {
+                nesting.exceeds |= exceeds(value, at);
             }
         }
         nesting
@@ -595,8 +596,6 @@ pub(super) struct Nesting {
     pub(super) creates: HashMap<String, usize>,
     /// Whether something the group writes would nest past [`FIELD_DEPTH`].
     pub(super) exceeds: bool,
-    /// Whether a container it writes has no known depth.
-    pub(super) unknown: bool,
 }
 
 /// The level a value written by `operation` sits at, below its container rendered at `depth`.

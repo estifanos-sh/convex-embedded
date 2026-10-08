@@ -16,7 +16,9 @@ const COMMIT_TS: u8 = 9;
 /// The one NaN a value encodes: every NaN reads back as this one, so equal values have equal bytes.
 const NAN: u64 = 0x7ff8_0000_0000_0000;
 
-/// How deep a value may nest. Convex allows far less; this bounds the decoder's stack.
+/// How deep a value may nest, which bounds the decoder's stack. It is no second depth law: a row
+/// is verified at Convex's 16 levels when the device writes it and arrives at 16 from Convex, and
+/// only an internal wrapper of a row (a revision's value, say) nests past that.
 pub const MAX_DEPTH: usize = 64;
 
 #[cfg(feature = "testkit")]
