@@ -17,6 +17,7 @@ import type { FunctionManifest } from "./query";
 import { runtimeRequestValidator } from "./replay";
 import { Installation } from "./installation";
 import { Replicated } from "./replicated";
+import { Restored } from "./restored";
 import { revisionPageValidator, revisionValidator } from "../contract/revision";
 
 export type EmbeddedComponent = ComponentApi<string | undefined>;
@@ -195,6 +196,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
                   .map((key) => [key, undefined]),
               ),
               ...revision.value,
+              ...Restored.fields(revision.value, current, new Set(merged?.keys())),
             });
           return { ...revision, rowId: args.id };
         },

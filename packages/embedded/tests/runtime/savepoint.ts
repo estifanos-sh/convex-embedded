@@ -40,6 +40,14 @@ const schema = defineEmbeddedSchema({
   }).index("by_revId", ["revId"]),
   notes: replicatedTable({ body: e.text() }),
   cards: replicatedTable({ title: v.string(), body: e.text(), votes: e.count() }),
+  outlines: replicatedTable({
+    plan: e.doc(
+      v.object({
+        items: v.optional(e.list(v.object({ label: v.string() }))),
+        nodes: v.optional(e.tree(v.object({ label: v.string() }))),
+      }),
+    ),
+  }),
 });
 const revisions = {
   create: child<"mutation">("rev/create"),
@@ -222,6 +230,24 @@ const cards = {
   }),
 };
 const saves = embedded.revisions("cards");
+const outlines = {
+  create: mutation({
+    args: {},
+    handler: async (ctx) => await ctx.db.insert("outlines", { plan: {} }),
+  }),
+  write: mutation({
+    args: { id: v.id("outlines"), plan: v.any() },
+    handler: async (ctx, { id, plan }) => {
+      await ctx.db.patch(id, { plan });
+      return null;
+    },
+  }),
+  get: query({
+    args: { id: v.id("outlines") },
+    handler: async (ctx, { id }) => (await ctx.db.get(id))?.plan ?? null,
+  }),
+};
+const outlineSaves = embedded.revisions("outlines");
 
 type Held = { order: string[]; texts: Record<string, string> };
 type Card = { title: string; body: string; votes: number };
@@ -236,7 +262,11 @@ async function device(name: string) {
     commits.push(result);
     return result;
   };
-  const runner = new LocalRunner({ documents, rev, notes, cards, saves }, store, schema.runtime);
+  const runner = new LocalRunner(
+    { documents, rev, notes, cards, saves, outlines, outlineSaves },
+    store,
+    schema.runtime,
+  );
   return { runner, store, commits };
 }
 
@@ -382,4 +412,135 @@ test("a savepoint of fields never written restores them empty, and they edit aft
       await store.close();
     }
   }, settings(20));
+});
+
+type Item = { _id?: string; label: string; children?: Item[] };
+type Plan = { items?: Item[]; nodes?: Item[] };
+
+/** Every item identity a list or tree value names, its nodes' children included. */
+function identities(items: readonly Item[] | undefined): string[] {
+  return (items ?? []).flatMap((item) => [
+    ...(item._id === undefined ? [] : [item._id]),
+    ...identities(item.children),
+  ]);
+}
+
+/** A list or tree value as it reads without its items' identities. */
+function unnamed(items: readonly Item[] | undefined): unknown {
+  return (items ?? []).map(({ _id, children, ...item }) =>
+    children === undefined ? item : { ...item, children: unnamed(children) },
+  );
+}
+
+/** Drawn edits of the list and tree a save captured: items dropped, replaced, moved, relabelled. */
+function edited(tc: hegel.TestCase, plan: Plan): Plan {
+  const edit = (items: readonly Item[], tree: boolean): Item[] => {
+    let next = [...items];
+    for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 4 })); step > 0; step -= 1) {
+      const action = tc.draw(gs.sampledFrom(["drop", "replace", "move", "relabel"] as const));
+      const at = tc.draw(gs.integers({ minValue: 0, maxValue: 7 })) % Math.max(next.length, 1);
+      const item = next[at];
+      if (item === undefined) {
+        next.push(tree ? { label: "new", children: [] } : { label: "new" });
+        continue;
+      }
+      if (action === "drop") next.splice(at, 1);
+      else if (action === "replace")
+        next[at] = tree ? { label: `${item.label}'`, children: [] } : { label: `${item.label}'` };
+      else if (action === "move") next = [...next.slice(0, at), ...next.slice(at + 1), item];
+      else next[at] = { ...item, label: `${item.label}!` };
+    }
+    return next;
+  };
+  return { items: edit(plan.items ?? [], false), nodes: edit(plan.nodes ?? [], true) };
+}
+
+/**
+ * Law (Restore): a restore writes the revision's value over the row whatever happened since. A list
+ * item or tree node the save holds that the field has since dropped is written back as a new item
+ * at its saved place, under a fresh identity the next read carries; one the field still holds is
+ * kept and moved; so the row reads back the saved list and tree, but for the identities of what
+ * came back.
+ */
+test("a restore puts back list items and tree nodes dropped, replaced or moved since the save", async () => {
+  let run = 0;
+  await hegel.testAsync(async (tc) => {
+    run += 1;
+    const { runner, store } = await device(`savepoint_items_${run}`);
+    try {
+      const id = text(await runner.mutation("outlines:create", {}));
+      const count = tc.draw(gs.integers({ minValue: 1, maxValue: 5 }));
+      await runner.mutation("outlines:write", {
+        id,
+        plan: {
+          items: Array.from({ length: count }, (_, at) => ({ label: `i${at}` })),
+          nodes: Array.from({ length: count }, (_, at) => ({ label: `n${at}`, children: [] })),
+        },
+      });
+      const saved = forged<Plan>(await runner.query("outlines:get", { id }));
+      const { revId } = forged<{ revId: string }>(
+        await runner.mutation("outlineSaves:create", { id }),
+      );
+      await runner.mutation("outlines:write", { id, plan: edited(tc, saved) });
+      const current = forged<Plan>(await runner.query("outlines:get", { id }));
+      const kept = [...identities(current.items), ...identities(current.nodes)].filter((named) =>
+        [...identities(saved.items), ...identities(saved.nodes)].includes(named),
+      );
+      await runner.mutation("outlineSaves:restore", { id, revId });
+      const back = forged<Plan>(await runner.query("outlines:get", { id }));
+      // An item the field still held keeps its identity: it is kept and moved, never written anew.
+      const named = [...identities(back.items), ...identities(back.nodes)];
+      for (const identity of kept) expect(named).toContain(identity);
+      expect(unnamed(back.items)).toEqual(unnamed(saved.items));
+      expect(unnamed(back.nodes)).toEqual(unnamed(saved.nodes));
+    } finally {
+      await store.close();
+    }
+  }, settings(20));
+});
+
+/** Writes `count` list items to outline `id`, 60 a mutation, so each group stays under its bound. */
+async function filled(runner: LocalRunner, id: string, count: number): Promise<void> {
+  let items: Item[] = [];
+  for (let from = 0; from < count; from += 60) {
+    items = [
+      ...items,
+      ...Array.from({ length: Math.min(60, count - from) }, (_, at) => ({
+        label: `i${from + at}`,
+      })),
+    ];
+    await runner.mutation("outlines:write", { id, plan: { items } });
+    items = forged<Plan>(await runner.query("outlines:get", { id })).items ?? [];
+  }
+}
+
+/**
+ * Law (Restore): a restore whose write would author a group past the 256-command bound is refused
+ * as any such write is, `EMBEDDED_INVALID_ARGUMENT`, and writes nothing: the row stays as it was
+ * and the revision stays retained, so nothing is lost and the restore can be taken again later.
+ */
+test("a restore past a group's command bound is refused, writes nothing and keeps its revision", async () => {
+  let run = 0;
+  await hegel.testAsync(async (tc) => {
+    run += 1;
+    const { runner, store } = await device(`savepoint_bound_${run}`);
+    try {
+      const id = text(await runner.mutation("outlines:create", {}));
+      await filled(runner, id, tc.draw(gs.integers({ minValue: 200, maxValue: 240 })));
+      const { revId } = forged<{ revId: string }>(
+        await runner.mutation("outlineSaves:create", { id }),
+      );
+      await runner.mutation("outlines:write", { id, plan: { items: [] } });
+      const before = await runner.query("outlines:get", { id });
+      await expect(runner.mutation("outlineSaves:restore", { id, revId })).rejects.toMatchObject({
+        code: "EMBEDDED_INVALID_ARGUMENT",
+      });
+      expect(await runner.query("outlines:get", { id })).toEqual(before);
+      expect(
+        forged<{ status: string }>(await runner.query("outlineSaves:get", { id, revId })).status,
+      ).toBe("retained");
+    } finally {
+      await store.close();
+    }
+  }, settings(3));
 });
