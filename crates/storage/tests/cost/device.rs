@@ -126,6 +126,40 @@ fn a_text_reads_and_takes_an_edit_flat_in_its_writers_as_it_scales() {
     .run();
 }
 
+/// A warm edit of a pulled text allocates the same however many actors wrote it: what a commit
+/// records of the field is its own group, never a summary of every writer's.
+#[test]
+fn a_text_takes_an_edit_allocating_flat_in_its_writers_as_it_scales() {
+    let scaling = Scaling::new(&[Dimension::constant("writers", 4, 8)])
+        .slack("bytes", 4_096)
+        .slack("blocks", 256);
+    Hegel::new(|tc: TestCase| {
+        let groups = tc.draw(gs::integers::<usize>().min_value(80).max_value(120));
+        scaling.check(&tc, &mut |shape| {
+            let fixture = Fixture::new(1, 0);
+            fixture
+                .store
+                .remote()
+                .page()
+                .write(&pulled(written(shape.count("writers"), groups)))
+                .expect("pull");
+            let row = pulled_id();
+            let at = FieldAt::new("notes", &row, "t0");
+            let operation = support::splice(&fixture.store, &at, 0, 0, "x");
+            fixture.commit(&row, "t0", operation, &CommitOptions::default());
+            let operation = support::splice(&fixture.store, &at, 0, 0, "x");
+            let (usage, ()) = HEAP.measure(|| {
+                fixture.commit(&row, "t0", operation, &CommitOptions::default());
+            });
+            Work::new()
+                .with("bytes", usage.allocated)
+                .with("blocks", usage.blocks)
+        });
+    })
+    .settings(support::settings(4))
+    .run();
+}
+
 /// What a warm read and a warm edit of row `n0`'s text spend, each on its own.
 fn read_and_edit(fixture: &Fixture) -> Work {
     let at = FieldAt::new("notes", "n0", "t0");

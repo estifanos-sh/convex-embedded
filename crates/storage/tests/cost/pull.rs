@@ -309,7 +309,7 @@ fn pulled_history(count: usize) -> Vec<RemoteMergeEffect> {
             let effect = keystroke_on(&source, &local_id, index);
             RemoteMergeEffect {
                 learned: None,
-                effect_id: effect.effect_id,
+                effect_id: format!("pulled:{}", effect.hash),
                 cursor: format!("cursor:{index:08}"),
                 payload: effect.payload,
                 hash: effect.hash,
@@ -349,8 +349,9 @@ fn keystroke_on(store: &EmbeddedStore, local_id: &str, index: usize) -> MergeWir
         .expect("one merge op")
 }
 
-/// Engine work of asking whether a pulled field holding `history` groups has pending work, and of
-/// pulling one more group onto it, which excludes the pending groups from the accepted frontier.
+/// Engine work of asking whether a pulled field holding `history` groups has pending work, and the
+/// engine work and allocations of pulling one more group onto it beside a keystroke of its own
+/// still pending.
 fn pending(shape: &Shape) -> Work {
     let size = shape.count("history");
     let mut effects = pulled_history(size + 1);
@@ -381,7 +382,9 @@ fn pending(shape: &Shape) -> Work {
         .has_pending()
         .expect("has pending"));
     let asked = store.work() - before;
+    keystroke_on(&store, &local_id, 0);
     let before = store.work();
+    let started = allocations();
     store
         .remote()
         .page()
@@ -390,11 +393,12 @@ fn pending(shape: &Shape) -> Work {
     Work::new()
         .with("asked", asked)
         .with("pulled", store.work() - before)
+        .with("pulled blocks", allocations() - started)
 }
 
 /// Law: a field's pending groups are found without reading its accepted ones: asking whether it
-/// has any costs the same whatever the accepted history, and pulling a group onto it reads none of
-/// that history. The page renders the field's text into its row, which grows with the text by a
+/// has any costs the same whatever the accepted history, and pulling a group onto it beside a
+/// pending keystroke reads and allocates for none of that history. The page renders the field's text into its row, which grows with the text by a
 /// key per chunk; reading the pending groups through the whole history grew it by a key per group.
 /// Every 64th group pulled also spends a pass over at most the last 1,024 groups (1,356 keys at
 /// most, measured), whatever the history, so a pull may spend that window beside its own work.
@@ -404,6 +408,7 @@ fn a_field_s_pending_groups_cost_what_is_pending_not_its_history_as_it_scales() 
         .steady("asked")
         .slack("asked", 4)
         .slack("pulled", 1_100)
+        .slack("blocks", 512)
         .run(support::settings(3), pending);
 }
 
