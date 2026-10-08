@@ -246,6 +246,11 @@ impl MergeField {
         let Ok(group) = decode_group(frame) else {
             return Ok(false);
         };
+        self.holds_group(&group, frame)
+    }
+
+    /// Whether this field already holds `group`, decoded from `frame`, with these exact bytes.
+    pub(crate) fn holds_group(&self, group: &Group, frame: &[u8]) -> Result<bool, StorageError> {
         self.held_frame_matches(&group.id, frame)
     }
 
@@ -258,16 +263,16 @@ impl MergeField {
         self.admit_update(kind, bytes, false)
     }
 
-    /// Admit one frame of an update whose `later` frames follow it, so a group naming one of them
-    /// is judged as the cycle it is.
-    pub(crate) fn admit_among(
+    /// Admit `group`, decoded from one frame of an update whose `later` frames follow it, so a
+    /// group naming one of them is judged as the cycle it is.
+    pub(crate) fn admit_group(
         &mut self,
         kind: MergeFieldKind,
+        group: &Group,
         frame: &[u8],
         later: merge::engine::Later<'_>,
     ) -> Result<(), StorageError> {
-        let group = decode_group(frame).map_err(|error| codec(&error))?;
-        self.admit_frame(kind, &group, frame, false, later)
+        self.admit_frame(kind, group, frame, false, later)
     }
 
     /// Admit frames this replica already held — a hydration from its own store — whose context
@@ -1331,7 +1336,7 @@ mod tests {
                 .is_some_and(|error| error.contains("refused unknownTag")),
             "{admitted:?}"
         );
-        let split = crate::field::update_frames(&frame).expect("a frame splits as itself");
+        let split = crate::field::hydrate::update_frames(&frame).expect("a frame splits as itself");
         assert_eq!(split, vec![frame.as_slice()]);
     }
 

@@ -28,10 +28,7 @@ pub(crate) use state::{actor_id_bytes, SEED_ACTOR};
 pub(crate) use cache::{HydratedFieldCache, HydratedFieldKey};
 pub(crate) use cursor::ScopedCursor;
 
-pub(crate) use hydrate::{
-    apply_repository_intent, hydrate_field, merge_doc_value, update_actor, update_actors,
-    update_frames, update_positions,
-};
+pub(crate) use hydrate::{apply_repository_intent, hydrate_field, merge_doc_value, update_actor};
 
 pub(crate) use limits::Bounds;
 pub(crate) use member::MemberSchema;

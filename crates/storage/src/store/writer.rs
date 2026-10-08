@@ -17,11 +17,17 @@ impl Txn<'_> {
         &self,
         at: &FieldAt<'_>,
     ) -> Result<Option<MergeWriterState>, StorageError> {
-        let key = MergeWriterState::key(&self.identity_key.read(), at);
-        if let Some(reserved) = self.store().merge_writer_reserved.lock().get(&key) {
+        self.merge_writer_state_keyed(&MergeWriterState::key(&self.identity_key.read(), at))
+    }
+
+    fn merge_writer_state_keyed(
+        &self,
+        key: &str,
+    ) -> Result<Option<MergeWriterState>, StorageError> {
+        if let Some(reserved) = self.store().merge_writer_reserved.lock().get(key) {
             return Ok(Some(reserved.clone()));
         }
-        self.bootstrap_read(&key)?
+        self.bootstrap_read(key)?
             .map(|encoded| MergeWriterState::decode(&encoded))
             .transpose()
     }
@@ -30,35 +36,32 @@ impl Txn<'_> {
     /// caller's transaction. Reservation never advances the counter by itself: a group whose
     /// effect never lands, because its mutation was refused or abandoned, spends no counter, so
     /// the next group still names its predecessor and the actor chain stays unbroken.
+    ///
+    /// An actor's first group binds it to the field; every later one stands on that binding.
     pub(super) fn merge_writer_state_persist(
         &self,
         at: &FieldAt<'_>,
-        payload: &[u8],
+        actor_id: &str,
+        counter: u64,
     ) -> Result<(), StorageError> {
         let identity_key = self.identity_key.read();
         let key = MergeWriterState::key(&identity_key, at);
-        let Some(mut state) = self.merge_writer_state_read(at)? else {
+        let Some(mut state) = self.merge_writer_state_keyed(&key)? else {
             return Ok(());
         };
-        let Ok(group) = merge::decode_group(payload) else {
-            return Ok(());
-        };
-        if group.actor_id != hex(&state.actor) {
-            return Ok(());
-        }
-        let counter = group
-            .counter
-            .parse::<u64>()
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        if state.next_counter.is_some_and(|next| next > counter) {
+        if crate::field::actor_id_bytes(actor_id) != Some(state.actor)
+            || state.next_counter.is_some_and(|next| next > counter)
+        {
             return Ok(());
         }
         state.next_counter = counter.checked_add(1);
         self.write_bootstrap(&key, &state.encode())?;
-        self.write_bootstrap(
-            &MergeWriterState::binding(&identity_key, &state.actor),
-            key.as_bytes(),
-        )?;
+        if counter == 0 {
+            self.write_bootstrap(
+                &MergeWriterState::binding(&identity_key, &state.actor),
+                key.as_bytes(),
+            )?;
+        }
         self.merge_writer_state_stage(key, state);
         Ok(())
     }
@@ -102,52 +105,38 @@ impl Txn<'_> {
         )
     }
 
-    /// Whether the active identity partition bound `actor_id` to a field other than `at`. An actor writes exactly one field, so its groups belong to that field alone.
-    pub(super) fn merge_actor_bound_elsewhere(
-        &self,
-        at: &FieldAt<'_>,
-        actor_id: &str,
-    ) -> Result<bool, StorageError> {
-        let identity_key = self.identity_key.read();
-        let key = MergeWriterState::key(&identity_key, at);
-        if self
-            .store()
-            .merge_writer_reserved
-            .lock()
-            .iter()
-            .any(|(bound, state)| bound != &key && hex(&state.actor) == actor_id)
-        {
-            return Ok(true);
-        }
-        let Some(actor) = crate::field::actor_id_bytes(actor_id) else {
-            return Ok(false);
-        };
-        Ok(self
-            .bootstrap_read(&MergeWriterState::binding(&identity_key, &actor))?
-            .is_some_and(|bound| bound != key.as_bytes()))
-    }
-
     /// Bind a received group's actor to the field it lands in, or refuse it as `foreignField` when
-    /// this store already bound the actor to another field. An actor writes one field, so the
-    /// first field a store sees it in is its field for every later ingest.
+    /// this store already bound the actor to another field, durably or by a reservation this
+    /// session holds. An actor writes one field, so the first field a store sees it in is its
+    /// field for every later ingest.
     pub(super) fn merge_actor_bind(
         &self,
         at: &FieldAt<'_>,
         actor_id: &str,
     ) -> Result<(), StorageError> {
-        if self.merge_actor_bound_elsewhere(at, actor_id)? {
+        let actor = crate::field::actor_id_bytes(actor_id);
+        let identity_key = self.identity_key.read();
+        let key = MergeWriterState::key(&identity_key, at);
+        if actor.is_some_and(|actor| {
+            self.store()
+                .merge_writer_reserved
+                .lock()
+                .iter()
+                .any(|(bound, state)| bound != &key && state.actor == actor)
+        }) {
             return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
         }
-        let Some(actor) = crate::field::actor_id_bytes(actor_id) else {
+        let Some(actor) = actor else {
             return Ok(());
         };
-        let identity_key = self.identity_key.read();
         let binding = MergeWriterState::binding(&identity_key, &actor);
-        if self.bootstrap_read(&binding)?.is_none() {
-            let key = MergeWriterState::key(&identity_key, at);
-            self.write_bootstrap(&binding, key.as_bytes())?;
+        match self.bootstrap_read(&binding)? {
+            Some(bound) if bound != key.as_bytes() => {
+                Err(StorageError::Inadmissible(merge::Refusal::ForeignField))
+            }
+            Some(_) => Ok(()),
+            None => self.write_bootstrap(&binding, key.as_bytes()),
         }
-        Ok(())
     }
 
     pub(super) fn merge_writer_reserve_field(

@@ -55,9 +55,6 @@ impl Txn<'_> {
                 "merge effect kind does not match its manifest".to_owned(),
             ));
         }
-        if effect.status == crate::types::MergeEffectStatus::Pending {
-            self.merge_writer_state_persist(&effect.at(), &effect.payload)?;
-        }
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.effect_insert(&identity, effect))
@@ -219,28 +216,27 @@ impl Txn<'_> {
         now_ms: i64,
     ) -> Result<bool, StorageError> {
         let (table, field, kind) = (&change.table, &change.field, change.kind);
-        let record = crate::types::MergeEffectRecord {
-            effect_id: incoming.effect_id.clone(),
-            actor_id: None,
-            table: table.to_owned(),
-            row_id: row_id.to_owned(),
-            field: field.to_owned(),
-            kind,
-            payload: incoming.payload.clone(),
-            hash: incoming.hash.clone(),
-            intent: None,
-            status: crate::types::MergeEffectStatus::Applied,
-            append_cursor: Some(incoming.cursor.clone()),
-            created_time: now_ms,
-        };
-        crate::types::MergeEffectRecord::decode(&record)?;
-        let existing =
-            self.merge_effect_read(&FieldAt::new(table, row_id, field), &incoming.effect_id)?;
+        let at = FieldAt::new(table, row_id, field);
+        let existing = self.merge_effect_row_read(&at, &incoming.effect_id)?;
         let applied = existing
             .as_ref()
             .is_some_and(|existing| existing.status == crate::types::MergeEffectStatus::Applied);
         match existing {
-            None => self.merge_effect_append(&record)?,
+            // Only an effect this replica does not hold yet is copied into a record of its own.
+            None => self.merge_effect_append(&crate::types::MergeEffectRecord {
+                effect_id: incoming.effect_id.clone(),
+                actor_id: None,
+                table: table.to_owned(),
+                row_id: row_id.to_owned(),
+                field: field.to_owned(),
+                kind,
+                payload: incoming.payload.clone(),
+                hash: incoming.hash.clone(),
+                intent: None,
+                status: crate::types::MergeEffectStatus::Applied,
+                append_cursor: Some(incoming.cursor.clone()),
+                created_time: now_ms,
+            })?,
             Some(existing)
                 if existing.kind != kind
                     || existing.hash != incoming.hash

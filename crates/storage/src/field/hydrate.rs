@@ -11,16 +11,16 @@ use crate::error::StorageError;
 use crate::field::state::{actor_id_bytes, empty_shaped, hex, MergeField, SEED_ACTOR};
 use crate::field::MergeAuthorPlan;
 use crate::types::{
-    MergeCheckpoint, MergeEffectRecord, MergeEffectStatus, MergeFieldKind, MergeFieldManifest,
-    MergeOperation, MergeRepositoryIntentKind,
+    MergeCheckpoint, MergeEffectRecord, MergeFieldKind, MergeFieldManifest, MergeOperation,
+    MergeRepositoryIntentKind,
 };
 use merge::{checkpoint::Checkpoint, protocol::CanonicalValue, AuthoredOperation};
 
-/// Rebuild a field from its checkpoint and the effects after it.
+/// Rebuild a field from its checkpoint and the effects after it, in the order
+/// `merge_hydration_effects` gives them: applied effects by append cursor, then pending ones.
 ///
-/// The effect metadata is checked before any of it is merged: a payload whose hash disagrees with
-/// its record is not this effect, and merging it would put a group into the field under an identity
-/// that names different bytes everywhere else.
+/// Every byte here is one this store checked when it first held it, its kind against the field's
+/// as it was read, so nothing is digested or checked again: hydration costs the history it replays.
 pub(crate) fn hydrate_field(
     manifest: &MergeFieldManifest,
     lineage: [u8; 32],
@@ -29,11 +29,6 @@ pub(crate) fn hydrate_field(
 ) -> Result<MergeField, StorageError> {
     let mut field = MergeField::default().scoped(lineage);
     if let Some(checkpoint) = checkpoint {
-        if crate::types::payload_digest(&checkpoint.bytes) != checkpoint.hash {
-            return Err(StorageError::Unsatisfiable(
-                "merge checkpoint hash mismatch".to_owned(),
-            ));
-        }
         if !checkpoint.bytes.is_empty() {
             field.admit_hydrated(manifest.kind, &checkpoint.bytes)?;
         }
@@ -41,45 +36,7 @@ pub(crate) fn hydrate_field(
             field.learn_encoded(manifest.kind, &checkpoint.learned)?;
         }
     }
-
-    let mut imported_pending = false;
-    let mut prior_applied_cursor = checkpoint.and_then(|value| value.through_cursor.as_deref());
     for effect in effects {
-        if effect.kind != manifest.kind
-            || crate::types::payload_digest(&effect.payload) != effect.hash
-        {
-            return Err(StorageError::Unsatisfiable(
-                "merge hydration effect metadata is invalid".to_owned(),
-            ));
-        }
-        match effect.status {
-            MergeEffectStatus::Applied => {
-                let cursor = effect.append_cursor.as_deref().ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "applied merge effect has no append cursor".to_owned(),
-                    )
-                })?;
-                if imported_pending || prior_applied_cursor.is_some_and(|prior| cursor < prior) {
-                    return Err(StorageError::Unsatisfiable(
-                        "applied merge effects are not append-cursor ordered".to_owned(),
-                    ));
-                }
-                prior_applied_cursor = Some(cursor);
-            }
-            MergeEffectStatus::Pending | MergeEffectStatus::Accepted => {
-                if effect.append_cursor.is_some() {
-                    return Err(StorageError::Unsatisfiable(
-                        "pending merge effect has an append cursor".to_owned(),
-                    ));
-                }
-                imported_pending = true;
-            }
-            MergeEffectStatus::Rejected => {
-                return Err(StorageError::Unsatisfiable(
-                    "rejected merge effect cannot be hydrated".to_owned(),
-                ));
-            }
-        }
         field.admit_hydrated(manifest.kind, &effect.payload)?;
     }
     Ok(field)
@@ -321,31 +278,6 @@ pub(crate) fn apply_repository_intent(
     }
 }
 
-/// The actor that authored one structural update.
-///
-/// A group names exactly one author, and that author is the group's own identity rather than
-/// whichever device relayed it: attributing a relayed group to the relay would let two devices mint
-/// operations under one `(actor, counter)` and diverge permanently.
-///
-/// The update is a bare frame or a container of them, the same two shapes [`MergeField::admit`]
-/// already takes, because one authored edit is one group but a re-offer is however many groups
-/// durable state is missing — and two groups cannot be merged into one without changing their
-/// identities. Every frame in a container must name the same author, since the effect is attributed
-/// to one and a container spanning two would attribute half of itself to the wrong peer.
-/// Every non-seed actor an update's groups name, each once.
-pub(crate) fn update_actors(update: &[u8]) -> Result<Vec<String>, StorageError> {
-    let mut actors = Vec::new();
-    for frame in update_frames(update)? {
-        let group = merge::decode_group(frame).map_err(|error| {
-            StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
-        })?;
-        if group.actor_id != hex(&SEED_ACTOR) && !actors.contains(&group.actor_id) {
-            actors.push(group.actor_id);
-        }
-    }
-    Ok(actors)
-}
-
 pub(crate) fn update_actor(update: &[u8]) -> Result<String, StorageError> {
     let mut actor: Option<String> = None;
     for frame in update_frames(update)? {
@@ -379,16 +311,6 @@ pub(crate) fn update_frames(update: &[u8]) -> Result<Vec<&[u8]>, StorageError> {
     Ok(merge::Update::decode(update)
         .map_err(|error| StorageError::Inadmissible(error.refusal()))?
         .frames())
-}
-
-/// Each group id an update's `frames` carry, at the position of its last frame; a frame that does
-/// not decode names none.
-pub(crate) fn update_positions(frames: &[&[u8]]) -> merge::hash::HashMap<String, usize> {
-    frames
-        .iter()
-        .enumerate()
-        .filter_map(|(at, frame)| Some((merge::decode_group(frame).ok()?.id, at)))
-        .collect()
 }
 
 pub(crate) fn merge_doc_value(

@@ -791,7 +791,9 @@ impl MergeRepositoryIntent {
 }
 
 impl MergeCheckpoint {
-    /// Refuses a checkpoint whose key, cursor, or content hash is invalid.
+    /// Refuses a checkpoint whose key, cursor, or content hash is malformed. Whether the hash
+    /// names the bytes is checked once, where they enter the store: a pull checks every hash it
+    /// carries before anything is written.
     pub(crate) fn decode(checkpoint: &Self) -> Result<&Self, StorageError> {
         FieldAt::decode(&checkpoint.at())?;
         if checkpoint.created_time < 0
@@ -800,7 +802,6 @@ impl MergeCheckpoint {
                 .through_cursor
                 .as_deref()
                 .is_some_and(str::is_empty)
-            || payload_digest(&checkpoint.bytes) != checkpoint.hash
         {
             return Err(StorageError::Unsatisfiable(
                 "merge checkpoint identity, hash, or cursor is invalid".to_owned(),
@@ -819,7 +820,9 @@ impl MergeCheckpoint {
 }
 
 impl MergeEffectRecord {
-    /// Refuses an effect whose key, payload hash, cursor, or metadata does not fit its status.
+    /// Refuses an effect whose key, payload hash, cursor, or metadata does not fit its status. Whether
+    /// the hash names the payload is checked once, where the bytes enter the store: a pull checks
+    /// every hash it carries, and an author names the digest of the group it wrote.
     pub(crate) fn decode(effect: &Self) -> Result<&Self, StorageError> {
         FieldAt::decode(&effect.at())?;
         if effect.effect_id.is_empty()
@@ -827,7 +830,6 @@ impl MergeEffectRecord {
             || effect.payload.is_empty()
             || Sha256Hex::decode(&effect.hash).is_none()
             || effect.append_cursor.as_deref().is_some_and(str::is_empty)
-            || payload_digest(&effect.payload) != effect.hash
             || matches!(effect.status, MergeEffectStatus::Applied) != effect.append_cursor.is_some()
         {
             return Err(StorageError::Unsatisfiable(

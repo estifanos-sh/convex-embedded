@@ -105,7 +105,6 @@ impl EmbeddedStore {
                 || write.effect_id.is_empty()
                 || write.payload.is_empty()
                 || Sha256Hex::decode(&write.hash).is_none()
-                || crate::types::payload_digest(&write.payload) != write.hash
                 || !effect_ids.insert((
                     write.table.as_str(),
                     write.id.as_str(),
@@ -283,34 +282,54 @@ fn validate_pull_merge_change(
             "remote pull accepted cursor does not cover its causal page".to_owned(),
         ));
     }
-    pull_groups_in_scope(change)
+    pull_image_in_scope(change)
 }
 
-/// A pulled checkpoint is a state image, and it and every group its tail carries name the change's
-/// lineage; one naming another lineage was authored for another field.
-fn pull_groups_in_scope(change: &crate::types::RemoteMergeChange) -> Result<(), StorageError> {
-    let malformed =
-        || StorageError::Unsatisfiable("remote pull carries a malformed group".to_owned());
-    // A pulled checkpoint is a state image, which names its lineage once for every group it holds.
+/// A pulled checkpoint is a state image, which names its lineage once for every group it holds;
+/// one naming another lineage was authored for another field.
+fn pull_image_in_scope(change: &crate::types::RemoteMergeChange) -> Result<(), StorageError> {
     if let Some(checkpoint) = change.checkpoint.as_ref() {
         let image = merge::image::Image::decode(&checkpoint.bytes).map_err(|_| malformed())?;
         if image.lineage != change.lineage {
             return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
         }
     }
-    let effects = change
+    Ok(())
+}
+
+/// One pulled update's frames, each beside the group it decodes to.
+type Frames<'a> = Vec<(&'a [u8], merge::protocol::Group)>;
+
+#[cold]
+#[inline(never)]
+fn malformed() -> StorageError {
+    StorageError::Unsatisfiable("remote pull carries a malformed group".to_owned())
+}
+
+/// Each pulled effect's frames, each with the group it carries: decoded once, here, and carried to
+/// where the effect's actors are bound and its groups admitted. Every group names the change's
+/// lineage; one naming another was authored for another field.
+fn pulled_groups(
+    change: &crate::types::RemoteMergeChange,
+) -> Result<Vec<Frames<'_>>, StorageError> {
+    change
         .effects
         .iter()
-        .map(|effect| merge::Update::decode(&effect.payload))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| malformed())?;
-    for frame in effects.iter().flat_map(merge::Update::frames) {
-        let group = merge::decode_group(frame).map_err(|_| malformed())?;
-        if group.lineage != change.lineage {
-            return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
-        }
-    }
-    Ok(())
+        .map(|effect| {
+            merge::Update::decode(&effect.payload)
+                .map_err(|_| malformed())?
+                .frames()
+                .into_iter()
+                .map(|frame| {
+                    let group = merge::decode_group(frame).map_err(|_| malformed())?;
+                    if group.lineage != change.lineage {
+                        return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
+                    }
+                    Ok((frame, group))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// What a pull page found of the field it lands on: whether this replica had no manifest for it,
@@ -477,28 +496,29 @@ impl Txn<'_> {
         manifest: &mut crate::types::MergeFieldManifest,
         materialized: &mut crate::field::MergeField,
     ) -> Result<bool, StorageError> {
-        let Some(checkpoint) = &change.checkpoint else {
+        let Some(pulled) = &change.checkpoint else {
             return Ok(false);
         };
+        let reference = crate::types::MergeCheckpointRef {
+            hash: pulled.hash.clone(),
+            through_cursor: pulled.through_cursor.clone(),
+        };
+        // The checkpoint the field already stands on was written when it was first pulled.
+        if manifest.checkpoint.as_ref() == Some(&reference) {
+            return Ok(false);
+        }
         let checkpoint = crate::types::MergeCheckpoint {
             table: change.table.clone(),
             row_id: local_id.to_owned(),
             field: change.field.clone(),
             kind: change.kind,
-            hash: checkpoint.hash.clone(),
-            through_cursor: checkpoint.through_cursor.clone(),
-            bytes: checkpoint.bytes.clone(),
+            hash: pulled.hash.clone(),
+            through_cursor: pulled.through_cursor.clone(),
+            bytes: pulled.bytes.clone(),
             learned: Vec::new(),
             created_time: now_ms,
         };
         self.merge_checkpoint_write(&checkpoint)?;
-        let reference = crate::types::MergeCheckpointRef {
-            hash: checkpoint.hash.clone(),
-            through_cursor: checkpoint.through_cursor.clone(),
-        };
-        if manifest.checkpoint.as_ref() == Some(&reference) {
-            return Ok(false);
-        }
         materialized.admit_image(manifest.kind, &checkpoint.bytes)?;
         self.merge_checkpoint_learn(&checkpoint.at(), materialized)?;
         manifest.checkpoint = Some(reference);
@@ -513,24 +533,25 @@ impl Txn<'_> {
     fn import_pull_effects(
         &self,
         change: &crate::types::RemoteMergeChange,
+        groups: &[Frames<'_>],
         admit_effect: &[bool],
         manifest: &mut crate::types::MergeFieldManifest,
         materialized: &mut crate::field::MergeField,
     ) -> Result<bool, StorageError> {
         let mut wrote_import_group = false;
         let mut learned = false;
-        for effect in change
+        for (effect, frames) in change
             .effects
             .iter()
+            .zip(groups)
             .zip(admit_effect)
-            .filter_map(|(e, admit)| admit.then_some(e))
+            .filter_map(|(effect, admit)| admit.then_some(effect))
         {
             if let Some(bytes) = &effect.learned {
                 materialized.learn_encoded(manifest.kind, bytes)?;
                 learned = true;
             }
-            wrote_import_group |=
-                Self::merge_import_update(manifest, materialized, &effect.payload)?;
+            wrote_import_group |= Self::merge_import_update(manifest, materialized, frames)?;
         }
         if learned {
             self.merge_checkpoint_learn(&manifest.at(), materialized)?;
@@ -541,24 +562,28 @@ impl Txn<'_> {
         Ok(wrote_import_group)
     }
 
-    /// Admits each group of `update` the field does not already hold, advancing its version once
-    /// per group; whether any was admitted.
+    /// Admits each group of one update's `frames` the field does not already hold, advancing its
+    /// version once per group; whether any was admitted.
     fn merge_import_update(
         manifest: &mut crate::types::MergeFieldManifest,
         materialized: &mut crate::field::MergeField,
-        update: &[u8],
+        frames: &[(&[u8], merge::protocol::Group)],
     ) -> Result<bool, StorageError> {
         let mut admitted = false;
-        let frames = crate::field::update_frames(update)?;
-        let positions = crate::field::update_positions(&frames);
-        for (at, frame) in frames.iter().copied().enumerate() {
+        let positions: merge::hash::HashMap<String, usize> = frames
+            .iter()
+            .enumerate()
+            .map(|(at, (_, group))| (group.id.clone(), at))
+            .collect();
+        for (at, (frame, group)) in frames.iter().enumerate() {
             // A group this replica already holds — its own, echoed back at its server cursor —
             // changes nothing it materializes, so it moves no version and wakes no reader.
-            if materialized.holds(frame)? {
+            if materialized.holds_group(group, frame)? {
                 continue;
             }
-            materialized.admit_among(
+            materialized.admit_group(
                 manifest.kind,
+                group,
                 frame,
                 merge::engine::Later::new(&positions, at),
             )?;
@@ -573,22 +598,25 @@ impl Txn<'_> {
     fn write_pull_effects<'a>(
         &self,
         change: &'a crate::types::RemoteMergeChange,
+        groups: &[Frames<'_>],
         local_id: &str,
         now_ms: i64,
         previous_cursor: &mut Option<&'a str>,
     ) -> Result<Vec<bool>, StorageError> {
         let mut admit = Vec::with_capacity(change.effects.len());
-        for effect in &change.effects {
-            if effect.cursor.is_empty()
-                || previous_cursor.is_some_and(|previous| effect.cursor.as_str() < previous)
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "remote merge effects are not ordered by append cursor".to_owned(),
-                ));
-            }
-            let at = FieldAt::new(&change.table, local_id, &change.field);
-            for actor_id in crate::field::update_actors(&effect.payload)? {
-                self.merge_actor_bind(&at, &actor_id)?;
+        // The page's own effects were checked in cursor order; the first must also stand past the
+        // checkpoint the field already holds.
+        if change.effects.first().is_some_and(|effect| {
+            previous_cursor.is_some_and(|previous| effect.cursor.as_str() < previous)
+        }) {
+            return Err(StorageError::Unsatisfiable(
+                "remote merge effects are not ordered by append cursor".to_owned(),
+            ));
+        }
+        let at = FieldAt::new(&change.table, local_id, &change.field);
+        for (effect, frames) in change.effects.iter().zip(groups) {
+            for (_, group) in frames {
+                self.merge_actor_bind(&at, &group.actor_id)?;
             }
             let already_applied =
                 self.merge_remote_effect_write(change, local_id, effect, now_ms)?;
@@ -2061,6 +2089,7 @@ impl Txn<'_> {
         change: &crate::types::RemoteMergeChange,
         now_ms: i64,
     ) -> Result<Option<RowKey>, StorageError> {
+        let groups = pulled_groups(change)?;
         let Some((local_id, pending_delete)) = self.pull_target(change, now_ms)? else {
             return Ok(None);
         };
@@ -2087,14 +2116,19 @@ impl Txn<'_> {
             .and_then(|checkpoint| checkpoint.through_cursor.clone());
         let mut previous_cursor = checkpoint_cursor.as_deref();
         let admit_effect =
-            self.write_pull_effects(change, &local_id, now_ms, &mut previous_cursor)?;
+            self.write_pull_effects(change, &groups, &local_id, now_ms, &mut previous_cursor)?;
         let accepted_cursor_changed = advance_accepted_cursor(
             &mut manifest,
             change.accepted_cursor.as_deref(),
             previous_cursor,
         )?;
-        let wrote_import_group =
-            self.import_pull_effects(change, &admit_effect, &mut manifest, &mut materialized)?;
+        let wrote_import_group = self.import_pull_effects(
+            change,
+            &groups,
+            &admit_effect,
+            &mut manifest,
+            &mut materialized,
+        )?;
         if !wrote_import_group
             && ((!checkpoint_wrote_manifest && is_new_manifest)
                 || accepted_cursor_changed

@@ -463,7 +463,7 @@ impl Txn<'_> {
             append_cursor: None,
             created_time: request.created_time,
         };
-        let next_manifest = self.merge_intent_publish(manifest, &effect)?;
+        let next_manifest = self.merge_intent_publish(manifest, &effect, reservation)?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((Some(effect), next_manifest, doc, bytes))
     }
@@ -506,8 +506,20 @@ impl Txn<'_> {
         &self,
         manifest: crate::types::MergeFieldManifest,
         effect: &crate::types::MergeEffectRecord,
+        reservation: Option<&MergeWriterReservation>,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
         self.merge_effect_append(effect)?;
+        // A plan authors under its reservation, which names the writer and counter; an update
+        // authored elsewhere names them only in its bytes.
+        let written = match reservation {
+            Some(reservation) => Some((reservation.actor_id.clone(), reservation.counter)),
+            None => merge::decode_group(&effect.payload)
+                .ok()
+                .and_then(|group| Some((group.actor_id, group.counter.parse::<u64>().ok()?))),
+        };
+        if let Some((actor, counter)) = written {
+            self.merge_writer_state_persist(&effect.at(), &actor, counter)?;
+        }
         let mut next_manifest = manifest;
         next_manifest.advance()?;
         self.merge_manifest_write(&next_manifest)?;
