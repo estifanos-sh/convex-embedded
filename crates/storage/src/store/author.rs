@@ -1,8 +1,8 @@
 use super::{
     hex, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent_json,
-    merge_wire_op, parse_json_row, read_json_path, Digest, EmbeddedStore, FieldAt, FxHashMap,
-    FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField,
-    MergeGroupDraft, MergeWriterReservation, Sha256, StorageError, Txn, WriteBatch,
+    merge_wire_op, parse_json_row, read_json_path, EmbeddedStore, FieldAt, FxHashMap, FxHashSet,
+    InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField, MergeGroupDraft,
+    MergeWriterReservation, StorageError, Txn, WriteBatch,
 };
 
 impl EmbeddedStore {
@@ -440,7 +440,7 @@ impl Txn<'_> {
                 "merge repository intent produced an empty update".to_owned(),
             ));
         }
-        let hash = hex(&Sha256::digest(&payload));
+        let hash = crate::types::payload_digest(&payload);
         let intent = if plan_of(request).is_some() {
             // Once authored, a plan's group travels as the bytes it is: the deployment admits it
             // as it stands and never authors it again.

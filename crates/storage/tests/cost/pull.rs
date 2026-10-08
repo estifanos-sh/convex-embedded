@@ -508,3 +508,55 @@ fn disclose(shape: &Shape) -> Work {
 fn a_disclosed_revision_lands_at_a_cost_independent_of_the_revisions_held_as_it_scales() {
     Scaling::new(&[Dimension::flat("held", 20, 200)]).run(support::settings(3), disclose);
 }
+
+/// Payload digests and group-frame decodes `run` spends on this thread.
+fn checked<R>(run: impl FnOnce() -> R) -> (usize, usize, R) {
+    let digests = storage::testkit::PAYLOAD_DIGESTS.with(std::cell::Cell::get);
+    let decodes = merge::testkit::decodes();
+    let out = run();
+    (
+        storage::testkit::PAYLOAD_DIGESTS.with(std::cell::Cell::get) - digests,
+        merge::testkit::decodes() - decodes,
+        out,
+    )
+}
+
+/// Law: a pulled effect is checked once. Its payload is digested once against the hash it carries
+/// and its group decoded once, and what both found is carried to where the effect is written and
+/// admitted, whatever the field already holds.
+#[test]
+fn a_pulled_effect_is_digested_and_decoded_once() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let size = tc.draw(
+            hegel::generators::integers::<usize>()
+                .min_value(1)
+                .max_value(40),
+        );
+        let count = tc.draw(
+            hegel::generators::integers::<usize>()
+                .min_value(1)
+                .max_value(EFFECTS),
+        );
+        let (lineage, logged, effects) = history(size);
+        let store = open(&format!("pull-merge-checked-{size}-{count}.db"));
+        store
+            .remote()
+            .page()
+            .write(&page(lineage, logged))
+            .expect("history page");
+        let (digests, decodes, ()) = checked(|| {
+            store
+                .remote()
+                .page()
+                .write(&page(lineage, effects[..count].to_vec()))
+                .expect("effect page");
+        });
+        assert_eq!(
+            (digests, decodes),
+            (count, count),
+            "digests and decodes of {count} effects"
+        );
+    })
+    .settings(support::settings(8))
+    .run();
+}

@@ -515,3 +515,26 @@ fn a_reopened_text_hydrates_flat_in_its_writers_as_it_scales() {
     .settings(support::settings(4))
     .run();
 }
+
+/// Law: a keystroke digests the group it authors once, and a field the store hydrates again after
+/// a reopen digests nothing it held: its checkpoint and effects were checked when it first held
+/// them. Counted over drawn histories, so the first edit after the reopen spends the one digest of
+/// its own group whatever the field holds.
+#[test]
+fn a_keystroke_digests_its_group_once_and_a_hydration_none() {
+    let digests = || storage::testkit::PAYLOAD_DIGESTS.with(std::cell::Cell::get);
+    Hegel::new(|tc: TestCase| {
+        let groups = tc.draw(gs::integers::<usize>().min_value(1).max_value(40));
+        let fixture = Fixture::new(1, 1);
+        words(&fixture, "n0", "t0", groups);
+        let before = digests();
+        words(&fixture, "n0", "t0", 1);
+        assert_eq!(digests() - before, 1, "a keystroke's digests");
+        let fixture = fixture.reopen();
+        let before = digests();
+        fixture.first_text_edit();
+        assert_eq!(digests() - before, 1, "a hydrating keystroke's digests");
+    })
+    .settings(support::settings(6))
+    .run();
+}

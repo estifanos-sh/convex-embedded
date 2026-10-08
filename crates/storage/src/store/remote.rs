@@ -105,7 +105,7 @@ impl EmbeddedStore {
                 || write.effect_id.is_empty()
                 || write.payload.is_empty()
                 || Sha256Hex::decode(&write.hash).is_none()
-                || hex(&Sha256::digest(&write.payload)) != write.hash
+                || crate::types::payload_digest(&write.payload) != write.hash
                 || !effect_ids.insert((
                     write.table.as_str(),
                     write.id.as_str(),
@@ -243,7 +243,7 @@ fn validate_pull_merge_change(
                 .through_cursor
                 .as_deref()
                 .is_some_and(str::is_empty)
-            || hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash
+            || crate::types::payload_digest(&checkpoint.bytes) != checkpoint.hash
         {
             return Err(StorageError::Unsatisfiable(
                 "remote checkpoint is invalid".to_owned(),
@@ -263,7 +263,7 @@ fn validate_pull_merge_change(
             || effect.cursor.is_empty()
             || effect.payload.is_empty()
             || Sha256Hex::decode(&effect.hash).is_none()
-            || hex(&Sha256::digest(&effect.payload)) != effect.hash
+            || crate::types::payload_digest(&effect.payload) != effect.hash
             || !effect_ids.insert(effect.effect_id.as_str())
             || folded.is_some_and(|cursor| effect.cursor.as_str() <= cursor)
             || previous.is_some_and(|cursor| effect.cursor.as_str() < cursor)

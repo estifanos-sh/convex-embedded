@@ -6,7 +6,6 @@
 //! every other device merges.
 
 use serde_json::Value as JsonValue;
-use sha2::{Digest, Sha256};
 
 use crate::error::StorageError;
 use crate::field::state::{actor_id_bytes, empty_shaped, hex, MergeField, SEED_ACTOR};
@@ -30,7 +29,7 @@ pub(crate) fn hydrate_field(
 ) -> Result<MergeField, StorageError> {
     let mut field = MergeField::default().scoped(lineage);
     if let Some(checkpoint) = checkpoint {
-        if hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash {
+        if crate::types::payload_digest(&checkpoint.bytes) != checkpoint.hash {
             return Err(StorageError::Unsatisfiable(
                 "merge checkpoint hash mismatch".to_owned(),
             ));
@@ -46,7 +45,9 @@ pub(crate) fn hydrate_field(
     let mut imported_pending = false;
     let mut prior_applied_cursor = checkpoint.and_then(|value| value.through_cursor.as_deref());
     for effect in effects {
-        if effect.kind != manifest.kind || hex(&Sha256::digest(&effect.payload)) != effect.hash {
+        if effect.kind != manifest.kind
+            || crate::types::payload_digest(&effect.payload) != effect.hash
+        {
             return Err(StorageError::Unsatisfiable(
                 "merge hydration effect metadata is invalid".to_owned(),
             ));

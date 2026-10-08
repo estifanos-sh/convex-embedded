@@ -524,8 +524,22 @@ pub fn canonical_bytes(bytes: &[u8]) -> Result<&[u8], WireError> {
     Ok(&bytes[4..witness])
 }
 
+#[cfg(feature = "testkit")]
+thread_local! {
+    static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Group frames decoded on this thread: the decoding work a cost gate counts.
+#[cfg(feature = "testkit")]
+#[must_use]
+pub fn decodes() -> usize {
+    DECODES.with(std::cell::Cell::get)
+}
+
 /// The group, and where its witness starts.
 fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
+    #[cfg(feature = "testkit")]
+    DECODES.with(|decodes| decodes.set(decodes.get() + 1));
     if bytes.len() < PRELUDE_BYTES {
         return Err(WireError::Truncated);
     }

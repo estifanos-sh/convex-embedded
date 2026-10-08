@@ -418,7 +418,7 @@ fn merge_intent_json(
     let mut intent = match operation {
         MergeOperation::FieldMerge { update } => serde_json::json!({
             "op": "merge",
-            "updateHash": hex(&Sha256::digest(update)),
+            "updateHash": crate::types::payload_digest(update),
         }),
         MergeOperation::Plan { plan, .. } => serde_json::json!({ "op": "plan", "plan": plan }),
     };

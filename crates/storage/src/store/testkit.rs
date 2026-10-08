@@ -14,7 +14,7 @@ pub use crate::field::canonical::Canonical;
 pub use crate::field::testkit as field;
 pub use crate::keyspace::search::TEXT_INDEX_WORK;
 pub use crate::types::origin::{IdentityState, Origin, OriginDisposition};
-pub use crate::types::{OriginCursor, LAYOUT_DIGESTS, MANIFEST_PARSES};
+pub use crate::types::{OriginCursor, LAYOUT_DIGESTS, MANIFEST_PARSES, PAYLOAD_DIGESTS};
 
 use super::{merge_hydrated_field_key, REMOTE_PUSH_ENVELOPE_PREFIX};
 use crate::{

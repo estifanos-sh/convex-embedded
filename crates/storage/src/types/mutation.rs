@@ -688,6 +688,19 @@ pub struct DeleteResult {
     pub mutations_deleted: i64,
 }
 
+/// The lowercase hex SHA-256 of a merge payload or checkpoint, as its record names it.
+pub(crate) fn payload_digest(bytes: &[u8]) -> String {
+    #[cfg(feature = "testkit")]
+    PAYLOAD_DIGESTS.with(|digests| digests.set(digests.get() + 1));
+    merge::bytes::hex(&Sha256::digest(bytes))
+}
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// Merge payloads and checkpoints digested on this thread.
+    pub static PAYLOAD_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A lowercase hex SHA-256 digest as the wire carries it.
 #[derive(Clone, Copy)]
 pub(crate) struct Sha256Hex<'a>(&'a str);
@@ -787,7 +800,7 @@ impl MergeCheckpoint {
                 .through_cursor
                 .as_deref()
                 .is_some_and(str::is_empty)
-            || merge::bytes::hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash
+            || payload_digest(&checkpoint.bytes) != checkpoint.hash
         {
             return Err(StorageError::Unsatisfiable(
                 "merge checkpoint identity, hash, or cursor is invalid".to_owned(),
@@ -814,7 +827,7 @@ impl MergeEffectRecord {
             || effect.payload.is_empty()
             || Sha256Hex::decode(&effect.hash).is_none()
             || effect.append_cursor.as_deref().is_some_and(str::is_empty)
-            || merge::bytes::hex(&Sha256::digest(&effect.payload)) != effect.hash
+            || payload_digest(&effect.payload) != effect.hash
             || matches!(effect.status, MergeEffectStatus::Applied) != effect.append_cursor.is_some()
         {
             return Err(StorageError::Unsatisfiable(
