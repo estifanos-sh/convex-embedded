@@ -64,7 +64,7 @@ async function measured(rounds: number): Promise<{ read: Read; cut: Read; push: 
   const next = await typist.splice(SEED.length, 0, "!");
   const update = scoped(next.effect.payload);
   const cut = await host.measure((ctx) =>
-    ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update, indexes: [0] }),
+    ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update }),
   );
   const push = await host.push([next.effect]);
   expect(push.result.outcome).toBe("applied");

@@ -253,7 +253,7 @@ export class Commit {
   async write(request: WriteRequest): Promise<Written> {
     const { value, shape, document, ...at } = request;
     const writer = new Writer(this.ctx, this.#arena);
-    const cut = await writer.cut(at, undefined, [], shape);
+    const cut = await writer.cut(at, undefined, shape);
     const next = await writer.next(at);
     const group = groupId(next.actor, next.counter);
     const scope = { lineage: next.lineage };

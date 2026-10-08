@@ -905,6 +905,7 @@ describe("server surface", () => {
   ) => {
     const commit = protocol("commit");
     const cut = protocol("cut");
+    const scalars = protocol("scalars");
     const writer = protocol("writer");
     const edit = protocol("edit");
     const sync = protocol("sync");
@@ -1025,24 +1026,21 @@ describe("server surface", () => {
           group.fill(0x5e, 0, 16);
           return { group: group.buffer, lineage: new ArrayBuffer(32) };
         }
+        if (reference === scalars)
+          return forged<{ indexes: number[] }>(args).indexes.map(() => null);
         if (reference === cut) {
           // Every carried group here names an empty context: its cut is the empty field.
-          const { kind, update, indexes, rowId, field } = forged<{
+          const { kind, update, rowId, field } = forged<{
             kind: "count" | "doc" | "set" | "text";
             update: ArrayBuffer | undefined;
-            indexes: number[];
             rowId: string;
             field: string;
           }>(args);
           // A write no group carries is judged against the field as the deployment holds it.
-          if (update === undefined) return { value: rows.get(rowId)?.[field], scalars: [] };
+          if (update === undefined) return { value: rows.get(rowId)?.[field] };
           const carried = Frame.decode(new Uint8Array(update));
           const base = new FieldEngine(carried.lineage).at(kind, carried);
-          return {
-            value: base?.value,
-            scalars: indexes.map(() => null),
-            ...(stale ? { stale } : {}),
-          };
+          return { value: base?.value, ...(stale ? { stale } : {}) };
         }
         if (reference === sync) return syncedFields(args);
         if (reference !== componentMaterializeReference) return null;

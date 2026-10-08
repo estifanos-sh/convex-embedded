@@ -148,17 +148,22 @@ export const locateRequestValidator = v.object({
   index: v.number(),
 });
 
-/** A carried group's base: the field at its context, and the scalar at each index asked. */
+/** A carried group's base: the field at its context. */
 export const cutRequestValidator = v.object({
   ...writerRequestValidator.fields,
   update: v.optional(v.bytes()),
-  indexes: v.array(v.number()),
   shape: v.optional(v.any()),
+});
+
+/** The scalar a carried group's cut renders at each index asked. */
+export const scalarsRequestValidator = v.object({
+  ...writerRequestValidator.fields,
+  update: v.bytes(),
+  indexes: v.array(v.number()),
 });
 
 export const cutValidator = v.object({
   value: v.any(),
-  scalars: v.array(v.union(v.bytes(), v.null())),
   structure: v.optional(v.object({ table: v.any(), placements: v.any(), lineage: v.bytes() })),
   /** The group's context predates the checkpoint: `value` is the field as it stands. */
   stale: v.optional(v.boolean()),

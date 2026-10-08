@@ -57,14 +57,17 @@ test("a carried group's cut is the text its author held, current or racing later
     const chosen = held[tc.draw(gs.integers({ minValue: 0, maxValue: held.length - 1 }))];
     if (chosen === undefined) return;
     const indexes = Array.from(chosen.text, (_, index) => index);
-    const cut = await host.convex.run(
+    const [cut, scalars] = await host.convex.run(
       async (ctx) =>
-        await ctx.runQuery(api.protocol.cut, {
-          ...at,
-          kind: "text",
-          update: chosen.payload,
-          indexes,
-        }),
+        await Promise.all([
+          ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update: chosen.payload }),
+          ctx.runQuery(api.protocol.scalars, {
+            ...at,
+            kind: "text",
+            update: chosen.payload,
+            indexes,
+          }),
+        ]),
     );
     expect(cut.value).toBe(chosen.text);
     const folded = await host.convex.run(async (ctx) => {
@@ -73,7 +76,7 @@ test("a carried group's cut is the text its author held, current or racing later
       return host.logged(field._id).at("text", Frame.decode(new Uint8Array(chosen.payload)));
     });
     expect(folded?.value ?? "").toBe(chosen.text);
-    expect(cut.scalars.map((scalar) => (scalar === null ? null : new Uint8Array(scalar)))).toEqual(
+    expect(scalars.map((scalar) => (scalar === null ? null : new Uint8Array(scalar)))).toEqual(
       (folded?.scalars ?? []).map((scalar) => decodeScalarText(scalar) ?? null),
     );
   }, settings(40));
@@ -94,8 +97,7 @@ test("a replay's cut is stale only once collection took every root inside its co
   const scoped = (payload: ArrayBuffer) => carrier.update(new Uint8Array(payload), lineage).buffer;
   const cut = async (payload: ArrayBuffer) =>
     await host.convex.run(
-      async (ctx) =>
-        await ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update: payload, indexes: [] }),
+      async (ctx) => await ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update: payload }),
     );
   const late = new Typist(at, "11223344556677889900aabbccddeeff");
   const first = await late.splice(0, 0, "s");
@@ -153,7 +155,6 @@ test("a cut of a field no group reached reads as its shape's empty value", async
           ...empty,
           kind: "text",
           update: typed.effect.payload,
-          indexes: [],
           ...(marked ? { shape: { kind: "text", marks: true } } : {}),
         }),
     );
@@ -182,8 +183,7 @@ async function racingCut(history: number, racing: number) {
   if (raced === undefined) throw new Error("no raced group");
   const update = raced;
   const { result, cost } = await host.measure(
-    async (ctx) =>
-      await ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update, indexes: [] }),
+    async (ctx) => await ctx.runQuery(api.protocol.cut, { ...at, kind: "text", update }),
   );
   expect(result.stale).toBeUndefined();
   expect(result.value).toBe("ab");

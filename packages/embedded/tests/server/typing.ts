@@ -108,7 +108,6 @@ test("groups authored as witnesses on a base group all land, whatever runs betwe
         ...at,
         kind,
         update: carrier.update(new Uint8Array(effect.payload), lineage).buffer,
-        indexes: [],
       });
       expect(cut.value, `cut of push ${push}`).toEqual(holding(kind, push));
       expect((await host.push([effect])).result.outcome, `push ${push}`).toBe("applied");

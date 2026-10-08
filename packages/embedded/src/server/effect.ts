@@ -309,7 +309,6 @@ export class EffectCursor {
     const cut = await this.#admitted(
       this.ctx.runQuery(this.installation.component.protocol.cut, {
         ...at,
-        indexes: [],
         ...(kind === "doc" && declared.shape !== undefined ? { shape: declared.shape } : {}),
         ...(marked ? { shape: { kind: "text", marks: true } } : {}),
       }),
@@ -351,12 +350,12 @@ export class EffectCursor {
 
   /** The cut the carried group's context names, read once. */
   #cutOf(carried: Carried) {
-    carried.cut ??= this.#cut(carried, []);
+    carried.cut ??= this.#cut(carried);
     return carried.cut;
   }
 
-  /** The cut the carried group's context names, with the scalar its text renders at `indexes`. */
-  #cut(carried: Carried, indexes: readonly number[]) {
+  /** The cut the carried group's context names. */
+  #cut(carried: Carried) {
     const { effect, kind } = carried;
     const shape = this.mergeFields.get(effect.table)?.get(effect.field);
     return this.#admitted(
@@ -366,7 +365,6 @@ export class EffectCursor {
         field: effect.field,
         kind,
         update: effect.payload,
-        indexes: [...indexes],
         ...(shape?.kind === "doc" && shape.shape !== undefined ? { shape: shape.shape } : {}),
         ...(shape?.kind === "text" && shape.marks === true
           ? { shape: { kind: "text", marks: true } }
@@ -408,9 +406,12 @@ export class EffectCursor {
     const located = new Map<number, LocatedScalar>();
     if (indexes.size === 0) return located;
     const asked = [...indexes];
-    const { scalars } = await this.#admitted(
-      this.ctx.runQuery(this.installation.component.protocol.cut, {
-        ...at,
+    const scalars = await this.#admitted(
+      this.ctx.runQuery(this.installation.component.protocol.scalars, {
+        table: at.table,
+        rowId: at.rowId,
+        field: at.field,
+        kind: at.kind,
         update: payload,
         indexes: asked,
       }),

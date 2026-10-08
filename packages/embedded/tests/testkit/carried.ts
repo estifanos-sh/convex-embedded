@@ -168,7 +168,6 @@ export class Carried {
           field: "plan",
           kind: "doc",
           update: frame.bytes.slice().buffer,
-          indexes: [],
           shape: SHAPE,
         }),
       ),

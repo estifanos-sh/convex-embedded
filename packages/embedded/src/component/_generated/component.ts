@@ -397,7 +397,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           field: string;
-          indexes: Array<number>;
           kind: "text" | "count" | "doc" | "set";
           rowId: string;
           shape?: any;
@@ -405,7 +404,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           update?: ArrayBuffer;
         },
         {
-          scalars: Array<ArrayBuffer | null>;
           stale?: boolean;
           structure?: { lineage: ArrayBuffer; placements: any; table: any };
           value: any;
@@ -495,6 +493,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { consumedSeq: bigint; identity?: string; replicaId: string },
         null,
+        Name
+      >;
+      scalars: FunctionReference<
+        "query",
+        "internal",
+        {
+          field: string;
+          indexes: Array<number>;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          table: string;
+          update: ArrayBuffer;
+        },
+        Array<ArrayBuffer | null>,
         Name
       >;
       sync: FunctionReference<

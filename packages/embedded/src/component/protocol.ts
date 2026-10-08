@@ -15,6 +15,7 @@ import {
   locatedValidator,
   cutRequestValidator,
   cutValidator,
+  scalarsRequestValidator,
   writerRequestValidator,
   writerValidator,
   collectedValidator,
@@ -61,8 +62,13 @@ export const locate = query({
 export const cut = query({
   args: cutRequestValidator.fields,
   returns: cutValidator,
-  handler: (ctx, { update, indexes, shape, ...at }) =>
-    new Writer(ctx).cut(at, update, indexes, shape),
+  handler: (ctx, { update, shape, ...at }) => new Writer(ctx).cut(at, update, shape),
+});
+
+export const scalars = query({
+  args: scalarsRequestValidator.fields,
+  returns: v.array(v.union(v.bytes(), v.null())),
+  handler: (ctx, { update, indexes, ...at }) => new Writer(ctx).scalars(at, update, indexes),
 });
 
 /** Each row's lineage id, which names it inside collaborative values. */

@@ -156,7 +156,6 @@ export class Writer {
   async cut(
     at: At,
     update: ArrayBuffer | undefined,
-    indexes: readonly number[],
     shape?: unknown,
   ): Promise<Infer<typeof cutValidator>> {
     const frame = update === undefined ? undefined : Frame.decode(new Uint8Array(update));
@@ -166,7 +165,6 @@ export class Writer {
       const engine = new FieldEngine(frame?.lineage ?? unhex(await this.#fields.canonical(at)));
       return {
         value: engine.materialize(at.kind, shape),
-        scalars: indexes.map(() => null),
         ...(structured
           ? {
               structure: {
@@ -189,7 +187,7 @@ export class Writer {
         typeof values === "object" && values !== null && at.field in values
           ? Reflect.get(values, at.field)
           : null;
-      return { value, scalars: indexes.map(() => null), stale: true };
+      return { value, stale: true };
     }
     const structure = await (
       await View.open(this.ctx, found, seen, this.arena)
@@ -199,17 +197,8 @@ export class Writer {
         "EMBEDDED_INVARIANT",
         "A field's arena cannot render the cut a replay stands on.",
       );
-    const walk = new Walk(this.ctx, found, seen, this.arena);
-    const scalars = await Promise.all(
-      indexes.map(async (index) => {
-        const located = await walk.locate(ROOT, index);
-        const scalar = located === null ? undefined : decodeScalarText(located.scalar);
-        return scalar === undefined ? null : scalar.slice().buffer;
-      }),
-    );
     return {
       value: new Materialized(structure.table).project(ROOT, shape),
-      scalars,
       ...(structured
         ? {
             structure: {
@@ -220,6 +209,31 @@ export class Writer {
           }
         : {}),
     };
+  }
+
+  /**
+   * The scalar the text renders at each of `indexes` at the cut `update`'s group stands on, as
+   * {@link cut} reads that cut, without rendering it.
+   */
+  async scalars(
+    at: At,
+    update: ArrayBuffer,
+    indexes: readonly number[],
+  ): Promise<(ArrayBuffer | null)[]> {
+    const found = await this.#fields.read(at);
+    const seen =
+      found === null
+        ? undefined
+        : await this.arena.cut(found, Frame.decode(new Uint8Array(update)));
+    if (found === null || seen === undefined) return indexes.map(() => null);
+    const walk = new Walk(this.ctx, found, seen, this.arena);
+    return await Promise.all(
+      indexes.map(async (index) => {
+        const located = await walk.locate(ROOT, index);
+        const scalar = located === null ? undefined : decodeScalarText(located.scalar);
+        return scalar === undefined ? null : scalar.slice().buffer;
+      }),
+    );
   }
 
   /** The writer and what its next group stands on: the field's clock and its next counter on it. */
