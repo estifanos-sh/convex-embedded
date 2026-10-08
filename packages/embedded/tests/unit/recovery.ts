@@ -146,11 +146,12 @@ describe("recovery traps", () => {
   const ordinary = ["ordinary", "the socket closed"];
 
   /**
-   * A WebAssembly trap reaching the worker global, as an `error` event's error or an unhandled
-   * rejection's reason, fails the instance at once with the panic the artifact wrote to stderr,
-   * else the trap's own message. Only a `WebAssembly.RuntimeError` is a trap: an application's
-   * error, or a string, that names a trap's words is not. The recovery listens from construction
-   * until it closes, and a closed one hears nothing.
+   * A WebAssembly trap reaching the worker global fails the instance at once with the panic the
+   * artifact wrote to stderr, else the trap's own message, by every way it arrives: an `error`
+   * event's or an unhandled rejection's `WebAssembly.RuntimeError`, this realm's or one named so
+   * from another, and an `error` event with no error object at all, which is an uncaught error of
+   * one of the store's threads. An application's own error, whatever its message says, is not a
+   * trap. The recovery listens from construction until it closes, and a closed one hears nothing.
    */
   test("a trap on the worker global fails the instance, until the recovery closes", () => {
     hegel.test((tc) => {
@@ -191,9 +192,17 @@ describe("recovery traps", () => {
         }
         const message = () => tc.draw(gs.sampledFrom([...trapping, ...ordinary]));
         const candidate = (): unknown => {
-          switch (tc.draw(gs.sampledFrom(["runtime", "error", "string", "other"] as const))) {
+          switch (
+            tc.draw(gs.sampledFrom(["runtime", "named", "error", "string", "other"] as const))
+          ) {
             case "runtime":
               return new WebAssembly.RuntimeError(message());
+            case "named": {
+              // A RuntimeError that crossed from another realm keeps its name, not its class.
+              const crossed = new Error(message());
+              crossed.name = "RuntimeError";
+              return crossed;
+            }
             case "error":
               return new Error(message());
             case "string":
@@ -203,13 +212,19 @@ describe("recovery traps", () => {
           }
         };
         const trap = (value: unknown): string | undefined =>
-          value instanceof WebAssembly.RuntimeError ? value.message : undefined;
+          value instanceof Error && value.name === "RuntimeError" ? value.message : undefined;
         let trapped: string | undefined;
         if (tc.draw(gs.booleans())) {
-          const error = candidate();
-          const said = candidate();
-          listeners.get("error")?.({ error, message: said });
-          trapped = trap(error);
+          const said = message();
+          if (tc.draw(gs.booleans())) {
+            // Another realm's uncaught error reaches this global with its message alone.
+            listeners.get("error")?.({ error: null, message: said });
+            trapped = said;
+          } else {
+            const error = candidate();
+            listeners.get("error")?.({ error, message: said });
+            trapped = error === null || error === undefined ? said : trap(error);
+          }
         } else {
           const reason = candidate();
           listeners.get("unhandledrejection")?.({ reason });

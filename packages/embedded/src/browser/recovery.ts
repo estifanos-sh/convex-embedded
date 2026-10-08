@@ -1,5 +1,5 @@
 import { EmbeddedError } from "../lib/error";
-import { record } from "../lib/record";
+import { record, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import { failed } from "../runtime/connection";
 import type { Worker } from "./runtime";
@@ -32,11 +32,26 @@ interface TrapScope {
 }
 
 /**
- * The wasm trap an event on the worker global carries, if it is one: the engine throws a trap as
- * `WebAssembly.RuntimeError`, and an application's own error with a trap's words is not one.
+ * The wasm trap an error on the worker global is, if it is one: the engine throws a trap as
+ * `WebAssembly.RuntimeError`, this realm's or, crossing from another, one named so. An
+ * application's own error is not one, whatever its message says.
  */
 function trap(candidate: unknown): Error | undefined {
-  return candidate instanceof WebAssembly.RuntimeError ? candidate : undefined;
+  if (candidate instanceof WebAssembly.RuntimeError) return candidate;
+  return candidate instanceof Error && candidate.name === "RuntimeError" ? candidate : undefined;
+}
+
+/**
+ * The trap an `error` event on the worker global reports. An error thrown in this realm comes with
+ * its object and is judged by it; an error event with none is an uncaught error of another realm,
+ * one of the store's threads, whose panic aborts the module, so it fails the store too. Its
+ * message is only shown, never read for a verdict.
+ */
+function trapped(event: unknown): Error | undefined {
+  const fields = record(event);
+  const error = fields?.error;
+  if (error !== undefined && error !== null) return trap(error);
+  return new EmbeddedError("EMBEDDED_RUNTIME", text(fields?.message) ?? "a store thread failed");
 }
 
 /**
@@ -84,8 +99,8 @@ export class Recovery {
     const scope: TrapScope = globalThis;
     if (scope.addEventListener === undefined) return () => undefined;
     const onError = (event: unknown) => {
-      const trapped = trap(record(event)?.error);
-      if (trapped) this.trapped(trapped);
+      const error = trapped(event);
+      if (error) this.trapped(error);
     };
     const onRejection = (event: unknown) => {
       const trapped = trap(record(event)?.reason);
