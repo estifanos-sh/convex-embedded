@@ -214,10 +214,7 @@ pub(crate) fn load(store: &EmbeddedStore, issues: usize) -> u64 {
     let flush = |pending: &mut Vec<DocWrite>, app: &mut u64| {
         *app += pending
             .iter()
-            .map(|write| {
-                let data = storage::Value::decode(&write.data).expect("document data");
-                storage::json::size(&data) as u64
-            })
+            .map(|write| storage::json::size(&write.data) as u64)
             .sum::<u64>();
         store
             .doc()

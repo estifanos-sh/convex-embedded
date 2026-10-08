@@ -405,13 +405,13 @@ fn documents(shape: &[String], rows: &[u8]) -> Result<Vec<value::Value>, Storage
 
 /// A `doc_write`: the document plus its extracted column values. Mirrors the TS `DocWrite`.
 ///
-/// `data` is the binary value encoding of an object ([`value::Value::encode`]) without the
-/// `_id`/`_creationTime` keys, which the store keeps in the row's key.
+/// `data` is the document's object without the `_id`/`_creationTime` keys, which the store keeps
+/// in the row's key.
 #[derive(Debug, Clone)]
 pub struct DocWrite {
     pub table: String,
     pub id: String,
-    pub data: Vec<u8>,
+    pub data: value::Value,
     pub cols: Vec<(String, ColValue)>,
     pub creation_time: f64,
 }
@@ -443,8 +443,7 @@ impl<'de> Deserialize<'de> for DocWrite {
             table: wire.table,
             id: wire.id,
             data: crate::json::parse_pending(&wire.data)
-                .map_err(|error| de::Error::custom(format!("invalid document data: {error}")))?
-                .encode(),
+                .map_err(|error| de::Error::custom(format!("invalid document data: {error}")))?,
             cols: wire
                 .cols
                 .into_iter()
@@ -589,13 +588,7 @@ impl WriteBatch {
 impl DocWrite {
     /// The document as a page reader would materialize it.
     pub(crate) fn row(&self) -> Result<String, StorageError> {
-        let value::Value::Object(mut fields) =
-            value::Value::decode(&self.data).map_err(|refusal| StorageError::Decode {
-                expected: "document data",
-                index: refusal.at,
-                got: refusal.expected.to_owned(),
-            })?
-        else {
+        let value::Value::Object(mut fields) = self.data.clone() else {
             return Err(StorageError::Decode {
                 expected: "document data object",
                 index: 0,
@@ -637,7 +630,7 @@ impl DocWrite {
             .unwrap_or(crate::clock::float(now_ms));
         object.remove("_id");
         let cols = crate::field::extract_cols(table, &object)?;
-        let data = crate::json::decode(serde_json::Value::Object(object))?.encode();
+        let data = crate::json::decode(serde_json::Value::Object(object))?;
         Ok(Self {
             cols,
             creation_time,

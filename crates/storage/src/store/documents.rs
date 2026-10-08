@@ -855,25 +855,29 @@ impl Txn<'_> {
 
     /// The fields a write stores: its data without the declared merge fields (but those `keep`
     /// names), with the `carried` ones set.
-    fn durable_fields(
+    fn durable_fields<'v>(
         table: &TableDef,
-        data: &[u8],
+        data: &'v value::Value,
         keep: &[String],
         carried: Vec<(String, value::Value)>,
-    ) -> Result<crate::data::Fields, StorageError> {
-        let value::Value::Object(mut fields) =
-            value::Value::decode(data).map_err(|refusal| StorageError::Decode {
-                expected: "document data",
-                index: refusal.at,
-                got: refusal.expected.to_owned(),
-            })?
-        else {
+    ) -> Result<std::borrow::Cow<'v, crate::data::Fields>, StorageError> {
+        let value::Value::Object(fields) = data else {
             return Err(StorageError::Decode {
                 expected: "document data object",
                 index: 0,
                 got: "another value".to_owned(),
             });
         };
+        // A write with no field to drop or carry stores its data as it stands.
+        if carried.is_empty()
+            && table
+                .merge_fields
+                .iter()
+                .all(|field| keep.iter().any(|kept| kept == &field.field))
+        {
+            return Ok(std::borrow::Cow::Borrowed(fields));
+        }
+        let mut fields = fields.clone();
         for field in &table.merge_fields {
             if !keep.iter().any(|kept| kept == &field.field) {
                 crate::data::Data::remove(&mut fields, &field.field);
@@ -882,7 +886,7 @@ impl Txn<'_> {
         for (field, value) in carried {
             crate::data::Data::set(&mut fields, &field, value);
         }
-        Ok(fields)
+        Ok(std::borrow::Cow::Owned(fields))
     }
 
     fn doc_write_carrying(

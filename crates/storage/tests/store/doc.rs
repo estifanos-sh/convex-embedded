@@ -1389,7 +1389,7 @@ fn a_row_reads_back_as_written_under_its_shape() {
             doc_writes(vec![DocWrite {
                 table: "shaped".into(),
                 id: "shaped|1".into(),
-                data: Value::Object(fields.clone()).encode(),
+                data: Value::Object(fields.clone()),
                 cols: vec![],
                 creation_time,
             }]),

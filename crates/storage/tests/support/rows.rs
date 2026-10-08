@@ -61,7 +61,7 @@ pub(crate) fn value(tc: &TestCase) -> Option<ColValue> {
 
 /// A row's document: the field its index reads, from which the store derives the entries an
 /// update or delete replaces, and the write that set it.
-pub(crate) fn document(value: Option<&ColValue>, write: u32) -> Vec<u8> {
+pub(crate) fn document(value: Option<&ColValue>, write: u32) -> Value {
     let mut fields = BTreeMap::from([("write".to_owned(), Value::Float64(f64::from(write)))]);
     let field = match value {
         None | Some(ColValue::Undefined | ColValue::PendingCommitTs) => None,
@@ -74,7 +74,7 @@ pub(crate) fn document(value: Option<&ColValue>, write: u32) -> Vec<u8> {
     if let Some(field) = field {
         fields.insert("v".to_owned(), field);
     }
-    Value::Object(fields).encode()
+    Value::Object(fields)
 }
 
 /// A live row: its value, creation time, and the write that last set it.

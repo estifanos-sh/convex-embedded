@@ -23,7 +23,7 @@ use hegel::generators as gs;
 use hegel::{Hegel, TestCase};
 use storage::{
     DeleteIn, DocWrite, EmbeddedStore, IndexDef, SearchKey, SearchRow, SearchSpec, StoreSchema,
-    TableDef, TablePlacement, Value,
+    TableDef, TablePlacement,
 };
 use support::{device_options, doc_writes};
 
@@ -96,7 +96,7 @@ impl Row {
 type Model = BTreeMap<String, Row>;
 
 /// A drawn change to one row: its id, the row written (`None` once deleted), and its data.
-type Change = (String, Option<Row>, Vec<u8>);
+type Change = (String, Option<Row>, storage::Value);
 
 fn cased(tc: &TestCase, word: &str) -> String {
     match tc.draw(gs::integers::<u8>().max_value(2)) {
@@ -154,7 +154,7 @@ fn row(tc: &TestCase, created: f64) -> Row {
     }
 }
 
-fn data(tc: &TestCase, row: &Row) -> Vec<u8> {
+fn data(tc: &TestCase, row: &Row) -> storage::Value {
     let mut object = serde_json::Map::new();
     object.insert(
         "body".to_owned(),
@@ -363,12 +363,9 @@ fn spec(
             Filter::Team(_) => vec!["team".to_owned()],
         },
         filter_values: match query.team {
-            Filter::Team(Some(team)) => Some(
-                Value::decode(&storage::testkit::data(
-                    &serde_json::json!({ "f0": team }).to_string(),
-                ))
-                .expect("filter values"),
-            ),
+            Filter::Team(Some(team)) => Some(storage::testkit::data(
+                &serde_json::json!({ "f0": team }).to_string(),
+            )),
             _ => None,
         },
         after,
@@ -517,14 +514,14 @@ fn batch(
             changes.push((id, Some(row), bytes));
         } else {
             next.remove(&id);
-            changes.push((id, None, Vec::new()));
+            changes.push((id, None, storage::Value::Null));
         }
     }
     (changes, next)
 }
 
 fn commit(store: &EmbeddedStore, changes: &[Change]) {
-    let mut last: BTreeMap<&str, (Option<&Row>, &[u8])> = BTreeMap::new();
+    let mut last: BTreeMap<&str, (Option<&Row>, &storage::Value)> = BTreeMap::new();
     for (id, row, bytes) in changes {
         last.insert(id, (row.as_ref(), bytes));
     }
@@ -534,7 +531,7 @@ fn commit(store: &EmbeddedStore, changes: &[Change]) {
             Some(row) => writes.doc_writes.push(DocWrite {
                 table: "notes".to_owned(),
                 id: id.to_owned(),
-                data: bytes.to_vec(),
+                data: bytes.clone(),
                 cols: Vec::new(),
                 creation_time: row.created,
             }),
@@ -551,7 +548,7 @@ fn commit(store: &EmbeddedStore, changes: &[Change]) {
 }
 
 fn staged(changes: &[Change]) -> (Vec<SearchRow>, Vec<String>) {
-    let mut last: BTreeMap<&str, (Option<&Row>, &[u8])> = BTreeMap::new();
+    let mut last: BTreeMap<&str, (Option<&Row>, &storage::Value)> = BTreeMap::new();
     for (id, row, bytes) in changes {
         last.insert(id, (row.as_ref(), bytes));
     }
@@ -561,7 +558,7 @@ fn staged(changes: &[Change]) -> (Vec<SearchRow>, Vec<String>) {
             Some(row) => rows.push(SearchRow {
                 id: id.to_owned(),
                 creation_time: row.created,
-                fields: Value::decode(bytes).expect("staged fields"),
+                fields: bytes.clone(),
             }),
             None => deleted.push(id.to_owned()),
         }
@@ -795,7 +792,7 @@ fn row_key(id: &str) -> storage::RowKey {
     }
 }
 
-fn team_data(team: Option<&str>) -> Vec<u8> {
+fn team_data(team: Option<&str>) -> storage::Value {
     storage::testkit::data(
         &team.map_or_else(|| "{}".to_owned(), |team| format!(r#"{{"team":"{team}"}}"#)),
     )

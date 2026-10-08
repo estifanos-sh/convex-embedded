@@ -152,11 +152,11 @@ fn a_one_field_update_appends_about_its_row() {
     );
     update.creation_time = created;
     // The row as the store keeps it: its values under the table's shape, without field names.
-    let storage::Value::Object(fields) = storage::Value::decode(&update.data).expect("data") else {
+    let storage::Value::Object(fields) = &update.data else {
         panic!("an issue is an object");
     };
     let row = value::Shape::new(fields.keys().cloned())
-        .encode(&fields)
+        .encode(fields)
         .len() as u64;
     let before = log_bytes(&path);
     store

@@ -7,12 +7,11 @@ use crate::Value;
 use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, ContainerKind, CountSpec,
     DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata,
-    FileStore, Handler, IdMapping, IdentityState, InertEntry, LedgerDelete, MaintenanceStep,
-    MaintenanceWake, Manifest, MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef,
-    MergeValue, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
-    OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScalarId,
-    ScheduledJob, Schema, SearchPage, SearchSpec, SequenceEntry, TextScalar, Token, TreeEntry,
-    WriteBatch,
+    FileStore, Handler, IdMapping, IdentityState, LedgerDelete, MaintenanceStep, MaintenanceWake,
+    Manifest, MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef, MergeValue,
+    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage,
+    Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScalarId, ScheduledJob,
+    Schema, SearchPage, SearchSpec, SequenceEntry, TextScalar, Token, TreeEntry, WriteBatch,
 };
 use storage::json;
 
@@ -42,18 +41,17 @@ fn json(text: &str, what: &str) -> Result<serde_json::Value, Failure> {
 /// The largest document the store keeps, measured as its Convex JSON text.
 const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 
-/// A document's data as the store takes it: an object within the size bound, in the binary
-/// value encoding.
-fn document(data: &Value) -> Result<Vec<u8>, Failure> {
+/// A document's data as the store takes it: an object within the size bound.
+fn document(data: Value) -> Result<Value, Failure> {
     if !matches!(data, Value::Object(_)) {
         return Err(invalid(
             "document data: stored document data must be an object",
         ));
     }
-    if json::size(data) > MAX_DOCUMENT_BYTES {
+    if json::size(&data) > MAX_DOCUMENT_BYTES {
         return Err(StorageError::Inadmissible(storage::Refusal::LimitExceeded).into());
     }
-    Ok(data.encode())
+    Ok(data)
 }
 
 fn kind(kind: crate::MergeFieldKind) -> Result<storage::MergeFieldKind, Failure> {
@@ -311,7 +309,7 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                 .into_iter()
                 .map(|write| {
                     Ok(storage::DocWrite {
-                        data: document(&write.data)?,
+                        data: document(write.data)?,
                         table: write.table,
                         id: write.id,
                         cols: columns(write.cols),
@@ -1422,7 +1420,7 @@ fn read_answer(answer: storage::MergeReadAnswer) -> ReadAnswer {
             page: page
                 .page
                 .into_iter()
-                .map(|entry| InertEntry {
+                .map(|entry| crate::InertEntry {
                     operation_id: token_of(entry.operation_id),
                     reason: entry.reason.name().to_owned(),
                 })

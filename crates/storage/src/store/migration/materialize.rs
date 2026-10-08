@@ -358,7 +358,7 @@ impl Txn<'_> {
             &DocWrite {
                 table: table_name.to_owned(),
                 id: row.id.clone(),
-                data: crate::Value::Object(fields).encode(),
+                data: crate::Value::Object(fields),
                 cols: columns,
                 creation_time: row.doc.creation_time,
             },
@@ -419,7 +419,7 @@ impl Txn<'_> {
                     let doc_write = DocWrite {
                         table: table_name.to_owned(),
                         id: document_id.to_owned(),
-                        data: crate::json::decode(data.clone())?.encode(),
+                        data: crate::json::decode(data.clone())?,
                         cols,
                         creation_time: after_image
                             .get("creationTime")

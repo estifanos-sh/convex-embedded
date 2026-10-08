@@ -17,14 +17,7 @@ pub(super) fn resolve_pending_commit_ts(
                 "commit timestamp document payload index {index} is out of range"
             ))
         })?;
-        let mut data =
-            value::Value::decode(&write.data).map_err(|refusal| StorageError::Decode {
-                expected: "document data",
-                index: refusal.at,
-                got: refusal.expected.to_owned(),
-            })?;
-        crate::data::Data::resolve_commit_ts(&mut data, timestamp);
-        write.data = data.encode();
+        crate::data::Data::resolve_commit_ts(&mut write.data, timestamp);
         for (_, column) in &mut write.cols {
             if matches!(column, ColValue::PendingCommitTs) {
                 *column = ColValue::Integer(timestamp);

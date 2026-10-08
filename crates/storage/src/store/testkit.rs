@@ -193,10 +193,8 @@ pub fn schema() -> StoreSchema {
 
 /// A document's data as a write carries it, from its Convex JSON text.
 #[must_use]
-pub fn data(json: &str) -> Vec<u8> {
-    crate::json::parse_pending(json)
-        .expect("document data is Convex JSON")
-        .encode()
+pub fn data(json: &str) -> value::Value {
+    crate::json::parse_pending(json).expect("document data is Convex JSON")
 }
 
 /// A read document's Convex JSON text.
