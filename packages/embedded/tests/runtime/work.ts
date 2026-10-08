@@ -555,6 +555,60 @@ describe("the work a commit and an open do beside the rows a store holds", () =>
   });
 });
 
+/**
+ * A reopened store answers each watch an application opens on it at the work of that watch: the
+ * crossings into the artifact the watches' first answers make, and those of a later write every
+ * watch reads, grow at most linearly with the watches.
+ */
+test("a reopen's watches answer at work linear in the watches as they scale", async () => {
+  const scaling = new Scaling([Scaling.linear("watches", 4, 8)], {
+    slack: { first: 64, write: 16 },
+  });
+  await hegel.testAsync(async (tc) => {
+    const limit = tc.draw(gs.integers({ minValue: 1, maxValue: 10 }));
+    await scaling.check(tc, async (shape) => {
+      const watches = shape["watches"] ?? 0;
+      const path = temporaryPath("watched");
+      const seeded = await openNativeStore(nativeModule().Store, path);
+      await seeded.setup(schema.runtime);
+      const writer = new LocalRunner({}, seeded, schema.runtime, {
+        localModules: { "local/issues": () => Promise.resolve(issues) },
+      });
+      await writer.local.ready;
+      const inserted = await writer.mutation(issues.insert, { rows: rows(100) }, crossing(0));
+      const [id] = Array.isArray(inserted) ? inserted : [];
+      await seeded.close();
+      const crossings = new Calls();
+      const native = await openNativeStore(nativeModule().Store, path);
+      opened.push(native);
+      const store = new Store(crossings.wrap(native.binding));
+      await store.setup(schema.runtime);
+      const reader = new LocalRunner({}, store, schema.runtime, {
+        localModules: { "local/issues": () => Promise.resolve(issues) },
+      });
+      await reader.local.ready;
+      crossings.counts.clear();
+      const answered = new Set<number>();
+      const stops = Array.from({ length: watches }, (_, at) =>
+        reader.watch(issues.top, { limit: limit + at }, () => answered.add(at)),
+      );
+      for (let turn = 0; turn < 200 && answered.size < watches; turn += 1)
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(answered.size).toBe(watches);
+      const total = (of: Calls) =>
+        [...of.counts]
+          .filter(([at]) => !at.startsWith("schedule."))
+          .reduce((sum, [, n]) => sum + n, 0);
+      const first = total(crossings);
+      crossings.counts.clear();
+      await reader.mutation(issues.prioritize, { id, priority: 9 }, crossing(1));
+      const write = total(crossings);
+      for (const stop of stops) stop();
+      return { first, write };
+    });
+  }, settings(3));
+});
+
 const replicatedSchema = defineSchema({ notes: defineTable({ title: v.string() }) });
 const { mutation: replicatedMutation } =
   defineFunctions<DataModelFromSchemaDefinition<typeof replicatedSchema>>().replicated;
