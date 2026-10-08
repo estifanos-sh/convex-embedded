@@ -26,7 +26,7 @@ import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";
 import type { EmbeddedSchemaPlacements } from "../schema/define";
-import { Capture, memberKey } from "./capture";
+import { Capture } from "./capture";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
@@ -565,15 +565,32 @@ export function projectRevision(
   return value === undefined ? fields : { ...fields, value };
 }
 
+/**
+ * A page's answer for a run's `rows`: every row a member, in run order, and `sent` (each row with
+ * its plain hash; every row when absent) as changes and merge manifests.
+ */
 export async function completeQueryRows(
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
   rows: QueryRow[],
   authored: unknown,
-  sent: QueryRow[] = rows,
+  sent?: readonly { row: QueryRow; plainHash: string }[],
 ) {
   currentRuntime(runtime);
   const skeleton = matchResult(authored, rows);
-  return { ...(await answerRows(sent)), result: skeleton.result, resultRows: skeleton.resultRows };
+  const hashed =
+    sent ??
+    (await Promise.all(
+      rows.map(async (row) => ({
+        row,
+        plainHash: await hashDocument(row.fields, row.mergeFields),
+      })),
+    ));
+  return {
+    members: rows.map(({ table, rowId }) => ({ table, rowId })),
+    ...answerRows(hashed),
+    result: skeleton.result,
+    resultRows: skeleton.resultRows,
+  };
 }
 
 type ResultRow = { path: string; table: string; rowId: string };
@@ -614,26 +631,19 @@ function matchResult(
  * A page's rows as the replica receives them, read from the rows alone: each row's lineage id and
  * each collaborative field's manifest are the sync state the row keeps.
  */
-async function answerRows(rows: QueryRow[]) {
-  const members = rows
-    .map(({ table, rowId }) => ({ table, rowId }))
-    .sort((left, right) =>
-      memberKey(left.table, left.rowId).localeCompare(memberKey(right.table, right.rowId)),
-    );
-  const changes = await Promise.all(
-    rows.map(async (row) => {
-      const lineage = row.sync?.lineage;
-      return {
-        op: "put" as const,
-        table: row.table,
-        rowId: row.rowId,
-        fields: row.fields,
-        plainHash: await hashDocument(row.fields, row.mergeFields),
-        ...(lineage === undefined || lineage === row.rowId ? {} : { lineage }),
-      };
-    }),
-  );
-  const merge = rows.flatMap((row) =>
+function answerRows(sent: readonly { row: QueryRow; plainHash: string }[]) {
+  const changes = sent.map(({ row, plainHash }) => {
+    const lineage = row.sync?.lineage;
+    return {
+      op: "put" as const,
+      table: row.table,
+      rowId: row.rowId,
+      fields: row.fields,
+      plainHash,
+      ...(lineage === undefined || lineage === row.rowId ? {} : { lineage }),
+    };
+  });
+  const merge = sent.flatMap(({ row }) =>
     row.mergeFields.flatMap((field, index): Infer<typeof pullMergeValidator>[] => {
       const held = row.sync?.fields.find((entry) => entry.field === field);
       const kind = row.mergeKinds[index];
@@ -647,5 +657,5 @@ async function answerRows(rows: QueryRow[]) {
       return [{ ...address, latestCursor: held.cursor }];
     }),
   );
-  return { members, changes, merge };
+  return { changes, merge };
 }

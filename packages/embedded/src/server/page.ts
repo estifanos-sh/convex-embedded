@@ -202,6 +202,13 @@ interface Run {
   measured?: Measured;
 }
 
+/** A piece of a tiling read by one run, ending at `endCursor`. */
+interface Tiled {
+  span: Span;
+  run: Run;
+  endCursor: string | null;
+}
+
 /**
  * The hosted endpoint a replica holds pages through: `open` runs a page and registers what it
  * read, `rerun` runs dirty pages again and answers only the rows that changed, and `close`
@@ -224,7 +231,11 @@ export class Page {
     });
   }
 
-  private async serve(ctx: Ctx, request: PageRequest): Promise<Answered> {
+  /** The replica a request names, under the caller's identity, its runtime checked current. */
+  private static async scope(
+    ctx: Reader,
+    request: { replicaId: string; epoch: number; runtime: PageRequest["runtime"] },
+  ): Promise<Scope> {
     if (ReplicaId.decode(request.replicaId) === undefined) {
       throw new ConvexError({
         code: "EMBEDDED_INVALID_REPLICA_ID",
@@ -233,11 +244,15 @@ export class Page {
     }
     currentRuntime(request.runtime);
     const identity = await identityAttribute(ctx);
-    const scope: Scope = {
+    return {
       ...(identity === null ? {} : { identity }),
       replicaId: request.replicaId,
       epoch: request.epoch,
     };
+  }
+
+  private async serve(ctx: Ctx, request: PageRequest): Promise<Answered> {
+    const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
     if (request.kind === "remove") {
       const { epoch: _any, ...replica } = scope;
@@ -363,19 +378,7 @@ export class Page {
    * once they are held, take up every write past the snapshot.
    */
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
-    if (ReplicaId.decode(request.replicaId) === undefined) {
-      throw new ConvexError({
-        code: "EMBEDDED_INVALID_REPLICA_ID",
-        message: "Replica ID must be a nonzero lowercase 32-hex value.",
-      });
-    }
-    currentRuntime(request.runtime);
-    const identity = await identityAttribute(ctx);
-    const scope: Scope = {
-      ...(identity === null ? {} : { identity }),
-      replicaId: request.replicaId,
-      epoch: request.epoch,
-    };
+    const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
     const epoch = await ctx.runQuery(rows.epoch, {});
     if (epoch !== request.epoch) return { code: "EMBEDDED_REBASE", epoch };
@@ -468,15 +471,22 @@ export class Page {
     rows: number | undefined,
     budget: number,
   ): Promise<Array<{ input: PageInput; run?: Run }>> {
-    return await this.pieces(ctx, span, rows, budget);
+    return await Promise.all(
+      (await this.pieces(ctx, span, rows, budget)).map(async (piece) =>
+        "input" in piece
+          ? piece
+          : { input: await this.piece(piece.span, piece.run, piece.endCursor), run: piece.run },
+      ),
+    );
   }
 
+  /** The runs `tile` holds `span` in, each with where it ends, before any is hashed. */
   private async pieces(
     ctx: Reader,
     span: Span,
     rows: number | undefined,
     budget: number,
-  ): Promise<Array<{ input: PageInput; run?: Run }>> {
+  ): Promise<Array<Tiled | { input: PageInput }>> {
     const runs: Array<{ span: Span; run: Run }> = [];
     let at: Span = { ...span, end: undefined };
     let left = rows;
@@ -504,13 +514,14 @@ export class Page {
       at = { ...at, cursor: continueCursor, order: paged.order, near: paged.edge ?? undefined };
       if (runs.length === budget) break;
     }
-    const whole = async ({ span: piece, run }: { span: Span; run: Run }) => ({
-      input: await this.piece(piece, run, run.continueCursor),
+    const whole = ({ span: piece, run }: { span: Span; run: Run }): Tiled => ({
+      span: piece,
       run,
+      endCursor: run.continueCursor,
     });
     if (last === undefined) {
       return [
-        ...(await Promise.all(runs.map(whole))),
+        ...runs.map(whole),
         { input: this.pending({ ...at, end: span.end }, at.order ?? "asc", left) },
       ];
     }
@@ -537,7 +548,7 @@ export class Page {
             far: paged.order === "asc" ? paged.hi : paged.lo,
             edge: paged.edge,
           });
-    const head = await Promise.all(runs.slice(0, tail).map(whole));
+    const head = runs.slice(0, tail).map(whole);
     if (end === undefined || (exact && tail === runs.length)) {
       // A tail that reaches the range's end has no end to pin, so it merges only into one run the
       // device's own `numItems` reads to that end; otherwise its pieces stay as they were read.
@@ -546,19 +557,15 @@ export class Page {
         const merged = runs[tail]?.span ?? at;
         const final = await this.run(ctx, merged, most);
         if (final.isDone && final.refused === undefined) {
-          return [...head, { input: await this.piece(merged, final, null), run: final }];
+          return [...head, { span: merged, run: final, endCursor: null }];
         }
       }
       const endCursor = last.isDone ? null : last.continueCursor;
-      return [
-        ...head,
-        ...(await Promise.all(runs.slice(tail).map(whole))),
-        { input: await this.piece(at, last, endCursor), run: last },
-      ];
+      return [...head, ...runs.slice(tail).map(whole), { span: at, run: last, endCursor }];
     }
     const merged = { ...(runs[tail]?.span ?? at), end };
     const final = await this.run(ctx, merged, undefined);
-    return [...head, { input: await this.piece(merged, final, end.endCursor), run: final }];
+    return [...head, { span: merged, run: final, endCursor: end.endCursor }];
   }
 
   /**
@@ -637,19 +644,7 @@ export class Page {
    * writes nothing, so Convex re-runs it whenever what it read changes.
    */
   async watch(ctx: Reader, request: WatchRequest): Promise<Watched> {
-    if (ReplicaId.decode(request.replicaId) === undefined) {
-      throw new ConvexError({
-        code: "EMBEDDED_INVALID_REPLICA_ID",
-        message: "Replica ID must be a nonzero lowercase 32-hex value.",
-      });
-    }
-    currentRuntime(request.runtime);
-    const identity = await identityAttribute(ctx);
-    const scope: Scope = {
-      ...(identity === null ? {} : { identity }),
-      replicaId: request.replicaId,
-      epoch: request.epoch,
-    };
+    const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
     const epoch = await ctx.runQuery(rows.epoch, {});
     if (epoch !== request.epoch) return { code: "EMBEDDED_REBASE", epoch };
@@ -668,7 +663,6 @@ export class Page {
     return await this.answer(ctx, request.runtime, pageId, run, input.members, prior, removed);
   }
 
-  /** A held page's span run again, and what it held that the run no longer returns. */
   /**
    * The collaborative fields of each row the page a history read names holds now, by row: the
    * page's query runs as its watch runs it, so a read answers only what the reader's identity may
@@ -687,21 +681,23 @@ export class Page {
       pageIds: [scope.pageId],
     });
     if (page === null || page === undefined) return new Map();
-    const { pieces } = await this.reread(ctx, page);
+    const pieces = await this.pieces(ctx, Page.span(page), page.rows, MAX_PIECES);
     return new Map(
-      pieces.flatMap(({ run }) =>
-        (run?.rows ?? []).map((row) => [memberKey(row.table, row.rowId), row.mergeFields] as const),
+      pieces.flatMap((piece) =>
+        "run" in piece
+          ? piece.run.rows.map((row) => [memberKey(row.table, row.rowId), row.mergeFields] as const)
+          : [],
       ),
     );
   }
 
-  private async reread(ctx: Reader, page: HeldPage) {
-    const args = record(page.args) ?? {};
+  /** The span a held page covers. */
+  private static span(page: HeldPage): Span {
     const order = page.order ?? "asc";
     const far = order === "asc" ? page.hi : page.lo;
-    const span: Span = {
+    return {
       query: page.query,
-      args,
+      args: record(page.args) ?? {},
       cursor: page.cursor,
       ...(page.boundary === undefined ? {} : { boundary: page.boundary }),
       order: page.order,
@@ -711,7 +707,11 @@ export class Page {
           ? undefined
           : { endCursor: page.endCursor, far, edge: page.edge ?? null },
     };
-    const pieces = await this.tile(ctx, span, page.rows, MAX_PIECES);
+  }
+
+  /** A held page's span run again, and what it held that the run no longer returns. */
+  private async reread(ctx: Reader, page: HeldPage) {
+    const pieces = await this.tile(ctx, Page.span(page), page.rows, MAX_PIECES);
     const prior = new Map(
       page.members.map((member) => [memberKey(member.table, member.id), member]),
     );
@@ -875,16 +875,19 @@ export class Page {
     prior: ReadonlyMap<string, Member>,
     removed: Array<{ table: string; rowId: string }>,
   ): Promise<PageResult> {
-    const changed = run.rows.filter(
-      (row, index) =>
-        row.mergeFields.length > 0 ||
-        prior.get(memberKey(row.table, row.rowId))?.hash !== members[index]?.hash,
-    );
+    // A member's hash is the row's plain hash, so a changed row is sent with the one it has.
+    const changed = run.rows.flatMap((row, index) => {
+      const plainHash = members[index]?.hash;
+      return plainHash !== undefined &&
+        (row.mergeFields.length > 0 ||
+          prior.get(memberKey(row.table, row.rowId))?.hash !== plainHash)
+        ? [{ row, plainHash }]
+        : [];
+    });
     const live = await completeQueryRows(runtime, run.rows, run.result, changed);
     return {
       pageId,
       ...live,
-      members: run.rows.map((row) => ({ table: row.table, rowId: row.rowId })),
       removed,
       continueCursor: run.continueCursor,
     };
