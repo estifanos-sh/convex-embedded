@@ -127,6 +127,10 @@ class Package:
         root.pinned()
         for platform in PLATFORMS:
             target = self.directory / "npm" / platform.target
+            if not (target / "package.json").is_file():
+                raise MissingError(
+                    what=f"the {platform.name} package at {target} made by `release platforms`",
+                )
             manifest = Manifest.open(target / "package.json").data
             if manifest.get("name") != platform.name:
                 raise RefusalError(

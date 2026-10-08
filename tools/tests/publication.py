@@ -6,9 +6,11 @@ import tarfile
 
 import pytest
 
-from tool.core.error import MismatchError, RefusalError
+from tool.core.error import MismatchError, MissingError, RefusalError
 from tool.core.shell import Shell
+from tool.release.manifest import Manifest
 from tool.release.mode import Mode
+from tool.release.package import Package
 from tool.release.platform import PLATFORMS, Platform
 from tool.release.publication import Publication
 from tool.release.source import Source
@@ -111,3 +113,21 @@ def test_the_root_stages_only_when_its_repack_is_byte_identical(tmp_path: Path) 
     assert (staged / "package.json").exists()
     with pytest.raises(MismatchError, match="directory publish payload"):
         Publication.stage(tarball, tmp_path / "again", tarball.digest, other)
+
+
+def test_the_package_readme_has_every_section_a_release_requires() -> None:
+    """The README the tarball ships is the one in the tree, so the release check reads it."""
+    root = Path(__file__).resolve().parents[2]
+    Manifest.readme((root / "packages/embedded/README.md").read_text())
+
+
+def test_verifying_platform_packages_never_assembled_names_the_missing_one(tmp_path: Path) -> None:
+    version = "1.2.3"
+    optional = {platform.name: version for platform in PLATFORMS}
+    (tmp_path / "package.json").write_text(
+        json.dumps(
+            {"name": Platform.PACKAGE, "version": version, "optionalDependencies": optional},
+        ),
+    )
+    with pytest.raises(MissingError, match=PLATFORMS[0].name):
+        Package(tmp_path).verify_platforms(Mode.VERIFY)

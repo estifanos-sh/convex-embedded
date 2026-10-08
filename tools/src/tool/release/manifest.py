@@ -18,14 +18,16 @@ class Manifest:
     """A `package.json` and the release rules it must meet."""
 
     LIFECYCLE = ("install", "postinstall", "prepack", "prepare", "prepublishOnly")
+    # What a reader on npm needs before anything else: the package, how to install it, a working
+    # start, the client, what can fail, and every entrypoint.
     README = (
-        "# Embedded",
+        "# Convex Embedded",
         f"`{Platform.PACKAGE}`",
         "## Install",
-        "## Configure Convex",
-        "## Define data",
-        "## Configure Vite",
-        "## Create a browser client",
+        "## Quickstart",
+        "## Client",
+        "## Errors and limits",
+        "## Exports",
     )
     # Every prebuilt the npm tarball must carry.
     REQUIRED: ClassVar[tuple[str, ...]] = tuple(
