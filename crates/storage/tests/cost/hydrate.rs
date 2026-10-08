@@ -54,7 +54,12 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    /// A fresh store whose actors are drawn from one seed and whose maps hash under the fixed
+    /// key, so every shape lays its identities and maps out alike and the blocks counted are the
+    /// same on every run.
     pub(super) fn new(texts: usize, rows: usize) -> Self {
+        merge::hash::fix(true);
+        storage::testkit::actors(Some(1));
         let case = CASE.fetch_add(1, Ordering::Relaxed);
         let path = storage::testkit::Scratch::path(&format!("hydrate_{case}.db"));
         let store = Self::opened(&path, texts);
