@@ -7,7 +7,7 @@ import { hex, unhex } from "../../merge/identity";
 import type { Operation } from "../../merge/model";
 import { encodeAuthored } from "../../merge/operation";
 import { scalarKey } from "../../merge/state";
-import { Frame, ROOT, Update, operationText } from "../../merge/frame";
+import { Frame, Update } from "../../merge/frame";
 import { Finding, Tree, type TreeRead, type TreeUpdate } from "./tree";
 import { Held } from "./held";
 import { Lookup } from "./lookup";
@@ -121,7 +121,16 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     field: Doc<"fields">,
     frame: Frame,
   ): Promise<{ readonly height: bigint; readonly context: Context }> {
-    const rows = await Rows.open(this.ctx, field, hex(frame.lineage), [frame]);
+    return await Arena.#resolve(
+      await Rows.open(this.ctx, field, hex(frame.lineage), [frame]),
+      frame,
+    );
+  }
+
+  static async #resolve(
+    rows: Rows,
+    frame: Frame,
+  ): Promise<{ readonly height: bigint; readonly context: Context }> {
     try {
       const resolved = await rows.nodes.run(() =>
         resolveWitness(
@@ -151,24 +160,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
    */
   async cut(field: Doc<"fields">, frame: Frame): Promise<Tail | undefined> {
     const rows = await Rows.open(this.ctx, field, hex(frame.lineage), [frame]);
-    let context: Context;
-    try {
-      const resolved = await rows.nodes.run(() =>
-        resolveWitness(
-          frame.witness,
-          { lineage: frame.lineage },
-          frame.root,
-          (id) => rows.height(id),
-          (id) => rows.cut(id),
-          rows.paths,
-        ),
-      );
-      if ("refused" in resolved) throw inadmissible(resolved.refused);
-      context = resolved.context;
-    } catch (error) {
-      if (error instanceof Unanswerable) throw Arena.#unanswerable(frame);
-      throw error;
-    }
+    const { context } = await Arena.#resolve(rows, frame);
     const counts = await rows.nodes.run(() => {
       const trie = context.trie();
       return { trie, size: BigInt(trie.size) + trie.total };
@@ -243,14 +235,19 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     after.reverse();
     const frames: Frame[] = [];
     const heights = new Map<string, bigint>();
+    const decoded = new Map<string, readonly Frame[] | null>();
     for (const group of after) {
-      const effect = await this.ctx.db
-        .query("effects")
-        .withIndex("by_fieldid_and_effectid", (q) =>
-          q.eq("fieldId", field._id).eq("effectId", group.effectId),
-        )
-        .unique();
-      const carried = effect && Update.decode(new Uint8Array(effect.bytes)).frames;
+      let carried = decoded.get(group.effectId);
+      if (carried === undefined) {
+        const effect = await this.ctx.db
+          .query("effects")
+          .withIndex("by_fieldid_and_effectid", (q) =>
+            q.eq("fieldId", field._id).eq("effectId", group.effectId),
+          )
+          .unique();
+        carried = effect && Update.decode(new Uint8Array(effect.bytes)).frames;
+        decoded.set(group.effectId, carried);
+      }
       const placedFrame = carried?.find(({ group: { id } }) => id === group.groupId);
       if (placedFrame === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "A placed group's effect does not carry it.");
@@ -403,7 +400,9 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       apply: (held: string | undefined) => string | undefined,
     ) => {
       const key = JSON.stringify(slot);
-      steps.set(key, [...(steps.get(key) ?? []), apply]);
+      const held = steps.get(key);
+      if (held === undefined) steps.set(key, [apply]);
+      else held.push(apply);
     };
     for (const { frame, height, context } of placed) {
       const { group } = frame;
@@ -713,17 +712,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     throw hostedError("EMBEDDED_INVARIANT", "An arena page is read inside the fold that wrote it.");
   }
 
-  /** The container the operation `id` the values index holds belongs to, if it holds one. */
-  static async container(this: void, lookup: Lookup, id: string): Promise<string | undefined> {
-    const payload = await lookup.get(JSON.stringify(["operation", id]));
-    const [kept] = payload === undefined ? [] : Held.decode(payload);
-    const held = await kept?.whole((key) => lookup.get(key));
-    if (held === undefined) return undefined;
-    const { operation: authored } = held;
-    if (!("address" in authored)) return undefined;
-    return authored.address === null ? ROOT : operationText(authored.address);
-  }
-
   /** Reads of one tree's pages. */
   read(fieldId: Id<"fields">, tree: ArenaTree): TreeRead {
     return this.#reader(fieldId, tree, new Map());
@@ -816,15 +804,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * The arena a fold publishes beside its checkpoint: the one `checkpoint` names (none before the
-   * field's first fold) with the tail applied, the tail's records checked against the heights the
-   * push placed them at, and the fold's own clock as its causal page. An arena that disagrees with
+   * field's first fold) with the frames the push placed applied at their placements, and the fold's
+   * own clock as its causal page. An arena that disagrees with
    * itself is a broken invariant: nothing rebuilds it, since nothing else holds the field's state.
    */
   async fold(
     field: Doc<"fields">,
     checkpoint: Doc<"checkpoints"> | undefined,
     appended: readonly Frame[],
-    placed: ReadonlyMap<string, bigint>,
     clock: ArrayBuffer,
     given?: Pick<Tail, "heights" | "contexts">,
   ): Promise<ArenaFold> {
@@ -832,11 +819,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     try {
       const nodes = new Nodes(this.ctx, field, new Paths());
       const placements = await this.placements(field, appended, nodes, given);
-      for (const { frame, height } of placements) {
-        if (placed.get(frame.group.id) !== height) {
-          throw new Finding(`arena record ${frame.group.id} disagrees with its placement`);
-        }
-      }
       const [causalRow] = await this.#range(field._id, "root", ["causal", "causal"]).take(1);
       const rows = {
         values: new Map<string, Id<"arenaPages">>(),

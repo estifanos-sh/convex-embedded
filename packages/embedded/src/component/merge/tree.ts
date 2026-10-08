@@ -239,12 +239,11 @@ export class Tree {
     );
   }
 
-  /** A leaf's entries, checked against the node entry that names it. */
-  static leaf(
-    bytes: ArrayBuffer | undefined,
-    named: Named,
-    paths: Map<string, string>,
-  ): Map<string, string> {
+  /**
+   * A leaf's entries, checked against the digest the node entry naming it gives: a digest chained
+   * to the root names exactly the bytes the update that placed those keys wrote.
+   */
+  static leaf(bytes: ArrayBuffer | undefined, named: Named): Map<string, string> {
     if (bytes === undefined) throw new Finding(`arena leaf ${named.position} is missing`);
     const view = new Uint8Array(bytes);
     if (digestOf(view) !== named.digest) {
@@ -253,25 +252,12 @@ export class Tree {
     const held: unknown = JSON.parse(decoder.decode(view));
     if (!Array.isArray(held)) throw new Finding("arena leaf is malformed");
     const entries = new Map<string, string>();
-    let previous: string | undefined;
-    let size = 0;
     for (const entry of held) {
       const [key, payload]: unknown[] = Array.isArray(entry) ? entry : [];
       if (typeof key !== "string" || typeof payload !== "string") {
         throw new Finding("arena entry is malformed");
       }
-      if (!bits(key, paths).startsWith(named.position)) {
-        throw new Finding(`arena entry ${key} sits outside its leaf`);
-      }
-      if (previous !== undefined && previous >= key) {
-        throw new Finding(`arena entry ${key} is out of order`);
-      }
-      previous = key;
-      size += sizeOf(key, payload);
       entries.set(key, payload);
-    }
-    if (entries.size === 0 || entries.size !== named.count || size !== named.size) {
-      throw new Finding(`arena leaf ${named.position} disagrees with its node`);
     }
     return entries;
   }
@@ -386,7 +372,7 @@ export class Tree {
       for (const position of missing) {
         const held = named.get(position);
         if (held !== undefined) {
-          loaded.set(position, Tree.leaf(pages.get(position), held, paths));
+          loaded.set(position, Tree.leaf(pages.get(position), held));
         }
       }
     };
@@ -417,7 +403,9 @@ export class Tree {
     for (const { key, bits: path } of hashed) {
       let home = "";
       while (interior.has(home)) home = path.slice(0, home.length + 1);
-      homes.set(home, [...(homes.get(home) ?? []), key]);
+      const held = homes.get(home);
+      if (held === undefined) homes.set(home, [key]);
+      else held.push(key);
     }
     await fetch(homes.keys());
 
@@ -464,21 +452,33 @@ export class Tree {
     // A leaf that lost entries may leave an ancestor whose whole subtree fits one leaf again: the
     // highest such ancestor takes every leaf beneath it, so the shape is the entry set's alone.
     // An unread child node counts by its totals; one inside the merge is read first.
+    // Every prefix's totals, summed once from `next` and again only after a merge changes it.
+    let totals: Map<string, { count: number; size: number }> | undefined;
+    const subtree = (prefix: string) => {
+      if (totals === undefined) {
+        totals = new Map();
+        for (const [position, held] of next) {
+          for (let depth = 0; depth <= position.length; depth += 1) {
+            const at = position.slice(0, depth);
+            const sum = totals.get(at) ?? { count: 0, size: 0 };
+            sum.count += held.count;
+            sum.size += held.size;
+            totals.set(at, sum);
+          }
+        }
+      }
+      return totals.get(prefix) ?? { count: 0, size: 0 };
+    };
     for (const home of shrunk) {
       let top: string | undefined;
       for (let depth = home.length - 1; depth >= 0; depth -= 1) {
         const parent = home.slice(0, depth);
-        let count = 0;
-        let size = 0;
-        for (const [position, held] of next) {
-          if (!position.startsWith(parent)) continue;
-          count += held.count;
-          size += held.size;
-        }
+        const { count, size } = subtree(parent);
         if (!fits(count, size)) break;
         top = parent;
       }
       if (top === undefined) continue;
+      totals = undefined;
       const hidden = [...opaque.keys()].filter((position) => position.startsWith(top));
       if (hidden.length > 0) {
         await expand(top);
@@ -522,7 +522,9 @@ export class Tree {
     const spans = new Map<string, Named[]>();
     const enter = (entry: Named) => {
       const span = spanOf(entry.position, entry.branch);
-      spans.set(span, [...(spans.get(span) ?? []), entry]);
+      const held = spans.get(span);
+      if (held === undefined) spans.set(span, [entry]);
+      else held.push(entry);
     };
     for (const entry of leaves.values()) enter(entry);
     for (const [position, entry] of opaque) if (next.has(position)) enter(entry);
@@ -593,10 +595,9 @@ export class Tree {
       ranges.push([prefix, `${prefix}2`]);
     }
     const pages = ranges.length === 0 ? new Map<string, ArrayBuffer>() : await read(ranges);
-    const paths = new Map<string, string>();
     const out: [string, string][] = [];
     for (const named of leaves) {
-      for (const [key, payload] of Tree.leaf(pages.get(named.position), named, paths)) {
+      for (const [key, payload] of Tree.leaf(pages.get(named.position), named)) {
         if (scopeOf(key) === scope) out.push([key, payload]);
       }
     }
@@ -653,7 +654,6 @@ export class Tree {
         subtrees.set(prefix, totals);
       }
     }
-    const paths = new Map<string, string>();
     const out: [string, string][] = [];
     for (const held of leaves) {
       named.add(held.position);
@@ -664,7 +664,7 @@ export class Tree {
       if (held.position !== "" && parent !== undefined && fits(parent.count, parent.size)) {
         throw new Finding(`arena leaf ${held.position} should merge`);
       }
-      out.push(...Tree.leaf(pages.get(held.position), held, paths));
+      out.push(...Tree.leaf(pages.get(held.position), held));
     }
     const stray = [...pages.keys()].find((position) => !named.has(position));
     if (stray !== undefined) throw new Finding(`arena page ${stray} is named by no node`);

@@ -235,7 +235,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const trie = await Fields.#trie(checkpoint, Fields.#placed(frames, heights), nodes);
     await nodes.file(await nodes.fresh(trie));
     const clock = trie.summary.slice().buffer;
-    const arena = await this.arena.fold(field, checkpoint, frames, heights, clock, {
+    const arena = await this.arena.fold(field, checkpoint, frames, clock, {
       heights,
       contexts,
     });

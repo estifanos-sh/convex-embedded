@@ -70,7 +70,7 @@ export class Lookup {
       if (leaves.size === 0) return;
       const pages = await this.#batch(new Set(leaves.keys()));
       for (const [position, named] of leaves) {
-        this.#leaves.set(position, Tree.leaf(pages.get(position), named, this.#paths));
+        this.#leaves.set(position, Tree.leaf(pages.get(position), named));
       }
       return;
     }
@@ -124,7 +124,7 @@ export class Lookup {
       }
       let leaf = this.#leaves.get(entry.position);
       if (leaf === undefined) {
-        leaf = Tree.leaf(await this.#page(entry.position), entry, this.#paths);
+        leaf = Tree.leaf(await this.#page(entry.position), entry);
         this.#leaves.set(entry.position, leaf);
       }
       return leaf.get(key);
