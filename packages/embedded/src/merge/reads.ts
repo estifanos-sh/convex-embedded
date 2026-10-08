@@ -10,9 +10,18 @@ type Ref<K extends ContainerKind = ContainerKind> = ContainerRef<unknown, K>;
 
 const PAGE = { numItems: 64 } as const;
 
+/** The scalars a text renders at each of `indexes`, read from the field in one request. */
+export type Locate = (
+  target: Ref<"text"> | null,
+  indexes: readonly number[],
+) => Promise<ReadonlyMap<number, ScalarSelector<unknown>>>;
+
 /** The base a device's document diff reads: its own field, through the editor's reads. */
 export class Reads implements Base {
-  constructor(private readonly editor: Editor) {}
+  constructor(
+    private readonly editor: Editor,
+    readonly locate: Locate,
+  ) {}
 
   async containers(target: Ref<"map"> | null): Promise<ReadonlyMap<string, Ref>> {
     const found = new Map<string, Ref>();
@@ -80,12 +89,6 @@ export class Reads implements Base {
       }
     }
     return found;
-  }
-
-  async locate(target: Ref<"text"> | null, index: number): Promise<ScalarSelector<unknown> | null> {
-    return (
-      (await this.editor.text.locate({ target: target ?? this.editor.root, index }))?.id ?? null
-    );
   }
 
   /** The `_id` a list item renders: its element's operation, spelled as the projection spells it. */

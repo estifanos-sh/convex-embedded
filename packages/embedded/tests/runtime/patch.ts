@@ -23,6 +23,7 @@ import * as fn from "../testkit/registered";
 import { temporaryPath } from "../testkit/runtime";
 import { first, forged, text } from "../testkit/value";
 import { canonicalMarks, drawRich, type Rich } from "../testkit/rich";
+import { Scaling } from "../testkit/scaling";
 import { convexOf, drawConvex } from "../testkit/convex";
 
 /**
@@ -210,7 +211,7 @@ async function device(name: string) {
   const id = text(await runner.mutation("docs:create", {}));
   const history = new History(commits.flatMap((result) => result.mergeOps ?? []));
   commits.length = 0;
-  return { runner, commits, id, history };
+  return { runner, commits, id, history, store };
 }
 
 /** Each field's admitted history, as the deployment holds it: what a replay's cut is read from. */
@@ -1063,3 +1064,42 @@ test("a document holding a plain value larger than a read page is written, writt
     }
   }, settings(3));
 }, 300_000);
+
+/**
+ * A write that removes characters from a text locates every scalar its diff names in one read of
+ * the field, as the deployment's cut answers them: how many it removes, or where, never adds a
+ * read.
+ */
+test("a text write locates the scalars it removes in one read however many it removes as it scales", async () => {
+  const scaling = new Scaling([Scaling.constant("removed", 4, 12)], { slack: { reads: 2 } });
+  await hegel.testAsync(async (tc) => {
+    const keep = tc.draw(gs.integers({ minValue: 1, maxValue: 8 }));
+    await scaling.check(tc, async (shape) => {
+      const removed = shape["removed"] ?? 0;
+      const { runner, id, store } = await device(`patch-locates-${removed}-${keep}.db`);
+      const body = "x".repeat(removed + keep);
+      await runner.mutation("docs:write", { id, values: { body }, fail: false });
+      let reads = 0;
+      const field = store.merge.field;
+      store.merge.field = (at) => {
+        const opened = field(at);
+        const read = opened.read.bind(opened);
+        opened.read = (requests) => {
+          reads += 1;
+          return read(requests);
+        };
+        return opened;
+      };
+      try {
+        await runner.mutation("docs:write", {
+          id,
+          values: { body: "x".repeat(keep) },
+          fail: false,
+        });
+      } finally {
+        store.merge.field = field;
+      }
+      return { reads };
+    });
+  }, settings(4));
+}, 120_000);

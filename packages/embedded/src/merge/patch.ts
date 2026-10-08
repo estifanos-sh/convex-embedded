@@ -1,5 +1,5 @@
 import { EmbeddedInvariantError } from "../lib/error";
-import type { FieldValue, ScalarRun } from "./binding";
+import type { FieldValue, ScalarRun, ScalarSelector } from "./binding";
 import type { Diff } from "./diff";
 import type { Editor } from "./editor";
 
@@ -9,7 +9,22 @@ import type { Editor } from "./editor";
  * authoring the group and the deployment verifying it compile the same commands from the same cut.
  */
 export class Patch {
-  constructor(private readonly editor: Editor) {}
+  constructor(
+    private readonly editor: Editor,
+    private readonly located?: ReadonlyMap<number, ScalarSelector<unknown>>,
+  ) {}
+
+  /** The base indexes a text diff's splices name: each removed scalar, and each insert's anchor. */
+  static indexes(diff: Diff): number[] {
+    const indexes = new Set<number>();
+    for (const change of diff.changes) {
+      if (change.type !== "splice") continue;
+      if (change.index > 0 && change.insert !== "") indexes.add(change.index - 1);
+      for (let index = change.index; index < change.index + change.remove; index += 1)
+        indexes.add(index);
+    }
+    return [...indexes];
+  }
 
   async write(diff: Diff): Promise<void> {
     const { editor } = this;
@@ -42,11 +57,11 @@ export class Patch {
     }
   }
 
-  async #locate(index: number) {
-    const located = await this.editor.locate({ index });
-    if (located === null)
+  async #locate(index: number): Promise<ScalarSelector<unknown>> {
+    const located = this.located?.get(index) ?? (await this.editor.locate({ index }))?.id;
+    if (located === undefined)
       throw new EmbeddedInvariantError(`A text diff names index ${index} past its base.`);
-    return located.id;
+    return located;
   }
 
   /** The base scalars a splice removes, as the runs one insertion wrote consecutively. */

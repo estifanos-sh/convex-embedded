@@ -13,6 +13,7 @@ import type {
   ScalarSelector,
 } from "./binding";
 import { Diff } from "./diff";
+import { Patch } from "./patch";
 import type { Editor, PlacementAnchor, Target } from "./editor";
 import type { ContainerKind } from "./operation";
 
@@ -47,8 +48,11 @@ export interface Base {
   elements(target: Ref<"sequence">): Promise<ReadonlyMap<string, BaseElement>>;
   /** Each node of a tree, by the `_id` it renders, in render order, parents before children. */
   nodes(target: Ref<"tree">): Promise<ReadonlyMap<string, BaseNode>>;
-  /** The scalar a text renders at an index. */
-  locate(target: Ref<"text"> | null, index: number): Promise<ScalarSelector<unknown> | null>;
+  /** The scalars a text renders at each of `indexes`, read together; an index past the text has none. */
+  locate(
+    target: Ref<"text"> | null,
+    indexes: readonly number[],
+  ): Promise<ReadonlyMap<number, ScalarSelector<unknown>>>;
 }
 
 const EMPTY: Readonly<Record<string, ContainerKind | undefined>> = {
@@ -197,18 +201,20 @@ export class Nested {
     // a rich text's marks read it.
     const origin: ({ base: number } | { operationId: OperationId<unknown>; offset: number })[] = [];
     let kept = 0;
-    for (const change of new Diff("text", base.text, written.text).changes) {
+    const diff = new Diff("text", base.text, written.text);
+    const located = await this.base.locate(ref, Patch.indexes(diff));
+    for (const change of diff.changes) {
       if (change.type !== "splice") continue;
       if (marked) for (; kept < change.index; kept += 1) origin.push({ base: kept });
       if (change.remove > 0) {
         const scalars: ScalarRun<unknown>[] = [];
         for (let index = change.index; index < change.index + change.remove; index += 1)
-          runOf(scalars, await this.#located(target, index));
+          runOf(scalars, scalarAt(located, index));
         await editor.text.retract({ target, scalars });
       }
       kept = change.index + change.remove;
       if (change.insert === "") continue;
-      const previous = change.index === 0 ? null : await this.#located(target, change.index - 1);
+      const previous = change.index === 0 ? null : scalarAt(located, change.index - 1);
       const inserted = await editor.text.insert({
         target,
         at: previous === null ? { type: "start" } : { type: "after", anchor: previous },
@@ -227,6 +233,13 @@ export class Nested {
     const keys = [
       ...new Set([...had.flatMap((at) => [...at.keys()]), ...has.flatMap((at) => [...at.keys()])]),
     ].toSorted();
+    // Every base scalar whose marks change is located in one read, before any is marked.
+    const changed = new Set<number>();
+    for (const key of keys)
+      for (const [index, from] of origin.entries())
+        if ("base" in from && has[index]?.get(key) !== had[from.base]?.get(key))
+          changed.add(from.base);
+    const marking = await this.base.locate(ref, [...changed]);
     const affinity = { start: "fixed", end: "fixed" } as const;
     for (const key of keys) {
       let open: { value: string | undefined; scalars: ScalarRun<unknown>[] } | undefined;
@@ -256,22 +269,12 @@ export class Nested {
         runOf(
           open.scalars,
           "base" in from
-            ? await this.#located(target, from.base)
+            ? scalarAt(marking, from.base)
             : { operationId: from.operationId, scalarOffset: from.offset },
         );
       }
       await flush();
     }
-  }
-
-  async #located(target: Target<"text">, index: number) {
-    const located = await this.base.locate(
-      target === this.editor.root ? null : narrowText(target),
-      index,
-    );
-    if (located === null)
-      throw new EmbeddedInvalidArgumentError(`A text diff names index ${index} past its base.`);
-    return located;
   }
 
   /**
@@ -624,9 +627,15 @@ function plain(value: unknown): FieldValue<unknown> {
   return value as FieldValue<unknown>;
 }
 
-function narrowText(target: Target<"text">): Ref<"text"> {
-  if (!("id" in target)) throw new EmbeddedInvalidArgumentError("A text target names a container");
-  return target;
+/** The base scalar a read located at `index`; a diff naming one past the base is refused. */
+function scalarAt(
+  located: ReadonlyMap<number, ScalarSelector<unknown>>,
+  index: number,
+): ScalarSelector<unknown> {
+  const scalar = located.get(index);
+  if (scalar === undefined)
+    throw new EmbeddedInvalidArgumentError(`A text diff names index ${index} past its base.`);
+  return scalar;
 }
 
 function narrow<K extends ContainerKind>(ref: Ref, kind: K): Ref<K> {

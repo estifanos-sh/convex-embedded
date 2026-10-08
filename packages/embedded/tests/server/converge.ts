@@ -231,9 +231,9 @@ test("a nested write's operations stay flat and its base reads linear in the doc
           return found;
         },
         nodes: (target: Parameters<Structure["nodes"]>[0]) => structure.nodes(target),
-        locate: (target: Parameters<Structure["locate"]>[0], index: number) => {
-          reads += 1;
-          return structure.locate(target, index);
+        locate: (target: Parameters<Structure["locate"]>[0], indexes: readonly number[]) => {
+          reads += indexes.length;
+          return structure.locate(target, indexes);
         },
       };
       const editor = new Editor("doc", {

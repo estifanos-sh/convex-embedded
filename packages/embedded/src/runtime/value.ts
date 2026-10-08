@@ -186,10 +186,13 @@ export class Value {
     return out;
   }
 
-  /** Freezes every object in the tree; the estimate is what caching it costs. */
-  static freeze(value: unknown): Frozen {
+  /**
+   * Freezes every object in the tree; the estimate is what caching it costs, and `depth` how many
+   * levels of objects it holds, itself among them.
+   */
+  static freeze(value: unknown): Frozen & { readonly depth: number } {
     const walk = new Walk();
-    return { bytes: walk.freeze(value), shareable: !walk.binary };
+    return { bytes: walk.freeze(value, 0), shareable: !walk.binary, depth: walk.deepest };
   }
 
   /** Whether the tree holds a pending commit timestamp anywhere. */
@@ -296,6 +299,7 @@ class Walk {
   binary = false;
   pending = false;
   views = false;
+  deepest = 0;
 
   verify(value: unknown, path: string, depth: number): asserts value is ConvexValue {
     this.visit(value, path, depth, false);
@@ -419,7 +423,7 @@ class Walk {
     return out;
   }
 
-  freeze(value: unknown): number {
+  freeze(value: unknown, level: number): number {
     if (value === undefined || value === null) return 16;
     switch (typeof value) {
       case "boolean":
@@ -438,15 +442,19 @@ class Walk {
       return 24 + value.byteLength;
     }
     const stored: unknown = Reflect.get(value, Value.stored);
-    if (stored instanceof StoredMark) return stored.bytes;
+    if (stored instanceof StoredMark) {
+      this.deepest = Math.max(this.deepest, level + 1 + stored.depth);
+      return stored.bytes;
+    }
+    this.deepest = Math.max(this.deepest, level + 1);
     let bytes: number;
     if (Array.isArray(value)) {
       bytes = 32 + value.length * 8;
-      for (const entry of value) bytes += this.freeze(entry);
+      for (const entry of value) bytes += this.freeze(entry, level + 1);
     } else {
       bytes = 48;
       for (const [key, entry] of Object.entries(value)) {
-        bytes += 24 + key.length * 2 + this.freeze(entry);
+        bytes += 24 + key.length * 2 + this.freeze(entry, level + 1);
       }
     }
     Object.freeze(value);

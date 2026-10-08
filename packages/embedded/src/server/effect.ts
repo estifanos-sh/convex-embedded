@@ -396,16 +396,9 @@ export class EffectCursor {
     frame: Frame,
     diff: Diff,
   ): Promise<Map<number, LocatedScalar>> {
-    const indexes = new Set<number>();
-    for (const change of diff.changes) {
-      if (change.type !== "splice") continue;
-      if (change.index > 0 && change.insert !== "") indexes.add(change.index - 1);
-      for (let index = change.index; index < change.index + change.remove; index += 1)
-        indexes.add(index);
-    }
     const located = new Map<number, LocatedScalar>();
-    if (indexes.size === 0) return located;
-    const asked = [...indexes];
+    const asked = Patch.indexes(diff);
+    if (asked.length === 0) return located;
     const scalars = await this.#admitted(
       this.ctx.runQuery(this.installation.component.protocol.scalars, {
         table: at.table,

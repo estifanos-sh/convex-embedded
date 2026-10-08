@@ -80,14 +80,21 @@ export class Structure implements Base {
     return Promise.resolve(found);
   }
 
-  locate(target: Ref<"text"> | null, index: number): Promise<ScalarSelector<unknown> | null> {
+  locate(
+    target: Ref<"text"> | null,
+    indexes: readonly number[],
+  ): Promise<ReadonlyMap<number, ScalarSelector<unknown>>> {
     const scalars = this.#observed(target)?.["scalars"];
-    const text = Array.isArray(scalars) ? (scalars[index] as unknown) : undefined;
-    const scalar = typeof text === "string" ? decodeScalarText(text) : undefined;
-    if (scalar === undefined) return Promise.resolve(null);
-    const operationId = Token.identity("operation", this.scope, scalar.subarray(0, 26));
-    const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
-    return Promise.resolve(Object.freeze({ operationId, scalarOffset }));
+    const found = new Map<number, ScalarSelector<unknown>>();
+    for (const index of indexes) {
+      const text = Array.isArray(scalars) ? (scalars[index] as unknown) : undefined;
+      const scalar = typeof text === "string" ? decodeScalarText(text) : undefined;
+      if (scalar === undefined) continue;
+      const operationId = Token.identity("operation", this.scope, scalar.subarray(0, 26));
+      const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
+      found.set(index, Object.freeze({ operationId, scalarOffset }));
+    }
+    return Promise.resolve(found);
   }
 
   #observed(target: Ref | null): Json | undefined {

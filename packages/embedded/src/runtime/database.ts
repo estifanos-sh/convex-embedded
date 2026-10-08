@@ -55,6 +55,7 @@ import { documentShape } from "../schema/shape";
 import { Seed } from "../merge/seed";
 import type { ContainerKind } from "../merge/operation";
 import { commitTsPlaceholder } from "../lib/commit";
+import type { ContainerRef, ScalarSelector } from "../merge/binding";
 import { Value } from "./value";
 
 export type Schema = Map<string, TableDef>;
@@ -711,17 +712,53 @@ export class Writer<DM extends GenericDataModel>
       this.#lineage(def, field, base),
       this.#lineage(def, field, value),
     ]);
+    const locate = (ref: ContainerRef<unknown, "text"> | null, indexes: readonly number[]) =>
+      this.#locate(def.name, id, field, ref, indexes);
     if (kind === "doc" || marked) {
       const editor = this.edit(table, id, field, staged);
-      const nested = new Nested(editor, new Reads(editor));
+      const nested = new Nested(editor, new Reads(editor, locate));
       await (marked ? nested.text(from, to) : nested.write(documentShape(def, field), from, to));
       return { base, editor };
     }
     const diff = new Diff(kind, from, to);
     if (diff.empty) return { base, editor: undefined };
     const editor = this.edit(table, id, field, staged);
-    await new FieldPatch(editor).write(diff);
+    await new FieldPatch(editor, await locate(null, FieldPatch.indexes(diff))).write(diff);
     return { base, editor };
+  }
+
+  /**
+   * The scalars a written text renders at each of `indexes`, in one read of the field: a diff
+   * names every base scalar it removes or anchors at before it edits, as the deployment's cut
+   * answers them.
+   */
+  async #locate(
+    table: string,
+    id: string,
+    field: string,
+    ref: ContainerRef<unknown, "text"> | null,
+    indexes: readonly number[],
+  ): Promise<ReadonlyMap<number, ScalarSelector<unknown>>> {
+    const found = new Map<number, ScalarSelector<unknown>>();
+    if (indexes.length === 0) return found;
+    const port = this.store.merge.field;
+    if (port === undefined)
+      throw new EmbeddedUnsupportedError("This store reads no collaborative field");
+    const requests = indexes.map((index): wire.Request<unknown, "text", "locate"> => ({
+      address: { kind: "text", ref },
+      method: "locate",
+      args: { index: BigInt(index) },
+    }));
+    const answers = await port({ table, rowId: id, field }).read(
+      requests.map((request) => reads.request(request)),
+    );
+    for (const [at, request] of requests.entries()) {
+      const answer = answers[at];
+      if (answer === undefined || answer.kind === "error") throw storageError(answer?.error);
+      const located = reads.result(request, answer);
+      if (located !== null) found.set(indexes[at] ?? 0, located.id);
+    }
+    return found;
   }
 
   /**
@@ -796,16 +833,20 @@ export class Writer<DM extends GenericDataModel>
    */
   async #lineage<T>(def: TableDef, field: string, value: T): Promise<T> {
     if (def.document === undefined) return value;
-    const copy = structuredClone(value);
-    const root: Record<string, T> = { [field]: copy };
+    const root: Record<string, T> = { [field]: value };
+    const hosted: { path: string; id: string }[] = [];
     for (const { path, table, id } of validatorIdReferences(def.document, root)) {
       if (owner(id) !== table) continue;
       const mapping = await this.store.id.read(table, id);
       const convexId = mapping?.mapping === "mapped" ? mapping.convexId : undefined;
       if (convexId !== undefined && id === (await pulledId(table, convexId)))
-        Pointer.write(root, path, convexId);
+        hosted.push({ path, id: convexId });
     }
-    return root[field] ?? copy;
+    // Only a value naming a pulled row is rewritten, so only it is copied.
+    if (hosted.length === 0) return value;
+    const copy: Record<string, T> = { [field]: structuredClone(value) };
+    for (const { path, id } of hosted) Pointer.write(copy, path, id);
+    return copy[field] ?? value;
   }
 
   /**

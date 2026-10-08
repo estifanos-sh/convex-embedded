@@ -59,10 +59,8 @@ export class Rows {
           Value.put(doc, name, value);
           const held = Rows.held(value);
           if (held === undefined) shareable = false;
-          else if (typeof value === "object" && value !== null) {
-            nested = Math.max(nested, Rows.depth(value));
-          }
-          size += 24 + name.length * 2 + (held ?? 0);
+          else nested = Math.max(nested, held.depth);
+          size += 24 + name.length * 2 + (held?.bytes ?? 0);
         }
       }
       const extra = input.count();
@@ -77,10 +75,8 @@ export class Rows {
           Value.put(doc, name, value);
           const held = Rows.held(value);
           if (held === undefined) shareable = false;
-          else if (typeof value === "object" && value !== null) {
-            nested = Math.max(nested, Rows.depth(value));
-          }
-          size += 24 + name.length * 2 + (held ?? 0);
+          else nested = Math.max(nested, held.depth);
+          size += 24 + name.length * 2 + (held?.bytes ?? 0);
         }
       }
       input.reach(end);
@@ -114,31 +110,23 @@ export class Rows {
     return plan;
   }
 
-  /** What holding a field's value costs, freezing it; `undefined` for binary. */
-  private static held(value: ConvexValue): number | undefined {
+  /**
+   * What holding a field's value costs and how deep its objects nest, freezing it in one walk;
+   * `undefined` for binary.
+   */
+  private static held(value: ConvexValue): { bytes: number; depth: number } | undefined {
     switch (typeof value) {
       case "string":
-        return 24 + value.length * 2;
+        return { bytes: 24 + value.length * 2, depth: 0 };
       case "number":
       case "boolean":
-        return 8;
+        return { bytes: 8, depth: 0 };
       case "bigint":
-        return 16;
+        return { bytes: 16, depth: 0 };
     }
-    if (value === null || value === commitTsPlaceholder) return 16;
+    if (value === null || value === commitTsPlaceholder) return { bytes: 16, depth: 0 };
     const frozen = Value.freeze(value);
-    return frozen.shareable ? frozen.bytes : undefined;
-  }
-
-  /** How many levels below a document its field's deepest object sits. */
-  private static depth(value: object): number {
-    let deepest = 0;
-    for (const entry of Object.values(value)) {
-      if (typeof entry === "object" && entry !== null && !(entry instanceof ArrayBuffer)) {
-        deepest = Math.max(deepest, Rows.depth(entry));
-      }
-    }
-    return deepest + 1;
+    return frozen.shareable ? { bytes: frozen.bytes, depth: frozen.depth } : undefined;
   }
 
   /** The document with its fields in ascending name order, as a row with extra fields needs. */
