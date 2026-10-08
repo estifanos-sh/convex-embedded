@@ -47,7 +47,6 @@ class Coverage:
         """Empty and return the directory `lane`'s run under `key` writes its coverage to.
 
         Only one tree's coverage is kept: preparing a lane under a new key drops every other key's.
-        A validate prepares its lanes at once, so another lane may drop the same entry first.
         """
         store = workspace.scratch / cls.STORE
         for other in store.glob("*"):
@@ -63,39 +62,24 @@ class Coverage:
         return directory
 
     @classmethod
-    def env(cls, directory: Path) -> dict[str, str]:
-        return {cls.ENV: str(directory)}
-
-    @classmethod
-    def record(cls, workspace: Workspace, key: str, lane: str) -> None:
-        """Mark `lane`'s run under `key` complete, keeping each test file's time from its report.
-
-        A lane whose coverage run passed is mapped: the mutants step finds it and runs it again
-        only when it is missing, so a `validate --changed` lane step that ran with coverage on
-        is the mutants step's coverage pass too.
-        """
-        directory = workspace.scratch / cls.STORE / key / lane
-        (directory / cls.TIMES).write_text(json.dumps(cls.timed(workspace, lane)))
-
-    @classmethod
     def open(cls, workspace: Workspace, shell: Shell, lanes: Iterable[str]) -> Self:
         """Map this tree over `lanes` and every lane already mapped under its key.
 
-        A lane no run under the key mapped runs now. Every mapped lane counts, not only the ones a
-        mutated file's own lanes name: a law in any lane may execute its line, and a
-        `validate --changed` maps every lane its change selects.
+        A lane no run under the key mapped runs now, and is kept mapped with each test file's time.
+        Every mapped lane counts, not only the ones a mutated file's own lanes name: a law in any
+        lane may execute its line.
         """
         key = cls.key(workspace, shell)
         store = workspace.scratch / cls.STORE
         for lane in sorted(set(lanes) - cls.mapped(store / key)):
             directory = cls.lane(workspace, key, lane)
-            tally = Vitest(workspace, shell).run(lane, env=cls.env(directory))
+            tally = Vitest(workspace, shell).run(lane, env={cls.ENV: str(directory)})
             if tally is None or tally.failed or tally.errors or tally.skipped or not tally.executed:
                 raise FailureError(
                     what=f"the {lane} lane's coverage pass",
                     detail="the unmutated lane must pass to map its lines",
                 )
-            cls.record(workspace, key, lane)
+            (directory / cls.TIMES).write_text(json.dumps(cls.timed(workspace, lane)))
         chosen = sorted(cls.mapped(store / key))
         kept = store / f"{key}-{'-'.join(chosen)}.json"
         if kept.is_file():

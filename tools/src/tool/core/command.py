@@ -33,8 +33,8 @@ class Command:
     # Whether a run that went well ends with a passed line; a query (`tool budget`) is its answer.
     verdict: ClassVar[bool] = True
     # Whether the run reads the checkout's sources, so it holds the tree shared (`core/tree.py`)
-    # and never overlaps an in-place mutants pass. `validate` holds it per step and `mutants`
-    # takes it itself; a query never waits for it.
+    # and never overlaps an in-place mutants pass. `validate` holds it for its graph's checkout and
+    # `mutants` takes it itself; a query never waits for it.
     reads: ClassVar[bool] = True
 
     def __init__(

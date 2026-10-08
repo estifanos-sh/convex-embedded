@@ -110,7 +110,7 @@ class Mutants(Command):
             scope = (
                 Scope.whole([self.relative(each) for each in file])
                 if file
-                else Scope.changed(self.change().read_text())
+                else Scope.changed(self.patch())
             )
             typescript.settled(typescript.score(scope, jobs, missed=again))
             return
@@ -134,14 +134,15 @@ class Mutants(Command):
         """Return a `--file` path as the checkout names it."""
         return path.resolve().relative_to(self.workspace.root).as_posix()
 
-    def change(self) -> Path:
-        """Write this checkout's change to `target/change.diff`.
+    def patch(self) -> str:
+        """Return this checkout's change, as affected tests and mutants see it."""
+        return self.relevant(self.shell.read("jj", "diff", "--git", *self.lane()))
 
-        Affected tests and mutants read it.
-        """
+    def change(self) -> Path:
+        """Write this checkout's change to `target/change.diff`, where cargo-mutants reads it."""
         path = self.workspace.root / "target/change.diff"
         path.parent.mkdir(exist_ok=True)
-        path.write_text(self.relevant(self.shell.read("jj", "diff", "--git", *self.lane())))
+        path.write_text(self.patch())
         return path
 
     def lane(self) -> tuple[str, ...]:

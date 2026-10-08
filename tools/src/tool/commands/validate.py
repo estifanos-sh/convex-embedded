@@ -1,7 +1,5 @@
 import contextlib
-from dataclasses import replace
 from enum import StrEnum
-import hashlib
 from itertools import filterfalse
 import json
 from pathlib import Path
@@ -25,22 +23,17 @@ from tool.core.fingerprint import Fingerprint
 from tool.core.meter import Meter
 from tool.core.outcome import Outcome
 from tool.core.report import Report
-from tool.core.scoring import Scoring
 from tool.core.tally import Tally
 from tool.core.tree import Tree
 from tool.core.verdicts import Verdicts
-from tool.mutation.coverage import Coverage
-from tool.mutation.scope import Scope
-from tool.mutation.typescript import Typescript
 from tool.suite.private import Private
 from tool.suite.rust import Rust
 from tool.suite.vitest import Vitest
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Sequence
 
     from tool.core.report import Body
-    from tool.core.shell import Shell
 
 
 class Step(StrEnum):
@@ -77,7 +70,6 @@ class Step(StrEnum):
     DIST = "dist"
     DEMO = "demo"
     AFFECTED = "affected"
-    MUTANTS = "mutants"
 
 
 class Validate(Command):
@@ -161,14 +153,6 @@ class Validate(Command):
     }
     # What a whole-tree step never reads: Rust tests, benches and fuzz targets reach no artifact.
     UNREAD: ClassVar[re.Pattern[str]] = re.compile(r"crates/(fuzz/|[^/]+/(tests|benches)/)")
-    # What decides which mutants a change has and how its tests judge them, but for the tests.
-    MUTATED: ClassVar[tuple[str, ...]] = (
-        "crates/",
-        "Cargo.toml",
-        "Cargo.lock",
-        "rust-toolchain",
-        ".config/",
-    )
     # Whole-tree steps that read those too: the ast-grep rules, the test layout and the docs'
     # cited tests.
     WHOLE: ClassVar[frozenset[str]] = frozenset({"shape"})
@@ -186,15 +170,15 @@ class Validate(Command):
     # What fallow reads: a change here can leave a file unregistered in `.fallowrc.json` or an
     # export without a consumer, which only the dead-code gate sees.
     FALLOW: ClassVar[re.Pattern[str]] = re.compile(r"packages/|demos/|tools/")
-    # The gates a landing's touched paths select beside the vitest lanes, first match wins; any
-    # other path (docs, configuration) is formatting `vp check` owns.
+    # The gates a landing's touched paths select, first match wins; any other path (docs,
+    # configuration) is formatting `vp check` owns.
     GATES: ClassVar[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = (
         (re.compile(r"tools/"), ("py", "shape", "dead")),
         (re.compile(r"crates/fuzz/"), ("fmt",)),
-        (re.compile(r"crates/[^/]+/(tests|benches)/"), ("fmt", "clippy", "shape", "affected")),
+        (re.compile(r"crates/[^/]+/(tests|benches)/"), ("fmt", "clippy", "shape")),
         (
             re.compile(r"crates/|Cargo\.(toml|lock)$|rust-toolchain|\.config/"),
-            ("contract", "fmt", "clippy", "shape", "affected"),
+            ("contract", "fmt", "clippy", "shape"),
         ),
         (re.compile(r"\.ast-grep/|sgconfig\.yml$"), ("shape",)),
         (re.compile(r"docs/content/|packages/embedded/README\.md$"), ("check", "shape")),
@@ -296,7 +280,7 @@ class Validate(Command):
         picked = [step.value for step in only or ()]
         dropped = [step.value for step in skip or ()]
         if changed:
-            patch = self.patch()
+            patch = Mutants(self.workspace, self.shell, self.output).patch()
             paths = re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE)
             bodies = self.changed(Vitest.affected(paths), paths)
         elif landing is not None:
@@ -315,15 +299,6 @@ class Validate(Command):
             *(step for step in self.STEPS if dev and step not in self.DEV),
         }
         chosen = {step: bodies[step] for step in picked or bodies if step not in skipped}
-        if changed and "mutants" in chosen and Scope.changed(patch).paths:
-            key = Coverage.key(self.workspace, self.shell)
-            chosen = {
-                step: self.covered(step, key) if step in Vitest.NODE else body
-                for step, body in chosen.items()
-            }
-        needs = (
-            {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})} if changed else self.NEEDS
-        )
         if plan:
             self.output.result(json.dumps({"steps": list(chosen)}))
             return Outcome()
@@ -331,7 +306,7 @@ class Validate(Command):
         stop = fail_fast or landing is not None
         report = self.execute(
             chosen,
-            needs,
+            self.NEEDS,
             scope,
             name,
             out,
@@ -371,20 +346,13 @@ class Validate(Command):
             return fingerprint if fingerprint is None or not scaled else f"{fingerprint}:dev"
 
         cache = (Verdicts(self.workspace.scratch / "validate/cache"), key)
-        tree = Tree.open(self.workspace)
-        # A mutants step takes the tree itself: alone in place, shared across copies.
-        chosen = {
-            step: body if step == "mutants" else self.reading(tree, step, body)
-            for step, body in chosen.items()
-        }
         # The development loop runs the limits certifications at a tenth of their size.
         shell = self.shell.with_env({"EMBEDDED_CERTIFY": "0"}) if dev else self.shell
         with contextlib.ExitStack() as held:
             # The tree comes before the lease (`core/tree.py`): a step waiting on the tree while
             # this run holds the lease waits behind a mutants pass that waits for a reader who
-            # waits for the lease. A run that scores mutants holds no hosted step.
-            if "mutants" not in chosen:
-                shell = held.enter_context(tree.read(shell, scope))
+            # waits for the lease.
+            shell = held.enter_context(Tree.open(self.workspace).read(shell, scope))
             # A deploy and the hosted steps that test it hold the dev lease as one, so no other
             # lane's deploy rotates the contract between them; private backends need none.
             if chosen.keys() & self.DEPLOYED and not Deployments.local(shell):
@@ -430,14 +398,6 @@ class Validate(Command):
             needs = {**self.NEEDS, **Private.NEEDS}
             return validate.execute(chosen, needs, scope, name, out, refresh=refresh)
 
-    @staticmethod
-    def reading(tree: Tree, step: str, body: Body) -> Body:
-        def held(shell: Shell) -> Outcome | None:
-            with tree.read(shell, step) as reading:
-                return body(reading)
-
-        return held
-
     def show(self, report: Report) -> None:
         """Show the run's table, then a block for each step that failed on its own."""
         self.output.table(report.table())
@@ -461,13 +421,6 @@ class Validate(Command):
 
     def key(self, step: str) -> str | None:
         """Fingerprint `step`'s inputs as they are now, or `None` for a step that always runs."""
-        if step == "mutants":
-            mutants = Mutants(self.workspace, self.shell, self.output)
-            patch = Mutants.relevant(self.shell.read("jj", "diff", "--git", *mutants.lane()))
-            fingerprint = Fingerprint.open(self.shell, self.workspace.root)
-            rust = fingerprint.of(*self.RUST)
-            typescript = fingerprint.of(Scope.PACKAGE)
-            return f"{rust}:{typescript}:{hashlib.sha256(patch.encode()).hexdigest()}"
         if step not in self.INPUTS:
             return None
         fingerprint = Fingerprint.open(self.shell, self.workspace.root)
@@ -507,7 +460,7 @@ class Validate(Command):
     def changed(
         self,
         lanes: tuple[str, ...] = (),
-        paths: list[str] | None = None,
+        paths: Sequence[str] = (),
     ) -> dict[str, Body]:
         """Return the definition of done's steps, with `lanes` and the builds they need.
 
@@ -517,24 +470,15 @@ class Validate(Command):
         workspace = self.workspace
         bodies: dict[str, Body] = {
             **self.full(),
-            "affected": lambda shell: Validate(workspace, shell, self.output).affected(),
-            "mutants": lambda shell: Validate(workspace, shell, self.output).mutants(),
+            "affected": lambda shell: Validate(workspace, shell, self.output).affected(paths),
         }
         builds = [
             step for step in self.ARTIFACTS if any(step in self.NEEDS[lane] for lane in lanes)
         ]
-        exported = ("expo-export",) if any(map(self.EXPORTED.match, paths or ())) else ()
-        dead = ("dead",) if any(map(self.FALLOW.match, paths or ())) else ()
-        python = ("py",) if any(path.startswith("tools/") for path in paths or ()) else ()
-        steps = (
-            *self.CHANGED[:-1],
-            *dead,
-            *python,
-            *sorted(builds),
-            *lanes,
-            *exported,
-            self.CHANGED[-1],
-        )
+        exported = ("expo-export",) if any(map(self.EXPORTED.match, paths)) else ()
+        dead = ("dead",) if any(map(self.FALLOW.match, paths)) else ()
+        python = ("py",) if any(path.startswith("tools/") for path in paths) else ()
+        steps = (*self.CHANGED, *dead, *python, *sorted(builds), *lanes, *exported)
         return {step: bodies[step] for step in steps}
 
     def landing(self, paths: list[str]) -> dict[str, Body]:
@@ -545,13 +489,10 @@ class Validate(Command):
         The landing already installed and generated.
         """
         gates = {step for path in paths for step in next(g for p, g in self.GATES if p.match(path))}
-        return self.closure(gates - {"affected"}, paths)
+        return self.closure(gates)
 
-    def closure(self, steps: set[str], paths: list[str] | None = None) -> dict[str, Body]:
-        """Return `steps` and every step they need, but the install and generation already done.
-
-        `affected` runs the Rust tests of the crates `paths` reach.
-        """
+    def closure(self, steps: set[str]) -> dict[str, Body]:
+        """Return `steps` and every step they need, but the install and generation already done."""
         wanted = set(steps)
         frontier = list(wanted)
         while frontier:
@@ -563,106 +504,12 @@ class Validate(Command):
             **self.full(),
             "dist": lambda shell: Build(self.workspace, shell, self.output).ts(),
             "demo": lambda shell: Test(self.workspace, shell, self.output).lane("demo", wipe=False),
-            "affected": lambda shell: Validate(self.workspace, shell, self.output).affected(paths),
         }
-        order = (*self.STEPS, "dist", "demo", "affected")
+        order = (*self.STEPS, "dist", "demo")
         return {step: bodies[step] for step in order if step in wanted}
-
-    def patch(self) -> str:
-        """Return this checkout's change as `affected` and mutants see it."""
-        mutants = Mutants(self.workspace, self.shell, self.output)
-        return Mutants.relevant(self.shell.read("jj", "diff", "--git", *mutants.lane()))
-
-    def mutants(self) -> None:
-        """Score the change's Rust mutants and, when it touches the package, its TypeScript ones.
-
-        Each language's record in the step's cache keeps what its run scored, what it missed, and
-        the non-test sources and diff it ran against; while those are unchanged, a new test can
-        only kill a missed mutant, so only those are scored again.
-        """
-        mutants = Mutants(self.workspace, self.shell, self.output)
-        patch = mutants.change().read_text()
-        rust = self.scored(
-            "mutants.scoring.json",
-            self.untested(patch, self.MUTATED, self.UNREAD),
-            patch,
-            lambda again: mutants.diff(missed=again),
-        )
-        scope = Scope.changed(patch)
-        typescript = Typescript(self.workspace, self.shell, self.output)
-        ts = (
-            self.scored(
-                "mutants.ts.scoring.json",
-                self.untested(patch, (Scope.PACKAGE,), Scope.UNTESTED),
-                patch,
-                lambda again: typescript.score(scope, missed=again),
-            )
-            if scope.paths
-            else None
-        )
-        mutants.settle(rust)
-        typescript.settled(ts)
-
-    def scored(
-        self,
-        name: str,
-        source: str,
-        patch: str,
-        score: Callable[[tuple[str, ...] | None], Scoring | None],
-    ) -> Scoring | None:
-        """Score with `score`, handing it the last run's missed mutants while `source` holds."""
-        record = self.workspace.scratch / "validate/cache" / name
-        try:
-            last = Scoring.decode(record.read_text())
-        except OSError:
-            last = None
-        again = last.missed if last is not None and last.source == source else ()
-        if again:
-            self.shell.say(
-                f"Only tests changed since {len(again)} mutants survived; re-scoring them.",
-            )
-        scoring = score(again or None)
-        if scoring is not None:
-            record.parent.mkdir(parents=True, exist_ok=True)
-            diff = hashlib.sha256(patch.encode()).hexdigest()
-            record.write_text(replace(scoring, source=source, diff=diff).encode())
-        return scoring
-
-    def untested(
-        self,
-        patch: str,
-        mutated: tuple[str, ...],
-        tests: re.Pattern[str],
-    ) -> str:
-        """Fingerprint the `mutated` sources but `tests`, and the part of the diff under them."""
-        sources = Fingerprint.open(self.shell, self.workspace.root).of(*mutated, without=tests)
-        digest = hashlib.sha256(sources.encode())
-        for section in re.split(r"(?m)^(?=diff --git )", patch):
-            path = section.removeprefix("diff --git a/").split(" ", 1)[0]
-            ours = section.startswith("diff --git ") and path.startswith(mutated)
-            if ours and not tests.match(path):
-                digest.update(section.encode())
-        return digest.hexdigest()
 
     def project(self, name: str) -> Body:
         return lambda shell: Test(self.workspace, shell, self.output).project(name)
-
-    def covered(self, name: str, key: str) -> Body:
-        """Run the Node lane `name` with coverage on, so the mutants step judges from its run.
-
-        The mutants step maps each line to the tests that execute it by running the lanes with
-        coverage on; a lane step that passes with it on is that run, so no lane runs twice.
-        """
-
-        def body(shell: Shell) -> Outcome:
-            directory = Coverage.lane(self.workspace, key, name)
-            covering = shell.with_env(Coverage.env(directory))
-            outcome = Test(self.workspace, covering, self.output).lane(name)
-            if outcome.ok:
-                Coverage.record(self.workspace, key, name)
-            return outcome
-
-        return body
 
     def lane(self, name: str, filters: tuple[str, ...] = ()) -> Body:
         if name in self.BROWSER:
@@ -710,7 +557,7 @@ class Validate(Command):
         shell = self.shell.with_env({"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16"})
         Build(self.workspace, shell, self.output).native("testkit")
 
-    def affected(self, paths: list[str] | None = None) -> Outcome | None:
+    def affected(self, paths: Sequence[str]) -> Outcome | None:
         selected = Rust(self.workspace, self.shell).affected(paths)
         if selected is None:
             self.shell.say("No Rust crate changed in the change.")

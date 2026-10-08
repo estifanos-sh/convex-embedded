@@ -13,10 +13,6 @@ class Scope:
 
     files: tuple[tuple[str, frozenset[int] | None], ...]
 
-    # The package, which its tests judge; everything in it but its sources is no mutant's.
-    PACKAGE: ClassVar[str] = "packages/embedded/"
-    UNTESTED: ClassVar[re.Pattern[str]] = re.compile(r"packages/embedded/(?!src/)")
-
     SOURCE: ClassVar[re.Pattern[str]] = re.compile(r"packages/embedded/src/.+\.tsx?$")
     # `tool contract` writes the binding's call table and each boundary's contract module.
     GENERATED: ClassVar[re.Pattern[str]] = re.compile(

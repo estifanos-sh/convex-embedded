@@ -39,7 +39,8 @@ class Rust:
             return self.hygienic(command, self.select(extra, self.COST))
         affected = None
         if changed:
-            affected = self.affected()
+            patch = Mutants(self.workspace, self.shell, self.shell.output).patch()
+            affected = self.affected(re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE))
             if affected is None:
                 self.shell.say("No Rust crate changed in the working-copy change.")
                 return None
@@ -85,16 +86,10 @@ class Rust:
         expression = " & ".join(f"({term})" for term in terms) if len(terms) > 1 else terms[0]
         return ["-E", expression, *rest]
 
-    def affected(self, paths: Iterable[str] | None = None) -> str | None:
-        """Return a nextest filter over the changed crates and every crate depending on them.
-
-        The change is `paths`, else this checkout's working-copy change.
-        """
+    def affected(self, paths: Iterable[str]) -> str | None:
+        """Return a nextest filter over the crates `paths` change and every crate using them."""
         root = self.workspace.root
         crates: set[str] = set()
-        if paths is None:
-            patch = Mutants(self.workspace, self.shell, self.shell.output).change().read_text()
-            paths = re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE)
         # cargo-fuzz keeps `crates/fuzz` out of the workspace, so nextest cannot name it.
         members = set(re.findall(r'"crates/([^"]+)"', (root / "Cargo.toml").read_text()))
         for path in paths:

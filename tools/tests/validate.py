@@ -1,32 +1,18 @@
 import os
 from pathlib import Path
-import re
-from typing import TYPE_CHECKING
 
 from contender import Contender
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 import pytest
-from recorder import NAME, Recorder
 from repo import Repo
 
-from tool.commands.test import Test as Lanes
 from tool.commands.validate import Step, Validate
-from tool.core.error import FailureError
-from tool.core.outcome import Outcome
 from tool.core.output import Output
 from tool.core.report import Report
-from tool.core.scoring import Scoring
 from tool.core.shell import Shell
 from tool.core.tree import Tree
 from tool.core.workspace import Workspace
-from tool.mutation.coverage import Coverage
-from tool.mutation.typescript import Typescript
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from tool.mutation.scope import Scope
 
 
 def test_a_lane_is_done_only_once_rustfmt_and_clippy_pass(tmp_path: Path) -> None:
@@ -209,62 +195,6 @@ def test_validate_waits_while_a_mutants_pass_rewrites_the_tree(
     assert ran == [f"read:{Tree.open(Workspace(tmp_path)).path}"]
 
 
-def _lane(tmp_path: Path) -> tuple[Repo, dict[str, str]]:
-    """Return a checkout whose change touches a merge source and its test, and a quiet budget."""
-    repo = Repo(tmp_path)
-    (repo.root / ".gitignore").write_text("target/\n")
-    for path in ("crates/merge/src/a.rs", "crates/merge/tests/merge.rs"):
-        (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo.root / path).write_text("fn a() {}\n")
-    env = {
-        **repo.env,
-        "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget"),
-        "CONVEX_EMBEDDED_BUDGET_SLOTS": "6",
-        "CONVEX_EMBEDDED_BUDGET_CORES": "3",
-    }
-    for name in ("CONVEX_EMBEDDED_BUDGET_LEASE", "MAKEFLAGS", Tree.HELD):
-        env.pop(name, None)
-    return repo, env
-
-
-def _mutants(repo: Repo, shell: Recorder) -> Recorder:
-    Validate(Workspace(repo.root), shell, Output()).mutants()
-    return shell
-
-
-def test_validate_rescores_only_the_survivors_after_a_test_only_change(tmp_path: Path) -> None:
-    repo, env = _lane(tmp_path)
-    with pytest.raises(FailureError):
-        _mutants(repo, Recorder(repo.root, env, statuses=[2, 2, 2], listed=6))
-
-    (repo.root / "crates/merge/tests/merge.rs").write_text("fn a() { assert!(true); }\n")
-    again = _mutants(repo, Recorder(repo.root, env, statuses=[0], listed=6))
-
-    assert [Recorder.examined(args) for args, _ in again.calls] == [[f"^{re.escape(NAME)}$"]]
-
-
-def test_validate_scores_the_whole_change_after_a_source_change(tmp_path: Path) -> None:
-    repo, env = _lane(tmp_path)
-    with pytest.raises(FailureError):
-        _mutants(repo, Recorder(repo.root, env, statuses=[2, 2, 2], listed=6))
-
-    (repo.root / "crates/merge/tests/merge.rs").write_text("fn a() { assert!(true); }\n")
-    (repo.root / "crates/merge/src/a.rs").write_text("fn a() { b(); }\n")
-    again = _mutants(repo, Recorder(repo.root, env, statuses=[0], listed=6))
-
-    assert [Recorder.examined(args) for args, _ in again.calls] == [[]]
-
-
-def test_a_test_change_rekeys_the_mutants_step(tmp_path: Path) -> None:
-    repo, env = _lane(tmp_path)
-    validate = Validate(Workspace(repo.root), Shell(repo.root, env, output=Output()), Output())
-
-    before = validate.key("mutants")
-    assert before is not None
-    (repo.root / "crates/merge/tests/merge.rs").write_text("fn b() {}\n")
-    assert validate.key("mutants") != before
-
-
 def test_the_cost_lane_never_runs_in_a_lanes_definition_of_done(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -290,87 +220,3 @@ def test_a_change_to_the_tool_runs_the_python_gate(
 
     assert "py" in validate.changed((), [*others, tool])
     assert "py" not in validate.changed((), others)
-
-
-def test_validate_scores_the_typescript_change_and_then_only_its_survivors(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    repo = Repo(tmp_path)
-    (repo.root / ".gitignore").write_text("target/\n")
-    source = "packages/embedded/src/lib/a.ts"
-    test = "packages/embedded/tests/unit/a.ts"
-    for path in (source, test):
-        (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo.root / path).write_text("export const a = 1 < 2;\n")
-    asked: list[tuple[tuple[str, ...], tuple[str, ...] | None]] = []
-
-    def score(
-        _: Typescript,
-        scope: Scope,
-        _jobs: int | None = None,
-        *,
-        missed: tuple[str, ...] | None = None,
-    ) -> Scoring:
-        asked.append((scope.paths, missed))
-        return Scoring(("kept", "lost"), ("lost",))
-
-    monkeypatch.setattr(Typescript, "score", score)
-    validate = Validate(Workspace(repo.root), Shell(repo.root, repo.env, output=Output()), Output())
-    with pytest.raises(FailureError):
-        validate.mutants()
-    (repo.root / test).write_text("export const a = 2 < 1;\n")
-    with pytest.raises(FailureError):
-        validate.mutants()
-    (repo.root / source).write_text("export const a = 1 <= 2;\n")
-    with pytest.raises(FailureError):
-        validate.mutants()
-
-    assert asked == [((source,), None), ((source,), ("lost",)), ((source,), None)]
-
-
-def _bodies(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *changed: str,
-) -> tuple[dict[str, Callable[[Shell], object]], Shell]:
-    """Return the step bodies `validate --changed` runs for a change writing `changed`."""
-    repo = Repo(tmp_path)
-    for path in changed:
-        (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo.root / path).write_text("export const a = 1;\n")
-    bodies: dict[str, Callable[[Shell], object]] = {}
-
-    def run(
-        _report: Report,
-        chosen: dict[str, Callable[[Shell], object]],
-        *_: object,
-        **__: object,
-    ) -> None:
-        bodies.update(chosen)
-
-    monkeypatch.setattr(Report, "run", run)
-    shell = Shell(repo.root, repo.env, output=Output())
-    Validate(Workspace(repo.root), shell, Output()).run(
-        "t",
-        changed=True,
-        no_cache=True,
-        out=tmp_path / "r",
-    )
-    return bodies, shell
-
-
-def test_a_change_no_typescript_mutant_scores_runs_its_lanes_without_coverage(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    bodies, shell = _bodies(tmp_path, monkeypatch, "packages/embedded/tests/unit/a.ts")
-    seen: list[str | None] = []
-
-    def lane(test: Lanes, _name: str, **_: object) -> Outcome:
-        seen.append(test.shell.env.get(Coverage.ENV))
-        return Outcome()
-
-    monkeypatch.setattr(Lanes, "lane", lane)
-    bodies["unit"](shell)
-    assert seen == [None]
