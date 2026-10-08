@@ -107,11 +107,10 @@ def test_a_python_only_landing_runs_the_python_gate_alone(tmp_path: Path) -> Non
     assert _landing(tmp_path, "tools/src/tool/commands/land.py") == {"py", "shape", "dead"}
 
 
-def test_a_demo_only_landing_runs_the_demo_unit_lane_and_nothing_hosted(tmp_path: Path) -> None:
+def test_a_demo_only_landing_runs_its_static_gates_and_no_test(tmp_path: Path) -> None:
     steps = _landing(tmp_path, "demos/browser/vite/src/app.tsx")
 
-    assert "demo-unit" in steps
-    assert not steps & {*SLOW, "wasm", "unit", "affected", "py"}
+    assert steps == {"check", "shape", "dead"}
 
 
 def test_the_demo_step_bundles_after_the_dist_and_wasm_builds(tmp_path: Path) -> None:
@@ -123,11 +122,11 @@ def test_the_demo_step_bundles_after_the_dist_and_wasm_builds(tmp_path: Path) ->
     assert steps.index("dist") < steps.index("demo")
 
 
-def test_a_crate_source_landing_runs_its_rust_tests_and_no_size_step(tmp_path: Path) -> None:
+def test_a_crate_source_landing_runs_its_static_gates_and_no_test(tmp_path: Path) -> None:
     steps = _landing(tmp_path, "crates/testkit/src/heap.rs")
 
-    assert {"contract", "fmt", "clippy", "affected"} <= steps
-    assert not steps & {*Validate.LANES, *Validate.BROWSER, "deploy", "mutants", "size", "wasm"}
+    assert {"contract", "fmt", "clippy"} <= steps
+    assert not steps & {*Validate.LANES, *Validate.BROWSER, "affected", "deploy", "mutants", "size"}
 
 
 @given(
@@ -168,10 +167,10 @@ def test_a_landing_runs_only_fast_steps_whatever_it_touches(
     assert ("wasm" in steps) == ("surface" in steps)
 
 
-def test_a_runtime_landing_runs_the_node_lanes_it_can_break(tmp_path: Path) -> None:
+def test_a_runtime_landing_runs_no_node_lane(tmp_path: Path) -> None:
     steps = _landing(tmp_path, "packages/embedded/src/runtime/client.ts")
 
-    assert {"runtime", "unit", "native"} <= steps
+    assert not steps & {"runtime", "unit", "native"}
 
 
 def test_lanes_whose_stacks_resolve_land_as_one_batch_and_one_conflicting_with_main_is_passed(
@@ -665,8 +664,7 @@ def test_a_landing_plan_names_its_steps_and_no_hosted_one(
     Validate(Workspace(repo.root), shell, Output()).run(landing="main", plan=True)
 
     plan = json.loads(capsys.readouterr().out)
-    assert "demo-unit" in plan["steps"]
-    assert not set(plan["steps"]) & SLOW
+    assert plan["steps"] == ["check", "shape", "dead"]
 
 
 @st.composite

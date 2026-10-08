@@ -540,13 +540,12 @@ class Validate(Command):
     def landing(self, paths: list[str]) -> dict[str, Body]:
         """Return the steps a landing whose combined diff touches `paths` runs.
 
-        The static gates the paths select, the Rust tests of the crates they reach and the node
-        vitest lanes they can break, with only the builds those need: nothing deployed, hosted,
-        in a browser or counted at certification size, which `tool main` runs against main's head.
+        Only the static gates the paths select: main must build and type-check after every
+        landing, while tests run once a feature is done, in `tool main` (AGENTS.md principle 8).
         The landing already installed and generated.
         """
         gates = {step for path in paths for step in next(g for p, g in self.GATES if p.match(path))}
-        return self.closure(gates | set(Vitest.affected(paths)), paths)
+        return self.closure(gates - {"affected"}, paths)
 
     def closure(self, steps: set[str], paths: list[str] | None = None) -> dict[str, Body]:
         """Return `steps` and every step they need, but the install and generation already done.
