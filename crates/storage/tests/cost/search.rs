@@ -265,6 +265,10 @@ fn splice_work(
 
 /// A store whose row `t` holds `text` in both its searched `body` and its unsearched `note`.
 fn texts(name: &str, text: &str) -> EmbeddedStore {
+    // Actors drawn from one seed and maps hashed under the fixed key lay every store's chunks and
+    // stretches out alike, so a gate counts the same on every run.
+    merge::hash::fix(true);
+    storage::testkit::actors(Some(1));
     let path = storage::testkit::Scratch::path(name);
     let store = EmbeddedStore::open(path.to_str().expect("path"), "", "").expect("open");
     store.setup(&text_schema()).expect("setup");
@@ -464,43 +468,53 @@ fn words(store: &EmbeddedStore, field: &str, count: usize) {
     }
 }
 
-/// One edit at two places with words between them reads the text at the two places, never what
-/// lies between: the scalars the update and its indexing read stay level however many words
-/// separate the places.
+/// One edit at two places with words between them reads the text at them, never what lies
+/// between: the scalars the update and its indexing read stay level however many words separate
+/// the places. Each case edits at places a drawn stride apart through the text's first stretches,
+/// so one of its edits lands where a stretch the update regroups ends.
 #[test]
 fn an_edit_at_two_places_reads_the_text_at_them_not_between_them_as_it_scales() {
     // The slack covers a chunk of short runs either side, which the two places can land in or
     // beside depending on where the chunking cuts.
     let scaling = Scaling::new(&[Dimension::constant("between", 1, 1)]).slack("scalars", 512);
     Hegel::new(|tc: TestCase| {
-        let first = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+        let stride = tc.draw(gs::integers::<usize>().min_value(97).max_value(160));
         scaling.check(&tc, &mut |shape| {
             let store = texts("search_apart", "start");
             words(&store, "body", 6_000 * shape.count("between"));
-            let length = store
-                .doc()
-                .read_fields("texts", "t", Some(&["body".to_owned()]))
-                .expect("read")
-                .expect("row");
-            let length = storage::json::encode(&length.document().expect("row"))["body"]
-                .as_str()
-                .expect("text")
-                .chars()
-                .count();
-            let before = storage::testkit::TEXT_SCALARS.with(std::cell::Cell::get);
-            inserts_work(&store, "body", &[(first, "x"), (length - 2, "y")]);
-            let scalars = storage::testkit::TEXT_SCALARS.with(std::cell::Cell::get) - before;
-            assert!(scalars > 0, "the update reads the text at its places");
+            let length = || {
+                let row = store
+                    .doc()
+                    .read_fields("texts", "t", Some(&["body".to_owned()]))
+                    .expect("read")
+                    .expect("row");
+                storage::json::encode(&row.document().expect("row"))["body"]
+                    .as_str()
+                    .expect("text")
+                    .chars()
+                    .count()
+            };
+            let mut widest = 0;
+            let mut edits = 0_usize;
+            for first in (1..6_000).step_by(stride) {
+                edits += 1;
+                let end = length();
+                let before = storage::testkit::TEXT_SCALARS.with(std::cell::Cell::get);
+                inserts_work(&store, "body", &[(first, "x"), (end - 2, " y")]);
+                let scalars = storage::testkit::TEXT_SCALARS.with(std::cell::Cell::get) - before;
+                assert!(scalars > 0, "the update reads the text at its places");
+                widest = widest.max(scalars);
+            }
+            // The first edit landed in the opening word, and each edit split the closing word before
+            // its last two letters: the words they leave are indexed as they read now.
             let last = 6_000 * shape.count("between") - 1;
-            let (head, tail) = (
-                "start".split_at(first),
-                format!("{}{last}", FILLER[last % FILLER.len()]),
-            );
-            let (lead, end) = tail.split_at(tail.len() - 2);
-            for word in [format!("{}x{}", head.0, head.1), format!("{lead}y{end}")] {
+            let tail = format!("{}{last}", FILLER[last % FILLER.len()]);
+            let (lead, _) = tail.split_at(tail.len() - 2);
+            assert!(edits > 1, "a case edits at several places");
+            for word in ["sxtart".to_owned(), lead.to_owned(), "y99".to_owned()] {
                 assert!(holds(&store, &word), "{word} is indexed");
             }
-            Work::new().with("scalars", u64::try_from(scalars).expect("scalars"))
+            Work::new().with("scalars", u64::try_from(widest).expect("scalars"))
         });
     })
     .settings(support::settings(1))

@@ -306,7 +306,16 @@ impl Window {
             new_from = at + 1;
             old_from = old_at + 1;
         }
-        let separated = |at: usize| text(at).chars().any(|c| !c.is_alphanumeric());
+        // Whether kept chunk `at` holds a character that is not alphanumeric, read a block at a
+        // time up to the first: a kept chunk may be the whole text between two regrouped stretches.
+        let separated = |at: usize| {
+            let (from, to) = (starts[at], starts[at + 1]);
+            (from..to).step_by(64).any(|block| {
+                scalars(block, (to - block).min(64))
+                    .iter()
+                    .any(|scalar| !scalar.value.is_alphanumeric())
+            })
+        };
         let mut merged: Vec<(usize, usize, usize, usize)> = Vec::new();
         for run in runs {
             match merged.last_mut() {
