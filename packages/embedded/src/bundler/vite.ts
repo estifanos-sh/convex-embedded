@@ -4,7 +4,7 @@ import type { ConvexEmbeddedPluginOptions } from "./unplugin";
 export type { ConvexEmbeddedPluginOptions };
 
 type VitePlugin = {
-  config?: () => Record<string, unknown>;
+  config?: (this: { meta?: { rolldownVersion?: string } }) => Record<string, unknown>;
   generateBundle?: (this: unknown, ...args: unknown[]) => void;
   name: string;
   transformIndexHtml?: {
@@ -51,6 +51,13 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
         ],
       },
       config() {
+        // The worker graph is one chunk: WebKit evaluates a module worker's entry again when a
+        // chunk split off it imports it back, so the store would boot twice from two copies of
+        // every class. Rolldown (Vite 8) and Rollup (Vite 7) spell that option differently.
+        const output =
+          this.meta?.rolldownVersion === undefined
+            ? { rollupOptions: { output: { inlineDynamicImports: true } } }
+            : { rolldownOptions: { output: { codeSplitting: false } } };
         return {
           optimizeDeps: {
             exclude: ["@estifanos-sh/convex-embedded", "@estifanos-sh/convex-embedded/browser"],
@@ -59,6 +66,7 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
           worker: {
             format: "es",
             plugins: () => [worker],
+            ...output,
           },
           server: {
             headers: CROSS_ORIGIN_ISOLATION,

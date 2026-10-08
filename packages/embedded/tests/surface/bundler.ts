@@ -1511,6 +1511,57 @@ describe("embedded Vite adapter", () => {
     const [configPlugin] = convexEmbedded({ schema: fixtureSchema });
 
     expect(call(configPlugin, "config")).toMatchObject({ worker: { format: "es" } });
+    expect(configPlugin?.config?.call({ meta: {} })).toMatchObject({
+      worker: { rollupOptions: { output: { inlineDynamicImports: true } } },
+    });
+    expect(configPlugin?.config?.call({ meta: { rolldownVersion: "1.0.0" } })).toMatchObject({
+      worker: { rolldownOptions: { output: { codeSplitting: false } } },
+    });
+  });
+
+  test("bundles a worker graph with lazy modules as one chunk nothing imports back", async () => {
+    await withEmbeddedFixture(async ({ root }) => {
+      await file(root, "src/shared.ts", "export const shared = { name: 'shared' };\n");
+      await file(
+        root,
+        "src/lazy.ts",
+        "import { shared } from './shared';\nexport const lazy = () => shared.name;\n",
+      );
+      await file(
+        root,
+        "src/worker.ts",
+        `import { shared } from "./shared";
+self.onmessage = async () => {
+  const { lazy } = await import("./lazy");
+  self.postMessage([shared.name, lazy()]);
+};
+`,
+      );
+      await file(
+        root,
+        "src/main.ts",
+        `new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });\n`,
+      );
+
+      const output = await build({
+        build: { rollupOptions: { input: path.join(root, "src/main.ts") }, write: false },
+        logLevel: "silent",
+        plugins: [convexEmbedded({ schema: fixtureSchema })],
+        root,
+      });
+
+      const scripts = (Array.isArray(output) ? output : [output])
+        .flatMap((bundle) => rows(at(bundle, "output")))
+        .map((emitted) => ({
+          name: text(at(emitted, "fileName")),
+          source: String(at(emitted, "code") ?? at(emitted, "source")),
+        }))
+        .filter(({ name }) => /\.m?js$/.test(name));
+      const workers = scripts.filter(({ name }) => /(?:^|\/)worker-[^/]*\.m?js$/.test(name));
+      expect(workers).toHaveLength(1);
+      expect(scripts.filter(({ name }) => /lazy|shared/.test(name))).toEqual([]);
+      expect(workers[0]?.source).not.toMatch(/\bimport\s*\(|\bfrom\s*["'`]|^\s*import\s/m);
+    });
   });
 
   test("builds a fixture that imports the virtual registry", async () => {
