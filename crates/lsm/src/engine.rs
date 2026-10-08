@@ -325,8 +325,8 @@ impl Engine {
                     visit(value);
                     return Ok(true);
                 }
-                Some(Some(held)) => {
-                    visit(&log.read(held)?);
+                Some(Some(Held::At(place))) => {
+                    visit(&log.read(*place)?);
                     return Ok(true);
                 }
                 None if layer.ranges.covers(key) => return Ok(false),
@@ -391,8 +391,8 @@ impl Engine {
                         visit(at, value);
                         continue 'keys;
                     }
-                    Some(Some(place)) => {
-                        visit(at, &walk.log.read(place)?);
+                    Some(Some(Held::At(place))) => {
+                        visit(at, &walk.log.read(*place)?);
                         continue 'keys;
                     }
                     None => {}
@@ -517,7 +517,7 @@ impl Engine {
             .map(move |(key, held)| match held {
                 None => Ok(Item::Borrowed(key, None)),
                 Some(Held::Value(value)) => Ok(Item::Borrowed(key, Some(value))),
-                Some(held) => Ok(Item::Logged(key, Some(log.read(held)?))),
+                Some(Held::At(place)) => Ok(Item::Logged(key, Some(log.read(*place)?))),
             });
         if descending {
             Box::new(range.rev())
@@ -1181,8 +1181,11 @@ impl Engine {
                     exhausted = false;
                     break;
                 }
-                let value = held.as_ref().map(|held| log.read(held)).transpose()?;
-                fold.builder.push(key, value.as_deref())?;
+                match held {
+                    None => fold.builder.push(key, None)?,
+                    Some(Held::Value(value)) => fold.builder.push(key, Some(value))?,
+                    Some(Held::At(place)) => fold.builder.push(key, Some(&log.read(*place)?))?,
+                };
                 work += cost;
                 fold.read += cost as u64;
                 last = Some(key);
@@ -1404,16 +1407,16 @@ impl Transaction {
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.overlay.apply(Op::Write(key.into(), value.into()));
+        self.overlay.write(key.into(), value.into());
     }
 
     pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        self.overlay.apply(Op::Delete(key.into()));
+        self.overlay.delete(key.into());
     }
 
     /// Deletes every key in `[lower, upper)`, including what the transaction staged there.
     pub fn delete_range(&mut self, lower: impl Into<Vec<u8>>, upper: impl Into<Vec<u8>>) {
-        self.overlay.apply(Op::Range(lower.into(), upper.into()));
+        self.overlay.delete_range(lower.into(), upper.into());
     }
 
     /// Commits every staged write as one frame; nothing staged commits nothing.

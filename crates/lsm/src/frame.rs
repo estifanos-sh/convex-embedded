@@ -40,29 +40,29 @@ pub(crate) struct Place {
     pub(crate) len: u32,
 }
 
-/// Where each write's value sits in the frame that encodes `ops`, relative to the frame's start;
-/// `None` for an operation that holds no value.
-pub(crate) fn places(ops: &[Op]) -> impl Iterator<Item = Option<(usize, u32)>> + '_ {
-    let mut at = HEADER;
-    ops.iter().map(move |op| {
-        at += 1;
-        match op {
-            Op::Write(key, value) => {
-                at += width(key.len()) + key.len() + width(value.len());
-                let place = (at, length(value.len()));
-                at += value.len();
-                Some(place)
-            }
-            Op::Range(lower, upper) => {
-                at += width(lower.len()) + lower.len() + width(upper.len()) + upper.len();
-                None
-            }
-            Op::Delete(key) => {
-                at += width(key.len()) + key.len();
-                None
-            }
-        }
-    })
+/// Advances `at` past `op` as the frame encodes it, answering where its second field (a
+/// write's value) starts, relative to the frame's start.
+pub(crate) fn place(at: &mut usize, op: &Op) -> usize {
+    let (key, second) = match op {
+        Op::Write(key, second) | Op::Range(key, second) => (key, Some(second)),
+        Op::Delete(key) => (key, None),
+    };
+    *at += 1 + width(key.len()) + key.len();
+    if let Some(second) = second {
+        *at += width(second.len());
+        let start = *at;
+        *at += second.len();
+        return start;
+    }
+    *at
+}
+
+/// One operation as its frame holds it, borrowed from the frame's bytes; a write carries
+/// where its value starts in the frame.
+pub(crate) enum Framed<'a> {
+    Write(&'a [u8], &'a [u8], usize),
+    Delete(&'a [u8]),
+    Range(&'a [u8], &'a [u8]),
 }
 
 /// The bytes a varint of `value` takes.
@@ -169,7 +169,7 @@ pub(crate) fn encode(sequence: u64, ops: &[Op]) -> Vec<u8> {
 
 /// The frame at the start of `bytes` when it is whole, carries `sequence`, and checks: its
 /// operations and its length. Anything else ends the log.
-pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Op>, usize)> {
+pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Framed<'_>>, usize)> {
     let header = bytes.get(..HEADER)?;
     let size = usize::try_from(u32::from_le_bytes(header[0..4].try_into().ok()?)).ok()?;
     let checksum = u32::from_le_bytes(header[4..8].try_into().ok()?);
@@ -180,24 +180,25 @@ pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Op>, usize)> {
     {
         return None;
     }
-    ops(&frame[HEADER..]).ok().map(|ops| (ops, end))
+    ops(frame).ok().map(|ops| (ops, end))
 }
 
-fn ops(mut payload: &[u8]) -> Result<Vec<Op>, Error> {
+fn ops(frame: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
     let mut out = Vec::new();
+    let mut payload = &frame[HEADER..];
     while let Some((&kind, rest)) = payload.split_first() {
         let (key, rest) = field(rest)?;
         let (op, rest) = match kind {
-            WRITE | RANGE => {
-                let (second, rest) = field(rest)?;
-                let op = if kind == WRITE {
-                    Op::Write(key.to_vec(), second.to_vec())
-                } else {
-                    Op::Range(key.to_vec(), second.to_vec())
-                };
-                (op, rest)
+            WRITE => {
+                let (value, rest) = field(rest)?;
+                let at = frame.len() - rest.len() - value.len();
+                (Framed::Write(key, value, at), rest)
             }
-            DELETE => (Op::Delete(key.to_vec()), rest),
+            RANGE => {
+                let (upper, rest) = field(rest)?;
+                (Framed::Range(key, upper), rest)
+            }
+            DELETE => (Framed::Delete(key), rest),
             _ => {
                 return Err(Error::corrupt(
                     "log frame",

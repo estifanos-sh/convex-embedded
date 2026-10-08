@@ -138,14 +138,6 @@ impl<V: Clone> Layer<V> {
 }
 
 impl Layer {
-    pub(crate) fn apply(&mut self, op: Op) {
-        match op {
-            Op::Write(key, value) => self.write(key, value),
-            Op::Delete(key) => self.delete(key),
-            Op::Range(lower, upper) => self.delete_range(lower, upper),
-        }
-    }
-
     /// The layer as operations that rebuild it: its ranges, then its points.
     pub(crate) fn into_ops(self) -> Vec<Op> {
         self.ranges
