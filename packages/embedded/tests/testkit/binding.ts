@@ -54,8 +54,20 @@ import type {
   MutationRecord,
   Checkpoint,
   Manifest,
-  ReadAnswer,
   Token,
+  ContainerKind,
+  MergeRef,
+  MergePagination,
+  MergeRead,
+  MergeValue,
+  MergeEntry,
+  MapEntry,
+  SequenceEntry,
+  TreeEntry,
+  ScalarId,
+  TextScalar,
+  InertEntry,
+  ReadAnswer,
   AuthorRequest,
   FieldWriter,
   LedgerDelete,
@@ -776,11 +788,238 @@ export function drawManifest(tc: TestCase): Manifest {
   if ($checkpoint !== undefined) result.checkpoint = $checkpoint;
   return result;
 }
-export function drawReadAnswer(tc: TestCase): ReadAnswer {
-  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 1 }))) {
+export function drawToken(tc: TestCase): Token {
+  const $bytes = Uint8Array.from(tc.draw(BYTES));
+  const $key = tc.draw(TEXT);
+  const result: Token = { bytes: $bytes, key: $key };
+  return result;
+}
+export function drawContainerKind(tc: TestCase): ContainerKind {
+  return tc.draw(
+    gs.sampledFrom(["cell", "count", "set", "map", "sequence", "text", "tree"] as const),
+  );
+}
+export function drawMergeRef(tc: TestCase): MergeRef {
+  const $id = drawToken(tc);
+  const $kind = drawContainerKind(tc);
+  const result: MergeRef = { id: $id, kind: $kind };
+  return result;
+}
+export function drawMergePagination(tc: TestCase): MergePagination {
+  const $numItems = tc.draw(U32);
+  const $cursor = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
+  const result: MergePagination = { numItems: $numItems };
+  if ($cursor !== undefined) result.cursor = $cursor;
+  return result;
+}
+export function drawMergeRead(tc: TestCase): MergeRead {
+  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 3 }))) {
     case 0: {
+      const $kind = drawContainerKind(tc);
+      const $ref = tc.draw(gs.booleans()) ? drawMergeRef(tc) : undefined;
+      const $pagination = drawMergePagination(tc);
+      const result: Extract<MergeRead, { method: "list" }> = {
+        method: "list",
+        kind: $kind,
+        pagination: $pagination,
+      };
+      if ($ref !== undefined) result.ref = $ref;
+      return result;
+    }
+    case 1: {
+      const $ref = tc.draw(gs.booleans()) ? drawMergeRef(tc) : undefined;
+      const $parentNodeId = tc.draw(gs.booleans()) ? drawToken(tc) : undefined;
+      const $pagination = drawMergePagination(tc);
+      const result: Extract<MergeRead, { method: "treeList" }> = {
+        method: "treeList",
+        pagination: $pagination,
+      };
+      if ($ref !== undefined) result.ref = $ref;
+      if ($parentNodeId !== undefined) result.parentNodeId = $parentNodeId;
+      return result;
+    }
+    case 2: {
+      const $ref = tc.draw(gs.booleans()) ? drawMergeRef(tc) : undefined;
+      const $index = tc.draw(TEXT);
+      const result: Extract<MergeRead, { method: "locate" }> = { method: "locate", index: $index };
+      if ($ref !== undefined) result.ref = $ref;
+      return result;
+    }
+    default: {
+      const $kind = drawContainerKind(tc);
+      const $ref = tc.draw(gs.booleans()) ? drawMergeRef(tc) : undefined;
+      const $pagination = drawMergePagination(tc);
+      const result: Extract<MergeRead, { method: "inertList" }> = {
+        method: "inertList",
+        kind: $kind,
+        pagination: $pagination,
+      };
+      if ($ref !== undefined) result.ref = $ref;
+      return result;
+    }
+  }
+}
+export function drawMergeValue(tc: TestCase): MergeValue {
+  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 8 }))) {
+    case 0: {
+      const result: Extract<MergeValue, { type: "null" }> = { type: "null" };
+      return result;
+    }
+    case 1: {
+      const $value = tc.draw(gs.booleans());
+      const result: Extract<MergeValue, { type: "boolean" }> = { type: "boolean", value: $value };
+      return result;
+    }
+    case 2: {
       const $value = tc.draw(TEXT);
-      const result: Extract<ReadAnswer, { kind: "value" }> = { kind: "value", value: $value };
+      const result: Extract<MergeValue, { type: "string" }> = { type: "string", value: $value };
+      return result;
+    }
+    case 3: {
+      const $value = tc.draw(TEXT);
+      const result: Extract<MergeValue, { type: "integer" }> = { type: "integer", value: $value };
+      return result;
+    }
+    case 4: {
+      const $bits = tc.draw(TEXT);
+      const result: Extract<MergeValue, { type: "float" }> = { type: "float", bits: $bits };
+      return result;
+    }
+    case 5: {
+      const $base64 = tc.draw(TEXT);
+      const result: Extract<MergeValue, { type: "bytes" }> = { type: "bytes", base64: $base64 };
+      return result;
+    }
+    case 6: {
+      const $id = drawToken(tc);
+      const $kind = drawContainerKind(tc);
+      const result: Extract<MergeValue, { type: "container" }> = {
+        type: "container",
+        id: $id,
+        kind: $kind,
+      };
+      return result;
+    }
+    case 7: {
+      const $items = Array.from({ length: tc.draw(COUNT) }, () => drawMergeValue(tc));
+      const result: Extract<MergeValue, { type: "array" }> = { type: "array", items: $items };
+      return result;
+    }
+    default: {
+      const $entries = Array.from({ length: tc.draw(COUNT) }, () => drawMergeEntry(tc));
+      const result: Extract<MergeValue, { type: "object" }> = { type: "object", entries: $entries };
+      return result;
+    }
+  }
+}
+export function drawMergeEntry(tc: TestCase): MergeEntry {
+  const $key = tc.draw(TEXT);
+  const $value = drawMergeValue(tc);
+  const result: MergeEntry = { key: $key, value: $value };
+  return result;
+}
+export function drawMapEntry(tc: TestCase): MapEntry {
+  const $key = tc.draw(TEXT);
+  const $operationId = drawToken(tc);
+  const $value = drawMergeValue(tc);
+  const result: MapEntry = { key: $key, operationId: $operationId, value: $value };
+  return result;
+}
+export function drawSequenceEntry(tc: TestCase): SequenceEntry {
+  const $id = drawToken(tc);
+  const $positionId = drawToken(tc);
+  const $value = drawMergeValue(tc);
+  const result: SequenceEntry = { id: $id, positionId: $positionId, value: $value };
+  return result;
+}
+export function drawTreeEntry(tc: TestCase): TreeEntry {
+  const $id = drawToken(tc);
+  const $parentNodeId = tc.draw(gs.booleans()) ? drawToken(tc) : undefined;
+  const $positionId = drawToken(tc);
+  const $value = drawMergeValue(tc);
+  const result: TreeEntry = { id: $id, positionId: $positionId, value: $value };
+  if ($parentNodeId !== undefined) result.parentNodeId = $parentNodeId;
+  return result;
+}
+export function drawScalarId(tc: TestCase): ScalarId {
+  const $bytes = Uint8Array.from(tc.draw(BYTES));
+  const $key = tc.draw(TEXT);
+  const $operationId = drawToken(tc);
+  const $scalarOffset = tc.draw(U32);
+  const result: ScalarId = {
+    bytes: $bytes,
+    key: $key,
+    operationId: $operationId,
+    scalarOffset: $scalarOffset,
+  };
+  return result;
+}
+export function drawTextScalar(tc: TestCase): TextScalar {
+  const $id = drawScalarId(tc);
+  const $value = tc.draw(TEXT);
+  const result: TextScalar = { id: $id, value: $value };
+  return result;
+}
+export function drawInertEntry(tc: TestCase): InertEntry {
+  const $operationId = drawToken(tc);
+  const $reason = tc.draw(TEXT);
+  const result: InertEntry = { operationId: $operationId, reason: $reason };
+  return result;
+}
+export function drawReadAnswer(tc: TestCase): ReadAnswer {
+  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 5 }))) {
+    case 0: {
+      const $page = Array.from({ length: tc.draw(COUNT) }, () => drawMapEntry(tc));
+      const $isDone = tc.draw(gs.booleans());
+      const $continueCursor = tc.draw(TEXT);
+      const result: Extract<ReadAnswer, { kind: "map" }> = {
+        kind: "map",
+        page: $page,
+        isDone: $isDone,
+        continueCursor: $continueCursor,
+      };
+      return result;
+    }
+    case 1: {
+      const $page = Array.from({ length: tc.draw(COUNT) }, () => drawSequenceEntry(tc));
+      const $isDone = tc.draw(gs.booleans());
+      const $continueCursor = tc.draw(TEXT);
+      const result: Extract<ReadAnswer, { kind: "sequence" }> = {
+        kind: "sequence",
+        page: $page,
+        isDone: $isDone,
+        continueCursor: $continueCursor,
+      };
+      return result;
+    }
+    case 2: {
+      const $page = Array.from({ length: tc.draw(COUNT) }, () => drawTreeEntry(tc));
+      const $isDone = tc.draw(gs.booleans());
+      const $continueCursor = tc.draw(TEXT);
+      const result: Extract<ReadAnswer, { kind: "tree" }> = {
+        kind: "tree",
+        page: $page,
+        isDone: $isDone,
+        continueCursor: $continueCursor,
+      };
+      return result;
+    }
+    case 3: {
+      const $scalar = tc.draw(gs.booleans()) ? drawTextScalar(tc) : undefined;
+      const result: Extract<ReadAnswer, { kind: "scalar" }> = { kind: "scalar" };
+      if ($scalar !== undefined) result.scalar = $scalar;
+      return result;
+    }
+    case 4: {
+      const $page = Array.from({ length: tc.draw(COUNT) }, () => drawInertEntry(tc));
+      const $isDone = tc.draw(gs.booleans());
+      const $continueCursor = tc.draw(TEXT);
+      const result: Extract<ReadAnswer, { kind: "inert" }> = {
+        kind: "inert",
+        page: $page,
+        isDone: $isDone,
+        continueCursor: $continueCursor,
+      };
       return result;
     }
     default: {
@@ -789,12 +1028,6 @@ export function drawReadAnswer(tc: TestCase): ReadAnswer {
       return result;
     }
   }
-}
-export function drawToken(tc: TestCase): Token {
-  const $bytes = Uint8Array.from(tc.draw(BYTES));
-  const $key = tc.draw(TEXT);
-  const result: Token = { bytes: $bytes, key: $key };
-  return result;
 }
 export function drawAuthorRequest(tc: TestCase): AuthorRequest {
   const $table = tc.draw(TEXT);
@@ -1136,8 +1369,20 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   MutationRecord: drawMutationRecord,
   Checkpoint: drawCheckpoint,
   Manifest: drawManifest,
-  ReadAnswer: drawReadAnswer,
   Token: drawToken,
+  ContainerKind: drawContainerKind,
+  MergeRef: drawMergeRef,
+  MergePagination: drawMergePagination,
+  MergeRead: drawMergeRead,
+  MergeValue: drawMergeValue,
+  MergeEntry: drawMergeEntry,
+  MapEntry: drawMapEntry,
+  SequenceEntry: drawSequenceEntry,
+  TreeEntry: drawTreeEntry,
+  ScalarId: drawScalarId,
+  TextScalar: drawTextScalar,
+  InertEntry: drawInertEntry,
+  ReadAnswer: drawReadAnswer,
   AuthorRequest: drawAuthorRequest,
   FieldWriter: drawFieldWriter,
   LedgerDelete: drawLedgerDelete,
@@ -1211,7 +1456,7 @@ export const OPERATIONS: {
   "merge.fieldHas": (tc) => [drawFieldRef(tc)],
   "merge.fieldReadBatch": (tc) => [
     drawFieldRef(tc),
-    Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT)),
+    Array.from({ length: tc.draw(COUNT) }, () => drawMergeRead(tc)),
   ],
   "merge.fieldWriter": (tc) => [drawAuthorRequest(tc)],
   "ledger.delete": (tc) => [tc.draw(SAFE)],

@@ -21,9 +21,12 @@ pub use contract::{
 pub use error::StorageError;
 pub use field::SEED_ACTOR_ID;
 pub use field::{
-    MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeMaterializedReadRequest,
-    MergeMaterializedReadResult, MergeToken,
+    MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeObjectEntry, MergeRead,
+    MergeReadAnswer, MergeReadMapEntry, MergeReadMethod, MergeReadPage, MergeReadPagination,
+    MergeReadScalarId, MergeReadSequenceEntry, MergeReadTextScalar, MergeReadTreeEntry, MergeToken,
+    MergeValue,
 };
+pub use merge::protocol::ContainerKind;
 pub use merge::Refusal;
 #[cfg(feature = "testkit")]
 #[doc(hidden)]

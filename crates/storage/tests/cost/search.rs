@@ -345,7 +345,7 @@ fn inserts_work(store: &EmbeddedStore, field: &str, inserts: &[(usize, &str)]) -
                 .materialized()
                 .read(
                     &at,
-                    storage::MergeMaterializedReadRequest::from_json(
+                    storage::testkit::read_request(
                         &serde_json::json!({
                             "address": {"kind": "text", "ref": null},
                             "method": "locate",
@@ -356,7 +356,8 @@ fn inserts_work(store: &EmbeddedStore, field: &str, inserts: &[(usize, &str)]) -
                     .expect("a locate request"),
                 )
                 .expect("locate a scalar");
-            let scalar: serde_json::Value = serde_json::from_str(&read.into_json()).expect("json");
+            let scalar: serde_json::Value =
+                serde_json::from_str(&storage::testkit::read_json(&read)).expect("json");
             let id = &scalar["id"];
             serde_json::json!({
                 "type": "textInsert", "slot": slot, "target": {"type": "root"},

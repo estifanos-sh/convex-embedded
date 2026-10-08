@@ -2425,50 +2425,6 @@ impl Manifest {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ReadAnswer {
-    Value { value: String },
-    Error { error: String },
-}
-
-impl ReadAnswer {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Value { value } => {
-                out.u64(0);
-                out.str(value);
-            }
-            Self::Error { error } => {
-                out.u64(1);
-                out.str(error);
-            }
-        }
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Value {
-                value: input.str()?,
-            },
-            _ => Self::Error {
-                error: input.str()?,
-            },
-        })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(1)) {
-            0 => Self::Value {
-                value: tc.draw(gs::text().max_size(12)),
-            },
-            _ => Self::Error {
-                error: tc.draw(gs::text().max_size(12)),
-            },
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Token {
     pub bytes: Vec<u8>,
     pub key: String,
@@ -2492,6 +2448,763 @@ impl Token {
         Self {
             bytes: tc.draw(gs::binary().max_size(12)),
             key: tc.draw(gs::text().max_size(12)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerKind {
+    Cell,
+    Count,
+    Set,
+    Map,
+    Sequence,
+    Text,
+    Tree,
+}
+
+impl ContainerKind {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u64(match self {
+            Self::Cell => 0,
+            Self::Count => 1,
+            Self::Set => 2,
+            Self::Map => 3,
+            Self::Sequence => 4,
+            Self::Text => 5,
+            Self::Tree => 6,
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(7)? {
+            0 => Self::Cell,
+            1 => Self::Count,
+            2 => Self::Set,
+            3 => Self::Map,
+            4 => Self::Sequence,
+            5 => Self::Text,
+            _ => Self::Tree,
+        })
+    }
+
+    /// The value's declared spelling.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Cell => "cell",
+            Self::Count => "count",
+            Self::Set => "set",
+            Self::Map => "map",
+            Self::Sequence => "sequence",
+            Self::Text => "text",
+            Self::Tree => "tree",
+        }
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        match tc.draw(gs::integers::<u64>().max_value(6)) {
+            0 => Self::Cell,
+            1 => Self::Count,
+            2 => Self::Set,
+            3 => Self::Map,
+            4 => Self::Sequence,
+            5 => Self::Text,
+            _ => Self::Tree,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeRef {
+    pub id: Token,
+    pub kind: ContainerKind,
+}
+
+impl MergeRef {
+    pub fn encode(&self, out: &mut Writer) {
+        self.id.encode(out);
+        self.kind.encode(out);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            id: Token::decode(input)?,
+            kind: ContainerKind::decode(input)?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            id: Token::draw(tc),
+            kind: ContainerKind::draw(tc),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergePagination {
+    pub num_items: u32,
+    pub cursor: Option<String>,
+}
+
+impl MergePagination {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.num_items);
+        out.option(self.cursor.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            num_items: input.u32()?,
+            cursor: input.option(&mut |input| input.str())?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            num_items: tc.draw(gs::integers::<u32>()),
+            cursor: tc
+                .draw(gs::booleans())
+                .then(|| tc.draw(gs::text().max_size(12))),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MergeRead {
+    List {
+        kind: ContainerKind,
+        r#ref: Option<MergeRef>,
+        pagination: MergePagination,
+    },
+    TreeList {
+        r#ref: Option<MergeRef>,
+        parent_node_id: Option<Token>,
+        pagination: MergePagination,
+    },
+    Locate {
+        r#ref: Option<MergeRef>,
+        index: String,
+    },
+    InertList {
+        kind: ContainerKind,
+        r#ref: Option<MergeRef>,
+        pagination: MergePagination,
+    },
+}
+
+impl MergeRead {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::List {
+                kind,
+                r#ref,
+                pagination,
+            } => {
+                out.u64(0);
+                kind.encode(out);
+                out.option(r#ref.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+                pagination.encode(out);
+            }
+            Self::TreeList {
+                r#ref,
+                parent_node_id,
+                pagination,
+            } => {
+                out.u64(1);
+                out.option(r#ref.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.option(parent_node_id.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+                pagination.encode(out);
+            }
+            Self::Locate { r#ref, index } => {
+                out.u64(2);
+                out.option(r#ref.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.str(index);
+            }
+            Self::InertList {
+                kind,
+                r#ref,
+                pagination,
+            } => {
+                out.u64(3);
+                kind.encode(out);
+                out.option(r#ref.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+                pagination.encode(out);
+            }
+        }
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(4)? {
+            0 => Self::List {
+                kind: ContainerKind::decode(input)?,
+                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
+                pagination: MergePagination::decode(input)?,
+            },
+            1 => Self::TreeList {
+                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
+                parent_node_id: input.option(&mut |input| Token::decode(input))?,
+                pagination: MergePagination::decode(input)?,
+            },
+            2 => Self::Locate {
+                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
+                index: input.str()?,
+            },
+            _ => Self::InertList {
+                kind: ContainerKind::decode(input)?,
+                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
+                pagination: MergePagination::decode(input)?,
+            },
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        match tc.draw(gs::integers::<u64>().max_value(3)) {
+            0 => Self::List {
+                kind: ContainerKind::draw(tc),
+                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
+                pagination: MergePagination::draw(tc),
+            },
+            1 => Self::TreeList {
+                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
+                parent_node_id: tc.draw(gs::booleans()).then(|| Token::draw(tc)),
+                pagination: MergePagination::draw(tc),
+            },
+            2 => Self::Locate {
+                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
+                index: tc.draw(gs::text().max_size(12)),
+            },
+            _ => Self::InertList {
+                kind: ContainerKind::draw(tc),
+                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
+                pagination: MergePagination::draw(tc),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MergeValue {
+    Null,
+    Boolean { value: bool },
+    String { value: String },
+    Integer { value: String },
+    Float { bits: String },
+    Bytes { base64: String },
+    Container { id: Token, kind: ContainerKind },
+    Array { items: Vec<MergeValue> },
+    Object { entries: Vec<MergeEntry> },
+}
+
+impl MergeValue {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Null => {
+                out.u64(0);
+            }
+            Self::Boolean { value } => {
+                out.u64(1);
+                out.bool(*value);
+            }
+            Self::String { value } => {
+                out.u64(2);
+                out.str(value);
+            }
+            Self::Integer { value } => {
+                out.u64(3);
+                out.str(value);
+            }
+            Self::Float { bits } => {
+                out.u64(4);
+                out.str(bits);
+            }
+            Self::Bytes { base64 } => {
+                out.u64(5);
+                out.str(base64);
+            }
+            Self::Container { id, kind } => {
+                out.u64(6);
+                id.encode(out);
+                kind.encode(out);
+            }
+            Self::Array { items } => {
+                out.u64(7);
+                out.list(items, &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Object { entries } => {
+                out.u64(8);
+                out.list(entries, &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+        }
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(9)? {
+            0 => Self::Null,
+            1 => Self::Boolean {
+                value: input.bool()?,
+            },
+            2 => Self::String {
+                value: input.str()?,
+            },
+            3 => Self::Integer {
+                value: input.str()?,
+            },
+            4 => Self::Float { bits: input.str()? },
+            5 => Self::Bytes {
+                base64: input.str()?,
+            },
+            6 => Self::Container {
+                id: Token::decode(input)?,
+                kind: ContainerKind::decode(input)?,
+            },
+            7 => Self::Array {
+                items: input.list(&mut |input| MergeValue::decode(input))?,
+            },
+            _ => Self::Object {
+                entries: input.list(&mut |input| MergeEntry::decode(input))?,
+            },
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        match tc.draw(gs::integers::<u64>().max_value(8)) {
+            0 => Self::Null,
+            1 => Self::Boolean {
+                value: tc.draw(gs::booleans()),
+            },
+            2 => Self::String {
+                value: tc.draw(gs::text().max_size(12)),
+            },
+            3 => Self::Integer {
+                value: tc.draw(gs::text().max_size(12)),
+            },
+            4 => Self::Float {
+                bits: tc.draw(gs::text().max_size(12)),
+            },
+            5 => Self::Bytes {
+                base64: tc.draw(gs::text().max_size(12)),
+            },
+            6 => Self::Container {
+                id: Token::draw(tc),
+                kind: ContainerKind::draw(tc),
+            },
+            7 => Self::Array {
+                items: (0..tc.draw(count()))
+                    .map(|_| MergeValue::draw(tc))
+                    .collect(),
+            },
+            _ => Self::Object {
+                entries: (0..tc.draw(count()))
+                    .map(|_| MergeEntry::draw(tc))
+                    .collect(),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeEntry {
+    pub key: String,
+    pub value: MergeValue,
+}
+
+impl MergeEntry {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.key);
+        self.value.encode(out);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            key: input.str()?,
+            value: MergeValue::decode(input)?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            key: tc.draw(gs::text().max_size(12)),
+            value: MergeValue::draw(tc),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapEntry {
+    pub key: String,
+    pub operation_id: Token,
+    pub value: MergeValue,
+}
+
+impl MapEntry {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.key);
+        self.operation_id.encode(out);
+        self.value.encode(out);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            key: input.str()?,
+            operation_id: Token::decode(input)?,
+            value: MergeValue::decode(input)?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            key: tc.draw(gs::text().max_size(12)),
+            operation_id: Token::draw(tc),
+            value: MergeValue::draw(tc),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SequenceEntry {
+    pub id: Token,
+    pub position_id: Token,
+    pub value: MergeValue,
+}
+
+impl SequenceEntry {
+    pub fn encode(&self, out: &mut Writer) {
+        self.id.encode(out);
+        self.position_id.encode(out);
+        self.value.encode(out);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            id: Token::decode(input)?,
+            position_id: Token::decode(input)?,
+            value: MergeValue::decode(input)?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            id: Token::draw(tc),
+            position_id: Token::draw(tc),
+            value: MergeValue::draw(tc),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeEntry {
+    pub id: Token,
+    pub parent_node_id: Option<Token>,
+    pub position_id: Token,
+    pub value: MergeValue,
+}
+
+impl TreeEntry {
+    pub fn encode(&self, out: &mut Writer) {
+        self.id.encode(out);
+        out.option(self.parent_node_id.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        self.position_id.encode(out);
+        self.value.encode(out);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            id: Token::decode(input)?,
+            parent_node_id: input.option(&mut |input| Token::decode(input))?,
+            position_id: Token::decode(input)?,
+            value: MergeValue::decode(input)?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            id: Token::draw(tc),
+            parent_node_id: tc.draw(gs::booleans()).then(|| Token::draw(tc)),
+            position_id: Token::draw(tc),
+            value: MergeValue::draw(tc),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScalarId {
+    pub bytes: Vec<u8>,
+    pub key: String,
+    pub operation_id: Token,
+    pub scalar_offset: u32,
+}
+
+impl ScalarId {
+    pub fn encode(&self, out: &mut Writer) {
+        out.bytes(&self.bytes);
+        out.str(&self.key);
+        self.operation_id.encode(out);
+        out.u32(self.scalar_offset);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            bytes: input.bytes()?,
+            key: input.str()?,
+            operation_id: Token::decode(input)?,
+            scalar_offset: input.u32()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            bytes: tc.draw(gs::binary().max_size(12)),
+            key: tc.draw(gs::text().max_size(12)),
+            operation_id: Token::draw(tc),
+            scalar_offset: tc.draw(gs::integers::<u32>()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextScalar {
+    pub id: ScalarId,
+    pub value: String,
+}
+
+impl TextScalar {
+    pub fn encode(&self, out: &mut Writer) {
+        self.id.encode(out);
+        out.str(&self.value);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            id: ScalarId::decode(input)?,
+            value: input.str()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            id: ScalarId::draw(tc),
+            value: tc.draw(gs::text().max_size(12)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InertEntry {
+    pub operation_id: Token,
+    pub reason: String,
+}
+
+impl InertEntry {
+    pub fn encode(&self, out: &mut Writer) {
+        self.operation_id.encode(out);
+        out.str(&self.reason);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            operation_id: Token::decode(input)?,
+            reason: input.str()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            operation_id: Token::draw(tc),
+            reason: tc.draw(gs::text().max_size(12)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReadAnswer {
+    Map {
+        page: Vec<MapEntry>,
+        is_done: bool,
+        continue_cursor: String,
+    },
+    Sequence {
+        page: Vec<SequenceEntry>,
+        is_done: bool,
+        continue_cursor: String,
+    },
+    Tree {
+        page: Vec<TreeEntry>,
+        is_done: bool,
+        continue_cursor: String,
+    },
+    Scalar {
+        scalar: Option<TextScalar>,
+    },
+    Inert {
+        page: Vec<InertEntry>,
+        is_done: bool,
+        continue_cursor: String,
+    },
+    Error {
+        error: String,
+    },
+}
+
+impl ReadAnswer {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Map {
+                page,
+                is_done,
+                continue_cursor,
+            } => {
+                out.u64(0);
+                out.list(page, &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.bool(*is_done);
+                out.str(continue_cursor);
+            }
+            Self::Sequence {
+                page,
+                is_done,
+                continue_cursor,
+            } => {
+                out.u64(1);
+                out.list(page, &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.bool(*is_done);
+                out.str(continue_cursor);
+            }
+            Self::Tree {
+                page,
+                is_done,
+                continue_cursor,
+            } => {
+                out.u64(2);
+                out.list(page, &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.bool(*is_done);
+                out.str(continue_cursor);
+            }
+            Self::Scalar { scalar } => {
+                out.u64(3);
+                out.option(scalar.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Inert {
+                page,
+                is_done,
+                continue_cursor,
+            } => {
+                out.u64(4);
+                out.list(page, &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.bool(*is_done);
+                out.str(continue_cursor);
+            }
+            Self::Error { error } => {
+                out.u64(5);
+                out.str(error);
+            }
+        }
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(6)? {
+            0 => Self::Map {
+                page: input.list(&mut |input| MapEntry::decode(input))?,
+                is_done: input.bool()?,
+                continue_cursor: input.str()?,
+            },
+            1 => Self::Sequence {
+                page: input.list(&mut |input| SequenceEntry::decode(input))?,
+                is_done: input.bool()?,
+                continue_cursor: input.str()?,
+            },
+            2 => Self::Tree {
+                page: input.list(&mut |input| TreeEntry::decode(input))?,
+                is_done: input.bool()?,
+                continue_cursor: input.str()?,
+            },
+            3 => Self::Scalar {
+                scalar: input.option(&mut |input| TextScalar::decode(input))?,
+            },
+            4 => Self::Inert {
+                page: input.list(&mut |input| InertEntry::decode(input))?,
+                is_done: input.bool()?,
+                continue_cursor: input.str()?,
+            },
+            _ => Self::Error {
+                error: input.str()?,
+            },
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        match tc.draw(gs::integers::<u64>().max_value(5)) {
+            0 => Self::Map {
+                page: (0..tc.draw(count())).map(|_| MapEntry::draw(tc)).collect(),
+                is_done: tc.draw(gs::booleans()),
+                continue_cursor: tc.draw(gs::text().max_size(12)),
+            },
+            1 => Self::Sequence {
+                page: (0..tc.draw(count()))
+                    .map(|_| SequenceEntry::draw(tc))
+                    .collect(),
+                is_done: tc.draw(gs::booleans()),
+                continue_cursor: tc.draw(gs::text().max_size(12)),
+            },
+            2 => Self::Tree {
+                page: (0..tc.draw(count())).map(|_| TreeEntry::draw(tc)).collect(),
+                is_done: tc.draw(gs::booleans()),
+                continue_cursor: tc.draw(gs::text().max_size(12)),
+            },
+            3 => Self::Scalar {
+                scalar: tc.draw(gs::booleans()).then(|| TextScalar::draw(tc)),
+            },
+            4 => Self::Inert {
+                page: (0..tc.draw(count()))
+                    .map(|_| InertEntry::draw(tc))
+                    .collect(),
+                is_done: tc.draw(gs::booleans()),
+                continue_cursor: tc.draw(gs::text().max_size(12)),
+            },
+            _ => Self::Error {
+                error: tc.draw(gs::text().max_size(12)),
+            },
         }
     }
 }
@@ -3546,7 +4259,7 @@ pub trait Handler {
     fn merge_field_read_batch(
         &self,
         field: FieldRef,
-        requests: Vec<String>,
+        requests: Vec<MergeRead>,
     ) -> Result<Vec<ReadAnswer>, Failure>;
     fn merge_field_writer(&self, request: AuthorRequest) -> Result<FieldWriter, Failure>;
     fn ledger_delete(&self, up_to_seq: i64) -> Result<LedgerDelete, Failure>;
@@ -4179,7 +4892,7 @@ fn answer_merge_field_read_batch<H: Handler>(
     input: &mut Reader<'_>,
 ) -> Result<Vec<u8>, Refusal> {
     let field = FieldRef::decode(input)?;
-    let requests = input.list(&mut |input| input.str())?;
+    let requests = input.list(&mut |input| MergeRead::decode(input))?;
     input.finish()?;
     Ok(match handler.merge_field_read_batch(field, requests) {
         Ok(value) => {
@@ -4928,9 +5641,9 @@ mod calls {
     use super::{count, gs};
     use super::{
         AuthorRequest, CommitOptions, CountSpec, DispositionWrite, DocReadRequest, FieldRef,
-        FileStore, IdMapping, MaintenanceWake, MergeOp, MutationCall, OriginCursor, ReadSpec,
-        Reader, Refusal, RemoteCall, RemoteOptions, ResultEntry, ScheduledJob, Schema, SearchSpec,
-        Tick, Upload, WriteBatch, Writer,
+        FileStore, IdMapping, MaintenanceWake, MergeOp, MergeRead, MutationCall, OriginCursor,
+        ReadSpec, Reader, Refusal, RemoteCall, RemoteOptions, ResultEntry, ScheduledJob, Schema,
+        SearchSpec, Tick, Upload, WriteBatch, Writer,
     };
 
     #[cfg(feature = "testkit")]
@@ -5037,7 +5750,7 @@ mod calls {
         },
         MergeFieldReadBatch {
             field: FieldRef,
-            requests: Vec<String>,
+            requests: Vec<MergeRead>,
         },
         MergeFieldWriter {
             request: AuthorRequest,
@@ -5281,7 +5994,7 @@ mod calls {
                     out.u64(31);
                     field.encode(out);
                     out.list(requests, &mut |out, v0| {
-                        out.str(v0);
+                        v0.encode(out);
                     });
                 }
                 Self::MergeFieldWriter { request } => {
@@ -5510,7 +6223,7 @@ mod calls {
                 },
                 31 => Self::MergeFieldReadBatch {
                     field: FieldRef::decode(input)?,
-                    requests: input.list(&mut |input| input.str())?,
+                    requests: input.list(&mut |input| MergeRead::decode(input))?,
                 },
                 32 => Self::MergeFieldWriter {
                     request: AuthorRequest::decode(input)?,
@@ -5701,9 +6414,7 @@ mod calls {
                 },
                 31 => Self::MergeFieldReadBatch {
                     field: FieldRef::draw(tc),
-                    requests: (0..tc.draw(count()))
-                        .map(|_| tc.draw(gs::text().max_size(12)))
-                        .collect(),
+                    requests: (0..tc.draw(count())).map(|_| MergeRead::draw(tc)).collect(),
                 },
                 32 => Self::MergeFieldWriter {
                     request: AuthorRequest::draw(tc),
@@ -6087,8 +6798,20 @@ macro_rules! types {
             MutationRecord,
             Checkpoint,
             Manifest,
-            ReadAnswer,
             Token,
+            ContainerKind,
+            MergeRef,
+            MergePagination,
+            MergeRead,
+            MergeValue,
+            MergeEntry,
+            MapEntry,
+            SequenceEntry,
+            TreeEntry,
+            ScalarId,
+            TextScalar,
+            InertEntry,
+            ReadAnswer,
             AuthorRequest,
             FieldWriter,
             LedgerDelete,

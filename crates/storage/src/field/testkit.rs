@@ -188,3 +188,145 @@ impl crate::MergeToken {
         self.position(scope, container, kind)
     }
 }
+
+#[cold]
+fn read_refused(message: &str) -> StorageError {
+    StorageError::Unsatisfiable(format!("invalid read request: {message}"))
+}
+
+/// A materialized read spelled as the JSON tests write reads in: `{ address: { kind, ref }, method,
+/// args }`.
+pub fn read_request(json: &str) -> Result<super::MergeRead, StorageError> {
+    use super::fields::Fields;
+    use super::{MergeReadMethod, MergeReadPagination};
+    use merge::protocol::ContainerKind;
+    let value = serde_json::from_str(json).map_err(|error| read_refused(&error.to_string()))?;
+    let mut request = Fields::open(value, &["address", "method", "args"], read_refused)?;
+    let mut address = Fields::open(request.required("address")?, &["kind", "ref"], read_refused)?;
+    let kind = address.kind("kind")?;
+    let reference = address
+        .optional("ref")
+        .map(|reference| {
+            let mut reference = Fields::open(reference, &["id", "kind"], read_refused)?;
+            Ok::<_, StorageError>((reference.token("id")?, reference.kind("kind")?))
+        })
+        .transpose()?;
+    let method = request.string("method")?;
+    let mut args = Fields::open(
+        request.required("args")?,
+        &["paginationOpts", "parentNodeId", "index"],
+        read_refused,
+    )?;
+    let pagination = |args: &mut Fields| -> Result<MergeReadPagination, StorageError> {
+        let mut pagination = Fields::open(
+            args.required("paginationOpts")?,
+            &["numItems", "cursor"],
+            read_refused,
+        )?;
+        Ok(MergeReadPagination {
+            num_items: usize::try_from(pagination.u32("numItems")?).unwrap_or(usize::MAX),
+            cursor: pagination
+                .optional("cursor")
+                .and_then(|cursor| cursor.as_str().map(str::to_owned)),
+        })
+    };
+    let method = match (kind, method.as_str()) {
+        (_, "inert.list") => MergeReadMethod::InertList(pagination(&mut args)?),
+        (ContainerKind::Tree, "list") => MergeReadMethod::TreeList {
+            parent: args
+                .optional("parentNodeId")
+                .map(|parent| super::MergeToken::decode(parent, read_refused))
+                .transpose()?,
+            pagination: pagination(&mut args)?,
+        },
+        (_, "list") => MergeReadMethod::List(pagination(&mut args)?),
+        (_, "locate") => MergeReadMethod::Locate(args.string("index")?),
+        _ => return Err(read_refused("unknown method")),
+    };
+    Ok(super::MergeRead {
+        kind,
+        reference,
+        method,
+    })
+}
+
+/// A read's answer as the JSON tests read answers in, the tagged shape a read once crossed the
+/// binding as.
+#[must_use]
+pub fn read_json(answer: &super::MergeReadAnswer) -> String {
+    use super::read::{MergeReadPage, MergeValue};
+    use super::MergeReadAnswer;
+    use base64::Engine as _;
+    use serde_json::json;
+    fn rendered(value: &MergeValue, token: &dyn Fn(&super::MergeToken) -> JsonValue) -> JsonValue {
+        match value {
+            MergeValue::Null => json!({ "type": "null" }),
+            MergeValue::Boolean { value } => json!({ "type": "boolean", "value": value }),
+            MergeValue::String { value } => json!({ "type": "string", "value": value }),
+            MergeValue::Integer { value } => json!({ "type": "integer", "value": value }),
+            MergeValue::Float { bits } => json!({ "type": "float", "bits": bits }),
+            MergeValue::Bytes { base64 } => json!({ "type": "bytes", "base64": base64 }),
+            MergeValue::Container { id, kind } => {
+                json!({ "type": "container", "id": token(id), "kind": kind.name() })
+            }
+            MergeValue::Array { items } => json!({
+                "type": "array",
+                "items": items.iter().map(|item| rendered(item, token)).collect::<Vec<_>>(),
+            }),
+            MergeValue::Object { entries } => json!({
+                "type": "object",
+                "entries": entries
+                    .iter()
+                    .map(|entry| json!({ "key": entry.key, "value": rendered(&entry.value, token) }))
+                    .collect::<Vec<_>>(),
+            }),
+        }
+    }
+    fn page<T>(page: &MergeReadPage<T>, item: impl Fn(&T) -> JsonValue) -> JsonValue {
+        json!({
+            "page": page.page.iter().map(item).collect::<Vec<_>>(),
+            "isDone": page.is_done,
+            "continueCursor": page.continue_cursor,
+        })
+    }
+    let token = |token: &super::MergeToken| {
+        json!({
+            "bytes": base64::engine::general_purpose::STANDARD.encode(&token.bytes),
+            "key": token.key,
+        })
+    };
+    match answer {
+        MergeReadAnswer::Map(entries) => page(entries, |entry| {
+            json!({ "key": entry.key, "operationId": token(&entry.operation_id), "value": rendered(&entry.value, &token) })
+        }),
+        MergeReadAnswer::Sequence(entries) => page(entries, |entry| {
+            json!({ "id": token(&entry.id), "positionId": token(&entry.position_id), "value": rendered(&entry.value, &token) })
+        }),
+        MergeReadAnswer::Tree(entries) => page(entries, |entry| {
+            json!({
+                "id": token(&entry.id),
+                "parentNodeId": entry.parent_node_id.as_ref().map(token),
+                "positionId": token(&entry.position_id),
+                "value": rendered(&entry.value, &token),
+            })
+        }),
+        MergeReadAnswer::Scalar(scalar) => scalar.as_ref().map_or(JsonValue::Null, |scalar| {
+            json!({
+                "id": {
+                    "bytes": base64::engine::general_purpose::STANDARD.encode(&scalar.id.bytes),
+                    "key": scalar.id.key,
+                    "operationId": token(&scalar.id.operation_id),
+                    "scalarOffset": scalar.id.scalar_offset,
+                },
+                "value": scalar.value,
+            })
+        }),
+        MergeReadAnswer::Inert(entries) => page(entries, |entry| {
+            json!({
+                "operationId": token(&entry.operation_id),
+                "reason": serde_json::to_value(entry.reason).unwrap_or(JsonValue::Null),
+            })
+        }),
+    }
+    .to_string()
+}

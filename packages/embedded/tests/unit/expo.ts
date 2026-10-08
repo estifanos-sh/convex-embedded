@@ -76,23 +76,22 @@ describe("Expo native bridge", () => {
           }),
         ),
       "merge.fieldReadBatch": () =>
-        Uint8Array.of(0, 1, ...Codec.encode("ReadAnswer", { kind: "value", value: "0" }).slice()),
+        Uint8Array.of(0, 1, ...Codec.encode("ReadAnswer", { kind: "scalar" }).slice()),
     });
     const opened = store(native);
-    const requestJson =
-      '{"address":{"kind":"text","ref":null},"method":"locate","args":{"index":"0"}}';
+    const request = { method: "locate", index: "0" } as const;
 
     await expect(opened.merge.manifest.read(address)).resolves.toMatchObject({
       version: 9,
       held: true,
       acceptedCursor: "cursor:2",
     });
-    await expect(opened.merge.field(address).read([requestJson])).resolves.toEqual([
-      { value: "0" },
+    await expect(opened.merge.field(address).read([request])).resolves.toEqual([
+      { kind: "scalar" },
     ]);
     expect(calls).toEqual([
       Codec.call("merge.manifestRead", [address]),
-      Codec.call("merge.fieldReadBatch", [address, [requestJson]]),
+      Codec.call("merge.fieldReadBatch", [address, [request]]),
     ]);
   });
 

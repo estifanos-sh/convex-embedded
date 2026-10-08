@@ -12,7 +12,7 @@ doctest = false
 
 [features]
 # Drawn values of every declared type, for the codec's laws and the cross-language parity.
-testkit = ["dep:hegeltest", "value/testkit"]
+testkit = ["dep:hegeltest", "value/testkit", "storage/testkit"]
 
 [dependencies]
 base64 = { workspace = true }

@@ -9,8 +9,7 @@ use serde_json::{json, Value as Json};
 use storage::testkit::PAGE_WRITES;
 use storage::{
     CommitOptions, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef,
-    MergeFieldKind, MergeMaterializedReadRequest, MergeOp, RowKey, StoreSchema, TableDef,
-    TablePlacement, WriteBatch,
+    MergeFieldKind, MergeOp, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 const AT: FieldAt<'static> = FieldAt::new("notes", "note-1", "body");
@@ -110,7 +109,7 @@ fn locate(store: &EmbeddedStore) {
         .materialized()
         .read(
             &AT,
-            MergeMaterializedReadRequest::from_json(
+            storage::testkit::read_request(
                 &json!({"address": {"kind": "text"}, "method": "locate", "args": {"index": "0"}})
                     .to_string(),
             )
@@ -126,7 +125,7 @@ fn located(store: &EmbeddedStore, index: usize) -> Json {
         .materialized()
         .read(
             &AT,
-            MergeMaterializedReadRequest::from_json(
+            storage::testkit::read_request(
                 &json!({"address": {"kind": "text"}, "method": "locate",
                         "args": {"index": index.to_string()}})
                 .to_string(),
@@ -134,7 +133,7 @@ fn located(store: &EmbeddedStore, index: usize) -> Json {
             .expect("request"),
         )
         .expect("read");
-    serde_json::from_str(&read.into_json()).expect("json")
+    serde_json::from_str(&storage::testkit::read_json(&read)).expect("json")
 }
 
 /// Every scalar of a text `written` wrote, as a mark names it: each of its splices is one

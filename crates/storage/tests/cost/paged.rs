@@ -7,9 +7,8 @@ use testkit::{Dimension, Scaling, Shape, Work};
 
 use serde_json::{json, Value};
 use storage::{
-    EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef, MergeFieldKind,
-    MergeMaterializedReadRequest, MergeOp, MergeOperation, MutationCall, RowKey, StoreSchema,
-    TableDef, TablePlacement, WriteBatch,
+    EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef, MergeFieldKind, MergeOp,
+    MergeOperation, MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 use support::{plan, request, terminal_options};
 
@@ -180,7 +179,7 @@ fn located(store: &EmbeddedStore, text: &Value, index: usize) -> Value {
         .materialized()
         .read(
             &FieldAt::new("notes", "note-1", "body"),
-            MergeMaterializedReadRequest::from_json(
+            storage::testkit::read_request(
                 &json!({
                     "address": {"kind": "text", "ref": {"id": text, "kind": "text"}},
                     "method": "locate",
@@ -191,7 +190,7 @@ fn located(store: &EmbeddedStore, text: &Value, index: usize) -> Value {
             .expect("request"),
         )
         .expect("read");
-    serde_json::from_str(&result.into_json()).expect("json")
+    serde_json::from_str(&storage::testkit::read_json(&result)).expect("json")
 }
 
 /// The text's length, the first index it renders nothing at, each scalar read on the way an `x`.

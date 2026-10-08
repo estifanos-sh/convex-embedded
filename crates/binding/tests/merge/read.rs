@@ -1,4 +1,4 @@
-use binding::{Failure, FieldRef, Handler, ReadAnswer};
+use binding::{ContainerKind, Failure, FieldRef, Handler, MergePagination, MergeRead, ReadAnswer};
 use storage::{
     CommitOptions, DocWrite, EmbeddedStore, MergeFieldDef, MergeFieldKind, RowKey, StoreSchema,
     TableDef, TablePlacement, WriteBatch,
@@ -42,10 +42,14 @@ fn body() -> FieldRef {
 fn read(store: &EmbeddedStore) -> Result<Vec<ReadAnswer>, Failure> {
     store.merge_field_read_batch(
         body(),
-        vec![
-            r#"{"address":{"kind":"map","ref":null},"method":"list","args":{"paginationOpts":{"numItems":64,"cursor":null}}}"#
-                .to_owned(),
-        ],
+        vec![MergeRead::List {
+            kind: ContainerKind::Map,
+            r#ref: None,
+            pagination: MergePagination {
+                num_items: 64,
+                cursor: None,
+            },
+        }],
     )
 }
 
@@ -82,8 +86,10 @@ fn a_held_rows_field_answers_each_read_and_an_unheld_one_is_target_not_live() {
         .unwrap();
     assert_eq!(
         read(&store),
-        Ok(vec![ReadAnswer::Value {
-            value: r#"{"page":[],"isDone":true,"continueCursor":""}"#.to_owned()
+        Ok(vec![ReadAnswer::Map {
+            page: Vec::new(),
+            is_done: true,
+            continue_cursor: String::new(),
         }])
     );
 }

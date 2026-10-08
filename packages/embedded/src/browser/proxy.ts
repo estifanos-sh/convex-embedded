@@ -20,6 +20,7 @@ import {
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
 import type { FieldRef, MergeField, MergeFieldPort } from "../storage/types";
+import type { MergeRead } from "../storage/call";
 import { Trace } from "../runtime/trace";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
 import { runtimeScope, type BundleIdentity } from "./identity";
@@ -1047,7 +1048,7 @@ class WorkerMergeField implements MergeField {
     return this.runner.invoke("merge.field.has", [this.at]);
   }
 
-  read(requests: readonly string[]) {
+  read(requests: readonly MergeRead[]) {
     return this.runner.invoke("merge.field.read", [this.at, requests]);
   }
 }

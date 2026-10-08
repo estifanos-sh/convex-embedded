@@ -3,6 +3,7 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 
 import type { AdmissionCode } from "../merge/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
+import type { MergeRead, ReadAnswer } from "./call";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -394,16 +395,16 @@ export interface MergeFieldPort {
 export interface MergeSurface extends MergeReads, MergeFieldPort {}
 
 /** One materialized read's answer: the engine's own JSON result text, or why it refused. */
-export type MergeReadAnswer = { value: string } | { error: string };
+export type MergeReadAnswer = ReadAnswer;
 
 /** One field's live engine: what a handle authors against and reads from. */
 export interface MergeField {
   has(): Promise<boolean>;
   /**
-   * The materialized reads of one turn, as the engine's own JSON request text, answered together
-   * in the same order; each answers or fails on its own.
+   * The materialized reads of one turn, answered together in the same order; each answers or
+   * fails on its own.
    */
-  read(requests: readonly string[]): Promise<readonly MergeReadAnswer[]>;
+  read(requests: readonly MergeRead[]): Promise<readonly MergeReadAnswer[]>;
 }
 
 export interface ResultEntry {

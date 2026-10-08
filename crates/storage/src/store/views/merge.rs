@@ -211,8 +211,8 @@ impl Materialized<'_> {
     pub fn read(
         &self,
         at: &FieldAt<'_>,
-        request: crate::MergeMaterializedReadRequest,
-    ) -> Result<crate::MergeMaterializedReadResult, StorageError> {
+        request: crate::MergeRead,
+    ) -> Result<crate::MergeReadAnswer, StorageError> {
         self.read_batch(at, vec![request])?
             .pop()
             .unwrap_or_else(|| {
@@ -232,8 +232,8 @@ impl Materialized<'_> {
     pub fn read_batch(
         &self,
         at: &FieldAt<'_>,
-        requests: Vec<crate::MergeMaterializedReadRequest>,
-    ) -> Result<Vec<Result<crate::MergeMaterializedReadResult, StorageError>>, StorageError> {
+        requests: Vec<crate::MergeRead>,
+    ) -> Result<Vec<Result<crate::MergeReadAnswer, StorageError>>, StorageError> {
         self.store.read(|txn| {
             FieldAt::decode(at)?;
             txn.atomic(|| {

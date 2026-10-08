@@ -323,7 +323,7 @@ pub(super) fn locate(store: &EmbeddedStore, at: &FieldAt<'_>, index: usize) -> V
         .materialized()
         .read(
             at,
-            storage::MergeMaterializedReadRequest::from_json(
+            storage::testkit::read_request(
                 &json!({
                     "address": {"kind": "text", "ref": null},
                     "method": "locate",
@@ -334,7 +334,7 @@ pub(super) fn locate(store: &EmbeddedStore, at: &FieldAt<'_>, index: usize) -> V
             .expect("a locate request"),
         )
         .expect("locate");
-    let scalar: Value = serde_json::from_str(&read.into_json()).expect("json");
+    let scalar: Value = serde_json::from_str(&storage::testkit::read_json(&read)).expect("json");
     json!({"operationId": scalar["id"]["operationId"], "scalarOffset": scalar["id"]["scalarOffset"]})
 }
 

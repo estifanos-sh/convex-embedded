@@ -12,6 +12,8 @@ pub use super::migration::policy::QueuePolicyCursor;
 pub use super::projection::{HYDRATIONS, PAGE_READS, PAGE_WRITES, TEXT_SCALARS};
 pub use crate::field::canonical::Canonical;
 pub use crate::field::testkit as field;
+pub use crate::field::testkit::{read_json, read_request};
+pub use crate::field::{InertReason, MergeReadInertEntry};
 pub use crate::keyspace::search::TEXT_INDEX_WORK;
 pub use crate::types::origin::{IdentityState, Origin, OriginDisposition};
 pub use crate::types::{OriginCursor, LAYOUT_DIGESTS, MANIFEST_PARSES, PAYLOAD_DIGESTS};

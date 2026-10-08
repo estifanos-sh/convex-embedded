@@ -1,5 +1,6 @@
 use binding::{
-    Failure, FieldRef, Manifest, MergeFieldDef, Placement, ReadAnswer, StoreCall, TableDef, Writer,
+    ContainerKind, Failure, FieldRef, Manifest, MergeFieldDef, MergePagination, MergeRead,
+    Placement, ReadAnswer, StoreCall, TableDef, Writer,
 };
 
 use crate::support::{schema, Store};
@@ -118,12 +119,14 @@ fn a_materialized_read_of_an_unheld_row_is_target_not_live_and_a_malformed_reque
     let unheld = store.call(
         &StoreCall::MergeFieldReadBatch {
             field: body(),
-            requests: vec![serde_json::json!({
-                "address": { "kind": "map", "ref": null },
-                "method": "list",
-                "args": { "paginationOpts": { "numItems": 64, "cursor": null } },
-            })
-            .to_string()],
+            requests: vec![MergeRead::List {
+                kind: ContainerKind::Map,
+                r#ref: None,
+                pagination: MergePagination {
+                    num_items: 64,
+                    cursor: None,
+                },
+            }],
         },
         &mut |input| input.list(&mut ReadAnswer::decode),
     );
@@ -135,13 +138,5 @@ fn a_materialized_read_of_an_unheld_row_is_target_not_live_and_a_malformed_reque
         ))
     );
 
-    let malformed = store.call(
-        &StoreCall::MergeFieldReadBatch {
-            field: body(),
-            requests: vec!["not-json".to_owned()],
-        },
-        &mut |input| input.list(&mut ReadAnswer::decode),
-    );
-    assert!(malformed.is_err(), "a request that is not JSON is refused");
     store.close();
 }

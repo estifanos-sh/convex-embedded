@@ -722,13 +722,13 @@ fn a_field_that_gained_merge_status_locates_its_seed_and_an_edit_anchors_on_it()
         .read(&at)
         .expect("manifest")
         .is_none());
-    let located: serde_json::Value = serde_json::from_str(
+    let located: serde_json::Value = serde_json::from_str(&storage::testkit::read_json(
         &store
             .merge()
             .materialized()
             .read(
                 &at,
-                storage::MergeMaterializedReadRequest::from_json(
+                storage::testkit::read_request(
                     &serde_json::json!({
                         "address": {"kind": "text", "ref": null},
                         "method": "locate",
@@ -738,9 +738,8 @@ fn a_field_that_gained_merge_status_locates_its_seed_and_an_edit_anchors_on_it()
                 )
                 .expect("a locate request"),
             )
-            .expect("the seed is read before any edit")
-            .into_json(),
-    )
+            .expect("the seed is read before any edit"),
+    ))
     .expect("json");
     assert_eq!(located["value"], "t");
     assert!(store

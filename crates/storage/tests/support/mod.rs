@@ -565,7 +565,7 @@ pub(crate) fn splice(
             .materialized()
             .read(
                 at,
-                storage::MergeMaterializedReadRequest::from_json(
+                storage::testkit::read_request(
                     &json!({
                         "address": {"kind": "text", "ref": null},
                         "method": "locate",
@@ -576,7 +576,8 @@ pub(crate) fn splice(
                 .expect("a locate request"),
             )
             .expect("locate a scalar");
-        let scalar: Value = serde_json::from_str(&read.into_json()).expect("json");
+        let scalar: Value =
+            serde_json::from_str(&storage::testkit::read_json(&read)).expect("json");
         let id = &scalar["id"];
         json!({"operationId": id["operationId"], "scalarOffset": id["scalarOffset"]})
     };

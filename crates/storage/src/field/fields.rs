@@ -56,14 +56,6 @@ impl Fields {
         }
     }
 
-    pub(crate) fn optional_string(&mut self, name: &str) -> Result<Option<String>, StorageError> {
-        match self.optional(name) {
-            None => Ok(None),
-            Some(Json::String(text)) => Ok(Some(text)),
-            Some(_) => Err(self.invalid(name, "a string")),
-        }
-    }
-
     pub(crate) fn boolean(&mut self, name: &str) -> Result<bool, StorageError> {
         self.required(name)?
             .as_bool()
@@ -92,14 +84,6 @@ impl Fields {
     pub(crate) fn u16(&mut self, name: &str) -> Result<u16, StorageError> {
         self.optional_u16(name)?
             .ok_or_else(|| (self.refuse)(&format!("missing field `{name}`")))
-    }
-
-    pub(crate) fn usize(&mut self, name: &str) -> Result<usize, StorageError> {
-        let value = self.required(name)?;
-        value
-            .as_u64()
-            .and_then(|number| usize::try_from(number).ok())
-            .ok_or_else(|| self.invalid(name, "a usize"))
     }
 
     pub(crate) fn array(&mut self, name: &str) -> Result<Vec<Json>, StorageError> {
@@ -134,15 +118,6 @@ impl Fields {
     pub(crate) fn token(&mut self, name: &str) -> Result<MergeToken, StorageError> {
         let value = self.required(name)?;
         MergeToken::decode(value, self.refuse)
-    }
-
-    pub(crate) fn optional_token(
-        &mut self,
-        name: &str,
-    ) -> Result<Option<MergeToken>, StorageError> {
-        self.optional(name)
-            .map(|value| MergeToken::decode(value, self.refuse))
-            .transpose()
     }
 
     /// Identity bytes as base64 text, or as an array of bytes.
@@ -225,15 +200,6 @@ mod tests {
             None,
         );
         reads(
-            &|fields| fields.optional_string("at"),
-            &[
-                (json!("x"), Some(Some("x".to_owned()))),
-                (json!(null), Some(None)),
-                (json!(7), None),
-            ],
-            Some(&None),
-        );
-        reads(
             &|fields| fields.boolean("at"),
             &[
                 (json!(true), Some(true)),
@@ -268,11 +234,6 @@ mod tests {
             .collect::<Vec<_>>();
         optional.push((json!(null), Some(None)));
         reads(&|fields| fields.optional_u16("at"), &optional, Some(&None));
-        reads(
-            &|fields| fields.usize("at"),
-            &[(json!(7), Some(7)), (json!(-1), None), (json!(1.5), None)],
-            None,
-        );
         reads(
             &|fields| fields.array("at"),
             &[(json!([1]), Some(vec![json!(1)])), (json!({}), None)],
@@ -336,13 +297,5 @@ mod tests {
             .token("at")
             .is_err());
         assert!(at(json!({ "bytes": "AQID" })).token("at").is_err());
-        assert_eq!(
-            at(json!({ "bytes": "AQID", "key": "k" }))
-                .optional_token("at")
-                .unwrap(),
-            expected
-        );
-        assert_eq!(at(json!(null)).optional_token("at").unwrap(), None);
-        assert!(at(json!(7)).optional_token("at").is_err());
     }
 }

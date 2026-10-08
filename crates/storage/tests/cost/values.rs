@@ -7,8 +7,8 @@ use merge::{encode_group, AuthoredOperation, Engine, GroupHeader};
 use serde_json::{json, Value};
 use storage::{
     ColValue, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef,
-    MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation, MutationCall, RowKey,
-    StoreSchema, TableDef, TablePlacement, WriteBatch,
+    MergeFieldKind, MergeOp, MergeOperation, MutationCall, RowKey, StoreSchema, TableDef,
+    TablePlacement, WriteBatch,
 };
 use testkit::{Dimension, Scaling, Shape, Work};
 
@@ -118,7 +118,7 @@ fn holding(bytes: usize) -> EmbeddedStore {
 fn listed(shape: &Shape) -> Work {
     let bytes = shape.count("kib") * 1_024;
     let store = holding(bytes);
-    let request = MergeMaterializedReadRequest::from_json(
+    let request = storage::testkit::read_request(
         &json!({
             "address": {"kind": "map", "ref": null},
             "method": "list",
@@ -134,7 +134,7 @@ fn listed(shape: &Shape) -> Work {
             .read(&FieldAt::new("notes", "n1", "body"), request)
             .expect("a value past a page reads whole")
     });
-    let page: Value = serde_json::from_str(&answer.into_json()).expect("json");
+    let page: Value = serde_json::from_str(&storage::testkit::read_json(&answer)).expect("json");
     assert_eq!(page["isDone"], json!(true));
     assert_eq!(
         page["page"][0]["value"]["value"].as_str().map(str::len),

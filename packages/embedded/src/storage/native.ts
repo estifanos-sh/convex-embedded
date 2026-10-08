@@ -1,6 +1,12 @@
 import { storageError } from "../lib/error";
 import type { StoreBinding } from "./binding";
-import { CallBinding, HostCalls, type NativeBinding, type NativeMerge } from "./call";
+import {
+  CallBinding,
+  HostCalls,
+  type MergeRead,
+  type NativeBinding,
+  type NativeMerge,
+} from "./call";
 import { Host } from "./host";
 import { SocketTransport } from "./socket";
 import {
@@ -342,10 +348,7 @@ export class NativeMergeField implements MergeField {
     return this.merge.fieldHas(this.at);
   }
 
-  async read(requests: readonly string[]): Promise<readonly MergeReadAnswer[]> {
-    const answers = await this.merge.fieldReadBatch(this.at, requests);
-    return answers.map((answer) =>
-      answer.kind === "error" ? { error: answer.error } : { value: answer.value },
-    );
+  read(requests: readonly MergeRead[]): Promise<readonly MergeReadAnswer[]> {
+    return this.merge.fieldReadBatch(this.at, requests);
   }
 }

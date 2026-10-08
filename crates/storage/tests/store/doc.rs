@@ -887,7 +887,7 @@ fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
         .unwrap()
         .is_none());
 
-    let request = MergeMaterializedReadRequest::from_json(
+    let request = storage::testkit::read_request(
         r#"{"address":{"kind":"map","ref":null},"method":"list","args":{"paginationOpts":{"numItems":64,"cursor":null}}}"#,
     )
     .unwrap();
@@ -965,7 +965,7 @@ fn a_seventeen_digit_float_survives_the_storage_crate_alone() {
 
 /// The body's `title` entry, or null when it holds none.
 fn body_title(store: &EmbeddedStore) -> Result<serde_json::Value, StorageError> {
-    let request = MergeMaterializedReadRequest::from_json(
+    let request = storage::testkit::read_request(
         r#"{"address":{"kind":"map","ref":null},"method":"list","args":{"paginationOpts":{"numItems":64,"cursor":null}}}"#,
     )?;
     store
@@ -973,7 +973,8 @@ fn body_title(store: &EmbeddedStore) -> Result<serde_json::Value, StorageError> 
         .materialized()
         .read(&FieldAt::new("notes", "n1", "body"), request)
         .map(|result| {
-            let page: serde_json::Value = serde_json::from_str(&result.into_json()).unwrap();
+            let page: serde_json::Value =
+                serde_json::from_str(&storage::testkit::read_json(&result)).unwrap();
             page["page"]
                 .as_array()
                 .unwrap()

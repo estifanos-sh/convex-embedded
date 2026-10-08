@@ -241,8 +241,8 @@ impl Txn<'_> {
         &self,
         at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
-        requests: Vec<crate::MergeMaterializedReadRequest>,
-    ) -> Result<Vec<Result<crate::MergeMaterializedReadResult, StorageError>>, StorageError> {
+        requests: Vec<crate::MergeRead>,
+    ) -> Result<Vec<Result<crate::MergeReadAnswer, StorageError>>, StorageError> {
         let seed = self
             .read_plain_field_value(at.table, at.row_id, at.field)?
             .ok_or(StorageError::Inadmissible(merge::Refusal::TargetNotLive))?;

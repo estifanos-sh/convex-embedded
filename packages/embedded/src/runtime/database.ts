@@ -29,7 +29,8 @@ import { fileMetadata } from "../storage/file";
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue } from "../schema/field";
-import * as wire from "../merge/wire";
+import type * as wire from "../merge/wire";
+import * as reads from "../storage/reads";
 import { Query, type QueryOverlay, type ReadTracker, shown, typed } from "./query";
 import { admitted, validateJson } from "./validate";
 import {
@@ -183,11 +184,9 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     // runs the function again rather than keep what it located against another text. A written
     // field's diff locates against the cut its group names, which the replay reads too.
     if (!this.patched(table, id, field)) await this.read(table, id, { field }, false);
-    const [answer] = await port({ table, rowId: id, field }).read([
-      JSON.stringify(wire.request(request)),
-    ]);
-    if (answer === undefined || "error" in answer) throw storageError(answer?.error);
-    return wire.result(request, JSON.parse(answer.value));
+    const [answer] = await port({ table, rowId: id, field }).read([reads.request(request)]);
+    if (answer === undefined || answer.kind === "error") throw storageError(answer?.error);
+    return reads.result(request, answer);
   }
 
   /** Whether this function wrote the collaborative field: a query writes nothing. */

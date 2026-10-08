@@ -6,12 +6,14 @@ use storage::{EmbeddedStore, FieldAt, StorageError};
 
 use crate::Value;
 use crate::{
-    AuthorRequest, Bound, Column, CommitOptions, CommitResult, CountSpec, DispositionWrite,
-    DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata, FileStore,
-    Handler, IdMapping, IdentityState, LedgerDelete, MaintenanceStep, MaintenanceWake, Manifest,
-    MergeOp, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
-    OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScheduledJob,
-    Schema, SearchPage, SearchSpec, WriteBatch,
+    AuthorRequest, Bound, Column, CommitOptions, CommitResult, ContainerKind, CountSpec,
+    DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata,
+    FileStore, Handler, IdMapping, IdentityState, InertEntry, LedgerDelete, MaintenanceStep,
+    MaintenanceWake, Manifest, MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef,
+    MergeValue, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
+    OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScalarId,
+    ScheduledJob, Schema, SearchPage, SearchSpec, SequenceEntry, TextScalar, Token, TreeEntry,
+    WriteBatch,
 };
 use storage::json;
 
@@ -1052,21 +1054,15 @@ impl Handler for EmbeddedStore {
     fn merge_field_read_batch(
         &self,
         field: FieldRef,
-        requests: Vec<String>,
+        requests: Vec<MergeRead>,
     ) -> Result<Vec<ReadAnswer>, Failure> {
-        let requests = requests
-            .iter()
-            .map(|request| storage::MergeMaterializedReadRequest::from_json(request))
-            .collect::<Result<Vec<_>, _>>()?;
         Ok(self
             .merge()
             .materialized()
-            .read_batch(&field.at(), requests)?
+            .read_batch(&field.at(), requests.into_iter().map(merge_read).collect())?
             .into_iter()
             .map(|answer| match answer {
-                Ok(value) => ReadAnswer::Value {
-                    value: value.into_json(),
-                },
+                Ok(answer) => read_answer(answer),
                 Err(error) => ReadAnswer::Error {
                     error: Failure::from(error).0,
                 },
@@ -1265,5 +1261,190 @@ impl TryFrom<storage::Page> for Page {
             cursor: page.cursor,
             versions: page.versions,
         })
+    }
+}
+
+fn container_kind(kind: ContainerKind) -> storage::ContainerKind {
+    match kind {
+        ContainerKind::Cell => storage::ContainerKind::Cell,
+        ContainerKind::Count => storage::ContainerKind::Count,
+        ContainerKind::Set => storage::ContainerKind::Set,
+        ContainerKind::Map => storage::ContainerKind::Map,
+        ContainerKind::Sequence => storage::ContainerKind::Sequence,
+        ContainerKind::Text => storage::ContainerKind::Text,
+        ContainerKind::Tree => storage::ContainerKind::Tree,
+    }
+}
+
+fn kind_of(kind: storage::ContainerKind) -> ContainerKind {
+    match kind {
+        storage::ContainerKind::Cell => ContainerKind::Cell,
+        storage::ContainerKind::Count => ContainerKind::Count,
+        storage::ContainerKind::Set => ContainerKind::Set,
+        storage::ContainerKind::Map => ContainerKind::Map,
+        storage::ContainerKind::Sequence => ContainerKind::Sequence,
+        storage::ContainerKind::Text => ContainerKind::Text,
+        storage::ContainerKind::Tree => ContainerKind::Tree,
+    }
+}
+
+fn token(token: Token) -> storage::MergeToken {
+    storage::MergeToken {
+        bytes: token.bytes,
+        key: token.key,
+    }
+}
+
+fn token_of(token: storage::MergeToken) -> Token {
+    Token {
+        bytes: token.bytes,
+        key: token.key,
+    }
+}
+
+fn pagination(pagination: MergePagination) -> storage::MergeReadPagination {
+    storage::MergeReadPagination {
+        num_items: usize::try_from(pagination.num_items).unwrap_or(usize::MAX),
+        cursor: pagination.cursor,
+    }
+}
+
+/// A read as the store takes it: a locate reads a text, and a tree's list names its parent.
+fn merge_read(read: MergeRead) -> storage::MergeRead {
+    let reference = |reference: Option<MergeRef>| {
+        reference.map(|reference| (token(reference.id), container_kind(reference.kind)))
+    };
+    match read {
+        MergeRead::List {
+            kind,
+            r#ref,
+            pagination: page,
+        } => storage::MergeRead {
+            kind: container_kind(kind),
+            reference: reference(r#ref),
+            method: storage::MergeReadMethod::List(pagination(page)),
+        },
+        MergeRead::TreeList {
+            r#ref,
+            parent_node_id,
+            pagination: page,
+        } => storage::MergeRead {
+            kind: storage::ContainerKind::Tree,
+            reference: reference(r#ref),
+            method: storage::MergeReadMethod::TreeList {
+                parent: parent_node_id.map(token),
+                pagination: pagination(page),
+            },
+        },
+        MergeRead::Locate { r#ref, index } => storage::MergeRead {
+            kind: storage::ContainerKind::Text,
+            reference: reference(r#ref),
+            method: storage::MergeReadMethod::Locate(index),
+        },
+        MergeRead::InertList {
+            kind,
+            r#ref,
+            pagination: page,
+        } => storage::MergeRead {
+            kind: container_kind(kind),
+            reference: reference(r#ref),
+            method: storage::MergeReadMethod::InertList(pagination(page)),
+        },
+    }
+}
+
+fn merge_value(value: storage::MergeValue) -> MergeValue {
+    match value {
+        storage::MergeValue::Null => MergeValue::Null,
+        storage::MergeValue::Boolean { value } => MergeValue::Boolean { value },
+        storage::MergeValue::String { value } => MergeValue::String { value },
+        storage::MergeValue::Integer { value } => MergeValue::Integer { value },
+        storage::MergeValue::Float { bits } => MergeValue::Float { bits },
+        storage::MergeValue::Bytes { base64 } => MergeValue::Bytes { base64 },
+        storage::MergeValue::Container { id, kind } => MergeValue::Container {
+            id: token_of(id),
+            kind: kind_of(kind),
+        },
+        storage::MergeValue::Array { items } => MergeValue::Array {
+            items: items.into_iter().map(merge_value).collect(),
+        },
+        storage::MergeValue::Object { entries } => MergeValue::Object {
+            entries: entries
+                .into_iter()
+                .map(|entry| MergeEntry {
+                    key: entry.key,
+                    value: merge_value(entry.value),
+                })
+                .collect(),
+        },
+    }
+}
+
+fn read_answer(answer: storage::MergeReadAnswer) -> ReadAnswer {
+    match answer {
+        storage::MergeReadAnswer::Map(page) => ReadAnswer::Map {
+            page: page
+                .page
+                .into_iter()
+                .map(|entry| MapEntry {
+                    key: entry.key,
+                    operation_id: token_of(entry.operation_id),
+                    value: merge_value(entry.value),
+                })
+                .collect(),
+            is_done: page.is_done,
+            continue_cursor: page.continue_cursor,
+        },
+        storage::MergeReadAnswer::Sequence(page) => ReadAnswer::Sequence {
+            page: page
+                .page
+                .into_iter()
+                .map(|entry| SequenceEntry {
+                    id: token_of(entry.id),
+                    position_id: token_of(entry.position_id),
+                    value: merge_value(entry.value),
+                })
+                .collect(),
+            is_done: page.is_done,
+            continue_cursor: page.continue_cursor,
+        },
+        storage::MergeReadAnswer::Tree(page) => ReadAnswer::Tree {
+            page: page
+                .page
+                .into_iter()
+                .map(|entry| TreeEntry {
+                    id: token_of(entry.id),
+                    parent_node_id: entry.parent_node_id.map(token_of),
+                    position_id: token_of(entry.position_id),
+                    value: merge_value(entry.value),
+                })
+                .collect(),
+            is_done: page.is_done,
+            continue_cursor: page.continue_cursor,
+        },
+        storage::MergeReadAnswer::Scalar(scalar) => ReadAnswer::Scalar {
+            scalar: scalar.map(|scalar| TextScalar {
+                id: ScalarId {
+                    bytes: scalar.id.bytes,
+                    key: scalar.id.key,
+                    operation_id: token_of(scalar.id.operation_id),
+                    scalar_offset: u32::from(scalar.id.scalar_offset),
+                },
+                value: scalar.value,
+            }),
+        },
+        #[cfg(feature = "testkit")]
+        storage::MergeReadAnswer::Inert(page) => ReadAnswer::Inert {
+            page: page
+                .page
+                .into_iter()
+                .map(|entry| InertEntry {
+                    operation_id: token_of(entry.operation_id),
+                    reason: entry.reason.name().to_owned(),
+                })
+                .collect(),
+            is_done: page.is_done,
+            continue_cursor: page.continue_cursor,
+        },
     }
 }

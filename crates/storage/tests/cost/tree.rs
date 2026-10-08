@@ -8,8 +8,8 @@ use hegel::{generators as gs, Hegel, TestCase};
 use serde_json::{json, Value};
 use storage::{
     EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldAuthorRequest,
-    MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation,
-    MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    MergeFieldDef, MergeFieldKind, MergeOp, MergeOperation, MutationCall, RowKey, StoreSchema,
+    TableDef, TablePlacement, WriteBatch,
 };
 use testkit::{Dimension, Scaling, Shape, Work};
 
@@ -201,7 +201,7 @@ impl Outline {
             .materialized()
             .read(
                 &AT,
-                MergeMaterializedReadRequest::from_json(
+                storage::testkit::read_request(
                     &json!({
                         "address": {"kind": "tree", "ref": {"id": self.tree, "kind": "tree"}},
                         "method": method,
@@ -212,7 +212,7 @@ impl Outline {
                 .expect("request"),
             )
             .expect("read");
-        serde_json::from_str(&result.into_json()).expect("json")
+        serde_json::from_str(&storage::testkit::read_json(&result)).expect("json")
     }
 
     /// One node inserted at the tree's start, so no read is answered from before it.

@@ -7,8 +7,8 @@ use hegel::{generators as gs, Hegel, TestCase};
 use serde_json::{json, Value};
 use storage::{
     CommitOptions, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldDef,
-    MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation, RowKey, StoreSchema,
-    TableDef, TablePlacement, WriteBatch,
+    MergeFieldKind, MergeOp, MergeOperation, RowKey, StoreSchema, TableDef, TablePlacement,
+    WriteBatch,
 };
 
 use crate::HEAP;
@@ -170,8 +170,7 @@ fn spent(store: &EmbeddedStore, page: usize) -> Work {
                     .materialized()
                     .read(
                         &at,
-                        MergeMaterializedReadRequest::from_json(&request.to_string())
-                            .expect("request"),
+                        storage::testkit::read_request(&request.to_string()).expect("request"),
                     )
                     .expect(name)
             };
@@ -260,7 +259,7 @@ fn authored(store: &EmbeddedStore, entries: usize) -> Work {
             .materialized()
             .read(
                 &at,
-                MergeMaterializedReadRequest::from_json(&request.to_string()).expect("request"),
+                storage::testkit::read_request(&request.to_string()).expect("request"),
             )
             .expect("warm");
     }

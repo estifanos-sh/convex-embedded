@@ -1,4 +1,3 @@
-use super::fields::Fields;
 #[cfg(feature = "testkit")]
 use super::project::InertReason;
 use super::{MergeField, MergeToken, ScopedCursor};
@@ -11,7 +10,6 @@ use merge::{
     token::{IdentityKind, IdentityTokenValue},
     ContainerId, OperationId, ScalarId,
 };
-use serde::Serialize;
 
 const MAX_PAGE_ITEMS: usize = 64;
 pub(crate) const MAX_PAGE_BYTES: usize = 262_144;
@@ -24,9 +22,10 @@ pub(crate) enum MergeReadContainer {
     Dynamic { id: MergeToken, kind: ContainerKind },
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub(crate) enum MergeValue {
+/// A collaborative value as a read answers it: exact integers and float bits, and each published
+/// container as the token a later read addresses it by.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MergeValue {
     Null,
     Boolean { value: bool },
     String { value: String },
@@ -38,57 +37,53 @@ pub(crate) enum MergeValue {
     Object { entries: Vec<MergeObjectEntry> },
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct MergeObjectEntry {
-    pub(crate) key: String,
-    pub(crate) value: MergeValue,
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeObjectEntry {
+    pub key: String,
+    pub value: MergeValue,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadMapEntry {
-    key: String,
-    operation_id: MergeToken,
-    value: MergeValue,
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeReadMapEntry {
+    pub key: String,
+    pub operation_id: MergeToken,
+    pub value: MergeValue,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadSequenceEntry {
-    id: MergeToken,
-    position_id: MergeToken,
-    value: MergeValue,
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeReadSequenceEntry {
+    pub id: MergeToken,
+    pub position_id: MergeToken,
+    pub value: MergeValue,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadTreeEntry {
-    id: MergeToken,
-    parent_node_id: Option<MergeToken>,
-    position_id: MergeToken,
-    value: MergeValue,
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeReadTreeEntry {
+    pub id: MergeToken,
+    pub parent_node_id: Option<MergeToken>,
+    pub position_id: MergeToken,
+    pub value: MergeValue,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadScalarId {
-    #[serde(with = "super::author::token_bytes")]
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) key: String,
-    pub(crate) operation_id: MergeToken,
-    pub(crate) scalar_offset: u16,
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeReadScalarId {
+    pub bytes: Vec<u8>,
+    pub key: String,
+    pub operation_id: MergeToken,
+    pub scalar_offset: u16,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct MergeReadTextScalar {
-    id: MergeReadScalarId,
-    value: String,
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeReadTextScalar {
+    pub id: MergeReadScalarId,
+    pub value: String,
 }
 
+/// Which page of a container a read answers: at most `num_items` items from `cursor`.
 #[derive(Clone, Debug)]
-pub(crate) struct MergeReadPagination {
-    pub(crate) num_items: usize,
-    pub(crate) cursor: Option<String>,
+pub struct MergeReadPagination {
+    pub num_items: usize,
+    pub cursor: Option<String>,
 }
 
 impl MergeReadPagination {
@@ -102,102 +97,61 @@ impl MergeReadPagination {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadPage<T> {
-    pub(crate) page: Vec<T>,
-    pub(crate) is_done: bool,
-    pub(crate) continue_cursor: String,
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeReadPage<T> {
+    pub page: Vec<T>,
+    pub is_done: bool,
+    pub continue_cursor: String,
 }
 
+/// One read of a collaborative field: the container it addresses and what it asks of it.
 #[derive(Clone, Debug)]
-pub struct MergeMaterializedReadRequest {
-    address: MergeReadAddress,
-    method: String,
-    args: serde_json::Value,
+pub struct MergeRead {
+    pub kind: ContainerKind,
+    /// The dynamic container read, by its token and the kind the token was minted for; `None`
+    /// reads the field's root.
+    pub reference: Option<(MergeToken, ContainerKind)>,
+    pub method: MergeReadMethod,
 }
 
+/// What a read asks of its container.
 #[derive(Clone, Debug)]
-struct MergeReadAddress {
-    kind: ContainerKind,
-    reference: Option<MergeReadReference>,
+pub enum MergeReadMethod {
+    /// A page of a map's entries or a sequence's elements.
+    List(MergeReadPagination),
+    /// A page of a tree's children under `parent`, its roots for `None`.
+    TreeList {
+        parent: Option<MergeToken>,
+        pagination: MergeReadPagination,
+    },
+    /// The text scalar at a rank, spelled as unsigned decimal text.
+    Locate(String),
+    /// A page of the operations the field renders nothing for: the parity oracle's listing, which
+    /// only a testkit store answers.
+    InertList(MergeReadPagination),
 }
 
-#[derive(Clone, Debug)]
-struct MergeReadReference {
-    id: MergeToken,
-    kind: ContainerKind,
+/// What one read answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MergeReadAnswer {
+    Map(MergeReadPage<MergeReadMapEntry>),
+    Sequence(MergeReadPage<MergeReadSequenceEntry>),
+    Tree(MergeReadPage<MergeReadTreeEntry>),
+    Scalar(Option<MergeReadTextScalar>),
+    #[cfg(feature = "testkit")]
+    Inert(MergeReadPage<MergeReadInertEntry>),
 }
 
-struct ListArgs {
-    pagination_opts: MergeReadPagination,
-}
-
-struct LocateArgs {
-    index: String,
-}
-
-struct TreeListArgs {
-    parent_node_id: Option<MergeToken>,
-    pagination_opts: MergeReadPagination,
-}
-
-pub struct MergeMaterializedReadResult(String);
-
-impl MergeMaterializedReadRequest {
-    pub fn from_json(value: &str) -> Result<Self, StorageError> {
-        let value = serde_json::from_str(value)
-            .map_err(|error| read_error(format!("invalid read request: {error}")))?;
-        let mut request = Fields::open(value, &["address", "method", "args"], request_error)?;
-        let mut address = Fields::open(
-            request.required("address")?,
-            &["kind", "ref"],
-            request_error,
-        )?;
-        Ok(Self {
-            address: MergeReadAddress {
-                kind: address.kind("kind")?,
-                reference: address
-                    .optional("ref")
-                    .map(|reference| {
-                        let mut reference =
-                            Fields::open(reference, &["id", "kind"], request_error)?;
-                        Ok::<_, StorageError>(MergeReadReference {
-                            id: reference.token("id")?,
-                            kind: reference.kind("kind")?,
-                        })
-                    })
-                    .transpose()?,
-            },
-            method: request.string("method")?,
-            args: request.required("args")?,
-        })
-    }
-
-    fn into_parts(
-        self,
-    ) -> Result<(ContainerKind, MergeReadContainer, String, serde_json::Value), StorageError> {
-        let kind = self.address.kind;
-        let address = match self.address.reference {
-            None => MergeReadContainer::Root { kind },
-            Some(reference) if reference.kind == kind => MergeReadContainer::Dynamic {
-                id: reference.id,
-                kind,
+impl MergeRead {
+    fn address(&self) -> Result<MergeReadContainer, StorageError> {
+        Ok(match &self.reference {
+            None => MergeReadContainer::Root { kind: self.kind },
+            Some((id, kind)) if *kind == self.kind => MergeReadContainer::Dynamic {
+                id: id.clone(),
+                kind: self.kind,
             },
             Some(_) => return Err(read_error("container reference kind mismatch")),
-        };
-        Ok((kind, address, self.method, self.args))
-    }
-}
-
-impl MergeMaterializedReadResult {
-    #[must_use]
-    pub fn into_json(self) -> String {
-        self.0
-    }
-
-    fn encode<T: serde::Serialize>(value: &T) -> Result<Self, StorageError> {
-        serde_json::to_string(value).map(Self).map_err(read_error)
+        })
     }
 }
 
@@ -211,11 +165,10 @@ pub(crate) struct MergeMaterializedReader<'a> {
 
 /// One operation of the field that renders nothing, and why: the parity oracle's listing.
 #[cfg(feature = "testkit")]
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadInertEntry {
-    operation_id: MergeToken,
-    reason: InertReason,
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeReadInertEntry {
+    pub operation_id: MergeToken,
+    pub reason: InertReason,
 }
 
 #[cfg(feature = "testkit")]
@@ -287,40 +240,31 @@ impl<'a> MergeMaterializedReader<'a> {
         )
     }
 
-    pub(crate) fn execute(
-        &self,
-        request: MergeMaterializedReadRequest,
-    ) -> Result<MergeMaterializedReadResult, StorageError> {
-        let (kind, address, method, args) = request.into_parts()?;
-        match (kind, method.as_str()) {
+    pub(crate) fn execute(&self, request: MergeRead) -> Result<MergeReadAnswer, StorageError> {
+        let address = request.address()?;
+        Ok(match (request.kind, request.method) {
             #[cfg(feature = "testkit")]
-            (_, "inert.list") => MergeMaterializedReadResult::encode(
-                &self.inert_list(&address, decode_args::<ListArgs>(args)?.pagination_opts)?,
-            ),
-            (ContainerKind::Map, "list") => {
-                let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.map_list(&address, args.pagination_opts)?)
+            (_, MergeReadMethod::InertList(pagination)) => {
+                MergeReadAnswer::Inert(self.inert_list(&address, pagination)?)
             }
-            (ContainerKind::Sequence, "list") => {
-                let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(
-                    &self.sequence_list(&address, args.pagination_opts)?,
-                )
+            (ContainerKind::Map, MergeReadMethod::List(pagination)) => {
+                MergeReadAnswer::Map(self.map_list(&address, pagination)?)
             }
-            (ContainerKind::Tree, "list") => {
-                let args = decode_args::<TreeListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.tree_list(
-                    &address,
-                    args.parent_node_id.as_ref(),
-                    args.pagination_opts,
-                )?)
+            (ContainerKind::Sequence, MergeReadMethod::List(pagination)) => {
+                MergeReadAnswer::Sequence(self.sequence_list(&address, pagination)?)
             }
-            (ContainerKind::Text, "locate") => {
-                let index = locate_index(args)?;
-                MergeMaterializedReadResult::encode(&self.text_locate(&address, index)?)
+            (ContainerKind::Tree, MergeReadMethod::TreeList { parent, pagination }) => {
+                MergeReadAnswer::Tree(self.tree_list(&address, parent.as_ref(), pagination)?)
             }
-            _ => Err(read_error(format!("unsupported read {kind:?}.{method}"))),
-        }
+            (ContainerKind::Text, MergeReadMethod::Locate(index)) => {
+                let index = usize::try_from(capture_index(&index)?)
+                    .map_err(|_| read_error("locate index is invalid"))?;
+                MergeReadAnswer::Scalar(self.text_locate(&address, index)?)
+            }
+            (kind, method) => {
+                return Err(read_error(format!("unsupported read {kind:?}.{method:?}")))
+            }
+        })
     }
 
     pub(crate) fn map_list(
@@ -912,72 +856,6 @@ fn integer_magnitude(digits: &str) -> Result<Vec<u8>, StorageError> {
     Ok(magnitude)
 }
 
-fn decode_args<T: Arguments>(value: serde_json::Value) -> Result<T, StorageError> {
-    T::take(&mut Fields::open(value, T::FIELDS, arguments_error)?)
-}
-
-#[cold]
-#[inline(never)]
-fn request_error(message: &str) -> StorageError {
-    read_error(format!("invalid read request: {message}"))
-}
-
-#[cold]
-#[inline(never)]
-fn arguments_error(message: &str) -> StorageError {
-    read_error(format!("invalid read arguments: {message}"))
-}
-
-impl MergeReadPagination {
-    fn decode(value: serde_json::Value) -> Result<Self, StorageError> {
-        let mut fields = Fields::open(value, &["numItems", "cursor"], arguments_error)?;
-        Ok(Self {
-            num_items: fields.usize("numItems")?,
-            cursor: fields.optional_string("cursor")?,
-        })
-    }
-}
-
-/// A read's arguments as one type: the fields it names and how it takes them.
-trait Arguments: Sized {
-    const FIELDS: &'static [&'static str];
-    fn take(args: &mut Fields) -> Result<Self, StorageError>;
-}
-
-impl Arguments for ListArgs {
-    const FIELDS: &'static [&'static str] = &["paginationOpts"];
-    fn take(args: &mut Fields) -> Result<Self, StorageError> {
-        Ok(Self {
-            pagination_opts: MergeReadPagination::decode(args.required("paginationOpts")?)?,
-        })
-    }
-}
-
-impl Arguments for LocateArgs {
-    const FIELDS: &'static [&'static str] = &["index"];
-    fn take(args: &mut Fields) -> Result<Self, StorageError> {
-        Ok(Self {
-            index: args.string("index")?,
-        })
-    }
-}
-
-impl Arguments for TreeListArgs {
-    const FIELDS: &'static [&'static str] = &["parentNodeId", "paginationOpts"];
-    fn take(args: &mut Fields) -> Result<Self, StorageError> {
-        Ok(Self {
-            parent_node_id: args.optional_token("parentNodeId")?,
-            pagination_opts: MergeReadPagination::decode(args.required("paginationOpts")?)?,
-        })
-    }
-}
-
-/// The index a `locate` reads at: a nonnegative integer, spelled as the bigint's text.
-fn locate_index(args: serde_json::Value) -> Result<usize, StorageError> {
-    let args = decode_args::<LocateArgs>(args)?;
-    usize::try_from(capture_index(&args.index)?).map_err(|_| read_error("locate index is invalid"))
-}
-
 fn capture_index(value: &str) -> Result<u64, StorageError> {
     if value.is_empty()
         || (value.len() > 1 && value.starts_with('0'))
@@ -1019,73 +897,6 @@ mod tests {
         format!("{}:{counter}:{ordinal}", merge::bytes::hex(&actor))
     }
 
-    /// A read request names its address, method and arguments and nothing else, and each
-    /// method's arguments name only their own fields.
-    #[test]
-    fn a_read_request_reads_its_address_and_arguments_exactly() {
-        use serde_json::json;
-        let request =
-            |value: serde_json::Value| MergeMaterializedReadRequest::from_json(&value.to_string());
-        let token = json!({ "bytes": "AQID", "key": "k" });
-        let read = request(json!({ "address": { "kind": "text" }, "method": "value", "args": {} }))
-            .unwrap();
-        assert!(matches!(
-            read.address,
-            MergeReadAddress {
-                kind: ContainerKind::Text,
-                reference: None
-            }
-        ));
-        assert_eq!(read.method, "value");
-        let read = request(json!({
-            "address": { "kind": "map", "ref": { "id": token, "kind": "map" } },
-            "method": "list",
-            "args": { "paginationOpts": { "numItems": 3, "cursor": "c" } },
-        }))
-        .unwrap();
-        assert!(matches!(
-            &read.address.reference,
-            Some(MergeReadReference { id, kind: ContainerKind::Map }) if id.key == "k"
-        ));
-        let list = decode_args::<ListArgs>(read.args).unwrap();
-        assert_eq!(list.pagination_opts.num_items, 3);
-        assert_eq!(list.pagination_opts.cursor.as_deref(), Some("c"));
-        for refused in [
-            json!({ "address": { "kind": "text" }, "method": "value", "args": {}, "more": 1 }),
-            json!({ "address": { "kind": "text", "more": 1 }, "method": "value", "args": {} }),
-            json!({ "address": { "kind": "map", "ref": { "id": token, "kind": "map", "more": 1 } }, "method": "value", "args": {} }),
-            json!({ "address": { "kind": "text" }, "args": {} }),
-            json!({ "address": { "kind": "text" }, "method": "value" }),
-        ] {
-            assert!(request(refused.clone()).is_err(), "{refused}");
-        }
-        let tree = decode_args::<TreeListArgs>(json!({
-            "parentNodeId": token,
-            "paginationOpts": { "numItems": 2, "cursor": null },
-        }))
-        .unwrap();
-        assert_eq!(tree.parent_node_id.map(|id| id.key).as_deref(), Some("k"));
-        assert_eq!(tree.pagination_opts.num_items, 2);
-        assert!(tree.pagination_opts.cursor.is_none());
-        assert!(
-            decode_args::<TreeListArgs>(json!({ "paginationOpts": { "numItems": 2 } }))
-                .unwrap()
-                .parent_node_id
-                .is_none()
-        );
-        assert_eq!(
-            decode_args::<LocateArgs>(json!({ "index": "4" }))
-                .unwrap()
-                .index,
-            "4"
-        );
-        assert!(decode_args::<LocateArgs>(json!({ "index": "4", "more": 1 })).is_err());
-        assert!(
-            decode_args::<ListArgs>(json!({ "paginationOpts": { "numItems": 2, "more": 1 } }))
-                .is_err()
-        );
-    }
-
     /// A sequence lists past a page's 64 items a page at a time, in order, each page at most 64.
     #[test]
     fn a_sequence_lists_every_item_a_page_at_a_time() {
@@ -1125,31 +936,33 @@ mod tests {
             })
             .unwrap();
         let mut listed = Vec::new();
-        let mut cursor = serde_json::Value::Null;
+        let mut cursor = None;
         loop {
-            let request = MergeMaterializedReadRequest::from_json(
-                &serde_json::json!({
-                    "address": {"kind": "sequence", "ref": {"id": id, "kind": "sequence"}},
-                    "method": "list",
-                    "args": {"paginationOpts": {"numItems": 200, "cursor": cursor}},
-                })
-                .to_string(),
-            )
-            .unwrap();
-            let page: serde_json::Value =
-                serde_json::from_str(&reader.execute(request).unwrap().into_json()).unwrap();
-            let items = page["page"].as_array().unwrap();
-            assert!(items.len() <= MAX_PAGE_ITEMS);
-            listed.extend(items.iter().map(|item| item["value"]["value"].clone()));
-            if page["isDone"] == serde_json::json!(true) {
+            let pagination = MergeReadPagination {
+                num_items: 200,
+                cursor: cursor.take(),
+            };
+            let request = MergeRead {
+                kind: ContainerKind::Sequence,
+                reference: Some((id.clone(), ContainerKind::Sequence)),
+                method: MergeReadMethod::List(pagination),
+            };
+            let MergeReadAnswer::Sequence(page) = reader.execute(request).unwrap() else {
+                panic!("a sequence list answers a page");
+            };
+            assert!(page.page.len() <= MAX_PAGE_ITEMS);
+            listed.extend(page.page.into_iter().map(|item| item.value));
+            if page.is_done {
                 break;
             }
-            cursor = page["continueCursor"].clone();
+            cursor = Some(page.continue_cursor);
         }
         assert_eq!(
             listed,
             (0..70)
-                .map(|index: u16| serde_json::json!(index.to_string()))
+                .map(|index: u16| MergeValue::String {
+                    value: index.to_string()
+                })
                 .collect::<Vec<_>>()
         );
     }
@@ -1194,31 +1007,36 @@ mod tests {
             })
             .unwrap();
         let mut listed = Vec::new();
-        let mut cursor = serde_json::Value::Null;
+        let mut cursor = None;
         loop {
-            let request = MergeMaterializedReadRequest::from_json(
-                &serde_json::json!({
-                    "address": {"kind": "tree", "ref": {"id": id, "kind": "tree"}},
-                    "method": "list",
-                    "args": {"paginationOpts": {"numItems": 200, "cursor": cursor}},
-                })
-                .to_string(),
-            )
-            .unwrap();
-            let page: serde_json::Value =
-                serde_json::from_str(&reader.execute(request).unwrap().into_json()).unwrap();
-            let items = page["page"].as_array().unwrap();
-            assert!(items.len() <= MAX_PAGE_ITEMS);
-            listed.extend(items.iter().map(|item| item["value"]["value"].clone()));
-            if page["isDone"] == serde_json::json!(true) {
+            let pagination = MergeReadPagination {
+                num_items: 200,
+                cursor: cursor.take(),
+            };
+            let request = MergeRead {
+                kind: ContainerKind::Tree,
+                reference: Some((id.clone(), ContainerKind::Tree)),
+                method: MergeReadMethod::TreeList {
+                    parent: None,
+                    pagination,
+                },
+            };
+            let MergeReadAnswer::Tree(page) = reader.execute(request).unwrap() else {
+                panic!("a tree list answers a page");
+            };
+            assert!(page.page.len() <= MAX_PAGE_ITEMS);
+            listed.extend(page.page.into_iter().map(|item| item.value));
+            if page.is_done {
                 break;
             }
-            cursor = page["continueCursor"].clone();
+            cursor = Some(page.continue_cursor);
         }
         assert_eq!(
             listed,
             (0..70)
-                .map(|index: u16| serde_json::json!(index.to_string()))
+                .map(|index: u16| MergeValue::String {
+                    value: index.to_string()
+                })
                 .collect::<Vec<_>>()
         );
     }

@@ -37,7 +37,11 @@ const FIELD_DEPTH: usize = 16;
     Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
 )]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum InertReason {
+#[cfg_attr(
+    not(feature = "testkit"),
+    expect(unreachable_pub, reason = "named by the testkit's inert listing")
+)]
+pub enum InertReason {
     /// The reference names no container the table holds.
     UnknownReference,
     /// The reference names a container already on its own owner path.
@@ -52,6 +56,23 @@ pub(crate) enum InertReason {
     TreeCycle,
     /// The mark's named run skips a scalar its author held, so it applies nothing.
     InvalidTextMarkRange,
+}
+
+#[cfg(feature = "testkit")]
+impl InertReason {
+    /// The reason's name, as the TypeScript engine spells it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UnknownReference => "unknownReference",
+            Self::OwnershipCycle => "ownershipCycle",
+            Self::LimitExceeded => "limitExceeded",
+            Self::TargetNotLive => "targetNotLive",
+            Self::StructuralIdentityNotLive => "structuralIdentityNotLive",
+            Self::TreeCycle => "treeCycle",
+            Self::InvalidTextMarkRange => "invalidTextMarkRange",
+        }
+    }
 }
 
 /// One container reference a projection rendered as `null`, and why.

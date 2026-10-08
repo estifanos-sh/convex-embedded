@@ -333,7 +333,7 @@ fn container(store: &EmbeddedStore, row: &str, key: &str) -> Value {
         .materialized()
         .read(
             &FieldAt::new("issues", row, "doc"),
-            MergeMaterializedReadRequest::from_json(
+            storage::testkit::read_request(
                 &json!({"address": {"kind": "map"}, "method": "list",
                     "args": {"paginationOpts": {"numItems": 64, "cursor": null}}})
                 .to_string(),
@@ -341,7 +341,7 @@ fn container(store: &EmbeddedStore, row: &str, key: &str) -> Value {
             .unwrap(),
         )
         .unwrap();
-    let page: Value = serde_json::from_str(&result.into_json()).unwrap();
+    let page: Value = serde_json::from_str(&storage::testkit::read_json(&result)).unwrap();
     let entry = page["page"]
         .as_array()
         .unwrap()
@@ -363,7 +363,7 @@ fn tree_read(store: &EmbeddedStore, row: &str, tree: &Value, method: &str, args:
         .materialized()
         .read(
             &FieldAt::new("issues", row, "doc"),
-            MergeMaterializedReadRequest::from_json(
+            storage::testkit::read_request(
                 &json!({"address": {"kind": "tree", "ref": {"id": tree, "kind": "tree"}},
                         "method": method, "args": args})
                 .to_string(),
@@ -371,7 +371,7 @@ fn tree_read(store: &EmbeddedStore, row: &str, tree: &Value, method: &str, args:
             .unwrap(),
         )
         .unwrap();
-    serde_json::from_str(&result.into_json()).unwrap()
+    serde_json::from_str(&storage::testkit::read_json(&result)).unwrap()
 }
 
 /// Every operation of the document that renders nothing, with why.
@@ -384,7 +384,7 @@ fn inert(store: &EmbeddedStore, row: &str) -> Vec<Value> {
             .materialized()
             .read(
                 &FieldAt::new("issues", row, "doc"),
-                MergeMaterializedReadRequest::from_json(
+                storage::testkit::read_request(
                     &json!({"address": {"kind": "map"}, "method": "inert.list",
                             "args": {"paginationOpts": {"numItems": 64, "cursor": cursor}}})
                     .to_string(),
@@ -392,7 +392,7 @@ fn inert(store: &EmbeddedStore, row: &str) -> Vec<Value> {
                 .unwrap(),
             )
             .unwrap();
-        let page: Value = serde_json::from_str(&result.into_json()).unwrap();
+        let page: Value = serde_json::from_str(&storage::testkit::read_json(&result)).unwrap();
         entries.extend(page["page"].as_array().unwrap().iter().cloned());
         if page["isDone"] == true {
             return entries;
