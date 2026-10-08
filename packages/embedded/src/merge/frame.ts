@@ -51,9 +51,6 @@ export type PreludeRejection =
 
 export type Prelude = {
   readonly declaredBytes: number;
-  readonly groupIdHex: string;
-  readonly authorContextRootHex: string;
-  readonly fieldLineageHex: string;
   readonly operationCount: number;
 };
 
@@ -114,14 +111,7 @@ export function decodePrelude(bytes: Uint8Array, enclosingFrameBytes: number): P
   if (operationCount === 0) return rejected("emptyGroup");
   if (operationCount > MAX_OPERATIONS) return rejected("limitExceeded");
 
-  return {
-    status: "valid",
-    declaredBytes,
-    groupIdHex: hex(groupId),
-    authorContextRootHex: hex(bytes.subarray(ROOT_AT, LINEAGE_AT)),
-    fieldLineageHex: hex(bytes.subarray(LINEAGE_AT, COUNT_AT)),
-    operationCount,
-  };
+  return { status: "valid", declaredBytes, operationCount };
 }
 
 const u64 = (bytes: Uint8Array): bigint => {
@@ -521,14 +511,31 @@ export class Frame {
   readonly witness: Witness;
   readonly operations: readonly AuthoredOperation[];
   readonly group: Group;
+  /** Where the witness starts in `bytes`. */
+  readonly #witnessAt: number;
 
-  /** `bytes`, when given, are the canonical encoding of exactly this header and these operations. */
-  constructor(header: GroupHeader, operations: readonly AuthoredOperation[], bytes?: Uint8Array) {
+  /**
+   * `bytes`, when given, are the canonical encoding of exactly this header and these operations,
+   * with the witness from `witnessAt`.
+   */
+  constructor(
+    header: GroupHeader,
+    operations: readonly AuthoredOperation[],
+    bytes?: Uint8Array,
+    witnessAt?: number,
+  ) {
     if (operations.length === 0 || operations.length > MAX_OPERATIONS) refuse("limitExceeded");
     this.witness =
       header.witness ??
       (header.authorContext === undefined ? Witness.EMPTY : Witness.full(header.authorContext));
-    this.bytes = bytes ?? Frame.#encode(header, this.witness, operations);
+    if (bytes === undefined) {
+      const leaves = this.witness.encode();
+      this.bytes = Frame.#encode(header, leaves, operations);
+      this.#witnessAt = this.bytes.length - leaves.length;
+    } else {
+      this.bytes = bytes;
+      this.#witnessAt = witnessAt ?? bytes.length - this.witness.encode().length;
+    }
     this.groupId = header.groupId;
     this.actor = header.groupId.slice(0, ACTOR_BYTES);
     this.counter = u64(header.groupId.subarray(ACTOR_BYTES));
@@ -574,6 +581,7 @@ export class Frame {
     for (let ordinal = 0; ordinal < prelude.operationCount; ordinal += 1) {
       operations.push(decodeAuthored(reader));
     }
+    const witnessAt = bytes.length - reader.rest.length;
     const witness = Witness.decode(reader.rest);
     return new Frame(
       {
@@ -584,26 +592,29 @@ export class Frame {
       },
       operations,
       bytes,
+      witnessAt,
     );
   }
 
   /** The declared length is derived from finished bytes; the decoder checks it against the frame. */
   static #encode(
     header: GroupHeader,
-    witness: Witness,
+    leaves: Uint8Array,
     operations: readonly AuthoredOperation[],
   ): Uint8Array {
-    const body = concat(...operations.map(encodeAuthored));
-    const leaves = witness.encode();
+    const body = operations.map(encodeAuthored);
     return concat(
       encodePrelude({
-        declaredBytes: GROUP_PRELUDE_BYTES + body.length + leaves.length,
+        declaredBytes:
+          GROUP_PRELUDE_BYTES +
+          body.reduce((sum, operation) => sum + operation.length, 0) +
+          leaves.length,
         groupId: header.groupId,
         authorContextRoot: header.authorContextRoot,
         fieldLineage: header.lineage ?? UNSCOPED_LINEAGE,
         operationCount: operations.length,
       }),
-      body,
+      ...body,
       leaves,
     );
   }
@@ -614,7 +625,7 @@ export class Frame {
    * frames of one group may describe it against different bases and are still one group.
    */
   get identity(): Uint8Array {
-    return this.bytes.subarray(4, this.bytes.length - this.witness.encode().length);
+    return this.bytes.subarray(4, this.#witnessAt);
   }
 }
 
