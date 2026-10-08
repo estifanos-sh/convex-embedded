@@ -40,6 +40,23 @@ pub enum ContainerKind {
     Tree,
 }
 
+impl ContainerKind {
+    /// The kind its camel-case name spells.
+    #[must_use]
+    pub fn decode(name: &str) -> Option<Self> {
+        Some(match name {
+            "cell" => Self::Cell,
+            "count" => Self::Count,
+            "set" => Self::Set,
+            "map" => Self::Map,
+            "sequence" => Self::Sequence,
+            "text" => Self::Text,
+            "tree" => Self::Tree,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MarkBoundaryAffinity {

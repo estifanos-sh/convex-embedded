@@ -1,3 +1,4 @@
+use super::fields::Fields;
 #[cfg(feature = "testkit")]
 use super::project::InertReason;
 use super::{MergeField, MergeToken, ScopedCursor};
@@ -10,21 +11,20 @@ use merge::{
     token::{IdentityKind, IdentityTokenValue},
     ContainerId, OperationId, ScalarId,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 const MAX_PAGE_ITEMS: usize = 64;
 pub(crate) const MAX_PAGE_BYTES: usize = 262_144;
 const MAX_CURSOR_BYTES: usize = 256;
 const CURSOR_DOMAIN: &[u8] = b"convex-embedded/merge/materialized-read-cursor\0";
 
-#[derive(Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone)]
 pub(crate) enum MergeReadContainer {
     Root { kind: ContainerKind },
     Dynamic { id: MergeToken, kind: ContainerKind },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum MergeValue {
     Null,
@@ -38,13 +38,13 @@ pub(crate) enum MergeValue {
     Object { entries: Vec<MergeObjectEntry> },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct MergeObjectEntry {
     pub(crate) key: String,
     pub(crate) value: MergeValue,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeReadMapEntry {
     key: String,
@@ -52,7 +52,7 @@ pub(crate) struct MergeReadMapEntry {
     value: MergeValue,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeReadSequenceEntry {
     id: MergeToken,
@@ -60,7 +60,7 @@ pub(crate) struct MergeReadSequenceEntry {
     value: MergeValue,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeReadTreeEntry {
     id: MergeToken,
@@ -69,7 +69,7 @@ pub(crate) struct MergeReadTreeEntry {
     value: MergeValue,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeReadScalarId {
     #[serde(with = "super::author::token_bytes")]
@@ -79,14 +79,13 @@ pub(crate) struct MergeReadScalarId {
     pub(crate) scalar_offset: u16,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct MergeReadTextScalar {
     id: MergeReadScalarId,
     value: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub(crate) struct MergeReadPagination {
     pub(crate) num_items: usize,
     pub(crate) cursor: Option<String>,
@@ -111,24 +110,20 @@ pub(crate) struct MergeReadPage<T> {
     pub(crate) continue_cursor: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct MergeMaterializedReadRequest {
     address: MergeReadAddress,
     method: String,
     args: serde_json::Value,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug)]
 struct MergeReadAddress {
     kind: ContainerKind,
-    #[serde(rename = "ref")]
     reference: Option<MergeReadReference>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 struct MergeReadReference {
     id: MergeToken,
     kind: ContainerKind,
@@ -151,8 +146,32 @@ pub struct MergeMaterializedReadResult(String);
 
 impl MergeMaterializedReadRequest {
     pub fn from_json(value: &str) -> Result<Self, StorageError> {
-        serde_json::from_str(value)
-            .map_err(|error| read_error(format!("invalid read request: {error}")))
+        let value = serde_json::from_str(value)
+            .map_err(|error| read_error(format!("invalid read request: {error}")))?;
+        let mut request = Fields::open(value, &["address", "method", "args"], request_error)?;
+        let mut address = Fields::open(
+            request.required("address")?,
+            &["kind", "ref"],
+            request_error,
+        )?;
+        Ok(Self {
+            address: MergeReadAddress {
+                kind: address.kind("kind")?,
+                reference: address
+                    .optional("ref")
+                    .map(|reference| {
+                        let mut reference =
+                            Fields::open(reference, &["id", "kind"], request_error)?;
+                        Ok::<_, StorageError>(MergeReadReference {
+                            id: reference.token("id")?,
+                            kind: reference.kind("kind")?,
+                        })
+                    })
+                    .transpose()?,
+            },
+            method: request.string("method")?,
+            args: request.required("args")?,
+        })
     }
 
     fn into_parts(
@@ -899,74 +918,61 @@ fn integer_magnitude(digits: &str) -> Result<Vec<u8>, StorageError> {
 }
 
 fn decode_args<T: Arguments>(value: serde_json::Value) -> Result<T, StorageError> {
-    T::take(&mut Args::open(value, T::FIELDS)?)
+    T::take(&mut Fields::open(value, T::FIELDS, arguments_error)?)
 }
 
-/// A read's arguments, taken field by field from its JSON object, which names no other field.
-struct Args(serde_json::Map<String, serde_json::Value>);
+#[cold]
+#[inline(never)]
+fn request_error(message: &str) -> StorageError {
+    read_error(format!("invalid read request: {message}"))
+}
 
-impl Args {
-    fn open(value: serde_json::Value, fields: &[&str]) -> Result<Self, StorageError> {
-        let serde_json::Value::Object(map) = value else {
-            return Err(read_error("invalid read arguments: expected an object"));
-        };
-        if let Some(unknown) = map.keys().find(|key| !fields.contains(&key.as_str())) {
-            return Err(read_error(format!(
-                "invalid read arguments: unknown field `{unknown}`"
-            )));
-        }
-        Ok(Self(map))
-    }
+#[cold]
+#[inline(never)]
+fn arguments_error(message: &str) -> StorageError {
+    read_error(format!("invalid read arguments: {message}"))
+}
 
-    /// The field `name`, `None` when it is absent or null.
-    fn optional<T: for<'de> Deserialize<'de>>(
-        &mut self,
-        name: &str,
-    ) -> Result<Option<T>, StorageError> {
-        match self.0.remove(name) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(value) => serde_json::from_value(value)
-                .map(Some)
-                .map_err(|error| read_error(format!("invalid read arguments: {name}: {error}"))),
-        }
-    }
-
-    fn required<T: for<'de> Deserialize<'de>>(&mut self, name: &str) -> Result<T, StorageError> {
-        self.optional(name)?
-            .ok_or_else(|| read_error(format!("invalid read arguments: missing field `{name}`")))
+impl MergeReadPagination {
+    fn decode(value: serde_json::Value) -> Result<Self, StorageError> {
+        let mut fields = Fields::open(value, &["numItems", "cursor"], arguments_error)?;
+        Ok(Self {
+            num_items: fields.usize("numItems")?,
+            cursor: fields.optional_string("cursor")?,
+        })
     }
 }
 
 /// A read's arguments as one type: the fields it names and how it takes them.
 trait Arguments: Sized {
     const FIELDS: &'static [&'static str];
-    fn take(args: &mut Args) -> Result<Self, StorageError>;
+    fn take(args: &mut Fields) -> Result<Self, StorageError>;
 }
 
 impl Arguments for ListArgs {
     const FIELDS: &'static [&'static str] = &["paginationOpts"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
+    fn take(args: &mut Fields) -> Result<Self, StorageError> {
         Ok(Self {
-            pagination_opts: args.required("paginationOpts")?,
+            pagination_opts: MergeReadPagination::decode(args.required("paginationOpts")?)?,
         })
     }
 }
 
 impl Arguments for LocateArgs {
     const FIELDS: &'static [&'static str] = &["index"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
+    fn take(args: &mut Fields) -> Result<Self, StorageError> {
         Ok(Self {
-            index: args.required("index")?,
+            index: args.string("index")?,
         })
     }
 }
 
 impl Arguments for TreeListArgs {
     const FIELDS: &'static [&'static str] = &["parentNodeId", "paginationOpts"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
+    fn take(args: &mut Fields) -> Result<Self, StorageError> {
         Ok(Self {
-            parent_node_id: args.optional("parentNodeId")?,
-            pagination_opts: args.required("paginationOpts")?,
+            parent_node_id: args.optional_token("parentNodeId")?,
+            pagination_opts: MergeReadPagination::decode(args.required("paginationOpts")?)?,
         })
     }
 }
@@ -1024,6 +1030,73 @@ mod tests {
 
     fn operation_name(actor: [u8; 16], counter: u64, ordinal: u16) -> String {
         format!("{}:{counter}:{ordinal}", merge::bytes::hex(&actor))
+    }
+
+    /// A read request names its address, method and arguments and nothing else, and each
+    /// method's arguments name only their own fields.
+    #[test]
+    fn a_read_request_reads_its_address_and_arguments_exactly() {
+        use serde_json::json;
+        let request =
+            |value: serde_json::Value| MergeMaterializedReadRequest::from_json(&value.to_string());
+        let token = json!({ "bytes": "AQID", "key": "k" });
+        let read = request(json!({ "address": { "kind": "text" }, "method": "value", "args": {} }))
+            .unwrap();
+        assert!(matches!(
+            read.address,
+            MergeReadAddress {
+                kind: ContainerKind::Text,
+                reference: None
+            }
+        ));
+        assert_eq!(read.method, "value");
+        let read = request(json!({
+            "address": { "kind": "map", "ref": { "id": token, "kind": "map" } },
+            "method": "list",
+            "args": { "paginationOpts": { "numItems": 3, "cursor": "c" } },
+        }))
+        .unwrap();
+        assert!(matches!(
+            &read.address.reference,
+            Some(MergeReadReference { id, kind: ContainerKind::Map }) if id.key == "k"
+        ));
+        let list = decode_args::<ListArgs>(read.args).unwrap();
+        assert_eq!(list.pagination_opts.num_items, 3);
+        assert_eq!(list.pagination_opts.cursor.as_deref(), Some("c"));
+        for refused in [
+            json!({ "address": { "kind": "text" }, "method": "value", "args": {}, "more": 1 }),
+            json!({ "address": { "kind": "text", "more": 1 }, "method": "value", "args": {} }),
+            json!({ "address": { "kind": "map", "ref": { "id": token, "kind": "map", "more": 1 } }, "method": "value", "args": {} }),
+            json!({ "address": { "kind": "text" }, "args": {} }),
+            json!({ "address": { "kind": "text" }, "method": "value" }),
+        ] {
+            assert!(request(refused.clone()).is_err(), "{refused}");
+        }
+        let tree = decode_args::<TreeListArgs>(json!({
+            "parentNodeId": token,
+            "paginationOpts": { "numItems": 2, "cursor": null },
+        }))
+        .unwrap();
+        assert_eq!(tree.parent_node_id.map(|id| id.key).as_deref(), Some("k"));
+        assert_eq!(tree.pagination_opts.num_items, 2);
+        assert!(tree.pagination_opts.cursor.is_none());
+        assert!(
+            decode_args::<TreeListArgs>(json!({ "paginationOpts": { "numItems": 2 } }))
+                .unwrap()
+                .parent_node_id
+                .is_none()
+        );
+        assert_eq!(
+            decode_args::<LocateArgs>(json!({ "index": "4" }))
+                .unwrap()
+                .index,
+            "4"
+        );
+        assert!(decode_args::<LocateArgs>(json!({ "index": "4", "more": 1 })).is_err());
+        assert!(
+            decode_args::<ListArgs>(json!({ "paginationOpts": { "numItems": 2, "more": 1 } }))
+                .is_err()
+        );
     }
 
     /// A sequence lists past a page's 64 items a page at a time, in order, each page at most 64.

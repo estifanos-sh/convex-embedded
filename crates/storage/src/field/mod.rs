@@ -4,6 +4,7 @@ pub(crate) mod canonical;
 #[cfg(feature = "testkit")]
 pub(crate) mod corpus;
 mod cursor;
+mod fields;
 mod hydrate;
 mod limits;
 mod materialized;
