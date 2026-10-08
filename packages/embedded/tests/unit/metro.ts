@@ -214,6 +214,22 @@ describe("embedded Metro adapter", () => {
     });
   });
 
+  test("watches its generated modules when they lie outside the project", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await writeEmbeddedEntrypoint(convexDir);
+      await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
+      const projectRoot = path.join(root, "app");
+      const config = { projectRoot, watchFolders: [convexDir] };
+
+      const next = await withConvexEmbedded(config, { convexDir, root, schema: fixtureSchema });
+
+      expect(next.watchFolders).toEqual([
+        convexDir,
+        path.join(root, "node_modules", ".cache", "convex-embedded"),
+      ]);
+    });
+  });
+
   test("places a plain Convex module on the deployment and adds no config key", async () => {
     await withFixture(async ({ convexDir, root }) => {
       await writeEmbeddedEntrypoint(convexDir);

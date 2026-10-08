@@ -46,9 +46,11 @@ export const rename = replicated.mutation({
 A list or tree item carries the engine's identity as `_id`, as a Convex document carries its own:
 write an item without `_id` to add it, leave one out to remove it, and reorder the array to move.
 
-A write of a whole collaborative value replaces what concurrent writers did unless the writer's
-view includes it, so a long-lived editor must apply remote changes before it writes, or write only
-its own edit since the value it last applied.
+The diff is taken against the field as the mutation finds it, not against what the caller last
+saw. A change the device has not received yet is never overwritten: it merges. But a long-lived
+editor that writes back its whole value from an older view removes what other writers added since
+it last applied, so it applies remote changes before it writes, or writes only its own edit since
+the value it last applied.
 
 Large documents are normalized the Convex way: keep each block in a row of its own with its own
 rich text, keep the order in an `e.list(v.id("blocks"))`, and read the blocks with an ordinary

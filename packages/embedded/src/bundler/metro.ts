@@ -42,6 +42,7 @@ type MetroResolveRequest = (
 // resolver it may already carry is only known to be a function here.
 interface MetroConfigShape {
   projectRoot?: string;
+  watchFolders?: readonly string[];
   resolver?: { resolveRequest?: unknown; [key: string]: unknown };
 }
 
@@ -166,14 +167,23 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
     new Project({ ...options, analysis: options.schema.analysis, root }),
   );
   await bundle.generated.write();
-  const metro = await Metro.open(
-    bundle,
-    path.join(root, "node_modules", ".cache", "convex-embedded"),
-    installedResolver(config.resolver?.resolveRequest),
-  );
+  const cache = path.join(root, "node_modules", ".cache", "convex-embedded");
+  const metro = await Metro.open(bundle, cache, installedResolver(config.resolver?.resolveRequest));
   const resolveRequest: MetroResolveRequest = (context, moduleName, platform) =>
     metro.resolve(context, moduleName, platform);
-  return { ...config, resolver: { ...config.resolver, resolveRequest } };
+  // Metro resolves only files under its project root and watch folders.
+  const watched = [config.projectRoot ?? process.cwd(), ...(config.watchFolders ?? [])].some(
+    (folder) => within(path.resolve(folder), cache),
+  );
+  return {
+    ...config,
+    ...(watched ? {} : { watchFolders: [...(config.watchFolders ?? []), cache] }),
+    resolver: { ...config.resolver, resolveRequest },
+  };
+}
+
+function within(folder: string, file: string): boolean {
+  return file.startsWith(`${folder}${path.sep}`);
 }
 
 /** A resolver Metro already carries, typed by the contract every Metro resolver honors. */

@@ -284,16 +284,16 @@ with `ctx.db.insert`, `ctx.db.patch` or `ctx.db.replace`. Its kind decides how t
 merge: the engine diffs what the mutation writes against the field as the mutation read it, and
 merges that change with every concurrent one.
 
-| Kind                      | Value                                         | A write merges as                          |
-| ------------------------- | --------------------------------------------- | ------------------------------------------ |
-| `e.text()`                | a string                                      | character inserts and removals             |
-| `e.text({ marks: true })` | `{ text, marks: { from, to, key, value }[] }` | characters, then marks                     |
-| `e.count()`               | a number                                      | the difference added                       |
-| `e.set(member)`           | an array of members                           | members added and removed                  |
-| `e.doc(projection)`       | an object                                     | key by key; nested kinds merge as theirs   |
-| `e.list(item)` in a doc   | items with `_id`, or plain values             | inserts, removals and moves                |
-| `e.tree(node)` in a doc   | nodes with `_id` and `children`               | inserts, removals, moves and new parents   |
-| `e.cell(value)` in a doc  | any value                                     | replaced whole; concurrent writes conflict |
+| Kind                      | Value                                         | A write merges as                                 |
+| ------------------------- | --------------------------------------------- | ------------------------------------------------- |
+| `e.text()`                | a string                                      | character inserts and removals                    |
+| `e.text({ marks: true })` | `{ text, marks: { from, to, key, value }[] }` | characters, then marks                            |
+| `e.count()`               | a number                                      | the difference added                              |
+| `e.set(member)`           | an array of members                           | members added and removed                         |
+| `e.doc(projection)`       | an object                                     | key by key; nested kinds merge as theirs          |
+| `e.list(item)` in a doc   | items with `_id`, or plain values             | inserts, removals and moves                       |
+| `e.tree(node)` in a doc   | nodes with `_id` and `children`               | inserts, removals, moves and new parents          |
+| `e.cell(value)` in a doc  | any value                                     | replaced whole; concurrent writes converge on one |
 
 <!-- sample: demos/quickstart/convex/notes.ts -->
 
@@ -367,6 +367,16 @@ insecure context, blocked site data or a private window; the store then runs in 
 `online` (with `sync: "queued"` or `"idle"`), `blocked`, `error` or `closed`; `failed`, `blocked`
 and `error` carry an `error` with its `code`.
 
+Reads are deterministic. While replication is online, a query or watch answers once the
+deployment's copy of what it reads has landed on the device, and is loading (`undefined`, as
+Convex's `useQuery`) until then; offline it answers from the local store, which is then the
+device's whole truth. A paginated query shows its pages whole, in order, up to the first still
+loading. A collaborative field the device holds only as a manifest (no query it holds has read
+it) loads while online and is refused `EMBEDDED_FIELD_PENDING` offline, never read as empty.
+The local store and the calls it serves end by an event, never because time passed: a store slow
+by any amount is waited for. Only a call to the deployment has a timeout, and it answers
+`EMBEDDED_HOSTED_INDETERMINATE` (a write) or `EMBEDDED_OFFLINE` (a read).
+
 `reset()` deletes everything this device holds that the deployment may not: unsynced writes,
 local tables, revisions only this device keeps, and files not yet uploaded. Use it when `open`
 fails `EMBEDDED_STORE_INCOMPATIBLE` (a store an incompatible version wrote); it works at any time,
@@ -401,7 +411,8 @@ import { revisions } from "./embedded";
 export const { create, get, list, restore, remove } = revisions("notes");
 ```
 
-`create({ id })` keeps the row's values as they stand, collaborative ones included (a savepoint).
+`create({ id })` keeps the row's values as they stand, collaborative ones included (a savepoint,
+by value: an empty or never-written field is kept as its empty value).
 `list({ where: { id }, paginationOpts })` and `get({ id, revId })` read what is kept, including
 every write the deployment refused (its `origin` is `rejected`). `restore({ id, revId })` patches a
 revision's values back over the row as an ordinary replicated mutation, so a collaborative field
@@ -477,16 +488,18 @@ export async function write(note: Id<"notes">, body: string): Promise<void> {
 }
 ```
 
-| Code                                                    | Means                                                                                                |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `EMBEDDED_INVALID_ARGUMENT`                             | the call passed input the API does not accept; a refused token's `refusal` (a `TokenCode`) names why |
-| `EMBEDDED_INADMISSIBLE`                                 | a collaborative write broke a limit or merge law; `refusal` (an `AdmissionCode`) names it            |
-| `EMBEDDED_REJECTED`                                     | a synced write the deployment did not apply; a same-id retry answers the same code                   |
-| `EMBEDDED_OFFLINE`, `EMBEDDED_HOSTED_INDETERMINATE`     | a hosted call could not run, or its outcome is unknown                                               |
-| `EMBEDDED_STORE_INCOMPATIBLE`                           | an incompatible version wrote the store; `reset()` it                                                |
-| `EMBEDDED_COMMIT_INDETERMINATE`, `EMBEDDED_STORE_ENDED` | durable storage failed; the store reopens and the call can be retried                                |
-| `EMBEDDED_DEFINITION`                                   | a schema or function definition the runtime cannot use                                               |
-| `EMBEDDED_INVARIANT`                                    | a bug in Embedded, to report                                                                         |
+| Code                                                | Means                                                                                                |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `EMBEDDED_INVALID_ARGUMENT`                         | the call passed input the API does not accept; a refused token's `refusal` (a `TokenCode`) names why |
+| `EMBEDDED_INADMISSIBLE`                             | a collaborative write broke a limit or merge law; `refusal` (an `AdmissionCode`) names it            |
+| `EMBEDDED_FIELD_PENDING`                            | a collaborative field not yet on the device, read offline or written; it works once a query loads it |
+| `EMBEDDED_REJECTED`                                 | a synced write the deployment did not apply; a same-id retry answers the same code                   |
+| `EMBEDDED_OFFLINE`, `EMBEDDED_HOSTED_INDETERMINATE` | a hosted call could not run, or its outcome is unknown                                               |
+| `EMBEDDED_STORE_INCOMPATIBLE`                       | an incompatible version wrote the store; `reset()` it                                                |
+| `EMBEDDED_COMMIT_INDETERMINATE`                     | a durable sync failed; the commit may or may not have landed, and the reopened store decides         |
+| `EMBEDDED_STORE_ENDED`                              | the call reached a store that had ended and did nothing; issue it again once the store has reopened  |
+| `EMBEDDED_DEFINITION`                               | a schema or function definition the runtime cannot use                                               |
+| `EMBEDDED_INVARIANT`                                | a bug in Embedded, to report                                                                         |
 
 A write past a limit is refused whole and writes nothing: one text insertion or removal covers at
 most 65,536 characters, one mutation's write of one field at most 256 changes, and a field value or
