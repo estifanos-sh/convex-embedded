@@ -5,7 +5,8 @@
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::frame::take;
+use crate::frame::{length, take};
+use crate::range::Layer;
 use crate::{Batch, Engine, Error, File, Next, Order, PoolIo, Wake};
 
 #[link(wasm_import_module = "env")]
@@ -226,10 +227,7 @@ pub(crate) unsafe extern "C" fn lsm_read(pointer: *const u8, length: usize) -> i
     let key = unsafe { bytes(pointer, length) };
     let mut absent = false;
     let answered = with(|engine, result| {
-        match engine.read(key)? {
-            Some(value) => result.extend_from_slice(&value),
-            None => absent = true,
-        }
+        absent = !engine.read_with(key, &mut |value| result.extend_from_slice(value))?;
         Ok(())
     });
     if answered == 0 && absent {
@@ -266,13 +264,19 @@ pub(crate) unsafe extern "C" fn lsm_scan(
         } else {
             Order::Desc
         };
-        for (key, value) in engine.scan(Bound::Included(lower), upper, order, limit as usize)? {
-            result.extend_from_slice(&crate::frame::length(key.len()).to_le_bytes());
-            result.extend_from_slice(&key);
-            result.extend_from_slice(&crate::frame::length(value.len()).to_le_bytes());
-            result.extend_from_slice(&value);
-        }
-        Ok(())
+        engine.visit_over(
+            &Layer::default(),
+            Bound::Included(lower),
+            upper,
+            order,
+            limit as usize,
+            &mut |key, value| {
+                result.extend_from_slice(&length(key.len()).to_le_bytes());
+                result.extend_from_slice(key);
+                result.extend_from_slice(&length(value.len()).to_le_bytes());
+                result.extend_from_slice(value);
+            },
+        )
     })
 }
 
