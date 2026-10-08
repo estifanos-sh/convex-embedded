@@ -14,16 +14,16 @@
 
 use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(feature = "testkit")]
+use std::sync::OnceLock;
 
 #[cfg(feature = "testkit")]
 use serde_json::{Map, Value};
 
-use crate::token::PositionAffinity;
-
 #[cfg(feature = "testkit")]
-use super::Discard;
-use super::{MaterializedTreeEntry, OpRef, Operation, Priority, TreeRead};
+use super::{Discard, TreeRead};
+use super::{MaterializedTreeEntry, OpRef, Operation, Priority};
 
 #[path = "tree_cycle.rs"]
 mod cycle;
@@ -45,8 +45,8 @@ use membership::{Membership, Parent, Placed, Siblings};
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct TreeState {
     pub operations: imbl::OrdMap<Priority, OpRef>,
-    /// The rendered entries, derived once per state: a page of one parent's children is asked
-    /// for per block a reader opens, and each answer is the same walk until the next operation.
+    /// The whole tree derived from scratch, the oracle the incremental membership is held to.
+    #[cfg(feature = "testkit")]
     rendered: OnceLock<Arc<TreeRead>>,
     pub membership: Membership,
     /// Placements and nodes a read walked, so cost gates count work rather than time.
@@ -61,6 +61,7 @@ struct Topology<'a> {
     pub roots: Vec<&'a str>,
     pub children: HashMap<&'a str, Vec<&'a str>>,
     pub inserts: HashMap<&'a str, &'a OpRef>,
+    #[cfg(feature = "testkit")]
     pub placements: HashMap<&'a str, &'a OpRef>,
 }
 
@@ -73,7 +74,10 @@ impl TreeState {
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn add(&mut self, op: &OpRef) {
         self.operations.insert(op.priority(), op.clone());
-        self.rendered = OnceLock::new();
+        #[cfg(feature = "testkit")]
+        {
+            self.rendered = OnceLock::new();
+        }
         self.membership.add(op);
     }
 
@@ -165,14 +169,6 @@ impl TreeState {
         Value::Object(observed)
     }
 
-    pub(super) fn entries(&self) -> Vec<MaterializedTreeEntry> {
-        let entries = self.read().entries.clone();
-        #[cfg(any(test, feature = "testkit"))]
-        self.work
-            .fetch_add(entries.len(), std::sync::atomic::Ordering::Relaxed);
-        entries
-    }
-
     /// Every tree operation that holds no place: a move of a node retracted or never introduced,
     /// and a placement the cycle law refused, read off membership.
     #[cfg(feature = "testkit")]
@@ -224,15 +220,15 @@ impl TreeState {
         TreeView { state: self }
     }
 
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    pub(super) fn read(&self) -> &TreeRead {
+    #[cfg(feature = "testkit")]
+    pub fn read(&self) -> &TreeRead {
         self.rendered
             .get_or_init(|| Arc::new(self.derive_read()))
             .as_ref()
     }
 
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    fn derive_read(&self) -> TreeRead {
+    #[cfg(feature = "testkit")]
+    pub fn derive_read(&self) -> TreeRead {
         let mut visits = 0;
         let topology = self.topology_counted(&mut visits);
         #[cfg(any(test, feature = "testkit"))]
@@ -276,15 +272,6 @@ impl TreeState {
             });
         }
         TreeRead::new(entries)
-    }
-
-    pub(super) fn position_index(
-        &self,
-        parent: Option<&str>,
-        anchor: &str,
-        affinity: PositionAffinity,
-    ) -> Option<usize> {
-        self.view().position(parent, anchor, affinity)
     }
 
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
@@ -384,16 +371,15 @@ impl TreeState {
         fallback.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
         roots.extend(fallback);
 
-        let placements = nodes
-            .iter()
-            .filter_map(|node| selected(node).map(|placement| (*node, placement)))
-            .collect();
-
         Topology {
             roots,
             children,
             inserts,
-            placements,
+            #[cfg(feature = "testkit")]
+            placements: nodes
+                .iter()
+                .filter_map(|node| selected(node).map(|placement| (*node, placement)))
+                .collect(),
         }
     }
 }

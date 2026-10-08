@@ -31,7 +31,7 @@ fn counted(run: impl FnOnce()) -> usize {
 fn one_run_inserted_whole_is_one_stretch_of_the_order() {
     let run = |count: usize| -> Vec<RawScalar> {
         (0..count)
-            .map(|at| merge::raw_scalar_at(&operation(7), at).expect("scalar offset fits"))
+            .map(|at| crate::author::scalar_at(&operation(7), at))
             .collect()
     };
     let visits: Vec<usize> = [6_000, 60_000]
@@ -58,7 +58,7 @@ fn one_run_inserted_whole_is_one_stretch_of_the_order() {
 #[test]
 fn an_insertion_longer_than_a_splice_keeps_its_order() {
     let keys: Vec<RawScalar> = (0..200)
-        .map(|at| merge::raw_scalar_at(&operation(at), 5).expect("scalar offset fits"))
+        .map(|at| crate::author::scalar_at(&operation(at), 5))
         .collect();
     for (rank, key) in keys.iter().enumerate().skip(1) {
         let mut text = held_text(&keys);

@@ -45,11 +45,10 @@ fn operation(index: usize) -> RawPosition {
 fn scalars(count: usize) -> Vec<RawScalar> {
     (0..count)
         .map(|at| {
-            merge::raw_scalar_at(
+            crate::author::scalar_at(
                 &operation(at / SCALARS_PER_OPERATION),
                 at % SCALARS_PER_OPERATION,
             )
-            .expect("scalar offset fits")
         })
         .collect()
 }
@@ -99,8 +98,7 @@ fn text_visits(count: usize) -> Visits {
     let text = held_text(&held);
     let middle = scalar(&held[count / 2]);
     let anchored_insert = counted(|| {
-        author(&text)
-            .text_insert(None, Some(&middle), "z")
+        crate::author::text(&mut author(&text), None, Some(&middle), "z")
             .expect("insert after a middle scalar");
     });
     let pasted: Vec<ScalarId> = held[count / 2..count / 2 + 512]
@@ -269,7 +267,7 @@ fn append_visits(chunks: usize) -> usize {
     let mut spent = 0;
     for chunk in 0..chunks {
         let written: Vec<RawScalar> = (0..CHUNK)
-            .map(|at| merge::raw_scalar_at(&operation(chunk), at).expect("scalar offset fits"))
+            .map(|at| crate::author::scalar_at(&operation(chunk), at))
             .collect();
         spent = counted(|| text.insert(last.as_ref(), written.iter().copied()));
         last = written.last().copied();

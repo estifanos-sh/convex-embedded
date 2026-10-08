@@ -30,8 +30,8 @@ mod wire;
 pub mod witness;
 
 pub use author::{
-    item_id, raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSource,
-    AuthoredGroup, GroupPosition, RawPosition, RawScalar, TextInsertion,
+    item_id, raw_position, Author, AuthorSource, AuthoredGroup, GroupPosition, RawPosition,
+    RawScalar, TextInsertion,
 };
 pub use author_history::AuthorHistory;
 pub use author_sequence::AuthorSequence;
@@ -43,7 +43,7 @@ pub use identity::{
 };
 
 pub use encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader, Prelude};
-pub use engine::{Engine, EngineError, Refusal};
+pub use engine::{Engine, Refusal};
 pub use update::Update;
 pub use wire::{canonical_bytes, decode_group, WireError};
 

@@ -82,7 +82,6 @@ fn engine() -> Engine {
         id: String::new(),
         kind: ContainerKind::Map,
     }])
-    .expect("engine")
 }
 
 /// Delivers `order`, restarting after `restart` deliveries: what was placed replays as held
@@ -98,13 +97,13 @@ fn delivered(
         if step == restart {
             engine = self::engine();
             for each in &placed {
-                engine.deliver_trusted(&groups[*each]).expect("replays");
+                engine.deliver_trusted(&groups[*each]);
             }
             for each in order[..step].iter().filter(|each| !placed.contains(each)) {
-                engine.deliver(&groups[*each]).expect("arrives again");
+                engine.deliver(&groups[*each]);
             }
         }
-        engine.deliver(&groups[*index]).expect("delivers");
+        engine.deliver(&groups[*index]);
         for (each, group) in groups.iter().enumerate() {
             if engine.applied(&group.id) && !placed.contains(&each) {
                 placed.push(each);

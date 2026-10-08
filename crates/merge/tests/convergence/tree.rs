@@ -18,10 +18,9 @@ fn delivered(groups: &[Group], order: &[usize]) -> (serde_json::Value, Vec<Strin
     let mut engine = Engine::new(&[Container {
         id: String::new(),
         kind: ContainerKind::Tree,
-    }])
-    .expect("an empty field");
+    }]);
     for index in order {
-        engine.deliver(&groups[*index]).expect("a group delivers");
+        engine.deliver(&groups[*index]);
     }
     let verdicts = groups
         .iter()
@@ -127,10 +126,9 @@ fn a_dormant_tree_and_what_its_nodes_publish_render_again_together() {
             let mut engine = Engine::new(&[Container {
                 id: String::new(),
                 kind: ContainerKind::Map,
-            }])
-            .expect("an empty field");
+            }]);
             for index in order {
-                engine.deliver(&groups[*index]).expect("a group delivers");
+                engine.deliver(&groups[*index]);
             }
             let value = serde_json::json!({ "value": engine.observe() });
             match observed.iter().find(|(length, _)| *length == order.len()) {

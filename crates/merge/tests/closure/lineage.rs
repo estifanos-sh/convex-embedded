@@ -34,7 +34,6 @@ fn engine() -> Engine {
         id: String::new(),
         kind: ContainerKind::Map,
     }])
-    .expect("engine")
     .scoped(FIELD)
 }
 
@@ -42,13 +41,13 @@ fn engine() -> Engine {
 fn a_root_digested_for_another_field_is_a_context_mismatch() {
     let foreign = decode_group(&frame(OTHER)).expect("decodes");
     let mut engine = engine();
-    engine.deliver(&foreign).expect("judged");
+    engine.deliver(&foreign);
     assert!(!engine.applied(&foreign.id));
     assert_eq!(engine.refusal(&foreign.id), Some(Refusal::ContextMismatch));
 
     let own = decode_group(&frame(FIELD)).expect("decodes");
     let mut engine = self::engine();
-    engine.deliver(&own).expect("judged");
+    engine.deliver(&own);
     assert!(engine.applied(&own.id));
 }
 

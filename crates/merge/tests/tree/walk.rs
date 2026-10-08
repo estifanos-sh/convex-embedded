@@ -60,16 +60,13 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
         let mut engine = Engine::new(&[Container {
             id: String::new(),
             kind: ContainerKind::Tree,
-        }])
-        .unwrap();
+        }]);
         for frame in History::new(ContainerKind::Tree)
             .author(&steps)
             .into_iter()
             .flatten()
         {
-            engine
-                .deliver(&merge::decode_group(&frame).unwrap())
-                .unwrap();
+            engine.deliver(&merge::decode_group(&frame).unwrap());
             for state in engine.tree_states() {
                 let topology = state.topology();
                 let read = state.read();

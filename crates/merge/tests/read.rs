@@ -8,8 +8,6 @@ mod history;
 #[path = "support/sequence.rs"]
 mod sequence;
 
-#[path = "read/materialized.rs"]
-mod materialized;
 #[path = "read/order.rs"]
 mod order;
 #[path = "read/point.rs"]

@@ -73,12 +73,16 @@ struct Tree {
 fn tree() -> Tree {
     let mut author = author();
     let tree = published(&mut author, ContainerKind::Tree, "tree");
-    let first = author
-        .tree_insert(Some(&tree), None, None, string("first"))
-        .expect("first");
-    let second = author
-        .tree_insert(Some(&tree), None, Some(&first), string("second"))
-        .expect("second");
+    let first =
+        crate::author::node(&mut author, Some(&tree), None, None, string("first")).expect("first");
+    let second = crate::author::node(
+        &mut author,
+        Some(&tree),
+        None,
+        Some(&first),
+        string("second"),
+    )
+    .expect("second");
     Tree {
         author,
         container: tree,
@@ -134,12 +138,22 @@ fn a_node_may_not_move_under_a_descendant_its_author_placed() {
         first,
         second,
     } = tree();
-    let child = author
-        .tree_insert(Some(&tree), Some(&first), None, string("child"))
-        .expect("child");
-    let grandchild = author
-        .tree_insert(Some(&tree), Some(&child), None, string("grandchild"))
-        .expect("grandchild");
+    let child = crate::author::node(
+        &mut author,
+        Some(&tree),
+        Some(&first),
+        None,
+        string("child"),
+    )
+    .expect("child");
+    let grandchild = crate::author::node(
+        &mut author,
+        Some(&tree),
+        Some(&child),
+        None,
+        string("grandchild"),
+    )
+    .expect("grandchild");
     for parent in [&child, &grandchild] {
         let under = author
             .position_end(Some(&tree), Some(parent), PositionKind::Tree)
@@ -195,9 +209,14 @@ fn a_tree_position_under_a_held_node_anchors_on_its_children() {
         first,
         ..
     } = tree();
-    let child = author
-        .tree_insert(Some(&tree), Some(&first), None, string("child"))
-        .expect("child");
+    let child = crate::author::node(
+        &mut author,
+        Some(&tree),
+        Some(&first),
+        None,
+        string("child"),
+    )
+    .expect("child");
     assert!(author
         .position_relative_id(
             Some(&tree),

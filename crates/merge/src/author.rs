@@ -382,7 +382,7 @@ impl Author {
         })
     }
 
-    pub fn tree_insert(
+    pub(crate) fn tree_insert(
         &mut self,
         container: Option<&ContainerId>,
         parent: Option<&NodeId>,
@@ -516,7 +516,7 @@ impl Author {
         })
     }
 
-    pub fn text_insert(
+    pub(crate) fn text_insert(
         &mut self,
         container: Option<&ContainerId>,
         after: Option<&ScalarId>,
@@ -1067,7 +1067,7 @@ pub fn raw_position(value: &str) -> Option<RawPosition> {
 
 /// The raw scalar identity `operation/offset` names in text form, if well formed.
 #[must_use]
-pub fn raw_scalar(value: &str) -> Option<RawScalar> {
+pub(crate) fn raw_scalar(value: &str) -> Option<RawScalar> {
     let (operation, offset) = value.split_once('/')?;
     let offset = offset.parse::<u16>().ok()?;
     let raw = raw_scalar_at(&parse_operation_text(operation).ok()?, usize::from(offset))?;
@@ -1076,7 +1076,7 @@ pub fn raw_scalar(value: &str) -> Option<RawScalar> {
 
 /// The raw scalar `offset` scalars into the text `operation` inserted, if the offset fits.
 #[must_use]
-pub fn raw_scalar_at(operation: &RawPosition, offset: usize) -> Option<RawScalar> {
+pub(crate) fn raw_scalar_at(operation: &RawPosition, offset: usize) -> Option<RawScalar> {
     let offset = u16::try_from(offset).ok()?;
     let mut raw = [0; 28];
     raw[..26].copy_from_slice(operation);
@@ -1086,7 +1086,7 @@ pub fn raw_scalar_at(operation: &RawPosition, offset: usize) -> Option<RawScalar
 
 /// The text form of a raw scalar, `operation/offset`.
 #[must_use]
-pub fn scalar_text(raw: &RawScalar) -> Option<String> {
+pub(crate) fn scalar_text(raw: &RawScalar) -> Option<String> {
     let operation = OperationId::decode(&raw[..26]).ok()?;
     let offset = u16::from_be_bytes([raw[26], raw[27]]);
     Some(format!("{}/{offset}", operation_text(&operation)))

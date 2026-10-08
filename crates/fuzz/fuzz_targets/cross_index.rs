@@ -32,10 +32,9 @@ fn restore(published: &Published) -> Option<merge::Engine> {
         .collect::<Option<_>>()?;
     let first = groups.first()?;
     let mut engine = merge::Engine::new(&ROOT)
-        .ok()?
         .scoped(first.lineage);
     for group in &groups {
-        engine.deliver_trusted(group).ok()?;
+        engine.deliver_trusted(group);
     }
     (engine.context_root() == published.root).then_some(engine)
 }
@@ -58,13 +57,11 @@ fuzz_target!(|data: &[u8]| {
     let Some((_, first)) = groups.first() else {
         return;
     };
-    let Ok(canonical) = merge::Engine::new(&ROOT) else {
-        return;
-    };
-    let mut canonical = canonical.scoped(first.lineage);
+    let mut canonical = merge::Engine::new(&ROOT).scoped(first.lineage);
     let mut admitted = Vec::new();
     for (frame, group) in &groups {
-        if canonical.deliver(group).is_ok() && canonical.applied(&group.id) {
+        canonical.deliver(group);
+        if canonical.applied(&group.id) {
             admitted.push(*frame);
         }
     }
@@ -72,11 +69,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let mut canonical = merge::Engine::new(&ROOT)
-        .expect("engine")
         .scoped(first.lineage);
     for frame in &admitted {
         let group = merge::decode_group(frame).expect("admitted frame decodes");
-        canonical.deliver(&group).expect("admitted frame delivers");
+        canonical.deliver(&group);
     }
     let bytes = Checkpoint::new(admitted).encode();
     let mut published = Published {

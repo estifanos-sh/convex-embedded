@@ -21,7 +21,6 @@ fn field(kind: ContainerKind) -> Engine {
         id: String::new(),
         kind,
     }])
-    .expect("engine opens")
 }
 
 /// A transport may hand the same group over twice. Counting it twice would be a silent
@@ -32,8 +31,8 @@ fn redelivering_a_group_changes_nothing() {
         author.count_add(None, "5").expect("add");
     });
     let mut engine = field(ContainerKind::Count);
-    engine.deliver(&group).expect("first delivery");
-    engine.deliver(&group).expect("second delivery");
+    engine.deliver(&group);
+    engine.deliver(&group);
     assert_eq!(
         engine.observe(),
         json!({ "": { "kind": "count", "value": "5" } })
@@ -53,7 +52,7 @@ fn an_untouched_root_still_reads_as_its_empty_value() {
             kind: ContainerKind::Set,
         },
     ];
-    let engine = Engine::new(&containers).expect("engine opens");
+    let engine = Engine::new(&containers);
     assert_eq!(
         engine.observe(),
         json!({
@@ -85,13 +84,13 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
     let first = assign("first");
     let second = assign("second");
     let mut engine = field(ContainerKind::Cell);
-    engine.deliver(&second).expect("held");
+    engine.deliver(&second);
     assert_eq!(
         engine.observe(),
         json!({ "": { "kind": "cell", "assigned": false } }),
         "a group whose dependency is absent contributes nothing"
     );
-    engine.deliver(&first).expect("released");
+    engine.deliver(&first);
     assert_eq!(
         engine.observe(),
         json!({
@@ -229,7 +228,7 @@ fn activation_agrees_with_the_rendered_tree_at_every_prefix_of_a_drawn_history()
         let groups = history::groups(&tc, ContainerKind::Tree);
         let mut engine = field(ContainerKind::Tree);
         for (at, group) in groups.iter().enumerate() {
-            engine.deliver(group).expect("a group delivers");
+            engine.deliver(group);
             let rendered = rendered_nodes(&engine);
             for (node, container) in published(&groups[..=at]) {
                 let shown = rendered.contains(&node);

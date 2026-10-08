@@ -26,7 +26,6 @@ fn a_history_authored_for_one_field_is_refused_by_another() {
                 id: String::new(),
                 kind: root,
             }])
-            .expect("an empty field")
             .scoped(lineage)
         };
         let empty = field(other).observe();
@@ -38,8 +37,8 @@ fn a_history_authored_for_one_field_is_refused_by_another() {
                 group.lineage, own,
                 "a frame names the field it was authored for"
             );
-            home.deliver(&group).expect("a group delivers");
-            away.deliver(&group).expect("a group delivers");
+            home.deliver(&group);
+            away.deliver(&group);
             assert_eq!(home.refusal(&group.id), None, "its own field refused it");
             assert_eq!(away.refusal(&group.id), Some(Refusal::ForeignField));
         }

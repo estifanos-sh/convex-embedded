@@ -21,16 +21,11 @@ fuzz_target!(|data: &[u8]| {
         id: String::new(),
         kind: ContainerKind::Map,
     }];
-    let (Ok(left), Ok(right)) = (
-        merge::Engine::new(&root),
-        merge::Engine::new(&root),
-    ) else {
-        return;
-    };
-    let (mut left, mut right) = (left.scoped(first.lineage), right.scoped(first.lineage));
+    let mut left = merge::Engine::new(&root).scoped(first.lineage);
+    let mut right = left.clone();
     for group in &groups {
-        let _ = left.deliver(group);
-        let _ = right.deliver(group);
+        left.deliver(group);
+        right.deliver(group);
         assert_eq!(left.refusal(&group.id), right.refusal(&group.id));
     }
     assert_eq!(left.observe(), right.observe());

@@ -9,10 +9,9 @@ use std::hint::black_box;
 
 use hegel::{generators as gs, tuples, Hegel, TestCase};
 use merge::decode_group;
-use merge::engine::{Engine, MaterializedPositionAnchor, Work};
+use merge::engine::{Engine, Work};
 use merge::protocol::ContainerKind;
 use merge::testkit::{Region, RegionStep, Regions, REGION_BASE};
-use merge::token::{PositionAffinity, PositionKind};
 
 use testkit::{Dimension, Scaling, Shape, Work as Counted};
 
@@ -33,9 +32,7 @@ impl Document {
         let regions = Regions::written(ContainerKind::Text, LINEAGE, rounds, steps);
         let mut engine = Regions::engine(ContainerKind::Text, LINEAGE);
         for frame in regions.frames() {
-            engine
-                .deliver(&decode_group(frame).expect("a written frame decodes"))
-                .expect("a written group delivers");
+            engine.deliver(&decode_group(frame).expect("a written frame decodes"));
         }
         Self { regions, engine }
     }
@@ -64,8 +61,7 @@ fn read<R>(document: &mut Document, region: usize, run: impl FnOnce(&Engine) -> 
     let keystroke = document.regions.keystroke(region);
     document
         .engine
-        .deliver(&decode_group(&keystroke).expect("a keystroke decodes"))
-        .expect("a keystroke delivers");
+        .deliver(&decode_group(&keystroke).expect("a keystroke decodes"));
     let engine = &document.engine;
     let state = engine.text_state(TEXT).expect("text state");
     state.work().take();
@@ -81,45 +77,24 @@ fn read<R>(document: &mut Document, region: usize, run: impl FnOnce(&Engine) -> 
     (spent, result)
 }
 
-/// The visible rank at which `region` starts, and the scalar `at` of its base as drawn.
-fn located(engine: &Engine, region: &Region, at: u8) -> (usize, String) {
-    let first = Regions::name(region.first());
-    let start = engine
-        .materialized()
-        .position_index(
-            TEXT,
-            None,
-            PositionKind::Text,
-            PositionAffinity::Right,
-            MaterializedPositionAnchor::Scalar(&first),
-        )
-        .expect("a region's first scalar is placed")
-        .expect("text container");
-    (
-        start,
-        Regions::name(&region.scalars[usize::from(at) * REGION_BASE / 256]),
-    )
+/// The visible rank at which `region` starts, just past the sentinel of the round before it.
+fn located(engine: &Engine, regions: &[Region], region: usize) -> usize {
+    region.checked_sub(1).map_or(0, |before| {
+        let sentinel = Regions::name(regions[before].sentinel());
+        1 + engine
+            .materialized()
+            .text_scalars(TEXT, 0)
+            .expect("text container")
+            .position(|scalar| scalar.scalar_id == sentinel)
+            .expect("a round's sentinel renders")
+    })
 }
 
 /// One read, its result kept alive until it is measured.
 type Read<'a> = Box<dyn Fn(&Engine) + 'a>;
 
-fn placed(engine: &Engine, scalar: &str, affinity: PositionAffinity) -> usize {
-    engine
-        .materialized()
-        .position_index(
-            TEXT,
-            None,
-            PositionKind::Text,
-            affinity,
-            MaterializedPositionAnchor::Scalar(scalar),
-        )
-        .expect("placed")
-        .expect("text")
-}
-
-/// The reads that walk or seek the order: pages, runs, a range, points, ranks and positions.
-fn order_reads(scalar: &str, offset: usize) -> Vec<(&'static str, Read<'_>)> {
+/// The reads that walk or seek the order: a page and a rank.
+fn order_reads(offset: usize) -> Vec<(&'static str, Read<'static>)> {
     vec![
         (
             "page",
@@ -129,68 +104,24 @@ fn order_reads(scalar: &str, offset: usize) -> Vec<(&'static str, Read<'_>)> {
             }),
         ),
         (
-            "runs",
-            Box::new(move |engine| {
-                let runs = engine.materialized().text_cursor(TEXT, offset);
-                black_box(runs.expect("text").take(16).count());
-            }),
-        ),
-        (
-            "range",
-            Box::new(move |engine| {
-                let from = placed(engine, scalar, PositionAffinity::Right);
-                let range = engine.materialized().text_scalars(TEXT, from);
-                black_box(range.expect("text").take(32).count());
-            }),
-        ),
-        (
-            "point",
-            Box::new(move |engine| {
-                black_box(engine.materialized().text_scalar(TEXT, scalar));
-            }),
-        ),
-        (
             "rank",
             Box::new(move |engine| {
                 black_box(engine.materialized().text_scalar_at(TEXT, offset));
             }),
         ),
-        (
-            "position",
-            Box::new(move |engine| {
-                black_box(placed(engine, scalar, PositionAffinity::Left));
-            }),
-        ),
-        (
-            "length",
-            Box::new(|engine| {
-                black_box(engine.materialized().text_length(TEXT));
-            }),
-        ),
     ]
-}
-
-/// The reads that weigh the marks over one scalar.
-fn mark_reads(scalar: &str) -> Vec<(&'static str, Read<'_>)> {
-    vec![(
-        "marked point",
-        Box::new(move |engine| {
-            black_box(engine.materialized().text_marked_scalar(TEXT, scalar));
-        }),
-    )]
 }
 
 /// Every equal-output read of one region, each by name with its cost.
 fn reads(document: &mut Document, region: usize, at: u8) -> Vec<(&'static str, Spent)> {
-    let (start, scalar) = located(&document.engine, &document.regions.regions()[region], at);
-    let offset = start + usize::from(at) * REGION_BASE / 512;
+    let offset = located(&document.engine, document.regions.regions(), region)
+        + usize::from(at) * REGION_BASE / 512;
     // A walk can run past its region into the next, which a short drawn region makes likely: only
     // the last region's walks read the same text at both sizes.
     let last = region + 1 == document.regions.regions().len();
-    order_reads(&scalar, offset)
+    order_reads(offset)
         .into_iter()
-        .filter(|(name, _)| last || !matches!(*name, "page" | "runs" | "range"))
-        .chain(mark_reads(&scalar))
+        .filter(|(name, _)| last || *name != "page")
         .map(|(name, run)| (name, read(document, region, |engine| run(engine)).0))
         .collect()
 }
@@ -249,40 +180,17 @@ fn value_reads(shape: &Shape, steps: &[RegionStep]) -> Counted {
     let rounds = shape.count("rounds");
     let mut document = Document::new(rounds, steps);
     let region = rounds - 1;
-    let mut counted = Counted::new();
-    for (name, (spent, length)) in [
-        (
-            "string",
-            read(&mut document, region, |engine| {
-                let text = engine.materialized().text_string(TEXT);
-                text.expect("text").chars().count()
-            }),
-        ),
-        (
-            "scalars",
-            read(&mut document, region, |engine| {
-                engine.materialized().text(TEXT).expect("text").len()
-            }),
-        ),
-        (
-            "plain scalars",
-            read(&mut document, region, |engine| {
-                engine.materialized().plain_text(TEXT).expect("text").len()
-            }),
-        ),
-    ] {
-        eprintln!("TEXT_VALUE rounds={rounds} {name} length={length} {spent:?}");
-        assert!(
-            spent.work <= 3 * length + 256,
-            "a {name} read of {length} visible scalars worked {} at {rounds} rounds",
-            spent.work
-        );
-        counted = counted.with(
-            format!("{name} work"),
-            u64::try_from(spent.work).expect("work"),
-        );
-    }
-    counted
+    let (spent, length) = read(&mut document, region, |engine| {
+        let text = engine.materialized().text_string(TEXT);
+        text.expect("text").chars().count()
+    });
+    eprintln!("TEXT_VALUE rounds={rounds} length={length} {spent:?}");
+    assert!(
+        spent.work <= 3 * length + 256,
+        "a value read of {length} visible scalars worked {} at {rounds} rounds",
+        spent.work
+    );
+    Counted::new().with("string work", u64::try_from(spent.work).expect("work"))
 }
 
 #[test]
@@ -304,9 +212,7 @@ fn a_document_names_its_text_by_identity() {
     let regions = Regions::written(ContainerKind::Map, LINEAGE, 1, &[]);
     let mut engine = Regions::engine(ContainerKind::Map, LINEAGE);
     for frame in regions.frames() {
-        engine
-            .deliver(&decode_group(frame).expect("a written frame decodes"))
-            .expect("a written group delivers");
+        engine.deliver(&decode_group(frame).expect("a written frame decodes"));
     }
     let text = regions.text().expect("the map publishes a text");
     let name = regions.container();

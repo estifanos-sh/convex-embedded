@@ -14,9 +14,7 @@ use num_bigint::BigInt;
 #[cfg(feature = "testkit")]
 use serde_json::{json, Value};
 
-use super::{
-    canonical_key, MaterializedCellEntry, MaterializedMapEntry, OpRef, Operation, Priority,
-};
+use super::{canonical_key, MaterializedMapEntry, OpRef, Operation, Priority};
 
 /// Last writer wins by the canonical priority order, with every candidate retained so that hiding
 /// the winner exposes the runner-up instead of emptying the cell.
@@ -79,18 +77,6 @@ impl CellState {
             }
             _ => json!({ "kind": "cell", "assigned": false }),
         }
-    }
-
-    pub(super) fn entry(&self) -> Option<MaterializedCellEntry> {
-        let winner = self.winner()?;
-        let Operation::CellAssign { value, .. } = winner.operation() else {
-            return None;
-        };
-        Some(MaterializedCellEntry {
-            operation_id: winner.id().to_owned(),
-            production_operation_id: winner.production_id(),
-            value: value.clone(),
-        })
     }
 }
 
@@ -288,18 +274,8 @@ impl SetState {
         json!({ "kind": "set", "values": self.values().iter().map(super::CanonicalValue::observe).collect::<Vec<_>>() })
     }
 
-    pub(super) fn contains(&self, member: &super::CanonicalValue) -> bool {
-        self.live.contains_key(&canonical_key(member))
-    }
-
     pub(super) fn values(&self) -> Vec<super::CanonicalValue> {
         self.members().cloned().collect()
-    }
-
-    /// The count of members and the `limit` members from `offset`, cloning only those.
-    pub(super) fn page(&self, offset: usize, limit: usize) -> (usize, Vec<super::CanonicalValue>) {
-        let page = self.members().skip(offset).take(limit).cloned().collect();
-        (self.members().count(), page)
     }
 
     fn members(&self) -> impl Iterator<Item = &super::CanonicalValue> {
@@ -529,13 +505,6 @@ impl MapState {
         json!({ "kind": "map", "entries": entries })
     }
 
-    pub(super) fn entries(&self) -> Vec<MaterializedMapEntry> {
-        self.keys
-            .iter()
-            .filter_map(|(key, entry)| map_entry(key, entry))
-            .collect()
-    }
-
     /// The count of rendered keys and the `limit` entries from `offset`, cloning only those.
     pub(super) fn page(&self, offset: usize, limit: usize) -> (usize, Vec<MaterializedMapEntry>) {
         let rendered = || {
@@ -549,12 +518,6 @@ impl MapState {
             .filter_map(|(key, entry)| map_entry(key, entry))
             .collect();
         (rendered().count(), page)
-    }
-
-    pub(super) fn entry(&self, key: &str) -> Option<MaterializedMapEntry> {
-        self.keys
-            .get_key_value(key)
-            .and_then(|(key, entry)| map_entry(key, entry))
     }
 }
 

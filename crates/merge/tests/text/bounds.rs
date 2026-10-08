@@ -1,8 +1,6 @@
 use merge::{
     decode_group, encode_group,
-    engine::MaterializedPositionAnchor,
     protocol::{Container, ContainerKind},
-    token::{PositionAffinity, PositionKind},
     AuthoredOperation, Engine, GroupHeader,
 };
 
@@ -11,7 +9,6 @@ fn engine() -> Engine {
         id: String::new(),
         kind: ContainerKind::Text,
     }])
-    .unwrap()
 }
 
 fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> [u8; 26] {
@@ -28,7 +25,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
     .unwrap();
     let group = decode_group(&frame).unwrap();
     let operation = merge::raw_position(&format!("{}:0", group.id)).unwrap();
-    engine.deliver(&group).unwrap();
+    engine.deliver(&group);
     operation
 }
 
@@ -88,9 +85,9 @@ fn two_visible_scalars_skip_a_growing_retracted_interior() {
         let page = || {
             let value = text
                 .materialized()
-                .text_cursor("", 0)
+                .text_scalars("", 0)
                 .unwrap()
-                .map(|span| span.text)
+                .map(|scalar| scalar.value)
                 .collect::<String>();
             assert_eq!(value, "AB");
             std::hint::black_box(value);
@@ -101,12 +98,12 @@ fn two_visible_scalars_skip_a_growing_retracted_interior() {
         let work = spent.visits + spent.predicates + spent.schedule;
         assert_eq!(
             text.materialized()
-                .text_cursor("", 1)
+                .text_scalars("", 1)
                 .unwrap()
                 .next()
                 .unwrap()
-                .text,
-            "B"
+                .value,
+            'B'
         );
         work
     };
@@ -123,7 +120,7 @@ fn two_visible_scalars_skip_a_growing_retracted_interior() {
 
 #[test]
 #[cfg(feature = "testkit")]
-fn stable_position_select_and_identity_reads_follow_rank_indexes() {
+fn select_identity_and_name_reads_follow_rank_indexes() {
     let measure = |size: u64| {
         let mut text = engine();
         let mut after = None;
@@ -144,35 +141,11 @@ fn stable_position_select_and_identity_reads_follow_rank_indexes() {
         let mut unknown = raw;
         unknown[..16].fill(0x66);
         let last = usize::try_from(size - 1).unwrap();
-        text.materialized().text_length("").expect("text length");
+        text.materialized().text_scalar_at("", 0).expect("text");
         text.work("").expect("text work");
         {
             assert!(text.names().scalar(&unknown).is_none());
             assert_eq!(text.names().scalar(&raw).as_deref(), Some(name.as_str()));
-            assert_eq!(
-                text.materialized()
-                    .position_index(
-                        "",
-                        None,
-                        PositionKind::Text,
-                        PositionAffinity::Right,
-                        MaterializedPositionAnchor::Scalar(&name)
-                    )
-                    .unwrap(),
-                Some(last)
-            );
-            assert_eq!(
-                text.materialized()
-                    .position_index(
-                        "",
-                        None,
-                        PositionKind::Text,
-                        PositionAffinity::Left,
-                        MaterializedPositionAnchor::End
-                    )
-                    .unwrap(),
-                Some(last + 1)
-            );
             assert_eq!(
                 text.materialized()
                     .text_scalar_at("", last)
@@ -182,21 +155,13 @@ fn stable_position_select_and_identity_reads_follow_rank_indexes() {
                     .as_str(),
                 name
             );
-            assert_eq!(
-                text.materialized()
-                    .text_scalar("", &name)
-                    .unwrap()
-                    .unwrap()
-                    .value,
-                'x'
-            );
         }
         let spent = text.work("").expect("text work");
         spent.visits + spent.predicates + spent.schedule
     };
     let small = measure(1_000);
     let large = measure(16_000);
-    println!("cost matrix: rank/select/get/name text n=1000 work={small} | n=16000 work={large}");
+    println!("cost matrix: select/get/name text n=1000 work={small} | n=16000 work={large}");
     assert!(
         large < small.max(1) * 4,
         "point operation traversed retained history: {small} at 1k, {large} at 16k"
@@ -219,7 +184,7 @@ fn authored(engine: &Engine, actor: u8, counter: u64, operations: &[AuthoredOper
 
 fn delivered(engine: &mut Engine, frame: &[u8]) -> [u8; 26] {
     let group = decode_group(frame).unwrap();
-    engine.deliver(&group).unwrap();
+    engine.deliver(&group);
     merge::raw_position(&format!("{}:0", group.id)).unwrap()
 }
 

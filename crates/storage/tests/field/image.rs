@@ -20,12 +20,9 @@ fn replayed(frames: &[Vec<u8>]) -> Engine {
         id: String::new(),
         kind: ContainerKind::Text,
     }])
-    .expect("an empty field")
     .scoped(LINEAGE);
     for frame in frames {
-        engine
-            .deliver(&decode_group(frame).expect("an authored frame decodes"))
-            .expect("a group delivers");
+        engine.deliver(&decode_group(frame).expect("an authored frame decodes"));
     }
     engine
 }

@@ -1,18 +1,8 @@
 //! The materialized value of each active container, read off the folded state.
 
-use std::sync::Arc;
-
-use super::{Engine, EngineError, KindState, Slot, TextState};
+use super::{Engine, KindState, Slot, TextState};
 use crate::protocol::{CanonicalValue, ContainerKind};
-use crate::token::{PositionAffinity, PositionKind};
 use crate::{ElementId, NodeId, OperationId, PositionId, ScalarId};
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedCellEntry {
-    pub operation_id: String,
-    pub production_operation_id: OperationId,
-    pub value: CanonicalValue,
-}
 
 /// Why a tree operation holds no place.
 #[cfg(feature = "testkit")]
@@ -99,23 +89,7 @@ pub struct MaterializedTextScalar {
     pub marks: Vec<MaterializedTextMark>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedTextSpan {
-    pub scalar_id: Arc<str>,
-    pub production_scalar_id: ScalarId,
-    pub text: String,
-    pub marks: Vec<MaterializedTextMark>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MaterializedPositionAnchor<'a> {
-    Start,
-    End,
-    Position(&'a str),
-    Scalar(&'a str),
-}
-
-/// Every active container's rendered value: `engine.materialized().text(id)`.
+/// Every active container's rendered value: `engine.materialized().text_string(id)`.
 #[derive(Clone, Copy)]
 pub struct Materialized<'a> {
     pub(super) engine: &'a Engine,
@@ -166,48 +140,12 @@ impl<'a> Materialized<'a> {
     }
 
     #[must_use]
-    pub fn cell(self, container_id: &str) -> Option<Option<MaterializedCellEntry>> {
-        let slot = self.slot(container_id, ContainerKind::Cell)?;
-        let KindState::Cell(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entry())
-    }
-
-    #[must_use]
     pub fn count(self, container_id: &str) -> Option<String> {
         let slot = self.slot(container_id, ContainerKind::Count)?;
         let KindState::Count(state) = &slot.out else {
             unreachable!("the slot kind was checked")
         };
         Some(state.value())
-    }
-
-    #[must_use]
-    pub fn set(self, container_id: &str) -> Option<Vec<CanonicalValue>> {
-        let slot = self.slot(container_id, ContainerKind::Set)?;
-        let KindState::Set(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.values())
-    }
-
-    #[must_use]
-    pub fn map(self, container_id: &str) -> Option<Vec<MaterializedMapEntry>> {
-        let slot = self.slot(container_id, ContainerKind::Map)?;
-        let KindState::Map(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entries())
-    }
-
-    #[must_use]
-    pub fn map_entry(self, container_id: &str, key: &str) -> Option<Option<MaterializedMapEntry>> {
-        let slot = self.slot(container_id, ContainerKind::Map)?;
-        let KindState::Map(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entry(key))
     }
 
     #[must_use]
@@ -225,42 +163,6 @@ impl<'a> Materialized<'a> {
     }
 
     #[must_use]
-    pub fn set_page(
-        self,
-        container_id: &str,
-        offset: usize,
-        limit: usize,
-    ) -> Option<(usize, Vec<CanonicalValue>)> {
-        let slot = self.slot(container_id, ContainerKind::Set)?;
-        let KindState::Set(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.page(offset, limit))
-    }
-
-    #[must_use]
-    pub fn set_contains(self, container_id: &str, member: &CanonicalValue) -> Option<bool> {
-        let slot = self.slot(container_id, ContainerKind::Set)?;
-        let KindState::Set(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.contains(member))
-    }
-
-    #[must_use]
-    pub fn sequence_entry(
-        self,
-        container_id: &str,
-        element_id: &str,
-    ) -> Option<Option<MaterializedSequenceEntry>> {
-        let slot = self.slot(container_id, ContainerKind::Sequence)?;
-        let KindState::Sequence(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entry(element_id))
-    }
-
-    #[must_use]
     pub fn sequence_page(
         self,
         container_id: &str,
@@ -272,24 +174,6 @@ impl<'a> Materialized<'a> {
             unreachable!("the slot kind was checked")
         };
         Some(state.page(offset, limit))
-    }
-
-    #[must_use]
-    pub fn sequence(self, container_id: &str) -> Option<Vec<MaterializedSequenceEntry>> {
-        let slot = self.slot(container_id, ContainerKind::Sequence)?;
-        let KindState::Sequence(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entries())
-    }
-
-    #[must_use]
-    pub fn tree(self, container_id: &str) -> Option<Vec<MaterializedTreeEntry>> {
-        let slot = self.slot(container_id, ContainerKind::Tree)?;
-        let KindState::Tree(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entries())
     }
 
     /// Every tree operation of an active container that holds no place, and every mark of an active
@@ -331,7 +215,7 @@ impl<'a> Materialized<'a> {
                     reason: Discard::InvalidTextMarkRange,
                 }),
         );
-        discarded.sort_by(|left, right| identity_order(&left.operation_id, &right.operation_id));
+        discarded.sort_by_key(|discard| discard.production_operation_id);
         discarded
     }
 
@@ -342,20 +226,6 @@ impl<'a> Materialized<'a> {
             unreachable!("the slot kind was checked")
         };
         Some(state.view())
-    }
-
-    #[must_use]
-    pub fn text(self, container_id: &str) -> Option<Arc<[MaterializedTextScalar]>> {
-        let slot = self.slot(container_id, ContainerKind::Text)?;
-        let KindState::Text(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.scalars())
-    }
-
-    #[must_use]
-    pub fn plain_text(self, container_id: &str) -> Option<Arc<[MaterializedTextScalar]>> {
-        Some(self.text_state(container_id)?.plain_scalars())
     }
 
     /// The text's order chunks holding visible scalars, label and visible count, in order.
@@ -382,26 +252,12 @@ impl<'a> Materialized<'a> {
     }
 
     #[must_use]
-    pub fn text_length(self, container_id: &str) -> Option<usize> {
-        Some(self.text_state(container_id)?.length())
-    }
-
-    #[must_use]
     pub fn text_scalar_at(
         self,
         container_id: &str,
         index: usize,
     ) -> Option<Option<MaterializedTextScalar>> {
         Some(self.text_state(container_id)?.scalar_at(index))
-    }
-
-    #[must_use]
-    pub fn text_scalar(
-        self,
-        container_id: &str,
-        id: &str,
-    ) -> Option<Option<MaterializedTextScalar>> {
-        Some(self.text_state(container_id)?.scalar(id))
     }
 
     /// The visible scalars from rank `start` onward with their marks; a page reads what it takes.
@@ -414,21 +270,6 @@ impl<'a> Materialized<'a> {
         Some(self.text_state(container_id)?.marked(start))
     }
 
-    /// One visible scalar with its marks, by its fixture name.
-    #[must_use]
-    pub fn text_marked_scalar(
-        self,
-        container_id: &str,
-        id: &str,
-    ) -> Option<Option<MaterializedTextScalar>> {
-        Some(self.text_state(container_id)?.marked_scalar(id))
-    }
-
-    #[must_use]
-    pub fn text_cursor(self, container_id: &str, start: usize) -> Option<super::TextCursor<'a>> {
-        Some(self.text_state(container_id)?.cursor(start))
-    }
-
     fn text_state(self, container_id: &str) -> Option<&'a TextState> {
         let slot = self.slot(container_id, ContainerKind::Text)?;
         let KindState::Text(state) = &slot.out else {
@@ -437,77 +278,10 @@ impl<'a> Materialized<'a> {
         Some(state)
     }
 
-    pub fn position_index(
-        self,
-        container_id: &str,
-        parent_node_id: Option<&str>,
-        kind: PositionKind,
-        affinity: PositionAffinity,
-        anchor: MaterializedPositionAnchor<'_>,
-    ) -> Result<Option<usize>, EngineError> {
-        let slot_kind = match kind {
-            PositionKind::Sequence => ContainerKind::Sequence,
-            PositionKind::Text => ContainerKind::Text,
-            PositionKind::Tree => ContainerKind::Tree,
-        };
-        let Some(slot) = self.slot(container_id, slot_kind) else {
-            return Ok(None);
-        };
-        let index = match (&slot.out, kind, anchor) {
-            (_, _, MaterializedPositionAnchor::Start) => Some(0),
-            (
-                KindState::Sequence(state),
-                PositionKind::Sequence,
-                MaterializedPositionAnchor::End,
-            ) => Some(state.length()),
-            (KindState::Text(state), PositionKind::Text, MaterializedPositionAnchor::End) => {
-                Some(state.length())
-            }
-            (KindState::Tree(state), PositionKind::Tree, MaterializedPositionAnchor::End) => {
-                Some(state.view().list(parent_node_id, 0).len())
-            }
-            (
-                KindState::Sequence(state),
-                PositionKind::Sequence,
-                MaterializedPositionAnchor::Position(anchor),
-            ) => state.position_index(anchor, affinity),
-            (
-                KindState::Text(state),
-                PositionKind::Text,
-                MaterializedPositionAnchor::Scalar(anchor),
-            ) => state.position_index(anchor, affinity),
-            (
-                KindState::Tree(state),
-                PositionKind::Tree,
-                MaterializedPositionAnchor::Position(anchor),
-            ) => state.position_index(parent_node_id, anchor, affinity),
-            (
-                _,
-                _,
-                MaterializedPositionAnchor::Position(_) | MaterializedPositionAnchor::Scalar(_),
-            ) => None,
-            _ => unreachable!("the slot kind was checked"),
-        };
-        index.ok_or(EngineError::UnknownPositionAnchor).map(Some)
-    }
-
     fn slot(self, container_id: &str, kind: ContainerKind) -> Option<&'a Slot> {
         let container = self.engine.container(container_id);
         (container.activity() == Some(super::ContainerActivity::Active)
             && container.kind() == Some(kind))
         .then(|| &self.engine.slots[container_id])
     }
-}
-
-/// `actor:counter:ordinal` by actor, then counter and ordinal as numbers: identity-byte order.
-#[cfg(feature = "testkit")]
-fn identity_order(left: &str, right: &str) -> std::cmp::Ordering {
-    let parts = |id: &str| {
-        let mut parts = id.split(':');
-        let actor = parts.next().unwrap_or_default().to_owned();
-        let counter: u64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-        let ordinal: u64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-        (actor, counter, ordinal)
-    };
-    parts(left).cmp(&parts(right))
 }

@@ -394,9 +394,7 @@ impl MergeField {
             return Ok(());
         }
         if self.is_empty() {
-            let engine = Engine::new(&[root_container(kind)])
-                .map_err(|error| engine_error(&error))?
-                .scoped(self.lineage);
+            let engine = Engine::new(&[root_container(kind)]).scoped(self.lineage);
             *self.engine.get_mut() = Some((kind, Materialized::new(engine)));
         } else {
             self.materialized(kind)?;
@@ -792,17 +790,14 @@ impl MergeField {
         let mut engine = if let Some(base) = self.base.as_deref() {
             base.engine(kind)?
         } else {
-            Engine::new(&[root_container(kind)])
-                .map_err(|error| engine_error(&error))?
-                .scoped(self.lineage)
+            Engine::new(&[root_container(kind)]).scoped(self.lineage)
         };
         for (at, group) in self.groups.iter().enumerate() {
             if self.unverified.borrow().contains(&at) {
-                engine.deliver(group)
+                engine.deliver(group);
             } else {
-                engine.deliver_trusted(group)
+                engine.deliver_trusted(group);
             }
-            .map_err(|error| engine_error(&error))?;
         }
         self.unverified
             .borrow_mut()
@@ -878,19 +873,13 @@ impl MergeField {
         }
         let judge = |mut candidate: Engine| {
             authorable(&candidate, &group)?;
-            candidate
-                .deliver(&group)
-                .map_err(|error| engine_error(&error))?;
+            candidate.deliver(&group);
             candidate
                 .refusal(&group.id)
                 .map_or(Ok(()), |refusal| Err(StorageError::Inadmissible(refusal)))
         };
         if self.is_empty() {
-            return judge(
-                Engine::new(&[root_container(kind)])
-                    .map_err(|error| engine_error(&error))?
-                    .scoped(self.lineage),
-            );
+            return judge(Engine::new(&[root_container(kind)]).scoped(self.lineage));
         }
         self.with_materialized_engine(kind, |engine| judge(engine.clone()))
     }
@@ -1030,10 +1019,6 @@ fn authorable(engine: &Engine, group: &Group) -> Result<(), StorageError> {
 /// Frame bytes the codec refused, spelled the same way.
 const fn codec(error: &merge::WireError) -> StorageError {
     StorageError::Inadmissible(error.refusal())
-}
-
-fn engine_error(error: &merge::EngineError) -> StorageError {
-    StorageError::Unsatisfiable(format!("CRDT field does not merge: {error:?}"))
 }
 
 /// The value a field of each kind reads as while it holds nothing.

@@ -101,8 +101,7 @@ fn tree_author() -> (Author, merge::ContainerId) {
 
 fn foreign_node() -> merge::NodeId {
     let (mut author, tree) = tree_author();
-    author
-        .tree_insert(Some(&tree), None, None, string("elsewhere"))
+    crate::author::node(&mut author, Some(&tree), None, None, string("elsewhere"))
         .expect("node in another group")
 }
 
@@ -112,7 +111,13 @@ fn a_tree_insert_under_a_node_the_field_does_not_hold_is_refused() {
     let (mut author, tree) = tree_author();
     let parent = foreign_node();
     assert_eq!(
-        author.tree_insert(Some(&tree), Some(&parent), None, string("child")),
+        crate::author::node(
+            &mut author,
+            Some(&tree),
+            Some(&parent),
+            None,
+            string("child")
+        ),
         Err(merge::EncodeError::InvalidReference)
     );
 }

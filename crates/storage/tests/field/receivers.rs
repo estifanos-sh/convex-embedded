@@ -331,8 +331,7 @@ fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
         let mut seen = Engine::new(&[Container {
             id: String::new(),
             kind: ContainerKind::Map,
-        }])
-        .expect("engine");
+        }]);
         let first = author(
             &seen,
             0xaa,
@@ -348,8 +347,7 @@ fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
                 },
             ],
         );
-        seen.deliver(&decode_group(&first).expect("decodes"))
-            .expect("delivers");
+        seen.deliver(&decode_group(&first).expect("decodes"));
         let edit = author(
             &seen,
             0xbb,

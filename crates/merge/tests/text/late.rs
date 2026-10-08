@@ -13,8 +13,7 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
         let mut engine = Engine::new(&[Container {
             id: String::new(),
             kind: ContainerKind::Text,
-        }])
-        .expect("text engine");
+        }]);
         let late = decode_group(
             &encode_group(
                 &GroupHeader {
@@ -51,21 +50,22 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
             )
             .expect("frame");
             let group = decode_group(&frame).expect("group");
-            after = Some(merge::raw_scalar(&format!("{}:0/0", group.id)).expect("scalar"));
-            engine.deliver(&group).expect("append");
+            let mut scalar = [0; 28];
+            scalar[..24].copy_from_slice(&frame[4..28]);
+            after = Some(scalar);
+            engine.deliver(&group);
         }
         let mut samples = Vec::new();
         let mut peaks = Vec::new();
         for _ in 0..9 {
             let mut trial = engine.clone();
             trial.work("").expect("text work");
-            let (usage, delivered) = HEAP.measure(|| trial.deliver(&late));
-            delivered.expect("late insertion");
+            let (usage, ()) = HEAP.measure(|| trial.deliver(&late));
             let spent = trial.work("").expect("text work");
             samples.push(spent.visits + spent.predicates + spent.schedule);
             peaks.push(usage.peak);
         }
-        engine.deliver(&late).expect("late insertion");
+        engine.deliver(&late);
         let projection = engine.observe();
         let text = projection[""]["text"].as_str().expect("text");
         assert_eq!(text.len(), usize::try_from(count).expect("count") + 1);

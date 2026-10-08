@@ -344,9 +344,8 @@ mod authoring {
         let mut engine = merge::Engine::new(&[Container {
             id: String::new(),
             kind: ContainerKind::Map,
-        }])
-        .expect("one root");
-        engine.deliver_trusted(&decoded).expect("delivers");
+        }]);
+        engine.deliver_trusted(&decoded);
         let observed = engine.observe();
         let entries = observed
             .get("")

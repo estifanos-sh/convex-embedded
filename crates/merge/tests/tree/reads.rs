@@ -1,8 +1,7 @@
 use std::hint::black_box;
 
-use merge::engine::MaterializedPositionAnchor;
 use merge::protocol::{CanonicalValue, ContainerKind};
-use merge::token::{PositionAffinity, PositionKind};
+use merge::token::PositionAffinity;
 use merge::{AuthoredOperation, Engine, NodeId};
 
 use crate::{replica::Replica, HEAP};
@@ -62,7 +61,7 @@ fn fixture() -> (Engine, NodeId, String, String, String, String) {
     });
     let mut engine = seed.engine;
     for group in [&moves, &concurrent] {
-        engine.deliver(group).unwrap();
+        engine.deliver(group);
     }
     (
         engine,
@@ -92,19 +91,7 @@ fn borrowed_tree_parent_reads_do_not_allocate() {
             black_box(read.list(Some(&left), 0).next().unwrap());
         }
     });
-    let position_at = |parent, anchor, affinity| {
-        engine
-            .materialized()
-            .position_index(
-                "",
-                parent,
-                PositionKind::Tree,
-                affinity,
-                MaterializedPositionAnchor::Position(anchor),
-            )
-            .unwrap()
-            .unwrap()
-    };
+    let position_at = |parent, anchor, affinity| read.position(parent, anchor, affinity).unwrap();
     assert_eq!(position_at(None, &left, PositionAffinity::Right), 0);
     assert_eq!(position_at(None, &left, PositionAffinity::Left), 1);
     assert_eq!(

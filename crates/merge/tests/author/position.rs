@@ -64,8 +64,7 @@ fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
         .is_err());
 
     let tree = first.container_create(ContainerKind::Tree).expect("tree");
-    let unknown_parent = first
-        .tree_insert(Some(&tree), None, None, value("known"))
+    let unknown_parent = crate::author::node(&mut first, Some(&tree), None, None, value("known"))
         .expect("known parent");
     let another_tree = first
         .container_create(ContainerKind::Tree)
@@ -97,9 +96,7 @@ fn text_marks_refuse_container_ownership_without_consuming_an_ordinal() {
     let child = draft
         .container_create(ContainerKind::Map)
         .expect("child container");
-    let insertion = draft
-        .text_insert(Some(&text), None, "x")
-        .expect("text insert");
+    let insertion = crate::author::text(&mut draft, Some(&text), None, "x").expect("text insert");
     let child_value = draft.container_value(&child).expect("child value");
     assert!(draft
         .text_mark_assign(

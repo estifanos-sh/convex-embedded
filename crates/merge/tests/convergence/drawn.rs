@@ -32,10 +32,9 @@ fn delivered(
     let mut engine = Engine::new(&[Container {
         id: String::new(),
         kind: root,
-    }])
-    .expect("an empty field");
+    }]);
     for index in order {
-        engine.deliver(&groups[*index]).expect("a group delivers");
+        engine.deliver(&groups[*index]);
     }
     let verdicts = groups
         .iter()

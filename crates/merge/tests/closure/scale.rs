@@ -25,7 +25,6 @@ fn engine() -> Engine {
         id: String::new(),
         kind: ContainerKind::Map,
     }])
-    .expect("engine")
     .scoped(LINEAGE)
 }
 
@@ -92,7 +91,7 @@ fn dense_concurrency_costs_what_each_witness_names() {
         let before = engine.closure_work();
         for index in 0..ACTORS {
             let group = group(index, round, own_base(index, round));
-            engine.deliver(&group).expect("judged");
+            engine.deliver(&group);
             assert!(engine.applied(&group.id), "{:?}", engine.refusal(&group.id));
         }
         let work = engine.closure_work();
@@ -119,9 +118,7 @@ fn a_witness_omitting_a_head_or_restating_its_base_does_not_resolve() {
     let mut engine = engine();
     for round in 0..2 {
         for index in 0..ACTORS {
-            engine
-                .deliver(&group(index, round, own_base(index, round)))
-                .expect("judged");
+            engine.deliver(&group(index, round, own_base(index, round)));
         }
     }
     let mut omitted = own_base(0, 2);
@@ -129,7 +126,7 @@ fn a_witness_omitting_a_head_or_restating_its_base_does_not_resolve() {
         .changes
         .remove(usize::try_from(ACTORS / 2).expect("fits"));
     let refused = group(0, 2, omitted);
-    engine.deliver(&refused).expect("judged");
+    engine.deliver(&refused);
     assert_eq!(engine.refusal(&refused.id), Some(Refusal::ContextMismatch));
 
     let mut restated = own_base(1, 2);
@@ -139,6 +136,6 @@ fn a_witness_omitting_a_head_or_restating_its_base_does_not_resolve() {
     });
     restated.changes.sort();
     let refused = group(1, 2, restated);
-    engine.deliver(&refused).expect("judged");
+    engine.deliver(&refused);
     assert_eq!(engine.refusal(&refused.id), Some(Refusal::NonCanonical));
 }

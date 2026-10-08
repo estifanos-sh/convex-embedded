@@ -75,14 +75,14 @@ impl AuthorHistory {
                 let inserted = text
                     .chars()
                     .enumerate()
-                    .filter_map(|(offset, _)| crate::raw_scalar_at(&operation, offset));
+                    .filter_map(|(offset, _)| crate::author::raw_scalar_at(&operation, offset));
                 self.scalars
                     .entry(container_id.clone())
                     .or_default()
                     .insert(
                         after_scalar_id
                             .as_deref()
-                            .and_then(crate::raw_scalar)
+                            .and_then(crate::author::raw_scalar)
                             .as_ref(),
                         inserted,
                     );
@@ -98,7 +98,7 @@ impl AuthorHistory {
                     .retract(
                         scalar_ids
                             .iter()
-                            .filter_map(|scalar| crate::raw_scalar(scalar)),
+                            .filter_map(|scalar| crate::author::raw_scalar(scalar)),
                     );
             }
             ProtocolOperation::TreeInsert {

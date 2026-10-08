@@ -11,10 +11,9 @@ use crate::hash::{PersistentMap, PersistentSet};
 use serde_json::{json, Value};
 
 use crate::protocol::TextMarkAffinity;
-use crate::{token::PositionAffinity, ScalarId};
+use crate::ScalarId;
 
 use super::{
-    text_cursor::{TextCursor, TextCursorSource},
     text_keys::VisibleKeys,
     text_mark_index::{MarkIndex, Winners},
     text_mark_tree::{MarkTree, Point},
@@ -22,8 +21,7 @@ use super::{
     text_order::{TextOrder, TextOrderPosition},
     text_scalars::MarkedScalars,
     view::Author,
-    MarkBoundaryAffinity, MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan,
-    OpRef, Operation, Priority,
+    MarkBoundaryAffinity, MaterializedTextMark, MaterializedTextScalar, OpRef, Operation, Priority,
 };
 
 pub(super) enum StartBound {
@@ -695,24 +693,6 @@ impl TextState {
         Some((nearest(&first, false), nearest(&last, true)))
     }
 
-    pub(super) fn cursor(&self, start: usize) -> TextCursor<'_> {
-        let source = if self.marks.empty() {
-            TextCursorSource::Runs {
-                position: self.order.position(start),
-                pending: None,
-            }
-        } else {
-            TextCursorSource::Marked {
-                scalars: Box::new(self.marked(start)),
-                pending: None,
-            }
-        };
-        TextCursor {
-            state: self,
-            source,
-        }
-    }
-
     pub(super) fn order_next<'a>(
         &'a self,
         position: &mut TextOrderPosition<'a>,
@@ -764,13 +744,6 @@ impl TextState {
         )
     }
 
-    pub(super) fn plain_scalars(&self) -> Arc<[MaterializedTextScalar]> {
-        Arc::clone(
-            self.plain
-                .get_or_init(|| Arc::from(self.derive_scalars(false))),
-        )
-    }
-
     /// The rendered characters alone, as one string, read run by run off the order's weighted
     /// segments: no scalar is named and no hidden one is visited, so the cost is the visible
     /// text's length in characters and a handful of allocations, not one per scalar.
@@ -811,20 +784,6 @@ impl TextState {
         }
     }
 
-    /// One visible scalar with its marks, located by rank rather than by rendering the text.
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    pub(super) fn marked_scalar(&self, id: &str) -> Option<MaterializedTextScalar> {
-        let key = self.key(id)?;
-        if !self.shown(&key) {
-            return None;
-        }
-        let winners = self.covering(&key, self.stab(&key).into_iter());
-        let marks = self
-            .named(&key, &winners)
-            .unwrap_or_else(|| MarkIndex::render(&winners));
-        Some(self.materialized_marked(&key, marks))
-    }
-
     /// A reader standing at visible rank `start`.
     pub(super) fn keys(&self, start: usize) -> VisibleKeys<'_> {
         VisibleKeys {
@@ -856,19 +815,6 @@ impl TextState {
 
     pub(super) fn order(&self) -> &TextOrder {
         &self.order
-    }
-
-    /// The marks whose windows cover `key`, found in the mark tree.
-    fn stab(&self, key: &ScalarKey) -> Vec<&Priority> {
-        let (covering, visited) = self
-            .marks
-            .tree()
-            .covering(&Point::At(key.clone(), 0), &self.order);
-        #[cfg(any(test, feature = "testkit"))]
-        self.work().schedule(visited);
-        #[cfg(not(any(test, feature = "testkit")))]
-        let _ = visited;
-        covering.into_iter().map(|(mark, _)| mark).collect()
     }
 
     /// How many visible scalars stand before `point`: the rank a window starting there opens at.
@@ -949,38 +895,6 @@ impl TextState {
         }
     }
 
-    pub(super) fn materialized_span(
-        &self,
-        insert_id: &Arc<str>,
-        first: u16,
-        last: u16,
-    ) -> MaterializedTextSpan {
-        let insert = &self.inserts[insert_id];
-        MaterializedTextSpan {
-            scalar_id: Arc::from(
-                ScalarKey {
-                    insert: Arc::clone(insert_id),
-                    offset: first,
-                }
-                .encode(),
-            ),
-            production_scalar_id: ScalarId {
-                operation_id: insert.source.production_id(),
-                scalar_offset: first,
-            },
-            text: insert
-                .characters
-                .run(&insert.source, usize::from(first), usize::from(last)),
-            marks: Vec::new(),
-        }
-    }
-
-    pub(super) fn position_index(&self, anchor: &str, affinity: PositionAffinity) -> Option<usize> {
-        let anchor = self.key(anchor)?;
-        let visible = self.order.visible_before(&anchor)?;
-        Some(visible + usize::from(affinity == PositionAffinity::Left && self.shown(&anchor)))
-    }
-
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn length(&self) -> usize {
         self.order.length()
@@ -989,10 +903,5 @@ impl TextState {
     pub(super) fn scalar_at(&self, index: usize) -> Option<MaterializedTextScalar> {
         let key = self.scalar_key(index)?;
         Some(self.materialized_plain(&key))
-    }
-
-    pub(super) fn scalar(&self, id: &str) -> Option<MaterializedTextScalar> {
-        let key = self.key(id)?;
-        self.shown(&key).then(|| self.materialized_plain(&key))
     }
 }

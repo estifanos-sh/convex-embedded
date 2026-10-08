@@ -621,12 +621,9 @@ fn frame(
         id: String::new(),
         kind: ContainerKind::Map,
     }])
-    .unwrap()
     .scoped(lineage);
     for frame in held {
-        engine
-            .deliver(&merge::decode_group(frame).unwrap())
-            .unwrap();
+        engine.deliver(&merge::decode_group(frame).unwrap());
     }
     merge::encode_group(
         &merge::GroupHeader {

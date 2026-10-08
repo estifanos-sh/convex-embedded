@@ -137,10 +137,7 @@ fn concurrent_seek(size: usize, anchored: bool) -> usize {
     state
         .examined()
         .store(0, std::sync::atomic::Ordering::Relaxed);
-    doc.writer
-        .engine
-        .deliver(&group)
-        .expect("concurrent insert delivers");
+    doc.writer.engine.deliver(&group);
     let state = doc.state();
     let spent = state.work().take();
     let text = state
@@ -214,7 +211,7 @@ fn concurrent_insertions_converge_across_relabel_windows() {
         let mut doc = Doc::new();
         for index in order {
             for group in &units[*index] {
-                doc.writer.engine.deliver(group).expect("group delivers");
+                doc.writer.engine.deliver(group);
             }
         }
         relabelled += doc.state().work().take().schedule;

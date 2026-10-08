@@ -78,13 +78,9 @@ fn frames(tc: &TestCase, kind: ContainerKind) -> Vec<Vec<u8>> {
 }
 
 fn replayed(kind: ContainerKind, frames: &[Vec<u8>]) -> Engine {
-    let mut engine = Engine::new(&root(kind))
-        .expect("an empty field")
-        .scoped([7; 32]);
+    let mut engine = Engine::new(&root(kind)).scoped([7; 32]);
     for frame in frames {
-        engine
-            .deliver(&decode_group(frame).expect("an authored frame decodes"))
-            .expect("a group delivers");
+        engine.deliver(&decode_group(frame).expect("an authored frame decodes"));
     }
     engine
 }
@@ -107,9 +103,7 @@ fn an_image_installs_the_field_its_history_renders() {
         for frame in &frames {
             let group = decode_group(frame).expect("an authored frame decodes");
             assert!(installed.applied(&group.id), "{} was not placed", group.id);
-            again
-                .deliver(&group)
-                .expect("an applied group delivers again");
+            again.deliver(&group);
             assert_eq!(again.refusal(&group.id), None, "{} refused again", group.id);
         }
         assert_eq!(again.observe(), whole.observe(), "a group applied twice");
@@ -135,9 +129,7 @@ fn an_image_at_a_cut_takes_the_rest_of_its_history() {
         let before = installed.observe();
         for frame in &frames[..cut] {
             let group = decode_group(frame).expect("an authored frame decodes");
-            installed
-                .deliver(&group)
-                .expect("a placed group delivers again");
+            installed.deliver(&group);
             assert_eq!(installed.refusal(&group.id), None);
             assert!(installed.applied(&group.id));
         }
@@ -167,7 +159,7 @@ fn an_image_at_a_cut_takes_the_rest_of_its_history() {
                     .learn(&learned.facts, &learned.contexts, &learned.nodes)
                     .expect("what a witness names is learned");
             }
-            installed.deliver(&group).expect("a later group delivers");
+            installed.deliver(&group);
             assert!(installed.applied(&group.id), "{} waits", group.id);
         }
         assert_eq!(installed.observe(), whole.observe());
@@ -202,7 +194,7 @@ fn a_group_below_the_cut_the_image_dropped_delivers_as_nothing() {
         let before = installed.observe();
         for (at, group) in groups.iter().enumerate().filter(|(at, _)| !latest(*at)) {
             assert!(installed.applied(&group.id), "{at} is not below the cut");
-            installed.deliver(group).expect("a dropped group delivers");
+            installed.deliver(group);
             assert_eq!(installed.refusal(&group.id), None);
         }
         assert_eq!(installed.observe(), before, "a dropped group was placed");
@@ -234,7 +226,7 @@ fn a_group_waits_for_the_facts_its_witness_names_below_the_cut() {
         let image = prefix.image(&carried(&frames[..cut]), false);
         let mut installed = Engine::install(&root(kind), &image).expect("an image installs");
         let group = decode_group(&frames[cut]).expect("an authored frame decodes");
-        installed.deliver(&group).expect("a group is held");
+        installed.deliver(&group);
         assert!(
             !installed.applied(&group.id),
             "{} landed unlearned",
@@ -549,27 +541,23 @@ fn a_group_delivered_again_is_not_judged_again() {
             .iter()
             .map(|frame| decode_group(frame).expect("an authored frame decodes"))
             .collect();
-        let mut engine = Engine::new(&root(kind))
-            .expect("an empty field")
-            .scoped([7; 32]);
+        let mut engine = Engine::new(&root(kind)).scoped([7; 32]);
         let last = groups.last().expect("a drawn history authors a group");
-        engine.deliver(last).expect("a group delivers");
+        engine.deliver(last);
         let examined = engine.groups_examined();
-        engine.deliver(last).expect("a held group delivers again");
+        engine.deliver(last);
         assert_eq!(
             engine.groups_examined(),
             examined,
             "a withheld group was judged again"
         );
         for group in &groups {
-            engine.deliver(group).expect("a group delivers");
+            engine.deliver(group);
         }
         let examined = engine.groups_examined();
         let rendered = engine.observe();
         for group in &groups {
-            engine
-                .deliver(group)
-                .expect("an applied group delivers again");
+            engine.deliver(group);
         }
         assert_eq!(
             engine.groups_examined(),

@@ -422,42 +422,25 @@ test("the values index reads every kind as the engine does at every fold cut", a
 
 type Ranks = (kind: string, frames: string[], queries: string) => string;
 
-/** One container's rank reads: pages as `[offset, count]`, and anchors whose index is read. */
+/** One container's rank reads: pages as `[offset, count]`. */
 interface RankQuery {
   readonly container: string;
   readonly text: boolean;
   readonly pages: readonly (readonly [number, number])[];
-  readonly anchors: readonly string[];
 }
 
-/**
- * Every sequence and text container the frames edit, with every placement or scalar they name
- * as an anchor (rendered, hidden or retracted alike) and one no history holds; no pages yet.
- */
-const rankAnchors = (frames: readonly Frame[]): RankQuery[] => {
-  const named = new Map<string, { text: boolean; anchors: string[] }>();
+/** Every sequence and text container the frames edit; no pages yet. */
+const rankContainers = (frames: readonly Frame[]): RankQuery[] => {
+  const named = new Map<string, boolean>();
   for (const { group } of frames) {
     for (const operation of group.operations) {
       if (operation.type === "sequenceInsert" || operation.type === "sequenceMove") {
-        const held = named.get(operation.containerId) ?? { text: false, anchors: [] };
-        held.anchors.push(operation.id);
-        named.set(operation.containerId, held);
+        named.set(operation.containerId, false);
       }
-      if (operation.type === "textInsert") {
-        const held = named.get(operation.containerId) ?? { text: true, anchors: [] };
-        held.anchors.push(
-          ...Array.from(operation.text, (_, offset) => `${operation.id}/${offset}`),
-        );
-        named.set(operation.containerId, held);
-      }
+      if (operation.type === "textInsert") named.set(operation.containerId, true);
     }
   }
-  return [...named].map(([container, { text, anchors }]) => ({
-    container,
-    text,
-    pages: [],
-    anchors: [...anchors, `${"ff".repeat(16)}:9:0${text ? "/0" : ""}`],
-  }));
+  return [...named].map(([container, text]) => ({ container, text, pages: [] }));
 };
 
 /** Pages drawn across a container's rendered `length`: an offset and up to 8 items from it. */
@@ -477,7 +460,7 @@ const rankPages = (tc: hegel.TestCase, length: number): [number, number][] =>
 /** The rank reads `queries` names, as the arena's order answers them. */
 const orderRanks = async (order: Order, queries: readonly RankQuery[]): Promise<unknown[]> =>
   await Promise.all(
-    queries.map(async ({ container, text, pages, anchors }) => ({
+    queries.map(async ({ container, text, pages }) => ({
       length: await order.length(container),
       pages: await Promise.all(
         pages.map(async ([offset, count]) =>
@@ -489,27 +472,19 @@ const orderRanks = async (order: Order, queries: readonly RankQuery[]): Promise<
             : (await order.elements(container, offset, count)).map(({ element }) => element),
         ),
       ),
-      positions: await Promise.all(
-        anchors.map(async (anchor) => {
-          const right = await order.cut(container, { affinity: "right", anchor }, text);
-          const left = await order.cut(container, { affinity: "left", anchor }, text);
-          return right === undefined || left === undefined ? null : [right.shown, left.shown];
-        }),
-      ),
     })),
   );
 
 /**
  * At every cut of a drawn fold cadence over any drawn history, the device engine and the arena's
- * order give one answer to every rank read of every sequence and text: the rendered length, a
- * page from a drawn offset, and the index of every placement or scalar the history names on
- * either side, hidden and retracted ones included.
+ * order give one answer to every rank read of every sequence and text: the rendered length and
+ * a page from a drawn offset.
  */
 test("the device engine and the arena order agree on every rank read at every fold cut", async () => {
   const ranks = (nativeModule() as unknown as { testkitMergeRanks?: Ranks }).testkitMergeRanks;
   if (ranks === undefined) throw new Error("build the native artifact with testkit");
   let compared = 0;
-  const reached = { sequence: 0, text: 0, hidden: 0 };
+  const reached = { sequence: 0, text: 0 };
   await hegel.testAsync(async (tc) => {
     const { kind, frames: raw } = delivery(tc, true);
     const order = placement(raw.map((frame) => Frame.decode(frame)));
@@ -532,10 +507,10 @@ test("the device engine and the arena order agree on every rank read at every fo
             JSON.stringify(queries),
           ),
         ) as unknown[];
-      const anchored = rankAnchors(folded);
-      const queries = device(anchored).map((answer, at) => {
+      const named = rankContainers(folded);
+      const queries = device(named).map((answer, at) => {
         const length = record(answer)?.length;
-        const query = anchored[at]!;
+        const query = named[at]!;
         return typeof length === "number" ? { ...query, pages: rankPages(tc, length) } : query;
       });
       const answers = device(queries);
@@ -543,20 +518,12 @@ test("the device engine and the arena order agree on every rank read at every fo
       const expected = answers.filter((answer) => answer !== null);
       expect(await orderRanks(index.order, active), `cut ${at}`).toEqual(expected);
       for (const { text } of active) reached[text ? "text" : "sequence"] += 1;
-      for (const answer of expected) {
-        const positions = record(answer)?.positions;
-        if (!Array.isArray(positions)) continue;
-        reached.hidden += positions.filter(
-          (each) => Array.isArray(each) && each[0] === each[1],
-        ).length;
-      }
       compared += active.length;
     }
   }, settings(300));
   console.log(JSON.stringify({ compared, reached }));
   expect(reached.sequence).toBeGreaterThan(0);
   expect(reached.text).toBeGreaterThan(0);
-  expect(reached.hidden).toBeGreaterThan(0);
 }, 1_200_000);
 
 /** Every order `count` groups can be delivered in. */

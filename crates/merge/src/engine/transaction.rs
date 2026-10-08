@@ -1,4 +1,4 @@
-use super::{Engine, EngineError};
+use super::Engine;
 use crate::protocol::Group;
 
 pub struct EngineTxn<'a> {
@@ -14,12 +14,12 @@ impl<'a> EngineTxn<'a> {
         }
     }
 
-    pub fn deliver(&mut self, group: &Group) -> Result<(), EngineError> {
-        self.overlay.deliver(group)
+    pub fn deliver(&mut self, group: &Group) {
+        self.overlay.deliver(group);
     }
 
-    pub fn deliver_trusted(&mut self, group: &Group) -> Result<(), EngineError> {
-        self.overlay.deliver_trusted(group)
+    pub fn deliver_trusted(&mut self, group: &Group) {
+        self.overlay.deliver_trusted(group);
     }
 
     #[must_use]

@@ -6,7 +6,7 @@
 //! `tests/storage/hegel-parity.ts` to the TypeScript engine's answer.
 
 use crate::hash::HashSet;
-use std::{fmt, sync::Arc};
+use std::sync::Arc;
 
 use imbl::Vector as PersistentVector;
 
@@ -34,9 +34,8 @@ mod materialized;
 #[cfg(feature = "testkit")]
 pub use materialized::{Discard, MaterializedDiscard};
 pub use materialized::{
-    Materialized, MaterializedCellEntry, MaterializedMapEntry, MaterializedPositionAnchor,
-    MaterializedSequenceEntry, MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan,
-    MaterializedTreeEntry, TextProjectionChanges,
+    Materialized, MaterializedMapEntry, MaterializedSequenceEntry, MaterializedTextMark,
+    MaterializedTextScalar, MaterializedTreeEntry, TextProjectionChanges,
 };
 pub use text_scalars::MarkedScalars;
 mod names;
@@ -46,7 +45,6 @@ pub(crate) mod order;
 mod sequence;
 mod state;
 mod text;
-mod text_cursor;
 mod text_keys;
 mod text_mark_index;
 mod text_mark_tree;
@@ -56,7 +54,6 @@ mod text_scalars;
 mod text_walk;
 #[cfg(any(test, feature = "testkit"))]
 mod text_work;
-pub use text_cursor::TextCursor;
 #[cfg(any(test, feature = "testkit"))]
 pub use text_work::Spent as Work;
 #[cfg(feature = "testkit")]
@@ -64,8 +61,10 @@ pub mod testkit;
 mod transaction;
 pub use transaction::EngineTxn;
 mod tree;
+#[cfg(feature = "testkit")]
 mod tree_read;
 pub use tree::{TreeList, TreeView};
+#[cfg(feature = "testkit")]
 pub use tree_read::TreeRead;
 mod view;
 
@@ -81,22 +80,6 @@ pub enum ContainerActivity {
     Active,
     Dormant,
 }
-
-/// Why the engine refused a scenario rather than answering it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum EngineError {
-    UnknownPositionAnchor,
-}
-
-impl fmt::Display for EngineError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownPositionAnchor => write!(formatter, "position anchor is not materialized"),
-        }
-    }
-}
-
-impl std::error::Error for EngineError {}
 
 fn canonical_key(value: &CanonicalValue) -> String {
     serde_json::to_string(value).expect("canonical values serialize")
@@ -428,7 +411,8 @@ pub struct Engine {
 
 impl Engine {
     /// A field with the declared root containers and no history.
-    pub fn new(containers: &[Container]) -> Result<Self, EngineError> {
+    #[must_use]
+    pub fn new(containers: &[Container]) -> Self {
         let mut engine = Self {
             lineage: [0; 32],
             root_kinds: containers
@@ -470,7 +454,7 @@ impl Engine {
             engine.ensure_slot(&container.id, container.kind);
             engine.active.insert(container.id.clone());
         }
-        Ok(engine)
+        engine
     }
 
     /// The field a state image describes, with the declared root containers: its groups placed
@@ -479,9 +463,7 @@ impl Engine {
     /// image carries, never the history behind it.
     pub fn install(containers: &[Container], bytes: &[u8]) -> Result<Self, Refusal> {
         let image = crate::image::Image::decode(bytes).map_err(|error| error.refusal())?;
-        let mut engine = Self::new(containers)
-            .map_err(|_| Refusal::ContextMismatch)?
-            .scoped(image.lineage);
+        let mut engine = Self::new(containers).scoped(image.lineage);
         engine.learn_clock(&image.contexts, &image.nodes)?;
         engine.context.install(&image.clock);
         for fact in &image.learned {
@@ -692,16 +674,14 @@ impl Engine {
         }
     }
 
-    pub fn deliver(&mut self, group: &Group) -> Result<(), EngineError> {
+    pub fn deliver(&mut self, group: &Group) {
         self.deliver_as(group, false, Later::default());
-        Ok(())
     }
 
     /// Deliver a group whose context root this replica verified when it first held it, so the
     /// root is not derived again: what rebuilding an engine from the frames a field keeps costs.
-    pub fn deliver_trusted(&mut self, group: &Group) -> Result<(), EngineError> {
+    pub fn deliver_trusted(&mut self, group: &Group) {
         self.deliver_as(group, true, Later::default());
-        Ok(())
     }
 
     /// Deliver one group of an update, knowing the groups the update carries after it: a group

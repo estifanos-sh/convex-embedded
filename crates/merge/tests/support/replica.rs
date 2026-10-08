@@ -32,8 +32,7 @@ impl Replica {
             engine: Engine::new(&[Container {
                 id: String::new(),
                 kind: root,
-            }])
-            .expect("an empty field"),
+            }]),
             history: Arc::new(AuthorHistory::from_groups([])),
             actor: [actor; 16],
             counter: 0,
@@ -88,7 +87,7 @@ impl Replica {
 
     /// Apply a group another writer authored, as a peer receives it.
     pub(crate) fn learn(&mut self, group: &Group) {
-        self.engine.deliver(group).expect("a group delivers");
+        self.engine.deliver(group);
         let history = Arc::make_mut(&mut self.history);
         for operation in &group.operations {
             history.record(operation);

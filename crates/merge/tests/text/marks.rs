@@ -25,7 +25,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
     )
     .unwrap();
     let group = decode_group(&frame).unwrap();
-    engine.deliver(&group).unwrap();
+    engine.deliver(&group);
     merge::raw_position(&format!("{}:0", group.id)).unwrap()
 }
 
@@ -34,8 +34,7 @@ fn marked(size: usize, marks: usize) -> (Engine, Vec<[u8; 28]>) {
     let mut text = Engine::new(&[Container {
         id: String::new(),
         kind: ContainerKind::Text,
-    }])
-    .unwrap();
+    }]);
     let insert = push(
         &mut text,
         0,

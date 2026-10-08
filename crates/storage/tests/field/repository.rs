@@ -871,12 +871,9 @@ fn pulled_engine(frames: &[Vec<u8>]) -> merge::Engine {
         id: String::new(),
         kind: merge::protocol::ContainerKind::Text,
     }])
-    .expect("an empty field")
     .scoped([0x1c; 32]);
     for frame in frames {
-        engine
-            .deliver(&merge::decode_group(frame).expect("an authored frame decodes"))
-            .expect("a group delivers");
+        engine.deliver(&merge::decode_group(frame).expect("an authored frame decodes"));
     }
     engine
 }

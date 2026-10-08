@@ -31,8 +31,7 @@ fn visits(blocks: usize) -> usize {
     let mut engine = Engine::new(&[Container {
         id: "root".to_owned(),
         kind: ContainerKind::Map,
-    }])
-    .expect("engine");
+    }]);
     let mut a = Writer {
         actor: [0xaa; 16],
         counter: 0,
@@ -64,7 +63,7 @@ fn visits(blocks: usize) -> usize {
                 },
             ]
         });
-        engine.deliver(&group).expect("paragraph");
+        engine.deliver(&group);
         if view.is_none() {
             view = Some(engine.clone());
         }
@@ -77,7 +76,7 @@ fn visits(blocks: usize) -> usize {
         }]
     });
     let before = engine.activations();
-    engine.deliver(&retract).expect("concurrent retract");
+    engine.deliver(&retract);
     engine.activations() - before
 }
 

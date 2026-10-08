@@ -32,8 +32,7 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
     let mut engine = Engine::new(&[Container {
         id: String::new(),
         kind: ContainerKind::Map,
-    }])
-    .expect("engine");
+    }]);
     let empty = live();
     let mut context: Vec<ActorClockLeaf> = Vec::new();
     for round in 0..rounds {
@@ -53,7 +52,7 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
                     value: CanonicalValue::Null,
                 }],
             };
-            engine.deliver(&group).expect("delivers");
+            engine.deliver(&group);
             assert!(engine.applied(&group.id), "{} was not applied", group.id);
         }
         context = actors
@@ -136,10 +135,9 @@ fn offline_run(wide: u64) -> usize {
     let mut engine = Engine::new(&[Container {
         id: String::new(),
         kind: ContainerKind::Map,
-    }])
-    .expect("engine");
+    }]);
     for (_, id) in &actors {
-        engine.deliver(&group(id, 0, &[])).expect("delivers");
+        engine.deliver(&group(id, 0, &[]));
     }
     let base: Vec<ActorClockLeaf> = actors
         .iter()
@@ -149,9 +147,7 @@ fn offline_run(wide: u64) -> usize {
             terminal_height: 1,
         })
         .collect();
-    engine
-        .deliver(&group(&actors[0].1, 1, &base))
-        .expect("the sibling delivers");
+    engine.deliver(&group(&actors[0].1, 1, &base));
     let offline = &actors[1];
     let run: Vec<Group> = (1..=RUN)
         .map(|counter| {
@@ -168,7 +164,7 @@ fn offline_run(wide: u64) -> usize {
         .collect();
     let before = live();
     for each in &run {
-        engine.deliver(each).expect("delivers");
+        engine.deliver(each);
         assert!(engine.applied(&each.id), "{} was not applied", each.id);
     }
     let retained = live() - before;

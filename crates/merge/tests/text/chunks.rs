@@ -37,12 +37,11 @@ fn every_chunk_a_delivery_renders_anew_is_reported_written() {
         let mut engine = Engine::new(&[Container {
             id: String::new(),
             kind: ContainerKind::Text,
-        }])
-        .expect("text engine");
+        }]);
         for at in order(&tc, groups.len()) {
             let before = rendered(&engine);
             engine.text_projected("");
-            engine.deliver(&groups[at]).expect("deliver");
+            engine.deliver(&groups[at]);
             let Some(Some(changes)) = engine.materialized().text_projection_changes("") else {
                 continue;
             };
@@ -82,7 +81,7 @@ fn deliver(
         .expect("frame"),
     )
     .expect("group");
-    engine.deliver(&group).expect("deliver");
+    engine.deliver(&group);
     merge::raw_position(&format!("{}:0", group.id)).expect("position")
 }
 
@@ -112,8 +111,7 @@ fn a_mark_reports_every_chunk_between_its_ends_written() {
         let mut engine = Engine::new(&[Container {
             id: String::new(),
             kind: ContainerKind::Text,
-        }])
-        .expect("text engine");
+        }]);
         let mut inserts: Vec<[u8; 26]> = Vec::new();
         for piece in 0..pieces {
             let author = engine.clone();

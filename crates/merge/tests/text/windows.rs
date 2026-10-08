@@ -103,15 +103,6 @@ fn late_scalars_render_exactly_the_windows_over_them() {
             "page from {start}"
         );
     }
-    let state = writer.engine.text_state("").expect("the root text");
-    for scalar in state.marked(0) {
-        assert_eq!(
-            state.marked_scalar(&scalar.scalar_id).as_ref(),
-            Some(&scalar),
-            "point read of {}",
-            scalar.scalar_id
-        );
-    }
     assert_eq!(
         writer.engine.observe()[""]["text"],
         "0x1x2x3x4x5x6x7x8x9x",
@@ -202,15 +193,15 @@ fn an_emptied_window_covers_nothing_at_the_rank_it_opens() {
         .all(|(_, marks)| marks.is_empty()));
 }
 
-/// Every page and point read of marked text, at every rank of every state a drawn history passes
-/// through, agrees with the text rendered whole: the sweep that opens mark windows from an
+/// Every page of marked text, at every rank of every state a drawn history passes through,
+/// agrees with the text rendered whole: the sweep that opens mark windows from an
 /// arbitrary rank and the walk that skips hidden segments are held to the full render.
 #[test]
-fn pages_and_points_agree_with_the_whole_render_at_every_prefix_of_a_drawn_history() {
+fn pages_agree_with_the_whole_render_at_every_prefix_of_a_drawn_history() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let mut engine = Replica::new(0x01, ContainerKind::Text).engine;
         for group in history::groups(&tc, ContainerKind::Text) {
-            engine.deliver(&group).expect("a group delivers");
+            engine.deliver(&group);
             let state = engine.text_state("").expect("the root text");
             let whole: Vec<_> = state.marked(0).collect();
             for start in 0..=whole.len() {
@@ -219,14 +210,6 @@ fn pages_and_points_agree_with_the_whole_render_at_every_prefix_of_a_drawn_histo
                     page,
                     whole[start..(start + 3).min(whole.len())],
                     "page at {start}"
-                );
-            }
-            for scalar in &whole {
-                assert_eq!(
-                    state.marked_scalar(&scalar.scalar_id).as_ref(),
-                    Some(scalar),
-                    "point {}",
-                    scalar.scalar_id
                 );
             }
         }

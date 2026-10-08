@@ -18,7 +18,6 @@ fn engine(kind: ContainerKind) -> Engine {
         id: String::new(),
         kind,
     }])
-    .unwrap()
 }
 
 fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> String {
@@ -34,7 +33,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
     )
     .unwrap();
     let group = decode_group(&frame).unwrap();
-    engine.deliver(&group).unwrap();
+    engine.deliver(&group);
     group.id
 }
 
@@ -66,21 +65,6 @@ fn map_of(size: usize) -> Engine {
     map
 }
 
-fn set_of(size: usize) -> Engine {
-    let mut set = engine(ContainerKind::Set);
-    for (counter, batch) in (0..size).collect::<Vec<_>>().chunks(BATCH).enumerate() {
-        let operations = batch
-            .iter()
-            .map(|index| AuthoredOperation::SetAdd {
-                container: None,
-                value: text(format!("m{index:08}")),
-            })
-            .collect::<Vec<_>>();
-        push(&mut set, u64::try_from(counter).unwrap(), &operations);
-    }
-    set
-}
-
 fn sequence_of(size: usize) -> (Engine, String) {
     let mut sequence = engine(ContainerKind::Sequence);
     let mut first = String::new();
@@ -102,192 +86,32 @@ fn sequence_of(size: usize) -> (Engine, String) {
 }
 
 #[test]
-fn point_reads_cost_the_same_in_a_container_sixteen_times_larger() {
-    let flat = |label: &str, measure: &dyn Fn(usize) -> usize| {
-        let small = measure(1_000);
-        let large = measure(16_000);
-        println!("cost matrix: point read {label} n=1000 bytes={small} | n=16000 bytes={large}");
-        assert!(
-            large < small.max(64) * 4,
-            "{label} read traversed the container: {small} bytes at 1k, {large} at 16k"
-        );
-    };
-    flat("map key", &|size| {
-        let map = map_of(size);
-        let key = format!("k{:08}", size / 2);
-        point(|| {
-            black_box(map.materialized().map_entry("", &key).unwrap().unwrap());
-        })
-    });
-    flat("set member", &|size| {
-        let set = set_of(size);
-        let member = text(format!("m{:08}", size / 2));
-        point(|| {
-            assert!(set.materialized().set_contains("", &member).unwrap());
-        })
-    });
-    flat("sequence element", &|size| {
-        let (sequence, first) = sequence_of(size);
-        point(|| {
-            black_box(
-                sequence
-                    .materialized()
-                    .sequence_entry("", &first)
-                    .unwrap()
-                    .unwrap(),
-            );
-        })
-    });
-}
-
-#[test]
-fn point_reads_agree_with_the_whole_container() {
-    let map = map_of(500);
-    for entry in map.materialized().map("").unwrap() {
-        assert_eq!(
-            map.materialized().map_entry("", &entry.key).unwrap(),
-            Some(entry)
-        );
-    }
-    assert_eq!(map.materialized().map_entry("", "absent").unwrap(), None);
-
-    let set = set_of(500);
-    for member in set.materialized().set("").unwrap() {
-        assert!(set.materialized().set_contains("", &member).unwrap());
-    }
-    assert!(!set
-        .materialized()
-        .set_contains("", &text("absent".to_owned()))
-        .unwrap());
-
-    let (sequence, _) = sequence_of(500);
-    for entry in sequence.materialized().sequence("").unwrap() {
-        assert_eq!(
-            sequence
-                .materialized()
-                .sequence_entry("", &entry.element_id)
-                .unwrap(),
-            Some(entry)
-        );
-    }
-}
-
-/// A small deterministic generator, so a failing sequence replays exactly.
-struct Draw(u64);
-
-impl Draw {
-    fn below(&mut self, bound: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        usize::try_from(self.0 % u64::try_from(bound).unwrap()).unwrap()
-    }
-}
-
-fn raw(id: &str) -> [u8; 26] {
-    merge::raw_position(id).unwrap()
-}
-
-#[test]
-fn a_sequence_element_read_agrees_with_the_derived_order_under_moves_retractions_and_hiding() {
-    for seed in 1..=64_u64 {
-        let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut sequence = engine(ContainerKind::Sequence);
-        let mut elements: Vec<String> = Vec::new();
-        let mut placements: Vec<String> = Vec::new();
-        for counter in 0..40_u64 {
-            let mut operations = Vec::new();
-            for ordinal in 0..3 {
-                let after = (!placements.is_empty() && draw.below(3) > 0)
-                    .then(|| raw(&placements[draw.below(placements.len())]));
-                match draw.below(if elements.is_empty() { 1 } else { 5 }) {
-                    0 | 1 => {
-                        operations.push(AuthoredOperation::SequenceInsert {
-                            container: None,
-                            after,
-                            value: text(format!("{seed}:{counter}:{ordinal}")),
-                        });
-                    }
-                    2 | 3 => operations.push(AuthoredOperation::SequenceMove {
-                        container: None,
-                        element: raw(&elements[draw.below(elements.len())]),
-                        after,
-                    }),
-                    _ => operations.push(AuthoredOperation::SequenceRetract {
-                        container: None,
-                        element: raw(&elements[draw.below(elements.len())]),
-                    }),
-                }
-            }
-            let group = push(&mut sequence, counter, &operations);
-            for (ordinal, operation) in operations.iter().enumerate() {
-                let id = format!("{group}:{ordinal}");
-                match operation {
-                    AuthoredOperation::SequenceInsert { .. } => {
-                        elements.push(id.clone());
-                        placements.push(id);
-                    }
-                    AuthoredOperation::SequenceMove { .. } => placements.push(id),
-                    _ => {}
-                }
-            }
-            let rendered = sequence.materialized().sequence("").unwrap();
-            for element in &elements {
-                let derived = rendered
-                    .iter()
-                    .find(|entry| &entry.element_id == element)
-                    .cloned();
-                assert_eq!(
-                    sequence.materialized().sequence_entry("", element).unwrap(),
-                    derived,
-                    "seed {seed} group {counter} element {element}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn a_page_allocates_only_its_own_entries() {
     let measure = |size: usize| {
         let map = map_of(size);
-        let set = set_of(size);
         let whole = allocated(|| {
-            black_box(map.materialized().map("").unwrap());
+            black_box(map.materialized().map_page("", 0, usize::MAX).unwrap());
         });
         let map_page = allocated(|| {
             let (length, page) = map.materialized().map_page("", size / 2, 64).unwrap();
             assert_eq!((length, page.len()), (size, 64));
             black_box(page);
         });
-        let set_page = allocated(|| {
-            let (length, page) = set.materialized().set_page("", size / 2, 64).unwrap();
-            assert_eq!((length, page.len()), (size, 64));
-            black_box(page);
-        });
-        (whole, map_page, set_page)
+        (whole, map_page)
     };
-    let (whole_small, map_small, set_small) = measure(1_000);
-    let (whole_large, map_large, set_large) = measure(16_000);
+    let (whole_small, map_small) = measure(1_000);
+    let (whole_large, map_large) = measure(16_000);
     println!(
         "bytes per read: whole map 1k={whole_small} 16k={whole_large}; \
-         map page 1k={map_small} 16k={map_large}; set page 1k={set_small} 16k={set_large}"
+         map page 1k={map_small} 16k={map_large}"
     );
     let map = map_of(16_000);
-    let whole = map.materialized().map("").unwrap();
+    let (_, whole) = map.materialized().map_page("", 0, usize::MAX).unwrap();
     let (_, page) = map.materialized().map_page("", 8_000, 64).unwrap();
     assert_eq!(page, whole[8_000..8_064]);
-    let set = set_of(16_000);
-    let members = set.materialized().set("").unwrap();
-    let (_, page) = set.materialized().set_page("", 8_000, 64).unwrap();
-    assert_eq!(page, members[8_000..8_064]);
     assert!(
         map_large < map_small * 2,
         "a map page allocated for the whole map"
-    );
-    assert!(
-        set_large < set_small * 2,
-        "a set page allocated for the whole set"
     );
 }
 
@@ -309,7 +133,10 @@ fn a_warm_sequence_page_costs_its_output_not_the_sequence() {
     let large = measure(16_000);
     println!("cost matrix: warm sequence page n=1000 bytes={small} | n=16000 bytes={large}");
     let (sequence, _) = sequence_of(2_000);
-    let whole = sequence.materialized().sequence("").unwrap();
+    let (_, whole) = sequence
+        .materialized()
+        .sequence_page("", 0, usize::MAX)
+        .unwrap();
     let (_, page) = sequence
         .materialized()
         .sequence_page("", 1_000, 64)
@@ -346,7 +173,7 @@ fn cell_of(history: usize, concurrent: usize, values: &[String]) -> Engine {
             &[assign(history + writer)],
         )
         .unwrap();
-        cell.deliver(&decode_group(&frame).unwrap()).unwrap();
+        cell.deliver(&decode_group(&frame).unwrap());
     }
     cell
 }
@@ -362,7 +189,7 @@ fn cell_reads_cost_the_same_after_ten_times_the_replaced_assignments() {
         let reads = |history: usize| {
             let cell = cell_of(history, concurrent, &values);
             let value = point(|| {
-                black_box(cell.materialized().cell("").unwrap());
+                black_box(cell.observe());
             });
             [("value", value)]
         };

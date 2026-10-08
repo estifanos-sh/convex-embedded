@@ -64,11 +64,10 @@ fn engine(kind: ContainerKind) -> Engine {
         id: String::new(),
         kind,
     }])
-    .expect("engine")
 }
 
 fn verdict(engine: &mut Engine, group: &Group) -> Option<Refusal> {
-    engine.deliver(group).expect("delivers");
+    engine.deliver(group);
     engine.refusal(&group.id)
 }
 
@@ -435,9 +434,8 @@ fn an_operation_into_a_root_of_another_kind_is_a_kind_mismatch() {
             let mut engine = Engine::new(&[Container {
                 id: String::new(),
                 kind: held,
-            }])
-            .expect("an empty field");
-            engine.deliver(&group).expect("a group delivers");
+            }]);
+            engine.deliver(&group);
             let expected = (held != written).then_some(Refusal::ContainerKindMismatch);
             assert_eq!(
                 engine.refusal(&group.id),

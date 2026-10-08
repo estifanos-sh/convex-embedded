@@ -36,7 +36,7 @@ fn fork_write_bytes(kind: ContainerKind, keys: usize, write: &dyn Fn(&mut Author
     }
     let (concurrent, ()) = b.expect("a first key").write(write);
     let mut fork = a.engine.clone();
-    let (usage, ()) = HEAP.measure(|| fork.deliver(&concurrent).expect("concurrent write"));
+    let (usage, ()) = HEAP.measure(|| fork.deliver(&concurrent));
     usage.allocated
 }
 

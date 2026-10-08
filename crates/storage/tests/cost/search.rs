@@ -603,7 +603,6 @@ impl Written {
                 id: String::new(),
                 kind: merge::protocol::ContainerKind::Text,
             }])
-            .expect("text engine")
             .scoped(PULLED_LINEAGE),
             counters: Vec::new(),
             last: None,
@@ -635,11 +634,15 @@ impl Written {
         .expect("frame");
         self.counters[writer] += 1;
         let group = merge::decode_group(&frame).expect("group");
-        self.engine.deliver(&group).expect("deliver");
-        self.last = Some(
-            merge::raw_scalar(&format!("{}:0/{}", group.id, word.chars().count() - 1))
-                .expect("scalar"),
+        self.engine.deliver(&group);
+        let mut scalar = [0; 28];
+        scalar[..24].copy_from_slice(&frame[4..28]);
+        scalar[26..].copy_from_slice(
+            &u16::try_from(word.chars().count() - 1)
+                .expect("an offset")
+                .to_be_bytes(),
         );
+        self.last = Some(scalar);
         let hash = merge::bytes::hex(&sha2::Sha256::digest(&frame));
         self.effects += 1;
         storage::RemoteMergeEffect {

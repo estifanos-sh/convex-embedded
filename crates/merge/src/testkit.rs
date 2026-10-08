@@ -86,7 +86,6 @@ fn engine(root: ContainerKind) -> Engine {
         id: String::new(),
         kind: root,
     }])
-    .expect("an empty field")
 }
 
 /// A plain value from one byte, reaching every canonical kind: the float specials and object keys
@@ -161,10 +160,7 @@ impl History {
         writer.seen.resize(writer.seen.len().max(index + 1), false);
         writer.seen[index] = true;
         let group = &self.groups[index];
-        writer
-            .engine
-            .deliver(group)
-            .expect("a learned group delivers");
+        writer.engine.deliver(group);
         for operation in &group.operations {
             writer.history.record(operation);
         }

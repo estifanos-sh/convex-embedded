@@ -91,18 +91,14 @@ fn materialize(order: &[&Group]) -> String {
     let mut engine = Engine::new(&[Container {
         id: "text".to_owned(),
         kind: ContainerKind::Text,
-    }])
-    .unwrap();
+    }]);
     for group in order {
-        engine.deliver(group).unwrap();
+        engine.deliver(group);
     }
     engine
         .materialized()
-        .plain_text("text")
+        .text_string("text")
         .unwrap_or_default()
-        .iter()
-        .map(|scalar| scalar.value)
-        .collect()
 }
 
 #[test]
@@ -230,10 +226,9 @@ fn siblings_released_together_do_not_know_each_other() {
         let mut engine = Engine::new(&[Container {
             id: "set".to_owned(),
             kind: ContainerKind::Set,
-        }])
-        .unwrap();
+        }]);
         for group in groups {
-            engine.deliver(group).unwrap();
+            engine.deliver(group);
         }
         engine.observe()
     };
@@ -247,8 +242,7 @@ fn admitting_work_does_not_revisit_irreparable_contexts() {
         let mut engine = Engine::new(&[Container {
             id: "text".to_owned(),
             kind: ContainerKind::Text,
-        }])
-        .unwrap();
+        }]);
         let mut invalid = group(A, 0, None, "?", &[]);
         invalid.context_root[0] ^= 1;
         for counter in 0..rejected {
@@ -257,12 +251,12 @@ fn admitting_work_does_not_revisit_irreparable_contexts() {
             if let Operation::TextInsert { id, .. } = &mut invalid.operations[0] {
                 *id = format!("{}:0", invalid.id);
             }
-            engine.deliver(&invalid).unwrap();
+            engine.deliver(&invalid);
         }
         let valid = group(B, 0, None, "B", &[]);
         let before = engine.groups_examined();
         let mut transaction = engine.transaction();
-        transaction.deliver(&valid).unwrap();
+        transaction.deliver(&valid);
         assert!(transaction.engine().applied(&valid.id));
         transaction.engine().groups_examined() - before
     };

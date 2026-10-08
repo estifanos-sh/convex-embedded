@@ -1,10 +1,6 @@
 use std::hint::black_box;
 
-use merge::{
-    engine::MaterializedPositionAnchor,
-    token::{PositionAffinity, PositionKind},
-    AuthoredOperation,
-};
+use merge::AuthoredOperation;
 
 use testkit::{Dimension, Scaling, Work};
 
@@ -35,7 +31,7 @@ fn reads_after_an_edit_cost_their_output_not_the_sequence() {
 }
 
 #[test]
-fn every_placement_resolves_to_where_the_page_shows_it() {
+fn every_page_of_one_shows_the_entry_the_whole_order_holds_there() {
     let mut sequence = Sequence::appended(300);
     for _ in 0..40 {
         sequence.edit();
@@ -54,44 +50,12 @@ fn every_placement_resolves_to_where_the_page_shows_it() {
         },
     ]);
     let materialized = sequence.engine.materialized();
-    let whole = materialized.sequence("").unwrap();
-    let (length, _) = materialized.sequence_page("", 0, 0).unwrap();
+    let (length, whole) = materialized.sequence_page("", 0, usize::MAX).unwrap();
     assert_eq!(length, whole.len());
     for (index, entry) in whole.iter().enumerate() {
         let (_, page) = materialized.sequence_page("", index, 1).unwrap();
         assert_eq!(page.as_slice(), std::slice::from_ref(entry));
-        for (affinity, expected) in [
-            (PositionAffinity::Right, index),
-            (PositionAffinity::Left, index + 1),
-        ] {
-            assert_eq!(
-                materialized
-                    .position_index(
-                        "",
-                        None,
-                        PositionKind::Sequence,
-                        affinity,
-                        MaterializedPositionAnchor::Position(&entry.position_id),
-                    )
-                    .unwrap(),
-                Some(expected),
-                "{}",
-                entry.position_id
-            );
-        }
     }
-    assert_eq!(
-        materialized
-            .position_index(
-                "",
-                None,
-                PositionKind::Sequence,
-                PositionAffinity::Right,
-                MaterializedPositionAnchor::End,
-            )
-            .unwrap(),
-        Some(whole.len())
-    );
 }
 
 #[test]
@@ -123,10 +87,10 @@ fn work(sequence: &Sequence) -> usize {
         .visits
 }
 
-/// A list view's reads of a sequence: the visible prefix, `PAGES` continuation pages from the
-/// middle (each from the offset the last one ended at, as a cursor resumes), and the index of
-/// every placement among `anchors`, rendered or retracted; the work and the bytes they cost.
-fn pages(sequence: &Sequence, anchors: &[usize]) -> (usize, usize) {
+/// A list view's reads of a sequence: the visible prefix and `PAGES` continuation pages from the
+/// middle, each from the offset the last one ended at, as a cursor resumes; the work and the
+/// bytes they cost.
+fn pages(sequence: &Sequence) -> (usize, usize) {
     const PAGE: usize = 32;
     const PAGES: usize = 8;
     let materialized = sequence.engine.materialized();
@@ -140,19 +104,6 @@ fn pages(sequence: &Sequence, anchors: &[usize]) -> (usize, usize) {
             let (_, page) = materialized.sequence_page("", offset, PAGE).unwrap();
             offset += page.len();
             black_box(page);
-        }
-        for &at in anchors {
-            black_box(
-                materialized
-                    .position_index(
-                        "",
-                        None,
-                        PositionKind::Sequence,
-                        PositionAffinity::Left,
-                        MaterializedPositionAnchor::Position(&sequence.placements[at]),
-                    )
-                    .unwrap(),
-            );
         }
     });
     (work(sequence), bytes)
@@ -185,20 +136,19 @@ fn flat(label: &str, measured: &[(usize, usize)], slack: usize) {
     }
 }
 
-/// Visible-prefix and continuation pages and anchor indexes cost their output and a logarithmic
-/// seek on an appended chain at 1k, 16k and 100k.
+/// Visible-prefix and continuation pages cost their output and a logarithmic seek on an appended
+/// chain at 1k, 16k and 100k.
 #[test]
 fn sequence_pages_cost_their_output_at_every_scale() {
     let measured = SCALES.map(|size| {
         let sequence = Sequence::appended(size);
-        pages(&sequence, &[0, size / 3, size - 1])
+        pages(&sequence)
     });
     flat("visible", &measured, 16);
 }
 
 /// With every other element retracted, a page walks at most one hidden entry per rendered one
-/// beside its seek, at 1k, 16k and 100k, and a retracted placement's index costs what a rendered
-/// one does.
+/// beside its seek, at 1k, 16k and 100k.
 #[test]
 fn alternating_visibility_pages_cost_twice_their_output() {
     let measured = SCALES.map(|size| {
@@ -210,10 +160,10 @@ fn alternating_visibility_pages_cost_twice_their_output() {
             .sequence_page("", 0, 0)
             .unwrap();
         assert_eq!(length, size / 2);
-        pages(&sequence, &[0, 1, size / 3, size / 3 + 1, size - 1])
+        pages(&sequence)
     });
     flat("alternating", &measured, 16);
-    // Nine pages of 32 at two entries each, and a chunk's entries and a seek per anchor.
+    // Nine pages of 32 at two entries each, beside the seeks that start them.
     assert!(
         measured
             .iter()
@@ -223,7 +173,7 @@ fn alternating_visibility_pages_cost_twice_their_output() {
 }
 
 /// Every element but the first and last `EDGE` retracted: pages that cross the hidden middle
-/// and the indexes of placements inside it skip its zero-weight subtrees, so their work is the
+/// skip its zero-weight subtrees, so their work is the
 /// same at 1k, 16k and 100k but for the seek's depth.
 #[test]
 fn pages_skip_zero_weight_subtrees() {
@@ -242,20 +192,6 @@ fn pages_skip_zero_weight_subtrees() {
                 across[EDGE / 2].position_id,
                 sequence.placements[size - EDGE]
             );
-            for at in [EDGE, size / 2, size - EDGE - 1] {
-                assert_eq!(
-                    materialized
-                        .position_index(
-                            "",
-                            None,
-                            PositionKind::Sequence,
-                            PositionAffinity::Left,
-                            MaterializedPositionAnchor::Position(&sequence.placements[at]),
-                        )
-                        .unwrap(),
-                    Some(EDGE)
-                );
-            }
         });
         (work(&sequence), bytes)
     });

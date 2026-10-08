@@ -21,8 +21,6 @@ use crate::hash::PersistentMap;
 #[cfg(feature = "testkit")]
 use serde_json::{json, Value};
 
-use crate::token::PositionAffinity;
-
 use super::order::{Chunk, Item, Order};
 use super::{MaterializedSequenceEntry, OpRef, Operation, Priority};
 
@@ -456,12 +454,6 @@ impl SequenceState {
         (length, entries)
     }
 
-    /// One element without walking the order.
-    pub(super) fn entry(&self, element_id: &str) -> Option<MaterializedSequenceEntry> {
-        let shown = self.elements.get(element_id)?.shown.as_ref()?;
-        self.shown(shown)
-    }
-
     fn shown(&self, placement: &str) -> Option<MaterializedSequenceEntry> {
         let placed = self.placements.get(placement)?;
         let (Operation::SequenceInsert { element_id, .. }
@@ -475,18 +467,6 @@ impl SequenceState {
             self.placements.get(insert)?,
             placed,
         ))
-    }
-
-    pub(super) fn position_index(&self, anchor: &str, affinity: PositionAffinity) -> Option<usize> {
-        let (label, at) = self.locate(anchor)?;
-        let chunk = self.order.find(label)?;
-        #[cfg(any(test, feature = "testkit"))]
-        self.order
-            .examined
-            .fetch_add(chunk.entries.len(), std::sync::atomic::Ordering::Relaxed);
-        let before =
-            self.order.prefix(label) + chunk.entries[..at].iter().map(Item::weight).sum::<usize>();
-        Some(before + usize::from(affinity == PositionAffinity::Left && chunk.entries[at].visible))
     }
 }
 

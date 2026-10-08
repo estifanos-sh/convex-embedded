@@ -1,8 +1,6 @@
 use merge::{
-    engine::{EngineError, MaterializedPositionAnchor},
     protocol::{CanonicalValue, ContainerKind, Group, MarkBoundaryAffinity},
     testkit::scalar_bytes,
-    token::{PositionAffinity, PositionKind},
     AuthoredOperation, ScalarId,
 };
 
@@ -42,7 +40,7 @@ fn a_text_fork_isolatedly_rewires_chunk_boundaries_and_old_anchors() {
     let mut alice = seed.fork(0xa1);
     let (boundary, _) = alice.write(|author| insert(author, None, Some(&scalars[1_023]), "B"));
     for group in [&edits[0], &edits[1], &boundary, &edits[3], &edits[2]] {
-        fork.deliver(group).expect("boundary insertion delivers");
+        fork.deliver(group);
     }
     for group in &edits {
         alice.learn(group);
@@ -58,17 +56,15 @@ fn a_text_fork_isolatedly_rewires_chunk_boundaries_and_old_anchors() {
         value: CanonicalValue::Boolean { value: true },
         affinity: affinity(MarkBoundaryAffinity::Fixed),
     }]);
-    fork.deliver(&mark).expect("cross-chunk mark delivers");
+    fork.deliver(&mark);
     let retract = alice.frame(&[AuthoredOperation::TextRetract {
         container: None,
         scalars: crossing,
     }]);
-    fork.deliver(&retract)
-        .expect("cross-chunk retraction delivers");
+    fork.deliver(&retract);
     let (anchored, _) =
         alice.write(|author| insert(author, None, Some(&scalars[1_023]), "old-anchor"));
-    fork.deliver(&anchored)
-        .expect("an insertion after a retracted old scalar delivers");
+    fork.deliver(&anchored);
 
     assert_eq!(
         serde_json::to_vec(&base.observe()).expect("base observation encodes"),
@@ -80,29 +76,6 @@ fn a_text_fork_isolatedly_rewires_chunk_boundaries_and_old_anchors() {
         .and_then(|value| value.get("text"))
         .and_then(serde_json::Value::as_str)
         .is_some_and(|text| text.contains("old-anchor")));
-}
-
-#[test]
-fn scalar_run_lookup_refuses_noncanonical_unknown_and_overflow_offsets() {
-    let (seed, group, _) = seeded("abc");
-    let insertion = group.operations[0].id();
-    for anchor in [
-        format!("{insertion}/01"),
-        "unknown/1".to_owned(),
-        format!("{insertion}/65536"),
-    ] {
-        assert_eq!(
-            seed.engine.materialized().position_index(
-                "",
-                None,
-                PositionKind::Text,
-                PositionAffinity::Left,
-                MaterializedPositionAnchor::Scalar(&anchor),
-            ),
-            Err(EngineError::UnknownPositionAnchor),
-            "{anchor}"
-        );
-    }
 }
 
 #[test]
@@ -144,17 +117,17 @@ fn text_transaction_rolls_back_and_retries_cascaded_mark_and_retraction_changes(
     });
     let mut base = Replica::new(0x0b, ContainerKind::Text).engine;
     for group in [&first, &marked, &retracted, &restore] {
-        base.deliver(group).expect("base delivers");
+        base.deliver(group);
     }
     let held = base.observe();
     assert!(!base.applied(&restore.id));
     let mut direct = base.clone();
-    direct.deliver(&edit).expect("direct edit delivers");
+    direct.deliver(&edit);
     let expected = direct.observe();
     assert_eq!(expected[""]["text"], "a");
 
     let mut refused = base.transaction();
-    refused.deliver(&edit).expect("speculative edit delivers");
+    refused.deliver(&edit);
     assert!(refused.engine().applied(&restore.id));
     assert_eq!(refused.engine().observe(), expected);
     assert!(std::ptr::eq(refused.rollback(), &raw const base));
@@ -163,7 +136,7 @@ fn text_transaction_rolls_back_and_retries_cascaded_mark_and_retraction_changes(
     assert!(!base.applied(&restore.id));
 
     let mut retry = base.transaction();
-    retry.deliver(&edit).expect("retry delivers");
+    retry.deliver(&edit);
     let committed = retry.commit();
     assert_eq!(committed.observe(), expected);
     assert_eq!(base.observe(), held);

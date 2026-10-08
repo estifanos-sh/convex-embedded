@@ -16,12 +16,11 @@ fn replay(frames: &[&[u8]]) -> Option<(Vec<Option<String>>, merge::Engine)> {
         kind: ContainerKind::Map,
     }];
     let mut engine = merge::Engine::new(&root)
-        .ok()?
         .scoped(first.lineage);
     let verdicts = groups
         .iter()
         .map(|group| {
-            let _ = engine.deliver(group);
+            engine.deliver(group);
             engine
                 .refusal(&group.id)
                 .map(|refusal| format!("{refusal:?}"))

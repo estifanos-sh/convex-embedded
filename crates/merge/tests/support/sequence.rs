@@ -9,9 +9,7 @@ use std::hint::black_box;
 
 use merge::{
     decode_group, encode_group,
-    engine::MaterializedPositionAnchor,
     protocol::{CanonicalValue, Container, ContainerKind},
-    token::{PositionAffinity, PositionKind},
     AuthoredOperation, Engine, GroupHeader,
 };
 
@@ -29,8 +27,7 @@ impl Sequence {
             engine: Engine::new(&[Container {
                 id: String::new(),
                 kind: ContainerKind::Sequence,
-            }])
-            .unwrap(),
+            }]),
             counter: 0,
             placements: Vec::new(),
         }
@@ -55,7 +52,7 @@ impl Sequence {
     ) -> String {
         let frame = encode_group(header, operations).unwrap();
         let group = decode_group(&frame).unwrap();
-        self.engine.deliver(&group).unwrap();
+        self.engine.deliver(&group);
         for (ordinal, operation) in operations.iter().enumerate() {
             if matches!(
                 operation,
@@ -121,37 +118,14 @@ impl Sequence {
         }]);
     }
 
-    /// The reads a list view makes after an edit: a one-item page halfway down, the page a
-    /// captured index resolves, the index of a held position, and the end.
+    /// The reads a list view makes after an edit: a one-item page halfway down and the page a
+    /// captured index resolves.
     pub(crate) fn read(&self, size: usize) {
         let materialized = self.engine.materialized();
         let (length, page) = materialized.sequence_page("", size / 2, 1).unwrap();
         assert_eq!(page.len(), 1);
         black_box((length, page));
         black_box(materialized.sequence_page("", size / 4, 1).unwrap());
-        let anchor = &self.placements[size / 3];
-        black_box(
-            materialized
-                .position_index(
-                    "",
-                    None,
-                    PositionKind::Sequence,
-                    PositionAffinity::Right,
-                    MaterializedPositionAnchor::Position(anchor),
-                )
-                .unwrap(),
-        );
-        black_box(
-            materialized
-                .position_index(
-                    "",
-                    None,
-                    PositionKind::Sequence,
-                    PositionAffinity::Right,
-                    MaterializedPositionAnchor::End,
-                )
-                .unwrap(),
-        );
     }
 }
 

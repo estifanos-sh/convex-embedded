@@ -128,17 +128,14 @@ pub fn testkit_merge_apply(kind: String, frames: Vec<String>) -> napi::Result<St
     let mut engine = merge::Engine::new(&[Container {
         id: String::new(),
         kind,
-    }])
-    .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    }]);
     let mut judged = Vec::with_capacity(frames.len());
     for frame in &frames {
         let bytes = merge::bytes::decode_hex(frame)
             .map_err(|_| napi::Error::from_reason("frames must be hex"))?;
         match merge::decode_group(&bytes) {
             Ok(group) => {
-                engine
-                    .deliver(&group)
-                    .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+                engine.deliver(&group);
                 judged.push(
                     engine
                         .refusal(&group.id)
@@ -227,9 +224,7 @@ pub fn testkit_merge_install(
         let bytes = merge::bytes::decode_hex(frame).map_err(|_| fail("frames must be hex"))?;
         match merge::decode_group(&bytes) {
             Ok(group) => {
-                engine
-                    .deliver(&group)
-                    .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+                engine.deliver(&group);
                 judged.push(Ok(group.id));
             }
             Err(error) => judged.push(Err(error.refusal().to_string())),
@@ -281,15 +276,12 @@ pub fn testkit_merge_ranks(
     let mut engine = merge::Engine::new(&[Container {
         id: String::new(),
         kind,
-    }])
-    .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    }]);
     for frame in &frames {
         let bytes = merge::bytes::decode_hex(frame)
             .map_err(|_| napi::Error::from_reason("frames must be hex"))?;
         if let Ok(group) = merge::decode_group(&bytes) {
-            engine
-                .deliver(&group)
-                .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+            engine.deliver(&group);
         }
     }
     Ok(engine.ranks(&queries).to_string())

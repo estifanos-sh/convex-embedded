@@ -111,7 +111,6 @@ fn engine() -> Engine {
         id: "root".to_owned(),
         kind: ContainerKind::Map,
     }])
-    .expect("engine")
 }
 
 /// A document of `blocks` paragraphs of `chars` scalars each, written by `a` alone.
@@ -151,7 +150,7 @@ fn document(
             ],
             ..create
         };
-        engine.deliver(&create).expect("create block");
+        engine.deliver(&create);
         history.push(create);
         let text = a.group(
             engine,
@@ -162,7 +161,7 @@ fn document(
                 text: "x".repeat(chars),
             }],
         );
-        engine.deliver(&text).expect("fill block");
+        engine.deliver(&text);
         history.push(text);
         paragraphs.push(container);
     }
@@ -193,12 +192,10 @@ fn concurrent_marks_cost(blocks: usize, chars: usize) -> u128 {
     let first_scalar = |engine: &Engine, container: &str| {
         engine
             .materialized()
-            .plain_text(container)
-            .expect("text")
-            .first()
+            .text_scalars(container, 0)
+            .and_then(|mut scalars| scalars.next())
             .expect("a scalar")
             .scalar_id
-            .clone()
     };
     let mut b_engine = engine.clone();
     let mut samples = Vec::new();
@@ -212,7 +209,7 @@ fn concurrent_marks_cost(blocks: usize, chars: usize) -> u128 {
                 text: "y".to_owned(),
             }],
         );
-        engine.deliver(&typed).expect("a types");
+        engine.deliver(&typed);
         let target = first_scalar(&b_engine, &last);
         let marked = b.group(
             &b_engine,
@@ -237,11 +234,10 @@ fn concurrent_marks_cost(blocks: usize, chars: usize) -> u128 {
                 },
             ],
         );
-        b_engine.deliver(&marked).expect("b marks");
-        let ((allocations, _), ()) =
-            counted(|| engine.deliver(&marked).expect("a receives b's mark"));
+        b_engine.deliver(&marked);
+        let ((allocations, _), ()) = counted(|| engine.deliver(&marked));
         samples.push(u128::from(allocations));
-        b_engine.deliver(&typed).expect("b receives a's keystroke");
+        b_engine.deliver(&typed);
     }
     let p50 = percentile(&mut samples, 50);
     println!(
@@ -272,10 +268,10 @@ fn replaying_a_history_costs_its_groups() {
     let paragraphs = document(&mut engine, &mut a, 1, 1, &mut groups);
     let mut anchor = engine
         .materialized()
-        .plain_text(&paragraphs[0])
-        .expect("text")[0]
-        .scalar_id
-        .clone();
+        .text_scalars(&paragraphs[0], 0)
+        .and_then(|mut scalars| scalars.next())
+        .expect("a scalar")
+        .scalar_id;
     for _ in 0..3000 {
         let typed = a.group(
             &engine,
@@ -286,7 +282,7 @@ fn replaying_a_history_costs_its_groups() {
                 text: "y".to_owned(),
             }],
         );
-        engine.deliver(&typed).expect("type");
+        engine.deliver(&typed);
         anchor = format!("{}/0", typed.operations[0].id());
         groups.push(typed);
     }
@@ -296,7 +292,7 @@ fn replaying_a_history_costs_its_groups() {
         let started = Instant::now();
         let mut replay = self::engine();
         for group in &groups {
-            replay.deliver(group).expect("replay");
+            replay.deliver(group);
         }
         (started.elapsed(), groups.len())
     })
@@ -434,7 +430,7 @@ fn editor_history(blocks: usize, per_group: usize) -> Vec<Group> {
                     .context_witness(&merge::bytes::decode_hex_array(&actor).expect("an actor")),
                 operations: std::mem::take(&mut operations),
             };
-            engine.deliver(&group).expect("editor group");
+            engine.deliver(&group);
             history.push(group);
             a.counter += 1;
             group_id = format!("{actor}:{}", a.counter);
@@ -451,7 +447,7 @@ fn replaying_a_pasted_document_costs_its_blocks_not_their_square() {
             counted(|| {
                 let mut replay = self::engine();
                 for group in &history {
-                    replay.deliver(group).expect("replay");
+                    replay.deliver(group);
                 }
             })
             .0
@@ -478,7 +474,7 @@ fn profile_editor_replay() {
     for _ in 0..2 {
         let mut replay = self::engine();
         for group in &history {
-            replay.deliver(group).expect("replay");
+            replay.deliver(group);
         }
     }
 }

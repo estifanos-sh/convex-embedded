@@ -16,8 +16,8 @@ use crate::{
     protocol::{
         CanonicalValue, Container, ContainerKind, Group, MarkBoundaryAffinity, TextMarkAffinity,
     },
-    scalar_text, Author, AuthorHistory, AuthoredGroup, ContainerId, EncodeError, Engine,
-    GroupHeader, GroupId, ScalarId,
+    Author, AuthorHistory, AuthoredGroup, ContainerId, EncodeError, Engine, GroupHeader, GroupId,
+    ScalarId,
 };
 
 /// Visible scalars a region's base run writes before its sentinel.
@@ -55,6 +55,12 @@ impl Region {
     #[must_use]
     pub fn first(&self) -> &ScalarId {
         &self.scalars[0]
+    }
+
+    /// The scalar closing the round, which no step retracts: the next round starts after it.
+    #[must_use]
+    pub const fn sentinel(&self) -> &ScalarId {
+        &self.sentinel
     }
 }
 
@@ -113,7 +119,6 @@ impl Regions {
             id: String::new(),
             kind: root,
         }])
-        .expect("an empty field")
         .scoped(lineage)
     }
 
@@ -144,7 +149,7 @@ impl Regions {
     /// The engine's name for `scalar`.
     #[must_use]
     pub fn name(scalar: &ScalarId) -> String {
-        scalar_text(&scalar_bytes(scalar)).expect("an authored scalar has a name")
+        crate::author::scalar_text(&scalar_bytes(scalar)).expect("an authored scalar has a name")
     }
 
     /// Insert one scalar at the end of region `region`'s base run, after every frame so far: a
@@ -343,10 +348,7 @@ impl Regions {
         while writer.learned < through {
             let group: Group =
                 decode_group(&frames[writer.learned]).expect("a written frame decodes");
-            writer
-                .engine
-                .deliver(&group)
-                .expect("a written group delivers");
+            writer.engine.deliver(&group);
             for operation in &group.operations {
                 writer.history.record(operation);
             }

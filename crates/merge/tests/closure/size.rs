@@ -28,7 +28,6 @@ fn engine() -> Engine {
         id: String::new(),
         kind: ContainerKind::Map,
     }])
-    .expect("engine")
     .scoped(LINEAGE)
 }
 
@@ -53,7 +52,7 @@ fn author(engine: &Engine, actor: [u8; 16], counter: u64) -> Vec<u8> {
 
 fn deliver(engine: &mut Engine, frame: &[u8]) {
     let group = decode_group(frame).expect("decodes");
-    engine.deliver(&group).expect("judged");
+    engine.deliver(&group);
     assert!(
         engine.applied(&group.id),
         "{} refused {:?}",

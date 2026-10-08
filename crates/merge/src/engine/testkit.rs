@@ -8,8 +8,7 @@ pub use super::context::{ContextClock, Work as ClosureWork};
 pub use super::text::TextState;
 pub use super::tree::{CycleWork, TreeState};
 pub use super::{Closure, GroupRecord, OpRef};
-use super::{Engine, KindState, MaterializedPositionAnchor};
-use crate::token::{PositionAffinity, PositionKind};
+use super::{Engine, KindState};
 
 impl Engine {
     /// The causal-context work this engine has spent resolving witnesses.
@@ -43,27 +42,25 @@ impl Engine {
 }
 
 /// One sequence or text container's rank reads, as the cross-engine parity asks them: pages of
-/// `(offset, count)` and the index of each held anchor (a placement, or a scalar `op/offset`).
+/// `(offset, count)`.
 #[derive(Deserialize)]
 pub struct RankQuery {
     pub container: String,
     pub text: bool,
     pub pages: Vec<(usize, usize)>,
-    pub anchors: Vec<String>,
 }
 
 impl Engine {
-    /// Each query answered as this engine reads it: the rendered length, each page (element ids
-    /// for a sequence, `{ text, scalars }` for a text), and each anchor's index with right and
-    /// left affinity, `null` for an anchor the order does not hold; `null` for a container that
-    /// is not an active one of the asked kind.
+    /// Each query answered as this engine reads it: the rendered length and each page (element
+    /// ids for a sequence, `{ text, scalars }` for a text); `null` for a container that is not an
+    /// active one of the asked kind.
     #[must_use]
     pub fn ranks(&self, queries: &[RankQuery]) -> Value {
         let materialized = self.materialized();
         let answer = |query: &RankQuery| -> Option<Value> {
             let container = query.container.as_str();
             let (length, pages) = if query.text {
-                let length = materialized.text_length(container)?;
+                let length = self.text_state(container)?.length();
                 let pages = query
                     .pages
                     .iter()
@@ -101,38 +98,7 @@ impl Engine {
                     .collect::<Vec<_>>();
                 (length, pages)
             };
-            let kind = if query.text {
-                PositionKind::Text
-            } else {
-                PositionKind::Sequence
-            };
-            let anchor = |held| {
-                if query.text {
-                    MaterializedPositionAnchor::Scalar(held)
-                } else {
-                    MaterializedPositionAnchor::Position(held)
-                }
-            };
-            let positions = query
-                .anchors
-                .iter()
-                .map(|held| {
-                    let index = |affinity| {
-                        materialized
-                            .position_index(container, None, kind, affinity, anchor(held))
-                            .ok()
-                            .flatten()
-                    };
-                    match (
-                        index(PositionAffinity::Right),
-                        index(PositionAffinity::Left),
-                    ) {
-                        (Some(right), Some(left)) => json!([right, left]),
-                        _ => Value::Null,
-                    }
-                })
-                .collect::<Vec<_>>();
-            Some(json!({ "length": length, "pages": pages, "positions": positions }))
+            Some(json!({ "length": length, "pages": pages }))
         };
         Value::Array(
             queries
