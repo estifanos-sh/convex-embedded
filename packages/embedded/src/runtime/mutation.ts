@@ -16,7 +16,7 @@ import type { CommitOptions, ScheduledFunctionKind, ScheduledJob } from "../stor
 import { mapped, type Writer } from "./database";
 import { owner } from "./doc";
 import { Pointer } from "../lib/pointer";
-import { validatorIdValues } from "../schema/id";
+import { validatorIdReferences } from "../schema/id";
 import type { Core } from "./core";
 import type { Queries } from "./execute";
 import { FileWriter } from "./file";
@@ -531,7 +531,7 @@ async function localRevision(
   const document = core.scope.schema.get(String(revision.table))?.document;
   if (value === undefined || document === undefined) return revision;
   let local: unknown = value;
-  for (const { path, table, id } of validatorIdValues(document, value)) {
+  for (const { path, table, id } of validatorIdReferences(document, value)) {
     if (owner(id) !== undefined) continue;
     const found = await mapped(core.store, table, id);
     if (found !== undefined) local = Pointer.write(local, path, found);
@@ -542,7 +542,7 @@ async function localRevision(
 function localIdPaths(scope: RuntimeScope, revision: Record<string, unknown>): string[] {
   const document = scope.schema.get(String(revision.table))?.document;
   if (document === undefined) return [];
-  return validatorIdValues(document, revision.value)
+  return validatorIdReferences(document, revision.value)
     .filter(({ id }) => owner(id) !== undefined)
     .map(({ path }) => `/value${path}`);
 }

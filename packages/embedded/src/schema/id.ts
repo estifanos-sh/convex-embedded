@@ -1,6 +1,5 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import { record } from "../lib/record";
-import { Pointer } from "../lib/pointer";
 
 const CARRIES_IDS = ["array", "id", "object", "record", "union"] as const;
 const TERMINAL = [
@@ -23,21 +22,16 @@ export const validatorIdKinds: {
 
 const terminalKinds = new Set<string>(validatorIdKinds.terminal);
 
-export type ValidatorIdReference = { path: string; table: string };
-export type ValidatorIdValue = ValidatorIdReference & { id: string };
+export type ValidatorIdReference = { path: string; table: string; id: string };
 
-/** Every position in `value` that `validator`, in Convex's exported JSON form, declares a `v.id`. */
+/**
+ * Every position in `value` that `validator`, in Convex's exported JSON form, declares a `v.id`,
+ * with the id it holds there.
+ */
 export function validatorIdReferences(validator: unknown, value: unknown): ValidatorIdReference[] {
   const references = new Map<string, ValidatorIdReference>();
   collect(validator, value, "", references);
   return [...references.values()].sort((left, right) => left.path.localeCompare(right.path));
-}
-
-export function validatorIdValues(validator: unknown, value: unknown): ValidatorIdValue[] {
-  return validatorIdReferences(validator, value).flatMap((reference) => {
-    const id = Pointer.read(value, reference.path);
-    return typeof id === "string" ? [{ ...reference, id }] : [];
-  });
 }
 
 function collect(
@@ -56,7 +50,7 @@ function collect(
       if (typeof table !== "string" || table === "") {
         throw fault("a v.id validator naming no table", path);
       }
-      if (typeof value === "string") references.set(path, { path, table });
+      if (typeof value === "string") references.set(path, { path, table, id: value });
       return;
     }
     case "object": {

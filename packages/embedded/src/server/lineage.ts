@@ -86,10 +86,7 @@ export class Lineages {
   #references(table: string, field: string, value: unknown) {
     const document = this.installation.documents.get(table);
     if (document === undefined || value === undefined) return [];
-    return validatorIdReferences(document, { [field]: value }).flatMap((reference) => {
-      const id = Pointer.read({ [field]: value }, reference.path);
-      return typeof id === "string" ? [{ ...reference, id }] : [];
-    });
+    return validatorIdReferences(document, { [field]: value });
   }
 
   static #rewrite<T>(

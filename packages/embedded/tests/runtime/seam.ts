@@ -413,8 +413,9 @@ describe("the three translation seams", () => {
 
   test("a v.id validator naming no table mints no reference to one", () => {
     expect(() => validatorIdReferences({ type: "id" }, hostedId())).toThrow(/naming no table/);
-    expect(validatorIdReferences(validatorJson(v.id("messages")), hostedId())).toEqual([
-      { path: "", table: "messages" },
+    const id = hostedId();
+    expect(validatorIdReferences(validatorJson(v.id("messages")), id)).toEqual([
+      { path: "", table: "messages", id },
     ]);
   });
 
@@ -568,9 +569,7 @@ describe("the walk over generated validator trees", () => {
       await seeded(seed, () => {
         const { validator, value, planted } = generated(seed);
         expect(validatorIdReferences(validatorJson(validator), value)).toEqual(
-          planted
-            .map(({ path, table }) => ({ path, table }))
-            .sort((left, right) => left.path.localeCompare(right.path)),
+          planted.toSorted((left, right) => left.path.localeCompare(right.path)),
         );
       });
     }

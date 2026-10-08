@@ -8,6 +8,7 @@
  * @packageDocumentation
  */
 import { nestedShape } from "./shape";
+import { root } from "./disclosure";
 import { EmbeddedDefinitionError, EmbeddedInvariantError, hostedError } from "../lib/error";
 import {
   defineSchema,
@@ -252,7 +253,8 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       placements.validators[name] = validators;
       placements.indexes[name] = indexes;
       if (placement !== "local") {
-        hosted[name] = marked === "replicated" ? projectTableForServer(name, table) : table;
+        hosted[name] =
+          marked === "replicated" ? projectTableForServer(name, table, exported) : table;
       }
       if (placement === "remote") continue;
       stored.push(storeTable(name, placement, exported, indexes.remote, merge));
@@ -512,20 +514,16 @@ function exportedIndexes(exported: ExportedTableDefinition): Array<{
   ];
 }
 
-function root(path: string): string {
-  return path.split(".")[0] ?? path;
-}
-
 /** The hosted projection of a replicated table: its server fields, every index declared again. */
-function projectTableForServer(name: string, table: TableDefinition): TableDefinition {
+function projectTableForServer(
+  name: string,
+  table: TableDefinition,
+  exported: ExportedTableDefinition,
+): TableDefinition {
   const fields = objectFields(table, name);
   if (Object.hasOwn(fields, SYNC_FIELD))
     throw new EmbeddedDefinitionError(`${name}.${SYNC_FIELD} is reserved`);
-  const searched = new Set(
-    exportDefinition<ExportedTableDefinition>(table).searchIndexes.map(
-      ({ searchField }) => searchField,
-    ),
-  );
+  const searched = new Set(exported.searchIndexes.map(({ searchField }) => searchField));
   const projected = Object.fromEntries(
     Object.entries(fields).flatMap(([fieldName, field]) => {
       const meta = fieldMeta.decode(field);
@@ -542,7 +540,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
     ...projected,
     [SYNC_FIELD]: v.optional(syncValidator),
   });
-  for (const index of exportedIndexes(exportDefinition(table))) {
+  for (const index of exportedIndexes(exported)) {
     for (const field of index.paths) {
       const meta = fieldMeta.decode(fields[root(field)]);
       // The row keeps a collaborative text's rendered text as a plain copy for a search index.

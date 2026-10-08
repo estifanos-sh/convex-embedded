@@ -5,6 +5,7 @@ import {
   type ArgsArrayForOptionalValidator,
   type ArgsArrayToObject,
   type DefaultArgsForOptionalValidator,
+  type GenericDatabaseWriter,
   type GenericDataModel,
   type GenericMutationCtx,
   type GenericQueryCtx,
@@ -14,7 +15,6 @@ import {
 } from "convex/server";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
-import type { EmbeddedDatabaseWriter } from "../schema/field";
 import type { Installation } from "./installation";
 import { replicatedMutation } from "./mutation";
 import { replicatedQuery } from "./query";
@@ -23,7 +23,7 @@ export type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,
   "db"
 > & {
-  db: EmbeddedDatabaseWriter<DataModel>;
+  db: GenericDatabaseWriter<DataModel>;
 };
 
 /** A replicated query's context: Convex's. */
@@ -31,7 +31,7 @@ export type EmbeddedQueryCtx<DataModel extends GenericDataModel> = GenericQueryC
 
 /** A replicated mutation's context as the deployment builds it, whatever the data model. */
 export type MutationCtx = Omit<GenericMutationCtx<GenericDataModel>, "db"> & {
-  db: EmbeddedDatabaseWriter<GenericDataModel>;
+  db: GenericDatabaseWriter<GenericDataModel>;
 };
 
 type ArgsValidator = PropertyValidators | void | GenericValidator;

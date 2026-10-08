@@ -8,7 +8,7 @@ import {
   EmbeddedUnsupportedError,
 } from "../lib/error";
 import { Local, stampLocal } from "../local/internal";
-import { validatorIdReferences, validatorIdValues } from "../schema/id";
+import { validatorIdReferences } from "../schema/id";
 import type { RuntimeStorageReader, StoreSchema } from "../storage/types";
 import { Value } from "./value";
 import { Ids, owner } from "./doc";
@@ -373,7 +373,7 @@ export class Runnable {
     const hosted =
       store.remote === undefined
         ? []
-        : validatorIdValues(this.argsJson, args).filter((ref) => owner(ref.id) === undefined);
+        : validatorIdReferences(this.argsJson, args).filter((ref) => owner(ref.id) === undefined);
     const resolved = hosted.length === 0 ? args : Value.clone(args);
     const validated = options.query && hosted.length ? Value.clone(args) : resolved;
     for (const ref of hosted) {

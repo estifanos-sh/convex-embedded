@@ -1,26 +1,5 @@
 import { record } from "../lib/record";
 import type { EmbeddedMergeKind } from "./meta";
-import type {
-  DocumentByName,
-  GenericDataModel,
-  GenericDatabaseWriter,
-  TableNamesInDataModel,
-  WithoutSystemFields,
-} from "convex/server";
-import type { GenericId } from "convex/values";
-
-/** What an insert takes: the row's fields, collaborative ones as their plain values. */
-export type EmbeddedInsertDocument<Document> = Document;
-
-export interface EmbeddedDatabaseWriter<DataModel extends GenericDataModel> extends Omit<
-  GenericDatabaseWriter<DataModel>,
-  "insert"
-> {
-  insert<Table extends TableNamesInDataModel<DataModel>>(
-    table: Table,
-    value: EmbeddedInsertDocument<WithoutSystemFields<DocumentByName<DataModel, Table>>>,
-  ): Promise<GenericId<Table>>;
-}
 
 export function fieldValue(document: unknown, field: string): unknown {
   let cursor: unknown = document;

@@ -8,6 +8,7 @@ import { fits } from "../merge/limits";
 import type {
   DocumentByName as Doc,
   GenericDatabaseReader,
+  GenericDatabaseWriter,
   GenericDataModel,
   SystemDataModel,
   TableNamesInDataModel,
@@ -27,12 +28,7 @@ import type {
 import { fileMetadata } from "../storage/file";
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
-import {
-  type EmbeddedDatabaseWriter,
-  type EmbeddedInsertDocument,
-  emptyMergeValue,
-  fieldValue,
-} from "../schema/field";
+import { emptyMergeValue, fieldValue } from "../schema/field";
 import * as wire from "../merge/wire";
 import { Query, type QueryOverlay, type ReadTracker, shown, typed } from "./query";
 import { admitted, validateJson } from "./validate";
@@ -383,7 +379,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
  */
 export class Writer<DM extends GenericDataModel>
   extends Reader<DM>
-  implements EmbeddedDatabaseWriter<DM>
+  implements GenericDatabaseWriter<DM>
 {
   declare protected readonly store: WriterStore;
   readonly vars = { commitTs: commitTsPlaceholder };
@@ -415,7 +411,7 @@ export class Writer<DM extends GenericDataModel>
 
   async insert<T extends TableNamesInDataModel<DM>>(
     table: T,
-    value: EmbeddedInsertDocument<WithoutSystemFields<Doc<DM, T>>>,
+    value: WithoutSystemFields<Doc<DM, T>>,
   ): Promise<Id<T>> {
     const { view, writes } = this;
     const id = this.ids.fresh(table);
@@ -802,13 +798,12 @@ export class Writer<DM extends GenericDataModel>
     if (def.document === undefined) return value;
     const copy = structuredClone(value);
     const root: Record<string, T> = { [field]: copy };
-    for (const reference of validatorIdReferences(def.document, root)) {
-      const id = Pointer.read(root, reference.path);
-      if (typeof id !== "string" || owner(id) !== reference.table) continue;
-      const mapping = await this.store.id.read(reference.table, id);
+    for (const { path, table, id } of validatorIdReferences(def.document, root)) {
+      if (owner(id) !== table) continue;
+      const mapping = await this.store.id.read(table, id);
       const convexId = mapping?.mapping === "mapped" ? mapping.convexId : undefined;
-      if (convexId !== undefined && id === (await pulledId(reference.table, convexId)))
-        Pointer.write(root, reference.path, convexId);
+      if (convexId !== undefined && id === (await pulledId(table, convexId)))
+        Pointer.write(root, path, convexId);
     }
     return root[field] ?? copy;
   }
