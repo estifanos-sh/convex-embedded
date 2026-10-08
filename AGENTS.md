@@ -924,7 +924,9 @@ contract): `control`, which every worker hears, carries only a term's `lead` and
 `door`, which the leader alone hears, takes a worker's `seek` and `attach` on a handle closed in the
 task that opened it; and each follower's pair (`worker:<id>`), one handle on each side, carries
 everything else. A `MessagePort` cannot cross a `BroadcastChannel`, and a `SharedWorker` hub would
-need a fallback where it is missing, so the pairs are named channels.
+need a fallback where it is missing, so the pairs are named channels. Nor can a `SharedWorker` hold
+the store: measured (`audit/sharedworker.md`, 2026-10-08), Chromium exposes no `Worker` in a
+`SharedWorker`, and WebKit's nested store worker dies with the page whose connection started it.
 
 | Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                            |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -192,8 +192,26 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
   private observe(tick: RemoteTick): RemoteTick {
     if ((tick.storeWrites ?? 0) > 0) this.remoteStoreChanged?.();
     const { storeWrites: _storeWrites, ...observed } = tick;
-    this.readCache.apply(Change.wholesale(remoteTickTables(observed)));
+    this.readCache.apply(Store.landed(observed));
     return observed;
+  }
+
+  /**
+   * What a remote tick changed, as the read cache takes it: a row whose change was only to some
+   * collaborative fields moves none of its keys, so only the pages holding it and its own slot
+   * drop; a table with a whole row changed drops whole, since the tick carries no after image.
+   */
+  private static landed(tick: RemoteTick): Change {
+    const change = Change.wholesale(
+      remoteTickTables({
+        ...tick,
+        changedRows: tick.changedRows.filter((row) => row.fields.length === 0),
+      }),
+    );
+    for (const row of tick.changedRows)
+      if (row.fields.length > 0 && !change.tables.has(row.table))
+        change.row(row.table, row.id, undefined, new Set(row.fields));
+    return change;
   }
 
   /** The batch's rows, and wholesale any table the store reports changed beyond them. */
