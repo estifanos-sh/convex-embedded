@@ -366,13 +366,9 @@ export class Host {
       pages,
       live: trees.values.size + trees.root.size + order,
       // What a hosted read takes from this arena alone: its values index and order.
-      values: await new View(root.values, reader(trees.values), reader(trees.order), {
-        checkpoint: undefined,
-        frames: [],
-        heights: new Map(),
-        effects: 0,
-        bytes: 0,
-      }).table(rootKind(kind)),
+      values: await new View(root.values, reader(trees.values), reader(trees.order)).table(
+        rootKind(kind),
+      ),
     };
   }
 

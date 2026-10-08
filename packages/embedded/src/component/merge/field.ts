@@ -35,11 +35,6 @@ export interface Tail {
   readonly heights: ReadonlyMap<string, bigint>;
   /** The context of a frame the tail carries but the field has not placed: a preview's. */
   readonly contexts?: ReadonlyMap<string, Context>;
-  /** The stored context tries the tail's pushes filed, by root: what its groups mostly stand on. */
-  readonly roots?: ReadonlyMap<string, ArrayBuffer>;
-  /** The tail's effects and their bytes, as a read's budget counts them. */
-  readonly effects: number;
-  readonly bytes: number;
   /** A kept root the frames stand on instead of the checkpoint's, read as it stood at `cursor`. */
   readonly stood?: { readonly root: Checkpoint["arena"]; readonly cursor: bigint };
 }
@@ -123,14 +118,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
    * so no frame stands past it.
    */
   async tail(field: Field): Promise<Tail> {
-    return {
-      checkpoint: await this.checkpoint(field),
-      frames: [],
-      heights: new Map(),
-      roots: new Map(),
-      bytes: 0,
-      effects: 0,
-    };
+    return { checkpoint: await this.checkpoint(field), frames: [], heights: new Map() };
   }
 
   /**
@@ -167,15 +155,13 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The field's clock without its history: the one its checkpoint stores, carried over the groups
-   * its tail placed. `undefined` when the stored clock withholds a group, which only replaying the
-   * checkpoint's frames releases.
+   * The field's clock without its history: the one `checkpoint`, its newest, stores, since every
+   * push applies its groups to the checkpoint it writes.
    */
-  async clock(field: Field, tail?: Tail): Promise<Clock> {
-    const { checkpoint, frames, heights } = tail ?? (await this.tail(field));
+  async clock(field: Field, checkpoint: Checkpoint | undefined): Promise<Clock> {
     const lineage = unhex(await this.canonical(field));
     const nodes = new Nodes(this.ctx, field, new Paths());
-    const trie = await Fields.#trie(checkpoint, Fields.#placed(frames, heights), nodes);
+    const trie = await Fields.#trie(checkpoint, [], nodes);
     return Clock.paged(trie, nodes.paths, lineage);
   }
 

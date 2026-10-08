@@ -2,7 +2,6 @@ import { Frame, ROOT } from "../../merge/frame";
 import { Materialized, type TreeNode } from "../../merge/materialize";
 import type { ContainerKind, MergeScalar, Operation, Priority } from "../../merge/model";
 import { comparePriority, compareText } from "../../merge/priority";
-import { Refusal } from "../../merge/refusal";
 import { type Observation, State, scalarKey } from "../../merge/state";
 import type { Doc, QueryCtx } from "../server";
 import { Arena } from "./arena";
@@ -93,7 +92,6 @@ export class View {
     private readonly root: string,
     private readonly read: TreeRead,
     order: TreeRead,
-    readonly tail: Tail,
   ) {
     this.values = new Lookup(root, read);
     this.order = new Order(this.values, order);
@@ -105,13 +103,7 @@ export class View {
     given?: Tail,
     arenas = new Arena(ctx),
   ): Promise<View | undefined> {
-    let tail: Tail;
-    try {
-      tail = given ?? (await new Fields(ctx, arenas).tail(field));
-    } catch (error) {
-      if (error instanceof Refusal) return undefined;
-      throw error;
-    }
+    const tail = given ?? (await new Fields(ctx, arenas).tail(field));
     const stood = tail.stood?.root ?? tail.checkpoint?.arena;
     const nodes = new Nodes(ctx, field, new Paths());
     const placed = await View.#answer(() => arenas.placements(field, tail.frames, nodes, tail));
@@ -137,12 +129,7 @@ export class View {
     );
     if (applied === undefined) return undefined;
     const read = overlay(stored.values, applied.update.written, new Set(applied.update.removed));
-    return new View(
-      applied.update.root,
-      read,
-      overlay(stored.order, applied.order, new Set()),
-      tail,
-    );
+    return new View(applied.update.root, read, overlay(stored.order, applied.order, new Set()));
   }
 
   static async #answer<T>(read: () => Promise<T>): Promise<T | undefined> {

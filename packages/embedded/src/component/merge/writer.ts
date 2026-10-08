@@ -249,7 +249,8 @@ export class Writer {
     const actor = unhex(await hostedWriter(at));
     const lineage = unhex(await this.#fields.canonical(found ?? at));
     const tail = found === null ? undefined : await this.#fields.tail(found);
-    const clock = found === null ? new Clock(lineage) : await this.#fields.clock(found, tail);
+    const clock =
+      found === null ? new Clock(lineage) : await this.#fields.clock(found, tail?.checkpoint);
     const held =
       found === null
         ? undefined

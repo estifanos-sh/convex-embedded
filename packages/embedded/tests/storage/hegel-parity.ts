@@ -314,10 +314,7 @@ class Index {
 
   /** Every container the field reaches, as a hosted read takes it from this index alone. */
   async viewed(kind: Kind): Promise<unknown> {
-    const tail = { checkpoint: undefined, frames: [], heights: new Map(), effects: 0, bytes: 0 };
-    return plain(
-      await new View(this.root, this.read, this.#order.read, tail).table(rootKind(kind)),
-    );
+    return plain(await new View(this.root, this.read, this.#order.read).table(rootKind(kind)));
   }
 
   /** The order the index publishes at its root. */

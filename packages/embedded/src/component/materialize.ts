@@ -10,12 +10,7 @@ import { Projection } from "./merge/projection";
 import { View } from "./merge/view";
 import type { Placed } from "./merge/admission";
 import type { Doc, QueryCtx } from "./server";
-import {
-  MAX_MATERIALIZE_FIELDS,
-  MAX_MATERIALIZE_ROWS,
-  MAX_SOURCE_BYTES,
-  MAX_SOURCE_EFFECTS,
-} from "./bounds";
+import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "./bounds";
 import { hostedError } from "../lib/error";
 
 /**
@@ -39,7 +34,7 @@ export class Materialize {
   }
 
   /**
-   * One field's value and what reading it spent of the row budget. A plain text reads its
+   * One field's value. A plain text reads its
    * projection, and every field its arena's view, each with the unfolded tail, so it costs what
    * renders; neither ever folds the field's history.
    */
@@ -51,13 +46,13 @@ export class Materialize {
       const value = await projection?.value();
       if (projection === undefined || value === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "A field's order cannot render its text.");
-      return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
+      return value;
     }
     const view = await View.open(this.ctx, field, tail, this.arena);
     const value = await view?.value(rootKind(field.kind), shape);
     if (view === undefined || value === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A field's arena cannot render its value.");
-    return { value, tail: view.tail.effects, bytes: view.tail.bytes };
+    return value;
   }
 
   /**
@@ -65,10 +60,9 @@ export class Materialize {
    * a lone frame at the height its context gives it.
    */
   async #extended(field: Doc<"fields">, extra: Extra): Promise<Tail> {
-    const tail = await this.#fields.tail(field);
-    const heights = new Map(tail.heights);
-    const contexts = new Map(tail.contexts);
-    const frames = [...tail.frames];
+    const heights = new Map<string, bigint>();
+    const contexts = new Map<string, Context>();
+    const frames: Frame[] = [];
     for (const frame of extra.frames) {
       let placed: { readonly height: bigint; readonly context: Context } | undefined;
       if (extra.placed === undefined) placed = await this.arena.resolved(field, frame);
@@ -78,7 +72,7 @@ export class Materialize {
       contexts.set(frame.group.id, placed.context);
       frames.push(frame);
     }
-    return { ...tail, frames, heights, contexts };
+    return { checkpoint: await this.#fields.checkpoint(field), frames, heights, contexts };
   }
 
   /**
@@ -90,7 +84,7 @@ export class Materialize {
     frames: readonly Frame[],
     placed: readonly Placed[],
   ): Promise<unknown> {
-    return (await this.#read(field, { frames, placed })).value;
+    return await this.#read(field, { frames, placed });
   }
 
   /**
@@ -103,7 +97,7 @@ export class Materialize {
       const engine = new FieldEngine(frame.lineage);
       engine.import(frame.bytes.slice().buffer, kind);
       value = engine.materialize(kind);
-    } else value = (await this.#read(field, { frames: [frame] })).value;
+    } else value = await this.#read(field, { frames: [frame] });
     if (!fits(value)) throw inadmissible("limitExceeded");
     return value;
   }
@@ -150,9 +144,8 @@ export class Materialize {
         "EMBEDDED_INVALID_ARGUMENT",
         "merge materialization exceeds its field bound; fields count per row.",
       );
-    // Every field is read at once and the row budget settled afterwards: a list result re-executes
-    // on any listed row's change, and reading fields one after another would charge a round trip
-    // per field to every re-execution. Each read is still bounded by the one-field caps.
+    // Every field is read at once: a list result re-executes on any listed row's change, and
+    // reading fields one after another would charge a round trip per field to every re-execution.
     const materialized = await Promise.all(
       [...requests.values()].map(async (request) => {
         const held = await this.#fields.list(request.table, request.rowId);
@@ -163,23 +156,12 @@ export class Materialize {
         return { request, fields, folded };
       }),
     );
-    let effects = MAX_SOURCE_EFFECTS;
-    let bytes = MAX_SOURCE_BYTES;
     return materialized.map(({ request, fields, folded }) => {
       const values: Record<string, unknown> = {};
       for (const [index, field] of fields.entries()) {
-        const entry = folded[index];
-        if (entry === undefined) continue;
-        effects -= entry.tail;
-        bytes -= entry.bytes;
-        if (effects < 0 || bytes < 0) {
-          throw hostedError(
-            "EMBEDDED_INVALID_ARGUMENT",
-            "merge materialization exhausted its row budget across the requested fields; materialize fewer fields per read.",
-          );
-        }
-        if (!fits(entry.value)) throw inadmissible("limitExceeded");
-        values[field.field] = entry.value;
+        const value = folded[index];
+        if (!fits(value)) throw inadmissible("limitExceeded");
+        values[field.field] = value;
       }
       return { table: request.table, rowId: request.rowId, values };
     });

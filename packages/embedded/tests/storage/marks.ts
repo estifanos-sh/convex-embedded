@@ -123,8 +123,7 @@ class Text {
 
   /** The text as a hosted rich read takes it from the arena, and the pages that read reads. */
   async read(): Promise<{ value: unknown; reads: number }> {
-    const tail = { checkpoint: undefined, frames: [], heights: new Map(), effects: 0, bytes: 0 };
-    const view = new View(this.#root, this.#values.read, this.#order.read, tail);
+    const view = new View(this.#root, this.#values.read, this.#order.read);
     this.#values.reads = 0;
     this.#order.reads = 0;
     const value = await view.value("text", RICH);

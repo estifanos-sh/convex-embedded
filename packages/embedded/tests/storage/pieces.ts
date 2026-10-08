@@ -80,13 +80,9 @@ class Field {
   }
 
   async viewed(): Promise<unknown> {
-    const tail = { checkpoint: undefined, frames: [], heights: new Map(), effects: 0, bytes: 0 };
-    return await new View(
-      this.#root,
-      Field.#read(this.#pages),
-      Field.#read(this.#order),
-      tail,
-    ).value("map");
+    return await new View(this.#root, Field.#read(this.#pages), Field.#read(this.#order)).value(
+      "map",
+    );
   }
 
   materialized(): unknown {

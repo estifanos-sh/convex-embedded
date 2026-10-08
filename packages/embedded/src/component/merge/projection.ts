@@ -1,5 +1,4 @@
 import { ROOT } from "../../merge/frame";
-import { Refusal } from "../../merge/refusal";
 import type { Doc, QueryCtx } from "../server";
 import { Arena } from "./arena";
 import { Fields, type Tail } from "./field";
@@ -17,10 +16,7 @@ import { Finding, Tree } from "./tree";
  * a page that is not what its parent names — and the caller reads the field's view instead.
  */
 export class Projection {
-  private constructor(
-    private readonly order: Order,
-    readonly tail: Tail,
-  ) {}
+  private constructor(private readonly order: Order) {}
 
   /** The projection of `field`, standing on `tail` when the caller already read it. */
   static async open(
@@ -29,13 +25,7 @@ export class Projection {
     read?: Tail,
     arenas = new Arena(ctx),
   ): Promise<Projection | undefined> {
-    let tail = read;
-    try {
-      tail ??= await new Fields(ctx, arenas).tail(field);
-    } catch (error) {
-      if (error instanceof Refusal) return undefined;
-      throw error;
-    }
+    const tail = read ?? (await new Fields(ctx, arenas).tail(field));
     const stood = tail.stood?.root ?? tail.checkpoint?.arena;
     const values = arenas.lookup(field._id, stood?.values ?? Tree.empty, tail.stood?.cursor);
     await values.load(tail.frames.flatMap(({ group }) => group.operations.flatMap(Order.reads)));
@@ -50,7 +40,7 @@ export class Projection {
       }
       return true;
     });
-    return applied === undefined ? undefined : new Projection(order, tail);
+    return applied === undefined ? undefined : new Projection(order);
   }
 
   static async #read<T>(read: () => Promise<T>): Promise<T | undefined> {

@@ -182,13 +182,10 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       checkpoint,
       frames: [],
       heights: new Map<string, bigint>(),
-      effects: 0,
-      bytes: 0,
       stood: { root: { values: Tree.empty, causal: Tree.empty, count: 0 }, cursor: 0n },
     };
     if (held === 0n && placed > 0n) return empty;
-    if (held === placed)
-      return { checkpoint, frames: [], heights: new Map(), effects: 0, bytes: 0 };
+    if (held === placed) return { checkpoint, frames: [], heights: new Map() };
     // Collection keeps the log above its floor and every root from the newest at or below it, so
     // a cut at or above the floor has its root and the frames past it.
     const floor = (
@@ -258,8 +255,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       checkpoint,
       frames,
       heights,
-      effects: 0,
-      bytes: 0,
       stood: { root: root.root, cursor: root.cursor },
     };
   }
@@ -280,7 +275,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     field: Doc<"fields">,
     frames: readonly Frame[],
     nodes: Nodes,
-    given?: Pick<Tail, "heights" | "contexts" | "roots">,
+    given?: Pick<Tail, "heights" | "contexts">,
   ): Promise<{ readonly frame: Frame; readonly height: bigint; readonly context: Context }[]> {
     const contexts = new Map<string, Context>();
     const placed = [];
@@ -315,16 +310,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         throw new Finding(`arena frame ${frame.group.id} has no group row`);
       let context = contexts.get(frame.root);
       if (context === undefined) {
-        const trie =
-          given?.roots?.get(frame.root) ??
-          (
-            await this.ctx.db
-              .query("contexts")
-              .withIndex("by_fieldid_and_root", (q) =>
-                q.eq("fieldId", field._id).eq("root", frame.root),
-              )
-              .unique()
-          )?.trie;
+        const trie = (
+          await this.ctx.db
+            .query("contexts")
+            .withIndex("by_fieldid_and_root", (q) =>
+              q.eq("fieldId", field._id).eq("root", frame.root),
+            )
+            .unique()
+        )?.trie;
         if (trie === undefined) throw new Finding(`arena frame ${frame.group.id} has no context`);
         context = Context.of(ClockTrie.stored(new Uint8Array(trie), nodes.paths));
         contexts.set(frame.root, context);
