@@ -41,6 +41,20 @@ pub enum ContainerKind {
 }
 
 impl ContainerKind {
+    /// The kind's camel-case name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cell => "cell",
+            Self::Count => "count",
+            Self::Set => "set",
+            Self::Map => "map",
+            Self::Sequence => "sequence",
+            Self::Text => "text",
+            Self::Tree => "tree",
+        }
+    }
+
     /// The kind its camel-case name spells.
     #[must_use]
     pub fn decode(name: &str) -> Option<Self> {
@@ -315,6 +329,63 @@ pub enum CanonicalValue {
     Object {
         entries: Vec<ObjectEntry>,
     },
+}
+
+impl CanonicalValue {
+    /// The value as an observation spells it: the JSON its serde form writes, built directly so
+    /// the derive is compiled for one output, the canonical text a set keys its members by.
+    #[must_use]
+    pub fn observe(&self) -> serde_json::Value {
+        use serde_json::{Map, Value};
+        let text = |value: &str| Value::String(value.to_owned());
+        let (kind, fields) = match self {
+            Self::Null => ("null", Vec::new()),
+            Self::Boolean { value } => ("boolean", vec![("value", Value::Bool(*value))]),
+            Self::String { value } => ("string", vec![("value", text(value))]),
+            Self::Integer { value } => ("integer", vec![("value", text(value))]),
+            Self::Float { bits } => ("float", vec![("bits", text(bits))]),
+            Self::Bytes { base64 } => ("bytes", vec![("base64", text(base64))]),
+            Self::Container { container_id, kind } => (
+                "container",
+                vec![
+                    ("containerId", text(container_id)),
+                    ("kind", text(kind.name())),
+                ],
+            ),
+            Self::Array { items } => (
+                "array",
+                vec![(
+                    "items",
+                    Value::Array(items.iter().map(Self::observe).collect()),
+                )],
+            ),
+            Self::Object { entries } => (
+                "object",
+                vec![(
+                    "entries",
+                    Value::Array(
+                        entries
+                            .iter()
+                            .map(|entry| {
+                                let mut object = Map::new();
+                                object.insert("key".to_owned(), text(&entry.key));
+                                object.insert("value".to_owned(), entry.value.observe());
+                                Value::Object(object)
+                            })
+                            .collect(),
+                    ),
+                )],
+            ),
+        };
+        let mut object = Map::new();
+        object.insert("type".to_owned(), text(kind));
+        object.extend(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value)),
+        );
+        Value::Object(object)
+    }
 }
 
 impl CanonicalValue {

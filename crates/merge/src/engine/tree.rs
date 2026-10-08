@@ -206,10 +206,7 @@ impl TreeState {
                 .collect::<Vec<_>>();
             let mut observed = Map::new();
             observed.insert("id".to_owned(), Value::String(node.to_owned()));
-            observed.insert(
-                "value".to_owned(),
-                serde_json::to_value(value).unwrap_or(Value::Null),
-            );
+            observed.insert("value".to_owned(), value.observe());
             observed.insert("children".to_owned(), Value::Array(children));
             built.insert(node, Value::Object(observed));
         }

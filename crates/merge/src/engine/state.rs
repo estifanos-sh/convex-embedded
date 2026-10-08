@@ -93,7 +93,7 @@ impl CellState {
     pub(super) fn observe(&self) -> Value {
         match self.winner().map(OpRef::operation) {
             Some(Operation::CellAssign { value, .. }) => {
-                json!({ "kind": "cell", "assigned": true, "value": value })
+                json!({ "kind": "cell", "assigned": true, "value": value.observe() })
             }
             _ => json!({ "kind": "cell", "assigned": false }),
         }
@@ -293,7 +293,7 @@ impl SetState {
     }
 
     pub(super) fn observe(&self) -> Value {
-        json!({ "kind": "set", "values": self.values() })
+        json!({ "kind": "set", "values": self.values().iter().map(super::CanonicalValue::observe).collect::<Vec<_>>() })
     }
 
     pub(super) fn entry(
@@ -536,7 +536,7 @@ impl MapState {
                 let (_, op) = entry.live.last_key_value()?;
                 match op.operation() {
                     Operation::MapAssign { value, .. } => {
-                        Some(json!({ "key": key, "value": value }))
+                        Some(json!({ "key": key, "value": value.observe() }))
                     }
                     _ => None,
                 }

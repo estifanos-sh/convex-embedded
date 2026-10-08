@@ -731,7 +731,7 @@ impl TextState {
             .iter()
             .flat_map(|scalar| {
                 scalar.marks.iter().map(|mark| {
-                    json!({ "item": scalar.scalar_id.as_str(), "key": mark.key, "value": mark.value })
+                    json!({ "item": scalar.scalar_id.as_str(), "key": mark.key, "value": mark.value.observe() })
                 })
             })
             .collect::<Vec<_>>();

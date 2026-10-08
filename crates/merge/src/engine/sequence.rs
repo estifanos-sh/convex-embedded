@@ -457,7 +457,7 @@ impl SequenceState {
         let elements: Vec<_> = self
             .entries()
             .into_iter()
-            .map(|entry| json!({ "id": entry.element_id, "value": entry.value }))
+            .map(|entry| json!({ "id": entry.element_id, "value": entry.value.observe() }))
             .collect();
         json!({ "kind": "sequence", "elements": elements })
     }
