@@ -154,3 +154,57 @@ test("a follower attaches once per term however slowly its frames travel", async
     vi.clearAllTimers();
   }, settings(20));
 }, 600_000);
+
+/**
+ * An origin of three tabs whose two followers each have `pending` writes in flight to the leader
+ * when its page closes: the work from the close until every write has settled under the next
+ * leader or been reported indeterminate.
+ */
+async function handoff(pending: number): Promise<Spent> {
+  const origin = new Origin();
+  const counter = new Counter(origin);
+  const open: Tab[] = Array.from({ length: 3 }, (_, at) => origin.tab(`t${at}`));
+  const probes = open.map((tab) => tab.open());
+  expect(await origin.until(() => probes.every((probe) => probe.settled), 10_000)).toBe(true);
+  const owner = origin.owner();
+  expect(owner).toBeDefined();
+  const rest = open.filter((tab) => tab !== owner);
+  // The writes' frames take longer to reach the leader than its page takes to close.
+  origin.schedule = { death: () => 0, frame: () => 1_000, message: () => 0, open: () => 0 };
+  const writes = rest.flatMap((tab) =>
+    Array.from({ length: pending }, (_, at) => tab.write(`${tab.name}-${at}`)),
+  );
+  origin.log = [];
+  counter.counting = true;
+  owner?.close();
+  origin.schedule = { death: () => 0, frame: () => 0, message: () => 0, open: () => 0 };
+  expect(await origin.until(() => writes.every((write) => write.settled), 20_000)).toBe(true);
+  await origin.until(() => false, 1_000);
+  counter.counting = false;
+  const messages = origin.log.filter((line) => line.includes(" => ")).length;
+  origin.log = undefined;
+  expect(origin.faults).toEqual([]);
+  return { ...counter.work, messages };
+}
+
+/**
+ * Law (Tabs: Handoff): the writes in flight when a leader goes are each settled once, under the
+ * next leader or as indeterminate, at channel work linear in how many there are, never a frame
+ * per pair of them.
+ */
+test("a leader failover hands off its pending writes in work linear in them as it scales", async () => {
+  const scaling = new Scaling([Scaling.linear("pending", 1, 4)], {
+    slack: { sent: 32, delivered: 32, handled: 32, messages: 32, replayed: 4 },
+  });
+  await hegel.testAsync(async (tc) => {
+    await scaling.check(tc, async (shape) => {
+      const work = await handoff(shape["pending"] ?? 0);
+      return {
+        sent: work.sent,
+        delivered: work.delivered,
+        handled: work.handled,
+        messages: work.messages,
+      };
+    });
+  }, settings(3));
+});
