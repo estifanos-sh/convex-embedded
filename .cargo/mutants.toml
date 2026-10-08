@@ -29,6 +29,9 @@ exclude_globs = [
   "crates/testkit/src/law.rs",
 ]
 exclude_re = [
+  # The strict parse's `null` is `JsonValue::Null`, which is also `JsonValue::default()`: the
+  # mutant returning the default builds the same value. Equivalent.
+  'replace <impl Visitor<.de> for Strict>::visit_unit -> Result<JsonValue, E> with Ok\(Default::default\(\)\)',
   # Tantivy's field norm table is identity below 24 and `24 + ((b | 8) << s)` above: at 24 both
   # branches give 24, and `b` there is below 8, so `|` and `^` agree. Equivalent mutants.
   'replace < with <= in fieldnorm',
