@@ -1,8 +1,9 @@
+import type { StoreBinding } from "../storage/binding";
 import { Value } from "./value";
 import { Pointer } from "../lib/pointer";
 import { record } from "../lib/record";
 
-import type { RemoteSubscription, RuntimeStorageWriter } from "../storage/types";
+import type { RemoteSubscription } from "../storage/types";
 import { owner } from "./doc";
 import { PageCursor } from "./query";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
@@ -17,7 +18,7 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/err
  * since only a change to that table's rows can move one of them.
  */
 export async function hostedPullArgs(
-  store: RuntimeStorageWriter,
+  store: StoreBinding,
   idPaths: readonly string[],
   args: Record<string, unknown>,
   ends: ReadonlyMap<string, string> = new Map(),
@@ -77,7 +78,7 @@ type HostedBoundary = NonNullable<RemoteSubscription["cursor"]>["boundary"];
  * twin, or for no cursor of ours.
  */
 async function hostedBoundary(
-  store: RuntimeStorageWriter,
+  store: StoreBinding,
   cursor: PageCursor | undefined,
   tables: Set<string>,
 ): Promise<HostedBoundary | "end" | null> {

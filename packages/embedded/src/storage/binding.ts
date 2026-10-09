@@ -43,7 +43,7 @@ export interface StoreBinding {
   readonly migration: MigrationSurface;
   readonly origin: OriginSurface;
   readonly mutation: MutationSurface;
-  readonly doc: Required<DocSurface>;
+  readonly doc: DocSurface;
   readonly merge: MergeSurface;
   readonly ledger: LedgerSurface;
   readonly wal: WalSurface;

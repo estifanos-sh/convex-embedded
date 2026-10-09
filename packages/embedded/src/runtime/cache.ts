@@ -1,6 +1,7 @@
+import type { StoreBinding } from "../storage/binding";
 import { record } from "../lib/record";
 import { Pointer } from "../lib/pointer";
-import type { ResultEntry, ResultRow, RuntimeStorageReader } from "../storage/types";
+import type { ResultEntry, ResultRow } from "../storage/types";
 import { pointerPart, validatorIdReferences } from "../schema/id";
 import { Value } from "./value";
 import { owner } from "./doc";
@@ -21,7 +22,7 @@ export class Retained {
 
   constructor(
     readonly entry: ResultEntry,
-    private readonly store: RuntimeStorageReader,
+    private readonly store: StoreBinding,
   ) {
     for (const member of entry.members) {
       if (this.members.has(member.rowId)) {
@@ -50,7 +51,7 @@ export class Retained {
       }
       const current =
         (await this.store.doc.read(row.table, localId)) ??
-        (await this.store.doc.base?.read(row.table, localId));
+        (await this.store.doc.base.read(row.table, localId));
       if (current === undefined) {
         throw new EmbeddedInvariantError(
           `retained result references absent non-dirty-deleted row ${row.table}/${localId}: storage invariant`,
@@ -156,7 +157,7 @@ export class Retained {
     const { store } = this;
     const mapping = await store.id.read(table, id);
     if (mapping === undefined || mapping.mapping === "local") return true;
-    const base = await store.doc.base?.read(table, id);
+    const base = await store.doc.base.read(table, id);
     if (base === undefined) return true;
     // The comparison omits every collaborative field, so none is built.
     const current = await store.doc.read(table, id, []);

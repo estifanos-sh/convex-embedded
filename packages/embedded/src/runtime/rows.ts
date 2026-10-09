@@ -1,4 +1,4 @@
-import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { Value } from "./value";
 import type { GenericDataModel } from "convex/server";
 import type { Value as ConvexValue } from "convex/values";
@@ -8,7 +8,6 @@ import type { Core } from "./core";
 import { Writer } from "./database";
 import { Staged } from "./transaction";
 import { STORAGE_TABLES } from "./file";
-import { fullStore } from "./service";
 import type { Watch } from "./watch";
 
 export interface RowPage {
@@ -68,13 +67,7 @@ export class Rows {
   clear(): Promise<void> {
     const { core, watch } = this;
     return core.queue(async () => {
-      const service = fullStore(core.store);
-      if (!service.clear) {
-        throw new EmbeddedUnsupportedError(
-          "Convex embedded runtime storage backend does not support clearing data.",
-        );
-      }
-      const clear = service.clear.bind(service);
+      const clear = core.store.clear.bind(core.store);
       const tables = [...core.schema.tables.map((table) => table.name), ...SYSTEM_TABLES];
       await core.trace.span("store.commit", { source: "local", tables }, clear);
       watch.invalidate(Change.wholesale(core.tables));
@@ -124,13 +117,13 @@ export class Rows {
     table: string,
     cursor: string | null,
   ): Promise<{ cursor: string | null; rows: object[] }> {
-    const service = fullStore(this.core.store);
+    const service = this.core.store;
     switch (table) {
       case "_scheduled_jobs":
-        return Rows.cut((await service.schedule?.read(cursor, PAGE + 1)) ?? [], (job) => job.jobId);
+        return Rows.cut(await service.schedule.read(cursor, PAGE + 1), (job) => job.jobId);
       case "_pending_uploads":
         return Rows.cut(
-          (await service.upload?.read(cursor, PAGE + 1)) ?? [],
+          await service.upload.read(cursor, PAGE + 1),
           (upload) => upload.localStorageId,
         );
       case "_id_mappings":
@@ -156,7 +149,7 @@ export class Rows {
   private async mappings(
     cursor: string | null,
   ): Promise<{ cursor: string | null; rows: object[] }> {
-    const service = fullStore(this.core.store);
+    const service = this.core.store;
     const tables = [...this.core.replicated, "_storage"];
     const mark = cursor === null ? undefined : Rows.mark(cursor);
     const start = mark === undefined ? 0 : Math.max(0, tables.indexOf(mark[0]));
@@ -189,8 +182,7 @@ export class Rows {
    * from the moment it is stored, an upload still held included, each read for its metadata.
    */
   private async files(cursor: string | null): Promise<{ cursor: string | null; rows: object[] }> {
-    const service = fullStore(this.core.store);
-    if (!service.file) return { cursor: null, rows: [] };
+    const service = this.core.store;
     const page = Rows.cut(
       await service.id.page.read("_storage", cursor, PAGE + 1),
       (mapping) => mapping.localId,

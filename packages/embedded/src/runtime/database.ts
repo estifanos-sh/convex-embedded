@@ -1,3 +1,4 @@
+import type { StoreBinding } from "../storage/binding";
 import {
   EmbeddedInadmissibleError,
   EmbeddedInvalidArgumentError,
@@ -19,8 +20,6 @@ import type {
   ColEntries,
   MergeOp,
   FileSurface,
-  RuntimeStorage,
-  RuntimeStorageReader,
   StoreSchema,
   StoredDoc,
   TableDef,
@@ -65,8 +64,8 @@ export function tables(schema: StoreSchema): Schema {
 }
 
 type StoreView = "replicated" | "device";
-type ReaderStore = RuntimeStorageReader & Partial<{ file: FileSurface }>;
-type WriterStore = ReaderStore & Pick<RuntimeStorage, "clock">;
+type ReaderStore = StoreBinding & Partial<{ file: FileSurface }>;
+type WriterStore = ReaderStore & Pick<StoreBinding, "clock">;
 type MergeKind = "count" | "doc" | "set" | "text";
 type Intent = MergeOp extends infer Op
   ? Op extends MergeOp
@@ -1028,7 +1027,7 @@ function writeArgs<V extends Record<string, unknown>>(
 
 /** The local id a hosted id is mapped to, or `undefined` when no mapping knows it. */
 export async function mapped(
-  store: RuntimeStorageReader,
+  store: StoreBinding,
   table: string,
   hostedId: string,
 ): Promise<string | undefined> {

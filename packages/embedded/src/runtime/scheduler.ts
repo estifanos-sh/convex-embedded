@@ -1,23 +1,19 @@
+import type { StoreBinding } from "../storage/binding";
 import type { Value as ConvexValue } from "convex/values";
 
 import { Value } from "./value";
-import {
-  EmbeddedInvalidArgumentError,
-  EmbeddedInvariantError,
-  EmbeddedUnsupportedError,
-  storeReopen,
-} from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, storeReopen } from "../lib/error";
 import type { Core } from "./core";
-import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
+import type { ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import type { Ids } from "./doc";
 import type { Effects } from "./effects";
 import type { FunctionReference } from "./functions";
-import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
+import { functionName, type RuntimeCalls } from "./service";
 import type { Trace } from "./trace";
 
-type SchedulerStore = Pick<RuntimeStorageWriter, "clock"> & {
-  readonly schedule?: Pick<ScheduleSurface, "write" | "cancel">;
+type SchedulerStore = Pick<StoreBinding, "clock"> & {
+  readonly schedule: Pick<ScheduleSurface, "write" | "cancel">;
 };
 
 export interface SchedulerHost {
@@ -36,7 +32,6 @@ interface SchedulerOptions {
 }
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
-const NO_SCHEDULER = "Convex embedded runtime storage backend does not support scheduler.";
 
 function scheduleArgs(args: Record<string, unknown>): Record<string, ConvexValue | undefined> {
   const checked = Value.object(args);
@@ -86,7 +81,6 @@ export class Scheduler {
 
   async cancel(jobId: string): Promise<void> {
     const schedule = this.host.store.schedule;
-    if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
     const { effects, local } = this.options;
     if (effects) {
       effects.cancel({ jobId, nowMs: this.host.now() });
@@ -110,7 +104,6 @@ export class Scheduler {
     const { host, calls } = this;
     const { effects } = this.options;
     const schedule = host.store.schedule;
-    if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
     const now = host.now();
     const kind = await calls.kind(ref);
     const job: ScheduledJob = {
@@ -148,14 +141,14 @@ export class Pump {
   private dirty = false;
   private timer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
   private timerAt = Number.POSITIVE_INFINITY;
-  private readonly surface: ServiceStore["schedule"];
+  private readonly surface: StoreBinding["schedule"];
   private readonly local: boolean;
 
   constructor(
     private readonly core: Core,
     private readonly calls: RuntimeCalls,
   ) {
-    this.surface = fullStore(core.store).schedule;
+    this.surface = core.store.schedule;
     this.local = core.remoteEnabled;
   }
 
@@ -175,7 +168,7 @@ export class Pump {
   }
 
   private schedule(delayMs: number): void {
-    if (this.state === "stopped" || this.surface === undefined) return;
+    if (this.state === "stopped") return;
     const delay = clampSchedulerDelay(delayMs);
     const target = getTimerTime() + delay;
     if (this.timer !== undefined && this.timerAt <= target) return;
@@ -191,7 +184,7 @@ export class Pump {
 
   private async drain(): Promise<void> {
     const schedule = this.surface;
-    if (schedule === undefined || this.state !== "idle") {
+    if (this.state !== "idle") {
       this.dirty = true;
       return;
     }
@@ -216,7 +209,7 @@ export class Pump {
     }
   }
 
-  private async due(schedule: NonNullable<ServiceStore["schedule"]>): Promise<void> {
+  private async due(schedule: StoreBinding["schedule"]): Promise<void> {
     const { core, calls } = this;
     for (;;) {
       if (this.state !== "run") return;

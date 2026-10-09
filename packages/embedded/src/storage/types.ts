@@ -336,15 +336,15 @@ export type DocAnswer =
 
 export interface DocSurface {
   read(table: string, id: string, merge?: readonly string[]): Promise<StoredDoc | undefined>;
-  /** Every read answered in order, from one snapshot, in one call; a store without it reads each. */
-  batch?: { read(requests: readonly DocRead[]): Promise<DocAnswer[]> };
+  /** Every read answered in order, from one snapshot, in one call. */
+  batch: { read(requests: readonly DocRead[]): Promise<DocAnswer[]> };
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };
-  search?: {
+  search: {
     read(spec: SearchSpec, rows: number, merge?: readonly string[]): Promise<SearchRanked>;
   };
-  base?: { read(table: string, id: string): Promise<StoredDoc | undefined> };
+  base: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }
 
 export type MergeFieldKind = "text" | "count" | "doc" | "set";
@@ -678,26 +678,3 @@ export interface RemoteTransportHost {
 export interface ClockSurface {
   read(): number;
 }
-
-export interface RuntimeStorage {
-  readonly identity?: {
-    read(): Promise<{ identity: UserIdentity | null; identityKey: string }>;
-    write(identityKey: string): Promise<void>;
-  };
-  readonly doc: DocSurface;
-  /** A store without the field slice opens no collaborative field handles. */
-  readonly merge: MergeReads & Partial<Pick<MergeFieldPort, "field" | "wal">>;
-  readonly clock: ClockSurface;
-  readonly id: IdSurface;
-  readonly result?: ResultSurface;
-  readonly mutation?: MutationSurface;
-  readonly remote?: RemoteSurface;
-  commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult>;
-}
-
-export type RuntimeStorageReader = Pick<
-  RuntimeStorage,
-  "doc" | "merge" | "id" | "result" | "remote"
->;
-
-export type RuntimeStorageWriter = RuntimeStorage;

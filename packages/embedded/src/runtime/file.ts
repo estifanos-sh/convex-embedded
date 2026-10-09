@@ -1,4 +1,4 @@
-import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import type { FileMetadata, FileStore } from "../storage/types";
 import type { Core } from "./core";
 import type { Effects } from "./effects";
@@ -7,7 +7,7 @@ import { getTimerTime } from "../lib/time";
 import { UploadToken } from "./upload-token";
 import { randomId } from "../lib/random";
 import { fileMetadata, localStorageId, owned, sha256Base64, sha256Hex } from "../storage/file";
-import { fullStore, type ServiceStore } from "./service";
+import type { StoreBinding } from "../storage/binding";
 import { owner } from "./doc";
 
 export interface UploadUrl {
@@ -17,18 +17,17 @@ export interface UploadUrl {
 }
 
 export const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
-const NO_FILES = "Convex embedded runtime storage backend does not support local files.";
 
 /** `ctx.storage` as a query sees it. */
 export class FileReader {
-  protected readonly service: ServiceStore;
+  protected readonly service: StoreBinding;
 
   /** @param tracker Records each file read, so a watch re-runs when the files it read change. */
   constructor(
     protected readonly core: Core,
     private readonly tracker?: ReadTracker,
   ) {
-    this.service = fullStore(core.store);
+    this.service = core.store;
   }
 
   async getMetadata(storageId: string): Promise<ReturnType<typeof fileMetadata> | null> {
@@ -65,11 +64,6 @@ export class FileReader {
    * file a held page names stays mapped until its bytes land, and the run waits for them.
    */
   protected async metadata(storageId: string): Promise<FileMetadata | undefined> {
-    if (!this.service.file) {
-      throw new EmbeddedUnsupportedError(
-        "Convex embedded runtime storage backend does not support file metadata.",
-      );
-    }
     const local = await this.local(storageId);
     const metadata = await this.service.file.read(local);
     if (
@@ -88,7 +82,6 @@ export class FileReader {
   }
 
   protected async blob(storageId: string): Promise<Blob | null> {
-    if (!this.service.blob) throw new EmbeddedUnsupportedError(NO_FILES);
     const local = await this.local(storageId);
     const metadata = await this.metadata(local);
     if (metadata === undefined) return null;
@@ -98,7 +91,6 @@ export class FileReader {
   }
 
   protected async write(blob: Blob, source?: string, digest?: string): Promise<string> {
-    if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const storageId = localStorageId();
     const now = this.core.now();
@@ -146,7 +138,6 @@ export class FileWriter extends FileReader {
   }
 
   async delete(storageId: string): Promise<void> {
-    if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
     const local = await this.local(storageId);
     if ((await this.deleted(local)) || (await this.service.file.read(local)) === undefined) {
       throw new EmbeddedInvalidArgumentError(`File ${storageId} not found`);

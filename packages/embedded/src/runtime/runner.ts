@@ -1,14 +1,13 @@
+import type { StoreBinding } from "../storage/binding";
 import type { UserIdentity } from "convex/server";
 import type {
   MergeFieldPort,
   RemoteIdentity,
-  RuntimeStorageWriter,
   ScheduledFunctionKind,
   StoreSchema,
   TableDef,
   RemoteQueryRefusal,
   ChangedRow,
-  DocAnswer,
   DocRead,
 } from "../storage/types";
 import { Signal, type Source } from "../lib/signal";
@@ -84,7 +83,7 @@ export interface Runner {
   };
   close?(): void;
   /** The store's merge port. */
-  readonly merge?: MergeFieldPort;
+  readonly merge: MergeFieldPort;
   /** `rows`: the rows a remote turn changed, which reach only the watches that read them. */
   invalidate(changedTables: string[], source: CommitSource, rows?: readonly ChangedRow[]): void;
   rerun(keys: string[], refusals?: readonly RemoteQueryRefusal[]): void;
@@ -200,11 +199,11 @@ export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
 /** The runtime over one store: functions run here, watches rerun here, jobs pump here. */
 export class LocalRunner implements Runner {
   readonly local: Runner["local"];
+  readonly merge: MergeFieldPort;
   readonly trace: Trace;
   readonly changes: Source<Commit>;
   readonly rows: Rows;
   readonly schema: Runner["schema"];
-  readonly merge: MergeFieldPort | undefined;
   private readonly core: Core;
   private readonly queries: Queries;
   private readonly watches: Watch;
@@ -215,7 +214,7 @@ export class LocalRunner implements Runner {
 
   constructor(
     modules: ModuleMap,
-    private readonly store: RuntimeStorageWriter,
+    private readonly store: StoreBinding,
     private readonly storeSchema: StoreSchema,
     options: CoreOptions = {},
   ) {
@@ -240,9 +239,7 @@ export class LocalRunner implements Runner {
     const calls = this.calls(core.scope, { allowInternal: true, auth: null });
     this.pump = new Pump(core, calls);
     this.pump.wake(0);
-    const { manifest, field, wal } = store.merge;
-    const port = field && wal ? { manifest, field, wal } : undefined;
-    this.merge = port;
+    this.merge = store.merge;
   }
 
   readonly identity: Runner["identity"] = {
@@ -263,9 +260,9 @@ export class LocalRunner implements Runner {
     identity: {
       read: () =>
         this.core.queue(async () => {
-          const left = (await this.store.identity?.read())?.identityKey;
-          const accepted = await this.store.remote?.identity();
-          const entered = (await this.store.identity?.read())?.identityKey;
+          const left = (await this.store.identity.read()).identityKey;
+          const accepted = await this.store.remote.identity();
+          const entered = (await this.store.identity.read()).identityKey;
           if (entered !== undefined && entered !== left) {
             this.invalidate(
               this.storeSchema.tables.map((table) => table.name),
@@ -387,15 +384,7 @@ export class LocalRunner implements Runner {
       merge: [],
     }));
     const { doc } = this.store;
-    const answers =
-      doc.batch === undefined
-        ? await Promise.all(
-            whole.map(async (row): Promise<DocAnswer> => ({
-              kind: "doc",
-              doc: await doc.read(row.table, row.id, []),
-            })),
-          )
-        : await doc.batch.read(reads);
+    const answers = await doc.batch.read(reads);
     const change = new Change();
     if (files) change.add(Change.wholesale(["_storage"]));
     for (const [index, row] of whole.entries()) {
@@ -427,7 +416,7 @@ export class LocalRunner implements Runner {
     return this.watches.fresh();
   }
 
-  private partition(): NonNullable<RuntimeStorageWriter["identity"]> {
+  private partition(): NonNullable<StoreBinding["identity"]> {
     const identity = this.store.identity;
     if (!identity)
       throw new EmbeddedUnsupportedError(

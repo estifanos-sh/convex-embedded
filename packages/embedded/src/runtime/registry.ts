@@ -1,3 +1,4 @@
+import type { StoreBinding } from "../storage/binding";
 import type { ValidatorJSON } from "convex/values";
 import { record } from "../lib/record";
 import { embeddedComponentModules } from "../component/local";
@@ -9,7 +10,7 @@ import {
 } from "../lib/error";
 import { Local, stampLocal } from "../local/internal";
 import { validatorIdReferences } from "../schema/id";
-import type { RuntimeStorageReader, StoreSchema } from "../storage/types";
+import type { StoreSchema } from "../storage/types";
 import { Value } from "./value";
 import { Ids, owner } from "./doc";
 import { mapped, tables, type Schema } from "./database";
@@ -177,7 +178,7 @@ export class Registry {
    * `undefined` when one is still local-only and the call has to wait.
    */
   async hosted(
-    store: RuntimeStorageReader,
+    store: StoreBinding,
     value: Record<string, unknown>,
   ): Promise<Record<string, unknown> | undefined> {
     return record(await hostedValue(store, value));
@@ -233,7 +234,7 @@ function split(fullName: string): [file: string, name: string] {
 }
 
 // A local-only id blocks the whole value; an absent field is dropped, which is what it means.
-async function hostedValue(store: RuntimeStorageReader, value: unknown): Promise<unknown> {
+async function hostedValue(store: StoreBinding, value: unknown): Promise<unknown> {
   if (typeof value === "string") {
     const table = owner(value);
     const mapping = table === undefined ? undefined : await store.id.read(table, value);
@@ -366,7 +367,7 @@ export class Runnable {
    * mutation refuses it.
    */
   async resolve(
-    store: RuntimeStorageReader,
+    store: StoreBinding,
     args: Record<string, unknown>,
     options: { checked?: boolean; pending?: boolean; query?: boolean } = {},
   ): Promise<Record<string, unknown>> {

@@ -1,8 +1,5 @@
-import {
-  EmbeddedInvalidArgumentError,
-  EmbeddedInvariantError,
-  EmbeddedUnsupportedError,
-} from "../lib/error";
+import type { StoreBinding } from "../storage/binding";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import type {
   DocumentByName as Doc,
   FilterBuilder as ConvexFilterBuilder,
@@ -29,7 +26,6 @@ import {
   type DocPage,
   type IndexDef,
   PENDING_COMMIT_TS,
-  type RuntimeStorageReader,
   type StoredDoc,
   type TableDef,
 } from "../storage/types";
@@ -326,7 +322,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   private readonly scores = new Map<string, number>();
 
   constructor(
-    private readonly store: RuntimeStorageReader,
+    private readonly store: StoreBinding,
     private readonly def: TableDef,
     private readonly overlay: () => QueryOverlay | undefined,
     private readonly tracker?: ReadTracker,
@@ -721,8 +717,6 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const search = this.searching;
     const reader = this.store.doc.search;
     if (search === undefined) return;
-    if (reader === undefined)
-      throw new EmbeddedUnsupportedError("this store cannot answer a search query");
     this.tracker?.table(this.def.name);
     this.tracker?.authority?.readRange(false);
     if (this.limitCount === 0) return;

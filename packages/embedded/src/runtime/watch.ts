@@ -4,7 +4,6 @@ import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
 import { canonicalJson, hashValue } from "../lib/hash";
 import { EmbeddedError, errorMessage, fieldPending } from "../lib/error";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type { RemoteQueryRefusal, RemoteSubscription, ResultEntry } from "../storage/types";
 import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
 import { owner } from "./doc";
@@ -571,9 +570,7 @@ export class Watch {
   }
 
   private async identityKey(): Promise<string> {
-    return (
-      (await this.core.store.identity?.read())?.identityKey ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY
-    );
+    return (await this.core.store.identity.read()).identityKey;
   }
 
   /**
@@ -711,7 +708,7 @@ export class Watch {
     }
     const identity = await this.identityKey();
     const key = (await this.descriptor(watcher, identity))?.resultCacheKey;
-    const entry = key === undefined ? undefined : await store.result?.read(key);
+    const entry = key === undefined ? undefined : await store.result.read(key);
     if (!entry) {
       const local = key === undefined && watcher.described !== undefined;
       return { value, cache: false, complete: local };

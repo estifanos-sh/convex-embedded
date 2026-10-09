@@ -1,5 +1,6 @@
+import type { StoreBinding } from "../storage/binding";
 import type { Ids } from "./doc";
-import type { RuntimeStorageWriter, StoreSchema } from "../storage/types";
+import type { StoreSchema } from "../storage/types";
 import { Entropy } from "../lib/entropy";
 import { getTimerTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";
@@ -49,7 +50,7 @@ export class Core {
 
   constructor(
     modules: ModuleMap,
-    readonly store: RuntimeStorageWriter,
+    readonly store: StoreBinding,
     readonly schema: StoreSchema,
     options: CoreOptions,
   ) {
