@@ -108,7 +108,6 @@ export type Group = {
   readonly id: string;
   readonly actorId: string;
   readonly counter: string;
-  readonly dependencyGroupIds: readonly string[];
   readonly operations: readonly Operation[];
 };
 

@@ -412,7 +412,6 @@ export class View {
                 id: group,
                 actorId,
                 counter,
-                dependencyGroupIds: [],
                 operations: [],
               },
               operation: operationOf(held),

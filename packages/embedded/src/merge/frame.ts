@@ -552,7 +552,6 @@ export class Frame {
         id,
         actorId: hex(this.actor),
         counter: this.counter.toString(10),
-        dependencyGroupIds: [],
         operations: Frame.readable(
           id,
           this.operations.map((authored, ordinal) => [ordinal, authored] as const),

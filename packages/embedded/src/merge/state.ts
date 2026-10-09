@@ -27,7 +27,18 @@ import type {
 import { decodeScalarText } from "./frame.js";
 import { type MergeValue, valueKey } from "./value.js";
 import { unbase64 } from "../lib/base64";
+import { Context } from "./clock.js";
+import { hex } from "./identity.js";
 import { EmbeddedInvariantError } from "../lib/error";
+
+/** The cut of a group no placement names. */
+const NOTHING = new Context([]);
+
+/** What placement says of each group: its height, and the cut its author stood on. */
+export interface Causal {
+  height(groupId: string): bigint | undefined;
+  cut(groupId: string): Context | undefined;
+}
 
 export type Entry = { readonly key: string; readonly value: MergeScalar };
 export type Element = { readonly id: string; readonly value: MergeScalar };
@@ -461,51 +472,18 @@ const walk = <
 export class State {
   readonly scenario: Scenario;
   readonly #definitions: ReadonlyMap<string, Group>;
-  readonly #heights: ReadonlyMap<string, bigint>;
+  readonly #causal: Causal;
   #coverage: Coverage | undefined;
-  /** Each group's vector clock over its causal past, `null` where a clock cannot answer exactly. */
-  readonly #clocks = new Map<string, ReadonlyMap<string, bigint> | null>();
-  readonly #pasts = new Map<string, ReadonlySet<string>>();
-  #predecessors: ReadonlyMap<string, bigint> | null | undefined;
+  /** Each actor's groups by ascending counter, so a cut's past is read actor by actor. */
+  #chains: ReadonlyMap<string, readonly Group[]> | undefined;
+  /** Each cut's counters by actor, read once per distinct cut. */
+  readonly #counters = new WeakMap<Context, ReadonlyMap<string, bigint>>();
 
-  /** `heights`, when given, are every group's causal height, placed by the clock that held it. */
-  constructor(scenario: Scenario, heights?: ReadonlyMap<string, bigint>) {
+  /** `causal` places every group: its height, and the cut its author stood on. */
+  constructor(scenario: Scenario, causal: Causal) {
     this.scenario = scenario;
     this.#definitions = new Map(scenario.groups.map((group) => [group.id, group]));
-    this.#heights = heights ?? State.#derive(this.#definitions);
-  }
-
-  /**
-   * A group's causal height is one past the greatest height it depends on.
-   *
-   * Height leads the priority key, so a group that saw more of the history wins against one that
-   * saw less regardless of who authored it. Identity only breaks ties between genuinely concurrent
-   * work. Heights come from the whole scenario rather than from any delivered subset, because a
-   * group's causal height is a fact about how much history it saw — not about how much of that
-   * history the caller happens to be looking at. Deriving it from a subset would let the same
-   * group outrank itself depending on the window.
-   */
-  static #derive(groups: ReadonlyMap<string, Group>): ReadonlyMap<string, bigint> {
-    const result = new Map<string, bigint>();
-    const visiting = new Set<string>();
-    const visit = (id: string): bigint => {
-      const existing = result.get(id);
-      if (existing !== undefined) return existing;
-      if (visiting.has(id)) throw new EmbeddedInvariantError(`dependency cycle at ${id}`);
-      const group = groups.get(id);
-      if (group === undefined) throw new EmbeddedInvariantError(`unknown group ${id}`);
-      visiting.add(id);
-      let height = 0n;
-      for (const dependency of group.dependencyGroupIds) {
-        const candidate = visit(dependency) + 1n;
-        if (candidate > height) height = candidate;
-      }
-      visiting.delete(id);
-      result.set(id, height);
-      return height;
-    };
-    for (const id of groups.keys()) visit(id);
-    return result;
+    this.#causal = causal;
   }
 
   /** One insertion contributes one scalar per code point, chained so each anchors the next. */
@@ -540,13 +518,9 @@ export class State {
     ).flatMap((id) => byId.get(id) ?? []);
   }
 
-  get heights(): ReadonlyMap<string, bigint> {
-    return this.#heights;
-  }
-
   priority(group: Group, operation: Operation): Priority {
     return [
-      this.#heights.get(group.id) ?? 0n,
+      this.#causal.height(group.id) ?? 0n,
       group.actorId,
       BigInt(group.counter),
       ordinal(operation),
@@ -554,24 +528,14 @@ export class State {
   }
 
   /**
-   * The groups a delivery actually admits.
-   *
-   * A group joins only when every dependency has already joined, so a group whose cause has not
-   * arrived contributes nothing until it does.
+   * The groups a delivery holds. Every delivery is downward closed: the placed groups, or the cut
+   * one group stood on, each placed only once everything its context names was.
    */
   reachable(delivery: readonly string[]): Map<string, Group> {
-    const delivered = new Set(delivery);
     const reachable = new Map<string, Group>();
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const group of this.scenario.groups) {
-        if (reachable.has(group.id)) continue;
-        if (!delivered.has(group.id)) continue;
-        if (!group.dependencyGroupIds.every((id) => reachable.has(id))) continue;
-        reachable.set(group.id, group);
-        changed = true;
-      }
+    for (const id of delivery) {
+      const group = this.#definitions.get(id);
+      if (group !== undefined) reachable.set(id, group);
     }
     return reachable;
   }
@@ -592,98 +556,49 @@ export class State {
     return located.sort((left, right) => comparePriority(left.priority, right.priority));
   }
 
-  /** Every group one group transitively depends on. */
-  dependencies(group: Group): Set<string> {
-    const result = new Set<string>();
-    const pending = [...group.dependencyGroupIds];
-    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
-      if (result.has(id)) continue;
-      result.add(id);
-      pending.push(...(this.#definitions.get(id)?.dependencyGroupIds ?? []));
-    }
-    return result;
-  }
-
-  /**
-   * Whether a group is in `group`'s causal past: its vector clock answers when every group in that
-   * past stands on its actor's previous group, as admission's actor chain guarantees; any other
-   * history walks the dependencies once per asking group.
-   */
-  #past(group: Group): (id: string, actor: string, counter: bigint) => boolean {
-    const clock = this.#clock(group.id);
-    if (clock !== null) return (_, actor, counter) => (clock.get(actor) ?? -1n) >= counter;
-    const past = this.#pasts.get(group.id) ?? this.dependencies(group);
-    this.#pasts.set(group.id, past);
-    return (id) => past.has(id);
-  }
-
-  /** Each group's clock, derived from its dependencies' in one pass over the past it has not yet visited. */
-  #clock(root: string): ReadonlyMap<string, bigint> | null {
-    this.#predecessors ??= State.#predecessorsOf(this.#definitions);
-    const predecessors = this.#predecessors;
-    if (predecessors === null) return null;
-    const pending = [root];
-    const opened = new Set<string>();
-    for (let id = pending.at(-1); id !== undefined; id = pending.at(-1)) {
-      if (this.#clocks.has(id)) {
-        pending.pop();
-        continue;
+  /** Every group `context` holds: each actor's groups up to the counter it names. */
+  covered(context: Context): string[] {
+    this.#chains ??= State.#chainsOf(this.#definitions);
+    const covered: string[] = [];
+    for (const [actor, counter] of this.#countersOf(context)) {
+      for (const group of this.#chains.get(actor) ?? []) {
+        if (BigInt(group.counter) > counter) break;
+        covered.push(group.id);
       }
-      const group = this.#definitions.get(id);
-      const waiting = group?.dependencyGroupIds.filter((each) => !this.#clocks.has(each)) ?? [];
-      if (group !== undefined && waiting.length > 0 && !opened.has(id)) {
-        opened.add(id);
-        pending.push(...waiting);
-        continue;
-      }
-      pending.pop();
-      // Still waiting after its dependencies were visited: the group sits on a dependency cycle.
-      this.#clocks.set(
-        id,
-        group === undefined || waiting.length > 0 ? null : this.#merged(group, predecessors),
-      );
     }
-    return this.#clocks.get(root) ?? null;
+    return covered;
   }
 
-  /**
-   * A group's clock is exact when it names exactly its actor's previous group: every group in its
-   * past then holds its own actor's earlier groups, so the past is each actor's prefix.
-   */
-  #merged(group: Group, predecessors: ReadonlyMap<string, bigint>): Map<string, bigint> | null {
-    const clock = new Map<string, bigint>();
-    const raise = (actor: string, counter: bigint) => {
-      if (counter > (clock.get(actor) ?? -1n)) clock.set(actor, counter);
-    };
-    for (const id of group.dependencyGroupIds) {
-      const past = this.#clocks.get(id);
-      const dependency = this.#definitions.get(id);
-      if (past === null || past === undefined || dependency === undefined) return null;
-      for (const [actor, counter] of past) raise(actor, counter);
-      raise(dependency.actorId, BigInt(dependency.counter));
-    }
-    return clock.get(group.actorId) === predecessors.get(group.id) ? clock : null;
-  }
-
-  /** Each group's actor's previous counter; `null` when two groups claim one actor's counter. */
-  static #predecessorsOf(groups: ReadonlyMap<string, Group>): ReadonlyMap<string, bigint> | null {
-    const byActor = new Map<string, { id: string; counter: bigint }[]>();
+  static #chainsOf(groups: ReadonlyMap<string, Group>): ReadonlyMap<string, readonly Group[]> {
+    const chains = new Map<string, Group[]>();
     for (const group of groups.values()) {
-      const chain = byActor.get(group.actorId) ?? [];
-      chain.push({ id: group.id, counter: BigInt(group.counter) });
-      byActor.set(group.actorId, chain);
+      const chain = chains.get(group.actorId) ?? [];
+      chain.push(group);
+      chains.set(group.actorId, chain);
     }
-    const predecessors = new Map<string, bigint>();
-    for (const chain of byActor.values()) {
-      chain.sort((left, right) => (left.counter < right.counter ? -1 : 1));
-      for (const [at, { id, counter }] of chain.entries()) {
-        const previous = chain[at - 1];
-        if (previous === undefined) continue;
-        if (previous.counter === counter) return null;
-        predecessors.set(id, previous.counter);
-      }
+    for (const chain of chains.values())
+      chain.sort((left, right) => (BigInt(left.counter) < BigInt(right.counter) ? -1 : 1));
+    return chains;
+  }
+
+  #countersOf(context: Context): ReadonlyMap<string, bigint> {
+    let counters = this.#counters.get(context);
+    if (counters === undefined) {
+      counters = new Map(context.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));
+      this.#counters.set(context, counters);
     }
-    return predecessors;
+    return counters;
+  }
+
+  /** The cut `group`'s author stood on; a group no placement names stood on nothing. */
+  #cut(group: Group): Context {
+    return this.#causal.cut(group.id) ?? NOTHING;
+  }
+
+  /** Whether a group is in `group`'s causal past: its cut names the group's actor through it. */
+  #past(group: Group): (id: string, actor: string, counter: bigint) => boolean {
+    const counters = this.#countersOf(this.#cut(group));
+    return (_, actor, counter) => (counters.get(actor) ?? -1n) >= counter;
   }
 
   /**
@@ -712,7 +627,7 @@ export class State {
     for (const source of ofType(ordered, "setRetract", "mapRetract")) {
       const retraction = source.operation;
       const cut = new Map<string, Group>();
-      for (const id of this.dependencies(source.group)) {
+      for (const id of this.covered(this.#cut(source.group))) {
         const group = this.#definitions.get(id);
         if (group !== undefined) cut.set(id, group);
       }

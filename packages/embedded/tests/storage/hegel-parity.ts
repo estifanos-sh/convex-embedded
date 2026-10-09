@@ -7,7 +7,7 @@ import { Tree, type TreeRead } from "../../src/component/merge/tree";
 import { Lookup } from "../../src/component/merge/lookup";
 import { Order } from "../../src/component/merge/order";
 import { View } from "../../src/component/merge/view";
-import { State, scalarKey } from "../../src/merge/state";
+import { type Causal, State, scalarKey } from "../../src/merge/state";
 import { scalar } from "../../src/merge/frame";
 import { encodeValue, type MergeValue } from "../../src/merge/value";
 import { FieldEngine, rootKind } from "../../src/component/merge/engine";
@@ -264,7 +264,7 @@ class Index {
         containers: [{ id: ROOT, kind: rootKind(kind) }],
         groups: frames.map(({ group }) => group),
       },
-      new Map(placement(frames).map(({ frame, height }) => [frame.group.id, height])),
+      placed(placement(frames)),
     );
     const containers = new Map<string, "sequenceRange" | "textRange">();
     for (const { group } of frames) {
@@ -610,6 +610,12 @@ test.each([
 
 const CANONICAL_NAN = 0x7ff8_0000_0000_0000n;
 const INT64 = 2n ** 63n;
+
+/** What placing `frames` says of each group, as a field's clock says it. */
+const placed = (placements: readonly Placed[]): Causal => {
+  const by = new Map(placements.map((each) => [each.frame.group.id, each]));
+  return { height: (id) => by.get(id)?.height, cut: (id) => by.get(id)?.context };
+};
 
 /** A value a field holds: every Convex type, an integer past int64, and a container reference. */
 const drawnValue = (tc: hegel.TestCase, depth: number): MergeValue => {

@@ -847,8 +847,6 @@ export class Context {
 /** What a witness resolves to: where it places the group and what the group stands on. */
 export type ResolvedContext = {
   readonly height: bigint;
-  /** The groups the witness names; their pasts together are the group's. */
-  readonly dependencies: readonly string[];
   readonly context: Context;
 };
 
@@ -920,7 +918,7 @@ export function resolveWitness(
     if (!cut.trie(paths).within(trie, work)) return mismatch;
   }
   if (trie.root(scope.lineage).slice(3) !== rootHex) return mismatch;
-  return { height: height + 1n, dependencies: witness.named, context: Context.of(trie) };
+  return { height: height + 1n, context: Context.of(trie) };
 }
 
 const malformed = (): never => {

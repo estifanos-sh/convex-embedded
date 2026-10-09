@@ -348,10 +348,13 @@ export class FieldEngine implements History {
    */
   inert(kind: MergeKind): readonly Inert[] {
     const ids = this.#groups.map((group) => group.id);
-    const state = new State({
-      containers: [{ id: ROOT, kind: rootKind(kind) }],
-      groups: this.#groups,
-    });
+    const state = new State(
+      {
+        containers: [{ id: ROOT, kind: rootKind(kind) }],
+        groups: this.#groups,
+      },
+      this.#clock,
+    );
     const entries: Inert[] = [
       ...state.dormant(ids).map((operationId): Inert => ({ operationId, reason: "targetNotLive" })),
       ...state.discarded(ids),
@@ -367,10 +370,13 @@ export class FieldEngine implements History {
   }
 
   materialized(kind: MergeKind): Materialized {
-    return new State({
-      containers: [{ id: ROOT, kind: rootKind(kind) }],
-      groups: this.#groups,
-    }).materialize(this.#groups.map((group) => group.id));
+    return new State(
+      {
+        containers: [{ id: ROOT, kind: rootKind(kind) }],
+        groups: this.#groups,
+      },
+      this.#clock,
+    ).materialize(this.#groups.map((group) => group.id));
   }
 
   /**
@@ -485,15 +491,14 @@ export class FieldEngine implements History {
     }
     this.#refused.delete(group.id);
     const resolved = this.#clock.advance(group, frame.root, frame.witness);
-    const dependencies =
-      resolved === undefined || "refused" in resolved ? undefined : resolved.dependencies;
+    const withheld = resolved === undefined || "refused" in resolved;
     this.#held.set(group.id, {
       known: knownOf(frame, nestingOf(group, this).creates),
       frame,
-      group: dependencies === undefined ? group : { ...group, dependencyGroupIds: dependencies },
-      withheld: dependencies === undefined,
+      group,
+      withheld,
     });
-    if (dependencies === undefined) {
+    if (withheld) {
       this.#withheld.add(group.id);
       return;
     }
@@ -516,9 +521,8 @@ export class FieldEngine implements History {
           this.#refused.set(id, context?.refused ?? "contextMismatch");
           continue;
         }
-        const group = { ...frame.group, dependencyGroupIds: context.dependencies };
         const known = knownOf(frame, nestingOf(frame.group, this).creates);
-        this.#held.set(id, { known, frame, group, withheld: false });
+        this.#held.set(id, { known, frame, group: frame.group, withheld: false });
         this.#withheld.delete(id);
         released = true;
       }
@@ -594,18 +598,19 @@ export class FieldEngine implements History {
    * the context names work this field has not placed.
    */
   at(kind: MergeKind, frame?: Frame, shape?: unknown): Cut | undefined {
-    const state = new State({
-      containers: [{ id: ROOT, kind: rootKind(kind) }],
-      groups: this.#groups,
-    });
+    const state = new State(
+      {
+        containers: [{ id: ROOT, kind: rootKind(kind) }],
+        groups: this.#groups,
+      },
+      this.#clock,
+    );
     let delivery: readonly string[];
     if (frame === undefined) delivery = this.#groups.map((group) => group.id);
     else {
       const context = this.#clock.resolve(frame.root, frame.witness);
       if (context === undefined || "refused" in context) return undefined;
-      delivery = [
-        ...state.dependencies({ ...frame.group, dependencyGroupIds: context.dependencies }),
-      ];
+      delivery = state.covered(context.context);
     }
     const materialized = state.materialize(delivery);
     if (!materialized.has(ROOT))

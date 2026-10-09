@@ -246,10 +246,9 @@ export class Admission {
     // A witness that leaves the own actor to its base is judged by the chain law once it resolves.
     if (own !== undefined && own >= counter) return { refused: "selfDependency" };
     if (counter > 0n && own !== counter - 1n) return { refused: "actorChain" };
-    const candidate = { ...group, dependencyGroupIds: context.dependencies };
-    const law = this.#laws({ group: candidate, clock: context.context });
+    const law = this.#laws({ group, clock: context.context });
     if (law !== undefined) return { refused: law };
-    const known = pending.place(frame, context, nestingOf(candidate, pending).creates);
+    const known = pending.place(frame, context, nestingOf(group, pending).creates);
     return {
       placed: {
         groupId: group.id,
