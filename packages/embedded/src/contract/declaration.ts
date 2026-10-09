@@ -117,7 +117,6 @@ export const WIRE_DECLARATION = {
   checkpoint: {
     owner: "server",
     chunkBytes: 196608,
-    maxBytes: 12582912,
   },
   /**
    * What one request may carry or ask for, which the device and the deployment each enforce: rows

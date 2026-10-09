@@ -21,7 +21,8 @@
 //!   every operation of one group at one height, a window `0x00` (none), `0x01` (skip), `0x02`
 //!   (named) or `0x03 ‖ bound ‖ bound`, a bound `0x00` (the text's edge), `0x01 ‖ scalar 28`
 //!   (beside it) or `0x02 ‖ scalar 28` (holding it);
-//! - `0x05` count: `(0x00 | 0x01 ‖ operation 26) ‖ vu32 ‖ ASCII decimal sum`.
+//! - `0x05` count: `(0x00 | 0x01 ‖ operation 26) ‖ vu32 ‖ sum`, one per container, the sum a
+//!   canonical signed decimal (no leading zero, no `-0`).
 //!
 //! What a pulled frame's witness names below the cut travels beside the frame as [`Learned`]:
 //! `facts ‖ contexts ‖ nodes`, each a minimal LEB128 count of its items, each item spelled as its
@@ -99,7 +100,7 @@ pub struct Image<'a> {
     pub nodes: Vec<&'a [u8]>,
     pub groups: Vec<Kept>,
     /// Each count's sum by container, the root as `""`.
-    pub counts: Vec<(crate::protocol::Address, String)>,
+    pub counts: Vec<(crate::protocol::Address, num_bigint::BigInt)>,
 }
 
 /// The operations of one group an image keeps, gathered from their records.
@@ -238,13 +239,23 @@ impl<'a> Image<'a> {
                     };
                     let sum = std::str::from_utf8(cursor.framed()?)
                         .map_err(|_| WireError::InvalidUtf8)?;
-                    counts.push((container, sum.to_owned()));
+                    if !crate::protocol::is_decimal(sum) {
+                        return Err(WireError::NonCanonical);
+                    }
+                    let sum = sum
+                        .parse::<num_bigint::BigInt>()
+                        .map_err(|_| WireError::NonCanonical)?;
+                    counts.push((container, sum));
                 }
                 _ => return Err(WireError::UnknownTag),
             }
         }
         if !cursor.0.rest().is_empty() {
             return Err(WireError::TrailingBytes);
+        }
+        counts.sort_unstable_by_key(|(container, _)| *container);
+        if counts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(WireError::NonCanonical);
         }
         clock.sort_unstable_by_key(|fact| fact.actor);
         if clock.windows(2).any(|pair| pair[0].actor == pair[1].actor) {

@@ -205,7 +205,6 @@ class Contract:
             root / cls.FILES["wire.ts"]: (
                 f"{header}export const CURRENT_WIRE_CONTRACT_ID = {wire} as const;\n"
                 f"export const WIRE_BLOB_CHUNK_BYTES = {checkpoint['chunkBytes']};\n"
-                f"export const WIRE_CHECKPOINT_MAX_BYTES = {checkpoint['maxBytes']};\n"
                 f"export const WIRE_PAGE_ROWS = {requests['pageRows']};\n"
                 f"export const WIRE_PAGE_BATCH = {requests['pageBatch']};\n"
                 f"export const WIRE_INBOX_PAGES = {requests['inboxPages']};\n"
@@ -220,7 +219,6 @@ class Contract:
                 f"pub const CURRENT_MOBILE_BRIDGE_CONTRACT_ID: &str =\n    {mobile};\n"
                 f"pub const CURRENT_STORAGE_BINDING_CONTRACT_ID: &str =\n    {storage};\n"
                 f"pub const WIRE_BLOB_CHUNK_BYTES: usize = {checkpoint['chunkBytes']:_};\n"
-                f"pub const WIRE_CHECKPOINT_MAX_BYTES: usize = {checkpoint['maxBytes']:_};\n"
                 f"pub const WIRE_PAGE_ROWS: usize = {requests['pageRows']:_};\n"
                 f"pub const WIRE_PAGE_BATCH: usize = {requests['pageBatch']:_};\n"
                 f"pub const WIRE_INBOX_PAGES: usize = {requests['inboxPages']:_};\n"

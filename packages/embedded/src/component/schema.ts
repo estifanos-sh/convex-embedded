@@ -379,6 +379,8 @@ export default defineSchema({
     stack: v.array(v.string()),
     /** The values entry the walk took last: the leaf it sits in, and its key. */
     after: v.object({ leaf: v.string(), key: v.bytes() }).optional(),
+    /** How far the entry after `after` is written, when a step stopped inside it. */
+    within: v.object({ held: v.number(), piece: v.number() }).optional(),
     /** The SHA-256 state over the chunks written, each whole, and the bytes written past them. */
     digest: v.bytes(),
     chunks: v.number(),

@@ -17,6 +17,12 @@ const RECORD = {
   count: 0x05,
 } as const;
 
+/** Where an entry's records resume: the operation it holds, and how many of its pieces are written. */
+export interface Resume {
+  readonly held: number;
+  readonly piece: number;
+}
+
 /** A placed group as a witness resolves it: its writer, counter, height, and the context it stood on. */
 export interface Fact {
   readonly actor: Uint8Array;
@@ -125,39 +131,76 @@ export class Image {
   }
 
   /**
-   * The records one entry of the arena's values index carries: a count's sum, or each operation
-   * it holds with its bytes whole, read from the pieces beside it with `piece`; none for an entry
-   * of the order or a piece itself, which the operation that owns it carries.
+   * The records one entry of the arena's values index carries, as units a build can stop between:
+   * a count's sum, each operation it holds kept inline, and for an operation kept in pieces its
+   * record's head with its first piece, then each later piece, its window after the last. Each
+   * unit names where the entry resumes after it, so a slot holding many large contributions is
+   * written over as many steps as it takes. An entry of the order, or a piece, carries none: the
+   * operation that owns a piece carries it.
    */
-  static async entry(
+  static async *entry(
     this: void,
     key: string,
     payload: Uint8Array,
+    from: Resume,
     piece: (key: string) => Promise<Uint8Array | undefined>,
-  ): Promise<Uint8Array> {
+  ): AsyncGenerator<{ readonly bytes: Uint8Array; readonly next: Resume | undefined }> {
     const tag = Key.tag(key);
     if (tag === TAG.count) {
       const container = Key.container(key);
-      return Image.join([
+      const bytes = Image.join([
         Uint8Array.of(RECORD.count),
         ...(container === null ? [Uint8Array.of(0x00)] : [Uint8Array.of(0x01), container]),
         ...Image.#framed(payload),
       ]);
+      yield { bytes, next: undefined };
+      return;
     }
-    if (tag === TAG.piece || Order.tags.has(tag)) return new Uint8Array(0);
-    const out: Uint8Array[] = [];
-    for (const kept of Held.decode(payload)) {
-      const held = await kept.whole(piece);
+    if (tag === TAG.piece || Order.tags.has(tag)) return;
+    const held = Held.decode(payload);
+    for (let index = from.held; index < held.length; index += 1) {
+      const operation = held[index];
+      if (operation === undefined) break;
+      const after = index + 1 < held.length ? { held: index + 1, piece: 0 } : undefined;
       // The image spells an absent window `0`, and a frozen one as the arena keeps it.
-      out.push(
+      const window = operation.window ?? Uint8Array.of(0x00);
+      const head = (length: number) => [
         Uint8Array.of(RECORD.kept),
-        Image.operation(held.id).subarray(0, 24),
-        vu64(held.height),
-        vu32(operationOrdinal(held.id)),
-        ...Image.#framed(held.bytes),
-        held.window ?? Uint8Array.of(0x00),
-      );
+        Image.operation(operation.id).subarray(0, 24),
+        vu64(operation.height),
+        vu32(operationOrdinal(operation.id)),
+        vu32(length),
+      ];
+      if (operation.pieces === 0) {
+        yield {
+          bytes: Image.join([...head(operation.bytes.length), operation.bytes, window]),
+          next: after,
+        };
+        continue;
+      }
+      const keys = operation.kept;
+      const read = async (at: number) => {
+        const bytes = await piece(keys[at] ?? "");
+        if (bytes === undefined)
+          throw new Finding(`arena operation ${operation.id} is missing a piece`);
+        return bytes;
+      };
+      const start = index === from.held ? from.piece : 0;
+      for (let at = start; at < keys.length; at += 1) {
+        const bytes = await read(at);
+        const last = at + 1 === keys.length;
+        const parts = [bytes, ...(last ? [window] : [])];
+        // Every piece but the last is as long as the first, so the first and the last give the
+        // operation's length before its bytes are written.
+        if (at === 0)
+          parts.unshift(
+            ...head(
+              (keys.length - 1) * bytes.length +
+                (last ? bytes : await read(keys.length - 1)).length,
+            ),
+          );
+        yield { bytes: Image.join(parts), next: last ? after : { held: index, piece: at + 1 } };
+      }
     }
-    return Image.join(out);
   }
 }

@@ -453,7 +453,7 @@ fn is_unsigned_decimal(value: &str) -> bool {
             .is_some_and(|rest| rest.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn is_decimal(value: &str) -> bool {
+pub(crate) fn is_decimal(value: &str) -> bool {
     is_unsigned_decimal(value)
         || value
             .strip_prefix('-')

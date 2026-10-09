@@ -95,12 +95,11 @@ class Declaration:
 
     @classmethod
     def bounds(cls, checkpoint: Json) -> bool:
-        bounds = (checkpoint["chunkBytes"], checkpoint["maxBytes"])
-        if not all(type(bound) is int and 0 < bound <= cls.MAX_SAFE_INTEGER for bound in bounds):
-            return False
-        # The replica bounds a checkpoint's total and its chunk count; a ceiling that is not a
-        # whole number of chunks would let one bound refuse a checkpoint the other admits.
-        if checkpoint["maxBytes"] % checkpoint["chunkBytes"] != 0:
+        # A checkpoint has no ceiling: a replica takes any size it declares, chunk by chunk, each
+        # hash-verified. A chunk is a whole number of SHA-256 blocks, which an image's build
+        # carries its digest across.
+        chunk = checkpoint["chunkBytes"]
+        if type(chunk) is not int or not 0 < chunk <= cls.MAX_SAFE_INTEGER or chunk % 64 != 0:
             return False
         return checkpoint["owner"] == "server"
 

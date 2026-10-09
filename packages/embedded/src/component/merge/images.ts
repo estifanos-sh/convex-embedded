@@ -10,7 +10,7 @@ import { IMAGE_FLOOR_BYTES, IMAGE_SLICE_BYTES, IMAGE_SLICE_PAGES } from "../boun
 import { Retention } from "../retention";
 import type { Doc, Id, MutationCtx } from "../server";
 import { Arena } from "./arena";
-import { Image } from "./image";
+import { Image, type Resume } from "./image";
 import { Key } from "./key";
 import { Lookup } from "./lookup";
 import { Tree, type TreeRead } from "./tree";
@@ -26,7 +26,8 @@ type Spent = { bytes: number; pages: number; taken: number };
  * A field's state images, each written as a sequence of bounded steps. A build pins the checkpoint
  * it is for (its commit, clock and values root), and each step walks a slice of what stood there:
  * first the clock, a page at a time, with each fact's context and that context's trie filed once;
- * then the arena's values index at the pinned root, a slice of entries at a time. Each step
+ * then the arena's values index at the pinned root, a slice of entries at a time, stopping inside
+ * an entry between its operations or pieces. Each step
  * appends what it encoded to the blob in whole chunks, carrying the SHA-256 state over them and
  * the bytes past the last, so the image's digest is known once its last step writes the rest, and
  * that step publishes it onto the field's checkpoint. A build whose root was collected, or whose
@@ -97,7 +98,7 @@ export class Images {
     }
     const spent: Spent = { bytes: 0, pages: 0, taken: 0 };
     const out: Uint8Array[] = [];
-    let { phase, after } = build;
+    let { phase, after, within } = build;
     const stack = [...build.stack];
     if (phase === "clock") {
       for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
@@ -117,10 +118,22 @@ export class Images {
           ? undefined
           : { leaf: after.leaf, key: Key.of(new Uint8Array(after.key)) },
         async (key, payload) => {
-          if (Images.#full(spent)) return false;
-          const records = await Image.entry(key, payload, async (piece) => await pieces.get(piece));
-          out.push(records);
-          spent.bytes += records.length;
+          const from = within ?? { held: 0, piece: 0 };
+          within = undefined;
+          const units = Image.entry(key, payload, from, async (piece) => await pieces.get(piece));
+          for (let at: Resume = from; ;) {
+            if (Images.#full(spent)) {
+              within = at;
+              return false;
+            }
+            const unit = await units.next();
+            if (unit.done === true) break;
+            out.push(unit.value.bytes);
+            spent.bytes += unit.value.bytes.length;
+            spent.taken += 1;
+            if (unit.value.next === undefined) break;
+            at = unit.value.next;
+          }
           spent.taken += 1;
           return true;
         },
@@ -142,6 +155,7 @@ export class Images {
       phase,
       stack,
       ...(after === undefined ? {} : { after }),
+      within,
       digest: written.hash.state.slice().buffer,
       chunks: written.chunks,
       tail: written.tail.slice().buffer,

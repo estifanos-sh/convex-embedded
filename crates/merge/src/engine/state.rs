@@ -86,8 +86,8 @@ impl CountState {
     }
 
     /// Start from a sum an image carries in place of the additions behind it.
-    pub(super) fn start(&mut self, sum: &str) {
-        self.sum += parse_delta(sum);
+    pub(super) fn start(&mut self, sum: &BigInt) {
+        self.sum += sum;
     }
 
     pub(super) fn observed(&self) -> super::Observed {
