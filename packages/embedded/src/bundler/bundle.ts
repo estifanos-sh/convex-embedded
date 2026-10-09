@@ -295,7 +295,7 @@ async function localModulesUnder(
 }
 
 function hashBytes(bytes: string | Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function hashJson(value: unknown): string {
