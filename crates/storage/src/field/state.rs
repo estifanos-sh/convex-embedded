@@ -87,22 +87,35 @@ pub(crate) struct MergeField {
     lineage: [u8; 32],
     /// The state image this field was installed from, when it was: every group in `groups`
     /// follows its cut.
-    base: Option<Arc<Base>>,
+    base: Option<Base>,
 }
 
 /// The state image a field stands on, and what it reads off it.
-#[derive(Clone, Debug)]
-struct Base {
+#[derive(Debug)]
+struct Image {
     /// The image as it was installed, as `merge::image` spells it.
-    image: Vec<u8>,
-    /// What was learned beside it since: facts, the contexts they stand on, and their nodes.
-    facts: Vec<merge::image::Fact>,
-    contexts: Vec<([u8; 32], Vec<u8>)>,
-    nodes: Vec<Vec<u8>>,
+    bytes: Vec<u8>,
     /// Its groups, each operation it does not carry elided: what an author reads of the cut.
     groups: Vec<Arc<Group>>,
     /// Each actor's counter at the cut: every group of that actor through it is placed.
     through: std::collections::BTreeMap<[u8; 16], u64>,
+}
+
+/// A fact's whole identity: it is kept once however often a frame names it.
+type FactKey = ([u8; 16], u64, u64, Option<[u8; 32]>);
+
+/// The image a field stands on, shared by every fork, and what was learned beside it since:
+/// facts, the contexts they stand on, and their nodes, each kept once in the order first learned.
+/// Every structure is persistent, so a fork that learns more path-copies what it adds.
+#[derive(Clone, Debug)]
+struct Base {
+    image: Arc<Image>,
+    facts: PersistentVector<merge::image::Fact>,
+    fact_keys: PersistentSet<FactKey>,
+    contexts: PersistentVector<([u8; 32], Arc<[u8]>)>,
+    roots: PersistentSet<[u8; 32]>,
+    nodes: PersistentVector<Arc<[u8]>>,
+    node_keys: PersistentSet<Arc<[u8]>>,
 }
 
 impl Base {
@@ -119,32 +132,41 @@ impl Base {
             .map(|fact| (fact.actor, fact.counter))
             .collect();
         Ok(Self {
-            image: bytes,
-            facts: Vec::new(),
-            contexts: Vec::new(),
-            nodes: Vec::new(),
-            groups,
-            through,
+            image: Arc::new(Image {
+                bytes,
+                groups,
+                through,
+            }),
+            facts: PersistentVector::new(),
+            fact_keys: PersistentSet::new(),
+            contexts: PersistentVector::new(),
+            roots: PersistentSet::new(),
+            nodes: PersistentVector::new(),
+            node_keys: PersistentSet::new(),
         })
+    }
+
+    fn facts(&self) -> Vec<merge::image::Fact> {
+        self.facts.iter().copied().collect()
     }
 
     fn contexts(&self) -> Vec<([u8; 32], &[u8])> {
         self.contexts
             .iter()
-            .map(|(root, summary)| (*root, summary.as_slice()))
+            .map(|(root, summary)| (*root, &**summary))
             .collect()
     }
 
     fn nodes(&self) -> Vec<&[u8]> {
-        self.nodes.iter().map(Vec::as_slice).collect()
+        self.nodes.iter().map(|node| &**node).collect()
     }
 
     /// An engine of `kind` standing on this image and what was learned beside it.
     fn engine(&self, kind: MergeFieldKind) -> Result<Engine, StorageError> {
-        let mut engine = Engine::install(&[root_container(kind)], &self.image)
+        let mut engine = Engine::install(&[root_container(kind)], &self.image.bytes)
             .map_err(StorageError::Inadmissible)?;
         engine
-            .learn(&self.facts, &self.contexts(), &self.nodes())
+            .learn(&self.facts(), &self.contexts(), &self.nodes())
             .map_err(StorageError::Inadmissible)?;
         Ok(engine)
     }
@@ -157,26 +179,32 @@ impl Base {
         nodes: &[&[u8]],
     ) {
         for fact in facts {
-            if !self.facts.contains(fact) {
-                self.facts.push(*fact);
+            if self
+                .fact_keys
+                .insert((fact.actor, fact.counter, fact.height, fact.cut))
+                .is_none()
+            {
+                self.facts.push_back(*fact);
             }
         }
         for (root, summary) in contexts {
-            if !self.contexts.iter().any(|(held, _)| held == root) {
-                self.contexts.push((*root, summary.to_vec()));
+            if self.roots.insert(*root).is_none() {
+                self.contexts.push_back((*root, Arc::from(*summary)));
             }
         }
-        let held: std::collections::HashSet<Vec<u8>> = self.nodes.iter().cloned().collect();
         for node in nodes {
-            if !held.contains(*node) {
-                self.nodes.push(node.to_vec());
+            if !self.node_keys.contains(*node) {
+                let node: Arc<[u8]> = Arc::from(*node);
+                self.node_keys.insert(Arc::clone(&node));
+                self.nodes.push_back(node);
             }
         }
     }
 
     /// Whether the group `id` lies below the cut.
     fn covers(&self, id: &merge::GroupId) -> bool {
-        self.through
+        self.image
+            .through
             .get(&id.actor())
             .is_some_and(|at| id.counter() <= *at)
     }
@@ -289,7 +317,7 @@ impl MergeField {
 
     fn held_frame_matches(&self, id: &merge::GroupId, frame: &[u8]) -> Result<bool, StorageError> {
         // A group below the image's cut is placed; its bytes are not held to compare.
-        if self.base.as_deref().is_some_and(|base| base.covers(id)) {
+        if self.base.as_ref().is_some_and(|base| base.covers(id)) {
             return Ok(true);
         }
         let Some(&index) = self.delivered.get(id) else {
@@ -436,7 +464,7 @@ impl MergeField {
             Arc::new(merge::AuthorHistory::from_groups(
                 self.base
                     .iter()
-                    .flat_map(|base| base.groups.iter())
+                    .flat_map(|base| base.image.groups.iter())
                     .chain(self.groups.iter())
                     .map(AsRef::as_ref),
             ))
@@ -455,8 +483,8 @@ impl MergeField {
             .and_then(|held| held.last().copied());
         let base = self
             .base
-            .as_deref()
-            .and_then(|base| base.through.get(actor).copied());
+            .as_ref()
+            .and_then(|base| base.image.through.get(actor).copied());
         greatest
             .max(base)
             .map_or(0, |greatest| greatest.saturating_add(1))
@@ -571,8 +599,8 @@ impl MergeField {
     /// The bytes of every frame this field holds: what a hydration of it would have read.
     pub(crate) fn frame_bytes(&self) -> usize {
         self.frames.iter().map(|frame| frame.len()).sum::<usize>()
-            + self.base.as_deref().map_or(0, |base| {
-                base.image.len() + base.nodes.iter().map(Vec::len).sum::<usize>()
+            + self.base.as_ref().map_or(0, |base| {
+                base.image.bytes.len() + base.nodes.iter().map(|node| node.len()).sum::<usize>()
             })
     }
 
@@ -585,7 +613,7 @@ impl MergeField {
     /// The state image this field stands on, when it stands on one.
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn image(&self) -> Option<&[u8]> {
-        self.base.as_deref().map(|base| base.image.as_slice())
+        self.base.as_ref().map(|base| base.image.bytes.as_slice())
     }
 
     /// Stand an empty field on a state image: its groups placed at the cut it names, its clock
@@ -605,7 +633,7 @@ impl MergeField {
         if engine.lineage() != self.lineage {
             return Err(StorageError::Inadmissible(Refusal::ForeignField));
         }
-        self.base = Some(Arc::new(base));
+        self.base = Some(base);
         *self.engine.get_mut() = Some((kind, Materialized::new(engine)));
         *self.history.get_mut() = None;
         Ok(())
@@ -631,7 +659,7 @@ impl MergeField {
                 .map_err(StorageError::Inadmissible)?;
         }
         if let Some(base) = self.base.as_mut() {
-            Arc::make_mut(base).keep(facts, contexts, nodes);
+            base.keep(facts, contexts, nodes);
         }
         Ok(())
     }
@@ -653,13 +681,13 @@ impl MergeField {
     /// spells it: what a hydration learns again after installing the image. `None` when the field
     /// stands on no image or has learned nothing.
     pub(crate) fn learned(&self) -> Option<Vec<u8>> {
-        let base = self.base.as_deref()?;
+        let base = self.base.as_ref()?;
         if base.facts.is_empty() && base.contexts.is_empty() && base.nodes.is_empty() {
             return None;
         }
         Some(
             merge::image::Learned {
-                facts: base.facts.clone(),
+                facts: base.facts(),
                 contexts: base.contexts(),
                 nodes: base.nodes(),
             }
@@ -672,15 +700,15 @@ impl MergeField {
     /// the groups past the cut, never every group held.
     fn past(&self, rebased: &Self) -> Vec<usize> {
         let outside = |id: &merge::GroupId| {
-            !rebased.base.as_deref().is_some_and(|base| base.covers(id))
+            !rebased.base.as_ref().is_some_and(|base| base.covers(id))
                 && !rebased.delivered.contains_key(id)
         };
         let mut past = Vec::new();
         for (actor, held) in &self.counters {
             let from = rebased
                 .base
-                .as_deref()
-                .and_then(|base| base.through.get(actor))
+                .as_ref()
+                .and_then(|base| base.image.through.get(actor))
                 .map_or(0, |through| {
                     match held.binary_search(&through.saturating_add(1)) {
                         Ok(at) | Err(at) => at,
@@ -766,7 +794,7 @@ impl MergeField {
     }
 
     fn install(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
-        let mut engine = if let Some(base) = self.base.as_deref() {
+        let mut engine = if let Some(base) = self.base.as_ref() {
             base.engine(kind)?
         } else {
             Engine::new(&[root_container(kind)]).scoped(self.lineage)

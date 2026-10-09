@@ -2,6 +2,8 @@
 //!
 //! - manifest: `[MergeManifest]…` → the field's kind, version, accepted cursor and checkpoint;
 //! - checkpoint: `[MergeCheckpoint]…` → its kind, hash, cursor and bytes;
+//! - learned: `[MergeLearned]…` → what the field learned beside the image its checkpoint holds,
+//!   apart from the checkpoint so a pull that learns more never rewrites the image;
 //! - effects: `[MergeEffects]…[created time][effect id]` → the effect, in append order,
 //!   and `[MergeEffectsById]…[effect id]` → its created time, so an effect is found by id;
 //!   `[MergeEffectsUnplaced]…[created time][effect id]` → empty, for each pending or accepted
@@ -115,7 +117,6 @@ fn checkpoint_decode(
         hash: values.text()?,
         through_cursor: values.opt_text()?,
         bytes: values.bytes()?.to_vec(),
-        learned: values.bytes()?.to_vec(),
         created_time: values.int()?,
     })
 }
@@ -335,7 +336,6 @@ impl Keys<'_> {
             .text(&checkpoint.hash)
             .opt_text(checkpoint.through_cursor.as_deref())
             .bytes(&checkpoint.bytes)
-            .bytes(&checkpoint.learned)
             .int(checkpoint.created_time)
             .into_bytes();
         self.write(key, value);
@@ -358,6 +358,23 @@ impl Keys<'_> {
                 )
             })
             .transpose()
+    }
+
+    pub(crate) fn learned_read(
+        &mut self,
+        place: Place<'_>,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let key = self.field_key(Table::MergeLearned, place);
+        self.read(key.as_bytes())
+    }
+
+    /// Keeps `learned` beside the field's checkpoint, or drops what was kept when it is `None`.
+    pub(crate) fn learned_write(&mut self, place: Place<'_>, learned: Option<&[u8]>) {
+        let key = self.field_key(Table::MergeLearned, place).into_bytes();
+        match learned {
+            Some(learned) => self.write(key, learned.to_vec()),
+            None => self.delete(key),
+        }
     }
 
     /// Up to `limit` of `identity`'s checkpoints in key order, strictly after `after`.
@@ -714,6 +731,7 @@ impl Keys<'_> {
     pub(crate) fn history_clear(&mut self, place: Place<'_>) {
         for table in [
             Table::MergeCheckpoint,
+            Table::MergeLearned,
             Table::MergeEffects,
             Table::MergeEffectsById,
             Table::MergeEffectsUnplaced,

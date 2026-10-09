@@ -15,7 +15,7 @@ use crate::types::{
 };
 use merge::{checkpoint::Checkpoint, protocol::CanonicalValue, AuthoredOperation};
 
-/// A field standing on its checkpoint, before the effects past it are replayed with
+/// A field standing on its checkpoint and what it learned beside it, before the effects past it are replayed with
 /// [`MergeField::admit_hydrated`]: applied effects by append cursor, then unplaced ones.
 ///
 /// Every byte here is one this store checked when it first held it, its kind against the field's
@@ -24,15 +24,16 @@ pub(crate) fn hydrate_field(
     manifest: &MergeFieldManifest,
     lineage: [u8; 32],
     checkpoint: Option<&MergeCheckpoint>,
+    learned: Option<&[u8]>,
 ) -> Result<MergeField, StorageError> {
     let mut field = MergeField::default().scoped(lineage);
     if let Some(checkpoint) = checkpoint {
         if !checkpoint.bytes.is_empty() {
             field.admit_hydrated(manifest.kind, &checkpoint.bytes)?;
         }
-        if !checkpoint.learned.is_empty() {
-            field.learn_encoded(manifest.kind, &checkpoint.learned)?;
-        }
+    }
+    if let Some(learned) = learned {
+        field.learn_encoded(manifest.kind, learned)?;
     }
     Ok(field)
 }

@@ -195,10 +195,15 @@ impl Txn<'_> {
                     return self.candidate_merge_copy_phase_advance("manifests");
                 };
                 let next = candidate_merge_checkpoint_cursor(last);
+                let learned = page
+                    .iter()
+                    .map(|checkpoint| self.merge_learned_read(&checkpoint.at()))
+                    .collect::<Result<Vec<_>, _>>()?;
                 self.driver.generation_write(candidate_generation);
                 let written = self.atomic(|| {
-                    for checkpoint in &page {
+                    for (checkpoint, learned) in page.iter().zip(&learned) {
                         self.merge_checkpoint_write(checkpoint)?;
+                        self.merge_learned_write(&checkpoint.at(), learned.as_deref())?;
                     }
                     self.candidate_merge_copy_cursor_write(&next, "checkpoints")
                 });

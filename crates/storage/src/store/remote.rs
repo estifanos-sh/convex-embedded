@@ -516,9 +516,9 @@ impl Txn<'_> {
             hash: pulled.hash.clone(),
             through_cursor: pulled.through_cursor.clone(),
             bytes: pulled.bytes.clone(),
-            learned: materialized.learned().unwrap_or_default(),
             created_time: now_ms,
         })?;
+        self.merge_checkpoint_learn(&manifest.at(), materialized)?;
         manifest.checkpoint = Some(reference);
         if !state.new {
             manifest.advance()?;

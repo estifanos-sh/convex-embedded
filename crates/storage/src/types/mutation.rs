@@ -98,10 +98,6 @@ pub struct MergeCheckpoint {
     pub hash: String,
     pub through_cursor: Option<String>,
     pub bytes: Vec<u8>,
-    /// What this replica learned beside a state image since installing it (`merge::image::Learned`):
-    /// the facts and contexts a held frame's witness names below the cut. Empty for a checkpoint of
-    /// frames, and outside `hash`, which digests the deployment's bytes alone.
-    pub learned: Vec<u8>,
     pub created_time: i64,
 }
 

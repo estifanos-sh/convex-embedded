@@ -132,9 +132,7 @@ impl Txn<'_> {
         crate::types::MergeCheckpoint::decode(checkpoint)?;
         if let Some(existing) = self.merge_checkpoint_read(&checkpoint.at())? {
             if existing.matches(checkpoint) {
-                if existing.learned == checkpoint.learned {
-                    return Ok(false);
-                }
+                return Ok(false);
             } else if existing.kind != checkpoint.kind {
                 return Err(StorageError::Unsatisfiable(
                     "merge checkpoint kind is immutable".to_owned(),
@@ -176,29 +174,36 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// Keep beside the checkpoint stored at `at` what `field`, which stands on it, has
-    /// learned since: a hydration installs the checkpoint and learns it again. Nothing when the
-    /// field stands on no image or no checkpoint is stored.
+    /// Keep beside the checkpoint stored at `at` what `field`, which stands on it, has learned
+    /// since: a hydration installs the checkpoint and learns it again. A field standing on no image
+    /// or having learned nothing keeps nothing.
     pub(super) fn merge_checkpoint_learn(
         &self,
         at: &FieldAt<'_>,
         field: &crate::field::MergeField,
     ) -> Result<(), StorageError> {
-        let Some(learned) = field.learned() else {
-            return Ok(());
-        };
-        let Some(mut checkpoint) = self.merge_checkpoint_read(at)? else {
-            return Ok(());
-        };
-        if checkpoint.learned == learned {
-            return Ok(());
-        }
-        checkpoint.learned = learned;
+        self.merge_learned_write(at, field.learned().as_deref())
+    }
+
+    pub(super) fn merge_learned_write(
+        &self,
+        at: &FieldAt<'_>,
+        learned: Option<&[u8]>,
+    ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.checkpoint_write(&identity, &checkpoint);
+            keys.learned_write(Place::new(&identity, at), learned);
             Ok(())
         })
+    }
+
+    pub(super) fn merge_learned_read(
+        &self,
+        at: &FieldAt<'_>,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.learned_read(Place::new(&identity, at)))
     }
 
     pub(super) fn merge_checkpoint_read(
@@ -381,10 +386,15 @@ impl Txn<'_> {
         #[cfg(feature = "testkit")]
         super::projection::HYDRATIONS.with(|count| count.set(count.get() + 1));
         let checkpoint = self.merge_manifest_checkpoint(manifest)?;
+        let learned = match checkpoint {
+            Some(_) => self.merge_learned_read(&manifest.at())?,
+            None => None,
+        };
         let mut doc = crate::field::hydrate_field(
             manifest,
             self.merge_lineage_key(&manifest.at())?,
             checkpoint.as_ref(),
+            learned.as_deref(),
         )?;
         let mut bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len());
         let after = checkpoint
