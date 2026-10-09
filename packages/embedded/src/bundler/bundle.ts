@@ -13,9 +13,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
-import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../expo/contract";
-import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
-import { Evaluator, sourcePath, type Registration } from "./evaluate";
+import { Evaluator, type Registration } from "./evaluate";
 import { Generated } from "./generated";
 import { ModuleGraph, type FunctionPlacement } from "./graph";
 import { Project } from "./project";
@@ -36,46 +34,6 @@ export type EmbeddedFunctionManifest = Record<
   Record<string, EmbeddedFunctionManifestEntry>
 >;
 
-/** Immutable local-module export identity recorded in an application artifact. */
-export interface LocalExportDescriptor {
-  name: string;
-  reference: string;
-}
-
-/**
- * One candidate setup entrypoint discovered from a real local registration.
- *
- * `closureHash` is the generated local module-graph identity the runtime stamps onto the exported
- * registration. It is discovered from local action semantics rather than export spelling.
- */
-export interface LocalSetupDescriptor extends LocalExportDescriptor {
-  closureHash: string;
-}
-
-/** Content-addressed application module included in an {@link AppArtifact}. */
-export interface AppArtifactModule {
-  contentHash: string;
-  exports: LocalExportDescriptor[];
-  id: string;
-}
-
-/**
- * The adapter-neutral description of application code that can run on a device.
- *
- * Every field is content addressed and canonically ordered. It intentionally has no checkout
- * path, timestamp, package version, or object identity, so Vite, Metro, the worker, and Expo can
- * all consume the same contract.
- */
-export interface AppArtifact {
-  artifactHash: string;
-  executionHash: string;
-  expectedBinding: { mobileContractId: string; storageContractId: string };
-  modules: AppArtifactModule[];
-  replicationHash: string;
-  schemaHash: string;
-  setups: LocalSetupDescriptor[];
-}
-
 /** What scanning a project's sources found, before hashing. */
 interface Scan {
   /** Namespaced device-only module IDs mapped to their source files. */
@@ -92,7 +50,7 @@ const GENERATED_MODULE_RE = /^embedded\.generated\.(?:ts|tsx|mts|cts|js|jsx|mjs|
 
 /**
  * The embedded bundle of one project: its schema and function modules, the device-only modules
- * beside them, and the content-addressed artifact every runtime adapter consumes.
+ * beside them, and the module graph hash every runtime adapter stamps.
  *
  * @remarks
  * `modules` excludes the schema file and generated Convex files.
@@ -118,15 +76,11 @@ export class Bundle {
   readonly schemaSourceHash: string;
   /** Hash of the canonical function manifest. */
   readonly manifestHash: string;
-  /** Hash of the manifest plus every device source, used by the runtime identity. */
-  readonly moduleGraphHash: string;
   /**
-   * Deterministic application artifact consumed by every runtime adapter.
-   *
-   * This is deliberately separate from the generated Convex contract: it describes executable
-   * application code, not the package's durable store contract.
+   * Hash of the manifest plus every device source under its logical module id, used by the
+   * runtime identity: no checkout path, timestamp, or package version enters it.
    */
-  readonly artifact: AppArtifact;
+  readonly moduleGraphHash: string;
   /** The schema file plus every source a device entrypoint reaches, as a host watches them. */
   readonly files: ReadonlySet<string>;
   readonly generated: Generated;
@@ -147,9 +101,9 @@ export class Bundle {
     for (const moduleId of Object.keys(this.localModules).sort()) {
       const module = this.localModules[moduleId];
       if (module === undefined) continue;
-      this.localExports[moduleId] = graph.source(module.file).exports.map(([name]) => name);
+      this.localExports[moduleId] = [...graph.source(module.file).exports];
     }
-    const artifactModules = [...graph.files].sort().map((file) => {
+    const modules = [...graph.files].sort().map((file) => {
       const localModuleId = this.local(file);
       const id = localModuleId ?? `app/${project.relative(file)}`;
       const exports = (
@@ -157,37 +111,7 @@ export class Bundle {
       ).map((name) => ({ name, reference: `${localModuleId}:${name}` }));
       return { contentHash: hashBytes(graph.source(file).source), exports, id };
     });
-    const executionHash = hashJson({ manifest: this.manifest, modules: artifactModules });
-    const schemaHash = project.schema.runtimeStoreSchema.hash;
-    if (schemaHash === undefined) {
-      throw new EmbeddedDefinitionError(
-        "Embedded application artifact requires a generated runtime schema hash",
-      );
-    }
-    const setups = [...this.setups()]
-      .flatMap(([moduleId, exports]) =>
-        [...exports].map((name) => ({
-          closureHash: executionHash,
-          name,
-          reference: `${moduleId}:${name}`,
-        })),
-      )
-      .sort((left, right) =>
-        left.reference < right.reference ? -1 : left.reference > right.reference ? 1 : 0,
-      );
-    const artifact = {
-      executionHash,
-      expectedBinding: {
-        mobileContractId: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
-        storageContractId: CURRENT_STORAGE_BINDING_CONTRACT_ID,
-      },
-      modules: artifactModules,
-      replicationHash: this.manifestHash,
-      schemaHash,
-      setups,
-    };
-    this.artifact = { ...artifact, artifactHash: hashJson(artifact) };
-    this.moduleGraphHash = executionHash;
+    this.moduleGraphHash = hashJson({ manifest: this.manifest, modules });
     this.generated = new Generated(project, this.manifest, {
       manifestHash: this.manifestHash,
       schemaSourceHash: this.schemaSourceHash,
@@ -238,7 +162,7 @@ export class Bundle {
       }
     }
 
-    const scanned: string[] = [];
+    const scanned = new Set<string>();
     const seen = new Map<string, string>();
     for (const file of convexFiles) {
       const name = path.basename(file);
@@ -257,9 +181,9 @@ export class Bundle {
         );
       }
       seen.set(moduleId, file);
-      scanned.push(file);
+      scanned.add(file);
     }
-    const evaluated = await Evaluator.open(project, resolver, scanned);
+    const evaluated = await Evaluator.open(project, resolver, [...scanned]);
     for (const [file, failure] of evaluated.failures) {
       throw new EmbeddedDefinitionError(
         `Convex module ${Project.moduleId(project.convexDir, file)} in ${file} failed to evaluate:\n${failure}`,
@@ -298,7 +222,7 @@ export class Bundle {
       if (placement !== "remote") modules[moduleId] = file;
     }
     for (const [file, module] of evaluated.modules) {
-      if (graph.placement(file) !== undefined || scanned.includes(file)) continue;
+      if (graph.placement(file) !== undefined || scanned.has(file)) continue;
       const placement = uniformPlacement(module.registrations);
       if (placement !== undefined) graph.place(file, placement);
     }
@@ -319,45 +243,6 @@ export class Bundle {
     return moduleId !== undefined && this.localModules[moduleId]?.file === checked
       ? moduleId
       : undefined;
-  }
-
-  /**
-   * The setup exports of every local module: its own, and the ones it re-exports by name from
-   * another local module, followed to a fixed point so a cycle of re-exports resolves like ESM.
-   */
-  private setups(): Map<string, Set<string>> {
-    const moduleByFile = new Map(
-      Object.entries(this.localModules).map(([moduleId, module]) => [
-        path.normalize(module.file),
-        moduleId,
-      ]),
-    );
-    const files = new Map(
-      Object.entries(this.localModules)
-        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-        .map(([moduleId, module]) => [moduleId, path.normalize(module.file)]),
-    );
-    const setups = new Map(
-      [...files].map(([moduleId, file]) => [moduleId, new Set(this.graph.source(file).setups)]),
-    );
-    for (let grew = true; grew;) {
-      grew = false;
-      for (const [moduleId, file] of files) {
-        const exported = setups.get(moduleId);
-        for (const reexport of this.graph.source(file).reexports) {
-          const target = localReexport(file, reexport.specifier, moduleByFile);
-          const targetExports = target === undefined ? undefined : setups.get(target);
-          if (exported === undefined || targetExports === undefined) continue;
-          for (const [sourceName, exportedName] of reexport.names) {
-            if (targetExports.has(sourceName) && !exported.has(exportedName)) {
-              exported.add(exportedName);
-              grew = true;
-            }
-          }
-        }
-      }
-    }
-    return setups;
   }
 }
 
@@ -402,16 +287,6 @@ async function localModulesUnder(
     }
   }
   return localModules;
-}
-
-function localReexport(
-  importer: string,
-  specifier: string,
-  moduleByFile: ReadonlyMap<string, string>,
-): string | undefined {
-  if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return undefined;
-  const file = sourcePath(path.resolve(path.dirname(importer), specifier));
-  return file === undefined ? undefined : moduleByFile.get(path.normalize(file));
 }
 
 function hashBytes(bytes: string | Uint8Array): string {

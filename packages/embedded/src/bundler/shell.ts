@@ -61,7 +61,8 @@ export class ShellWorker {
       .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
     const version = createHash("sha256");
     for (const file of kept) {
-      version.update(`${file.path}\0${createHash("sha256").update(file.bytes).digest("hex")}\n`);
+      const bytes = typeof file.bytes === "string" ? Buffer.from(file.bytes) : file.bytes;
+      version.update(`${file.path}\0${bytes.byteLength}\n`).update(bytes);
     }
     return worker(
       version.digest("hex").slice(0, 16),

@@ -95,8 +95,6 @@ export class Project {
   readonly embeddedPath: string;
   readonly generatedPath: string;
   readonly localDirs: readonly string[];
-  /** Placement-aware device schema inlined into the virtual registry. */
-  readonly schema: EmbeddedGeneratedSchema;
 
   constructor(input: ProjectInput) {
     this.analysis = input.analysis;
@@ -121,7 +119,6 @@ export class Project {
         }
       }
     }
-    this.schema = input.analysis;
   }
 
   /** The Convex module id of a file under `dir`: its path there without the extension. */

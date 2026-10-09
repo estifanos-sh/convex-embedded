@@ -96,8 +96,6 @@ export interface Registration {
 
 /** One Convex module as evaluating it found it. */
 export interface EvaluatedModule {
-  /** Every export name, registered or not. */
-  exports: string[];
   registrations: Record<string, Registration>;
 }
 
@@ -227,9 +225,8 @@ function workerMain(): void {
   const read = async (file: string): Promise<void> => {
     try {
       const namespace: Record<string, unknown> = await load(pathToFileURL(file).href);
-      const module: EvaluatedModule = { exports: [], registrations: {} };
+      const module: EvaluatedModule = { registrations: {} };
       for (const [name, value] of Object.entries(namespace)) {
-        module.exports.push(name);
         const found = registration(value);
         if (found !== undefined) module.registrations[name] = found;
       }
@@ -244,8 +241,9 @@ function workerMain(): void {
   // Every project file the modules reached is reported too: a device module may import a helper
   // that registers a hosted function, and the host cannot see that placement from the outside.
   const run = async (): Promise<void> => {
+    const named = new Set(data.files);
     for (const file of data.files) await read(file);
-    for (const file of loaded) if (!data.files.includes(file)) await read(file);
+    for (const file of loaded) if (!named.has(file)) await read(file);
     parentPort?.postMessage(results);
   };
   void run();

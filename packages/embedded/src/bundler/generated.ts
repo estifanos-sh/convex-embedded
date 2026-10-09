@@ -1,5 +1,4 @@
-import { EmbeddedDefinitionError } from "../lib/error";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { EmbeddedFunctionManifest } from "./bundle";
@@ -8,15 +7,15 @@ import type { Project } from "./project";
 const SCHEMA_SPECIFIER_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 const IDENTITY_PREFIX = "// @estifanos-sh/convex-embedded-generated ";
 
-/** Source hashes used to reject a generated contract from a different application graph. */
+/** The source hashes a generated contract's first line names its application graph by. */
 export interface EmbeddedGeneratedIdentity {
   manifestHash: string;
   schemaSourceHash: string;
 }
 
 /**
- * The checked-in Embedded contract module of one bundle: rendered from its manifest, written
- * beside the application entrypoint, and checked against the file already there.
+ * The checked-in Embedded contract module of one bundle: rendered from its manifest and written
+ * beside the application entrypoint.
  */
 export class Generated {
   constructor(
@@ -24,27 +23,6 @@ export class Generated {
     private readonly manifest: EmbeddedFunctionManifest,
     private readonly identity: EmbeddedGeneratedIdentity,
   ) {}
-
-  /** The identity a generated contract's first line carries, or `undefined` when it has none. */
-  static decode(source: string): EmbeddedGeneratedIdentity | undefined {
-    const firstLine = source.split(/\r?\n/, 1)[0] ?? "";
-    if (!firstLine.startsWith(IDENTITY_PREFIX)) return undefined;
-    let value: unknown;
-    try {
-      value = JSON.parse(firstLine.slice(IDENTITY_PREFIX.length));
-    } catch {
-      return undefined;
-    }
-    if (
-      typeof value !== "object" ||
-      value === null ||
-      !("manifestHash" in value && "schemaSourceHash" in value) ||
-      typeof value.manifestHash !== "string" ||
-      typeof value.schemaSourceHash !== "string"
-    )
-      return undefined;
-    return { manifestHash: value.manifestHash, schemaSourceHash: value.schemaSourceHash };
-  }
 
   get path(): string {
     return this.project.generatedPath;
@@ -89,48 +67,6 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(
     const temporary = `${this.path}.${process.pid}.tmp`;
     await writeFile(temporary, source, "utf8");
     await rename(temporary, this.path);
-  }
-
-  /**
-   * Checks that the checked-in contract exists and was generated from the current schema
-   * source and function manifest.
-   *
-   * @throws If the contract is missing, carries no identity, or is stale.
-   */
-  async check(): Promise<void> {
-    const file = this.path;
-    const regenerate =
-      "regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter";
-    let source: string;
-    try {
-      if (!(await stat(file)).isFile()) throw new EmbeddedDefinitionError("not a file");
-      source = await readFile(file, "utf8");
-    } catch {
-      throw new EmbeddedDefinitionError(
-        `Could not find generated Embedded contract at ${file}. Regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter before building.`,
-      );
-    }
-    if (!source.startsWith(IDENTITY_PREFIX)) {
-      throw new EmbeddedDefinitionError(
-        `Generated Embedded contract at ${file} has no verifiable identity; ${regenerate}.`,
-      );
-    }
-    const generated = Generated.decode(source);
-    if (generated === undefined) {
-      throw new EmbeddedDefinitionError(
-        `Generated Embedded contract at ${file} has an invalid identity; ${regenerate}.`,
-      );
-    }
-    if (generated.schemaSourceHash !== this.identity.schemaSourceHash) {
-      throw new EmbeddedDefinitionError(
-        `Generated Embedded contract at ${file} is stale for the current schema source; ${regenerate}.`,
-      );
-    }
-    if (generated.manifestHash !== this.identity.manifestHash) {
-      throw new EmbeddedDefinitionError(
-        `Generated Embedded contract at ${file} is stale for the current function manifest; ${regenerate}.`,
-      );
-    }
   }
 }
 

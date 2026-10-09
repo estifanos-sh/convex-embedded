@@ -14,7 +14,7 @@ export class Virtual {
 
   constructor(private readonly bundle: Bundle) {}
 
-  /** The registry module: schema, manifest, artifact, and lazy module thunks. */
+  /** The registry module: schema, manifest, and lazy module thunks. */
   registry(): string {
     const { bundle } = this;
     const moduleEntries = Object.entries(bundle.modules)
@@ -32,10 +32,8 @@ export class Virtual {
       )
       .join("\n");
 
-    return `${this.header()}const embeddedSchemaBase = ${JSON.stringify(bundle.project.schema)};
-export const embeddedSchema = embeddedSchemaBase;
+    return `${this.header()}export const embeddedSchema = ${JSON.stringify(bundle.project.analysis)};
 export const embeddedManifest = ${JSON.stringify(bundle.manifest)};
-export const embeddedArtifact = ${JSON.stringify(bundle.artifact)};
 export const modules = {
 ${moduleEntries}
 };
@@ -69,8 +67,7 @@ const embeddedLocalModule = (moduleId, load) => {
     const moduleId = this.bundle.local(file);
     if (moduleId === undefined) return undefined;
     const source = JSON.stringify(Virtual.source.encode(file));
-    const named = [...new Set(this.bundle.localExports[moduleId] ?? [])]
-      .sort()
+    const named = (this.bundle.localExports[moduleId] ?? [])
       .map((name) => `export const ${name} = embeddedLocal[${JSON.stringify(name)}];`)
       .join("\n");
     return `import * as source from ${source};
@@ -90,14 +87,13 @@ ${named}
    * app shell's service worker the browser client registers (`null` where the build emits none).
    */
   identity(shell: string | null = null): string {
-    const schemaHash = this.bundle.project.schema.runtimeStoreSchema.hash;
+    const schemaHash = this.bundle.project.analysis.runtimeStoreSchema.hash;
     if (schemaHash === undefined) {
       throw new EmbeddedDefinitionError(
         "Embedded identity requires a generated runtime storage schema hash",
       );
     }
     return `export const embeddedIdentity = ${JSON.stringify({
-      artifactHash: this.bundle.artifact.artifactHash,
       moduleGraphHash: this.bundle.moduleGraphHash,
       schemaHash,
     })};

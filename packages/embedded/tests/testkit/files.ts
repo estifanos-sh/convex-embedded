@@ -12,7 +12,7 @@ export async function writeFixtureFile(
 }
 
 /** A Convex directory's schema: one replicated table with a text and a document field. */
-export function fixtureSchemaSource(): string {
+function fixtureSchemaSource(): string {
   return `import { defineEmbeddedSchema, replicatedTable } from "@estifanos-sh/convex-embedded/schema";
 import { e } from "@estifanos-sh/convex-embedded/values";
 import { v } from "convex/values";

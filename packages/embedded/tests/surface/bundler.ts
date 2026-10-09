@@ -15,11 +15,7 @@ import { embedded } from "../testkit/schema";
 import { convexEmbeddedUnplugin } from "../../src/bundler/unplugin";
 import { Virtual, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
 import { convexEmbedded } from "../../src/bundler/vite";
-import {
-  fixtureSchemaSource,
-  writeEmbeddedEntrypoint,
-  writeFixtureFile as file,
-} from "../testkit/files";
+import { writeEmbeddedEntrypoint, writeFixtureFile as file } from "../testkit/files";
 import { call, hooks, resolved } from "../testkit/bundler";
 import { at, rows, text } from "../testkit/value";
 import { errorMessage } from "../../src/lib/error";
@@ -84,7 +80,7 @@ export const remove = mutation({ args: {}, handler: async () => null });
     });
   });
 
-  test("binds the artifact hash to logical module ids as well as bytes", async () => {
+  test("binds the module graph hash to logical module ids as well as bytes", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       const source = canonical("replicated", "query", "list");
       await file(convexDir, "first.ts", source);
@@ -95,14 +91,10 @@ export const remove = mutation({ args: {}, handler: async () => null });
       const renamed = await createFixtureBundle(root);
 
       expect(renamed.moduleGraphHash).not.toBe(first.moduleGraphHash);
-      expect(renamed.artifact.artifactHash).not.toBe(first.artifact.artifactHash);
-      expect(renamed.artifact.modules.map((module) => module.id)).toContain(
-        "app/convex/renamed.ts",
-      );
     });
   });
 
-  test("describes setup candidates from local action semantics and their source closures", async () => {
+  test("binds the module graph hash to every source a device module reaches", async () => {
     await withEmbeddedFixture(async ({ localDir, root }) => {
       await file(localDir, "helper.ts", 'export const phase = "one";\n');
       await file(
@@ -110,76 +102,15 @@ export const remove = mutation({ args: {}, handler: async () => null });
         "lifecycle.ts",
         `import { local } from "../convex/embedded.generated";
 import { phase } from "./helper";
-export const namedSetup = local.internalMutation({ handler: () => phase });
-export const openDevice = local.internalAction({ handler: () => null });
-export const carryHistory = local.internalAction({ handler: () => null });
+export const openDevice = local.internalAction({ handler: () => phase });
 `,
       );
-      await file(localDir, "entry.ts", 'export { openDevice as open } from "./lifecycle";\n');
 
       const first = await createFixtureBundle(root, localDir);
-      expect(first.artifact.expectedBinding).toEqual({
-        mobileContractId: expect.stringMatching(/^sha256:/),
-        storageContractId: expect.stringMatching(/^sha256:/),
-      });
-      expect(first.artifact.setups).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            name: "carryHistory",
-            reference: "local/lifecycle:carryHistory",
-          }),
-          expect.objectContaining({
-            name: "openDevice",
-            reference: "local/lifecycle:openDevice",
-          }),
-          expect.objectContaining({
-            name: "open",
-            reference: "local/entry:open",
-          }),
-        ]),
-      );
-      expect(first.artifact.setups.map((setup) => setup.name)).not.toContain("namedSetup");
-      const original = first.artifact.setups.find(
-        (setup) => setup.reference === "local/lifecycle:openDevice",
-      );
-      expect(original?.closureHash).toMatch(/^[a-f0-9]{16}$/);
-
       await file(localDir, "helper.ts", 'export const phase = "two";\n');
       const second = await createFixtureBundle(root, localDir);
-      const changed = second.artifact.setups.find(
-        (setup) => setup.reference === "local/lifecycle:openDevice",
-      );
-      expect(changed?.closureHash).not.toBe(original?.closureHash);
-    });
-  });
 
-  test("resolves setup re-exports through a cycle of device-only modules", async () => {
-    await withEmbeddedFixture(async ({ localDir, root }) => {
-      await file(
-        localDir,
-        "a.ts",
-        `import { local } from "../convex/embedded.generated";
-export { openB as fromB } from "./b";
-export const openA = local.internalAction({ handler: () => null });
-`,
-      );
-      await file(
-        localDir,
-        "b.ts",
-        `import { local } from "../convex/embedded.generated";
-export { openA as fromA } from "./a";
-export const openB = local.internalAction({ handler: () => null });
-`,
-      );
-
-      const bundle = await createFixtureBundle(root, localDir);
-
-      expect(bundle.artifact.setups.map((setup) => setup.reference)).toEqual([
-        "local/a:fromB",
-        "local/a:openA",
-        "local/b:fromA",
-        "local/b:openB",
-      ]);
+      expect(second.moduleGraphHash).not.toBe(first.moduleGraphHash);
     });
   });
 
@@ -229,7 +160,7 @@ export const openB = local.internalAction({ handler: () => null });
 
   test("throws a clear error when the schema file is missing", async () => {
     await withFixture(async ({ root }) => {
-      await expect(checked({ root })).rejects.toThrow("Could not find Convex schema");
+      await expect(opened({ root })).rejects.toThrow("Could not find Convex schema");
     });
   });
 
@@ -237,16 +168,7 @@ export const openB = local.internalAction({ handler: () => null });
     await withFixture(async ({ convexDir, root }) => {
       await file(convexDir, "schema.ts", "export default {};\n");
 
-      await expect(checked({ root })).rejects.toThrow("Could not find Convex embedded entrypoint");
-    });
-  });
-
-  test("fails closed when the generated contract is missing", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await file(convexDir, "embedded.ts", "export const pull = null;\n");
-
-      await expect(checked({ root })).rejects.toThrow("Could not find generated Embedded contract");
+      await expect(opened({ root })).rejects.toThrow("Could not find Convex embedded entrypoint");
     });
   });
 
@@ -257,7 +179,7 @@ export const openB = local.internalAction({ handler: () => null });
       const generatedPath = "generated/embedded.ts";
 
       const written = await generate({ generatedPath, root });
-      const bundle = await checked({ generatedPath, root });
+      const bundle = await opened({ generatedPath, root });
 
       expect(written.generated.path).toBe(path.join(convexDir, generatedPath));
       expect(bundle.modules).toEqual({ messages: path.join(convexDir, "messages.ts") });
@@ -275,7 +197,7 @@ export const openB = local.internalAction({ handler: () => null });
         await file(localDir, "drafts.ts", localFunctions());
 
         const written = await generate({ local: "local", root });
-        const bundle = await checked({ local: "local", root });
+        const bundle = await opened({ local: "local", root });
 
         expect(written.generated.path).toBe(path.join(convexDir, "embedded.generated.ts"));
         expect(bundle.manifest.messages?.list?.placement).toBe("replicated");
@@ -290,7 +212,7 @@ export const openB = local.internalAction({ handler: () => null });
       new Project({ analysis: schema.analysis, local: "local", root }),
     );
 
-    await bundle.generated.check();
+    expect(await readFile(bundle.generated.path, "utf8")).toBe(bundle.generated.render());
     expect(Object.keys(bundle.manifest).sort()).toEqual(["events", "files", "history", "notes"]);
   });
 
@@ -303,20 +225,6 @@ export const openB = local.internalAction({ handler: () => null });
 
       expect(after.ino).toBe(before.ino);
       expect(after.mtimeNs).toBe(before.mtimeNs);
-    });
-  });
-
-  test("rejects generated contracts stale for schema source or function manifest", async () => {
-    await withEmbeddedFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
-      await createFixtureBundle(root);
-
-      await file(convexDir, "schema.ts", `${fixtureSchemaSource()}\n// changed\n`);
-      await expect(checked({ root })).rejects.toThrow("stale for the current schema");
-
-      await file(convexDir, "schema.ts", fixtureSchemaSource());
-      await file(convexDir, "messages.ts", canonical("remote", "query", "list"));
-      await expect(checked({ root })).rejects.toThrow("stale for the current function manifest");
     });
   });
 
@@ -1695,16 +1603,14 @@ async function generate(input: Omit<ProjectInput, "analysis">): Promise<Bundle> 
   return bundle;
 }
 
-async function checked(input: Omit<ProjectInput, "analysis">): Promise<Bundle> {
-  const bundle = await Bundle.open(project(input));
-  await bundle.generated.check();
-  return bundle;
+async function opened(input: Omit<ProjectInput, "analysis">): Promise<Bundle> {
+  return Bundle.open(project(input));
 }
 
 /** Everything a bundle discovered, as text. */
 function serialized(bundle: Bundle): string {
   return JSON.stringify([
-    bundle.artifact,
+    bundle.moduleGraphHash,
     [...bundle.graph.files],
     bundle.localModules,
     bundle.manifest,
@@ -1714,7 +1620,7 @@ function serialized(bundle: Bundle): string {
 
 async function createFixtureBundle(root: string, local?: string | string[]): Promise<Bundle> {
   await generate({ local, root });
-  return checked({ local, root });
+  return opened({ local, root });
 }
 
 async function expectRemoteImportRejected(
