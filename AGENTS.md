@@ -14,8 +14,8 @@ reference to the relevant specification. Match the surrounding comment density.
 - after changing package source, run `uv run tool generate`: it regenerates contracts and the
   component API, rebuilds, and touches the component config so a running `convex dev` rebundles. `convex dev` resolves the component through `dist/`
   and does not rebundle when `dist` changes.
-- lanes run heavy work (cargo, nextest, vitest, cargo-mutants, artifact builds) only through
-  `uv run tool`, which holds the machine budget; a direct `cargo` or `vp test` ignores it
+- lanes run heavy work (cargo, artifact builds, the bench) only through `uv run tool`, which holds
+  the machine budget; a direct `cargo` ignores it
 
 ## Tooling
 
@@ -26,7 +26,7 @@ repeatable. Reach for the section below before writing a script or editing gener
 
 Tool: uv + Python (`tools/`, the `tool` command; ruff, ty)
 
-`uv run tool --help` lists every command; each section below names its own. A SIGTERM to a running command unwinds it as an interrupt (`Commands.interruptible`), so a private backend it started, a lock it holds and a landing's rollback are released as on Ctrl-C. Rust owns the crates, TypeScript owns `packages/embedded/src`, its tests, the demos and the Convex functions, and `tool` owns what manages them: a script that drives cargo, copies artifacts, or runs lanes is a `tool` command, never a new TypeScript or shell script. Every CI workflow step and `package.json` script runs `uv run tool <command>`: a workflow keeps only setup actions and the `npm publish` and `npm dist-tag` registry writes, and a script exists only as a hook another program calls (`prepare`, `prepack`, the EAS build hooks), never to restate a `tool` command. Python style is ruff with every rule selected (`select = ["ALL"]` in `tools/pyproject.toml`); an ignore names the project policy it serves, and every other finding is fixed. Ruff also owns every convention it can express: banned escape hatches, each allowed only in its owner (`subprocess` in `core/shell.py`, `print` in `core/screen.py` through T201 (`Output` shows everything through it with rich: a header, a line per command that spins then turns ✓/✗ with its time, ⧗ for a wait on a lock or slot and who holds it, framed failure blocks and error panels, a closing line; plain text when stderr is not a TTY or `NO_COLOR` is set), `sys.exit` in `cli.py`, `os.path` nowhere, `tempfile` in `Workspace`, which keeps every log, report and lock in the checkout's own `target/tool` and every temporary directory under `$TMPDIR/convex-embedded/<checkout key>`), absolute imports, strict type-only imports, and pylint and mccabe limits pinned at the current worst function. ast-grep owns what ruff cannot express, such as no module-level function and file naming. `uv run tool check py` runs ruff format and check, and ty
+`uv run tool --help` lists every command; each section below names its own. A SIGTERM to a running command unwinds it as an interrupt (`Commands.interruptible`), so a private backend it started, a lock it holds and a landing's rollback are released as on Ctrl-C. Rust owns the crates, TypeScript owns `packages/embedded/src`, the bench, the demos and the Convex functions, and `tool` owns what manages them: a script that drives cargo, copies artifacts, or runs checks is a `tool` command, never a new TypeScript or shell script. Every CI workflow step and `package.json` script runs `uv run tool <command>`: a workflow keeps only setup actions and the `npm publish` and `npm dist-tag` registry writes, and a script exists only as a hook another program calls (`prepare`, `prepack`, the EAS build hooks), never to restate a `tool` command. Python style is ruff with every rule selected (`select = ["ALL"]` in `tools/pyproject.toml`); an ignore names the project policy it serves, and every other finding is fixed. Ruff also owns every convention it can express: banned escape hatches, each allowed only in its owner (`subprocess` in `core/shell.py`, `print` in `core/screen.py` through T201 (`Output` shows everything through it with rich: a header, a line per command that spins then turns ✓/✗ with its time, ⧗ for a wait on a lock or slot and who holds it, framed failure blocks and error panels, a closing line; plain text when stderr is not a TTY or `NO_COLOR` is set), `sys.exit` in `cli.py`, `os.path` nowhere, `tempfile` in `Workspace`, which keeps every log, report and lock in the checkout's own `target/tool` and every temporary directory under `$TMPDIR/convex-embedded/<checkout key>`), absolute imports, strict type-only imports, and pylint and mccabe limits pinned at the current worst function. ast-grep owns what ruff cannot express, such as no module-level function and file naming. `uv run tool check py` runs ruff format and check, and ty
 
 ### Version control, isolated work, integration
 
@@ -52,23 +52,20 @@ Tool: `tool lane` over jj
 
 ### Definition of done for a lane
 
-Tool: the static gates, then cross-model review
+Tool: `tool validate --changed`, then cross-model review
 
-A lane runs no tests. Before it sets its bookmark it passes, for what it touched: clippy with
-`-D warnings` on the crates it changed; `vp check`; `uv run tool check shape`; `vp exec fallow
-dead-code --unused-files --unused-exports --unused-types --boundary-violations --fail-on-issues`;
-`uv run ruff format tools`, `uv run ruff check --fix tools` and `uv run ty check tools` when it
-changed `tools/`; `cargo fmt` and `vp fmt` from the root; and `uv run tool generate`. Quality
-comes from cross-model code review, and a lane lands through the queue by `tool land`, which runs
-the same static gates (`Validate.landing`). `uv run tool check` runs every one of those gates at
-once, and `tool lane` prints it as a lane's next step; mutation scoring (`tool mutants`, Rust and
-`--ts`) is run only when asked.
+There are no test suites (the owner's decision, 2026-10-09). A lane is done when `uv run tool
+validate --changed` passes: the static gates its change selects (contract, rustfmt, `vp check`,
+shape, py, dead, clippy). Before it sets its bookmark it runs `cargo fmt` and `vp fmt` from the
+root and `uv run tool generate`. Quality comes from cross-model code review, and a lane lands
+through `tool land`, which runs the same static gates (`Validate.landing`). `uv run tool check`
+runs every gate at once, and `tool lane` prints it as a lane's next step.
 
 ### Setup
 
 Tool: `tool setup`
 
-`uv run tool setup` writes `.env.local`, installs the Playwright browsers and records the deployment URL; `--mobile` reports the iOS and Android toolchain; `--browsers <chromium|webkit>...` installs only those browsers with their system dependencies, as a CI runner needs
+`uv run tool setup` writes `.env.local`, installs the Playwright browsers the bench drives and records the deployment URL; `--link` provisions a Convex dev deployment; `--mobile` reports the iOS and Android toolchain; `--browsers <chromium|webkit>...` installs only those browsers with their system dependencies, as a CI runner needs
 
 ### Format
 
@@ -80,51 +77,31 @@ Tool: oxfmt via vp; rustfmt; ruff
 
 Tool: vp (oxlint + tsgolint); TypeScript 7 (`tsc` is the Go compiler; there is no TypeScript 6); clippy; fallow
 
-`vp check`; `cargo clippy -p <crate> --tests`; `uv run tool check` runs every static gate, grouped by language: `contract`, `shape`, `ts` (`vp check`), `py` (ruff, ty), `dead` (fallow), `rust` (rustfmt, clippy); or name some: `uv run tool check dead rust`
+`vp check`; `cargo clippy -p <crate>`; `uv run tool check` runs every static gate, grouped by language: `contract`, `shape`, `ts` (`vp check`), `py` (ruff, ty), `dead` (fallow), `rust` (rustfmt, clippy); or name some: `uv run tool check dead rust`
 
 ### Shape rules
 
 Tool: ast-grep (`sgconfig.yml`, `.ast-grep/rules/`)
 
-`vp run shape` fails on an exported object literal with methods (`no-namespace-object`) and on a module-level function under `tools/src/tool` other than `cli.py`'s `main` (`no-module-function`); `uv run tool check shape` runs it; `ast-grep run --rewrite` for mechanical rewrites
-
-### TS tests
-
-Tool: vitest via vp, run by `tool test`
-
-`uv run tool test <lane>`: a vitest project (`unit`, `demo-unit`, `storage`, `runtime`, `server`, `surface`, `cost`, `remote`, `demo`, `gauntlet`, `wal-fence`), `browser`, `bun`, `smoke`, `stress`, `expo` (the Expo demo's node tests over the built addon), or `rust` (below); no lane runs the default ones. `--built` runs the browser lane over `dist` as it is (a CI job's downloaded artifact), and `--require-deployment` fails before running when no deployment URL is configured, so a missing CI secret never passes as skipped hosted tests. A lane fails when its JSON report (kept at `target/tool/vitest/<project>.json`) is missing or shows a failure, a skip, or no test at all; its counts come from that report, never from a hand-kept number. A test run holds the checkout's built package shared (`target/tool/dist.lock`) and `tool generate`, `tool build` and `vp pack` hold it exclusively, so a rebuild waits for running lanes and never swaps `dist/` under one
-
-### Rust tests
-
-Tool: cargo-nextest (`.config/nextest.toml`)
-
-`uv run tool test rust` runs the workspace; `--changed` only the crates the working-copy change (`jj diff`) touches and their dependents; `--cost` the release-profile cost gates, the `bench` and `cost` binaries under nextest's release profile, one at a time, so `-E` and name filters narrow them as they narrow every other test; every run is under a private TMPDIR and fails if it leaves an entry there; arguments after `--` go to nextest; `cargo nextest run --no-fail-fast -p <crate>` for one crate. Timing and cost gates run alone by config, so do not retry or serialize them by hand; never plain `cargo test` for suites (it stops at the first failing binary). Tests build on the optimized dev profile in `Cargo.toml` (about 5x faster runs); a test that fails only there is a race or a cost bug it exposed, never a reason to deoptimize
+`vp run shape` fails on an exported object literal with methods (`no-namespace-object`), a module-level function under `tools/src/tool` other than `cli.py`'s `main` (`no-module-function`), an `Error` constructed outside `lib/error.ts` (`no-untyped-error`) and a bench subject imported by shipped code (`no-bench-subject-import`); `uv run tool check shape` runs it and checks that every docs link names a tracked file and every `<!-- sample: path -->` block is verbatim in its file; `ast-grep run --rewrite` for mechanical rewrites
 
 ### Full validation
 
 Tool: `tool validate`
 
-`uv run tool validate [name]` runs every static gate (contract, rustfmt, `vp check`, shape, py, dead, clippy) as one report; `--changed` runs the gates the working-copy change's paths select and `--landing <rev>` those the diff from `<rev>` selects (`Validate.GATES`), which is what `tool land` runs. A gate whose inputs (the tracked files it depends on, fingerprinted with generated contract IDs masked) are unchanged since it last passed is a `hit` and does not run; `--no-cache` runs everything and still records verdicts. It writes `report.json` and `summary.txt` to `target/tool/validate/<name>`; `--only <step>...`, `--skip <step>...`, `--fail-fast`, `--plan`
+`uv run tool validate [name]` runs every static gate (contract, rustfmt, `vp check`, shape, py, dead, clippy) as one report; `--changed` runs the gates the working-copy change's paths select and `--landing <rev>` those the diff from `<rev>` selects (`Validate.GATES`), which is what `tool land` runs; `--changed` reads the change from the lane's `base/<name>` bookmark. A gate whose inputs (the tracked files it depends on, fingerprinted with generated contract IDs masked) are unchanged since it last passed is a `hit` and does not run; `--no-cache` runs everything and still records verdicts. It writes `report.json` and `summary.txt` to `target/tool/validate/<name>`; `--only <step>...`, `--skip <step>...`, `--fail-fast`, `--plan`
 
 ### Machine budget
 
 Tool: `tool budget` (`tools/src/tool/core/budget.py`, `jobserver.py`, `lock.py`), shared by every `tool` process on the machine from any lane
 
-Builds draw from one machine-wide GNU make jobserver: a named FIFO (`--jobserver-auth=fifo:`, GNU make 4.4; cargo reads it since rust-lang/cargo#11767) under `~/.cache/convex-embedded/budget`, holding `tokens` (default: the core count). `tool` hands every cargo it runs `MAKEFLAGS="-j --jobserver-auth=fifo:<path>"` with `CARGO_MAKEFLAGS` and `CARGO_BUILD_JOBS` unset, because cargo honours an inherited jobserver only when `-j`/`build.jobs` is unset; cargo, rustc codegen (rustc book, "Jobserver"), build scripts and `cc` then share one pool, and `tool` holds a token for cargo's implicit one. A FIFO keeps its bytes only while open, so one detached owner (`python -m tool.core.jobserver`, an `flock` on `owner.lock`) holds it, refills it to `tokens` whenever no build holds `users.lock` (so tokens a killed build took come back), and exits after 10 idle minutes. A landing's steps (`tool land` sets `CONVEX_EMBEDDED_LANDING` for its child validate) take first from `reserved` slots past the shared ones (default 2) that lane work never takes, so lane work holding every shared slot never delays a landing. Work that does not speak the jobserver takes a slot, an `flock` on `slot-<n>.lock` the kernel drops on exit or kill (default 3 slots of cores/3): nextest `--test-threads` (`NEXTEST_TEST_THREADS`), vitest `--maxWorkers`, and cargo-mutants `--jobs`. `tool mutants` takes `--jobs` slots (default half), and `tool validate` holds none itself. A step asking for several slots takes those free when it asks, at least one, and runs on fewer rather than wait for a held one, so no step waits while a slot it may take is free; only `Budget.exclusive` collects slots, holding `gate.lock` exclusively (`tool budget` names it and who waits on it) so other steps cannot starve it of the shared ones, and a landing takes its reserved slots outside that gate. The budget is taken last: lock order is the tree, the dev lease, `dist`, then slots and tokens, and `Budget.ordered` refuses a lease or lock asked for while holding either, since a holder of slots waiting on a lock can wait on a lock holder who waits for those slots; a `validate` that scores no mutants holds the tree for its whole graph, ahead of the lease. Each build holding a token names itself in `builds/<pid>-<n>.lock`, which its descendants inherit, so a wait for tokens names the builds that hold them. `Budget.exclusive` (a wall-clock measurement) holds every slot and waits for every token, never measuring on a partial drain: while no live build holds the missing tokens (a killed build took them) it hands back what it holds so the owner can refill, and after 20 minutes without them all it refuses and names the builds that kept them: each step that runs tests takes its own slot while it runs, so no lane stalls every other. Configure with `CONVEX_EMBEDDED_BUDGET_{SLOTS,CORES,TOKENS,DIR}` or `config.toml` (`slots`, `cores`, `tokens`) in the budget directory; `uv run` passes the environment through. Background QoS (`taskpolicy -b`, which confines work to the 12 efficiency cores behind `hw.perflevel1.physicalcpu`) is not applied, by measurement (2026-10-01, other lanes running, load 4 to 10): a native build after touching `crates/storage` took 46.8 s at default QoS and 135.9 s at background (2.9x), and the `unit` vitest lane 63.0 s and 83.2 s (1.3x), while the machine stayed as responsive at default QoS as at background (a foreground 10 ms sleep overshot by 2.5 to 5 ms, and spawning `/usr/bin/true` took 2.9 ms at the median and under 10 ms at worst, in both), since the budget already caps what `tool` runs; the slots and tokens are the lever, not QoS
-
-### Test strength
-
-Tool: cargo-mutants for Rust; the ast-grep mutation rules (`.ast-grep/mutants/`) for TypeScript
-
-`uv run tool mutants`, run only when asked, scores the working-copy change (written to `target/change.diff`; `tool test rust --changed` reads the same change): in a lane, the commits above its `base/<name>` bookmark, so unlanded work it started on is never scored as its own; without that bookmark, or once it is no longer below `@`, it says so and scores everything since the lane's fork with the integration checkout; `uv run tool mutants --file <file>` a module. Tests are assumed green, so the baseline is skipped and the timeout fixed at 120 s; up to `cores/3` mutants run in place, more across `cores/3` tree copies; an in-place pass holds the checkout's tree alone (`target/tool/tree.lock`), which every other `tool` command and `validate` run holds shared, so nothing reads a tree with a mutant in it (copies share it while they copy); each mutant is judged by its own crate's tests, survivors again by merge and storage together, and what survives both by their `cost` and `bench` binaries too: the nextest `mutants` profile leaves those binaries out, and `mutants-cost` runs them. Verdicts come from cargo-mutants' `mutants.out`, never its exit code alone (3 means a timeout, whether or not others were missed); each later pass judges exactly the previous pass's missed mutants, dropping a caller's `--re` and keeping its `--exclude-re`, and the run passes only when the last pass missed none. A timeout cannot be told from a mutant the tests caught by looping forever, so it counts as caught; the report lists every timeout so a slow test can be found. Every missed mutant gets a law-derived test or a documented exclusion. `uv run tool mutants --missed` re-scores only the mutants the last run in this checkout missed (read from `target/mutants.out`), named as the `--re` set through every pass; with no earlier run, or once one of them has left the change, it says so and scores the whole change.
-
-`uv run tool mutants --ts` scores the same change's TypeScript under `packages/embedded/src` (`--file <path>` a whole file; never a test, a declaration or a generated file) with the rules under `.ast-grep/mutants/`, each an ast-grep rule with a `fix` (a comparison or `&&`/`||` swapped, a condition made `true` or `false`, `+`/`-` swapped, a returned value made `undefined` or `[]`, a call statement deleted, a boundary number (0, 1, an integer limit such as 255 or 65,536) moved by one, a `!` dropped), kept apart from the shape rules and named by `.ast-grep/mutants.yml`; a match is a mutant only on a line the change adds. Each mutant is judged in a copy of the checkout under the `Workspace` temporary directory, never in place: the package's sources, tests and configuration copied, everything else linked, made while holding the tree shared; one copy per budget slot it holds (half by default), judging one mutant at a time under the `dist` lock as a test run does. A mutant `tsc` refuses is unviable and runs nothing; otherwise it is judged by the test files that execute its line, from a per-file coverage map of the Node vitest lanes `Vitest.affected` selects (`mutation/coverage.py`: V8 precise coverage taken from each file's setup, module load included, mapped through the inline source maps to `src/` lines, and cached under `target/tool/mutants/ts/coverage` by the fingerprint of the package and crates). The pass that builds it holds the tree shared and fails unless every lane passes with no skip or error. `tool mutants --ts` runs the pass for each lane no earlier run under the key mapped, and a mutant is judged by every lane mapped under the key, not only its file's own, since a law in any lane may execute its line. The executing files run fastest first by their measured time, in runs of 1, 2, 4 and so on, each with patience three times its files' time plus a minute, and the first run that catches the mutant ends its judging: a law that reaches the line through any number of sources judges it, a mutant no test executes is missed without a run, and only a missed one pays for every file that executes its line, once, before a law or an equivalence settles it. A judging run that executes no test is an error, never a verdict. A mutant listed under `.ast-grep/equivalent/` (by file, rule and the trimmed text of the line it starts on, with the matched text when that line holds more than one match, never a line number, each with its reason) is judged by nothing and shown with its reason; only a true equivalence is listed, and a mutant in code no input reaches is a reason to delete that code. Each entry is a TOML file of its own (`file`, `rule`, `line`, optional `match`, `reason`) named by the first 16 hex digits of the SHA-256 of `file`, `rule`, `line` and `match` joined by newlines, plus `.toml`, so lanes listing different mutants never touch one file and the set is every file the directory holds; a file under another name is refused, naming the one it belongs in (`mutation/equivalents.py`). `--test <file>` (named from the package or the checkout) judges by the named test files instead, to score one test file against the source it covers; `--deep` judges what the executing tests missed again by what `vitest related` reaches, then by the whole lanes, which for a widely imported source is every test file, so `tool mutants --ts` never runs it by default. Verdicts come from each run's vitest JSON report: a failed test, or a run that fails without one, catches it; a passing run misses it; a run past three times its file's unmutated run (and a minute) is stopped and counted as a timeout, caught and listed. `--missed` re-scores what the last run missed (`target/tool/mutants/ts/missed.txt`), and the report, the verdict lists and each pass's counts are kept under `target/tool/mutants/ts/`.
+Builds draw from one machine-wide GNU make jobserver: a named FIFO (`--jobserver-auth=fifo:`, GNU make 4.4; cargo reads it since rust-lang/cargo#11767) under `~/.cache/convex-embedded/budget`, holding `tokens` (default: the core count). `tool` hands every cargo it runs `MAKEFLAGS="-j --jobserver-auth=fifo:<path>"` with `CARGO_MAKEFLAGS` and `CARGO_BUILD_JOBS` unset, because cargo honours an inherited jobserver only when `-j`/`build.jobs` is unset; cargo, rustc codegen (rustc book, "Jobserver"), build scripts and `cc` then share one pool, and `tool` holds a token for cargo's implicit one. A FIFO keeps its bytes only while open, so one detached owner (`python -m tool.core.jobserver`, an `flock` on `owner.lock`) holds it, refills it to `tokens` whenever no build holds `users.lock` (so tokens a killed build took come back), and exits after 10 idle minutes. A landing's steps (`tool land` sets `CONVEX_EMBEDDED_LANDING` for its child validate) take first from `reserved` slots past the shared ones (default 2) that lane work never takes, so lane work holding every shared slot never delays a landing. Work that does not speak the jobserver takes a slot, an `flock` on `slot-<n>.lock` the kernel drops on exit or kill (default 3 slots of cores/3): a static gate, and the bench's vitest `--maxWorkers`; `tool validate` holds none itself. A step asking for several slots takes those free when it asks, at least one, and runs on fewer rather than wait for a held one, so no step waits while a slot it may take is free; only `Budget.exclusive` collects slots, holding `gate.lock` exclusively (`tool budget` names it and who waits on it) so other steps cannot starve it of the shared ones, and a landing takes its reserved slots outside that gate. The budget is taken last: lock order is the dev lease, `dist`, then slots and tokens, and `Budget.ordered` refuses a lease or lock asked for while holding either, since a holder of slots waiting on a lock can wait on a lock holder who waits for those slots. Each build holding a token names itself in `builds/<pid>-<n>.lock`, which its descendants inherit, so a wait for tokens names the builds that hold them. `Budget.exclusive` (a wall-clock measurement) holds every slot and waits for every token, never measuring on a partial drain: while no live build holds the missing tokens (a killed build took them) it hands back what it holds so the owner can refill, and after 20 minutes without them all it refuses and names the builds that kept them. Configure with `CONVEX_EMBEDDED_BUDGET_{SLOTS,CORES,TOKENS,DIR}` or `config.toml` (`slots`, `cores`, `tokens`) in the budget directory; `uv run` passes the environment through. Background QoS (`taskpolicy -b`, which confines work to the 12 efficiency cores behind `hw.perflevel1.physicalcpu`) is not applied, by measurement (2026-10-01, other lanes running, load 4 to 10): a native build after touching `crates/storage` took 46.8 s at default QoS and 135.9 s at background (2.9x), while the machine stayed as responsive at default QoS as at background (a foreground 10 ms sleep overshot by 2.5 to 5 ms, and spawning `/usr/bin/true` took 2.9 ms at the median and under 10 ms at worst, in both), since the budget already caps what `tool` runs; the slots and tokens are the lever, not QoS
 
 ### Generated code (contracts, component API, bindings)
 
 Tool: `tool generate`
 
-one step regenerates the contracts, runs Convex component codegen (against a private local backend of its own on free ports, `core/backend.py`, never a fixed port or the shared cloud deployment), rebuilds `dist` through the cached `build:ts` task, and writes every application's checked-in `embedded.generated.ts` (the browser demo's, the quickstart's, the browser lane's and the bench's) through the built bundler, as each one's build would (`node/generated.mts`). Run it after any change to package source; never hand-edit `_generated/`, `src/contract/generated.ts`, or other generated files. `uv run tool contract` alone regenerates the contracts (see Contracts) and `uv run tool check contract` verifies
+one step regenerates the contracts, runs Convex component codegen (against a private local backend of its own on free ports, `core/backend.py`, never a fixed port or the shared cloud deployment), rebuilds `dist` through the cached `build:ts` task, and writes every application's checked-in `embedded.generated.ts` (the browser demo's, the quickstart's and the bench's) through the built bundler, as each one's build would (`node/generated.mts`). Run it after any change to package source; never hand-edit `_generated/`, `src/contract/generated.ts`, or other generated files. `uv run tool contract` alone regenerates the contracts (see Contracts) and `uv run tool check contract` verifies
 
 ### Release packaging
 
@@ -136,19 +113,19 @@ Tool: `tool release` over npm
 
 Tool: `tool build` over cargo, cargo-ndk and wasm-opt
 
-`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 uv run tool build native` locally (`--features testkit` for the equivalence hooks); `uv run tool build wasm` for the browser build (`--testkit` for the memory gates); `uv run tool build mobile <ios|android|verify>`; `uv run tool build all` is what `npm pack` ships. Cargo's incremental build is the cache; never delete `dist/` to force one. Never change `[profile.release]`: the shipped profiles inherit it and the cost gates build it; how a shipped artifact builds, and what `tool build` verifies, is under "Size"
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 uv run tool build native` locally (profile `release-native`); `uv run tool build wasm` for the browser build (`release-wasm`; `--names` keeps function names for a profiler, `release-wasm-names`, never packed); `uv run tool build mobile <ios|android|verify>`; `uv run tool build all` is what `npm pack` ships. Cargo's incremental build is the cache; never delete `dist/` to force one. Never change `[profile.release]`: the shipped profiles inherit it; how a shipped artifact builds, and what `tool build` verifies, is under "Size"
 
-### Hosted deploy (root / test fixture)
+### Hosted deploy
 
 Tool: Convex CLI, run outside the sandbox
 
-`vp exec convex dev --once` from the repo root, and from `packages/embedded/tests/fixture` for the remote lane
+`vp exec convex dev --once` from the repo root
 
-### Shared deployments lease
+### Shared deployment lease
 
 Tool: `tool dev` (`core/deployments.py`)
 
-a deploy rotates the wire contract under every hosted test, so the deploy step, `tool dev deploy <rev>` and every run against the shared dev or fixture deployment (`tool test remote`/`demo`/`gauntlet`, and the hosted `browser` and `webkit` projects) hold one lease: an `flock` on `dev.lock` in the budget directory, which the kernel drops when its holder dies. A waiter is told who holds it and for how long; a nested step inherits its parent's lease, and `CONVEX_EMBEDDED_HOSTED=local` takes none. `uv run tool dev status` names the holder and the deployments; `uv run tool dev deploy <rev>` deploys a revision from the scratch workspace `w-deploy`, a fresh change on it, installed and built; `uv run tool dev wipe` empties the dev and fixture deployments' app and `embedded` component tables (an empty snapshot imported with `--replace-all`; static hosting and migrations are kept), and `tool dev deploy` does not wipe; and `tool test demo` wipes the dev deployment before every run, since documents earlier runs left skew its durability counts (thousands of them turned 22/24 into 12/24). The demo lane builds the WASM artifact (the bundle serves it from `assets/wasm`) and `dist`, then bundles the demo and runs holding `dist` shared
+a deploy rotates the wire contract under everything running against the shared dev deployment, so `tool dev deploy <rev>` and `tool dev wipe` hold one lease: an `flock` on `dev.lock` in the budget directory, which the kernel drops when its holder dies. A waiter is told who holds it and for how long; a nested step inherits its parent's lease. `uv run tool dev status` names the holder and the deployment; `uv run tool dev deploy <rev>` deploys a revision from the scratch workspace `w-deploy`, a fresh change on it, installed and built; `uv run tool dev wipe` empties the dev deployment's app and `embedded` component tables (an empty snapshot imported with `--replace-all`; static hosting is kept), and `tool dev deploy` does not wipe
 
 ### Demos
 
@@ -160,25 +137,13 @@ Tool: `tool demo`
 
 Tool: `tool bench`
 
-`uv run tool bench` is the Linear store race, the one benchmark: each subject (`embedded`, its dev-server build `embedded-dev`, `lsm-engine`, `indexeddb`, Turso's published browser build `turso`, and the `opfs-floor` they are read against) loads and queries the same Linear-shaped data at each scale (`--scales`, default 10,000 and 100,000) in each browser (`--browsers`), and each browser writes a JSON report (`target/tool/bench/linear.<browser>.json`, or `--out`), shown as a table with each workload's fastest subject marked. Turso is a devDependency of the bench alone: `no-bench-subject-import` refuses it in shipped code and the demos. `--smoke` races 1,000 issues and 20 operations on one slot, to show the race runs; the full race holds every budget slot and jobserver token while it measures (`Budget.exclusive`), so other lanes' tests, mutants and build jobs wait instead of skewing its wall-clock rows; it refuses rather than measure while a build keeps a token, and each browser's report records under `quiet` the tokens held as the measurement began and ended and any other heavy process it saw outside the budget (a cargo, rustc or test runner), which the run also prints. What a deleted suite once timed is guarded by counted gates: `tool test rust --cost` and the `server` and `cost` lanes
+`uv run tool bench` is the Linear store race, the one benchmark: each subject (`embedded`, its dev-server build `embedded-dev`, `lsm-engine`, `indexeddb`, Turso's published browser build `turso`, and the `opfs-floor` they are read against) loads and queries the same Linear-shaped data at each scale (`--scales`, default 10,000 and 100,000) in each browser (`--browsers`), and each browser writes a JSON report (`target/tool/bench/linear.<browser>.json`, or `--out`), shown as a table with each workload's fastest subject marked. Turso is a devDependency of the bench alone: `no-bench-subject-import` refuses it in shipped code and the demos. `--smoke` races 1,000 issues and 20 operations on one slot, to show the race runs; the full race holds every budget slot and jobserver token while it measures (`Budget.exclusive`), so other lanes' gates and build jobs wait instead of skewing its wall-clock rows; it refuses rather than measure while a build keeps a token, and each browser's report records under `quiet` the tokens held as the measurement began and ended and any other heavy process it saw outside the budget (a cargo, rustc or vitest), which the run also prints. The bench lives in `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the workspace for it alone
 
 ### Compile cache
 
 Tool: sccache via `~/.cargo/sccache-rift`
 
 automatic: the wrapper strips the checkout path from cache keys, so a crate built in one rift is a hit in every other. Keep `CARGO_TARGET_DIR` unset or inside the checkout
-
-### Snapshot pins (Rust)
-
-Tool: insta
-
-`cargo insta test -p <crate>` then `cargo insta review` (or `cargo insta accept` after reading the diff); never edit a `.snap` or an expected digest by hand
-
-### Engine parity and merge laws (Hegel)
-
-Tool: Hegel (`hegeltest` in Rust, `@hegeldev/hegel` in TypeScript)
-
-histories are drawn as step lists, authored once in Rust by `merge::testkit::History` (`testkitMergeAuthor` from TypeScript), and read by both engines, which must agree on value, verdicts and refusal codes. Every scaling gate in both languages runs beside them (see Cost gates). Every pass is derandomized (`HEGEL_CASES` overrides a law's case count). A divergence is an engine bug, reported with its shrunk history; no fixture is added for it, and a scaling gate a draw breaks is a quadratic, fixed red-first
 
 ### Dependency versions
 
@@ -190,25 +155,13 @@ every version is a range in one of those two tables; a `package.json` names `cat
 
 Tool: cargo-machete
 
-`cargo machete`; remove what it reports once the build and tests pass
+`cargo machete`; remove what it reports once the build and checks pass
 
 ### Task caching
 
 Tool: Vite Task (`vp run`), not just/turbo/nx
 
 only the TypeScript build is a task (`build:ts` in `packages/embedded/vite.config.ts`); cargo's incremental build caches the Rust artifacts. `vp run --last-details` explains a miss; `vp cache clean` resets
-
-### Cost gates
-
-Tool: work counters and allocation counts, judged by the scaling law (`testkit::Scaling` in `crates/testkit/src/scaling.rs`, `Scaling` in `packages/embedded/tests/testkit/scaling.ts`)
-
-a scaling gate is a Hegel property: it names every dimension the path could multiply (history, writers per field, marks, rows, held pages, watches, tabs, value size), each `constant` (the same work beside any amount of it), `flat` (that times a logarithm) or `linear` (in proportion, times a logarithm); each case draws a size per dimension and one dimension to multiply tenfold (`factor`), runs the path at both shapes with the others held, and fails when a counter outgrows the dimension's law plus its `slack` (a `steady` counter stays level whatever grows), shrinking to the smallest shape and naming the dimension and counter. A slack that covers a bounded effect (a cache that fills to its bound, a window every 64 groups) says what it covers. Every scaling gate's name ends in `as it scales` (Rust `_as_it_scales`). Assert on counted work, not wall time; wall-time gates flake under load. No test asserts wall time: protocol timing is asserted in simulated time (fake timers, the tabs model, `StepClock`) or as counts and order, and a test's timeout is only a hang guard; `tool check shape` refuses a wall-time assertion (`.ast-grep/rules/no-wall-time-assert*.yml`)
-
-### Memory gates
-
-Tool: `testkit::Heap` (`crates/testkit`), the one counting allocator: bytes, blocks, live and peak per thread and per process. Chosen over `dhat`, whose testing mode is one process-global profiler that backtraces every allocation, so parallel tests cannot each measure their own thread. Memory lints in `[workspace.lints.clippy]`. Leak gates in `crates/storage/tests/cost/memory.rs` (a reopened store, a repeated checkpoint) and in the browser on the `--testkit` WASM artifact, which exports `Heap.read`
-
-`#[global_allocator] static HEAP: Heap = Heap::new();` then `HEAP.measure(|| ..)` in a Rust gate; `cargo clippy --workspace --all-targets --all-features`; `uv run tool build wasm --testkit` then `vp test run --config tests/vite.config.ts --project browser tests/browser/memory.ts` from `packages/embedded` (a store reopened in one instance and a watch opened and stopped must return live heap bytes to their baseline)
 
 ### jj workflow
 
@@ -229,8 +182,8 @@ integrate with hand-written merge scripts or file copies.
 - A workspace whose change others build on keeps a fresh empty change on top (`jj new`) before
   running anything that rewrites tracked files (`uv run tool generate`, `convex dev --once`), so
   the rewrite never amends a shared ancestor and strands the other workspaces as stale or divergent.
-- Only the integration workspace deploys to the shared dev and fixture deployments. A lane that
-  deploys rotates the contract under every other lane's hosted tests.
+- Only the integration workspace deploys to the shared dev deployment. A lane that deploys rotates
+  the contract under everything else running against it.
 - Nothing is pushed unless asked.
 
 --- project-doc ---
@@ -257,7 +210,7 @@ release. Add a tool name to select part of the graph. For example, run
 ## Review Checklist
 
 - [ ] Run `vp install` after pulling remote changes and before getting started.
-- [ ] Run `vp check` and `vp test` to format, lint, type check and test changes.
+- [ ] Run `vp check` to format, lint and type check changes.
 - [ ] Check if there are `vite.config.ts` tasks or `package.json` scripts necessary for validation, run via `vp run <script>`.
 - [ ] If setup, runtime, or package-manager behavior looks wrong, run `vp env doctor` and include its output when asking for help.
 
@@ -277,7 +230,7 @@ no existing one fits, a paid service or credential, or shared infrastructure goe
    something outside us imposes it (a Convex transaction or document limit, an approved protocol
    law such as 256 commands a group or 65,536 scalars an insertion), and crossing it is a typed
    refusal (`EMBEDDED_INADMISSIBLE` `limitExceeded`, naming the bound) that writes nothing. Code no
-   product path reaches is deleted, not tested or excused.
+   product path reaches is deleted, not excused.
 3. Events, never elapsed time. An outcome is decided by causal facts, counts or explicit state:
    a store ends by a failure event, a request by its answer or its worker's end, a lease by its
    owner. Timers only schedule retries and wakes whose result does not depend on when they ran.
@@ -295,16 +248,11 @@ no existing one fits, a paid service or credential, or shared infrastructure goe
    and a mutation checks access again; the device holds only what a held query disclosed, and a
    held query keeps its rows until the application drops it.
 7. Cost is what is touched. Every path costs what it reads, writes or returns times a logarithmic
-   factor, proven by a counted scaling gate over every size it could multiply; a quadratic is a
-   bug fixed red-first. Inside the system a value keeps one representation: nothing is translated
+   factor, over every size it could multiply; a quadratic is a bug. Inside the system a value keeps one representation: nothing is translated
    between formats or copied between shapes unless an outside party requires it.
-8. Typed, tested where it pays, measured. Every visible failure is a typed lexicon code. Problems
-   are found by reading the paths (an audit or sweep), not by covering every line: a test is written
-   red-first for a bug or cost problem someone found, and new behaviour is tested once, on the
-   product path, as a Hegel law over drawn inputs. A scaling gate guards a path that was found or
-   changed and whose cost could multiply, never a blanket matrix. A test exercises what the product
-   calls: code only a test reads is deleted, not covered. Mutation scoring is a targeted tool for
-   doubtful tests, never a lane's definition of done. Size is never gated.
+8. Typed and measured. Every visible failure is a typed lexicon code. Problems are found by
+   reading the paths (an audit, a sweep, cross-model code review); there are no test suites. Size
+   is reported, never gated.
 9. Nothing ships for compatibility before release. A protocol or layout change rotates its
    contract and the old path is deleted; there are no aliases or translation paths.
 
@@ -401,13 +349,13 @@ The group is carried with the replayed mutation as an effect `{ op: "merge", upd
 its field. The deployment admits it only as exactly the group the handler writes from the cut the
 device provably held:
 
-| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Base      | The replay's reads of a field its effect carries answer the field at the carried group's causal context — the cut its context names, which admission proves its author held (a root digests its leaves): the root the field published at the newest commit whose groups the context all holds, with the context's groups placed after that commit applied on top (`Arena.cut`). A context the field can no longer reach, because it names a group below the collection floor, so neither a kept root nor the kept log stands at its cut, is stale: those reads answer the field as it stands. Every other read, plain fields included, answers the deployment's state.                                                                                                                                              |
-| Exactness | For a group whose context is not stale, the deployment diffs the value the handler writes against that base and compiles it, anchors and retractions read from the same cut; the carried group's operations must be the compiled ones byte for byte, in order, however many groups raced it. Nothing is taken as carried except the group's identity, counter and context: moves and marks compile from the plan like every other operation, so a device cannot carry a group its handler would not write. A stale group, and only one whose context reaches below the collection floor, is judged by the admission laws alone and merges as any group does: its collaborative content is not proven to be what its handler writes (`tests/server/cut.ts`, `tests/server/surface.ts`, `tests/server/exactness.ts`). |
-| Refusal   | A carried group that is not the compiled one is `EMBEDDED_MERGE_EFFECT` once the commit's witnesses hold; a field the handler writes that no effect carries and the deployment cannot seed is `EMBEDDED_MERGE_EFFECT`. A carried group whose field the run does not write is not admitted: the run wins, the settlement acknowledges every other effect and not it, and the device keeps it `Rejected` with its bytes and lists its row's after-image as a `rejected` revision (`tests/server/settlement.ts`, `crates/remote/tests/driver/loss.rs`).                                                                                                                                                                                                                                                                |
-| Merge     | A group from an older cut is never re-authored against the deployment's newer state: it merges with every concurrent group the deployment holds outside its context, so a blind `patch` carrying a whole string overwrites nothing it did not see. A collaborative field never conflicts and never rebases.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Hosted    | A mutation no device ran (internal, scheduled, cron, `ctx.runMutation`) writes with the same `patch`; its base is the field as its transaction reads it, the group is `protocol.writer`'s next under the field's hosted writer, and `protocol.edit` authors the compiled diff in the mutation's own transaction; a document or rich text is diffed, authored, applied and read back for its row's copy by `protocol.write` in one call, which reads each arena page once. A replay never authors as it.                                                                                                                                                                                                                                                                                                             |
+| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base      | The replay's reads of a field its effect carries answer the field at the carried group's causal context — the cut its context names, which admission proves its author held (a root digests its leaves): the root the field published at the newest commit whose groups the context all holds, with the context's groups placed after that commit applied on top (`Arena.cut`). A context the field can no longer reach, because it names a group below the collection floor, so neither a kept root nor the kept log stands at its cut, is stale: those reads answer the field as it stands. Every other read, plain fields included, answers the deployment's state.                                                              |
+| Exactness | For a group whose context is not stale, the deployment diffs the value the handler writes against that base and compiles it, anchors and retractions read from the same cut; the carried group's operations must be the compiled ones byte for byte, in order, however many groups raced it. Nothing is taken as carried except the group's identity, counter and context: moves and marks compile from the plan like every other operation, so a device cannot carry a group its handler would not write. A stale group, and only one whose context reaches below the collection floor, is judged by the admission laws alone and merges as any group does: its collaborative content is not proven to be what its handler writes. |
+| Refusal   | A carried group that is not the compiled one is `EMBEDDED_MERGE_EFFECT` once the commit's witnesses hold; a field the handler writes that no effect carries and the deployment cannot seed is `EMBEDDED_MERGE_EFFECT`. A carried group whose field the run does not write is not admitted: the run wins, the settlement acknowledges every other effect and not it, and the device keeps it `Rejected` with its bytes and lists its row's after-image as a `rejected` revision.                                                                                                                                                                                                                                                     |
+| Merge     | A group from an older cut is never re-authored against the deployment's newer state: it merges with every concurrent group the deployment holds outside its context, so a blind `patch` carrying a whole string overwrites nothing it did not see. A collaborative field never conflicts and never rebases.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Hosted    | A mutation no device ran (internal, scheduled, cron, `ctx.runMutation`) writes with the same `patch`; its base is the field as its transaction reads it, the group is `protocol.writer`'s next under the field's hosted writer, and `protocol.edit` authors the compiled diff in the mutation's own transaction; a document or rich text is diffed, authored, applied and read back for its row's copy by `protocol.write` in one call, which reads each arena page once. A replay never authors as it.                                                                                                                                                                                                                             |
 
 The rest of the hosted job laws hold unchanged:
 
@@ -424,13 +372,12 @@ A write's cost is linear in the value, never quadratic: the handler holds and wr
 value, as Convex rewrites the whole row, so the prefix and suffix scan is `O(|base| + |value|)`
 comparisons, the window's diff `O(window × min(D, DIFF_HUNKS))`, and the engine work (locates,
 operations, bytes) is bounded by the scalars, members or keys that changed times a logarithmic
-factor. A keystroke in a large text is therefore one scan and one hunk; a counted gate asserts it
-at 1× and 10× the text (`tests/unit/diff.ts`). A replay whose group's context covers everything the
+factor. A keystroke in a large text is therefore one scan and one hunk. A replay whose group's context covers everything the
 field holds (the common case) reads its base from the projection at that cost; one racing
 concurrent groups reads the root its author's cut stands on, found by walking back the groups
 placed since that cut, with the groups its context holds past that root applied, and one whose
 context reaches below the collection floor is judged by its admission alone. No read or write
-folds the field's history (`tests/server/history.ts`, counted at 1x and 10x).
+folds the field's history.
 
 Authorization is ordinary code in the application's query and mutation handlers: a query returns
 the fields it may, and every write is the application's own mutation, which checks access again.
@@ -493,8 +440,7 @@ checked at runtime as well as by brand; one from another field, container, or ki
   group, so a replay's compile and the device's bytes agree; a device renders a hosted lineage id
   as the id a pull gives that row, and authors it back as the hosted id. A lineage id no replay has
   inserted yet stays as it is in what the deployment renders, and is never refused: a device's
-  replays run in order, so the replay that inserts a row it names always runs first
-  (`tests/runtime/lineage.ts`).
+  replays run in order, so the replay that inserts a row it names always runs first.
 - Field scope: a group belongs to one field, named by its lineage, and an actor writes one field.
   Every group frame names its field's canonical lineage key. A token from another
   field is `scopeMismatch`, a forged one `unknownIdentity` or `unknownGroup`, and every ingest path
@@ -507,8 +453,7 @@ checked at runtime as well as by brand; one from another field, container, or ki
   the copy: each partition authors a field under its own actor and binds every actor it ingests
   to its own copy, so a group authored in any partition pulls into every partition that reads its
   field, and every partition converges with the deployment. Resetting a partition drops its
-  bindings with its rows (`crates/storage/tests/field/reference.rs`
-  `every_identity_partition_keeps_replicating_every_field`).
+  bindings with its rows.
 - Partition switch: a mid-session `client.auth.set` or `clear` that moves the store to another
   partition leaves the client as an open on that partition would. Every watch and page re-reads
   that partition's rows, and nothing of the partition it left (rows, results, merge previews) is
@@ -517,12 +462,11 @@ checked at runtime as well as by brand; one from another field, container, or ki
   partition is replaced by one started on it (its replica, pulls and pushes). A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is
-  accepted, as it would on open (`packages/embedded/tests/remote/identity.ts`). In the browser
+  accepted, as it would on open. In the browser
   the worker's session takes its tokens from the page: each `set` and `clear` installs a new
   token provider, a session is bound to the provider of its first token, and the page refuses it
   any later provider's, so it never authenticates past an identity change and restarts under the
-  new provider instead (`packages/embedded/tests/unit/tabs.ts`, "a worker session pushes as the
-  identity it was started for").
+  new provider instead.
 - Row deletion: deleting a row detaches its fields; nothing renders or pulls them, and a group that
   reaches one is `targetNotLive`. A revision that can restore the row holds its values.
   Values in other rows that name it are application data and never cascade.
@@ -536,8 +480,7 @@ checked at runtime as well as by brand; one from another field, container, or ki
   each local id mapped to its hosted id.
   Localizing a row costs the references it holds, never the size of a table. A row the device wrote stays held by its write until it settles, and then until every held page has answered after the deployment committed it (an answer at the same time is no proof it was read after), and from then only while a held query lists it, so a row another device deletes before any of this device's pages lists it still leaves. A device's delete
   never erases the hosted id its row maps to: a settlement that maps the row while the deleting
-  mutation runs is kept, so a later replay naming the row still binds to it
-  (`tests/runtime/mapping.ts`).
+  mutation runs is kept, so a later replay naming the row still binds to it.
 - Bounds: an inline field's projection holds at most 1024 fields per object, 8192 items per
   array, and 1 MiB of JSON (`fits`, measured alike in both languages); an update that would cross
   one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
@@ -546,7 +489,7 @@ checked at runtime as well as by brand; one from another field, container, or ki
   tallies its arena fold keeps (`Tallies`: a map's live keys, a list's rendered items, each
   container's JSON bytes, exact but for a tree and a retired container, which are bounded from
   above), so a push measures the projection only when what it adds could cross a bound, and
-  otherwise reads what it changes (`tests/server/bounds.ts`, `tests/server/tallies.ts`). A row is
+  otherwise reads what it changes. A row is
   one Convex document and
   holds the same bounds whole (its fields, every inline projection among them, by the same
   `fits`): a device write or a hosted replicated mutation whose row would cross one is
@@ -561,7 +504,7 @@ checked at runtime as well as by brand; one from another field, container, or ki
   untyped, whether the handler crosses it or the authoring and mirroring after it do (a hosted
   mutation's limit is its whole transaction's). A pushed replay runs under what its push has left
   less what settling it spends (`Budget`), so it settles refused in that push, its device
-  archives it as a `rejected` revision, and it is never retried (`tests/server/budget.ts`).
+  archives it as a `rejected` revision, and it is never retried.
 - Widths: an operation identity is its group's 24 bytes and a 16-bit ordinal (26 bytes), and a
   scalar identity that and a 16-bit offset (28 bytes); every identity token carries them whole. A
   list item's or tree node's `_id` is its creating operation's 26 bytes, base64url without
@@ -582,7 +525,7 @@ path it arrives by; every ingest path in both languages gives it the same code.
   limit, not a fault to retry: a writer whose context holds more concurrent heads past every base
   it can name (its own previous group, or the group placed highest) cannot author until a group
   that saw them lands, and its edit is refused `limitExceeded` on a device and in a hosted edit
-  alike (`crates/merge/tests/closure/size.rs`, `tests/server/writers.ts`).
+  alike.
 - Precedence: a witness naming a frame later in the same update is `dependencyCycle`; else one
   naming the group itself or a later group of its actor is `selfDependency`, whatever else it
   names; else a gap in the actor's counters is `actorChain`.
@@ -635,7 +578,7 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   re-runs on every write to its table.
 - Cost: a search reads the postings of the terms it scores (the prefix scan stops at the first
   row of the 65th term), the head of each row they name, the index's totals and the rows it
-  returns, never the table; a row's write costs its own terms (`crates/storage/tests/cost/search.rs`).
+  returns, never the table; a row's write costs its own terms.
   The index keeps postings `[term][row] → frequency`, each row's terms `[row][term] → frequency`
   and its head (creation time, length, filter values), so a rewrite moves only the terms whose
   frequency changed.
@@ -649,19 +592,17 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   other's `v.optional(v.any())`), written in the transaction that lands the group — a replayed
   device mutation, a hosted job's patch, or the row's insert — so Convex's own index covers a
   searched text, and a hosted read reads the field from the row it reads anyway. A device search and a hosted
-  search over the same rendered titles agree (`packages/embedded/tests/browser/search.ts`, offline
-  and online).
+  search over the same rendered titles agree.
   An edit is indexed by what it changed: the text projection's update names the chunks it wrote
   or dropped between chunks it kept, and each such run's text before (from the superseded
   chunk pages) and after (from the engine), widened by the kept text on either side to the
   nearest character that is not alphanumeric, is tokenized; only the terms whose count moved, the
   row's length and the totals are written. So indexing an edit reads and writes keys bounded by
-  the chunks it touched and the words it changed, never by the text's length or its terms
-  (`crates/storage/tests/cost/search.rs`, counted at 1x and 10x); a text built whole, its first
+  the chunks it touched and the words it changed, never by the text's length or its terms; a text built whole, its first
   projection or a rebuild, is tokenized whole.
 
-The same drawn rows and queries give the same rows in the same order on the device and on a
-private backend (`packages/embedded/tests/remote/search.ts`). Where they can part, precisely:
+The same rows and queries give the same rows in the same order on the device and on the
+deployment. Where they can part, precisely:
 
 - Statistics are over the rows each side holds. A device that holds a subset of a table (its
   sync scope) ranks by that subset's `N`, `avg` and `df`; the match set is the same.
@@ -684,19 +625,16 @@ a field it did not build runs again building every field the last run read, and 
 misses none answers. On the deployment a row carries every field's rendered copy, so its run
 builds every declared field at no further read and runs once: Convex answers one paginated read
 per function, which a second run asking from a field it then read could not repeat, so a handler
-may branch on a collaborative value before it paginates (`tests/server/page.ts`). Every page run
+may branch on a collaborative value before it paginates. Every page run
 builds its fields; none counts rows with its fields read as empty. A field no run reads is never built and replicates as a lazy manifest, so its edits never
-re-run the query, and a list page's work does not grow with the fields it never reads
-(`tests/server/disclosure.ts`, `tests/runtime/disclosure.ts`, and the parity property
-`tests/unit/disclosure.ts`). Disclosure is the field's authorization: a device reads a field's
+re-run the query, and a list page's work does not grow with the fields it never reads. Disclosure is the field's authorization: a device reads a field's
 history only through a page whose run reads it, so a field the application's queries withhold
 never reaches a device. A device loads every field its pages disclose as the rows land, and holds
 a field no held page discloses only as its manifest, never as its empty value: a query or watch
 reading it loads while connected, its own page disclosing the field, and answers once it lands;
 offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind
 `patch` included, is refused `EMBEDDED_FIELD_PENDING` with nothing committed, online or offline,
-since no page authorizes its history and its group would stand on a state the device never held
-(`tests/remote/reload.ts`, `crates/storage/tests/replication/membership.rs`). A mutation cannot run twice without discarding its effects, so it
+since no page authorizes its history and its group would stand on a state the device never held. A mutation cannot run twice without discarding its effects, so it
 builds every field of a row it reads (never of a row it only patches), and its merge read witnesses
 name only the collaborative fields its handler read without writing.
 
@@ -708,9 +646,7 @@ logarithmic index factor; a value read costs the visible text. Neither grows wit
 length elsewhere, its hidden or retracted history, or marks elsewhere, on the device engine and
 the deployment. The device store reads a field only as an edit does, through the engine: the
 `locate` an edit anchors at and the map, sequence and tree listings a document diff reads as its
-base (`crates/storage/tests/cost/tree.rs`, `field/receivers.rs`). Gates count work (engine
-work counters and `testkit::Heap` allocations), never wall time, on Hegel-drawn documents at two
-sizes a decade apart that differ only away from what is read. A mark's window is indexed by its
+base. A mark's window is indexed by its
 frozen boundary scalars in document order, which no later edit reorders, so no read rebuilds a
 plan of every mark.
 
@@ -721,14 +657,12 @@ device, and a `ConvexError` whose data carries the code on the deployment, which
 where it redacts any other error. A caller branches on the code, never on a message. An append
 the field refuses, at authoring or admission, is `EMBEDDED_INADMISSIBLE` with its `refusal` from
 the one vocabulary both engines share (`ADMISSION_CODES`): the device's `EmbeddedError.refusal`
-and the deployment's `data.refusal` name the same law for the same write
-(`packages/embedded/tests/runtime/refusal.ts`); a plan no frame could spell (a forged or
+and the deployment's `data.refusal` name the same law for the same write; a plan no frame could spell (a forged or
 misplaced identity, a visible tree cycle, an empty insertion, more than 256 commands) is the
 caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A token that names nothing in the field
 it is spent in is that too, and carries its `refusal` from `TOKEN_CODES`
 (`scopeMismatch`, `wrongIdentityKind`, `unknownIdentity`, `unknownGroup`), the
-same on the device and the deployment (`crates/storage/tests/field/token.rs`,
-`tests/server/token.ts`). A write the
+same on the device and the deployment. A write the
 deployment settled without applying rejects a same-id retry with its settlement code
 (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
 `EMBEDDED_REPLAY_RECLAIMED`). `lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one
@@ -753,15 +687,10 @@ Two codes name an outcome the caller cannot learn from the call itself:
 
 - `EMBEDDED_STORE_INCOMPATIBLE`: the path holds a store another physical layout wrote, or bytes
   no engine store holds. Open refuses it and leaves every byte as it was, and it opens only after
-  the application resets it (`crates/storage/tests/store/reset.rs`
-  `an_engine_store_refuses_a_path_holding_a_sql_database`, `tests/unit/storageerror.ts`, the
-  browser lane's `tests/browser/runtime.ts` "devtools resets an incompatible local OPFS store and
-  reopens it").
+  the application resets it.
 - `EMBEDDED_HOSTED_INDETERMINATE`: a hosted mutation or action returned no definitive result
   before the hosted timeout; the deployment may have committed it, so it is not retried blindly.
-  A hosted query in the same case is `EMBEDDED_OFFLINE`, since a read changes nothing
-  (`tests/runtime/client.ts` "a hosted write is EMBEDDED_HOSTED_INDETERMINATE and a hosted read
-  EMBEDDED_OFFLINE").
+  A hosted query in the same case is `EMBEDDED_OFFLINE`, since a read changes nothing.
 
 ### Settlement and durability
 
@@ -779,48 +708,41 @@ fields the later sync wins unless the handler reads and decides. No plain read i
 replay that reads a range the device never fully held runs over the deployment's whole range. A
 replay the application's handler throws on is `EMBEDDED_REJECTED`; a later offline write whose
 group descends from a group a refused write authored is `EMBEDDED_INADMISSIBLE` `contextMismatch`,
-since admission runs before the handler and the refused group is never placed
-(`tests/remote/divergence.ts`). An applied settlement answers
+since admission runs before the handler and the refused group is never placed. An applied settlement answers
 every row the device's run wrote, and every row the deployment's run wrote that the device holds,
 as the deployment left it, and the device writes each over its optimistic write in the
 settlement's transaction, unless a later local write still stands on the row; a page that
 reaches the device while a write of a row is queued updates the row's base and leaves the
-optimistic row in place, as a Convex optimistic update stays until its mutation settles
-(`tests/server/loss.ts`, `tests/remote/plain.ts`, `crates/remote/tests/driver/loss.rs`,
-`crates/storage/tests/replication/mutation.rs`). The run wins on inserts too: within each table
+optimistic row in place, as a Convex optimistic update stays until its mutation settles. The run wins on inserts too: within each table
 the device's inserts take the run's in order, except that when the run made more rows of a table
 than the device inserted, a device insert takes the first unused run row holding every value it
 seeded, else the next in order (with equal counts, strict order); the settlement names each it took by the device's
 ordinal, and the device binds those to their hosted ids and drops every row of its own the run did
 not make in the settling transaction; a row the run made beyond them is the deployment's, seeded
-by it as a hosted insert is, and reaches every device by sync (`tests/server/settlement.ts`,
-`crates/remote/tests/driver/insert.rs`). Collaborative fields merge and
+by it as a hosted insert is, and reaches every device by sync. Collaborative fields merge and
 never conflict; a replay whose collaborative reads another replica's (or the deployment's) group
 moved is `EMBEDDED_REBASE` and is sent again once the device holds what the deployment does, as
 often as it is answered so; the replica's own groups past its read never move it, judged from each
-actor's newest cursor at a cost bounded by the replica's own writers of the field, never by the log
-(`tests/server/witness.ts`). Only a replay carrying a group the device holds rejected (one standing
+actor's newest cursor at a cost bounded by the replica's own writers of the field, never by the log. Only a replay carrying a group the device holds rejected (one standing
 on a group the deployment refused or reclaimed, which can never be placed) is retired on the device,
-unsent, with the verdict the deployment gives it: `EMBEDDED_INADMISSIBLE` `contextMismatch`
-(`crates/remote/tests/driver/settlement.rs`, `tests/remote/divergence.ts`).
+unsent, with the verdict the deployment gives it: `EMBEDDED_INADMISSIBLE` `contextMismatch`.
 Mutations resolve locally;
 nothing waits on a verdict. When a write resolves, every subscribed watch it changed has already
 answered at or after it, and no answer read before it follows, on every runner: in process, and
-across a browser worker's leader and its followers (`tests/runtime/freshness.ts`). A write committed at any point before or during a remote's start, on
-any leader the store passes to, is pushed exactly once after that start completes
-(`tests/unit/tabs.ts`, "a hosted store pushes every write across leader handoffs").
+across a browser worker's leader and its followers. A write committed at any point before or during a remote's start, on
+any leader the store passes to, is pushed exactly once after that start completes.
 
 A refused write is never lost, and it is recovered through revisions alone:
 
-| Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Archive  | A replay settled `EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED` keeps, on its device, one revision per row it wrote: the row's after-image, collaborative values included, as the device rendered it after the write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Origin   | The revision's origin is `rejected`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Denial   | A refused write is never stored on the deployment, which would hold what it denied: its revision stays on its device alone, listed under the device's archive id.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| One id   | A replica holds one row per `revId`, whichever copy reached it first: a savepoint the device created and the deployment's copy of it its replay made are one revision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Replicas | A revision the deployment holds replicates like any row: a page of the application's replicated query that reads a row's revisions (`revisions(table).list` or `get`) discloses each one it returns, and every revision the row gains, changes or loses re-runs that page. So every replica whose query reads the row's history pulls it, holds it offline and lists it under the one `revId`, and nothing is disclosed that the query would not return.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Restore  | `restore` of any revision is an ordinary replicated mutation: it marks the revision `active` where it is held, keeps the row as it stands as a `displaced` revision when the value differs (a version a retained revision already holds is that revision), so a restore is itself undoable, and writes its value over the row (or deletes it) with `ctx.db.patch`: every plain field the value leaves out is cleared, and each collaborative value is diffed against the field as it stands, so it lands as the field's one fresh group and keeps what merged since wherever the value does not touch it. A savepoint holds the row's values, collaborative ones as a read renders them, and restores the same way: it adds to the field's history, and a concurrent edit merges with it. A list item or tree node the revision holds that the field has dropped since is written back as a new item at its saved place, under a fresh `_id` the next read carries; one the field still holds is kept and moved (`tests/runtime/savepoint.ts`, `tests/server/savepoint.ts`). A restore whose write would author a group past 256 commands is refused `EMBEDDED_INVALID_ARGUMENT`, as any such write is, writes nothing and keeps its revision retained. A refused write's replay carries the revision, so the deployment replays a restore of a write it never held; an id the table types in the value names the restoring replica's row on the device and the hosted row on replay. The refused bytes are never offered again. |
-| Empty    | A savepoint holds every field its row held, an empty or never-written collaborative field as its empty value, and its restore writes that back: such a field restores as empty on both sides.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Archive  | A replay settled `EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED` keeps, on its device, one revision per row it wrote: the row's after-image, collaborative values included, as the device rendered it after the write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Origin   | The revision's origin is `rejected`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Denial   | A refused write is never stored on the deployment, which would hold what it denied: its revision stays on its device alone, listed under the device's archive id.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| One id   | A replica holds one row per `revId`, whichever copy reached it first: a savepoint the device created and the deployment's copy of it its replay made are one revision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Replicas | A revision the deployment holds replicates like any row: a page of the application's replicated query that reads a row's revisions (`revisions(table).list` or `get`) discloses each one it returns, and every revision the row gains, changes or loses re-runs that page. So every replica whose query reads the row's history pulls it, holds it offline and lists it under the one `revId`, and nothing is disclosed that the query would not return.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Restore  | `restore` of any revision is an ordinary replicated mutation: it marks the revision `active` where it is held, keeps the row as it stands as a `displaced` revision when the value differs (a version a retained revision already holds is that revision), so a restore is itself undoable, and writes its value over the row (or deletes it) with `ctx.db.patch`: every plain field the value leaves out is cleared, and each collaborative value is diffed against the field as it stands, so it lands as the field's one fresh group and keeps what merged since wherever the value does not touch it. A savepoint holds the row's values, collaborative ones as a read renders them, and restores the same way: it adds to the field's history, and a concurrent edit merges with it. A list item or tree node the revision holds that the field has dropped since is written back as a new item at its saved place, under a fresh `_id` the next read carries; one the field still holds is kept and moved. A restore whose write would author a group past 256 commands is refused `EMBEDDED_INVALID_ARGUMENT`, as any such write is, writes nothing and keeps its revision retained. A refused write's replay carries the revision, so the deployment replays a restore of a write it never held; an id the table types in the value names the restoring replica's row on the device and the hosted row on replay. The refused bytes are never offered again. |
+| Empty    | A savepoint holds every field its row held, an empty or never-written collaborative field as its empty value, and its restore writes that back: such a field restores as empty on both sides.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 Every collaborative group a refused write authored also stays held on its device as `Rejected`,
 bytes and all.
@@ -835,20 +757,16 @@ store job ends it the same way, on every host: that call answers `EMBEDDED_INVAR
 panic, and nothing waits on the dead job. The native artifacts unwind, so the Node addon's and the
 mobile library's store thread catch it at the job boundary (`EmbeddedStore::job`) and serve on;
 the browser module aborts, so the call traps and the worker's `WasmInstance` answers in its place,
-never entering the module again, and settles every call still waiting on it
-(`tests/runtime/panic.ts`, `crates/mobile/tests/bridge/panic.rs`, `tests/unit/trap.ts`,
-`tests/browser/trap.ts`). A store instance ends only by an event: a
+never entering the module again, and settles every call still waiting on it. A store instance ends only by an event: a
 failed durable sync, a panic or trap, a thread of the browser module raising `error` or
 `messageerror`, or its owner's close. Elapsed time never ends one: a store slow by any amount is
 waited for, and one that stops with no event hangs, as a page's own infinite loop would; a socket
-silent under a hosted lane is closed once and reconnected, a retry that changes no outcome
-(`tests/unit/recovery.ts`, `tests/browser/runtime.ts` "waits for a silent store and fails
-terminally on its trap").
+that stays silent is closed once and reconnected, a retry that changes no outcome.
 
 Maintenance (folding the log, merging segments) is the engine's one state machine
 (`lsm::Maintenance`), which keeps its debt (work commits paid for and not yet done) and extent (work
 under way or called for) as counters, hands out at most one step at a time, and is counted, never
-timed (`crates/lsm/tests/cost/maintenance.rs`, over the `Meter` and a `StepClock` queue). A commit
+timed. A commit
 pays a share of fold and merge work in proportion to the bytes it appends, at a pace of twice the
 store's levels (eight at least; twice that while the log is past its backlog or a fold waits on the
 file bound), and no commit or step folds a whole log or runs a merge to its end: every job occupies
@@ -862,18 +780,14 @@ paces maintenance by a timer: the browser's `Recovery` issues each step the mach
 store job behind those already queued, and one idle wake when a run of steps ends. A fold at the
 file bound waits on the merges under way. The engine sizes that bound to the store's depth, four
 segments and merge outputs per level, within what its files hold: the browser's OPFS pool keeps 48
-sync access handles, enough for a store of ten levels, and WebKit refuses one past about 250
-(`tests/browser/handles.ts` reports each browser's count). So at any depth the files stay within the
+sync access handles, enough for a store of ten levels, and WebKit refuses one past about 250. So at any depth the files stay within the
 bound and the logs an open replays within three backlogs. Each appended byte is written about once
 per level of the store; a merge orders its sources by a heap, a logarithm of them in comparisons per
 entry; and it caches each block it writes over blocks reads were hitting, so a merge keeps the hot
 set cached.
 
 A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
-every such cut after every file operation, reopened (`crates/storage/tests/durability/power.rs`,
-whose drawn cuts include a kill and a synced-only cut; the browser lane's OPFS sweep,
-`tests/browser/durability.ts`, certifies those and cuts that keep one file's unflushed writes and
-lose the other's, over one workload set):
+every such cut after every file operation, reopened:
 
 | Law       | Guarantee                                                                                                                                         |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -884,7 +798,7 @@ lose the other's, over one workload set):
 
 A browser leader's fence is visible to the origin's peers once written and need not survive a
 power cut: only in-browser peers read it and a power cut ends every one of them, so its write
-syncs nothing (`crates/storage/tests/durability/fence.rs`).
+syncs nothing.
 
 Field status (lifecycle, draft work, current error) is separate from connection status, one cell
 read by `connection.get` and observed by `connection.subscribe`. A `ready` local state carries
@@ -908,19 +822,14 @@ need a fallback where it is missing, so the pairs are named channels. Nor can a 
 the store: measured (`audit/sharedworker.md`, 2026-10-08), Chromium exposes no `Worker` in a
 `SharedWorker`, and WebKit's nested store worker dies with the page whose connection started it.
 
-| Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                            |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Failover | A failover is delivered linearly in the tabs and their watches, however long the successor takes to promote: one `lead` to each worker, then each follower's attach and replay over the door and its pair. No worker beacons: a follower sends one `attach` per term and waits for the next `lead` (`tests/unit/failover.ts`, "a follower attaches once per term however slowly its frames travel"). |
-| Request  | A follower's request and its answer each reach exactly one worker; no other worker of the scope is handed either.                                                                                                                                                                                                                                                                                    |
-| Watch    | A watch answer reaches each subscriber once and no worker without one.                                                                                                                                                                                                                                                                                                                               |
-| Handoff  | Every request a page made settles once: under the term that answered it, replayed to the next when its replay is safe, else indeterminate. A leader opens one pair per follower and term, so no request is handed to it twice or dropped by a reopened pair.                                                                                                                                         |
-| Term     | Every frame carries its term: a stale one is dropped, one fence under two leaders fails the scope, a leader that hears a higher term fails, and a reset's next fence rises above the deleted store's.                                                                                                                                                                                                |
-| Build    | A frame of another coordination contract fails the scope closed. A worker that has heard no term a probe interval after it seeks asks once on `control`, where a leader of another build hears it.                                                                                                                                                                                                   |
-
-The tabs model (`tests/testkit/browser/tabs.ts`) counts every frame sent, delivered and handled:
-`tests/unit/failover.ts` gates a failover at 1x and 10x tabs and watches with a fast and a slow
-promotion, `tests/unit/channels.ts` a follower's request at 1x and 10x tabs, a watch answer's
-subscribers, and a handoff under drawn schedules.
+| Law      | Guarantee                                                                                                                                                                                                                                                                                           |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Failover | A failover is delivered linearly in the tabs and their watches, however long the successor takes to promote: one `lead` to each worker, then each follower's attach and replay over the door and its pair. No worker beacons: a follower sends one `attach` per term and waits for the next `lead`. |
+| Request  | A follower's request and its answer each reach exactly one worker; no other worker of the scope is handed either.                                                                                                                                                                                   |
+| Watch    | A watch answer reaches each subscriber once and no worker without one.                                                                                                                                                                                                                              |
+| Handoff  | Every request a page made settles once: under the term that answered it, replayed to the next when its replay is safe, else indeterminate. A leader opens one pair per follower and term, so no request is handed to it twice or dropped by a reopened pair.                                        |
+| Term     | Every frame carries its term: a stale one is dropped, one fence under two leaders fails the scope, a leader that hears a higher term fails, and a reset's next fence rises above the deleted store's.                                                                                               |
+| Build    | A frame of another coordination contract fails the scope closed. A worker that has heard no term a probe interval after it seeks asks once on `control`, where a leader of another build hears it.                                                                                                  |
 
 ### Pages
 
@@ -932,27 +841,24 @@ once the deployment's copy of what it reads has landed, and is loading (`undefin
 `useQuery`) until then; while it is offline, it answers from the store, which is then the device's
 whole truth. A query with no hosted subscription (local-only) answers from the store as ever. So no
 application renders, or saves against, an answer the store holds only part of online, however its
-queries subscribe, drop and subscribe again (`tests/runtime/loading.ts`). So a list read as `usePaginatedQuery` reads one, its pages in order up to the
+queries subscribe, drop and subscribe again. So a list read as `usePaginatedQuery` reads one, its pages in order up to the
 first still loading (`LoadingMore`), is a gapless prefix of the deployment's order while
 connected and of the store's while offline, and a connectivity flip moves it between the two,
-never to a mixture (`tests/runtime/pages.ts`, "pages read up to the first loading one are the
-deployment's prefix while connected and the store's while offline, across drawn arrivals and
-flips"). An answer the store gave before the deployment's copy of the page reached the device is
+never to a mixture. An answer the store gave before the deployment's copy of the page reached the device is
 not complete: a done one pins nothing, so a device that answers before its rows land never pins
 its first page to the whole table. Every cursor an application
 sees is a device cursor; the deployment's own cursors never leave row sync. A done page's
 `continueCursor` is its provisional end, wherever the page first pins, never a key the device may
 later contradict: a page chained from it starts at the end of the range until then and re-anchors
 in place at the pin, so pages tile whatever order their loads and the first complete answer come
-in (`tests/runtime/pages.ts`, "a page chained from a provisional end"). The device sends its
+in. The device sends its
 pin with the page's subscription, the deployment's page ends there too, and a pin that moves
 reopens the page in place without a row leaving the store. A page member the device holds no id mapping for is a row to adopt, never
-a desync: the device lands the row the page carries under a mapping again; no refusal is a resting state: a page the deployment refuses, or the store refuses even after one whole re-read, has its refusal reported once and is asked again, each wait twice the last up to 30 s, until it lands, never on every turn (`crates/remote/tests/driver/rows.rs`). A device keeps a row only while a query it holds lists it or its own write to it is pending: a row an applied settlement wrote that no held page lists leaves the device once every held page has answered at or after the settlement's deployment time (`crates/remote/tests/driver/rows.rs`, `crates/storage/tests/replication/membership.rs`). No run of a page's query asks for more
+a desync: the device lands the row the page carries under a mapping again; no refusal is a resting state: a page the deployment refuses, or the store refuses even after one whole re-read, has its refusal reported once and is asked again, each wait twice the last up to 30 s, until it lands, never on every turn. A device keeps a row only while a query it holds lists it or its own write to it is pending: a row an applied settlement wrote that no held page lists leaves the device once every held page has answered at or after the settlement's deployment time. No run of a page's query asks for more
 rows than the device asked for. A row in the store is replaced only by a version read at
 a later snapshot: a page's rows carry the snapshot they were read at (the transition or mutation
 response that answered them), never one the turn reached afterwards, so an older page staged after
-a settlement never overwrites the settled row (`crates/remote/tests/driver/history.rs`,
-`a_page_s_rows_carry_the_snapshot_they_were_read_at`).
+a settlement never overwrites the settled row.
 
 A page answers from its rows alone. A replicated row keeps its sync state in the reserved field
 `embeddedSync`, written by `Mirror` beside the rendered values in the transaction that lands a
@@ -960,15 +866,12 @@ group or inserts the row: the lineage id of a row a replica inserted offline, an
 collaborative field's lineage key and the commit of its newest group. A page's answer discloses
 exactly that: each row's lineage, and each field's kind, lineage and newest commit
 (`latestCursor`), as a lazy manifest for a field no run read. Opening a page reads its rows and
-their page membership whatever their fields hold, the edits they had and the rows beneath them
-(`tests/server/stored.ts`). A device that accepted a field through that commit holds every group
+their page membership whatever their fields hold, the edits they had and the rows beneath them. A device that accepted a field through that commit holds every group
 of it; the fields it is behind on are read together as soon as the page lands, in causal reads of
 up to `WIRE_HISTORY_FIELDS` fields each from the cursor each accepted through, so a page of N
-fields behind costs ceil(N / `WIRE_HISTORY_FIELDS`) history reads whatever its rows
-(`crates/remote/tests/driver/history.rs`,
-`a_page_s_history_costs_one_request_per_batch_of_fields_and_stays_capped`). A read names the page
+fields behind costs ceil(N / `WIRE_HISTORY_FIELDS`) history reads whatever its rows. A read names the page
 holding its rows, which the deployment runs again as its watch does, and answers each field it
-no longer holds for that reader `stale` (`tests/server/authorize.ts`); its fields share one read's
+no longer holds for that reader `stale`; its fields share one read's
 budget of effects, each paged past its cursor. A field the device never held, or one whose log
 is collected below its cursor, installs the state image the answer offers instead
 (`checkpointRead`, one field a read), so the device catches up and converges
@@ -980,16 +883,16 @@ and the device diffs each answer against the page's held members. `embedded:page
 tiles one that no longer fits (`split`); it registers a watched page without holders, so no write
 fans to it. The fan and the inbox keep only the pages a device holds without watching them.
 
-| Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Converge | Once writes stop, every watched page a device holds lists exactly its span's rows, each as the deployment holds it, whatever the writers and devices and however they interleave.                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Race     | A watch is a query: it reads at a snapshot and never loses an OCC race to a writer of what it reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Fan      | A write costs the deployment nothing per device watching a page it reaches beyond Convex's own re-runs of those watches; the fan visits only unwatched pages' holders.                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Cost     | A watch's re-run costs what the page returns: its rows and their fields within a log factor, never the table beneath them.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders.                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Held     | A query's pages leave the device only when the app drops it: a scope written this session names it and a later one does not. A page the store held at open stays held, its rows kept and caught up by the inbox, whatever partial scopes the app writes while it subscribes again, online or offline, so nothing it served leaves under a mutation that reads it. The cost: a query the app never subscribes to again keeps its rows until the partition is reset (`crates/remote/tests/driver/rows.rs`, `a_restored_page_leaves_only_once_its_query_is_dropped_in_the_session`). |
-| Taken    | A device takes up a watch's answer only once the answer's merge history is staged or refused; an answer whose history read the socket lost is taken up again on a later turn.                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Rebase   | A watching replica's rebased replay is sent again only after a re-read, issued after the verdict, of each held page holding a row it witnessed has landed, never on a page write prepared before the verdict; a replay whose rows no held page holds is sent again at once.                                                                                                                                                                                                                                                                                                       |
+| Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Converge | Once writes stop, every watched page a device holds lists exactly its span's rows, each as the deployment holds it, whatever the writers and devices and however they interleave.                                                                                                                                                                                                                                                                                  |
+| Race     | A watch is a query: it reads at a snapshot and never loses an OCC race to a writer of what it reads.                                                                                                                                                                                                                                                                                                                                                               |
+| Fan      | A write costs the deployment nothing per device watching a page it reaches beyond Convex's own re-runs of those watches; the fan visits only unwatched pages' holders.                                                                                                                                                                                                                                                                                             |
+| Cost     | A watch's re-run costs what the page returns: its rows and their fields within a log factor, never the table beneath them.                                                                                                                                                                                                                                                                                                                                         |
+| Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders.                                                                                                                                                                                                                                                                                                      |
+| Held     | A query's pages leave the device only when the app drops it: a scope written this session names it and a later one does not. A page the store held at open stays held, its rows kept and caught up by the inbox, whatever partial scopes the app writes while it subscribes again, online or offline, so nothing it served leaves under a mutation that reads it. The cost: a query the app never subscribes to again keeps its rows until the partition is reset. |
+| Taken    | A device takes up a watch's answer only once the answer's merge history is staged or refused; an answer whose history read the socket lost is taken up again on a later turn.                                                                                                                                                                                                                                                                                      |
+| Rebase   | A watching replica's rebased replay is sent again only after a re-read, issued after the verdict, of each held page holding a row it witnessed has landed, never on a page write prepared before the verdict; a replay whose rows no held page holds is sent again at once.                                                                                                                                                                                        |
 
 ### Files
 
@@ -1003,15 +906,15 @@ Convex reads as a `Digest: sha-256=` header (`common/src/sha256.rs`). `getUrl` a
 have not reached the device; while the device holds its bytes it answers a device-local URL
 (`blob:` where the platform has object URLs).
 
-| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Store     | A blob stored on a device answers its `Id<"_storage">` at once, online or offline. Its bytes, its metadata and its pending upload are one commit of the device store, so a crash keeps the file whole or not at all; `_creationTime` is the store clock, as a row's is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| One id    | A file keeps the id its device minted (`_storage\|…`) there for its whole life, as a row keeps its local id; its upload maps it to the deployment's id, and nothing rewrites a row that names it. Every file read on the device answers the local id and the hosted id it maps to alike, as `ctx.db.get` does for rows, and the deployment only ever sees its own ids.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Order     | A replay never runs ahead of the upload of a file it names: an envelope naming a file whose upload the device still holds waits for it, however many uploads are queued. One naming a file no upload will map settles `EMBEDDED_REJECTED` and is archived, as an unresolved row is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Delete    | `ctx.storage.delete` applies when its mutation commits, and reads answer `null` at once. A file deleted while its upload is held is still uploaded, so replays queued before the delete reach it and the delete's own replay removes it on the deployment; its bytes leave the device once the upload maps it. Deleting a row that names a file does nothing to the file.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Integrity | An upload sends exactly the bytes the store recorded, checked by size and sha256 before it is sent; `store(blob, { sha256 })` refuses a blob whose digest differs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Durable   | A transient upload failure releases the upload for a later turn; nothing is dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Hosted    | A file created on the deployment or on another device reaches a device through the rows that name it: a held page discloses every file its rows type `v.id("_storage")`, and the deployment answers, where it runs the page, the file's metadata and a URL for its bytes, which authorizes nothing the page did not already disclose. The device reads the bytes from that URL, checks their size and sha256, and installs blob and metadata in one commit under the id the row's reference was mapped to. Online, a query reading the file loads until it lands; offline, it reads as the store holds it. The page's watch reads the file, so a delete on the deployment runs it again and takes the file off every device that holds it, after which it reads as missing. The device keeps which files each held page names, as it keeps the page's rows, and a file no held page names any longer, once its row stops naming it or its page is dropped, leaves the device with its bytes while its id stays mapped (`crates/storage/tests/replication/membership.rs`, `a_hosted_file_leaves_once_no_held_page_names_it`). A failed transfer leaves the file waiting for a later turn. |
+| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Store     | A blob stored on a device answers its `Id<"_storage">` at once, online or offline. Its bytes, its metadata and its pending upload are one commit of the device store, so a crash keeps the file whole or not at all; `_creationTime` is the store clock, as a row's is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| One id    | A file keeps the id its device minted (`_storage\|…`) there for its whole life, as a row keeps its local id; its upload maps it to the deployment's id, and nothing rewrites a row that names it. Every file read on the device answers the local id and the hosted id it maps to alike, as `ctx.db.get` does for rows, and the deployment only ever sees its own ids.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Order     | A replay never runs ahead of the upload of a file it names: an envelope naming a file whose upload the device still holds waits for it, however many uploads are queued. One naming a file no upload will map settles `EMBEDDED_REJECTED` and is archived, as an unresolved row is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Delete    | `ctx.storage.delete` applies when its mutation commits, and reads answer `null` at once. A file deleted while its upload is held is still uploaded, so replays queued before the delete reach it and the delete's own replay removes it on the deployment; its bytes leave the device once the upload maps it. Deleting a row that names a file does nothing to the file.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Integrity | An upload sends exactly the bytes the store recorded, checked by size and sha256 before it is sent; `store(blob, { sha256 })` refuses a blob whose digest differs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Durable   | A transient upload failure releases the upload for a later turn; nothing is dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Hosted    | A file created on the deployment or on another device reaches a device through the rows that name it: a held page discloses every file its rows type `v.id("_storage")`, and the deployment answers, where it runs the page, the file's metadata and a URL for its bytes, which authorizes nothing the page did not already disclose. The device reads the bytes from that URL, checks their size and sha256, and installs blob and metadata in one commit under the id the row's reference was mapped to. Online, a query reading the file loads until it lands; offline, it reads as the store holds it. The page's watch reads the file, so a delete on the deployment runs it again and takes the file off every device that holds it, after which it reads as missing. The device keeps which files each held page names, as it keeps the page's rows, and a file no held page names any longer, once its row stops naming it or its page is dropped, leaves the device with its bytes while its id stays mapped. A failed transfer leaves the file waiting for a later turn. |
 
 ### Offline shell
 
@@ -1024,12 +927,12 @@ origin's service worker. A dev server or watch build emits none, and its client 
 an earlier build left, so nothing answers its modules but the dev server. Metro builds native
 apps and has no service worker.
 
-| Law     | Guarantee                                                                                                                                                                                                                     |
-| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Serving | A precached file is answered from the cache. A navigation goes to the network and, when that fails, to the precached page at its URL or the HTML entry. Everything else, Convex traffic included, is the network's alone.     |
-| Atomic  | The cache is named by the content of every file it holds; a new build installs its whole cache or none.                                                                                                                       |
-| Update  | A new build's worker takes over as soon as its cache is installed and deletes the old one: a page already open keeps the code it loaded, and the next load runs the new build. No build waits for every tab to close.         |
-| Cold    | Loaded once online, the app starts again in a fresh browser process with no network and no server, reads what its device holds, and a write made then reaches the deployment once it reconnects (`tests/browser/offline.ts`). |
+| Law     | Guarantee                                                                                                                                                                                                                 |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Serving | A precached file is answered from the cache. A navigation goes to the network and, when that fails, to the precached page at its URL or the HTML entry. Everything else, Convex traffic included, is the network's alone. |
+| Atomic  | The cache is named by the content of every file it holds; a new build installs its whole cache or none.                                                                                                                   |
+| Update  | A new build's worker takes over as soon as its cache is installed and deletes the old one: a page already open keeps the code it loaded, and the next load runs the new build. No build waits for every tab to close.     |
+| Cold    | Loaded once online, the app starts again in a fresh browser process with no network and no server, reads what its device holds, and a write made then reaches the deployment once it reconnects.                          |
 
 ### Retention and recovery
 
@@ -1037,7 +940,7 @@ A field's latest checkpoint is never collected, and a superseded one is collecta
 payloads below the cut of every state image a kept checkpoint names are collected, and a causal
 read from below that floor is answered `stale`, while each group's fact rows (group, context and
 clock nodes, about 710 bytes a group) are kept for admitting a stale author, and an actor's binding
-to its field is kept apart from the log (`tests/server/log.ts`, counted at 1x and 10x). A `hold` names a field or one checkpoint for a `reason`
+to its field is kept apart from the log. A `hold` names a field or one checkpoint for a `reason`
 (`export`, `read`) until its `expiresAt`. `protocol.collect(fieldId, limit)` and
 `protocol.orphans(cursor, limit)` each delete a bounded, resumable slice and never touch what an
 unexpired hold names; collection is scheduled by the component, never left to a caller. A reader
@@ -1048,14 +951,10 @@ field however many groups the commit carries, and publishes the root it reaches 
 checkpoint: the checkpoint is always the field's whole state, nothing is left unapplied, and no
 scheduled pass, slice or backlog stands between a push and what every read answers. A push reads and
 writes the arena leaves its groups touch, never the whole field, and looks its keys up a directory
-stride a round, each round in at most `RANGES` index ranges joined across the lightest gaps
-(`tests/server/apply.ts`; every push of a 16k-entry field of each kind stays flat and under
-Convex's limits, `tests/server/certify`). A field holding a fixed state writes bytes linear in its
-history over all its pushes (`tests/server/growth.ts`, 1x and 10x); a sequence, text or tree field
+stride a round, each round in at most `RANGES` index ranges joined across the lightest gaps. A field holding a fixed state writes bytes linear in its
+history over all its pushes; a sequence, text or tree field
 keeps every ordering operation, so its arena grows with its history by the merge law and a push's
-bytes plateau once each key it touches has a leaf of its own (`tests/server/plateau.ts`: within
-twice between the slices before the history's midpoint and its end, at 2k groups in the server
-lane and 8k in the cost lane). Pushes to one field already serialize on
+bytes plateau once each key it touches has a leaf of its own. Pushes to one field already serialize on
 the tally rows they write (a text field's own: 3, 21 and about 180 retries for 24, 48 and 96
 pushes from 2, 4 and 8 writers, every one applied), and the arena's directory shares that
 contention. The arena a checkpoint names is the field's state, and nothing else holds it: every push
@@ -1064,8 +963,7 @@ never rewrites a page, it writes a new version of each page it changes (since it
 supersedes the one it read (until its commit), and records the root it reached against its commit
 and the log it holds (`roots`), so every root a field keeps reads, through the versions live at its
 commit, exactly as the arena stood then, with the same code at the cost of a live read and the
-versions superseded since (`tests/server/snapshot.ts`, counted at 1x and 10x of the history
-before it). Collection keeps the roots back to the newest one at or below the image floor, as the
+versions superseded since. Collection keeps the roots back to the newest one at or below the image floor, as the
 log is kept, and deletes the versions superseded at or before the oldest root it keeps, which no
 kept root reads, in the same bounded slices as the log. The field's clock (every actor's latest
 group and its height) is a trie stored as every context is, in `clockNodes` pages: a page holds a
@@ -1073,11 +971,9 @@ branch and the branches beneath it that split on the same four bits of actor, at
 filed under that branch's hash and checked node by node, so a walk loads a page where it would load
 a branch. A checkpoint keeps only the clock's summary, which the arena's causal page names, and a
 push places each group as its actor's leaf by rewriting the pages on that actor's path, so the
-clock it reads and writes grows with the field's writers by a log factor (`tests/server/clock.ts`,
-at 96 and 960 writers). A walk loads what it opens a level of pages at a time, never a branch a
+clock it reads and writes grows with the field's writers by a log factor. A walk loads what it opens a level of pages at a time, never a branch a
 round: admission at the 1,024-change witness bound spends about 1.4 queries a change, and a device
-push and a hosted edit there each fit a transaction with half of every limit to spare
-(`tests/server/writers.ts`, on an applied antichain). Its pages are keyed by tree position (a prefix of the key's hash bits),
+push and a hosted edit there each fit a transaction with half of every limit to spare. Its pages are keyed by tree position (a prefix of the key's hash bits),
 and a leaf splits while it holds more than `LEAF_ENTRIES` entries or `LEAF_BYTES` and merges into
 its parent once that fits, so the tree's shape and root are a function of the indexed set alone.
 Its directory is paged the same way: a node every `STRIDE` bits of position names the leaves and
@@ -1085,7 +981,7 @@ child nodes within its span by digest and subtree totals, and the root is the to
 so no page grows with the tree and a slot read loads one node per stride and one leaf. A push
 reads the nodes and leaves its changed keys reach in at most `RANGES` index ranges a round and
 writes them by the ids it read. A page that does not digest to the name its node gives it is an
-`EMBEDDED_INVARIANT` that stops the push, which writes nothing (`tests/server/apply.ts`).
+`EMBEDDED_INVARIANT` that stops the push, which writes nothing.
 
 The arena's values index covers all seven kinds, and at every fold cut it reads as `State`
 materializes the history that cut folded: the same table, active containers only, whatever the
@@ -1097,8 +993,7 @@ context root and its window frozen as its author held the text. An entry keeps t
 height, and a read replays the entries through the one `State`, never a second fold. An
 operation's bytes past `INLINE` hex characters are kept in pieces beside its entry
 (`["bytes", operation, index]`), so an entry stays small however many contributions a slot holds
-or however large one is, and a contribution its slot drops takes its pieces with it
-(`tests/storage/pieces.ts`). An ordering operation naming an item its container's order does not
+or however large one is, and a contribution its slot drops takes its pieces with it. An ordering operation naming an item its container's order does not
 hold, which admitted history never carries, is an `EMBEDDED_INVARIANT` rather than a wrong index.
 
 Beside it, every sequence and text container keeps its walk order (`Order`): its placements and
@@ -1112,8 +1007,7 @@ insert's, its element's winning placement once a move or retraction touches it).
 the items past its start to the page it starts: each keeps its leaf in a spot entry scoped under
 its home (`["s", container/home, item]`), and its page names its home beside it, so a split
 writes the spots of the items it moves, which share the homes they were placed in, and never
-reads or rewrites their own entries (`tests/server/hosted-cost.ts`, a move that splits a leaf at
-1x and 10x the list). Each container's top page is an `o` entry, so the values root names the
+reads or rewrites their own entries. Each container's top page is an `o` entry, so the values root names the
 order.
 
 A text run keeps the text of its rendered scalars and, for each retracted offset, the
@@ -1130,8 +1024,7 @@ boundary cut at each end, so a rendered scalar's candidate marks are those held 
 a rich read reads the pages holding what renders and the marks over it, never marks or retracted
 history elsewhere. An insertion carries the marks at its place: the anchors a window starts
 beside or at, or ends through, record it, so a fold finds the windows its place moves and holds
-them again from their anchors, at a cost of the marks there and a logarithmic factor
-(`tests/storage/marks.ts`, counted at 1x and 10x of marks and of history elsewhere). A mark
+them again from their anchors, at a cost of the marks there and a logarithmic factor. A mark
 freezes where it is placed in the order, after what precedes it there; when its context is every
 group placed before it (it holds as many groups as were placed), its author held exactly what
 renders, so its run and its neighbours are read by rank, never walked across a retracted
@@ -1165,7 +1058,7 @@ named by its own blob, which never changes: a replica paging it reads one image 
 `stale`. Each push carries the newest image onto the checkpoint it writes, and a new one is due
 once the history applied since is at least the image's size and `IMAGE_FLOOR_BYTES`, so writing
 images costs the history once over and a cold pull reads the state and at most that much history
-past it (`tests/storage/pull.ts`, counted at 1x and 10x). A replica standing on an image knows
+past it. A replica standing on an image knows
 each actor's latest group at its cut, and every group past it it placed; so a pulled effect carries
 (`learned`, each effect self-contained) only the facts and contexts of groups its witnesses name
 at or below the cut that their actor placed another after, which a stale author's witness names.
@@ -1178,17 +1071,14 @@ its cut in the log and how much log it has applied, beside the newest image. A f
 image stands on the empty image, so a pull is always an image and the tail past it: a replica
 starts empty and reads the log, which is kept whole until an image stands on it, and a push that
 would leave that log past `IMAGE_FLOOR_BYTES` writes the first image in its own transaction, so no
-pull reads more than the floor of history past the image it stands on (`tests/storage/pull.ts`,
-"a cold pull stands on the empty image or the first"). A device reads a
+pull reads more than the floor of history past the image it stands on. A device reads a
 field's history whole however long it grows: hydration reads its effects a bounded page at a
 time, and a pulled checkpoint arrives in hash-verified chunks up to the size it declares, so
-neither is refused for its length (`crates/storage/tests/field/history.rs`, counted at 1x and
-10x; `crates/remote/tests/driver/merge.rs`).
+neither is refused for its length.
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
 patches them over the row, and the field's history keeps every group that ever landed. Nothing a
-revision carries is admitted as a group of its own (`tests/runtime/savepoint.ts`,
-`tests/remote/savepoint.ts`).
+revision carries is admitted as a group of its own.
 
 A replica restored from an older copy of its store can push below its reclaimed sequence; that push
 is refused as `EMBEDDED_REPLAY_RECLAIMED`, and the replica settles those envelopes as rejected, takes
@@ -1208,24 +1098,21 @@ derives every identity from what a compiler, the encoder, or the declaration (`p
 comments, formatting and body-only refactors never rotate one, and an edit to a signature or a
 declaration cannot fail to. There is no hand-kept version number to forget.
 
-| Contract  | Guards                                                                  | Digest of                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | `WIRE_DECLARATION`'s transport surface (with the endpoints' validator digests) and its checkpoint and replay bounds; `PLAN_DECLARATION`, the binary plan an edit's commands travel as (`src/contract/plan.ts`); the sha256 of the frames the Rust encoder writes for the fixed drawn set (`crates/merge/examples/drawn.rs`, run at derivation time); rustdoc JSON of the `merge` crate's wire and frame items; the declarations `tsc` emits for the TypeScript frame and wire codec |
-| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc JSON of `node` and `storage` (public item paths and signatures), the declarations `tsc` emits for the binding's import closure, and `BINDING_DECLARATION` and `PLAN_DECLARATION`                                                                                                                                                                                                                                                                                            |
-| `mobile`  | the Expo JavaScript against the mobile library                          | rustdoc JSON of `mobile` (private items too: the crate is the bridge), the Expo side's emitted declarations, and `MOBILE_DECLARATION`'s bridge `operations`                                                                                                                                                                                                                                                                                                                         |
-| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's import closure: its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                                                          |
+| Contract  | Guards                                                                  | Digest of                                                                                                                                                                                                                                                                                                                                      |
+| --------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | `WIRE_DECLARATION`'s transport surface (with the endpoints' validator digests) and its checkpoint and replay bounds; `PLAN_DECLARATION`, the binary plan an edit's commands travel as (`src/contract/plan.ts`); rustdoc JSON of the `merge` crate's wire and frame items; the declarations `tsc` emits for the TypeScript frame and wire codec |
+| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc JSON of `node` and `storage` (public item paths and signatures), the declarations `tsc` emits for the binding's import closure, and `BINDING_DECLARATION` and `PLAN_DECLARATION`                                                                                                                                                       |
+| `mobile`  | the Expo JavaScript against the mobile library                          | rustdoc JSON of `mobile` (private items too: the crate is the bridge), the Expo side's emitted declarations, and `MOBILE_DECLARATION`'s bridge `operations`                                                                                                                                                                                    |
+| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's import closure: its frames and its `Channel` layout                                                                                                                                                                                                                                     |
 
 The rustdoc projection drops docs, spans, source order and rustdoc's numeric ids and names every
-type by its canonical path; `cfg(test)` and `testkit` items are absent because rustdoc builds
-without them. Declarations are emitted with comments removed. A generated identity that appears
+type by its canonical path. Declarations are emitted with comments removed. A generated identity that appears
 in its own surface (a public constant, a literal type) is masked, so the derivation is a fixed
-point. A unit test pins the declaration's validator digests to the exported Convex validators, and the
-generated Rust dispatch and `MobileOperation` hold both sides of the mobile bridge to the declared
+point. The generated Rust dispatch and `MobileOperation` hold both sides of the mobile bridge to the declared
 operations. A store's physical layout is not a contract: the store derives its layout identity at
 runtime from the DDL it creates and the bytes its record codecs write (`StoreContract`): one
-record of every kind, written from fixed values by the product's own writers, is pinned by
-`crates/storage/tests/store/layout.rs`, whose snapshot the identity digests at compile time, so a
-codec change moves the identity once its snapshot is accepted. It refuses a store written under
+record codec's bytes are named by a pinned digest (`PINNED` in
+`crates/storage/src/keyspace/record.rs`), which a codec change moves with it. It refuses a store written under
 another as `incompatible`: `EMBEDDED_STORE_INCOMPATIBLE`, with the store preserved until the application resets
 it. Writes the old store never sent cannot be offered across a layout change.
 
@@ -1283,40 +1170,21 @@ Types are the boundary: no `any`, non-null `!`, or value `as` in TypeScript. In 
 rather than `.clone()`, return errors rather than `unwrap`/`expect`, and never waive a clippy lint
 without a `reason`. Read time only through `lib/time.ts` (TypeScript) or the storage clock (Rust).
 
-Tests live in a crate's `tests/`, never in `src/`: no `*_tests.rs` or `tests.rs` under `src/`,
-and no `#[cfg(test)] mod x;` or `mod tests;` pointing at a file. A small inline `#[cfg(test)] mod`
-stays only for a pure private helper with no other seam. A test reaches internals only through the
-crate's `testkit` feature: small read-only hooks behind `#[cfg(feature = "testkit")]` (work
-counters, chunk state), absent from the contract like the rest of the testkit code. The layout
-mirrors the source domains: one integration binary per domain, `tests/<domain>.rs`, declaring its
-one-word modules as `#[path = "<domain>/<name>.rs"] mod <name>;`, with shared helpers under
-`tests/support/`. Every folder and file below `tests/` is one lowercase word named for what it
-tests, never for the tool that runs it (no `hegel_`, `_tests`, `test_`, underscores or hyphens);
-TypeScript test files follow the same rule. Release cost gates live in each crate's `bench`
-and `cost` binaries (`tool test rust --cost`), and process-exclusive gates in `bench` and `cost`.
-`tool check shape` enforces this (`.ast-grep/rules/no-test-module-file.yml`,
-`tools/src/tool/core/layout.py`, whose list of not-yet-moved paths, `tools/layout.json`, only shrinks and is read from the tree it checks).
-
 No path is quadratic. Every read, write, sync, fold, admission and recovery path costs work
 bounded by what it touches or returns times a logarithmic factor, never by the product of two
-sizes (history × marks, table × lookups, keys × pages). Each such path carries a counted scaling
-gate, a Hegel property over the scaling law (see Cost gates): drawn workload shapes, one dimension
-multiplied tenfold (or sixteenfold), asserting the counted work grows no faster than that
-dimension allows, on both engines where both implement it. A scaling gate varies every size the
-path could multiply, including the distinct writers per field as well as the history. A new path
-lands with its gate, and a quadratic path found in existing code is a bug fixed red-first, never a
-slow test.
+sizes (history × marks, table × lookups, keys × pages), including the distinct writers per field
+as well as the history. A quadratic path found in existing code is a bug, never a slow path to
+live with.
 
 Each behaviour has one implementation. Applying a merge field's groups to its arena is the
 component's (`Fields.apply`, in the push that places them); the device engine installs images and
-replays tails, and never builds an arena. A second implementation standing beside the product one as a "reference" or
-"oracle" is dead code: Hegel properties are the oracle, and a test asserts a law over drawn
-inputs, parity between the engines on the same bytes, or the product path.
+replays tails, and never builds an arena. A second implementation standing beside the product
+one as a "reference" or "oracle" is dead code, and dead code is deleted.
 
 ## Size
 
 Every shipped artifact should be as small as it can be, and speed is never bought with size without
-a measurement (brotli bytes beside the counted bench). One Rust source builds four artifacts: the
+a measurement (brotli bytes beside the bench). One Rust source builds four artifacts: the
 browser WASM, the Node addon, and the iOS and Android libraries. The browser WASM is the one users
 download, so it sets the bar.
 
@@ -1327,7 +1195,7 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   the Node addon and the mobile libraries. `tool build wasm` also rebuilds `std` size-optimized
   (`build-std`, `optimize_for_size`) and runs `wasm-opt -Oz`, leaving one-caller inlining to LLVM.
   A shipped artifact builds through `cargo rustc --lib --crate-type cdylib` (`staticlib` for iOS),
-  never `cargo build`: beside the `rlib` crate type the crates' own tests link, cargo silently
+  never `cargo build`: beside the `rlib` crate type, cargo silently
   drops the profile's LTO. `tool build` reads the root rustc invocation back from cargo's `-v` log
   and fails unless the profile's opt-level, LTO, codegen-units, panic and strip (and for wasm,
   `build-std` with `optimize_for_size`) were applied, and fails if `wasm-opt` left the module
@@ -1337,7 +1205,7 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   is its own type, so a method taking `F: FnOnce` is copied at every call site. A generic function
   is a thin shell that converts its arguments and calls one non-generic body. Closures reach that
   body as `&mut dyn FnMut` or `&dyn Fn`. `dyn` is the default off a hot path; a hot path stays
-  generic only where a counted bench shows it pays. This keeps the receiver shapes above, such as
+  generic only where the bench shows it pays. This keeps the receiver shapes above, such as
   `store.transaction(|txn| ..)`, at one compiled body.
 - Async. An `async fn` compiles to one state machine that holds every local live across an
   `.await`, and an awaited `async fn` is inlined into its caller's machine. An async function only
