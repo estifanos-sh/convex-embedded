@@ -12,12 +12,6 @@ pub struct FieldRef {
 }
 
 impl FieldRef {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.row_id);
-        out.str(&self.field);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -39,36 +33,6 @@ pub enum Scalar {
 }
 
 impl Scalar {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Null => {
-                out.u64(0);
-            }
-            Self::Undefined => {
-                out.u64(1);
-            }
-            Self::Text { value } => {
-                out.u64(2);
-                out.str(value);
-            }
-            Self::Real { value } => {
-                out.u64(3);
-                out.f64(*value);
-            }
-            Self::Int { value } => {
-                out.u64(4);
-                out.i64(*value);
-            }
-            Self::Bool { value } => {
-                out.u64(5);
-                out.bool(*value);
-            }
-            Self::CommitTs => {
-                out.u64(6);
-            }
-        }
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(7)? {
             0 => Self::Null,
@@ -97,11 +61,6 @@ pub struct Column {
 }
 
 impl Column {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.name);
-        self.value.encode(out);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             name: input.str()?,
@@ -124,31 +83,6 @@ pub enum Bound {
 }
 
 impl Bound {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Eq { value } => {
-                out.u64(0);
-                value.encode(out);
-            }
-            Self::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            } => {
-                out.u64(1);
-                out.option(lower.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.bool(*lower_inclusive);
-                out.option(upper.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.bool(*upper_inclusive);
-            }
-        }
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
             0 => Self::Eq {
@@ -171,13 +105,6 @@ pub enum Order {
 }
 
 impl Order {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Asc => 0,
-            Self::Desc => 1,
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
             0 => Self::Asc,
@@ -208,35 +135,6 @@ pub struct ReadSpec {
 }
 
 impl ReadSpec {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.option(self.index.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.bounds.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-        self.order.encode(out);
-        out.option(self.page_size.as_ref(), &mut |out, v0| {
-            out.u32(*v0);
-        });
-        out.option(self.cursor.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.resume_after_key.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-        out.option(self.merge.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                out.str(v1);
-            });
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -260,18 +158,6 @@ pub struct CountSpec {
 }
 
 impl CountSpec {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.option(self.index.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.bounds.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -290,13 +176,6 @@ pub struct SearchSpec {
 }
 
 impl SearchSpec {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.index);
-        out.str(&self.query);
-        Value::write(&self.overlay, out);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -314,11 +193,6 @@ pub struct RowRef {
 }
 
 impl RowRef {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.id);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -338,17 +212,6 @@ pub struct DocWrite {
 }
 
 impl DocWrite {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.id);
-        Value::write(&self.data, out);
-        out.list(&self.cols, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.f64(self.creation_time);
-        out.bool(self.pending_commit_ts);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -370,15 +233,6 @@ pub enum MergeFieldKind {
 }
 
 impl MergeFieldKind {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Text => 0,
-            Self::Count => 1,
-            Self::Doc => 2,
-            Self::Set => 3,
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(4)? {
             0 => Self::Text,
@@ -411,15 +265,6 @@ pub struct MergeOp {
 }
 
 impl MergeOp {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.id);
-        out.str(&self.field);
-        Value::write(&self.seed, out);
-        out.bytes(&self.plan);
-        out.bytes(&self.group);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -441,13 +286,6 @@ pub struct MergeSeed {
 }
 
 impl MergeSeed {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.id);
-        out.str(&self.field);
-        out.bytes(&self.plan);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -655,42 +493,6 @@ pub struct WriteBatch {
 }
 
 impl WriteBatch {
-    pub fn encode(&self, out: &mut Writer) {
-        out.list(&self.doc_writes, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.deletes, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.merge_ops, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.merge_seeds, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.fresh_ids, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.data_only_ids, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.id_mappings, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.schedules, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.option(self.completes.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.cancels, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.file_deletes, &mut |out, v0| {
-            out.str(v0);
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             doc_writes: input.list(&mut |input| DocWrite::decode(input))?,
@@ -715,11 +517,6 @@ pub struct JobCompletion {
 }
 
 impl JobCompletion {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.job_id);
-        out.i64(self.now_ms);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             job_id: input.str()?,
@@ -736,14 +533,6 @@ pub enum Source {
 }
 
 impl Source {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Local => 0,
-            Self::Remote => 1,
-            Self::Device => 2,
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(3)? {
             0 => Self::Local,
@@ -781,35 +570,6 @@ pub struct CommitOptions {
 }
 
 impl CommitOptions {
-    pub fn encode(&self, out: &mut Writer) {
-        out.bool(self.commit_ts);
-        out.bool(self.include_changes);
-        out.option(self.source.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.option(self.mutation_id.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.mutation_name.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.mutation_args.as_ref(), &mut |out, v0| {
-            Value::write(v0, out);
-        });
-        out.option(self.mutation_result.as_ref(), &mut |out, v0| {
-            Value::write(v0, out);
-        });
-        out.bool(self.mutation_is_fresh);
-        out.bool(self.mutation_result_commit_ts);
-        out.option(self.push_envelope.as_ref(), &mut |out, v0| {
-            out.bytes(v0);
-        });
-        out.option(self.push_envelope_now_ms.as_ref(), &mut |out, v0| {
-            out.i64(*v0);
-        });
-        out.bool(self.push_after_images_commit_ts);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             commit_ts: input.bool()?,
@@ -842,13 +602,6 @@ impl ChangeOp {
         });
     }
 
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Write,
-            _ => Self::Delete,
-        })
-    }
-
     /// The value's declared spelling.
     #[must_use]
     pub fn text(self) -> &'static str {
@@ -876,15 +629,6 @@ impl RowChange {
             Value::write(v0, out);
         });
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            op: ChangeOp::decode(input)?,
-            table: input.str()?,
-            id: input.str()?,
-            row: input.option(&mut |input| Value::read(input))?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -910,16 +654,6 @@ impl CommitResult {
             out.i64(*v0);
         });
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            changed_tables: input.list(&mut |input| input.str())?,
-            changes: input.list(&mut |input| RowChange::decode(input))?,
-            commit_seq: input.i64()?,
-            maintenance: input.u32()?,
-            commit_ts: input.option(&mut |input| input.i64())?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -943,15 +677,6 @@ impl Page {
             out.i64(*v0);
         });
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            shape: input.list(&mut |input| input.str())?,
-            rows: input.bytes()?,
-            cursor: input.option(&mut |input| input.str())?,
-            versions: input.map(&mut |input| input.i64())?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -966,13 +691,6 @@ impl Row {
             out.str(v0);
         });
         out.bytes(&self.row);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            shape: input.list(&mut |input| input.str())?,
-            row: input.bytes()?,
-        })
     }
 }
 
@@ -999,16 +717,6 @@ impl SearchRanked {
         out.bool(self.capped);
         self.page.encode(out);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            ids: input.list(&mut |input| input.str())?,
-            scores: input.list(&mut |input| input.f64())?,
-            times: input.list(&mut |input| input.f64())?,
-            capped: input.bool()?,
-            page: Page::decode(input)?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1028,30 +736,6 @@ pub enum DocReadRequest {
 }
 
 impl DocReadRequest {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Doc { table, id, merge } => {
-                out.u64(0);
-                out.str(table);
-                out.str(id);
-                out.option(merge.as_ref(), &mut |out, v0| {
-                    out.list(v0, &mut |out, v1| {
-                        out.str(v1);
-                    });
-                });
-            }
-            Self::Page { spec } => {
-                out.u64(1);
-                spec.encode(out);
-            }
-            Self::Version { table, id } => {
-                out.u64(2);
-                out.str(table);
-                out.str(id);
-            }
-        }
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(3)? {
             0 => Self::Doc {
@@ -1103,23 +787,6 @@ impl DocReadAnswer {
             }
         }
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(4)? {
-            0 => Self::Doc {
-                doc: input.option(&mut |input| Row::decode(input))?,
-            },
-            1 => Self::Page {
-                page: Page::decode(input)?,
-            },
-            2 => Self::Version {
-                version: input.option(&mut |input| input.i64())?,
-            },
-            _ => Self::Error {
-                error: input.str()?,
-            },
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1129,13 +796,6 @@ pub struct ColumnDef {
 }
 
 impl ColumnDef {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.name);
-        out.option(self.field.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             name: input.str()?,
@@ -1152,18 +812,6 @@ pub struct IndexDef {
 }
 
 impl IndexDef {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.name);
-        out.list(&self.fields, &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.columns.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                out.str(v1);
-            });
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             name: input.str()?,
@@ -1180,13 +828,6 @@ pub enum Placement {
 }
 
 impl Placement {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Replicated => 0,
-            Self::Device => 1,
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
             0 => Self::Replicated,
@@ -1229,52 +870,6 @@ pub enum MergeFieldDef {
 }
 
 impl MergeFieldDef {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Text {
-                field,
-                optional,
-                shape,
-            } => {
-                out.u64(0);
-                out.str(field);
-                out.bool(*optional);
-                out.option(shape.as_ref(), &mut |out, v0| {
-                    Value::write(v0, out);
-                });
-            }
-            Self::Count { field, optional } => {
-                out.u64(1);
-                out.str(field);
-                out.bool(*optional);
-            }
-            Self::Doc {
-                field,
-                optional,
-                projection,
-                shape,
-            } => {
-                out.u64(2);
-                out.str(field);
-                out.bool(*optional);
-                Value::write(projection, out);
-                out.option(shape.as_ref(), &mut |out, v0| {
-                    Value::write(v0, out);
-                });
-            }
-            Self::Set {
-                field,
-                optional,
-                member,
-            } => {
-                out.u64(3);
-                out.str(field);
-                out.bool(*optional);
-                Value::write(member, out);
-            }
-        }
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(4)? {
             0 => Self::Text {
@@ -1313,30 +908,6 @@ pub struct TableDef {
 }
 
 impl TableDef {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.name);
-        self.placement.encode(out);
-        out.list(&self.columns, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.option(self.merge_fields.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-        out.option(self.document.as_ref(), &mut |out, v0| {
-            Value::write(v0, out);
-        });
-        out.list(&self.indexes, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.option(self.search_indexes.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                out.str(v1);
-            });
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             name: input.str()?,
@@ -1358,13 +929,6 @@ pub struct Schema {
 }
 
 impl Schema {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.hash);
-        out.list(&self.tables, &mut |out, v0| {
-            v0.encode(out);
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             hash: input.str()?,
@@ -1386,13 +950,6 @@ impl IdentityState {
             Value::write(v0, out);
         });
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            identity_key: input.str()?,
-            identity: input.option(&mut |input| Value::read(input))?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1409,14 +966,6 @@ impl RemoteIdentity {
         });
         out.str(&self.identity_key);
         out.str(&self.contract_id);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            identity: input.option(&mut |input| Value::read(input))?,
-            identity_key: input.str()?,
-            contract_id: input.str()?,
-        })
     }
 }
 
@@ -1443,17 +992,6 @@ impl MigrationCandidate {
         out.bool(self.required);
         out.bool(self.resumed);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            active_generation: input.i64()?,
-            candidate_generation: input.i64()?,
-            cleanup_generation: input.option(&mut |input| input.i64())?,
-            deleted_generations: input.list(&mut |input| input.i64())?,
-            required: input.bool()?,
-            resumed: input.bool()?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1466,13 +1004,6 @@ impl MigrationStep {
     pub fn encode(&self, out: &mut Writer) {
         out.bool(self.done);
         out.i64(self.records);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            done: input.bool()?,
-            records: input.i64()?,
-        })
     }
 }
 
@@ -1488,16 +1019,6 @@ pub struct DispositionWrite {
 }
 
 impl DispositionWrite {
-    pub fn encode(&self, out: &mut Writer) {
-        out.i64(self.generation);
-        out.str(&self.identity_key);
-        out.i64(self.kind);
-        out.bytes(&self.record_key);
-        out.str(&self.migration_id);
-        out.str(&self.reason);
-        out.bool(self.discard);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             generation: input.i64()?,
@@ -1553,17 +1074,6 @@ impl OriginRecord {
         out.bytes(&self.payload);
         out.bytes(&self.payload_hash);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            identity_key: input.str()?,
-            kind: input.i64()?,
-            record_key: input.bytes()?,
-            flags: input.i64()?,
-            payload: input.bytes()?,
-            payload_hash: input.bytes()?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1581,13 +1091,6 @@ impl OriginPage {
             v0.encode(out);
         });
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            records: input.list(&mut |input| OriginRecord::decode(input))?,
-            cursor: input.option(&mut |input| OriginCursor::decode(input))?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1597,11 +1100,6 @@ pub struct QueueThreshold {
 }
 
 impl QueueThreshold {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.identity_key);
-        out.i64(self.commit_seq);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             identity_key: input.str()?,
@@ -1618,16 +1116,6 @@ pub struct QueuePolicy {
 }
 
 impl QueuePolicy {
-    pub fn encode(&self, out: &mut Writer) {
-        out.bool(self.collect_complete);
-        out.option(self.cursor.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.thresholds, &mut |out, v0| {
-            v0.encode(out);
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             collect_complete: input.bool()?,
@@ -1652,14 +1140,6 @@ impl QueuePolicyState {
             v0.encode(out);
         });
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            done: input.bool()?,
-            state: input.str()?,
-            cursor: input.option(&mut |input| OriginCursor::decode(input))?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1670,12 +1150,6 @@ pub struct MutationCall {
 }
 
 impl MutationCall {
-    pub fn encode(&self, out: &mut Writer) {
-        Value::write(&self.args, out);
-        out.str(&self.mutation_id);
-        out.str(&self.name);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             args: Value::read(input)?,
@@ -1701,15 +1175,6 @@ impl MutationStatus {
             Self::Failed => 2,
             Self::Rejected => 3,
         });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(4)? {
-            0 => Self::Accepted,
-            1 => Self::Committed,
-            2 => Self::Failed,
-            _ => Self::Rejected,
-        })
     }
 
     /// The value's declared spelling.
@@ -1747,16 +1212,6 @@ impl MutationRecord {
         });
         self.status.encode(out);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            commit_seq: input.option(&mut |input| input.i64())?,
-            error: input.option(&mut |input| input.str())?,
-            mutation_id: input.str()?,
-            result: input.option(&mut |input| Value::read(input))?,
-            status: MutationStatus::decode(input)?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1769,12 +1224,6 @@ impl Manifest {
         out.option(self.accepted_cursor.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            accepted_cursor: input.option(&mut |input| input.str())?,
-        })
     }
 }
 
@@ -1856,11 +1305,6 @@ pub struct MergeRef {
 }
 
 impl MergeRef {
-    pub fn encode(&self, out: &mut Writer) {
-        self.id.encode(out);
-        self.kind.encode(out);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             id: Token::decode(input)?,
@@ -1876,13 +1320,6 @@ pub struct MergePagination {
 }
 
 impl MergePagination {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.num_items);
-        out.option(self.cursor.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             num_items: input.u32()?,
@@ -1914,51 +1351,6 @@ pub enum MergeRead {
 }
 
 impl MergeRead {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::List {
-                kind,
-                r#ref,
-                pagination,
-            } => {
-                out.u64(0);
-                kind.encode(out);
-                out.option(r#ref.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                pagination.encode(out);
-            }
-            Self::TreeList {
-                r#ref,
-                parent_node_id,
-                pagination,
-            } => {
-                out.u64(1);
-                out.option(r#ref.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.option(parent_node_id.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                pagination.encode(out);
-            }
-            Self::Locate { r#ref, index } => {
-                out.u64(2);
-                out.option(r#ref.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.str(index);
-            }
-            Self::Carried { r#ref, index } => {
-                out.u64(3);
-                out.option(r#ref.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.str(index);
-            }
-        }
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(4)? {
             0 => Self::List {
@@ -2041,35 +1433,6 @@ impl MergeValue {
             }
         }
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(9)? {
-            0 => Self::Null,
-            1 => Self::Boolean {
-                value: input.bool()?,
-            },
-            2 => Self::String {
-                value: input.str()?,
-            },
-            3 => Self::Integer {
-                value: input.str()?,
-            },
-            4 => Self::Float { bits: input.str()? },
-            5 => Self::Bytes {
-                base64: input.str()?,
-            },
-            6 => Self::Container {
-                id: Token::decode(input)?,
-                kind: ContainerKind::decode(input)?,
-            },
-            7 => Self::Array {
-                items: input.list(&mut |input| MergeValue::decode(input))?,
-            },
-            _ => Self::Object {
-                entries: input.list(&mut |input| MergeEntry::decode(input))?,
-            },
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2082,13 +1445,6 @@ impl MergeEntry {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.key);
         self.value.encode(out);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            key: input.str()?,
-            value: MergeValue::decode(input)?,
-        })
     }
 }
 
@@ -2105,14 +1461,6 @@ impl MapEntry {
         self.operation_id.encode(out);
         self.value.encode(out);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            key: input.str()?,
-            operation_id: Token::decode(input)?,
-            value: MergeValue::decode(input)?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2127,14 +1475,6 @@ impl SequenceEntry {
         self.id.encode(out);
         self.position_id.encode(out);
         self.value.encode(out);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            id: Token::decode(input)?,
-            position_id: Token::decode(input)?,
-            value: MergeValue::decode(input)?,
-        })
     }
 }
 
@@ -2155,15 +1495,6 @@ impl TreeEntry {
         self.position_id.encode(out);
         self.value.encode(out);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            id: Token::decode(input)?,
-            parent_node_id: input.option(&mut |input| Token::decode(input))?,
-            position_id: Token::decode(input)?,
-            value: MergeValue::decode(input)?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2181,15 +1512,6 @@ impl ScalarId {
         self.operation_id.encode(out);
         out.u32(self.scalar_offset);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            bytes: input.bytes()?,
-            key: input.str()?,
-            operation_id: Token::decode(input)?,
-            scalar_offset: input.u32()?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2202,13 +1524,6 @@ impl TextScalar {
     pub fn encode(&self, out: &mut Writer) {
         self.id.encode(out);
         out.str(&self.value);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            id: ScalarId::decode(input)?,
-            value: input.str()?,
-        })
     }
 }
 
@@ -2297,35 +1612,6 @@ impl ReadAnswer {
             }
         }
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(6)? {
-            0 => Self::Map {
-                page: input.list(&mut |input| MapEntry::decode(input))?,
-                is_done: input.bool()?,
-                continue_cursor: input.str()?,
-            },
-            1 => Self::Sequence {
-                page: input.list(&mut |input| SequenceEntry::decode(input))?,
-                is_done: input.bool()?,
-                continue_cursor: input.str()?,
-            },
-            2 => Self::Tree {
-                page: input.list(&mut |input| TreeEntry::decode(input))?,
-                is_done: input.bool()?,
-                continue_cursor: input.str()?,
-            },
-            3 => Self::Scalar {
-                scalar: input.option(&mut |input| TextScalar::decode(input))?,
-            },
-            4 => Self::Keys {
-                keys: input.list(&mut |input| input.str())?,
-            },
-            _ => Self::Error {
-                error: input.str()?,
-            },
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2337,13 +1623,6 @@ pub struct AuthorRequest {
 }
 
 impl AuthorRequest {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.row_id);
-        out.str(&self.field);
-        self.kind.encode(out);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -2365,13 +1644,6 @@ impl FieldWriter {
         out.bytes(&self.group);
         out.bytes(&self.lineage);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            group: input.bytes()?,
-            lineage: input.bytes()?,
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2381,13 +1653,6 @@ pub enum MaintenanceWake {
 }
 
 impl MaintenanceWake {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Commit => 0,
-            Self::Idle => 1,
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
             0 => Self::Commit,
@@ -2418,14 +1683,6 @@ impl MaintenanceStep {
         out.u32(self.remaining);
         out.u32(self.next);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            frames: input.u32()?,
-            remaining: input.u32()?,
-            next: input.u32()?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2441,14 +1698,6 @@ impl ResultRow {
         out.str(&self.table);
         out.str(&self.row_id);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            path: input.str()?,
-            table: input.str()?,
-            row_id: input.str()?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2461,13 +1710,6 @@ impl ResultMember {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.table);
         out.str(&self.row_id);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            row_id: input.str()?,
-        })
     }
 }
 
@@ -2491,16 +1733,6 @@ impl ResultEntry {
             v0.encode(out);
         });
         out.str(&self.skeleton_hash);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            key: input.str()?,
-            skeleton: Value::read(input)?,
-            rows: input.list(&mut |input| ResultRow::decode(input))?,
-            members: input.list(&mut |input| ResultMember::decode(input))?,
-            skeleton_hash: input.str()?,
-        })
     }
 }
 
@@ -2550,11 +1782,6 @@ pub struct FileStore {
 }
 
 impl FileStore {
-    pub fn encode(&self, out: &mut Writer) {
-        out.bytes(&self.bytes);
-        self.metadata.encode(out);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             bytes: input.bytes()?,
@@ -2575,13 +1802,6 @@ impl UploadState {
             Self::Pending => 0,
             Self::Claimed => 1,
         });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Pending,
-            _ => Self::Claimed,
-        })
     }
 
     /// The value's declared spelling.
@@ -2617,18 +1837,6 @@ impl PendingUpload {
         out.i64(self.created_time);
         out.i64(self.updated_time);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            local_storage_id: input.str()?,
-            sha256: input.str()?,
-            size: input.i64()?,
-            content_type: input.option(&mut |input| input.str())?,
-            state: UploadState::decode(input)?,
-            created_time: input.i64()?,
-            updated_time: input.i64()?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2644,23 +1852,6 @@ pub struct RemoteOptions {
 }
 
 impl RemoteOptions {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.url);
-        out.option(self.convex_client_header.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.str(&self.schema_hash);
-        out.str(&self.module_graph_hash);
-        out.str(&self.contract_id);
-        out.option(self.receive_timeout_ms.as_ref(), &mut |out, v0| {
-            out.u32(*v0);
-        });
-        out.option(self.operation_timeout_ms.as_ref(), &mut |out, v0| {
-            out.u32(*v0);
-        });
-        out.bool(self.auth);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             url: input.str()?,
@@ -2688,14 +1879,6 @@ impl Reroot {
         out.str(&self.id);
         out.str(&self.rev_id);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            id: input.str()?,
-            rev_id: input.str()?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2713,14 +1896,6 @@ impl ChangedRow {
             out.str(v0);
         });
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            id: input.str()?,
-            fields: input.list(&mut |input| input.str())?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2730,11 +1905,6 @@ pub struct Cursor {
 }
 
 impl Cursor {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.path);
-        Value::write(&self.boundary, out);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             path: input.str()?,
@@ -2753,18 +1923,6 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.r#fn);
-        Value::write(&self.args, out);
-        out.str(&self.result_cache_key);
-        out.option(self.cursor.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.option(self.end.as_ref(), &mut |out, v0| {
-            Value::write(v0, out);
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             r#fn: input.str()?,
@@ -2783,15 +1941,6 @@ pub struct Scope {
 }
 
 impl Scope {
-    pub fn encode(&self, out: &mut Writer) {
-        out.list(&self.hold, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.release, &mut |out, v0| {
-            v0.encode(out);
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             hold: input.list(&mut |input| Subscription::decode(input))?,
@@ -2813,13 +1962,6 @@ impl QueryRefusal {
             out.str(v0);
         });
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            result_cache_key: input.str()?,
-            message: input.option(&mut |input| input.str())?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2835,13 +1977,6 @@ impl Cause {
         });
         out.str(&self.message);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            code: input.option(&mut |input| input.str())?,
-            message: input.str()?,
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2856,13 +1991,6 @@ impl Outcome {
             Self::Applied => 0,
             Self::Rejected => 1,
         });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Applied,
-            _ => Self::Rejected,
-        })
     }
 
     /// The value's declared spelling.
@@ -2906,19 +2034,6 @@ impl Settlement {
         });
         out.f64(self.hosted_ms);
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            mutation_id: input.str()?,
-            function_name: input.str()?,
-            outcome: Outcome::decode(input)?,
-            code: input.option(&mut |input| input.str())?,
-            refusal: input.option(&mut |input| input.str())?,
-            cause: input.option(&mut |input| Cause::decode(input))?,
-            retained_revisions: input.list(&mut |input| Reroot::decode(input))?,
-            hosted_ms: input.f64()?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2939,17 +2054,6 @@ impl Pending {
         out.u32(self.scope);
         out.u32(self.settlements);
         out.u32(self.uploads);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            inflight: input.u32()?,
-            mutations: input.u32()?,
-            refused: input.u32()?,
-            scope: input.u32()?,
-            settlements: input.u32()?,
-            uploads: input.u32()?,
-        })
     }
 }
 
@@ -3044,44 +2148,6 @@ impl Tick {
             v0.encode(out);
         });
     }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            connected: input.option(&mut |input| input.bool())?,
-            changed_rows: input.list(&mut |input| ChangedRow::decode(input))?,
-            rows_applied: input.u32()?,
-            pull_attempted: input.u32()?,
-            pull_changes_applied: input.u32()?,
-            pull_snapshots: input.u32()?,
-            pull_diagnostics: input.u32()?,
-            push_accepted: input.u32()?,
-            push_attempted: input.u32()?,
-            push_rebases: input.u32()?,
-            push_failed: input.u32()?,
-            pushed: input.u32()?,
-            received: input.u32()?,
-            reconnected: input.bool()?,
-            sent: input.u32()?,
-            retained_revisions: input.list(&mut |input| Reroot::decode(input))?,
-            settlements: input.list(&mut |input| Settlement::decode(input))?,
-            store_jobs: input.u32()?,
-            store_writes: input.u32()?,
-            store_wait_ms: input.f64()?,
-            turn_ms: input.f64()?,
-            push_hosted_ms_max: input.f64()?,
-            receive_ms: input.f64()?,
-            settle_ms: input.f64()?,
-            dispatch_ms: input.f64()?,
-            plan_ms: input.f64()?,
-            page_write_ms: input.f64()?,
-            hosted_wait_ms: input.f64()?,
-            pull_error: input.option(&mut |input| input.str())?,
-            push_error: input.option(&mut |input| input.str())?,
-            changed_results: input.list(&mut |input| input.str())?,
-            refusals: input.list(&mut |input| QueryRefusal::decode(input))?,
-            pending: input.option(&mut |input| Pending::decode(input))?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3096,13 +2162,6 @@ impl HostRequest {
             out.u32(*v0);
         });
         out.bytes(&self.call);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            id: input.option(&mut |input| input.u32())?,
-            call: input.bytes()?,
-        })
     }
 }
 
@@ -3126,17 +2185,6 @@ impl Upload {
         out.str(&self.sha256);
         out.i64(self.size);
         out.str(&self.upload_url);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            bytes: input.bytes()?,
-            content_type: input.option(&mut |input| input.str())?,
-            local_storage_id: input.str()?,
-            sha256: input.str()?,
-            size: input.i64()?,
-            upload_url: input.str()?,
-        })
     }
 }
 

@@ -49,6 +49,8 @@ class Declaration:
             "push": ("crates/storage/src/types/push.rs", "packages/embedded/src/storage/push.ts"),
         },
     )
+    # The records the artifact writes as well as reads; a plan only ever arrives from the package.
+    WRITTEN: ClassVar[frozenset[str]] = frozenset({"push"})
 
     data: Json
 

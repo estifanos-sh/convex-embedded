@@ -6,8 +6,6 @@ from typing import TYPE_CHECKING, ClassVar
 from tool.contract.binding import Binding
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from tool.contract.expression import Expression
     from tool.contract.operation import Operation
     from tool.contract.shape import Fields, Shape
@@ -236,22 +234,6 @@ export class HostCalls {
                 )
         return (write if writes else "") + (read if reads else "")
 
-    def reached(self, roots: Iterable[Expression]) -> set[str]:
-        """Return the declared types `roots` name, and every type those name in turn."""
-        shapes = {shape.name: shape for shape in self.binding.shapes}
-        pending = list(roots)
-        found: set[str] = set()
-        while pending:
-            expression = pending.pop()
-            if expression.inner is not None:
-                pending.append(expression.wrapped)
-            elif expression.kind == "named" and expression.name not in found:
-                found.add(expression.name)
-                shape = shapes[expression.name]
-                pending.extend(e for _, e in shape.fields)
-                pending.extend(e for _, fields in shape.variants for _, e in fields)
-        return found
-
     def cases(self, shape: Shape) -> str:
         cases = []
         last = len(shape.variants) - 1
@@ -384,11 +366,11 @@ export class HostCalls {
         shapes, operations, host = self.binding.shapes, self.binding.operations, self.binding.host
         # The package writes what it sends (call arguments, host replies) and reads what it
         # receives (call replies, host arguments); nothing else crosses.
-        written = self.reached(
+        written = self.binding.reached(
             [e for op in operations for _, e in op.args]
             + [op.returns for op in host if op.returns is not None],
         )
-        read = self.reached(
+        read = self.binding.reached(
             [op.returns for op in operations if op.returns is not None]
             + [e for op in host for _, e in op.args],
         )
