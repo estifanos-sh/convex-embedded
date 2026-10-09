@@ -174,13 +174,6 @@ export class Writer {
     return width;
   }
 
-  json(value: unknown): void {
-    const text = JSON.stringify(value);
-    if (text === undefined)
-      throw new EmbeddedInvariantError("binding message: value has no JSON text");
-    this.str(text);
-  }
-
   /**
    * A Convex value in the one encoding `crates/value` reads: an absent value or field is left
    * out, every NaN is written as one, and an object's fields go in ascending UTF-8 order.

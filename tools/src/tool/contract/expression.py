@@ -12,7 +12,7 @@ class Expression:
     """
 
     SCALARS: ClassVar[frozenset[str]] = frozenset(
-        {"bool", "flag", "u32", "i64", "f64", "bigint", "str", "bytes", "json", "value"},
+        {"bool", "flag", "u32", "i64", "f64", "bigint", "str", "bytes", "value"},
     )
     NAME: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z][A-Za-z0-9]*")
     SUFFIXES: ClassVar[dict[str, str]] = {"[]": "list", "{}": "map", "?": "option"}

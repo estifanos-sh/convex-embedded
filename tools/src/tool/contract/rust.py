@@ -35,7 +35,6 @@ class Rust:
         "bigint": "i64",
         "f64": "f64",
         "str": "String",
-        "json": "String",
         "value": "Value",
         "bytes": "Vec<u8>",
     }
@@ -47,7 +46,6 @@ class Rust:
         "bigint": "out.i64(*{0})",
         "f64": "out.f64(*{0})",
         "str": "out.str({0})",
-        "json": "out.str({0})",
         "value": "Value::write({0}, out)",
         "bytes": "out.bytes({0})",
     }
@@ -59,7 +57,6 @@ class Rust:
         "bigint": "input.i64()",
         "f64": "input.f64()",
         "str": "input.str()",
-        "json": "input.str()",
         "value": "Value::read(input)",
         "bytes": "input.bytes()",
     }
@@ -71,7 +68,6 @@ class Rust:
         "bigint": "tc.draw(gs::integers::<i64>())",
         "f64": "tc.draw(gs::floats::<f64>())",
         "str": "tc.draw(gs::text().max_size(12))",
-        "json": "tc.draw(gs::text().max_size(12))",
         "value": "Value::draw(tc, 2)",
         "bytes": "tc.draw(gs::binary().max_size(12))",
     }

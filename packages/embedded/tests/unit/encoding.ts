@@ -156,6 +156,5 @@ test("a message only a broken binding writes is an invariant; a value no caller 
   const invalid = expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" });
   expect(() => new Reader(Uint8Array.of(0xff)).value()).toThrow(invariant);
   expect(() => new Writer().u32(-1)).toThrow(invariant);
-  expect(() => new Writer().json(undefined)).toThrow(invariant);
   expect(() => encode(Symbol("value"))).toThrow(invalid);
 });

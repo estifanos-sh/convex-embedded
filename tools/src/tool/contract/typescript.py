@@ -29,7 +29,6 @@ class TypeScript:
         "bigint": "bigint",
         "f64": "number",
         "str": "string",
-        "json": "string",
         "value": "ConvexValue",
         "bytes": "Uint8Array",
     }
@@ -41,7 +40,6 @@ class TypeScript:
         "bigint": "out.bigint({0});",
         "f64": "out.f64({0});",
         "str": "out.str({0});",
-        "json": "out.str({0});",
         "value": "out.value({0});",
         "bytes": "out.bytes({0});",
     }
@@ -53,7 +51,6 @@ class TypeScript:
         "bigint": "input.bigint()",
         "f64": "input.f64()",
         "str": "input.str()",
-        "json": "input.str()",
         "value": "input.value()",
         "bytes": "input.bytes()",
     }
@@ -65,7 +62,6 @@ class TypeScript:
         "bigint": "tc.draw(I64)",
         "f64": "tc.draw(gs.floats())",
         "str": "tc.draw(TEXT)",
-        "json": "tc.draw(TEXT)",
         "value": "drawValue(tc, 2)",
         "bytes": "Uint8Array.from(tc.draw(BYTES))",
     }

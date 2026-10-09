@@ -173,10 +173,6 @@ export class Reader {
     }
   }
 
-  json(): unknown {
-    return JSON.parse(this.str());
-  }
-
   list<T>(read: () => T): T[] {
     const count = this.count();
     const values: T[] = [];
