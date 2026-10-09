@@ -188,6 +188,7 @@ export class Coordinator {
       this.leased = this.hold(this.workerId, () => this.lease.promise);
       if (this.init.storageOwner !== false) void this.promote().catch((error) => this.fail(error));
       await this.leased;
+      this.post({ op: "leased" });
       this.seek();
       await this.ready.promise;
     } catch (error) {
@@ -198,7 +199,8 @@ export class Coordinator {
   handle(request: WorkerRequest): void {
     switch (request.op) {
       case "close":
-        if (this.closing) return this.post({ id: request.id, op: "result" });
+        // A teardown under way answers it with its own outcome: it reads the id and closes the
+        // worker in one task, so a close handled here is always one it has yet to answer.
         this.closeRequestId = request.id;
         void this.shutdown();
         return;
@@ -731,14 +733,17 @@ export class Coordinator {
     this.unlead();
     this.control?.close();
     this.inbox?.close();
-    this.lease.resolve();
+    // A page that asked to close ends this worker once it has the answer: the lease it watches
+    // for this worker's death must not drop before the answer reaches it.
     if (this.closeRequestId !== undefined) {
       this.post(
         closed === undefined
           ? { id: this.closeRequestId, op: "result" }
           : { error: serializeError(closed.error), id: this.closeRequestId, op: "result" },
       );
+      return;
     }
+    this.lease.resolve();
     this.global.close?.();
   }
 

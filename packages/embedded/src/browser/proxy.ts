@@ -40,11 +40,9 @@ import {
 import { record } from "../lib/record";
 import { Value } from "../runtime/value";
 import { browserStorageId, browserStoragePath } from "./storage";
-import { getTimerTime } from "../lib/time";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
-  initTimeoutMs?: number;
   remote?: ConvexEmbeddedRemoteOptions;
 }
 
@@ -82,6 +80,8 @@ interface Link {
   readonly released: PromiseWithResolvers<void>;
   ready: Promise<void>;
   readonly runnerId: string;
+  /** The worker's own lock, which it holds from its `leased` frame until it dies. */
+  readonly lock: string;
   readonly stop: () => void;
   readonly worker: EmbeddedWorker;
 }
@@ -90,16 +90,9 @@ interface PendingRequest {
   accepted: boolean;
   onAccepted: ((this: void, mutationId: string) => void) | undefined;
   reject(error: unknown): void;
-  /**
-   * When an init without progress ends its worker, by {@link getTimerTime}: the hang guard of a
-   * worker that never opens, which the one watchdog timer enforces. No other request has one: it
-   * settles by its answer or by its worker's end.
-   */
-  deadline: number | undefined;
   link: Link;
   request: WorkerRequest;
   resolve(value: unknown): void;
-  timeoutMs: number | undefined;
 }
 
 interface Subscriber {
@@ -132,8 +125,6 @@ type Frame = WorkerRequest extends infer R
     : never
   : never;
 
-const DEFAULT_INIT_TIMEOUT_MS = 15_000;
-const CLOSE_TIMEOUT_MS = 1_000;
 const OFFLINE_HINT_PROBE_MS = 5_000;
 const OFFLINE_HINT_RELEASE_MS = 60_000;
 
@@ -164,13 +155,8 @@ export class WorkerRunner implements EmbeddedRunner {
   private observed = false;
   private networkOnline: boolean | undefined;
   private memory = false;
-  private readonly initTimeoutMs: number;
   private readonly pending = new Map<number, PendingRequest>();
-  /**
-   * One timer for every pending request's deadline, armed for the earliest: a request settles
-   * without touching a timer, which a timer per request would cost on each call.
-   */
-  private watchdog: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  private closing: Promise<void> | undefined;
   private readonly watches = new Map<number, Watch>();
   /** The id of the watch each query is shared under, by name, arguments and auth. */
   private readonly shared = new Map<string, number>();
@@ -202,7 +188,6 @@ export class WorkerRunner implements EmbeddedRunner {
     try {
       this.started = WorkerRunner.source();
     } catch {}
-    this.initTimeoutMs = init.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
     const suspend = () => this.suspend();
     const resume = () => void this.resume();
     this.listeners.set("freeze", suspend);
@@ -467,16 +452,23 @@ export class WorkerRunner implements EmbeddedRunner {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.state === "closed") return;
+  /** Idempotent: every call answers what the one close did. */
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.state = "closed";
     for (const [type, listener] of this.listeners)
       this.global.removeEventListener?.(type, listener);
     this.undamp();
-    await this.end();
+    this.closing = this.end();
+    return this.closing;
   }
 
-  /** Ends the current generation: its watches, and the worker that holds the store. */
+  /**
+   * Ends the current generation: its watches, and the worker that holds the store. It waits for
+   * the worker's close answer, which comes once the leader's store has run its shutdown
+   * checkpoint, or for the worker's end (its `error` or `messageerror`, a terminal frame, or its
+   * lock released by its death), and rejects with the failure either one names.
+   */
   private async end(): Promise<void> {
     for (const watch of this.watches.values()) watch.stopped = true;
     this.watches.clear();
@@ -485,31 +477,38 @@ export class WorkerRunner implements EmbeddedRunner {
     this.started = undefined;
     const link = this.link;
     if (!link) return;
-    let graceful = false;
+    // The worker learns its runtime from the init frame, which the close must follow.
+    const posted = await link.posted.promise.then(
+      () => true,
+      () => false,
+    );
+    if (!posted) return;
     try {
-      await this.request(link, { op: "close" }, { timeoutMs: CLOSE_TIMEOUT_MS });
-      graceful = true;
-    } catch {
-    } finally {
-      this.link = undefined;
-      this.dispose(link, new EmbeddedClosedError(), { terminate: !graceful });
+      await this.request(link, { op: "close" }, {});
+    } catch (error) {
+      if (this.link === link) {
+        this.link = undefined;
+        this.dispose(link, asError(error));
+      }
+      throw error;
     }
+    if (this.link !== link) return;
+    this.link = undefined;
+    this.dispose(link, new EmbeddedClosedError());
   }
 
   [Symbol.asyncDispose](): Promise<void> {
     return this.close();
   }
 
-  /** Ends the current generation at once, without a closing handshake. */
-  terminate(
-    error: Error = new EmbeddedError(
-      "EMBEDDED_RUNTIME",
-      "ConvexEmbeddedClient worker was terminated during page teardown.",
-    ),
-  ): void {
+  /**
+   * Ends the current generation at once, without a closing handshake: a frozen or hidden page,
+   * or a generation that already failed.
+   */
+  private terminate(error: Error): void {
     const link = this.link;
     this.link = undefined;
-    if (link) this.dispose(link, error, { terminate: true });
+    if (link) this.dispose(link, error);
   }
 
   private spawn(): Link {
@@ -519,6 +518,7 @@ export class WorkerRunner implements EmbeddedRunner {
     const worker = this.started ?? WorkerRunner.source();
     this.started = undefined;
     const runnerId = randomId("runner");
+    const lock = workerName(runtimeScope(identity), runnerId);
     const onMessage = (event: { data: WorkerResponse }) => {
       if (this.link === link) this.receive(link, event.data);
     };
@@ -533,6 +533,7 @@ export class WorkerRunner implements EmbeddedRunner {
     worker.addEventListener("messageerror", onError);
     const link: Link = {
       claim: Promise.withResolvers<boolean>(),
+      lock,
       owner: false,
       posted: Promise.withResolvers<void>(),
       queued: new AbortController(),
@@ -571,30 +572,13 @@ export class WorkerRunner implements EmbeddedRunner {
           storageOwner,
           ...(compiling === undefined ? {} : { compiling: true }),
         },
-        { timeoutMs: this.initTimeoutMs },
+        {},
       );
       link.posted.resolve();
       if (compiling !== undefined) void compiling.then((program) => this.hand(link, program));
       const localConfigured = await answered;
       this.local.configured = localConfigured === true;
       if (this.observed) this.observe(link);
-      // The worker holds its own lock from before it answers init until it dies; a worker the
-      // browser kills answers nothing, so its death reaches the page only through that lock.
-      void this.global.navigator?.locks
-        ?.request(
-          workerName(runtimeScope(identity), runnerId),
-          { signal: link.queued.signal },
-          () => {
-            if (this.link !== link || this.state === "closed") return;
-            const error = new EmbeddedError(
-              "EMBEDDED_RUNTIME",
-              "ConvexEmbeddedClient worker died.",
-            );
-            this.connection.write(failed(error));
-            this.fail(link, error);
-          },
-        )
-        .catch(() => undefined);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
     this.claim(link, identity);
@@ -704,6 +688,21 @@ export class WorkerRunner implements EmbeddedRunner {
     await promoted;
   }
 
+  /**
+   * Watches the worker's own lock, which it holds from its `leased` frame until it dies: a worker
+   * the browser kills answers nothing, so its death reaches the page only through that lock.
+   */
+  private leased(link: Link): void {
+    void this.global.navigator?.locks
+      ?.request(link.lock, { signal: link.queued.signal }, () => {
+        if (this.link !== link) return;
+        const error = new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient worker died.");
+        this.connection.write(failed(error));
+        this.fail(link, error);
+      })
+      .catch(() => undefined);
+  }
+
   private observe(link: Link): void {
     void link.ready
       .then(() => this.send(link, { op: "observe", spans: this.observed }))
@@ -764,7 +763,6 @@ export class WorkerRunner implements EmbeddedRunner {
     frame: Frame,
     options: {
       onAccepted?(this: void, mutationId: string): void;
-      timeoutMs?: number;
     },
   ): Promise<unknown> {
     if (link.ended) return Promise.reject(link.ended);
@@ -772,16 +770,13 @@ export class WorkerRunner implements EmbeddedRunner {
       const request: WorkerRequest = { ...frame, id: this.nextId++, runnerId: link.runnerId };
       const pending: PendingRequest = {
         accepted: false,
-        deadline: undefined,
         link,
         onAccepted: options.onAccepted,
         reject,
         request,
         resolve,
-        timeoutMs: options.timeoutMs,
       };
       this.pending.set(request.id, pending);
-      if (options.timeoutMs !== undefined) this.expireAfter(pending, options.timeoutMs);
       try {
         link.worker.postMessage(request);
       } catch (error) {
@@ -789,51 +784,6 @@ export class WorkerRunner implements EmbeddedRunner {
         reject(error);
       }
     });
-  }
-
-  private expireAfter(pending: PendingRequest, delayMs: number): void {
-    const deadline = getTimerTime() + delayMs;
-    pending.deadline = deadline;
-    if (this.watchdog !== undefined && this.watchdog.at <= deadline) return;
-    if (this.watchdog !== undefined) clearTimeout(this.watchdog.timer);
-    this.watchdog = { at: deadline, timer: setTimeout(() => this.sweep(), delayMs) };
-  }
-
-  /** Expires every request past its deadline, then arms the watchdog for the earliest left. */
-  private sweep(): void {
-    this.watchdog = undefined;
-    const now = getTimerTime();
-    let next: PendingRequest | undefined;
-    for (const pending of this.pending.values()) {
-      if (pending.deadline === undefined) continue;
-      if (pending.deadline <= now) {
-        pending.deadline = undefined;
-        this.expire(pending);
-      } else if (next === undefined || pending.deadline < (next.deadline ?? Infinity)) {
-        next = pending;
-      }
-    }
-    if (next?.deadline !== undefined && this.pending.has(next.request.id)) {
-      this.expireAfter(next, next.deadline - now);
-    }
-  }
-
-  /** An init that made no progress for its interval ends its worker: the one hang guard. */
-  private expire(pending: PendingRequest): void {
-    this.fail(
-      pending.link,
-      new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        `ConvexEmbeddedClient worker request "init" timed out after ${pending.timeoutMs}ms without progress. Worker was terminated.`,
-      ),
-    );
-  }
-
-  private writeInitProgress(): void {
-    for (const pending of this.pending.values()) {
-      if (pending.request.op !== "init" || pending.timeoutMs === undefined) continue;
-      this.expireAfter(pending, pending.timeoutMs);
-    }
   }
 
   private current(): Link {
@@ -865,25 +815,21 @@ export class WorkerRunner implements EmbeddedRunner {
     this.shared.clear();
   }
 
-  private dispose(link: Link, error: Error, options: { terminate: boolean }): void {
+  private dispose(link: Link, error: Error): void {
     link.ended = error;
     link.stop();
     link.claim.reject(error);
     link.posted.reject(error);
     link.queued.abort();
     link.released.resolve();
-    if (options.terminate) {
-      link.worker.close?.();
-      link.worker.terminate?.();
-    }
+    link.worker.close?.();
+    link.worker.terminate?.();
     for (const pending of this.pending.values()) {
       pending.reject(
         mutation(pending.request) && pending.accepted ? new IndeterminateMutationError() : error,
       );
     }
     this.pending.clear();
-    if (this.watchdog !== undefined) clearTimeout(this.watchdog.timer);
-    this.watchdog = undefined;
   }
 
   private receive(link: Link, message: WorkerResponse): void {
@@ -911,8 +857,6 @@ export class WorkerRunner implements EmbeddedRunner {
         return this.trace.publish(message.span);
       case "connection": {
         const local = message.frame.local;
-        // A local `starting` frame is the worker's open progress: the init watchdog re-arms on it.
-        if (local?.status === "starting") this.writeInitProgress();
         if (local?.status === "ready" && !local.durable) this.memory = true;
         this.connection.write(message.frame);
         const replication = message.frame.replication;
@@ -929,6 +873,8 @@ export class WorkerRunner implements EmbeddedRunner {
       }
       case "auth":
         return this.answerAuth(link, message);
+      case "leased":
+        return this.leased(link);
       case "terminal":
         return this.fail(link, deserializeError(message.error));
     }

@@ -128,6 +128,8 @@ export type WorkerResponse =
   /** `rejected`: whether any settlement in the tick was refused; a field handle refreshes on it. */
   /** `provider`: the token provider the session is bound to, once its first token bound it. */
   | { authRequestId: number; forceRefreshToken: boolean; op: "auth"; provider?: number }
+  /** The worker holds its own lock from now until it dies; the page watches it for that death. */
+  | { op: "leased" }
   | { error: SerializedError; op: "terminal" };
 
 export interface SerializedError {
