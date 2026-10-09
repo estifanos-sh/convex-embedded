@@ -53,6 +53,16 @@ export class Change {
     for (const row of batch.deletes) {
       change.row(row.table, row.id, undefined);
     }
+    change.add(Change.effects(batch));
+    return change;
+  }
+
+  /** The system tables a batch's effects beside its rows change, as the store reports them. */
+  static effects(batch: WriteBatch): Change {
+    const change = new Change();
+    if (batch.schedules?.length || batch.cancels?.length || batch.completes !== undefined)
+      change.tables.add("_scheduled_jobs");
+    if (batch.idMappings?.length) change.tables.add("_id_mappings");
     return change;
   }
 

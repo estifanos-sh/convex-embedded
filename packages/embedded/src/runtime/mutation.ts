@@ -451,6 +451,7 @@ export class Mutations {
       }
       if (options.job !== undefined)
         batchInfo.batch.completes = { jobId: options.job, nowMs: core.now() };
+      batchInfo.change?.add(Change.effects(batchInfo.batch));
       const commit = await core.trace.commit(
         {
           writes: batchInfo.batch.docWrites.length + (batchInfo.batch.idMappings?.length ?? 0),

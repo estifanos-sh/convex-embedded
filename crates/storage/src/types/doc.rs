@@ -318,18 +318,14 @@ pub struct WriteBatch {
 }
 
 impl WriteBatch {
-    /// The tables this batch touches, each once, in first-touch order; a file delete touches
-    /// every table a file read watches.
+    /// The tables this batch touches, each once, in first-touch order: its rows' tables, then
+    /// the system tables its effects write.
     pub(crate) fn tables(&self) -> Vec<String> {
-        let files: &[&str] = if self.file_deletes.is_empty() {
-            &[]
-        } else {
-            &STORAGE_TABLES
-        };
-        if files.is_empty() && self.deletes.is_empty() && self.doc_writes.len() == 1 {
+        let effects = self.effects();
+        if effects.is_empty() && self.deletes.is_empty() && self.doc_writes.len() == 1 {
             return vec![self.doc_writes[0].table.clone()];
         }
-        if files.is_empty() && self.doc_writes.is_empty() && self.deletes.len() == 1 {
+        if effects.is_empty() && self.doc_writes.is_empty() && self.deletes.len() == 1 {
             return vec![self.deletes[0].table.clone()];
         }
         let mut seen = FxHashSet::default();
@@ -339,11 +335,27 @@ impl WriteBatch {
             .iter()
             .map(|doc_write| doc_write.table.as_str())
             .chain(self.deletes.iter().map(|delete| delete.table.as_str()))
-            .chain(files.iter().copied())
+            .chain(effects)
         {
             if seen.insert(table) {
                 tables.push(table.to_owned());
             }
+        }
+        tables
+    }
+
+    /// The system tables the batch's effects write: its scheduled jobs, its id mappings, and
+    /// every table a file read watches when it deletes a file.
+    fn effects(&self) -> Vec<&'static str> {
+        let mut tables = Vec::new();
+        if !self.file_deletes.is_empty() {
+            tables.extend(STORAGE_TABLES);
+        }
+        if !self.schedules.is_empty() || !self.cancels.is_empty() || self.completes.is_some() {
+            tables.push("_scheduled_jobs");
+        }
+        if !self.id_mappings.is_empty() {
+            tables.push("_id_mappings");
         }
         tables
     }
