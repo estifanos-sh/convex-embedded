@@ -11,6 +11,7 @@ import {
 import { concat, hex } from "../../merge/identity.js";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Unanswerable } from "./history.js";
+import { groupAt } from "../../merge/identity.js";
 
 type Field = Doc<"fields">;
 
@@ -121,7 +122,7 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
 
   /** The downset of the group `leaf` names: the context its row stands on, and the group itself. */
   async #base(leaf: ContextLeaf): Promise<ClockTrie | undefined> {
-    const id = `${hex(leaf.actor)}:${leaf.counter}`;
+    const id = groupAt(hex(leaf.actor), leaf.counter);
     const group = await this.#ctx.db
       .query("groups")
       .withIndex("by_fieldid_and_groupid", (q) =>

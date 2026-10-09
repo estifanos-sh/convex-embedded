@@ -1,7 +1,14 @@
 import { Reference } from "../../lib/reference";
 import { Clock, ClockTrie, type Context, Paths } from "../../merge/clock";
 import type { Frame } from "../../merge/frame";
-import { hex, identityKeyOf, lineageKey, provisionalKey, unhex } from "../../merge/identity";
+import {
+  groupAt,
+  hex,
+  identityKeyOf,
+  lineageKey,
+  provisionalKey,
+  unhex,
+} from "../../merge/identity";
 import { bytesHash } from "../../lib/hash";
 import { Blobs } from "../blob";
 import type { internal } from "../_generated/api";
@@ -322,7 +329,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       const group = await this.ctx.db
         .query("groups")
         .withIndex("by_fieldid_and_groupid", (q) =>
-          q.eq("fieldId", field._id).eq("groupId", `${hex(leaf.actor)}:${leaf.counter}`),
+          q.eq("fieldId", field._id).eq("groupId", groupAt(hex(leaf.actor), leaf.counter)),
         )
         .unique();
       const root = group?.root;

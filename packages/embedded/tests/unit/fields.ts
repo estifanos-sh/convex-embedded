@@ -668,7 +668,7 @@ describe("merge verification engine", () => {
     expect(engines.created).toEqual([]);
     expect(store.table("groups")).toEqual([
       expect.objectContaining({
-        groupId: "00000000000000000000000000000042:0",
+        groupId: "000000000000000000000000000000420000000000000000",
         effectId: "effect:1",
         height: 1n,
       }),
@@ -842,8 +842,8 @@ describe("merge verification engine", () => {
       },
     });
     expect(store.table("groups").map((row) => [row.groupId, row.height])).toEqual([
-      ["00000000000000000000000000000042:0", 1n],
-      ["00000000000000000000000000000043:0", 2n],
+      ["000000000000000000000000000000420000000000000000", 1n],
+      ["000000000000000000000000000000430000000000000000", 2n],
     ]);
     const page = await fn.invoke(causalRead, ctx, {
       table: "documents",

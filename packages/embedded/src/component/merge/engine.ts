@@ -182,16 +182,11 @@ const INERT_ORDER: readonly InertReason[] = [
   "invalidTextMarkRange",
 ];
 
-/** `actor:counter:ordinal` in identity-byte order, then the reason in the device's order. */
+/** By operation id, in identity-byte order, then the reason in the device's order. */
 const compareInert = (left: Inert | undefined, right: Inert): number => {
   if (left === undefined) return -1;
-  const [la = "", lc = "0", lo = "0"] = left.operationId.split(":");
-  const [ra = "", rc = "0", ro = "0"] = right.operationId.split(":");
-  if (la !== ra) return la < ra ? -1 : 1;
-  const counter = BigInt(lc) - BigInt(rc);
-  if (counter !== 0n) return counter < 0n ? -1 : 1;
-  const ordinal = Number(lo) - Number(ro);
-  if (ordinal !== 0) return ordinal;
+  const id = compareText(left.operationId, right.operationId);
+  if (id !== 0) return id;
   return INERT_ORDER.indexOf(left.reason) - INERT_ORDER.indexOf(right.reason);
 };
 

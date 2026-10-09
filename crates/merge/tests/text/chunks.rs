@@ -79,7 +79,7 @@ fn deliver(
     )
     .expect("group");
     engine.deliver(&group);
-    merge::raw_position(&format!("{}:0", group.id)).expect("position")
+    *merge::OperationId::of(group.id, 0).as_bytes()
 }
 
 fn scalar(insert: &[u8; 26], offset: usize) -> [u8; 28] {

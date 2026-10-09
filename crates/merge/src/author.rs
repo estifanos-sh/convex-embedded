@@ -1051,15 +1051,9 @@ fn sorted_scalars(scalars: &[ScalarId]) -> Vec<[u8; 28]> {
 /// The raw operation identity a position or node names in text form, if well formed.
 #[must_use]
 pub fn raw_position(value: &str) -> Option<RawPosition> {
-    let mut parts = value.split(':');
-    let (Some(actor), Some(counter), Some(ordinal), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return None;
-    };
-    let group = GroupId::of(decode_hex_array::<16>(actor).ok()?, counter.parse().ok()?)?;
-    let operation = OperationId::of(group, ordinal.parse().ok()?);
-    (operation.to_string() == value).then(|| *operation.as_bytes())
+    let raw = decode_hex_array::<26>(value).ok()?;
+    let operation = OperationId::decode(&raw).ok()?;
+    (operation.to_string() == value).then_some(raw)
 }
 
 /// The opaque `_id` a list item or tree node renders with, as a Convex document carries its own:

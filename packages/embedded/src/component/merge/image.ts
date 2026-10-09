@@ -1,5 +1,11 @@
 import { vu32, vu64 } from "../../merge/bytes";
-import { decodeScalarText, ROOT } from "../../merge/frame";
+import {
+  decodeOperationText,
+  decodeScalarText,
+  operationGroup,
+  operationOrdinal,
+  ROOT,
+} from "../../merge/frame";
 import { compareBytes, unhex } from "../../merge/identity";
 import { Held } from "./held";
 import { Window } from "./marks";
@@ -8,7 +14,6 @@ import { Finding, Tree, type TreeRead } from "./tree";
 
 /** The leading byte of an image: `crates/merge/src/image.rs` `IMAGE_TAG`. */
 const IMAGE_TAG = 0x03;
-const DIGITS = /^(0|[1-9][0-9]*)$/;
 const utf8 = new TextEncoder();
 
 /** A placed group as a witness resolves it: its writer, counter, height, and the context it stood on. */
@@ -54,11 +59,11 @@ export class Image {
     return [vu32(bytes.length), bytes];
   }
 
-  /** `actor:counter:ordinal` as its twenty-six bytes. */
+  /** An operation id as its twenty-six bytes. */
   static operation(this: void, id: string): Uint8Array {
-    const bytes = decodeScalarText(`${id}/0`);
+    const bytes = decodeOperationText(id);
     if (bytes === undefined) throw new Finding(`arena operation ${id} is malformed`);
-    return bytes.subarray(0, 26);
+    return bytes;
   }
 
   static #bound(anchor: string | null, inclusive: boolean): Uint8Array[] {
@@ -145,9 +150,7 @@ export class Image {
       if (tag === "bytes" || (typeof tag === "string" && Order.tags.has(tag))) continue;
       for (const kept of Held.decode(payload)) {
         const held = await kept.whole(async (piece) => pieces.get(piece));
-        const [actor = "", counter = "", ordinal = ""] = held.id.split(":");
-        if (!DIGITS.test(ordinal)) throw new Finding(`arena operation ${held.id} is malformed`);
-        const group = `${actor}:${counter}`;
+        const group = operationGroup(held.id);
         let entry = groups.get(group);
         if (entry === undefined) {
           entry = { id: Image.operation(held.id).subarray(0, 24), height: held.height, kept: [] };
@@ -156,7 +159,7 @@ export class Image {
         if (entry.height !== held.height) {
           throw new Finding(`arena group ${group} holds two heights`);
         }
-        entry.kept.push([Number(ordinal), unhex(held.bytes), Image.#window(held.window)]);
+        entry.kept.push([operationOrdinal(held.id), unhex(held.bytes), Image.#window(held.window)]);
       }
     }
     const ordered = [...groups.values()].toSorted(

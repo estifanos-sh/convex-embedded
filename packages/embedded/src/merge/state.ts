@@ -24,7 +24,7 @@ import type {
   Priority,
   Scenario,
 } from "./model.js";
-import { decodeScalarText } from "./frame.js";
+import { decodeOperationText, operationOrdinal, scalarText } from "./frame.js";
 import { type MergeValue, valueKey } from "./value.js";
 import { unbase64 } from "../lib/base64";
 import { Context } from "./clock.js";
@@ -93,23 +93,12 @@ type TreePlacement = Located<OperationOf<"treeInsert" | "treeMove">> & {
   readonly parent: string | null;
 };
 
-/** `actor:counter:ordinal` by actor, then counter and ordinal as numbers: identity-byte order. */
-const byIdentity = (left: string, right: string): number => {
-  const [la = "", lc = "0", lo = "0"] = left.split(":");
-  const [ra = "", rc = "0", ro = "0"] = right.split(":");
-  if (la !== ra) return la < ra ? -1 : 1;
-  const counter = BigInt(lc) - BigInt(rc);
-  if (counter !== 0n) return counter < 0n ? -1 : 1;
-  return Number(lo) - Number(ro);
-};
-
 const byBytes = compareText;
 
 const descending = <T extends { readonly priority: Priority }>(items: T[]): T[] =>
   items.sort((left, right) => comparePriority(right.priority, left.priority));
 
-const ordinal = (operation: Operation): bigint =>
-  BigInt(operation.id.slice(operation.id.lastIndexOf(":") + 1));
+const ordinal = (operation: Operation): bigint => BigInt(operationOrdinal(operation.id));
 
 const maxByPriority = <T extends Located>(items: readonly T[]): T | undefined =>
   items.reduce<T | undefined>(
@@ -171,11 +160,10 @@ const currency = (value: MergeScalar): MergeValue => {
     case "bytes":
       return { kind: "bytes", value: unbase64(value.base64) };
     case "container": {
-      const scalar = decodeScalarText(`${value.containerId}/0`);
-      if (scalar === undefined)
+      const operationId = decodeOperationText(value.containerId);
+      if (operationId === undefined)
         throw new EmbeddedInvariantError(`container ${value.containerId} names no operation`);
-      // The scalar's last two bytes are its offset; the rest is the operation.
-      return { kind: "container", operationId: scalar.subarray(0, -2) };
+      return { kind: "container", operationId };
     }
     case "array":
       return { kind: "array", items: value.items.map(currency) };
@@ -493,7 +481,7 @@ export class State {
       let after = item.operation.afterScalarId;
       let offset = 0;
       for (const value of item.operation.text) {
-        const id = `${item.operation.id}/${offset}`;
+        const id = scalarText(item.operation.id, offset);
         scalars.push({
           id,
           value,
@@ -740,7 +728,7 @@ export class State {
         }
       }
     }
-    return discarded.toSorted((left, right) => byIdentity(left.operationId, right.operationId));
+    return discarded.toSorted((left, right) => byBytes(left.operationId, right.operationId));
   }
 
   /**

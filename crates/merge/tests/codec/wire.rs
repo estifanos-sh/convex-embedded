@@ -473,7 +473,7 @@ mod authoring {
         };
         assert_eq!(
             after_scalar_id.map(|scalar| scalar.to_string()).as_deref(),
-            Some("00000000000000000000000000000009:5:263/258")
+            Some("00000000000000000000000000000009000000000000000501070102")
         );
         let Operation::TextRetract { scalar_ids, .. } = &decoded.operations[1] else {
             panic!("the second operation is a text retraction");
@@ -484,8 +484,8 @@ mod authoring {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>(),
             [
-                "00000000000000000000000000000009:5:263/258".to_owned(),
-                "00000000000000000000000000000009:5:263/65535".to_owned(),
+                "00000000000000000000000000000009000000000000000501070102".to_owned(),
+                "0000000000000000000000000000000900000000000000050107ffff".to_owned(),
             ]
         );
     }

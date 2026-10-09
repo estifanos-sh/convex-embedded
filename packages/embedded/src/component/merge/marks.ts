@@ -2,6 +2,7 @@ import type { MergeScalar, Priority } from "../../merge/model";
 import { comparePriority, compareText } from "../../merge/priority";
 import type { Order, Unit } from "./order";
 import { Finding } from "./tree";
+import { scalarInsertion } from "../../merge/frame.js";
 
 /** One end of a window: an anchor scalar it holds or stops beside, or the text's edge (`null`). */
 type Bound = readonly [anchor: string | null, inclusive: boolean];
@@ -24,8 +25,8 @@ export interface Rendered {
   readonly value: MergeScalar;
 }
 
-/** `op/offset` as the insertion that wrote it. */
-const insertionOf = (scalar: string) => scalar.slice(0, scalar.lastIndexOf("/"));
+/** A scalar as the insertion that wrote it. */
+const insertionOf = scalarInsertion;
 
 /**
  * A mark's window as its author held the text, frozen when the mark is folded, as `State` reads

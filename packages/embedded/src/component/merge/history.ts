@@ -4,6 +4,7 @@ import { sha256Sync } from "../../merge/hash.js";
 import { hex } from "../../merge/identity.js";
 import type { ContainerKind, Operation } from "../../merge/model.js";
 import { CONTAINER_KINDS, OPERATION_TYPES } from "../../merge/operation.js";
+import { decodeOperationText, operationGroup, operationOrdinal } from "../../merge/frame.js";
 
 /**
  * What admission reads of one operation another group carries: its type and the structure it
@@ -93,15 +94,11 @@ export function knownOf(frame: Frame, depths: ReadonlyMap<string, number> = new 
 }
 
 /** The group an operation identity belongs to. */
-export const groupOf = (operation: string): string =>
-  operation.slice(0, operation.lastIndexOf(":"));
+export const groupOf = operationGroup;
 
-/** The ordinal an operation id spells, or -1 when it spells none canonically. */
-export const ordinalOf = (operation: string): number => {
-  const text = operation.slice(operation.lastIndexOf(":") + 1);
-  const ordinal = Number(text);
-  return Number.isSafeInteger(ordinal) && ordinal >= 0 && String(ordinal) === text ? ordinal : -1;
-};
+/** The ordinal an operation id spells, or -1 when it spells none. */
+export const ordinalOf = (operation: string): number =>
+  decodeOperationText(operation) === undefined ? -1 : operationOrdinal(operation);
 
 /** A group a history holds, and whether it is withheld until its context arrives. */
 export interface Held {

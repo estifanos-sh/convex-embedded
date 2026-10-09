@@ -80,16 +80,16 @@ impl Sequence {
                         value: format!("e{index}"),
                     },
                 });
-                let id = format!("{}:{}", sequence.group_id(), operations.len() - 1);
-                after = Some(merge::raw_position(&id).unwrap());
+                let ordinal = u16::try_from(operations.len() - 1).expect("an ordinal");
+                after = Some(*OperationId::of(sequence.group(), ordinal).as_bytes());
             }
             sequence.push(&operations);
         }
         sequence
     }
 
-    fn group_id(&self) -> String {
-        format!("{}:{}", merge::bytes::hex(&[0x55; 16]), self.counter)
+    fn group(&self) -> merge::GroupId {
+        merge::GroupId::of([0x55; 16], self.counter).expect("an actor")
     }
 
     /// Retract the elements the placements at `indexes` introduce, `BATCH` to a group.

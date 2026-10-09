@@ -153,7 +153,7 @@ fn read_value(values: &mut Values<'_>, depth: usize) -> Result<CanonicalValue, S
     })
 }
 
-/// The container a stored reference names, spelled `actor:counter:ordinal`.
+/// The container a stored reference names: its create's id in hex.
 fn container(text: &str) -> Option<merge::OperationId> {
     let raw = merge::raw_position(text)?;
     let (group, ordinal) = raw.split_last_chunk::<2>()?;

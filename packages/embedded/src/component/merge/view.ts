@@ -1,4 +1,5 @@
-import { Frame, ROOT } from "../../merge/frame";
+import { Frame, ROOT, operationGroup, operationOrdinal } from "../../merge/frame";
+import { groupActor, groupCounter } from "../../merge/identity";
 import { Materialized, type TreeNode } from "../../merge/materialize";
 import type { ContainerKind, MergeScalar, Operation, Priority } from "../../merge/model";
 import { comparePriority, compareText } from "../../merge/priority";
@@ -45,15 +46,12 @@ const references = (value: MergeScalar): string[] => {
   }
 };
 
-/** `actor:counter:ordinal` as its group and ordinal. */
-const placeOf = (id: string) => {
-  const at = id.lastIndexOf(":");
-  return { group: id.slice(0, at), ordinal: Number(id.slice(at + 1)) };
-};
+/** An operation id as its group and ordinal. */
+const placeOf = (id: string) => ({ group: operationGroup(id), ordinal: operationOrdinal(id) });
 
 const priorityOf = (held: Held): Priority => {
-  const [actor = "", counter = "0", ordinal = "0"] = held.id.split(":");
-  return [held.height, actor, BigInt(counter), BigInt(ordinal)];
+  const group = operationGroup(held.id);
+  return [held.height, groupActor(group), groupCounter(group), BigInt(operationOrdinal(held.id))];
 };
 
 /** The operation `held` keeps, as the readable model reads it. */
@@ -406,12 +404,11 @@ export class View {
           .flat()
           .map((held) => {
             const { group } = placeOf(held.id);
-            const [actorId = "", counter = "0"] = group.split(":");
             return {
               group: {
                 id: group,
-                actorId,
-                counter,
+                actorId: groupActor(group),
+                counter: groupCounter(group).toString(10),
                 operations: [],
               },
               operation: operationOf(held),

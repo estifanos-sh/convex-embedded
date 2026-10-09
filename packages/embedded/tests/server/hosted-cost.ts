@@ -257,7 +257,8 @@ async function sequence(host: Host, at: Address, history: number, visible: numbe
 function splitter(seed: number): string {
   for (let index = seed; ; index += 1) {
     const actor = index.toString(16).padStart(32, "a");
-    if ((sha256Digest(encoder.encode(`order\0${actor}:0:0`))[0] ?? 255) < 8) return actor;
+    if ((sha256Digest(encoder.encode(`order\0${actor}00000000000000000000`))[0] ?? 255) < 8)
+      return actor;
   }
 }
 

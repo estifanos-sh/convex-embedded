@@ -18,7 +18,7 @@ fn engine(kind: ContainerKind) -> Engine {
     Engine::new(kind)
 }
 
-fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> String {
+fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) {
     let frame = encode_group(
         &GroupHeader {
             lineage: [0; 32],
@@ -32,7 +32,6 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
     .unwrap();
     let group = decode_group(&frame).unwrap();
     engine.deliver(&group);
-    group.id.to_string()
 }
 
 fn text(value: String) -> CanonicalValue {
@@ -63,9 +62,8 @@ fn map_of(size: usize) -> Engine {
     map
 }
 
-fn sequence_of(size: usize) -> (Engine, String) {
+fn sequence_of(size: usize) -> Engine {
     let mut sequence = engine(ContainerKind::Sequence);
-    let mut first = String::new();
     for (counter, batch) in (0..size).collect::<Vec<_>>().chunks(BATCH).enumerate() {
         let operations = batch
             .iter()
@@ -75,12 +73,9 @@ fn sequence_of(size: usize) -> (Engine, String) {
                 value: text(format!("e{index}")),
             })
             .collect::<Vec<_>>();
-        let group = push(&mut sequence, u64::try_from(counter).unwrap(), &operations);
-        if counter == 0 {
-            first = format!("{group}:0");
-        }
+        push(&mut sequence, u64::try_from(counter).unwrap(), &operations);
     }
-    (sequence, first)
+    sequence
 }
 
 #[test]
@@ -129,7 +124,7 @@ fn a_page_allocates_only_its_own_entries() {
 #[test]
 fn a_warm_sequence_page_costs_its_output_not_the_sequence() {
     let measure = |size: usize| {
-        let (sequence, _) = sequence_of(size);
+        let sequence = sequence_of(size);
         black_box(
             sequence
                 .materialized()
@@ -148,7 +143,7 @@ fn a_warm_sequence_page_costs_its_output_not_the_sequence() {
     let small = measure(1_000);
     let large = measure(16_000);
     println!("cost matrix: warm sequence page n=1000 bytes={small} | n=16000 bytes={large}");
-    let (sequence, _) = sequence_of(2_000);
+    let sequence = sequence_of(2_000);
     let (_, whole) = sequence
         .materialized()
         .sequence_page(Address::Root, 0, usize::MAX)

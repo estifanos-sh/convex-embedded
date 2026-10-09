@@ -259,7 +259,7 @@ fn encode_value(value: &CanonicalValue, out: &mut Vec<u8>) {
     }
 }
 
-/// `actor:counter:ordinal` back to its twenty-six bytes.
+/// One authored operation as the frame spells it.
 fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<(), EncodeError> {
     match operation {
         AuthoredOperation::ContainerCreate { kind } => {

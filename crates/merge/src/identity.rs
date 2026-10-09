@@ -226,29 +226,24 @@ impl GroupId {
     }
 }
 
-/// `actor:counter`, the name an operation's own name extends while operations are named in text.
+/// A group's bytes in hex: the name an observation spells it by, which orders as the bytes do.
 impl fmt::Display for GroupId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{}:{}",
-            crate::bytes::hex(&self.actor()),
-            self.counter()
-        )
+        formatter.write_str(&crate::bytes::hex(&self.0))
     }
 }
 
-/// `actor:counter:ordinal`, the name an observation spells an operation by.
+/// An operation's bytes in hex, its group's name extended by its ordinal.
 impl fmt::Display for OperationId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}:{}", self.group(), self.ordinal())
+        formatter.write_str(&crate::bytes::hex(&self.0))
     }
 }
 
-/// `actor:counter:ordinal/offset`, the name an observation spells a scalar by.
+/// A scalar's bytes in hex, its insertion's name extended by its offset.
 impl fmt::Display for ScalarId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}/{}", self.operation_id, self.scalar_offset)
+        write!(formatter, "{}{:04x}", self.operation_id, self.scalar_offset)
     }
 }
 

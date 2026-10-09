@@ -27,7 +27,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
     .unwrap();
     let group = decode_group(&frame).unwrap();
     engine.deliver(&group);
-    merge::raw_position(&format!("{}:0", group.id)).unwrap()
+    *merge::OperationId::of(group.id, 0).as_bytes()
 }
 
 /// One insert of `size` scalars and `marks` marks each covering all of them.

@@ -503,7 +503,7 @@ fn an_image_decodes_every_window_bound_and_count_it_spells() {
         named[0]
             .0
             .created()
-            .is_some_and(|id| id.to_string().ends_with(":0:3")),
+            .is_some_and(|id| id.to_string().ends_with("00000000000000000003")),
         "{:?}",
         named[0].0
     );
@@ -587,7 +587,11 @@ fn a_container_whose_publication_an_image_dropped_is_dormant() {
     assert_eq!(frames.len(), 2, "both groups author");
     let whole = replayed(ContainerKind::Map, &frames);
     let published = decode_group(&frames[0]).expect("an authored frame decodes");
-    let image = whole.image_eliding(&carried(&frames), true, &[format!("{}:1", published.id)]);
+    let image = whole.image_eliding(
+        &carried(&frames),
+        true,
+        &[merge::OperationId::of(published.id, 1).to_string()],
+    );
     let installed = Engine::install(ContainerKind::Map, &image).expect("an image installs");
     assert_eq!(installed.observe(), whole.observe());
 }

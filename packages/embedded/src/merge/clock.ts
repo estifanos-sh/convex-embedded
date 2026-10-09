@@ -12,7 +12,15 @@
 
 import * as domain from "./domain.js";
 import { ByteReader, u64be, vu32, vu64 } from "./bytes.js";
-import { ACTOR_BYTES, compareBytes, concat, hex, IdentityError, unhex } from "./identity.js";
+import {
+  ACTOR_BYTES,
+  compareBytes,
+  concat,
+  groupAt,
+  hex,
+  IdentityError,
+  unhex,
+} from "./identity.js";
 import { sha256Sync } from "./hash.js";
 import { refuse } from "./refusal.js";
 import { record } from "../lib/record";
@@ -692,7 +700,8 @@ export type Change = { readonly actor: Uint8Array; readonly counter: bigint };
 export const MAX_CHANGES = 1024;
 const GROUP_BYTES = 24;
 
-const groupText = (actor: Uint8Array, counter: bigint): string => `${hex(actor)}:${counter}`;
+/** A group's id: its actor and counter's twenty-four bytes, in hex, as `frame.ts` spells it. */
+const groupText = (actor: Uint8Array, counter: bigint): string => groupAt(hex(actor), counter);
 
 /**
  * How a receiver rebuilds the context a frame's root commits to: a base it already holds — nothing,

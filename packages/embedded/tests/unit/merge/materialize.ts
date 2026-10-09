@@ -171,7 +171,7 @@ test("an item's _id is its operation's twenty-six bytes, opaque and one per oper
     const right = operation();
     const id = itemId(operationText(left));
     expect(id).toMatch(/^[A-Za-z0-9_-]{35}$/);
-    expect(id).not.toContain(operationText(left).split(":")[0]);
+    expect(id).not.toContain(operationText(left).slice(0, 32));
     const decoded = Uint8Array.from(
       atob(id.replaceAll("-", "+").replaceAll("_", "/") + "="),
       (character) => character.charCodeAt(0),

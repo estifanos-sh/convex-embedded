@@ -9,6 +9,15 @@ import type { Lookup } from "./lookup";
 import { Finding, Tree, type TreeRead } from "./tree";
 import { Window } from "./marks";
 import { Measure } from "./measure";
+import {
+  decodeScalarText,
+  operationGroup,
+  operationOrdinal,
+  scalarInsertion,
+  scalarOffset,
+  scalarText,
+} from "../../merge/frame.js";
+import { groupActor, groupCounter } from "../../merge/identity.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -153,8 +162,8 @@ export interface OrderUpdate {
 }
 
 const priorityOf = ([height, op]: Stamp): Priority => {
-  const [actor = "", counter = "0", ordinal = "0"] = op.split(":");
-  return [BigInt(height), actor, BigInt(counter), BigInt(ordinal)];
+  const group = operationGroup(op);
+  return [BigInt(height), groupActor(group), groupCounter(group), BigInt(operationOrdinal(op))];
 };
 const below = (left: Stamp, right: Stamp) =>
   comparePriority(priorityOf(left), priorityOf(right)) < 0;
@@ -162,12 +171,10 @@ const lowest = (left: Stamp | null, right: Stamp | null): Stamp | null =>
   left === null ? right : right === null ? left : below(right, left) ? right : left;
 const stampOf = (item: Item): Stamp => [item.height, item.run?.op ?? item.id];
 
-/** The scalar `op/offset` as its insertion and offset. */
+/** A scalar as its insertion and offset. */
 const scalarOf = (scalar: string): { op: string; offset: number } => {
-  const slash = scalar.lastIndexOf("/");
-  const offset = Number(scalar.slice(slash + 1));
-  if (slash < 0 || !Number.isSafeInteger(offset)) throw new Unindexable(`scalar ${scalar}`);
-  return { op: scalar.slice(0, slash), offset };
+  if (decodeScalarText(scalar) === undefined) throw new Unindexable(`scalar ${scalar}`);
+  return { op: scalarInsertion(scalar), offset: scalarOffset(scalar) };
 };
 
 /** The offset of a run's `index`th rendered scalar. */
@@ -240,7 +247,7 @@ const runItem = (
 ): Item => {
   const items = end - start;
   return {
-    id: `${op}/${start}`,
+    id: scalarText(op, start),
     height,
     items,
     shown: items - hidden.reduce((total, [from, to]) => total + to - from, 0),
@@ -398,16 +405,15 @@ export class Order {
     const actors: string[] = [];
     const named = new Map<string, number>();
     const id = (operation: string) => {
-      const colon = operation.indexOf(":");
-      const actor = operation.slice(0, colon);
-      if (colon !== ACTOR_HEX) return operation;
+      if (!/^[0-9a-f]+$/.test(operation) || operation.length <= ACTOR_HEX) return operation;
+      const actor = operation.slice(0, ACTOR_HEX);
       let index = named.get(actor);
       if (index === undefined) {
         index = actors.length;
         named.set(actor, index);
         actors.push(actor);
       }
-      return `${index}${operation.slice(colon)}`;
+      return `${index}:${operation.slice(ACTOR_HEX)}`;
     };
     const scalar = (value: MergeScalar) => (value.type === "string" ? value.value : value);
     const entries =
@@ -554,11 +560,11 @@ export class Order {
     const id = (value: unknown) => {
       if (typeof value !== "string") throw malformed();
       const colon = value.indexOf(":");
-      if (colon < 0 || colon === ACTOR_HEX) return value;
+      if (colon < 0) return value;
       const actor: unknown = actors[Number(value.slice(0, colon))];
       if (!/^(0|[1-9][0-9]*)$/.test(value.slice(0, colon)) || typeof actor !== "string")
         throw malformed();
-      return `${actor}${value.slice(colon)}`;
+      return `${actor}${value.slice(colon + 1)}`;
     };
     const count = (value: unknown) => {
       if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw malformed();
@@ -1364,7 +1370,7 @@ export class Order {
             const held = [...marks, ...(item.marks ?? [])];
             for (let at = 0; at < take; at += 1) {
               out.push({
-                scalar: `${run.op}/${offsetOf(run, skip + at)}`,
+                scalar: scalarText(run.op, offsetOf(run, skip + at)),
                 op: run.op,
                 marks: held,
               });
@@ -1454,7 +1460,7 @@ export class Order {
               const retractions = retractionsOf(run, offset);
               this.#walked += 1;
               out.push({
-                scalar: `${run.op}/${offset}`,
+                scalar: scalarText(run.op, offset),
                 op: run.op,
                 ...(retractions === undefined ? {} : { retractions }),
               });
@@ -1539,17 +1545,17 @@ export class Order {
         remaining -= item.items;
         continue;
       }
-      return item.run === undefined ? item.id : `${item.run.op}/${item.run.start + remaining}`;
+      return item.run === undefined ? item.id : scalarText(item.run.op, item.run.start + remaining);
     }
     throw new Unindexable(`order rank ${rank} is past ${container}`);
   }
 
-  /** The identities of the rendered items `from` onward, `count` of them: scalars as `op/offset`. */
+  /** The identities of the rendered items `from` onward, `count` of them. */
   async scalars(container: string, from: number, count: number): Promise<string[]> {
     return (await this.#rendered(container, from, count)).flatMap(({ item, skip, take }) => {
       const { run } = item;
       if (run === undefined) return [item.id];
-      return Array.from({ length: take }, (_, at) => `${run.op}/${offsetOf(run, skip + at)}`);
+      return Array.from({ length: take }, (_, at) => scalarText(run.op, offsetOf(run, skip + at)));
     });
   }
 
@@ -1661,7 +1667,7 @@ export class Order {
     let home: [number, string] | undefined;
     for (const each of runs.starts) if (each[0] <= offset) home = each;
     if (home === undefined) throw new Finding(`order runs of ${op} start past 0`);
-    const id = `${op}/${home[0]}`;
+    const id = scalarText(op, home[0]);
     const found = await this.#found(container, await this.#leafOf(container, id, home[1]), id);
     const item = found?.page.items[found.at];
     const run = item?.run;

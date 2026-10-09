@@ -20,7 +20,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
     )
     .unwrap();
     let group = decode_group(&frame).unwrap();
-    let operation = merge::raw_position(&format!("{}:0", group.id)).unwrap();
+    let operation = *merge::OperationId::of(group.id, 0).as_bytes();
     engine.deliver(&group);
     operation
 }
@@ -178,7 +178,7 @@ fn authored(engine: &Engine, actor: u8, counter: u64, operations: &[AuthoredOper
 fn delivered(engine: &mut Engine, frame: &[u8]) -> [u8; 26] {
     let group = decode_group(frame).unwrap();
     engine.deliver(&group);
-    merge::raw_position(&format!("{}:0", group.id)).unwrap()
+    *merge::OperationId::of(group.id, 0).as_bytes()
 }
 
 /// The last offset a scalar identity spells, 65,535, ends its insertion like any other. A mark

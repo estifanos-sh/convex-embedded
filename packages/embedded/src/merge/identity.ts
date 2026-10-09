@@ -141,3 +141,14 @@ export function hostedActor(actorId: string): string | undefined {
     ? actorId
     : undefined;
 }
+
+/** The group `actor` (hex) wrote at `counter`. */
+export const groupAt = (actor: string, counter: bigint): string =>
+  `${actor}${counter.toString(16).padStart(16, "0")}`;
+
+/** The actor a group's id names, in hex. */
+export const groupActor = (group: string): string => group.slice(0, 2 * ACTOR_BYTES);
+
+/** The counter a group's id names. */
+export const groupCounter = (group: string): bigint =>
+  BigInt(`0x${group.slice(2 * ACTOR_BYTES, 48)}`);

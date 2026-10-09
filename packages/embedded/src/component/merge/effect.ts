@@ -11,6 +11,7 @@ import { SEED_ACTOR, hex, unhex } from "../../merge/identity.js";
 import { Refusal } from "../../merge/refusal.js";
 import { Image, type Fact, type Filed } from "./image.js";
 import { Nodes } from "./nodes.js";
+import { groupActor, groupAt, groupCounter } from "../../merge/identity.js";
 
 type Field = Doc<"fields">;
 type Effect = Doc<"effects">;
@@ -219,7 +220,6 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       .query("groups")
       .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", field._id).eq("groupId", id))
       .unique();
-    const [actor = "", counter = ""] = id.split(":");
     const root = group?.root;
     if (group === null || !Effects.#below(group.appendCursor, through) || root === undefined)
       return null;
@@ -231,7 +231,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
         q
           .eq("fieldId", field._id)
 
-          .eq("groupId", `${actor}:${BigInt(counter) + 1n}`),
+          .eq("groupId", groupAt(groupActor(id), groupCounter(id) + 1n)),
       )
       .unique();
     if (next === null || !Effects.#below(next.appendCursor, through)) return null;
@@ -246,8 +246,8 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     await nodes.whole(trie);
     return {
       fact: {
-        actor: unhex(actor),
-        counter: BigInt(counter),
+        actor: unhex(groupActor(id)),
+        counter: groupCounter(id),
         height: group.height,
         cut: unhex(root),
       },

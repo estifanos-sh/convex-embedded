@@ -120,24 +120,37 @@ const u64 = (bytes: Uint8Array): bigint => {
   return value;
 };
 
-/** `actor:counter` — a group. */
-const groupText = (bytes: Uint8Array): string =>
-  `${hex(bytes.subarray(0, ACTOR_BYTES))}:${u64(bytes.subarray(ACTOR_BYTES, GROUP_ID_BYTES))}`;
-
-/** `actor:counter:ordinal` — an operation, element, node, or position. */
-export const operationText = (bytes: Uint8Array): string =>
-  `${groupText(bytes.subarray(0, GROUP_ID_BYTES))}:${new DataView(bytes.buffer, bytes.byteOffset).getUint16(GROUP_ID_BYTES)}`;
-
 /**
- * The twenty-eight bytes of one text scalar and its `actor:counter:ordinal/offset` spelling.
- *
- * A materialized read reports a scalar by that name, and an author that means "after this scalar"
- * has to put the identity back on the wire.
+ * An id as the fold and the arena name it: its bytes in hex, which order as the bytes do. A group
+ * is its twenty-four bytes, an operation (element, node, position, container) twenty-six, and a
+ * text scalar twenty-eight, so each id is the prefix of the ids beneath it.
  */
+const groupText = (bytes: Uint8Array): string => hex(bytes.subarray(0, GROUP_ID_BYTES));
+
+export const operationText = (bytes: Uint8Array): string =>
+  hex(bytes.subarray(0, OPERATION_ID_BYTES));
+
 export function encodeScalarText(bytes: Uint8Array): string {
-  const offset = new DataView(bytes.buffer, bytes.byteOffset).getUint16(OPERATION_ID_BYTES);
-  return `${operationText(bytes.subarray(0, OPERATION_ID_BYTES))}/${offset}`;
+  return hex(bytes.subarray(0, SCALAR_ID_BYTES));
 }
+
+/** The group an operation belongs to. */
+export const operationGroup = (operation: string): string => operation.slice(0, 2 * GROUP_ID_BYTES);
+
+/** An operation's ordinal in its group. */
+export const operationOrdinal = (operation: string): number =>
+  Number.parseInt(operation.slice(2 * GROUP_ID_BYTES), 16);
+
+/** The scalar `offset` scalars into the insertion `operation`. */
+export const scalarText = (operation: string, offset: number): string =>
+  `${operation}${offset.toString(16).padStart(4, "0")}`;
+
+/** The insertion a scalar belongs to. */
+export const scalarInsertion = (scalar: string): string => scalar.slice(0, 2 * OPERATION_ID_BYTES);
+
+/** A scalar's offset within its insertion. */
+export const scalarOffset = (scalar: string): number =>
+  Number.parseInt(scalar.slice(2 * OPERATION_ID_BYTES), 16);
 
 /**
  * The opaque `_id` a list item or tree node renders with, as a Convex document carries its own:
@@ -146,35 +159,22 @@ export function encodeScalarText(bytes: Uint8Array): string {
  * `crates/merge/src/author.rs` `item_id` is the same spelling.
  */
 export function itemId(operation: string): string {
-  const bytes = decodeScalarText(`${operation}/0`);
-  if (bytes === undefined || operationText(bytes.subarray(0, OPERATION_ID_BYTES)) !== operation)
-    return operation;
-  return base64(bytes.subarray(0, OPERATION_ID_BYTES))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
+  const bytes = decodeOperationText(operation);
+  if (bytes === undefined) return operation;
+  return base64(bytes).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
+const spelled = (text: string, bytes: number): Uint8Array | undefined =>
+  text.length === 2 * bytes && /^[0-9a-f]*$/.test(text) ? unhex(text) : undefined;
+
+/** The twenty-six bytes an operation id spells, or `undefined` for text that spells none. */
+export function decodeOperationText(text: string): Uint8Array | undefined {
+  return spelled(text, OPERATION_ID_BYTES);
+}
+
+/** The twenty-eight bytes a scalar id spells, or `undefined` for text that spells none. */
 export function decodeScalarText(text: string): Uint8Array | undefined {
-  const slash = text.lastIndexOf("/");
-  if (slash < 0) return undefined;
-  const [actor, counterText, ordinalText, ...more] = text.slice(0, slash).split(":");
-  if (actor === undefined || more.length > 0 || !/^[0-9a-f]{32}$/.test(actor)) return undefined;
-  if (counterText === undefined || !/^(0|[1-9][0-9]*)$/.test(counterText)) return undefined;
-  const counter = BigInt(counterText);
-  const ordinal = Number(ordinalText);
-  const offset = Number(text.slice(slash + 1));
-  if (counter > 0xffff_ffff_ffff_ffffn || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
-    return undefined;
-  }
-  if (ordinal < 0 || ordinal > 0xffff || offset < 0 || offset > 0xffff) return undefined;
-  const out = new Uint8Array(SCALAR_ID_BYTES);
-  out.set(unhex(actor));
-  const view = new DataView(out.buffer);
-  view.setBigUint64(ACTOR_BYTES, counter, false);
-  view.setUint16(GROUP_ID_BYTES, ordinal, false);
-  view.setUint16(OPERATION_ID_BYTES, offset, false);
-  return out;
+  return spelled(text, SCALAR_ID_BYTES);
 }
 
 const address = (container: Uint8Array | null): string =>
@@ -571,7 +571,9 @@ export class Frame {
     operations: readonly (readonly [number, AuthoredOperation])[],
   ): Operation[] {
     return withDerivedContainers(
-      operations.map(([ordinal, authored]) => readable(authored, `${id}:${ordinal}`)),
+      operations.map(([ordinal, authored]) =>
+        readable(authored, `${id}${ordinal.toString(16).padStart(4, "0")}`),
+      ),
     );
   }
 

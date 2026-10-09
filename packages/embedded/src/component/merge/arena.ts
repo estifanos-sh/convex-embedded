@@ -21,6 +21,8 @@ import { Measure, type Tally } from "./measure";
 import { comparePriority } from "../../merge/priority";
 import type { Priority } from "../../merge/model";
 import { scalar } from "../../merge/frame";
+import { decodeOperationText, operationGroup, operationOrdinal } from "../../merge/frame.js";
+import { groupActor, groupCounter } from "../../merge/identity.js";
 
 /** One frame placed: the height its witness resolved to and the context it rebuilt. */
 export interface Placement {
@@ -83,19 +85,16 @@ export interface ArenaFold {
   }[];
 }
 
-const DIGITS = /^(0|[1-9][0-9]*)$/;
-
-/** `actor:counter:ordinal`, as the identity of the group it belongs to and its place there. */
+/** An operation id, as the identity of the group it belongs to and its place there. */
 const identity = (id: string) => {
-  const [actor = "", counter = "", ordinal = ""] = id.split(":");
-  if (!/^[0-9a-f]{32}$/.test(actor) || !DIGITS.test(counter) || !DIGITS.test(ordinal)) {
+  if (decodeOperationText(id) === undefined)
     throw new Finding(`arena operation ${id} is malformed`);
-  }
+  const group = operationGroup(id);
   return {
-    group: `${actor}:${counter}`,
-    actor,
-    counter: BigInt(counter),
-    ordinal: Number(ordinal),
+    group,
+    actor: groupActor(group),
+    counter: groupCounter(group),
+    ordinal: operationOrdinal(id),
   };
 };
 

@@ -121,7 +121,7 @@ impl Engine {
         self.image_eliding(frames, learned, &[])
     }
 
-    /// [`Self::image`] with the operations `elided` names (`actor:counter:ordinal`) left out of
+    /// [`Self::image`] with the operations `elided` names (each its id in hex) left out of
     /// their groups, as a fold drops what its slots no longer hold.
     #[must_use]
     pub fn image_eliding(&self, frames: &[&[u8]], learned: bool, elided: &[String]) -> Vec<u8> {
@@ -214,7 +214,7 @@ impl Engine {
     }
 }
 
-/// The container a parity query names: `""` for the root, else its create's `actor:counter:ordinal`.
+/// The container a parity query names: `""` for the root, else its create's id in hex.
 fn address(name: &str) -> Option<Address> {
     if name.is_empty() {
         return Some(Address::Root);

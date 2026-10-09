@@ -2,7 +2,14 @@ import { ConvexError } from "convex/values";
 
 import { hostedError, tokenRefused } from "../../lib/error";
 import { record } from "../../lib/record";
-import { ROOT, decodeScalarText, operationText, type Frame } from "../../merge/frame";
+import {
+  ROOT,
+  decodeOperationText,
+  decodeScalarText,
+  encodeScalarText,
+  operationText,
+  type Frame,
+} from "../../merge/frame";
 import { operationAdmits } from "./engine";
 import { compareBytes, concat } from "../../merge/identity";
 import {
@@ -387,9 +394,7 @@ export class Edit {
       if (text && offsetOf(named) > 0) return scalar(named, offsetOf(named) - 1);
       throw unsupported("an insertion before an item the same edit placed");
     }
-    const spelled = text
-      ? `${operationText(named.subarray(0, 26))}/${offsetOf(named)}`
-      : operationText(named);
+    const spelled = text ? encodeScalarText(named) : operationText(named);
     const found = await this.anchors.preceding(container, spelled, text);
     return found === null ? null : unit(found, text);
   }
@@ -477,11 +482,11 @@ function offsetOf(scalar: Uint8Array): number {
   return new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
 }
 
-/** A unit the order spells: a scalar `op/offset`, or a placement's operation text. */
+/** A unit the order spells: a scalar, or a placement's operation. */
 function unit(spelled: string, text: boolean): Uint8Array {
-  const bytes = decodeScalarText(text ? spelled : `${spelled}/0`);
+  const bytes = text ? decodeScalarText(spelled) : decodeOperationText(spelled);
   if (bytes === undefined) throw hostedError("EMBEDDED_INVARIANT", `The order holds ${spelled}.`);
-  return text ? bytes : bytes.subarray(0, 26);
+  return bytes;
 }
 
 function unsupported(what: string) {

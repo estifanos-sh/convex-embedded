@@ -4,6 +4,7 @@ import type { Doc, QueryCtx } from "../server";
 import { Admission } from "./admission.js";
 import { Unanswerable, type Held, type History, storedFact } from "./history.js";
 import { Nodes } from "./nodes.js";
+import { groupActor, groupCounter } from "../../merge/identity.js";
 
 type Field = Doc<"fields">;
 
@@ -13,12 +14,11 @@ const known = (row: Doc<"groups">): Held | undefined => {
   const operations = row.operations.map((operation) => storedFact(operation));
   const facts = operations.flatMap((fact) => (fact === undefined ? [] : [fact]));
   if (facts.length !== operations.length) return undefined;
-  const split = row.groupId.lastIndexOf(":");
   return {
     known: {
       id: row.groupId,
-      actorId: row.groupId.slice(0, split),
-      counter: row.groupId.slice(split + 1),
+      actorId: groupActor(row.groupId),
+      counter: groupCounter(row.groupId).toString(10),
       operations: facts,
       digest: row.digest,
     },

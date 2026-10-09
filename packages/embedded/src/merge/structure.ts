@@ -1,5 +1,5 @@
 import type { ContainerRef, ScalarSelector } from "./binding";
-import { decodeScalarText, itemId, operationText, ROOT } from "./frame";
+import { decodeOperationText, decodeScalarText, itemId, operationText, ROOT } from "./frame";
 import type { Base, BaseElement, BaseNode } from "./nested";
 import type { ContainerKind } from "./operation";
 import { record } from "../lib/record";
@@ -125,9 +125,9 @@ export class Structure implements Base {
   }
 }
 
-/** An operation's twenty-six bytes from its `actor:counter:ordinal` spelling. */
+/** An operation's twenty-six bytes from its id. */
 function raw(id: string): Uint8Array {
-  return (decodeScalarText(`${id}/0`) ?? new Uint8Array(28)).subarray(0, 26);
+  return decodeOperationText(id) ?? new Uint8Array(26);
 }
 
 function text(token: { readonly bytes: ArrayBuffer; readonly key: string }): string {

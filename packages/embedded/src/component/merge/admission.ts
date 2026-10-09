@@ -21,6 +21,7 @@ import {
   knownOf,
 } from "./history.js";
 import { Pending } from "./pending.js";
+import { scalarInsertion, scalarOffset } from "../../merge/frame.js";
 
 /**
  * A group's placement on the field's clock, with what admission later reads of it: its facts, and
@@ -119,8 +120,7 @@ const kindOf = (value: MergeScalar, id: string): ContainerKind | undefined => {
 
 /** A text scalar identity as its insert and the offset into it. */
 const split = (scalar: string): { readonly operation: string; readonly offset: number } => {
-  const slash = scalar.lastIndexOf("/");
-  return { operation: scalar.slice(0, slash), offset: Number(scalar.slice(slash + 1)) };
+  return { operation: scalarInsertion(scalar), offset: scalarOffset(scalar) };
 };
 
 const scalars = (operation: Operation): readonly string[] =>

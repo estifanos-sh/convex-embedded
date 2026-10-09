@@ -36,7 +36,7 @@ export type MarkAffinity = { readonly start: string; readonly end: string };
 type Contribution = { readonly containerId: string };
 
 /**
- * One readable operation. `id` is `actor:counter:ordinal`; every field beyond the discriminant is
+ * One readable operation. `id` is its twenty-six bytes in hex (`frame.ts`); every field beyond the discriminant is
  * exactly what `frame.ts` reads off the wire.
  */
 export type Operation = { readonly id: string } & (
