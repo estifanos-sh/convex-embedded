@@ -464,7 +464,6 @@ export class EmbeddedClient {
       }
       const options: RunMutationOptions = { auth: await this.currentAuth(), parent: live.id };
       if (route.placement === "replicated") {
-        options.mutationIsFresh = true;
         options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
         options.pushCall = { fn: name, rngSeed: randomId("rng") };
       }

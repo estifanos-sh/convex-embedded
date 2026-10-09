@@ -29,6 +29,7 @@ pub(crate) enum Table {
     OriginPayload = 2,
     OriginReachable = 3,
     Meta = 10,
+    MutationsByOwner = 11,
     Mutations = 13,
     Blobs = 14,
     Revs = 15,
@@ -83,8 +84,9 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 43] = [
+    pub(crate) const GENERATION: [Self; 44] = [
         Self::Meta,
+        Self::MutationsByOwner,
         Self::Mutations,
         Self::Blobs,
         Self::Revs,

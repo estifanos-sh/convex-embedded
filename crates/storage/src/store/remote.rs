@@ -2,12 +2,11 @@ use super::{
     hex, origin_key, push_decode, push_encode, result_disclosed_rows, ArchivedRev,
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
     DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
-    Ident, MutationStatus, OriginKind, ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite,
+    Ident, OriginKind, ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite,
     RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, RowChangeOp, RowHead, Sha256, StorageError,
     SubscriptionState, TableDef, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
 use crate::push::{Image, Push};
@@ -740,21 +739,18 @@ impl Txn<'_> {
                 merge,
                 refused,
                 ..
-            } => {
-                self.mutation_delete(&settlement.mutation_id)?;
-                self.remote_push_apply(
-                    settlement,
-                    commit_seq,
-                    &Applied {
-                        ids,
-                        dropped,
-                        schedules,
-                        projections,
-                        merge,
-                        refused,
-                    },
-                )?
-            }
+            } => self.remote_push_apply(
+                settlement,
+                commit_seq,
+                &Applied {
+                    ids,
+                    dropped,
+                    schedules,
+                    projections,
+                    merge,
+                    refused,
+                },
+            )?,
             RemoteSettlementOutcome::Rejected {
                 rejection,
                 schedules,
@@ -764,17 +760,7 @@ impl Txn<'_> {
                 let identity = self.identity_key.read();
                 let error = rejection.record();
                 self.driver.keys(&mut |keys| {
-                    keys.mutation_settle(
-                        &identity,
-                        &settlement.mutation_id,
-                        &|status| status == MutationStatus::Committed,
-                        &Outcome {
-                            status: MutationStatus::Rejected,
-                            result: None,
-                            error: Some(&error),
-                            commit_seq: Seq::Keep,
-                        },
-                    )
+                    keys.mutation_reject(&identity, &settlement.mutation_id, &error)
                 })?;
                 self.remote_push_reject(settlement, commit_seq, schedules, targets, projections)?
             }
@@ -975,7 +961,6 @@ impl Txn<'_> {
         }
         self.watermark_delete(&push_watermark)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
-        self.origin_delete(OriginKind::Mutation, op_id.as_bytes())?;
         for write in merge {
             self.origin_delete(
                 OriginKind::MergeEffect,

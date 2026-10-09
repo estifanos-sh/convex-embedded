@@ -321,7 +321,6 @@ export class WorkerRunner implements EmbeddedRunner {
     options: RunMutationOptions = {},
   ): Promise<unknown> {
     const name = functionName(ref);
-    const generated = options.mutationId === undefined;
     return await this.invoke(
       "mutation",
       [
@@ -329,7 +328,6 @@ export class WorkerRunner implements EmbeddedRunner {
         args,
         {
           auth: options.auth,
-          mutationIsFresh: generated,
           mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}`,
           ...(options.pushCall === undefined ? {} : { pushCall: options.pushCall }),
         },

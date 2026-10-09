@@ -1,10 +1,10 @@
 //! The ledger tables, each keyed by identity first:
 //!
 //! - meta: `[identity][key]` → the value's text;
-//! - mutations: `[identity][mutation id]` → status, call (name and args), result, error, commit
-//!   sequence. A row holds its call and result only while it can still commit or settle; a
-//!   rejected or failed row keeps only the verdict a same-id retry answers, and an applied
-//!   settlement deletes the row;
+//! - mutations: `[identity][mutation id]` → status, owner, result, error: the receipt of the answer
+//!   a call got, kept for the worker (`owner`) that may replay the call under the same id until it
+//!   acknowledges the answer or ends, with `MutationsByOwner` `[identity][owner][mutation id]`
+//!   listing each owner's receipts;
 //! - blobs: `[identity][key]` → the bytes.
 
 use super::record::{Record, Values};
@@ -13,38 +13,20 @@ use super::Keys;
 use crate::error::StorageError;
 use crate::types::{MutationRecord, MutationStatus};
 
-/// One mutation row.
+/// One mutation receipt.
 pub(crate) struct MutationRow<'a> {
-    /// The name and args, held while the mutation is accepted or committed and unsettled.
-    pub(crate) call: Option<(&'a str, &'a value::Value)>,
+    pub(crate) owner: &'a str,
     pub(crate) status: MutationStatus,
     pub(crate) result: Option<&'a value::Value>,
     pub(crate) error: Option<&'a str>,
-    pub(crate) commit_seq: Option<i64>,
 }
 
-/// What settling a mutation writes over it.
-pub(crate) struct Outcome<'a> {
-    pub(crate) status: MutationStatus,
-    pub(crate) result: Option<&'a value::Value>,
-    pub(crate) error: Option<&'a str>,
-    pub(crate) commit_seq: Seq,
-}
-
-/// Whether a settlement keeps the mutation's commit sequence or writes another.
-#[derive(Clone, Copy)]
-pub(crate) enum Seq {
-    Keep,
-    Write(Option<i64>),
-}
-
-/// A stored mutation row, decoded.
+/// A stored receipt, decoded.
 struct Stored {
-    call: Option<(String, value::Value)>,
     status: MutationStatus,
+    owner: String,
     result: Option<value::Value>,
     error: Option<String>,
-    commit_seq: Option<i64>,
 }
 
 #[cold]
@@ -67,11 +49,9 @@ impl MutationRow<'_> {
     fn encode(&self) -> Vec<u8> {
         Record::default()
             .text(self.status.as_str())
-            .opt_text(self.call.map(|(name, _)| name))
-            .opt_value(self.call.map(|(_, args)| args))
+            .text(self.owner)
             .opt_value(self.result)
             .opt_text(self.error)
-            .opt_int(self.commit_seq)
             .into_bytes()
     }
 }
@@ -81,14 +61,21 @@ impl Stored {
         let mut values = Values::new(bytes);
         let status = values.text_ref()?;
         let status = MutationStatus::decode(status).ok_or_else(|| status_corrupt(status))?;
-        let call = values.opt_text()?.zip(values.opt_value()?);
         Ok(Self {
-            call,
             status,
+            owner: values.text()?,
             result: values.opt_value()?,
             error: values.opt_text()?,
-            commit_seq: values.opt_int()?,
         })
+    }
+
+    fn row(&self) -> MutationRow<'_> {
+        MutationRow {
+            owner: &self.owner,
+            status: self.status,
+            result: self.result.as_ref(),
+            error: self.error.as_deref(),
+        }
     }
 }
 
@@ -115,6 +102,11 @@ impl Keys<'_> {
             .into_bytes()
     }
 
+    fn mutation_owner_key(&self, identity: &str, owner: &str, mutation_id: &str) -> Vec<u8> {
+        self.key(Table::MutationsByOwner, &[identity, owner, mutation_id])
+            .into_bytes()
+    }
+
     fn mutation_stored(
         &mut self,
         identity: &str,
@@ -137,22 +129,10 @@ impl Keys<'_> {
                 status: stored.status,
                 result: stored.result,
                 error: stored.error,
-                commit_seq: stored.commit_seq,
             }))
     }
 
-    /// The name and args a mutation was recorded with, while its row holds them.
-    pub(crate) fn mutation_call_read(
-        &mut self,
-        identity: &str,
-        mutation_id: &str,
-    ) -> Result<Option<(String, value::Value)>, StorageError> {
-        Ok(self
-            .mutation_stored(identity, mutation_id)?
-            .and_then(|stored| stored.call))
-    }
-
-    /// Records a new mutation; one the identity already holds is refused.
+    /// Records a new receipt; one the identity already holds is refused.
     pub(crate) fn mutation_insert(
         &mut self,
         identity: &str,
@@ -164,57 +144,108 @@ impl Keys<'_> {
             return Err(held("__embedded_mutations.mutation_id"));
         }
         self.write(key, row.encode());
+        let index = self.mutation_owner_key(identity, row.owner, mutation_id);
+        self.write(index, Vec::new());
         Ok(())
     }
 
-    /// Rewrites a mutation's outcome when its status is one `from` admits; answers whether it did.
-    pub(crate) fn mutation_settle(
+    /// Rewrites a committed receipt as the closed code its rejecting settlement records.
+    pub(crate) fn mutation_reject(
         &mut self,
         identity: &str,
         mutation_id: &str,
-        from: &dyn Fn(MutationStatus) -> bool,
-        outcome: &Outcome<'_>,
-    ) -> Result<bool, StorageError> {
+        error: &str,
+    ) -> Result<(), StorageError> {
         let Some(stored) = self.mutation_stored(identity, mutation_id)? else {
-            return Ok(false);
+            return Ok(());
         };
-        if !from(stored.status) {
-            return Ok(false);
+        if stored.status != MutationStatus::Committed {
+            return Ok(());
         }
-        let holds_call = matches!(
-            outcome.status,
-            MutationStatus::Accepted | MutationStatus::Committed
-        );
         let row = MutationRow {
-            call: stored
-                .call
-                .as_ref()
-                .filter(|_| holds_call)
-                .map(|(name, args)| (name.as_str(), args)),
-            status: outcome.status,
-            result: outcome.result,
-            error: outcome.error,
-            commit_seq: match outcome.commit_seq {
-                Seq::Keep => stored.commit_seq,
-                Seq::Write(seq) => seq,
-            },
+            status: MutationStatus::Rejected,
+            result: None,
+            error: Some(error),
+            ..stored.row()
         };
         let key = self.mutation_key(identity, mutation_id);
         self.write(key, row.encode());
-        Ok(true)
+        Ok(())
     }
 
-    /// Deletes a mutation's row, if it holds one.
+    /// Deletes the receipts `owner` acknowledged; a receipt another owner holds stays.
     pub(crate) fn mutation_delete(
         &mut self,
         identity: &str,
-        mutation_id: &str,
+        owner: &str,
+        mutation_ids: &[String],
     ) -> Result<(), StorageError> {
-        let key = self.mutation_key(identity, mutation_id);
-        if self.read(&key)?.is_some() {
-            self.delete(key);
+        for mutation_id in mutation_ids {
+            let held = self
+                .mutation_stored(identity, mutation_id)?
+                .is_some_and(|stored| stored.owner == owner);
+            if held {
+                let key = self.mutation_key(identity, mutation_id);
+                self.delete(key);
+                let index = self.mutation_owner_key(identity, owner, mutation_id);
+                self.delete(index);
+            }
         }
         Ok(())
+    }
+
+    /// Deletes every receipt `owner` holds.
+    pub(crate) fn mutation_owner_clear(
+        &mut self,
+        identity: &str,
+        owner: &str,
+    ) -> Result<(), StorageError> {
+        let prefix = self.key(Table::MutationsByOwner, &[identity, owner]);
+        let mut held = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                held.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
+        for mutation_id in &held {
+            let key = self.mutation_key(identity, mutation_id);
+            self.delete(key);
+        }
+        self.clear(&prefix);
+        Ok(())
+    }
+
+    /// Every owner holding a receipt, one seek each.
+    pub(crate) fn mutation_owners_read(
+        &mut self,
+        identity: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self.key(Table::MutationsByOwner, &[identity]);
+        let mut owners = Vec::new();
+        let mut after = None;
+        loop {
+            let mut next = None;
+            self.range(
+                &prefix,
+                after.as_deref(),
+                lsm::Order::Asc,
+                1,
+                &mut |mut fields, _| {
+                    next = Some(fields.text()?);
+                    Ok(false)
+                },
+            )?;
+            let Some(owner) = next else {
+                return Ok(owners);
+            };
+            after = Some(prefix.clone().text(&owner).end());
+            owners.push(owner);
+        }
     }
 
     fn blob_key(&self, identity: &str, key: &str) -> Vec<u8> {

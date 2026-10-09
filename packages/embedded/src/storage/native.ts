@@ -161,9 +161,13 @@ export class NativeStore implements StoreBinding {
       },
     };
     this.mutation = {
-      write: async (call, options) =>
-        options?.fresh ? mutation.cacheWrite(call) : mutation.cacheRead(call),
+      write: async (call, owner) => mutation.cacheRead(call, owner),
       fail: async (mutationId, error) => mutation.fail(mutationId, error),
+      receipt: {
+        delete: async (owner, mutationIds) => mutation.receiptDelete(owner, mutationIds),
+        clear: async (owner) => mutation.receiptClear(owner),
+        owners: { read: async () => mutation.ownersRead() },
+      },
     };
     this.doc = {
       read: async (table, id, merge) => decodeRow(await doc.read(table, id, merge)),

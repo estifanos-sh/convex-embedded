@@ -2,9 +2,8 @@
 //! kind. A migration reads them back to rebuild a generation, so a decoder refuses anything but the
 //! exact bytes its encoder writes.
 use super::{
-    FileMetadata, IdMapping, IdMappingContent, MutationCall, MutationStatus, OriginKind,
-    PendingUpload, RemoteMember, ResultEntry, RowHead, ScheduledFunctionKind, ScheduledJob,
-    ScheduledState, UploadLease,
+    FileMetadata, IdMapping, IdMappingContent, OriginKind, PendingUpload, RemoteMember,
+    ResultEntry, RowHead, ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLease,
 };
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
@@ -41,13 +40,6 @@ impl IdentityState {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Origin {
     Identity(IdentityState),
-    Mutation {
-        call: MutationCall,
-        status: MutationStatus,
-        result: Option<value::Value>,
-        error: Option<String>,
-        commit_seq: Option<i64>,
-    },
     /// A queued push, kept as its binary record.
     PushEnvelope(Vec<u8>),
     Schedule(ScheduledJob),
@@ -89,7 +81,6 @@ impl Origin {
     pub(crate) const fn kind(&self) -> OriginKind {
         match self {
             Self::Identity(_) => OriginKind::Identity,
-            Self::Mutation { .. } => OriginKind::Mutation,
             Self::PushEnvelope(_) => OriginKind::PushEnvelope,
             Self::Schedule(_) => OriginKind::Schedule,
             Self::Upload(_) => OriginKind::Upload,
@@ -109,20 +100,6 @@ impl Origin {
         match self {
             Self::Identity(state) => return state.encode(),
             Self::PushEnvelope(envelope) => record.bytes(envelope),
-            Self::Mutation {
-                call,
-                status,
-                result,
-                error,
-                commit_seq,
-            } => record
-                .text(&call.mutation_id)
-                .text(&call.name)
-                .value(&call.args)
-                .text(status.as_str())
-                .opt_value(result.as_ref())
-                .opt_text(error.as_deref())
-                .opt_int(*commit_seq),
             Self::Schedule(job) => record
                 .text(&job.job_id)
                 .text(job.kind.as_str())
@@ -196,18 +173,6 @@ impl Origin {
         let origin = match OriginKind::decode(kind)? {
             OriginKind::Identity => return IdentityState::decode(bytes).map(Self::Identity),
             OriginKind::PushEnvelope => Self::PushEnvelope(values.bytes()?.to_vec()),
-            OriginKind::Mutation => Self::Mutation {
-                call: MutationCall {
-                    mutation_id: values.text()?,
-                    name: values.text()?,
-                    args: values.value()?,
-                },
-                status: MutationStatus::decode(values.text_ref()?)
-                    .ok_or_else(|| invalid("mutation status"))?,
-                result: values.opt_value()?,
-                error: values.opt_text()?,
-                commit_seq: values.opt_int()?,
-            },
             OriginKind::Schedule => Self::Schedule(Self::schedule(&mut values)?),
             OriginKind::Upload => Self::Upload(Self::upload(&mut values)?),
             OriginKind::Blob => Self::Blob {

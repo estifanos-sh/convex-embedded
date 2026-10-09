@@ -552,7 +552,6 @@ export class LocalRunner implements Runner {
     const fn = await this.core.registry.resolve(resolved.scope, resolved.name);
     const run: RunMutationOptions = { ...options };
     if (fn.placement === "replicated" && resolved.scope.instancePath === ROOT_INSTANCE) {
-      run.mutationIsFresh = true;
       run.mutationId = randomId("action");
       run.pushCall = { fn: resolved.name, rngSeed: randomId("rng") };
     }

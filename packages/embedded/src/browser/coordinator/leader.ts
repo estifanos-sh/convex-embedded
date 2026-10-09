@@ -82,6 +82,11 @@ export class Leader {
   readonly storagePath: string;
   readonly runners = new Map<string, RunnerState>();
   private readonly mutations = new Map<string, RunningMutation>();
+  /** Runners that ended while a mutation of theirs still ran: their receipts go once it settles. */
+  private readonly draining = new Map<string, RunnerState>();
+  /** Acknowledged answers whose receipts are still to be deleted, by owner. */
+  private readonly acks = new Map<string, string[]>();
+  private acking: Promise<void> | undefined;
   private readonly watches = new Map<string, SharedWatch>();
   private readonly eventStop: () => void;
   private closePromise: Promise<void> | undefined;
@@ -165,12 +170,18 @@ export class Leader {
     return runner;
   }
 
-  async handle(runner: RunnerState, request: WorkerRequest): Promise<void> {
+  /**
+   * Answers one request of `runner`. A mutation that may be replayed under its id, because it
+   * crossed a follower's pair or was `replayed` from before this term, keeps its answer as a
+   * receipt of the runner's until the runner acknowledges it or ends.
+   */
+  async handle(runner: RunnerState, request: WorkerRequest, replayed = false): Promise<void> {
     try {
       switch (request.op) {
         case "call": {
           if (request.path === "mutation" && !this.runtime.abandoned) {
-            const { result, at } = await this.mutation(runner, request.id, request.args);
+            const owner = runner.peer !== undefined || replayed ? runner.id : undefined;
+            const { result, at } = await this.mutation(runner, request.id, request.args, owner);
             runner.post({
               id: request.id,
               op: "result",
@@ -247,6 +258,35 @@ export class Leader {
     this.runners.delete(runner.id);
     runner.peer?.close();
     this.stopRemoteIfIdle();
+    if (runner.activeMutations > 0) this.draining.set(runner.id, runner);
+    else this.release(runner.id);
+  }
+
+  /** Deletes the receipt of an answer `owner` handed its page. */
+  acknowledge(owner: string, mutationId: string): void {
+    const held = this.acks.get(owner);
+    if (held) held.push(mutationId);
+    else this.acks.set(owner, [mutationId]);
+    this.acking ??= this.deleteAcknowledged();
+  }
+
+  /**
+   * Deletes the receipts of a worker that ended, which can replay none of them; one this leader
+   * still serves, or whose mutations still run, is released when it disconnects or they settle.
+   */
+  release(owner: string): void {
+    if (this.runners.has(owner) || this.draining.has(owner) || this.runtime.abandoned) return;
+    void this.runtime.store.mutation.receipt.clear(owner).catch(() => undefined);
+  }
+
+  // One store job at a time: the answers acknowledged while it runs are deleted by the next.
+  private async deleteAcknowledged(): Promise<void> {
+    for (const [owner, mutationIds] of this.acks) {
+      this.acks.delete(owner);
+      if (this.runtime.abandoned) continue;
+      await this.runtime.store.mutation.receipt.delete(owner, mutationIds).catch(() => undefined);
+    }
+    this.acking = undefined;
   }
 
   close(): Promise<void> {
@@ -308,6 +348,7 @@ export class Leader {
     runner: RunnerState,
     id: number,
     [name, args, options]: unknown[],
+    owner: string | undefined,
   ): Promise<{ result: unknown; at: Committed | undefined }> {
     const mutationId = record(options)?.mutationId;
     if (typeof mutationId !== "string") {
@@ -329,7 +370,7 @@ export class Leader {
               walk(this.runtime.runner, "mutation", [
                 name,
                 args,
-                { ...record(options), onAccepted },
+                { ...record(options), onAccepted, receipt: owner },
               ]),
             ).then(resolve, (error: unknown) => {
               this.ended(error);
@@ -354,6 +395,10 @@ export class Leader {
     } finally {
       runner.activeMutations -= 1;
       this.flushRunnerWatchUpdates(runner);
+      if (runner.activeMutations === 0 && this.draining.get(runner.id) === runner) {
+        this.draining.delete(runner.id);
+        this.release(runner.id);
+      }
     }
   }
 

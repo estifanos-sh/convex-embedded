@@ -1,10 +1,20 @@
 use super::{CommitOptions, EmbeddedStore, MutationCall, MutationRecord, StorageError, Txn};
 
+/// A call accepted in memory for a worker that may replay it, until it commits or fails.
+pub(super) struct Accepted {
+    call: MutationCall,
+    owner: String,
+}
+
 impl EmbeddedStore {
-    pub(super) fn remember_absent_mutation(&self, call: &MutationCall) -> Result<(), StorageError> {
+    pub(super) fn remember_absent_mutation(
+        &self,
+        call: &MutationCall,
+        owner: &str,
+    ) -> Result<(), StorageError> {
         let mut absent = self.absent_mutations.lock();
         if let Some(existing) = absent.get(&call.mutation_id) {
-            if existing.name != call.name || existing.args != call.args {
+            if existing.call.name != call.name || existing.call.args != call.args {
                 return Err(StorageError::Unsatisfiable(format!(
                     "mutation id {} was reused with a different call",
                     call.mutation_id
@@ -12,28 +22,37 @@ impl EmbeddedStore {
             }
             return Ok(());
         }
-        absent.insert(call.mutation_id.clone(), call.clone());
+        absent.insert(
+            call.mutation_id.clone(),
+            Accepted {
+                call: call.clone(),
+                owner: owner.to_owned(),
+            },
+        );
         Ok(())
     }
 
-    /// Forgets an accepted call; answers whether one was held.
-    pub(super) fn clear_absent_mutation(&self, mutation_id: &str) -> bool {
-        self.absent_mutations.lock().remove(mutation_id).is_some()
+    /// Forgets an accepted call; answers the owner it was accepted for.
+    pub(super) fn clear_absent_mutation(&self, mutation_id: &str) -> Option<String> {
+        self.absent_mutations
+            .lock()
+            .remove(mutation_id)
+            .map(|accepted| accepted.owner)
     }
 
-    pub(super) fn take_absent_mutation_call(
+    /// Takes the accepted call `options` commits, answering the owner its receipt is kept for.
+    pub(super) fn take_absent_mutation_owner(
         &self,
         mutation_id: &str,
         options: &CommitOptions,
-    ) -> Option<(String, value::Value)> {
+    ) -> Option<String> {
         let mut absent = self.absent_mutations.lock();
-        let absent_call = absent.get(mutation_id)?;
+        let accepted = absent.get(mutation_id)?;
         let terminal_call = options.terminal_call()?;
-        if absent_call.name != terminal_call.name || absent_call.args != terminal_call.args {
+        if accepted.call.name != terminal_call.name || accepted.call.args != terminal_call.args {
             return None;
         }
-        let call = absent.remove(mutation_id)?;
-        Some((call.name, call.args))
+        absent.remove(mutation_id).map(|accepted| accepted.owner)
     }
 }
 
@@ -45,29 +64,5 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.mutation_read(&identity, mutation_id))
-    }
-
-    pub(super) fn mutation_call(
-        &self,
-        mutation_id: &str,
-    ) -> Result<Option<MutationCall>, StorageError> {
-        let identity = self.identity_key.read();
-        Ok(self
-            .driver
-            .keys(&mut |keys| keys.mutation_call_read(&identity, mutation_id))?
-            .map(|(name, args)| MutationCall {
-                mutation_id: mutation_id.to_owned(),
-                name,
-                args,
-            }))
-    }
-
-    /// Drops the row of a mutation the deployment applied: nothing answers a same-id retry with
-    /// it once its settlement landed, so a retry runs as a new mutation, which the deployment
-    /// answers with the settlement it holds under the same replay id.
-    pub(super) fn mutation_delete(&self, mutation_id: &str) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.mutation_delete(&identity, mutation_id))
     }
 }

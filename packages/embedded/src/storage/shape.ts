@@ -261,19 +261,14 @@ export function encodeBatch(batch: WriteBatch): {
 /** The mutation metadata a local commit carries, as the table declares it. */
 function mutationOptions(options?: CommitOptions): {
   mutationArgs?: ConvexValue;
-  mutationIsFresh?: boolean;
   mutationId?: string;
   mutationName?: string;
   mutationResult?: ConvexValue;
 } {
   if (!options || options.source !== "local" || options.mutation === "none") return {};
   if (options.mutation === "push") return { mutationId: options.mutationId };
-  if (options.mutation === "existing") {
-    return { mutationId: options.mutationId, mutationResult: options.mutationResult };
-  }
   return {
     mutationArgs: options.mutationArgs,
-    mutationIsFresh: options.mutationIsFresh,
     mutationId: options.mutationId,
     mutationName: options.mutationName,
     mutationResult: options.mutationResult,

@@ -5,6 +5,7 @@ import {
   IndeterminateMutationError,
   storeReopen,
 } from "../../lib/error";
+import { record } from "../../lib/record";
 import { REPLAY_SAFE } from "../../runtime/runner";
 import { BundleIdentity, runtimeScope } from "../identity";
 import {
@@ -312,10 +313,28 @@ export class Coordinator {
       const entry = this.inflight.get(response.id);
       if (entry) entry.accepted = true;
     }
+    const answered = response.op === "result" ? this.inflight.get(response.id) : undefined;
     if (response.op === "result") {
       this.inflight.delete(response.id);
     }
     this.post(response);
+    if (answered) this.acknowledge(answered.request);
+  }
+
+  /**
+   * A mutation this worker could replay has its answer on the way to the page, so it is never
+   * replayed: the leader deletes the receipt a replay would have read.
+   */
+  private acknowledge(request: WorkerRequest): void {
+    if (request.op !== "call" || request.path !== "mutation") return;
+    const mutationId = record(request.args[2])?.mutationId;
+    if (typeof mutationId !== "string") return;
+    if (this.state.kind === "leader") {
+      this.state.leader.acknowledge(this.workerId, mutationId);
+    } else if (this.state.kind === "follower") {
+      const term = this.state.term;
+      this.inbox?.send({ mutationId, op: "ack", term, workerId: this.workerId });
+    }
   }
 
   private forward(request: WorkerRequest): void {
@@ -347,8 +366,9 @@ export class Coordinator {
       if (request.op === "reset") {
         this.inflight.delete(request.id);
         this.reset(request);
-      } else if (this.state.kind === "leader") void this.state.leader.handle(this.runner, request);
-      else this.forward(request);
+      } else if (this.state.kind === "leader") {
+        void this.state.leader.handle(this.runner, request, true);
+      } else this.forward(request);
     }
   }
 
@@ -391,6 +411,12 @@ export class Coordinator {
         const { leader } = this.state;
         const runner = leader.runners.get(message.workerId);
         if (runner) void leader.handle(runner, message.request);
+        return;
+      }
+      case "ack": {
+        if (message.workerId === this.workerId || !this.accept(message.term)) return;
+        if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
+        this.state.leader.acknowledge(message.workerId, message.mutationId);
         return;
       }
       case "resetting":
@@ -643,6 +669,7 @@ export class Coordinator {
       this.door = this.listen(channelName(this.scope, "door"));
       this.control?.send({ op: "lead", term });
       leader.attach(this.runner);
+      this.receipts(current, runtime);
       this.started(runtime.runner.local.configured);
       if (this.init.remote !== undefined) {
         runtime.remote.ready = runtime.remote.ensure(this.init.remote, (response) =>
@@ -663,6 +690,24 @@ export class Coordinator {
     } finally {
       if (this.state.kind !== "leader") this.promotion = undefined;
     }
+  }
+
+  /**
+   * Watches every other worker the store keeps receipts for, from this term or an earlier one:
+   * each one's receipts go once it ends, at once for a worker already gone.
+   */
+  private receipts(leader: Leader, runtime: Worker): void {
+    void runtime.store.mutation.receipt.owners.read().then(
+      (owners) => {
+        for (const owner of owners) {
+          if (owner === this.workerId) continue;
+          this.watch(owner, () => {
+            if (this.state.kind === "leader" && this.state.leader === leader) leader.release(owner);
+          });
+        }
+      },
+      () => undefined,
+    );
   }
 
   /**

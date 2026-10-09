@@ -1,17 +1,16 @@
 use crate::data::Data;
 use crate::keyspace::bootstrap::MaterializeState;
 use crate::keyspace::documents::{Doc, Stored};
-use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::memberships::Range;
 use crate::push::Image;
 use crate::store::{
     json_decode, millis, origin_disposition_decode, origin_hash, push_decode, Arc, Digest,
-    DocWrite, FieldAt, FileMetadata, FxHashSet, MigrationStep, MutationCall, OriginCursor,
-    OriginRecord, RowChangeOp, RowHead, RowKey, Sha256, StorageError, StoreSchema, TableDef,
-    TablePlacement, Txn, IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    DocWrite, FieldAt, FileMetadata, FxHashSet, MigrationStep, OriginCursor, OriginRecord,
+    RowChangeOp, RowHead, RowKey, Sha256, StorageError, StoreSchema, TableDef, TablePlacement, Txn,
+    IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
     REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::{MutationStatus, Origin, RemoteMember};
+use crate::types::{Origin, RemoteMember};
 use value::Value;
 
 /// A page of a source generation's device documents: its table, identity, rows, and the codec
@@ -193,20 +192,6 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         match origin {
             Origin::Identity(_) => self.materialize_identity(record),
-            Origin::Mutation {
-                call,
-                status,
-                result,
-                error,
-                commit_seq,
-            } => self.materialize_mutation(
-                record,
-                &call,
-                status,
-                result.as_ref(),
-                error.as_deref(),
-                commit_seq,
-            ),
             Origin::PushEnvelope(envelope) => self.materialize_push_envelope(record, &envelope),
             Origin::Schedule(job) => self.schedule_write(&job),
             Origin::Upload(upload) => self.upload_write(&upload),
@@ -514,42 +499,6 @@ impl Txn<'_> {
             ));
         }
         Ok(bytes)
-    }
-
-    fn materialize_mutation(
-        &self,
-        record: &OriginRecord,
-        call: &MutationCall,
-        status: MutationStatus,
-        result: Option<&value::Value>,
-        error: Option<&str>,
-        commit_seq: Option<i64>,
-    ) -> Result<(), StorageError> {
-        let mut row = MutationRow {
-            call: Some((&call.name, &call.args)),
-            status: MutationStatus::Accepted,
-            result: None,
-            error: None,
-            commit_seq: None,
-        };
-        match status {
-            MutationStatus::Accepted => {}
-            MutationStatus::Committed => {
-                let commit_seq = commit_seq.ok_or_else(|| json_decode("commitSeq"))?;
-                self.commit_seq_note(commit_seq);
-                row.status = MutationStatus::Committed;
-                row.result = result;
-                row.commit_seq = Some(commit_seq);
-            }
-            MutationStatus::Failed => {
-                row.call = None;
-                row.status = MutationStatus::Failed;
-                row.error = error;
-            }
-            MutationStatus::Rejected => return Err(json_decode("mutation status")),
-        }
-        self.driver
-            .keys(&mut |keys| keys.mutation_insert(&record.identity_key, &call.mutation_id, &row))
     }
 
     fn materialize_blob(

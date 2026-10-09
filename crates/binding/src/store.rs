@@ -368,7 +368,6 @@ struct Commit {
     mutation_args: Option<Value>,
     mutation_result: Option<Value>,
     push: Option<(Vec<u8>, i64)>,
-    fresh: bool,
     include_changes: bool,
 }
 
@@ -385,7 +384,6 @@ impl TryFrom<Commit> for storage::CommitOptions {
             commit.mutation_result,
             push,
             push_now_ms,
-            commit.fresh,
             commit.include_changes,
         )
         .ok_or_else(|| invalid("exact commit metadata"))
@@ -408,7 +406,6 @@ impl TryFrom<CommitOptions> for storage::CommitOptions {
             mutation_args: options.mutation_args,
             mutation_result: options.mutation_result,
             push,
-            fresh: options.mutation_is_fresh,
             include_changes: options.include_changes,
         }
         .try_into()?;
@@ -665,7 +662,6 @@ impl TryFrom<storage::MutationRecord> for MutationRecord {
 
     fn try_from(record: storage::MutationRecord) -> Result<Self, Failure> {
         Ok(Self {
-            commit_seq: record.commit_seq,
             error: record.error,
             mutation_id: record.mutation_id,
             result: record.result,
@@ -851,16 +847,35 @@ impl Handler for EmbeddedStore {
         })
     }
 
-    fn mutation_cache_read(&self, call_: MutationCall) -> Result<MutationRecord, Failure> {
-        self.mutation().cache().read(&call(call_))?.try_into()
-    }
-
-    fn mutation_cache_write(&self, call_: MutationCall) -> Result<MutationRecord, Failure> {
-        self.mutation().cache().write(&call(call_))?.try_into()
+    fn mutation_cache_read(
+        &self,
+        call_: MutationCall,
+        owner: String,
+    ) -> Result<MutationRecord, Failure> {
+        self.mutation()
+            .cache()
+            .read(&call(call_), &owner)?
+            .try_into()
     }
 
     fn mutation_fail(&self, mutation_id: String, error: String) -> Result<(), Failure> {
         Ok(self.mutation().fail(&mutation_id, &error)?)
+    }
+
+    fn mutation_receipt_delete(
+        &self,
+        owner: String,
+        mutation_ids: Vec<String>,
+    ) -> Result<(), Failure> {
+        Ok(self.mutation().receipt().delete(&owner, &mutation_ids)?)
+    }
+
+    fn mutation_receipt_clear(&self, owner: String) -> Result<(), Failure> {
+        Ok(self.mutation().receipt().clear(&owner)?)
+    }
+
+    fn mutation_owners_read(&self) -> Result<Vec<String>, Failure> {
+        Ok(self.mutation().receipt().owners()?)
     }
 
     fn doc_read(

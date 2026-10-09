@@ -62,8 +62,12 @@ export interface RunMutationOptions {
   allowInternal?: boolean;
   auth?: UserIdentity | null;
   callerPlacement?: FunctionPlacement;
-  mutationIsFresh?: boolean;
   mutationId?: string;
+  /**
+   * The worker that may replay this call under its id. Its answer is kept as that worker's
+   * receipt, which a replay answers with instead of running the handler again.
+   */
+  receipt?: string;
   onAccepted?(this: void, mutationId: string): void;
   /** The client span this mutation runs under, when one is open. */
   parent?: string;
@@ -208,18 +212,15 @@ export class Mutations {
     phase("prepare_ms");
     // A recorded mutation carries its encoded arguments from here to its terminal commit.
     const recorded =
-      !device &&
-      options.mutationId !== undefined &&
-      !(options.mutationIsFresh && pushCall !== undefined)
-        ? { mutationId: options.mutationId, args: Value.check(checked) }
+      !tx && !device && options.mutationId !== undefined && options.receipt !== undefined
+        ? { mutationId: options.mutationId, args: Value.check(checked), owner: options.receipt }
         : undefined;
     phase("args_encode_ms");
-    if (!tx && recorded !== undefined && store.mutation && !options.mutationIsFresh) {
-      const existing = await store.mutation.write({
-        args: recorded.args,
-        mutationId: recorded.mutationId,
-        name: resolved.name,
-      });
+    if (recorded !== undefined) {
+      const existing = await store.mutation.write(
+        { args: recorded.args, mutationId: recorded.mutationId, name: resolved.name },
+        recorded.owner,
+      );
       phase("begin_ms");
       options.onAccepted?.(recorded.mutationId);
       if (existing.status === "committed") {
@@ -326,19 +327,7 @@ export class Mutations {
       phase("handler_ms");
     } catch (error) {
       if (mark !== undefined) root.rewind(mark);
-      if (!tx && recorded !== undefined && store.mutation) {
-        if (options.mutationIsFresh) {
-          await store.mutation
-            .write(
-              {
-                args: recorded.args,
-                mutationId: recorded.mutationId,
-                name: resolved.name,
-              },
-              { fresh: true },
-            )
-            .catch(() => undefined);
-        }
+      if (recorded !== undefined) {
         await store.mutation
           .fail(recorded.mutationId, Failure.encode(error))
           .catch(() => undefined);
@@ -419,30 +408,29 @@ export class Mutations {
       const commitOptions: CommitOptions =
         fn.placement === "local"
           ? { changes: "omit", source: "device", commitTs }
-          : options.mutationId !== undefined && options.mutationIsFresh && push !== undefined
+          : recordedResult !== undefined
             ? {
                 changes: "omit",
                 source: "local",
                 commitTs,
-                mutation: "push",
-                mutationId: options.mutationId,
-                push,
+                mutation: "terminal",
+                mutationArgs: recordedResult.args,
+                mutationId: recordedResult.mutationId,
+                mutationName: resolved.name,
+                mutationResult: recordedResult.result,
+                ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
+                ...(push === undefined ? {} : { push }),
               }
-            : recordedResult === undefined
-              ? { changes: "omit", source: "local", commitTs, mutation: "none" }
-              : {
+            : options.mutationId !== undefined && push !== undefined
+              ? {
                   changes: "omit",
                   source: "local",
                   commitTs,
-                  mutation: "terminal",
-                  mutationArgs: recordedResult.args,
-                  mutationIsFresh: options.mutationIsFresh === true,
-                  mutationId: recordedResult.mutationId,
-                  mutationName: resolved.name,
-                  mutationResult: recordedResult.result,
-                  ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
-                  ...(push === undefined ? {} : { push }),
-                };
+                  mutation: "push",
+                  mutationId: options.mutationId,
+                  push,
+                }
+              : { changes: "omit", source: "local", commitTs, mutation: "none" };
       if (effects.schedules.length > 0) batchInfo.batch.schedules = effects.schedules;
       if (effects.cancels.length > 0) batchInfo.batch.cancels = effects.cancels;
       if (effects.deletes.size > 0) {

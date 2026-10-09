@@ -199,7 +199,7 @@ pub struct EmbeddedStore {
     creation_time_pending: Guarded<f64>,
     commit_seq_pending: Guarded<i64>,
     replica_id: Guarded<Option<[u8; 16]>>,
-    absent_mutations: Guarded<FxHashMap<String, MutationCall>>,
+    absent_mutations: Guarded<FxHashMap<String, mutation::Accepted>>,
     remote_state_cache: Guarded<FxHashMap<(i64, String, String), SubscriptionState>>,
     hydrated_field_cache: Guarded<crate::field::HydratedFieldCache<MergeField>>,
     /// Writer states reserved ahead of the durable record, by writer key. Authoring a group

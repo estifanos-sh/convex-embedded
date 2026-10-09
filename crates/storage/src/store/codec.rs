@@ -25,14 +25,10 @@ pub(super) fn resolve_pending_commit_ts(
     }
     if options.mutation_result_commit_ts {
         match &mut options.mutation {
-            CommitMutation::Existing {
-                result: Some(result),
-                ..
-            }
-            | CommitMutation::Terminal { result, .. } => {
+            CommitMutation::Terminal { result, .. } => {
                 crate::data::Data::resolve_commit_ts(result, timestamp);
             }
-            CommitMutation::None | CommitMutation::Existing { result: None, .. } => {
+            CommitMutation::None => {
                 return Err(StorageError::Unsatisfiable(
                     "commit timestamp result flag requires an encoded mutation result".to_owned(),
                 ));

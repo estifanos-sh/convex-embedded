@@ -293,14 +293,9 @@ pub struct CommitPush {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CommitMutation {
     None,
-    Existing {
-        mutation_id: String,
-        result: Option<value::Value>,
-    },
     Terminal {
         call: MutationCall,
         result: value::Value,
-        fresh: bool,
     },
 }
 
@@ -345,7 +340,6 @@ impl CommitOptions {
         mutation_result: Option<value::Value>,
         push: Option<Vec<u8>>,
         push_now_ms: Option<i64>,
-        mutation_is_fresh: bool,
         include_changes: bool,
     ) -> Option<Self> {
         let source = match source.unwrap_or("local") {
@@ -374,17 +368,12 @@ impl CommitOptions {
             mutation_name,
             mutation_args,
             mutation_result,
-            mutation_is_fresh,
             push.is_some(),
         ) {
-            (None, None, None, None, false, false) | (Some(_), None, None, None, false, true) => {
+            (None, None, None, None, false) | (Some(_), None, None, None, true) => {
                 CommitMutation::None
             }
-            (Some(mutation_id), None, None, result, false, false) => CommitMutation::Existing {
-                mutation_id,
-                result,
-            },
-            (Some(mutation_id), Some(name), Some(args), Some(result), fresh, _) => {
+            (Some(mutation_id), Some(name), Some(args), Some(result), _) => {
                 CommitMutation::Terminal {
                     call: MutationCall {
                         args,
@@ -392,7 +381,6 @@ impl CommitOptions {
                         name,
                     },
                     result,
-                    fresh,
                 }
             }
             _ => return None,
@@ -433,7 +421,6 @@ impl CommitOptions {
     pub(crate) fn mutation_id(&self) -> Option<&str> {
         match &self.mutation {
             CommitMutation::None => None,
-            CommitMutation::Existing { mutation_id, .. } => Some(mutation_id),
             CommitMutation::Terminal { call, .. } => Some(&call.mutation_id),
         }
     }
@@ -442,34 +429,16 @@ impl CommitOptions {
     pub(crate) fn mutation_result(&self) -> Option<&value::Value> {
         match &self.mutation {
             CommitMutation::None => None,
-            CommitMutation::Existing { result, .. } => result.as_ref(),
             CommitMutation::Terminal { result, .. } => Some(result),
         }
-    }
-
-    #[must_use]
-    pub(crate) fn mutation_is_fresh(&self) -> bool {
-        matches!(self.mutation, CommitMutation::Terminal { fresh: true, .. })
     }
 
     #[must_use]
     pub(crate) fn terminal_call(&self) -> Option<&MutationCall> {
         match &self.mutation {
             CommitMutation::Terminal { call, .. } => Some(call),
-            _ => None,
+            CommitMutation::None => None,
         }
-    }
-
-    pub(crate) fn terminal_call_required(
-        &self,
-        mutation_id: &str,
-    ) -> Result<(String, value::Value), StorageError> {
-        let call = self.terminal_call().ok_or_else(|| {
-            StorageError::Unsatisfiable(format!(
-                "mutation id {mutation_id} was committed before mutation_write"
-            ))
-        })?;
-        Ok((call.name.clone(), call.args.clone()))
     }
 
     #[must_use]
@@ -506,10 +475,9 @@ pub struct MutationCall {
     pub name: String,
 }
 
-/// Durable mutation state used to make local retries idempotent.
+/// A mutation's answer: accepted in memory, or the receipt a replay of its id reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MutationRecord {
-    pub commit_seq: Option<i64>,
     pub error: Option<String>,
     pub mutation_id: String,
     pub result: Option<value::Value>,
@@ -554,38 +522,39 @@ impl MutationStatus {
 /// fault-class contract of `docs/content/features/guarantees/+page.md`:
 ///
 /// ```text
-///   call ──accept──▶ (memory only) ──commit──▶ Queued ──apply──▶ Absent
+///   call ──accept──▶ (memory only) ──commit──▶ Queued ──apply──▶ Committed ──ack──▶ Absent
 ///                         │                    │ (replayed under replay_id)
-///                         └──fail──▶ Failed    └──reject──▶ Rejected
+///                         └──fail──▶ Failed    └──reject──▶ Rejected ──ack──▶ Absent
 ///   local-only commit, no push envelope ──────────────────────▶ Committed
 /// ```
 ///
 /// Acceptance is not durable: a crash before commit leaves `Absent`, and the caller was never
-/// acknowledged. Commit writes rows, the mutation record, field groups, and the push envelope in
-/// one transaction, so no crash leaves a partial `Queued`. An applied settlement deletes the
-/// record in its own transaction. A rejecting settlement rewrites the record as its closed code
-/// alone, dropping the call and result, in the same transaction that re-roots its rows and marks
-/// its field groups `Rejected`; a failure keeps only its error. Those verdicts stay, since a
-/// same-id retry may come at any later point and must answer them.
+/// acknowledged. Commit writes rows, the receipt, field groups, and the push envelope in one
+/// transaction, so no crash leaves a partial `Queued`. A receipt (status, result or error, and its
+/// owner) is kept only for a call a worker may replay under its id, and answers that replay until
+/// the worker acknowledges the answer or ends (`ack`, from any state); a call no worker replays
+/// keeps none, and reads `Absent` once its envelope settles. A rejecting settlement rewrites the
+/// receipt as its closed code in the same transaction that re-roots its rows and marks its field
+/// groups `Rejected`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Disposition {
-    /// No durable trace: never acknowledged here, or applied by the deployment, whose settlement
-    /// deleted the record. A same-id retry runs as a new mutation, and its push is answered with
-    /// the settlement the deployment holds under the same replay id.
+    /// No durable trace: never acknowledged here, settled with no receipt kept, or acknowledged by
+    /// the worker that could replay it.
     Absent,
     /// The handler failed locally; nothing it wrote committed.
     Failed { error: String },
     /// Committed locally with its push envelope queued. The deployment has not settled it; after
     /// a restart the driver replays the same bytes under `replay_id`.
     Queued { commit_seq: i64, replay_id: String },
-    /// Committed locally and never replicated.
+    /// Committed locally and no longer queued: applied by the deployment, or never replicated,
+    /// with its receipt kept.
     Committed {
         commit_seq: i64,
         result: Option<value::Value>,
     },
     /// Committed locally, then settled without being applied. `error` is the closed
     /// [`crate::Rejection`] as [`crate::Rejection::record`] spells it, an inadmissible append's
-    /// refusal included; a same-id retry answers it instead of the local result.
+    /// refusal included; a replay of the id answers it instead of the local result.
     Rejected { commit_seq: i64, error: String },
 }
 

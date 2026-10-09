@@ -14,24 +14,28 @@ A mutation, and the field groups its push envelope carries, move through one lif
 `storage::Disposition` (`crates/storage/src/types/mutation.rs`) decodes that lifecycle from the
 durable rows after any restart.
 
-| State       | Durable facts                                                 | Meaning after restart                                                                                       |
-| ----------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Absent`    | no mutation record, no push envelope                          | Either never acknowledged (acceptance is memory-only) or applied: the applied settlement deleted the record |
-| `Failed`    | record `failed` with its error                                | The handler failed. Nothing it wrote committed. The id can never commit.                                    |
-| `Queued`    | record `committed` and push envelope at the same `commit_seq` | Committed locally, not yet settled. The driver replays the same envelope bytes under `replay_id`.           |
-| `Committed` | record `committed`, no envelope                               | Committed locally and never replicated.                                                                     |
-| `Rejected`  | record `rejected` with its closed code                        | Committed locally, then settled without being applied. A same-id retry fails with that code.                |
+| State       | Durable facts                                                                 | Meaning after restart                                                                                   |
+| ----------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Absent`    | no receipt, no push envelope                                                  | Never acknowledged (acceptance is memory-only), or settled and its receipt, if it had one, acknowledged |
+| `Failed`    | receipt `failed` with its error                                               | The handler failed. Nothing it wrote committed. A replay of the id answers the error and never commits. |
+| `Queued`    | push envelope at its `commit_seq`, and a receipt `committed` when one is kept | Committed locally, not yet settled. The driver replays the same envelope bytes under `replay_id`.       |
+| `Committed` | receipt `committed` with its result, no envelope                              | Committed locally and settled applied, or never replicated. A replay of the id answers the result.      |
+| `Rejected`  | receipt `rejected` with its closed code                                       | Committed locally, then settled without being applied. A replay of the id fails with that code.         |
 
-The edges are: accept (memory only), commit (one transaction holds the rows, the record, the field
-groups, and the envelope), replay rotation, applied settlement, rejecting settlement, and failure.
-An applied settlement deletes the record in its own transaction: a same-id retry after it runs as
-a new mutation, whose push the deployment answers with the settlement it holds under the same
-replay id. A failed or rejected record keeps only its verdict, with no call or result, since a
-same-id retry may come at any later point. A rejecting settlement records its closed code (`EMBEDDED_REJECTED`
-or `EMBEDDED_INADMISSIBLE`; never application text) in the
-same transaction that re-roots the lost rows and marks the field groups `Rejected`. A same-id retry
-then fails with an `EmbeddedError` (`MutationRejectedError`) whose `code` is that code. If an envelope disagrees with its record, the read fails `EMBEDDED_STORAGE` instead of
-guessing.
+The edges are: accept (memory only), commit (one transaction holds the rows, the receipt, the
+field groups, and the envelope), replay rotation, applied settlement, rejecting settlement,
+failure, and acknowledgement. A receipt is kept only for a call a worker may replay under its id:
+a browser follower's call, which crosses its pair to the leader, or a call a worker replays to the
+leader of a later term. It holds the answer the call got (its status and result, or its error),
+never the call, and goes when that worker acknowledges the answer, which it does once the answer
+is on its way to its page, or when the worker ends; a leader watches every worker the store keeps
+receipts for when it takes its term, so the receipts of a worker that ended unanswered go too. A
+caller that never replays (a Node or mobile client, or a leader's own page) keeps no receipt, and
+its answer is the call's alone. A rejecting settlement records its closed code
+(`EMBEDDED_REJECTED` or `EMBEDDED_INADMISSIBLE`; never application text) on the receipt in the
+same transaction that re-roots the lost rows and marks the field groups `Rejected`; a replay then
+fails with an `EmbeddedError` (`MutationRejectedError`) whose `code` is that code. If an envelope
+disagrees with its record, the read fails `EMBEDDED_STORAGE` instead of guessing.
 
 ## Plain writes and revisions
 
@@ -152,9 +156,9 @@ claimed for a document's map and text alone.
 - A kill after accept and before commit leaves `Absent`. The same id then commits once.
 - A kill after commit leaves `Queued`, with the row present and the envelope byte-identical.
 - A kill after replay rotation leaves `Queued` under the rotated `replay_id`.
-- A kill after an applied settlement leaves `Absent` with nothing to replay.
-- A kill after a rejecting settlement leaves `Rejected`. A same-id retry answers the rejection and never commits.
-- A kill after failure leaves `Failed`, and the id never commits.
+- A kill after an applied settlement leaves nothing to replay; a kept receipt answers a replay with the result.
+- A kill after a rejecting settlement leaves `Rejected` while its receipt is kept. A replay answers the rejection and never commits.
+- A kill after failure leaves `Failed` while its receipt is kept, and the id never commits.
 - The replica identity persists before any write is acknowledged.
 - A commit sequence is never reissued across reopen.
 - A page receipt commits atomically with its effects. A reopened driver resolves an attempt before it pulls.
@@ -266,8 +270,8 @@ The authoring limits and the refusal each one answers are listed under
 - **Outcome of a reclaimed replay.** A replica restored from an older copy of its store cannot
   learn whether its reclaimed mutations were applied. It settles them as rejected
   `EMBEDDED_REPLAY_RECLAIMED`, keeps their local after-images as revisions, and takes the
-  authoritative rows from the next pull. Locally, a reclaimed mutation id reads `Absent`, and a new
-  call with the same id runs as a new mutation.
+  authoritative rows from the next pull. Locally, a kept receipt of a reclaimed mutation answers a
+  replay of its id with that rejection.
 - **Acceptance.** An accepted call that has not committed is not durable. The caller was never
   acknowledged, and a kill forgets it.
 - **Kill with merge state.** A kill with a group in flight is claimed for a group that creates and

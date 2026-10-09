@@ -711,7 +711,6 @@ impl Txn<'_> {
         if options.is_local() {
             self.origin_merge_effects_write(&result)?;
         }
-        self.origin_committed_mutation_write(options, &result)?;
         self.write_push_envelope(options, &result)?;
         Ok(result)
     }

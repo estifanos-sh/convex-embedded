@@ -1,7 +1,6 @@
 use super::{
-    origin_hash, origin_key, CommitOptions, CommitResult, Digest, FileMetadata, IdMapping,
-    MutationCall, MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry, RowHead,
-    ScheduledJob, Sha256, StorageError, Txn, ORIGIN_FLAGS_NONE,
+    origin_hash, origin_key, Digest, FileMetadata, IdMapping, OriginKind, PendingUpload,
+    RemoteMember, ResultEntry, RowHead, ScheduledJob, Sha256, StorageError, Txn, ORIGIN_FLAGS_NONE,
 };
 use crate::types::{Origin, OriginRecord};
 
@@ -201,47 +200,6 @@ impl Txn<'_> {
             *deleted = true;
         }
         self.origin_record_put(storage_id.as_bytes(), &origin)
-    }
-
-    pub(super) fn origin_mutation_write(
-        &self,
-        call: &MutationCall,
-        status: MutationStatus,
-        result: Option<&value::Value>,
-        error: Option<&str>,
-        commit_seq: Option<i64>,
-    ) -> Result<(), StorageError> {
-        self.origin_record_put(
-            call.mutation_id.as_bytes(),
-            &Origin::Mutation {
-                call: call.clone(),
-                status,
-                result: result.cloned(),
-                error: error.map(str::to_owned),
-                commit_seq,
-            },
-        )
-    }
-
-    #[inline(never)]
-    pub(super) fn origin_committed_mutation_write(
-        &self,
-        options: &CommitOptions,
-        result: &CommitResult,
-    ) -> Result<(), StorageError> {
-        let Some(mutation_id) = options.mutation_id() else {
-            return Ok(());
-        };
-        let call = self.mutation_call(mutation_id)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("committed mutation call missing".to_owned())
-        })?;
-        self.origin_mutation_write(
-            &call,
-            MutationStatus::Committed,
-            options.mutation_result(),
-            None,
-            Some(result.commit_seq),
-        )
     }
 
     pub(super) fn origin_payload_write(&self, bytes: &[u8]) -> Result<Vec<u8>, StorageError> {

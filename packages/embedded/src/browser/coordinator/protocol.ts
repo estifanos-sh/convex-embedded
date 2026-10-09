@@ -46,6 +46,8 @@ export type Message =
       workerId: string;
     }
   | { op: "request"; request: WorkerRequest; term: Term; workerId: string }
+  /** The follower handed its page a mutation's answer: no replay of that id follows. */
+  | { mutationId: string; op: "ack"; term: Term; workerId: string }
   | { localConfigured: boolean; op: "attached"; term: Term }
   | { error: SerializedError; op: "rejected"; term: Term }
   | { op: "response"; response: WorkerResponse; term: Term };

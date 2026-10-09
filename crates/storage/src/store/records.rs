@@ -40,11 +40,11 @@ use crate::keyspace::Keys;
 use crate::types::{
     ArchivedRev, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef,
     MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus, MergeFieldDef,
-    MergeFieldKind, MergeFieldManifest, MutationCall, MutationStatus, Origin, OriginCursor,
-    OriginDisposition, OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage,
-    RemoteMember, RemotePageAttempt, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState,
-    RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease, ORIGIN_FLAG_DISCARDED,
+    MergeFieldKind, MergeFieldManifest, MutationStatus, Origin, OriginCursor, OriginDisposition,
+    OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember,
+    RemotePageAttempt, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp,
+    RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract,
+    StoreSchema, TableDef, TablePlacement, UploadLease, ORIGIN_FLAG_DISCARDED,
     ORIGIN_FLAG_QUARANTINED,
 };
 
@@ -359,20 +359,6 @@ fn mapping(n: usize, mapping: IdMappingContent) -> IdMapping {
     }
 }
 
-fn mutation(status: MutationStatus, full: bool) -> Origin {
-    Origin::Mutation {
-        call: MutationCall {
-            args: value(),
-            mutation_id: "mutation".to_owned(),
-            name: "issues:create".to_owned(),
-        },
-        status,
-        result: full.then(value),
-        error: text(full, "error"),
-        commit_seq: full.then_some(7),
-    }
-}
-
 /// The payloads an originated record of `kind` holds: each variant, with every optional field
 /// present and absent.
 fn origin(kind: OriginKind) -> Vec<Origin> {
@@ -385,10 +371,6 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 })
             })
             .to_vec(),
-        OriginKind::Mutation => statuses()
-            .map(|status| mutation(status, true))
-            .chain([mutation(MutationStatus::Accepted, false)])
-            .collect(),
         OriginKind::PushEnvelope => vec![Origin::PushEnvelope(vec![1, 2, 3])],
         OriginKind::Schedule => jobs().into_iter().map(Origin::Schedule).collect(),
         OriginKind::Upload => uploads().into_iter().map(Origin::Upload).collect(),
@@ -529,7 +511,7 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
     };
     let cursor = OriginCursor {
         identity_key: IDENTITY.to_owned(),
-        kind: OriginKind::Mutation as i64,
+        kind: OriginKind::PushEnvelope as i64,
         record_key: b"mutation".to_vec(),
     };
     let provenance = InsertProvenance {
@@ -710,7 +692,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 }
             }
             for (flags, payload) in dispositions() {
-                origin_write(OriginKind::Mutation, flags, payload);
+                origin_write(OriginKind::PushEnvelope, flags, payload);
             }
         }
         Table::OriginPayload => keys.origin_payload_write(&[8; 32], &[1, 2, 3]),
@@ -724,19 +706,19 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::Mutations => {
             let rows = statuses()
+                .filter(|status| *status != MutationStatus::Accepted)
                 .map(|status| (status, true))
-                .chain([(MutationStatus::Accepted, false)]);
+                .chain([(MutationStatus::Committed, false)]);
             for (n, (status, full)) in rows.enumerate() {
                 let result = value();
                 keys.mutation_insert(
                     IDENTITY,
                     &format!("mutation:{n}"),
                     &MutationRow {
-                        call: full.then_some(("issues:create", &result)),
+                        owner: "runner",
                         status,
                         result: full.then_some(&result),
                         error: full.then_some("error"),
-                        commit_seq: full.then_some(7 + i64::try_from(n).unwrap_or(0)),
                     },
                 )?;
             }
@@ -974,6 +956,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::FileHolders => keys.file_holder_write(IDENTITY, "subscription", "hosted"),
         Table::FileHoldersByFile
+        | Table::MutationsByOwner
         | Table::DirtyHeadsBySeq
         | Table::MergeEffectsById
         | Table::MergeEffectsApplied

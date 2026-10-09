@@ -144,18 +144,11 @@ export type CommitOptions = CommitChanges &
       }
     | {
         source: "local";
-        mutation: "existing";
-        mutationId: string;
-        mutationResult?: ConvexValue;
-      }
-    | {
-        source: "local";
         mutation: "terminal";
         mutationId: string;
         mutationName: string;
         mutationArgs: ConvexValue;
         mutationResult: ConvexValue;
-        mutationIsFresh: boolean;
         push?: CommitPush;
       }
   );
@@ -167,7 +160,6 @@ export interface MutationCall {
 }
 
 export interface MutationRecord {
-  commitSeq?: number;
   error?: string;
   mutationId: string;
   result?: ConvexValue;
@@ -409,9 +401,19 @@ export interface ResultSurface {
   delete(key: string): Promise<void>;
 }
 
+/**
+ * The device's mutation ledger. A call accepted for a worker that may replay it (`owner`) keeps
+ * the answer it commits or fails with as a receipt, which a replay of its id reads, until that
+ * worker acknowledges the answer or ends.
+ */
 export interface MutationSurface {
-  write(call: MutationCall, options?: { fresh?: boolean }): Promise<MutationRecord>;
+  write(call: MutationCall, owner: string): Promise<MutationRecord>;
   fail(mutationId: string, error: string): Promise<void>;
+  receipt: {
+    delete(owner: string, mutationIds: readonly string[]): Promise<void>;
+    clear(owner: string): Promise<void>;
+    owners: { read(): Promise<string[]> };
+  };
 }
 
 export interface WalSurface {

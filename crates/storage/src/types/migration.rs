@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 #[repr(i64)]
 pub(crate) enum OriginKind {
     Identity = 1,
-    Mutation = 4,
     PushEnvelope = 5,
     Schedule = 7,
     Upload = 8,
@@ -28,9 +27,8 @@ pub(crate) enum OriginKind {
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Identity,
-        Self::Mutation,
         Self::PushEnvelope,
         Self::Schedule,
         Self::Upload,
@@ -46,7 +44,6 @@ impl OriginKind {
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
         match value {
             1 => Ok(Self::Identity),
-            4 => Ok(Self::Mutation),
             5 => Ok(Self::PushEnvelope),
             7 => Ok(Self::Schedule),
             8 => Ok(Self::Upload),
@@ -244,7 +241,6 @@ pub struct MigrationStep {
 fn origin_structural_encoding(kind: OriginKind) -> &'static str {
     match kind {
         OriginKind::Identity => "identity-record",
-        OriginKind::Mutation => "mutation-record",
         OriginKind::PushEnvelope => "push-envelope-record",
         OriginKind::Schedule => "schedule-record",
         OriginKind::Upload => "upload-record",

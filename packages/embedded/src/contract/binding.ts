@@ -148,7 +148,6 @@ export const BINDING_DECLARATION = {
         mutationName: "str?",
         mutationArgs: "value?",
         mutationResult: "value?",
-        mutationIsFresh: "flag",
         mutationResultCommitTs: "flag",
         pushEnvelope: "bytes?",
         pushEnvelopeNowMs: "i64?",
@@ -275,7 +274,6 @@ export const BINDING_DECLARATION = {
     MutationStatus: { values: ["accepted", "committed", "failed", "rejected"] },
     MutationRecord: {
       fields: {
-        commitSeq: "i64?",
         error: "str?",
         mutationId: "str",
         result: "value?",
@@ -495,9 +493,14 @@ export const BINDING_DECLARATION = {
       args: { generation: "i64", cursor: "OriginCursor?", pageSize: "u32" },
       returns: "OriginPage",
     },
-    "mutation.cacheRead": { args: { call: "MutationCall" }, returns: "MutationRecord" },
-    "mutation.cacheWrite": { args: { call: "MutationCall" }, returns: "MutationRecord" },
+    "mutation.cacheRead": {
+      args: { call: "MutationCall", owner: "str" },
+      returns: "MutationRecord",
+    },
     "mutation.fail": { args: { mutationId: "str", error: "str" } },
+    "mutation.receiptDelete": { args: { owner: "str", mutationIds: "str[]" } },
+    "mutation.receiptClear": { args: { owner: "str" } },
+    "mutation.ownersRead": { returns: "str[]" },
     "doc.read": { args: { table: "str", id: "str", merge: "str[]?" }, returns: "Row?" },
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },
