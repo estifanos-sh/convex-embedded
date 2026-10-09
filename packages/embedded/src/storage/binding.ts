@@ -1,7 +1,7 @@
 import type { UserIdentity } from "convex/server";
 
 import type { CandidateStep, StoreSetupCandidate } from "./setup";
-import type { DispositionWrite, NativeBinding } from "./call";
+import type { DispositionWrite, NativeBinding, OriginCursor, OriginPage } from "./call";
 import type {
   BlobSurface,
   ClockSurface,
@@ -75,7 +75,11 @@ export interface MigrationSurface {
 
 export interface OriginSurface {
   page: {
-    read(generation: number, cursorJson: string | undefined, pageSize: number): Promise<string>;
+    read(
+      generation: number,
+      cursor: OriginCursor | undefined,
+      pageSize: number,
+    ): Promise<OriginPage>;
   };
 }
 

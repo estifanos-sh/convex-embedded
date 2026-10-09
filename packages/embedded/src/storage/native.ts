@@ -17,7 +17,6 @@ import {
   decodeRow,
   decodeJson,
   decodeMapping,
-  decodeOriginCursor,
   decodePage,
   decodeSearchPage,
   decodeTick,
@@ -27,7 +26,6 @@ import {
   encodeMapping,
   encodeOp,
   encodeOptions,
-  encodeOriginPage,
   encodeSchema,
   encodeScope,
   encodeSearchSpec,
@@ -161,14 +159,7 @@ export class NativeStore implements StoreBinding {
     };
     this.origin = {
       page: {
-        read: async (generation, cursorJson, pageSize) =>
-          encodeOriginPage(
-            await origin.pageRead(
-              generation,
-              cursorJson === undefined ? undefined : decodeOriginCursor(cursorJson),
-              pageSize,
-            ),
-          ),
+        read: async (generation, cursor, pageSize) => origin.pageRead(generation, cursor, pageSize),
       },
     };
     this.mutation = {

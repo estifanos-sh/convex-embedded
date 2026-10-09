@@ -1,9 +1,11 @@
 import type { ValidatorJSON } from "convex/values";
 
+import { base64, unbase64 } from "../lib/base64";
 import { EmbeddedError, errorMessage, storageError } from "../lib/error";
 import { record } from "../lib/record";
 import { validateJson } from "../runtime/validate";
 import type { StoreBinding } from "./binding";
+import type { OriginCursor } from "./call";
 import { decodePush, type Push } from "./push";
 import type { StoreSchema, StoredDoc, TableDef } from "./types";
 
@@ -164,10 +166,7 @@ export class Setup<R> {
       return { done, records: 0 };
     }
     const thresholds = new Map<string, number>();
-    const cursor = record(state.cursor);
-    const page = originPage(
-      await this.store.origin.page.read(generation, cursor && JSON.stringify(cursor), 256),
-    );
+    const page = await this.store.origin.page.read(generation, originCursor(state.cursor), 256);
     for (const entry of page.records) {
       if (
         entry.kind !== PUSH_ENVELOPE_ORIGIN ||
@@ -193,8 +192,11 @@ export class Setup<R> {
     const done = await policy.write(
       generation,
       JSON.stringify({
-        collectComplete: page.cursor === null,
-        cursor: page.cursor,
+        collectComplete: page.cursor === undefined,
+        cursor:
+          page.cursor === undefined
+            ? null
+            : { ...page.cursor, recordKey: base64(page.cursor.recordKey) },
         thresholds: [...thresholds].map(([identityKey, commitSeq]) => ({ commitSeq, identityKey })),
       }),
     );
@@ -205,65 +207,21 @@ export class Setup<R> {
 const PUSH_ENVELOPE_ORIGIN = 5;
 const ORIGIN_QUARANTINED_OR_DISCARDED = 3;
 
-interface OriginRecordJson {
-  identityKey: string;
-  kind: number;
-  recordKey: string;
-  flags: number;
-  payload: string;
-}
-interface OriginPageJson {
-  records: OriginRecordJson[];
-  cursor: { identityKey: string; kind: number; recordKey: string } | null;
-}
-
-const string = (value: unknown, what: string): string => {
-  if (typeof value !== "string")
-    throw new EmbeddedError("EMBEDDED_STORAGE", `storage origin ${what} is not text`);
-  return value;
-};
-const integer = (value: unknown, what: string): number => {
-  if (typeof value !== "number" || !Number.isSafeInteger(value))
-    throw new EmbeddedError("EMBEDDED_STORAGE", `storage origin ${what} is not an integer`);
-  return value;
-};
-
-/** One origin page as the binding pages it. */
-function originPage(json: string): OriginPageJson {
-  const page = record(JSON.parse(json));
-  if (page === undefined || !Array.isArray(page.records))
-    throw new EmbeddedError("EMBEDDED_STORAGE", "storage origin page is not a page");
-  const cursor = record(page.cursor);
-  return {
-    records: page.records.map((entry) => {
-      const found = record(entry);
-      if (found === undefined)
-        throw new EmbeddedError("EMBEDDED_STORAGE", "storage origin record is not an object");
-      return {
-        identityKey: string(found.identityKey, "identity key"),
-        kind: integer(found.kind, "kind"),
-        recordKey: string(found.recordKey, "record key"),
-        flags: integer(found.flags, "flags"),
-        payload: string(found.payload, "payload"),
-      };
-    }),
-    cursor:
-      cursor === undefined
-        ? null
-        : {
-            identityKey: string(cursor.identityKey, "cursor identity key"),
-            kind: integer(cursor.kind, "cursor kind"),
-            recordKey: string(cursor.recordKey, "cursor record key"),
-          },
-  };
+/** The origin cursor the policy state carries, its record key in base64, or none at the start. */
+function originCursor(value: unknown): OriginCursor | undefined {
+  const cursor = record(value);
+  if (cursor === undefined) return undefined;
+  const { identityKey, kind, recordKey } = cursor;
+  if (typeof identityKey !== "string" || typeof kind !== "number" || typeof recordKey !== "string")
+    throw new EmbeddedError("EMBEDDED_STORAGE", "storage origin cursor is invalid");
+  return { identityKey, kind, recordKey: unbase64(recordKey) };
 }
 
 /**
  * The byte strings an origin record's payload holds, in the store's record codec: each a LEB128 length
  * and its UTF-8 bytes, exactly `count` of them and nothing after.
  */
-function originBytes(payload: string, count: number, what: string): Uint8Array[] {
-  const bytes = decodeBase64(payload);
+function originBytes(bytes: Uint8Array, count: number, what: string): Uint8Array[] {
   const malformed = () =>
     new EmbeddedError("EMBEDDED_STORAGE", `storage ${what} origin is not a record`);
   const texts: Uint8Array[] = [];
@@ -326,10 +284,6 @@ function optionalValidatorPath(
       ? { ...child, optional: true }
       : { ...child, fieldType: optionalValidatorPath(child.fieldType, tail) };
   return { ...validator, value: { ...validator.value, [head]: made } };
-}
-
-function decodeBase64(value: string): Uint8Array {
-  return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
 }
 
 function checkTargetDoc(table: TableDef, doc: StoredDoc, generation: number): void {

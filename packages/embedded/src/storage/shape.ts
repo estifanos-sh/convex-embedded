@@ -1,8 +1,6 @@
 import type { Value as ConvexValue } from "convex/values";
 
-import { base64, unbase64 } from "../lib/base64";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, storageError } from "../lib/error";
-import { record } from "../lib/record";
 import { ADMISSION_CODES } from "../merge/refusal";
 import { Value as RuntimeValue } from "../runtime/value";
 import type { StoreSetupCandidate } from "./setup";
@@ -473,37 +471,6 @@ export function encodeScope(scope: RemoteScope): Call.Scope {
 export function decodeTick(tick: Call.Tick): RemoteTick {
   const { settlements, ...rest } = tick;
   return { ...rest, settlements: settlements.map((each) => settlement(each)) };
-}
-
-/** An origin page as the setup pass reads it: bytes as base64, one JSON text. */
-export function encodeOriginPage(page: Call.OriginPage): string {
-  const { cursor } = page;
-  return JSON.stringify({
-    records: page.records.map((entry) => ({
-      identityKey: entry.identityKey,
-      kind: entry.kind,
-      recordKey: base64(entry.recordKey),
-      flags: entry.flags,
-      payload: base64(entry.payload),
-      payloadHash: base64(entry.payloadHash),
-    })),
-    cursor:
-      cursor === undefined
-        ? null
-        : {
-            identityKey: cursor.identityKey,
-            kind: cursor.kind,
-            recordKey: base64(cursor.recordKey),
-          },
-  });
-}
-
-/** The origin cursor the setup pass carries as JSON text, as the table declares it. */
-export function decodeOriginCursor(text: string): Call.OriginCursor {
-  const { identityKey, kind, recordKey } = record(JSON.parse(text)) ?? {};
-  if (typeof identityKey !== "string" || typeof kind !== "number" || typeof recordKey !== "string")
-    throw new EmbeddedInvariantError("storage origin cursor is invalid");
-  return { identityKey, kind, recordKey: unbase64(recordKey) };
 }
 
 export function encodeDocRead(read: DocRead): Call.DocReadRequest {
