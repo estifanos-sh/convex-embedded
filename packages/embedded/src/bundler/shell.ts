@@ -65,7 +65,7 @@ export class ShellWorker {
       version.update(`${file.path}\0${bytes.byteLength}\n`).update(bytes);
     }
     return worker(
-      version.digest("hex").slice(0, 16),
+      version.digest("hex"),
       kept.map((file) => file.path),
     );
   }
