@@ -1956,11 +1956,6 @@ pub enum MergeRead {
         r#ref: Option<MergeRef>,
         index: String,
     },
-    InertList {
-        kind: ContainerKind,
-        r#ref: Option<MergeRef>,
-        pagination: MergePagination,
-    },
 }
 
 impl MergeRead {
@@ -2006,23 +2001,11 @@ impl MergeRead {
                 });
                 out.str(index);
             }
-            Self::InertList {
-                kind,
-                r#ref,
-                pagination,
-            } => {
-                out.u64(4);
-                kind.encode(out);
-                out.option(r#ref.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                pagination.encode(out);
-            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(5)? {
+        Ok(match input.tag(4)? {
             0 => Self::List {
                 kind: ContainerKind::decode(input)?,
                 r#ref: input.option(&mut |input| MergeRef::decode(input))?,
@@ -2037,14 +2020,9 @@ impl MergeRead {
                 r#ref: input.option(&mut |input| MergeRef::decode(input))?,
                 index: input.str()?,
             },
-            3 => Self::Carried {
+            _ => Self::Carried {
                 r#ref: input.option(&mut |input| MergeRef::decode(input))?,
                 index: input.str()?,
-            },
-            _ => Self::InertList {
-                kind: ContainerKind::decode(input)?,
-                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
-                pagination: MergePagination::decode(input)?,
             },
         })
     }
@@ -2280,26 +2258,6 @@ impl TextScalar {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct InertEntry {
-    pub operation_id: Token,
-    pub reason: String,
-}
-
-impl InertEntry {
-    pub fn encode(&self, out: &mut Writer) {
-        self.operation_id.encode(out);
-        out.str(&self.reason);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            operation_id: Token::decode(input)?,
-            reason: input.str()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub enum ReadAnswer {
     Map {
         page: Vec<MapEntry>,
@@ -2321,11 +2279,6 @@ pub enum ReadAnswer {
     },
     Keys {
         keys: Vec<String>,
-    },
-    Inert {
-        page: Vec<InertEntry>,
-        is_done: bool,
-        continue_cursor: String,
     },
     Error {
         error: String,
@@ -2383,27 +2336,15 @@ impl ReadAnswer {
                     out.str(v0);
                 });
             }
-            Self::Inert {
-                page,
-                is_done,
-                continue_cursor,
-            } => {
-                out.u64(5);
-                out.list(page, &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.bool(*is_done);
-                out.str(continue_cursor);
-            }
             Self::Error { error } => {
-                out.u64(6);
+                out.u64(5);
                 out.str(error);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(7)? {
+        Ok(match input.tag(6)? {
             0 => Self::Map {
                 page: input.list(&mut |input| MapEntry::decode(input))?,
                 is_done: input.bool()?,
@@ -2424,11 +2365,6 @@ impl ReadAnswer {
             },
             4 => Self::Keys {
                 keys: input.list(&mut |input| input.str())?,
-            },
-            5 => Self::Inert {
-                page: input.list(&mut |input| InertEntry::decode(input))?,
-                is_done: input.bool()?,
-                continue_cursor: input.str()?,
             },
             _ => Self::Error {
                 error: input.str()?,

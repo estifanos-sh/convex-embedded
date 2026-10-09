@@ -299,7 +299,6 @@ export const BINDING_DECLARATION = {
         treeList: { ref: "MergeRef?", parentNodeId: "Token?", pagination: "MergePagination" },
         locate: { ref: "MergeRef?", index: "str" },
         carried: { ref: "MergeRef?", index: "str" },
-        inertList: { kind: "ContainerKind", ref: "MergeRef?", pagination: "MergePagination" },
       },
     },
     MergeValue: {
@@ -324,7 +323,6 @@ export const BINDING_DECLARATION = {
     },
     ScalarId: { fields: { bytes: "bytes", key: "str", operationId: "Token", scalarOffset: "u32" } },
     TextScalar: { fields: { id: "ScalarId", value: "str" } },
-    InertEntry: { fields: { operationId: "Token", reason: "str" } },
     ReadAnswer: {
       tag: "kind",
       variants: {
@@ -333,7 +331,6 @@ export const BINDING_DECLARATION = {
         tree: { page: "TreeEntry[]", isDone: "bool", continueCursor: "str" },
         scalar: { scalar: "TextScalar?" },
         keys: { keys: "str[]" },
-        inert: { page: "InertEntry[]", isDone: "bool", continueCursor: "str" },
         error: { error: "str" },
       },
     },

@@ -18,7 +18,6 @@ use merge::engine::{Observed, ObservedText, ObservedTree};
 use merge::hash::{HashMap, HashSet};
 use merge::protocol::{Address, CanonicalValue};
 use merge::Engine;
-use rustc_hash::FxHashSet;
 use value::Value;
 
 use crate::error::StorageError;
@@ -30,69 +29,23 @@ use crate::error::StorageError;
 /// `packages/embedded/src/merge/materialize.ts` holds the same bound.
 const FIELD_DEPTH: usize = 16;
 
-/// Why a container reference renders as `null`: the groups that produced it are admitted, so a
-/// read must render the rest of the field instead of refusing it.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[expect(
-    unreachable_pub,
-    dead_code,
-    reason = "every reason the TypeScript engine names, some of which this engine never builds"
-)]
-pub enum InertReason {
-    /// The reference names no container the table holds.
-    UnknownReference,
-    /// The reference names a container already on its own owner path.
-    OwnershipCycle,
-    /// Rendering the container would nest the field past its depth.
-    LimitExceeded,
-    /// The operation writes a container a concurrent group retired.
-    TargetNotLive,
-    /// The tree move names a node that is retracted or was never introduced.
-    StructuralIdentityNotLive,
-    /// The cycle law refused the tree placement; its node renders at the next candidate.
-    TreeCycle,
-    /// The mark's named run skips a scalar its author held, so it applies nothing.
-    InvalidTextMarkRange,
-}
-
-/// One container reference a projection rendered as `null`, and why.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct InertReference {
-    pub(crate) container_id: Address,
-    pub(crate) reason: InertReason,
-}
-
-/// A container's application value, with every reference it rendered inert, each once, in the
-/// order the walk first met it.
-pub(crate) struct Projection {
-    pub(crate) value: Value,
-    #[expect(dead_code, reason = "the inert listing is read by the parity corpus")]
-    pub(crate) inert: Vec<InertReference>,
-}
-
 /// A container's value as its field's shape declares it: a text the shape marks rich renders as
 /// `{ text, marks }`, every other one as its string.
 pub(crate) fn project_shaped(
     engine: &Engine,
     id: Address,
     shape: Option<&value::Value>,
-) -> Result<Projection, StorageError> {
+) -> Result<Value, StorageError> {
     let mut projector = Projector {
         engine,
         observed: HashMap::default(),
         path: Vec::new(),
-        inert: Vec::new(),
-        seen: FxHashSet::default(),
         rich: HashSet::default(),
     };
     if let Some(shape) = shape {
         projector.rich = projector.rich_texts(id, shape);
     }
-    let value = projector.container(id, 1)?;
-    Ok(Projection {
-        value,
-        inert: projector.inert,
-    })
+    projector.container(id, 1)
 }
 
 /// The container `value` names, when it is a reference.
@@ -109,9 +62,6 @@ struct Projector<'a> {
     /// Each container the walk has read, so the shape's walk and the render read it once.
     observed: HashMap<Address, Option<Arc<Observed>>>,
     path: Vec<Address>,
-    inert: Vec<InertReference>,
-    /// What `inert` holds, so recording a reference again costs one lookup, not a scan.
-    seen: FxHashSet<InertReference>,
     /// The text containers the field's shape declares rich.
     rich: HashSet<Address>,
 }
@@ -177,33 +127,20 @@ impl Projector<'_> {
         rich
     }
 
-    /// `id` renders as `null` for `reason`, recorded once.
-    fn inert(&mut self, id: Address, reason: InertReason) -> Value {
-        let inert = InertReference {
-            container_id: id,
-            reason,
-        };
-        if !self.seen.contains(&inert) {
-            self.seen.insert(inert.clone());
-            self.inert.push(inert);
-        }
-        Value::Null
-    }
-
     /// `id` rendered at `depth`, the nesting level its own array or object would take.
     fn container(&mut self, id: Address, depth: usize) -> Result<Value, StorageError> {
         let Some(observed) = self.observed(id) else {
-            return Ok(self.inert(id, InertReason::UnknownReference));
+            return Ok(Value::Null);
         };
         if self.path.contains(&id) {
-            return Ok(self.inert(id, InertReason::OwnershipCycle));
+            return Ok(Value::Null);
         }
         let nests = matches!(
             &*observed,
             Observed::Map(_) | Observed::Set(_) | Observed::Sequence(_) | Observed::Tree(_)
         );
         if nests && depth > FIELD_DEPTH {
-            return Ok(self.inert(id, InertReason::LimitExceeded));
+            return Ok(Value::Null);
         }
         self.path.push(id);
         let value = self.observe(id, &observed, depth);
@@ -255,7 +192,7 @@ impl Projector<'_> {
                 }
                 Value::Array(items)
             }
-            Observed::Tree(tree) => Value::Array(self.nodes(id, tree, &tree.roots, depth + 1)?),
+            Observed::Tree(tree) => Value::Array(self.nodes(tree, &tree.roots, depth + 1)?),
         })
     }
 
@@ -264,7 +201,6 @@ impl Projector<'_> {
     /// bound is what keeps this recursion shallow.
     fn nodes(
         &mut self,
-        id: Address,
         tree: &ObservedTree,
         nodes: &[usize],
         depth: usize,
@@ -272,7 +208,7 @@ impl Projector<'_> {
         let mut projected = Vec::with_capacity(nodes.len());
         for index in nodes {
             if depth + 1 > FIELD_DEPTH {
-                projected.push(self.inert(id, InertReason::LimitExceeded));
+                projected.push(Value::Null);
                 continue;
             }
             let node = &tree.nodes[*index];
@@ -286,7 +222,7 @@ impl Projector<'_> {
             };
             object.insert(
                 "children".to_owned(),
-                Value::Array(self.nodes(id, tree, &node.children, depth + 2)?),
+                Value::Array(self.nodes(tree, &node.children, depth + 2)?),
             );
             projected.push(Value::Object(object));
         }
@@ -336,8 +272,7 @@ impl Projector<'_> {
             CanonicalValue::Array { .. } | CanonicalValue::Object { .. }
         );
         if nests && depth > FIELD_DEPTH {
-            let owner = self.path.last().copied().unwrap_or(Address::Root);
-            return Ok(self.inert(owner, InertReason::LimitExceeded));
+            return Ok(Value::Null);
         }
         Ok(match value {
             CanonicalValue::Container { container_id, .. } => {

@@ -312,8 +312,7 @@ export type MergeRead =
   | { method: "list"; kind: ContainerKind; ref?: MergeRef; pagination: MergePagination }
   | { method: "treeList"; ref?: MergeRef; parentNodeId?: Token; pagination: MergePagination }
   | { method: "locate"; ref?: MergeRef; index: string }
-  | { method: "carried"; ref?: MergeRef; index: string }
-  | { method: "inertList"; kind: ContainerKind; ref?: MergeRef; pagination: MergePagination };
+  | { method: "carried"; ref?: MergeRef; index: string };
 export type MergeValue =
   | { type: "null" }
   | { type: "boolean"; value: boolean }
@@ -354,17 +353,12 @@ export interface TextScalar {
   id: ScalarId;
   value: string;
 }
-export interface InertEntry {
-  operationId: Token;
-  reason: string;
-}
 export type ReadAnswer =
   | { kind: "map"; page: MapEntry[]; isDone: boolean; continueCursor: string }
   | { kind: "sequence"; page: SequenceEntry[]; isDone: boolean; continueCursor: string }
   | { kind: "tree"; page: TreeEntry[]; isDone: boolean; continueCursor: string }
   | { kind: "scalar"; scalar?: TextScalar }
   | { kind: "keys"; keys: string[] }
-  | { kind: "inert"; page: InertEntry[]; isDone: boolean; continueCursor: string }
   | { kind: "error"; error: string };
 export interface AuthorRequest {
   table: string;
@@ -1467,16 +1461,6 @@ function writeMergeRead(out: Writer, value: MergeRead): void {
       }
       out.str(value.index);
       return;
-    case "inertList":
-      out.u32(4);
-      writeContainerKind(out, value.kind);
-      if (value.ref === undefined || value.ref === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeMergeRef(out, value.ref);
-      }
-      writeMergePagination(out, value.pagination);
-      return;
   }
 }
 function readMergeValue(input: Reader): MergeValue {
@@ -1580,14 +1564,8 @@ function readTextScalar(input: Reader): TextScalar {
   const result: TextScalar = { id: $id, value: $value };
   return result;
 }
-function readInertEntry(input: Reader): InertEntry {
-  const $operationId = readToken(input);
-  const $reason = input.str();
-  const result: InertEntry = { operationId: $operationId, reason: $reason };
-  return result;
-}
 function readReadAnswer(input: Reader): ReadAnswer {
-  switch (input.tag(7)) {
+  switch (input.tag(6)) {
     case 0: {
       const $page = input.list(() => readMapEntry(input));
       const $isDone = input.bool();
@@ -1633,18 +1611,6 @@ function readReadAnswer(input: Reader): ReadAnswer {
     case 4: {
       const $keys = input.list(() => input.str());
       const result: Extract<ReadAnswer, { kind: "keys" }> = { kind: "keys", keys: $keys };
-      return result;
-    }
-    case 5: {
-      const $page = input.list(() => readInertEntry(input));
-      const $isDone = input.bool();
-      const $continueCursor = input.str();
-      const result: Extract<ReadAnswer, { kind: "inert" }> = {
-        kind: "inert",
-        page: $page,
-        isDone: $isDone,
-        continueCursor: $continueCursor,
-      };
       return result;
     }
     default: {

@@ -874,7 +874,7 @@ impl MergeField {
         if engine.observed(ROOT).is_none() {
             return Ok(empty_shaped(kind, shape));
         }
-        project_shaped(&engine, ROOT, shape).map(|projection| projection.value)
+        project_shaped(&engine, ROOT, shape)
     }
 }
 

@@ -110,7 +110,7 @@ impl MergeAuthorPlan {
 
 pub(crate) enum MergeAuthorSlot {
     Container(MergeCreatedContainer),
-    Operation(#[expect(dead_code, reason = "only a test's receipt reads it")] MergeToken),
+    Operation,
     Text(MergeTextInsertion),
     Placement(MergePlacement),
 }
@@ -135,8 +135,6 @@ pub(crate) struct MergePlacement {
 
 #[derive(Clone, Debug)]
 pub(crate) struct MergeTextInsertion {
-    #[expect(dead_code, reason = "only a test's receipt reads it")]
-    pub(crate) operation_id: MergeToken,
     pub(crate) scalars: Vec<MergeScalarSelector>,
 }
 
@@ -442,10 +440,7 @@ impl MergeFieldDraft {
                 scalar_offset: scalar.scalar_offset,
             })
             .collect();
-        Ok(MergeTextInsertion {
-            operation_id,
-            scalars,
-        })
+        Ok(MergeTextInsertion { scalars })
     }
 
     pub(crate) fn text_mark_assign(
@@ -569,7 +564,7 @@ impl MergeFieldDraft {
         command: Command,
         slots: &[MergeAuthorSlot],
     ) -> Result<MergeAuthorSlot, StorageError> {
-        let operation = match command {
+        match command {
             Command::ContainerCreate { kind } => {
                 return Ok(MergeAuthorSlot::Container(
                     self.create_container(container_kind(kind)?)?,
@@ -734,7 +729,7 @@ impl MergeFieldDraft {
                 self.text_mark_retract(target.as_ref(), &scalars, key, mark_affinity(&affinity))?
             }
         };
-        Ok(MergeAuthorSlot::Operation(operation))
+        Ok(MergeAuthorSlot::Operation)
     }
 
     pub(crate) fn slot(

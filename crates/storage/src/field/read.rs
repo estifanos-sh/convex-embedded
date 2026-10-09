@@ -126,8 +126,6 @@ pub enum MergeReadMethod {
     Locate(String),
     /// The mark keys a scalar inserted at a rank renders before any mark names it.
     Carried(String),
-    /// A page of the operations the field renders nothing for, which no store answers.
-    InertList(MergeReadPagination),
 }
 
 /// What one read answers.

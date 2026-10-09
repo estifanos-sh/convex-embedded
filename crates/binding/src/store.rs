@@ -1303,15 +1303,6 @@ fn merge_read(read: MergeRead) -> storage::MergeRead {
             reference: reference(r#ref),
             method: storage::MergeReadMethod::Carried(index),
         },
-        MergeRead::InertList {
-            kind,
-            r#ref,
-            pagination: page,
-        } => storage::MergeRead {
-            kind: container_kind(kind),
-            reference: reference(r#ref),
-            method: storage::MergeReadMethod::InertList(pagination(page)),
-        },
     }
 }
 
