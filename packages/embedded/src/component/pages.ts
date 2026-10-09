@@ -84,7 +84,6 @@ export const scopeValidator = {
 
 export type PageInput = Infer<typeof pageInputValidator>;
 type Scope = { identity?: string; replicaId: string; epoch: number };
-type Holder = PageInput["holders"][number];
 
 /** Dirty page ids one inbox read answers. */
 export const INBOX_PAGES = WIRE_INBOX_PAGES;
@@ -186,14 +185,17 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         );
       }
       const placing = new Holders(this.ctx);
+      const reads = new Map(holders.map((holder) => [Holders.key(holder), holder]));
       let id: Id<"pages">;
       if (existing === null) id = await this.ctx.db.insert("pages", document);
       else {
         id = existing._id;
         await this.ctx.db.replace("pages", id, document);
-        for (const held of await this.#holders(id)) await this.ctx.db.delete("holders", held._id);
+        for (const held of await this.#holders(id)) {
+          if (!reads.delete(Holders.key(held))) await placing.remove(held);
+        }
       }
-      for (const holder of unique(holders)) await placing.place(scope.replicaId, id, holder);
+      for (const holder of reads.values()) await placing.place(scope.replicaId, id, holder);
       ids.push(id);
     }
     return ids;
@@ -203,7 +205,8 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   async delete(this: Pages<MutationCtx>, scope: Scope, id: Id<"pages">): Promise<boolean> {
     const page = await this.#owned(scope, id);
     if (page === null) return false;
-    for (const held of await this.#holders(id)) await this.ctx.db.delete("holders", held._id);
+    const placing = new Holders(this.ctx);
+    for (const held of await this.#holders(id)) await placing.remove(held);
     await this.ctx.db.delete("pages", id);
     return true;
   }
@@ -223,16 +226,4 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       if (known === null) await this.ctx.db.insert("shapes", shape);
     }
   }
-}
-
-function key(holder: Holder): string {
-  return [holder.topic, holder.lo, holder.hi]
-    .map((bytes) =>
-      Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join(""),
-    )
-    .join(":");
-}
-
-function unique(holders: readonly Holder[]): Holder[] {
-  return [...new Map(holders.map((holder) => [key(holder), holder])).values()];
 }

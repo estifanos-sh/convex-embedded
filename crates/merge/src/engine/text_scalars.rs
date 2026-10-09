@@ -6,9 +6,9 @@ use super::{
 };
 
 /// The visible scalars from one rank onward with their marks, each mark window opened as the
-/// read reaches it. The causal winners are derived once per source insertion and covering set, so
-/// a page of k scalars costs k scalars, the windows over it, and the covering marks once per
-/// source run it crosses.
+/// read reaches it. The causal winners are derived once per source insertion, and again only on
+/// the keys a window opens or closes on, so a page of k scalars costs k scalars, the windows over
+/// it times a logarithm, and the covering keys once per source run it crosses.
 pub struct MarkedScalars<'a> {
     pub(super) keys: VisibleKeys<'a>,
     pub(super) sweep: MarkSweep<'a>,
@@ -16,10 +16,9 @@ pub struct MarkedScalars<'a> {
     pub(super) winners: Option<Held<'a>>,
 }
 
-/// The winners last derived, and the source and covering generation they hold for.
+/// The winners last derived, and the source they hold for.
 pub(super) struct Held<'a> {
     insert: crate::OperationId,
-    generation: usize,
     winners: Winners<'a>,
     marks: Vec<MaterializedTextMark>,
 }
@@ -32,17 +31,21 @@ impl Iterator for MarkedScalars<'_> {
         let state = self.keys.state;
         self.sweep.advance(state, self.rank);
         self.rank += 1;
-        let derive = self.winners.as_ref().is_none_or(|held| {
-            held.insert != key.insert || held.generation != self.sweep.generation
-        });
-        if derive {
-            let winners = state.covering(&key, self.sweep.covering());
-            self.winners = Some(Held {
-                insert: key.insert,
-                generation: self.sweep.generation,
-                marks: MarkIndex::render(&winners),
-                winners,
-            });
+        let source = state.source(&key);
+        match self.winners.as_mut() {
+            Some(held) if held.insert == key.insert => {
+                if self.sweep.update(&mut held.winners, source) {
+                    held.marks = MarkIndex::render(&held.winners);
+                }
+            }
+            _ => {
+                let winners = self.sweep.winners(source);
+                self.winners = Some(Held {
+                    insert: key.insert,
+                    marks: MarkIndex::render(&winners),
+                    winners,
+                });
+            }
         }
         let held = self.winners.as_ref()?;
         let marks = state

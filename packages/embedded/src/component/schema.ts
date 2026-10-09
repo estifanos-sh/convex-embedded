@@ -27,9 +27,9 @@ export default defineSchema({
     .index("by_epoch", ["epoch"]),
 
   /**
-   * One topic a clean page's reads depend on, and the keys `own.lo < key <= own.hi` it covered
-   * there, filed under the cluster `lo < key <= hi` of the replica's holders on the topic it
-   * overlaps (`Holders`).
+   * One topic a clean page's reads depend on and the keys `lo < key <= hi` it covered there, in
+   * the cluster of the replica's holders on the topic it overlaps (`Holders`); a read from the
+   * topic's beginning (empty `lo`) has none.
    */
   holders: defineTable({
     topic: v.bytes(),
@@ -38,12 +38,25 @@ export default defineSchema({
     replicaId: v.string(),
     lo: v.bytes(),
     hi: v.bytes(),
-    own: v.object({ lo: v.bytes(), hi: v.bytes() }),
+    cluster: v.optional(v.id("clusters")),
     pageId: v.id("pages"),
   })
     .index("by_topic_and_replicaid_and_lo_and_hi", ["topic", "replicaId", "lo", "hi"])
     .index("by_pageid", ["pageId"])
+    .index("by_cluster", ["cluster"])
     .index("by_table", ["table"]),
+
+  /**
+   * The union `lo < key <= hi` of a replica's overlapping holders on one topic, transitively, and
+   * how many holders it has; a replica's clusters on a topic are disjoint.
+   */
+  clusters: defineTable({
+    topic: v.bytes(),
+    replicaId: v.string(),
+    lo: v.bytes(),
+    hi: v.bytes(),
+    size: v.number(),
+  }).index("by_topic_and_replicaid_and_lo", ["topic", "replicaId", "lo"]),
 
   /**
    * The row-sync epoch, one document once `rows.rotate` first runs (epoch 0 before): every page

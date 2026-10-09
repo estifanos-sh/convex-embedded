@@ -67,21 +67,8 @@ impl MarkIndex {
         }
     }
 
-    /// Per key, the highest of `covering` whose author had not seen `source`, the insertion that
-    /// wrote the scalar: the same for every scalar of one source under one covering set.
-    pub(super) fn covering<'a, 's>(
-        &'a self,
-        source: &OpRef,
-        covering: impl Iterator<Item = &'s Priority>,
-    ) -> Winners<'a> {
-        let mut winners = Winners::new();
-        for priority in covering {
-            let mark = &self.marks[priority];
-            if !mark.op.saw(source) {
-                Self::offer(&mut winners, mark);
-            }
-        }
-        winners
+    pub(super) fn entry(&self, priority: &Priority) -> &MarkEntry {
+        &self.marks[priority]
     }
 
     /// Per key, the highest of `covering`, whatever its author saw.

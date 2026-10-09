@@ -763,6 +763,10 @@ impl TextState {
         self.marks.tree()
     }
 
+    pub(super) fn mark_index(&self) -> &MarkIndex {
+        &self.marks
+    }
+
     pub(super) fn order(&self) -> &TextOrder {
         &self.order
     }
@@ -790,15 +794,9 @@ impl TextState {
         }
     }
 
-    /// Per key, the highest covering mark whose author had not seen the insertion that wrote
-    /// `key`.
-    pub(super) fn covering<'a, 's>(
-        &'a self,
-        key: &ScalarKey,
-        covering: impl Iterator<Item = &'s Priority>,
-    ) -> Winners<'a> {
-        self.marks
-            .covering(&self.inserts[&key.insert].source, covering)
+    /// The insertion that wrote `key`.
+    pub(super) fn source(&self, key: &ScalarKey) -> &OpRef {
+        &self.inserts[&key.insert].source
     }
 
     /// The marks on `key` when a mark names it, which beats any lower mark on its key, or `None`

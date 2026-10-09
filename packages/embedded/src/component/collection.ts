@@ -1,5 +1,6 @@
 import { v, type Infer } from "convex/values";
 
+import { Holders } from "./holders";
 import type { Doc, MutationCtx } from "./server";
 
 /** Documents one collection slice reads and deletes, well under a mutation's limits. */
@@ -20,8 +21,11 @@ type Selection = Infer<typeof collectionValidator>;
  */
 export class Collection {
   #spent = 0;
+  readonly #holders: Holders;
 
-  constructor(private readonly ctx: MutationCtx) {}
+  constructor(private readonly ctx: MutationCtx) {
+    this.#holders = new Holders(ctx);
+  }
 
   /** Collects until the slice's budget is spent; whether any selected page remains. */
   async run(selection: Selection): Promise<boolean> {
@@ -29,13 +33,14 @@ export class Collection {
       if (this.#spent >= COLLECT_DOCUMENTS) return true;
       const page = await this.#next(selection);
       if (page === null) return false;
-      const room = COLLECT_DOCUMENTS - this.#spent;
+      // Each holder costs its own document and its cluster's.
+      const room = Math.ceil((COLLECT_DOCUMENTS - this.#spent) / 2);
       const held = await this.ctx.db
         .query("holders")
         .withIndex("by_pageid", (q) => q.eq("pageId", page._id))
         .take(room);
-      for (const holder of held) await this.ctx.db.delete("holders", holder._id);
-      this.#spent += held.length + 1;
+      for (const holder of held) await this.#holders.remove(holder);
+      this.#spent += 2 * held.length + 1;
       if (held.length === room) return true;
       await this.ctx.db.delete("pages", page._id);
     }

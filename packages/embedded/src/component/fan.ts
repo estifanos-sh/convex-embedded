@@ -2,7 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { sha256Digest } from "../lib/sha";
 import { IndexKey } from "../server/key";
-import { Holders } from "./holders";
+import { Holders, type Range } from "./holders";
 import type { Doc, MutationCtx } from "./server";
 
 /** Rows one fan job takes; a write of more schedules one job per this many. */
@@ -53,8 +53,11 @@ const EMPTY = new ArrayBuffer(0);
 export class Fan {
   #ranges = 0;
   readonly #shapes = new Map<string, Doc<"shapes">[]>();
+  readonly #holders: Holders;
 
-  constructor(private readonly ctx: MutationCtx) {}
+  constructor(private readonly ctx: MutationCtx) {
+    this.#holders = new Holders(ctx);
+  }
 
   /** Runs from `at` until every row is fanned, or answers where the next job resumes. */
   async run(rows: readonly ChangedRow[], at: FanCursor | undefined): Promise<FanCursor | null> {
@@ -134,28 +137,26 @@ export class Fan {
    * False when the budget ran out first.
    */
   async #containing(topic: ArrayBuffer, replicaId: string, key: ArrayBuffer): Promise<boolean> {
-    const reached = (holder: Holder): boolean =>
-      IndexKey.compare(new Uint8Array(key), new Uint8Array(holder.hi)) <= 0;
+    const reached = (range: Range): boolean =>
+      IndexKey.compare(new Uint8Array(key), new Uint8Array(range.hi)) <= 0;
     if (this.#spent) return false;
     const nearest = await this.ctx.db
-      .query("holders")
-      .withIndex(INDEX, (q) => q.eq("topic", topic).eq("replicaId", replicaId).lt("lo", key))
+      .query("clusters")
+      .withIndex("by_topic_and_replicaid_and_lo", (q) =>
+        q.eq("topic", topic).eq("replicaId", replicaId).lt("lo", key),
+      )
       .order("desc")
       .first();
     this.#ranges += 1;
-    if (nearest === null) return true;
-    if (nearest.lo.byteLength > 0 && reached(nearest)) {
+    if (nearest !== null && reached(nearest)) {
       const members = await this.ctx.db
         .query("holders")
-        .withIndex(INDEX, (q) =>
-          q.eq("topic", topic).eq("replicaId", replicaId).eq("lo", nearest.lo).eq("hi", nearest.hi),
-        )
+        .withIndex("by_cluster", (q) => q.eq("cluster", nearest._id))
         .collect();
       this.#ranges += 1;
-      for (const member of members) if (Holders.holds(member.own, key)) await this.#hit(member);
+      for (const member of members) if (Holders.holds(member, key)) await this.#hit(member);
     }
-    // The nearest below the key reads from the topic's beginning only when no range starts
-    // below it, and is then the widest such read: the first to look at.
+    // Reads from the topic's beginning, widest first: each one whose `hi` reaches the key holds it.
     const whole = async () => {
       this.#ranges += 1;
       return await this.ctx.db
@@ -164,7 +165,7 @@ export class Fan {
         .order("desc")
         .first();
     };
-    for (let next = nearest.lo.byteLength === 0 ? nearest : await whole(); ; next = await whole()) {
+    for (let next = await whole(); ; next = await whole()) {
       if (next === null || !reached(next)) return true;
       await this.#hit(next);
       if (this.#spent) return false;
@@ -172,7 +173,8 @@ export class Fan {
   }
 
   async #hit(holder: Holder): Promise<void> {
-    await this.ctx.db.delete("holders", holder._id);
+    await this.#holders.remove(holder);
+    if (holder.cluster !== undefined) this.#ranges += 1;
     const page = await this.ctx.db.get("pages", holder.pageId);
     this.#ranges += 1;
     if (page !== null && !page.dirty) await this.ctx.db.patch("pages", page._id, { dirty: true });
