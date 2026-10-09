@@ -85,6 +85,16 @@ class OpenSpan implements Live {
   }
 }
 
+/**
+ * The span work runs under while nothing receives spans: it records nothing, and a span it opens
+ * is published to no one, so none is built.
+ */
+const UNOBSERVED: Live = Object.freeze({
+  id: "",
+  set: () => undefined,
+  event: () => undefined,
+});
+
 interface TraceOptions {
   /** Receives every span ahead of the listeners; a worker forwards its spans to the page here. */
   upstream?: SpanListener;
@@ -111,14 +121,18 @@ export class Trace {
     return this.spans.observed || (upstream !== undefined && (observed?.() ?? true));
   }
 
-  /** Opens a span the caller closes with `close`. */
+  /**
+   * Opens a span the caller closes with `close`. While nothing receives spans the span is
+   * `UNOBSERVED`: a listener that joins later hears the spans opened from then on.
+   */
   open(name: string, attributes: Attributes, parent?: string): Live {
+    if (!this.observed) return UNOBSERVED;
     const live = new OpenSpan(
       `${this.scope}:${this.next}`,
       name,
       getWallTime(),
       attributes,
-      parent,
+      parent === "" ? undefined : parent,
     );
     this.next += 1;
     this.live.set(live.id, live);

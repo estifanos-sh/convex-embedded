@@ -205,8 +205,10 @@ export class Replication {
       .then((tick) => {
         if (this.stale()) return;
         this.immediate = false;
-        live.set(tickAttributes(tick));
-        tickEvents(tick, live);
+        if (this.runner.trace.observed) {
+          live.set(tickAttributes(tick));
+          tickEvents(tick, live);
+        }
         if (this.state !== "stopped") this.settle(tick);
         const delay = this.woken ? 0 : undefined;
         // A diagnostic is reported on the tick it happens and then held by the driver, which pulls
@@ -281,8 +283,9 @@ export class Replication {
 
 /** One closed `remote.tick` span for a tick the surface delivered outside a pull. */
 export function describe(trace: Trace, tick: RemoteTick, run?: (live: Live) => void): void {
-  const live = trace.open("remote.tick", tickAttributes(tick));
-  tickEvents(tick, live);
+  const observed = trace.observed;
+  const live = trace.open("remote.tick", observed ? tickAttributes(tick) : {});
+  if (observed) tickEvents(tick, live);
   run?.(live);
   trace.close(live);
 }

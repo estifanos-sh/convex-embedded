@@ -80,10 +80,6 @@ export class Staged {
 
   constructor(private readonly journal = new Journal()) {}
 
-  get mergeOpCount(): number {
-    return this.ops.size;
-  }
-
   overlay(table: string): Overlay {
     let overlay = this.overlays.get(table);
     if (!overlay) this.overlays.set(table, (overlay = new Overlay()));
