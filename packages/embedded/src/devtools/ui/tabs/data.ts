@@ -119,6 +119,17 @@ export class DataTab implements Tab {
     this.reload = wait(100, () => this.refresh());
   }
 
+  /**
+   * Every way out of edit mode: a commit that reached the table while it was edited deferred its
+   * refresh, which runs now.
+   */
+  private leave(): void {
+    this.editing = false;
+    this.editError = "";
+    this.renderDetail();
+    if (this.loaded?.stale) this.refresh();
+  }
+
   private refresh(): void {
     const { loaded } = this;
     if (loaded === undefined || loaded.loading || this.editing) return;
@@ -199,9 +210,7 @@ export class DataTab implements Tab {
     const next = id === null ? undefined : lines?.get(id);
     if (next !== undefined) next.dataset.active = "true";
     this.selected = id;
-    this.editing = false;
-    this.editError = "";
-    this.renderDetail();
+    this.leave();
   }
 
   private render(): void {
@@ -396,12 +405,6 @@ export class DataTab implements Tab {
     const { _id, _creationTime, ...fields } = row;
     const editor = new JsonEditor(stringify(fields));
     this.editor = editor;
-    const done = () => {
-      this.editing = false;
-      this.editError = "";
-      if (loaded.stale) this.refresh();
-      else this.renderDetail();
-    };
     return el(
       "div",
       { className: "ce-section" },
@@ -416,7 +419,7 @@ export class DataTab implements Tab {
             )
             .then(
               () => {
-                done();
+                this.leave();
                 setStatus(status, "Saved", "success");
               },
               (error: unknown) => {
@@ -425,15 +428,14 @@ export class DataTab implements Tab {
               },
             );
         }),
-        button("Cancel", done),
+        button("Cancel", () => this.leave()),
         button(
           "Delete",
           () => {
             if (!confirm(`Delete ${id} from ${loaded.table}?`)) return;
             this.client[handle].store.remove(loaded.table, id).then(
               () => {
-                this.selected = null;
-                done();
+                this.select(null);
                 setStatus(status, "Deleted", "success");
               },
               (error: unknown) => setStatus(status, message(error), "error"),
