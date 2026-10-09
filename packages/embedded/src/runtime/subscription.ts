@@ -53,12 +53,13 @@ export async function hostedPullArgs(
   }
   const [pinned, ...others] = ends.values();
   if (others.length > 0) return undefined;
-  const end = await hostedBoundary(store, pinned, tables);
+  const end = await hostedBoundary(store, PageCursor.decode(pinned), tables);
   const bounded = end === null ? {} : { end: { boundary: end === "end" ? null : end } };
   const cursor = cursors[0];
   if (!cursor) return { subscription: { args: encoded, ...bounded }, tables };
-  const page = PageCursor.decode(cursor.value)?.page;
-  const start = page === undefined ? cursor.value : (starts.get(page) ?? cursor.value);
+  const { page } = cursor.value;
+  const anchored = page === undefined ? undefined : starts.get(page);
+  const start = anchored === undefined ? cursor.value : PageCursor.decode(anchored);
   const boundary = await hostedBoundary(store, start, tables);
   if (boundary === null || boundary === "end") return undefined;
   Pointer.write(encoded, cursor.path, null);
@@ -73,14 +74,13 @@ type HostedBoundary = NonNullable<RemoteSubscription["cursor"]>["boundary"];
 /**
  * The hosted boundary a device cursor stands after: its row and the index values it read there,
  * mapped to hosted ids, or `"end"` for the end of the range. `null` while the row has no hosted
- * twin, or for no text or one that is no cursor of ours.
+ * twin, or for no cursor of ours.
  */
 async function hostedBoundary(
   store: RuntimeStorageWriter,
-  text: string | undefined,
+  cursor: PageCursor | undefined,
   tables: Set<string>,
 ): Promise<HostedBoundary | "end" | null> {
-  const cursor = PageCursor.decode(text);
   if (cursor === undefined) return null;
   const localBoundary = cursor.boundary;
   if (localBoundary === undefined) return "end";
@@ -113,13 +113,13 @@ async function hostedBoundary(
   };
 }
 
-function paginationCursors(value: unknown, path = ""): Array<{ path: string; value: string }> {
+function paginationCursors(value: unknown, path = ""): Array<{ path: string; value: PageCursor }> {
   if (Array.isArray(value)) {
     return value.flatMap((entry, index) => paginationCursors(entry, `${path}/${index}`));
   }
   const fields = record(value);
   if (fields === undefined) return [];
-  const cursor = PageCursor.decode(fields.cursor)?.text;
+  const cursor = PageCursor.decode(fields.cursor);
   const found =
     cursor !== undefined && typeof fields.numItems === "number"
       ? [{ path: `${path}/cursor`, value: cursor }]

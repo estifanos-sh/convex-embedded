@@ -152,7 +152,6 @@ export class Value {
     return checked;
   }
 
-  /** A deep copy of a checked tree; a view becomes its own buffer and an absent field is dropped. */
   /**
    * Stores `entry` under `key` as an own data property. A key read from a document is data, so an
    * assignment must never reach the `__proto__` accessor and replace the object's prototype.

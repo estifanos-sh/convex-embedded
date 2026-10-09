@@ -908,10 +908,10 @@ export class EmbeddedClient {
     const observed = this.tracer.observed;
     return this.tracer.span(
       `client.${kind}`,
-      { function: name, ...(observed ? { args: JSON.stringify(debugValue(args)) } : {}) },
+      { function: name, ...(observed ? { args: debugText(args) } : {}) },
       async (live) => {
         const result = await run(live);
-        if (observed) live.set({ result_size: debugSize(debugValue(result)) });
+        if (observed) live.set({ result_size: debugText(result).length });
         return result;
       },
     );
@@ -1233,18 +1233,10 @@ function reference(
   return name;
 }
 
-function debugValue(value: unknown): unknown {
+function debugText(value: unknown): string {
   try {
-    return JSON.parse(JSON.stringify(RuntimeValue.convexJson(RuntimeValue.check(value))));
+    return JSON.stringify(RuntimeValue.convexJson(RuntimeValue.check(value)));
   } catch {
-    return String(value);
-  }
-}
-
-function debugSize(value: unknown): number {
-  try {
-    return JSON.stringify(value).length;
-  } catch {
-    return String(value).length;
+    return JSON.stringify(String(value));
   }
 }

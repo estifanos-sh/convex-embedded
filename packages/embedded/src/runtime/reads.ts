@@ -117,15 +117,11 @@ export class Reads implements ReadTracker {
     return this.whole.has(key) || this.docs.has(key) || this.scans.has(key);
   }
 
-  /**
-   * The changed rows this read set already held: `undefined` when the result's shape may move,
-   * empty when nothing it read changed.
-   */
-  changed(change: Change): Set<string> | undefined {
-    for (const key of change.tables) if (this.touches(key)) return undefined;
-    const out = new Set<string>();
+  /** Whether `change` reaches anything this read set read. */
+  hits(change: Change): boolean {
+    for (const key of change.tables) if (this.touches(key)) return true;
     for (const [key, rows] of change.rows) {
-      if (this.whole.has(key)) return undefined;
+      if (this.whole.has(key)) return true;
       const ids = this.docs.get(key);
       const matchers = this.scans.get(key);
       const narrowed = change.fields.get(key);
@@ -134,13 +130,13 @@ export class Reads implements ReadTracker {
         const fields = narrowed?.get(id);
         if (fields !== undefined) {
           // Its keys did not move, so only a reader of the row that read a changed field sees it.
-          if (ids?.has(id) && [...fields].some((field) => read?.has(field))) out.add(id);
+          if (ids?.has(id) && [...fields].some((field) => read?.has(field))) return true;
           continue;
         }
-        if (ids?.has(id)) out.add(id);
-        else if (doc !== undefined && matchers?.some((match) => match(doc))) return undefined;
+        if (ids?.has(id)) return true;
+        if (doc !== undefined && matchers?.some((match) => match(doc))) return true;
       }
     }
-    return out;
+    return false;
   }
 }

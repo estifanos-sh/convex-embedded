@@ -473,9 +473,6 @@ export class Mutations {
       }
       const resolvedResult =
         commit.commitTs === undefined ? validated : Value.resolve(validated, commit.commitTs);
-      if (commit.commitTs !== undefined) {
-        Transaction.resolve(batchInfo.batch, commit.commitTs);
-      }
       phase("commit_ms");
       if (pushEnvelopeJson !== undefined) wake.remote();
       if (batchInfo.change) watch.invalidate(batchInfo.change);

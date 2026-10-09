@@ -1,7 +1,6 @@
 import { record, text } from "../lib/record";
 import { Pointer } from "../lib/pointer";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
-import { hashDocument } from "../lib/hash";
 import { pointerPart, validatorIdReferences } from "../schema/id";
 import { Value } from "./value";
 import { owner } from "./doc";
@@ -30,6 +29,7 @@ export class Retained {
   readonly rows: Array<{ path: string; table: string; rowId: string }>;
   private readonly members = new Map<string, string>();
   private readonly locals = new Map<string, Promise<LocalId>>();
+  private readonly skeleton: unknown;
 
   constructor(
     readonly entry: ResultEntry,
@@ -53,6 +53,7 @@ export class Retained {
       }
       this.members.set(rowId, table);
     }
+    this.skeleton = Value.convex(Value.parse(new TextDecoder().decode(entry.skeleton)));
     this.rows = paths.rows.map((entry) => {
       const row = fields(entry, "retained result paths.rows entry");
       return {
@@ -63,13 +64,12 @@ export class Retained {
     });
   }
 
-  static skeleton(bytes: Uint8Array): unknown {
-    return Value.convex(Value.parse(new TextDecoder().decode(bytes)));
-  }
-
-  /** The hosted result with every referenced row and id translated to its local counterpart. */
+  /**
+   * The hosted result with every referenced row and id translated to its local counterpart,
+   * written into the skeleton in place: a result is reconstructed once.
+   */
   async reconstruct(scope: { tables: readonly string[]; returns?: unknown }): Promise<unknown> {
-    let root = Retained.skeleton(this.entry.skeleton);
+    let root = this.skeleton;
     for (const row of this.rows) {
       const localId = (await this.local(row.table, row.rowId))?.localId;
       if (localId === undefined) {
@@ -115,7 +115,7 @@ export class Retained {
       if (local.deleted) deleted.add(local.localId);
     }
     const paths = new Set(this.rows.map((row) => row.path));
-    const covered = !uncoveredId(Retained.skeleton(this.entry.skeleton), "", paths);
+    const covered = !uncoveredId(this.skeleton, "", paths);
     const agrees = async (): Promise<boolean> => {
       if (!covered) {
         if (deleted.size > 0) return true;
@@ -187,10 +187,11 @@ export class Retained {
     if (mapping === undefined || mapping.mapping === "local") return true;
     const base = await store.doc.base?.read(table, id);
     if (base === undefined) return true;
-    const omitted = mergeFields.get(table) ?? [];
-    // The hash omits every collaborative field, so none is built.
+    // The comparison omits every collaborative field, so none is built.
     const current = await store.doc.read(table, id, []);
-    return (await hashDocument(current ?? null, omitted)) !== (await hashDocument(base, omitted));
+    if (current === undefined) return true;
+    const omitted = [...(mergeFields.get(table) ?? [])].map((field) => field.split("."));
+    return !plainEqual(current, base, omitted, true);
   }
 
   // The local row a hosted id names, read once per result: the mapping the store holds now.
@@ -209,6 +210,32 @@ export class Retained {
     }
     return loading;
   }
+}
+
+/** Whether two rows hold the same values, leaving out the `omitted` paths and, at the top, the system fields. */
+function plainEqual(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+  omitted: readonly (readonly string[])[],
+  top: boolean,
+): boolean {
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  for (const key of keys) {
+    if (top && (key === "_id" || key === "_creationTime")) continue;
+    const below = omitted.filter(([head]) => head === key);
+    if (below.some((path) => path.length === 1)) continue;
+    const [a, b] = [left[key], right[key]];
+    if (below.length > 0) {
+      const [nestedLeft, nestedRight] = [Value.plain(a), Value.plain(b)];
+      if (nestedLeft !== undefined && nestedRight !== undefined) {
+        const tails = below.map(([, ...tail]) => tail);
+        if (!plainEqual(nestedLeft, nestedRight, tails, false)) return false;
+        continue;
+      }
+    }
+    if (!Value.equal(a, b)) return false;
+  }
+  return true;
 }
 
 function idPositions(root: unknown): Set<string> {

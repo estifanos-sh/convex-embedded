@@ -93,9 +93,7 @@ test("a change reaches exactly the readers whose read set it hits, and readers l
       const written = change(tc);
       const reached = new Set<number>();
       readers.reach(written, reached);
-      const hit = [...filed]
-        .filter(([, reads]) => reads.changed(written)?.size !== 0)
-        .map(([reader]) => reader);
+      const hit = [...filed].filter(([, reads]) => reads.hits(written)).map(([reader]) => reader);
       expect([...reached].toSorted((a, b) => a - b)).toEqual(hit.toSorted((a, b) => a - b));
     }
     for (const [reader, reads] of filed) readers.delete(reader, reads);

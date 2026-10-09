@@ -63,11 +63,6 @@ export class Disclosure {
     return [...(this.#read.get(table) ?? [])].sort();
   }
 
-  /** Whether the handler read a field this run did not build. */
-  get missed(): boolean {
-    return this.#missed;
-  }
-
   /** `document` recording each of `declared`, `table`'s collaborative fields, the handler reads. */
   watch<T extends object>(table: string, document: T, declared: readonly string[]): T {
     if (declared.length === 0) return document;

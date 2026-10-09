@@ -31,7 +31,7 @@ import { root, type Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue } from "../schema/field";
 import type * as wire from "../merge/wire";
 import * as reads from "../storage/reads";
-import { Query, type QueryOverlay, type ReadTracker, shown, typed } from "./query";
+import { Query, type QueryOverlay, type ReadTracker, typed } from "./query";
 import { admitted, validateJson } from "./validate";
 import {
   assertNoSystemFieldConflict,
@@ -299,7 +299,9 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     }
     if (staged !== undefined) return edited ? await this.edited(def, staged) : staged;
     if (!stored) return null;
-    const shownDocument = disclosed ? shown(def, stored, this.disclosure) : stored;
+    const shownDocument =
+      (disclosed ? this.disclosure?.watch(def.name, stored, mergeFields(def)) : undefined) ??
+      stored;
     const document = edited ? await this.edited(def, shownDocument) : shownDocument;
     return witness === "observed" ? this.observed(document, available, observed) : document;
   }

@@ -9,7 +9,6 @@ import type {
   WriteBatch,
 } from "../storage/types";
 import { Editor, type EditorPort, type FieldKind } from "../merge/editor";
-import { Value } from "./value";
 import { Change } from "./change";
 import type { Core } from "./core";
 import { Writer } from "./database";
@@ -270,11 +269,6 @@ export class Transaction {
     private readonly core: Pick<Core, "store" | "scope" | "registry">,
     private readonly options: TransactionOptions,
   ) {}
-
-  /** The batch with every pending commit timestamp settled to the one the commit assigned. */
-  static resolve(batch: WriteBatch, timestamp: bigint): void {
-    for (const write of batch.docWrites) write.data = Value.resolve(write.data, timestamp);
-  }
 
   writer(scope: RuntimeScope): Writer<GenericDataModel> {
     let existing = this.writers.get(scope.instancePath);

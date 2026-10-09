@@ -39,14 +39,15 @@ function paths(bytes: Uint8Array): Array<{ path: string; table: string; rowId: s
 }
 
 describe("retained-result skeleton codec", () => {
-  test("decodes an Int64/Bytes transformed result through the value codec (S3 round-trip)", () => {
+  test("decodes an Int64/Bytes transformed result through the value codec (S3 round-trip)", async () => {
     const value = {
       count: 9_007_199_254_740_993n,
       digest: new Uint8Array([1, 2, 3, 255]).buffer,
       label: "server",
       ratio: 1.5,
     };
-    const decoded = Retained.skeleton(skeletonBytes(value)) as {
+    const retained = new Retained(stored(value, pathsBytes([])), reader(new Map(), new Map(), []));
+    const decoded = (await retained.reconstruct({ tables: [] })) as {
       count: bigint;
       digest: ArrayBuffer;
       label: string;

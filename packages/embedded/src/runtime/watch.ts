@@ -111,7 +111,7 @@ class Watcher {
 
   // A rerun in flight has an incomplete read set, so any touched table counts as a hit.
   hit(change: Change): boolean {
-    if (this.inflight === null) return this.reads.changed(change)?.size !== 0;
+    if (this.inflight === null) return this.reads.hits(change);
     for (const key of change.tables) if (this.inflight.touches(key)) return true;
     for (const key of change.rows.keys()) if (this.inflight.touches(key)) return true;
     return false;
@@ -147,7 +147,6 @@ export class Watch {
   private readonly scoped = new Set<Watcher>();
   /** Scoped watchers with no subscription kept, formed again on every publish. */
   private readonly pending = new Set<Watcher>();
-  /** Watchers whose kept subscription read an id mapping, which a remote change can move. */
   /** The watchers whose kept subscription a remote change may move, by the tables it can. */
   private readonly moving = new Map<string, Set<Watcher>>();
   /**

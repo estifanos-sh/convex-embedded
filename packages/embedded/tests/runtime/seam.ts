@@ -501,7 +501,7 @@ describe("the read seam", () => {
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
     const entry = entryOf([{ _id: hosted, title: "server" }], [], [member(hosted)]);
     await new Retained(entry, store).reconstruct({ tables: ["messages"] });
-    expect(strings(Retained.skeleton(entry.skeleton))).toContain(hosted);
+    expect(strings(JSON.parse(new TextDecoder().decode(entry.skeleton)))).toContain(hosted);
   });
 
   test("a query cannot return an undisclosed hosted id through a v.id return validator", async () => {

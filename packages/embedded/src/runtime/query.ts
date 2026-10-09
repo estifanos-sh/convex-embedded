@@ -615,8 +615,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     // skip the check; a pending or undefined endpoint, and a row a draft or device field
     // rewrote, are checked.
     const exact = this.store.capabilities?.hasExactBounds === true && boundsExact(bounds);
-    const hidden = this.hidden();
-    const merge = hidden ? this.disclosure?.fields(def.name) : undefined;
+    const watch = this.watcher();
+    const merge = watch ? this.disclosure?.fields(def.name) : undefined;
     let cursor: string | undefined;
     let pageSize = firstPage;
     for (;;) {
@@ -631,7 +631,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         merge,
       });
       this.recordPage(read);
-      const page = hidden ? read.docs.map((doc) => shown(def, doc, this.disclosure)) : read.docs;
+      const page = watch ? read.docs.map(watch) : read.docs;
       const stored = exact && page === read.docs ? beyond : passes;
       const out: StoredDoc[] = [];
       for (const doc of page) {
@@ -695,8 +695,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         : [...overlay.ordered(["_creationTime", "_id"]).walk(() => true, false)];
     const staging = new Map(staged.map((doc) => [doc._id, doc]));
     const deleted = overlay === undefined ? [] : [...overlay.deleted];
-    const hidden = this.hidden();
-    const merge = hidden ? this.disclosure?.fields(this.def.name) : undefined;
+    const watch = this.watcher();
+    const merge = watch ? this.disclosure?.fields(this.def.name) : undefined;
     const limit = this.limitCount;
     let emitted = 0;
     let at: SearchKey | undefined =
@@ -723,7 +723,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         if (stored === undefined)
           throw new EmbeddedInvariantError(`search result ${id} has no document`);
         this.tracker?.doc?.(this.def.name, stored._id);
-        const doc = hidden ? shown(this.def, stored, this.disclosure) : stored;
+        const doc = watch ? watch(stored) : stored;
         const score = read.scores[index] ?? 0;
         this.scores.set(doc._id, score);
         at = { score, creationTime: doc._creationTime, id: doc._id };
@@ -788,13 +788,17 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     }
   }
 
-  private mergeFields(): string[] {
-    return (this.def.mergeFields ?? []).map(({ field }) => field);
-  }
-
   /** Whether the function's disclosure watches what it reads of this table's rows. */
   private hidden(): boolean {
-    return this.disclosure !== undefined && this.mergeFields().length > 0;
+    return this.disclosure !== undefined && (this.def.mergeFields?.length ?? 0) > 0;
+  }
+
+  /** Each row as the function sees it, its collaborative field reads recorded, when they are. */
+  private watcher(): ((doc: StoredDoc) => StoredDoc) | undefined {
+    const { def, disclosure } = this;
+    if (disclosure === undefined || !this.hidden()) return undefined;
+    const fields = (def.mergeFields ?? []).map(({ field }) => field);
+    return (doc) => disclosure.watch(def.name, doc, fields);
   }
 
   private activeOverlay(): QueryOverlay | undefined {
@@ -968,16 +972,6 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       );
     });
   }
-}
-
-/** The stored row as the function sees it: each collaborative field it reads is recorded. */
-export function shown(
-  def: TableDef,
-  stored: StoredDoc,
-  disclosure: Disclosure | undefined,
-): StoredDoc {
-  const fields = (def.mergeFields ?? []).map(({ field }) => field);
-  return disclosure?.watch(def.name, stored, fields) ?? stored;
 }
 
 function integer(value: number, method: string, min: number): void {
