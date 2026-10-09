@@ -61,7 +61,7 @@ fn envelope_with_merge(actor_id: &str) -> String {
 
 fn request(json: &str) -> serde_json::Value {
     let envelope = PushEnvelope::spelled(json).unwrap();
-    serde_json::Value::from(Value::Object(envelope.args(&replica(), 0).unwrap()))["request"].clone()
+    remote::sync::json(&Value::Object(envelope.args(&replica(), 0).unwrap()))["request"].clone()
 }
 
 #[test]
@@ -141,14 +141,8 @@ fn an_after_image_is_a_value_or_a_deletion_and_nothing_else() {
 fn the_request_carries_replica_progress_as_int64_and_nothing_else() {
     let request = request(&stored(|_| {}));
     assert_eq!(request["replicaId"], "00000000000000000000000000000001");
-    assert_eq!(
-        request["commitSeq"],
-        serde_json::Value::from(Value::Int64(1))
-    );
-    assert_eq!(
-        request["consumedSeq"],
-        serde_json::Value::from(Value::Int64(0))
-    );
+    assert_eq!(request["commitSeq"], remote::sync::json(&Value::Int64(1)));
+    assert_eq!(request["consumedSeq"], remote::sync::json(&Value::Int64(0)));
     assert_eq!(request["mutationTime"], json!(1.0));
     assert!(request.get("clientId").is_none());
 
@@ -166,13 +160,13 @@ fn progress_request_carries_the_current_runtime_contract() {
         contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
     };
     let args = remote::testkit::progress(&replica(), 7, &runtime).unwrap();
-    let request = serde_json::Value::from(Value::Object(args))["request"].clone();
+    let request = remote::sync::json(&Value::Object(args))["request"].clone();
     assert_eq!(
         request,
         json!({
             "kind": "progress",
             "replicaId": "00000000000000000000000000000001",
-            "consumedSeq": serde_json::Value::from(Value::Int64(7)),
+            "consumedSeq": remote::sync::json(&Value::Int64(7)),
             "runtime": {
                 "schemaHash": "local",
                 "moduleGraphHash": "local",
@@ -221,7 +215,7 @@ fn a_read_carries_its_collaborative_fields_and_omits_an_unknown_cursor() {
 }
 
 fn failure_response(outcome: &str, error: &serde_json::Value) -> Value {
-    Value::try_from(json!({
+    remote::sync::decode(json!({
         "mutationId": "m1",
         "outcome": outcome,
         "error": error,
@@ -236,7 +230,7 @@ fn failure_response(outcome: &str, error: &serde_json::Value) -> Value {
 
 #[test]
 fn an_inadmissible_rejection_decodes_with_its_typed_refusal() {
-    let decoded = PushResponse::decode(&failure_response(
+    let decoded = PushResponse::decode(failure_response(
         "rejected",
         &json!({ "code": "EMBEDDED_INADMISSIBLE", "refusal": "ownerNotUnique", "reason": "x" }),
     ))
@@ -257,7 +251,7 @@ fn an_inadmissible_rejection_decodes_with_its_typed_refusal() {
         json!({ "code": "EMBEDDED_REJECTED", "refusal": "ownerNotUnique" }),
     ] {
         assert!(
-            PushResponse::decode(&failure_response("rejected", &error)).is_err(),
+            PushResponse::decode(failure_response("rejected", &error)).is_err(),
             "{error}"
         );
     }
@@ -274,7 +268,7 @@ fn structured_push_failure_codes_decode_to_closed_verdicts() {
         ("rebase", "EMBEDDED_REBASE", PushVerdict::Rebase),
     ];
     for (outcome, code, expected) in cases {
-        let decoded = PushResponse::decode(&failure_response(outcome, &json!({ "code": code })))
+        let decoded = PushResponse::decode(failure_response(outcome, &json!({ "code": code })))
             .expect("closed error code should decode");
         assert_eq!(decoded.verdict, expected);
     }
@@ -283,7 +277,7 @@ fn structured_push_failure_codes_decode_to_closed_verdicts() {
 #[test]
 fn a_rejection_reason_is_carried_bounded_and_only_for_rejections() {
     let long = "x".repeat(2_000);
-    let decoded = PushResponse::decode(&failure_response(
+    let decoded = PushResponse::decode(failure_response(
         "rejected",
         &json!({ "code": "EMBEDDED_REJECTED", "reason": long }),
     ))
@@ -292,7 +286,7 @@ fn a_rejection_reason_is_carried_bounded_and_only_for_rejections() {
         decoded.reason.as_deref().map(str::len),
         Some(remote::testkit::PUSH_REASON_MAX)
     );
-    let decoded = PushResponse::decode(&failure_response(
+    let decoded = PushResponse::decode(failure_response(
         "rejected",
         &json!({ "code": "EMBEDDED_REJECTED" }),
     ))
@@ -324,21 +318,21 @@ fn malformed_or_unknown_push_failure_codes_are_rejected() {
     for (outcome, error) in cases {
         assert!(
             matches!(
-                PushResponse::decode(&failure_response(outcome, &error)),
+                PushResponse::decode(failure_response(outcome, &error)),
                 Err(RemoteError::Protocol(_))
             ),
             "{outcome} failure must fail closed"
         );
     }
-    let applied_with_error = Value::try_from(json!({
+    let applied_with_error = remote::sync::decode(json!({
         "mutationId": "m1", "outcome": "applied", "result": null,
         "error": { "code": "EMBEDDED_REJECTED" },
         "inserts": [], "schedules": [], "uploads": [], "merge": [], "authoritative": [],
     }))
     .unwrap();
-    assert!(PushResponse::decode(&applied_with_error).is_err());
+    assert!(PushResponse::decode(applied_with_error).is_err());
     // Plain fields commit as the deployment's run leaves them; no outcome is a conflict.
-    assert!(PushResponse::decode(&failure_response(
+    assert!(PushResponse::decode(failure_response(
         "conflict",
         &json!({ "code": "EMBEDDED_CONFLICT" })
     ))

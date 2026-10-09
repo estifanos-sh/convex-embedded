@@ -53,7 +53,10 @@ fn row(table: &str, at: usize, refs: &[String]) -> AuthoritativeRow {
         projection_hash: format!("projection:{id}"),
         current_root_id: None,
         current_node_id: None,
-        row: Some(json!({ "_id": id, "_creationTime": 1.0, "refs": refs }).to_string()),
+        row: Some(
+            storage::json::decode(json!({ "_id": id, "_creationTime": 1.0, "refs": refs }))
+                .unwrap(),
+        ),
         logical_clock: Some(1.0),
         received_time: 1,
     }

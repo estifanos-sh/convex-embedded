@@ -168,9 +168,7 @@ fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
             deployment::Deployment { model },
         );
         driver.session.connected = true;
-        driver
-            .scope(crate::held(vec![deployment::subscription(0, 1)]))
-            .unwrap();
+        driver.scope(crate::held(vec![deployment::subscription(0, 1)]));
 
         let tick = driver.ready(false, || false).await.unwrap();
 
@@ -234,7 +232,7 @@ fn a_ready_pull_enters_the_upload_lane_only_on_local_progress() {
 fn pages_serve_every_page_of_a_whole_number_of_rows() {
     let entry = |args: serde_json::Value, cursor: Option<RemoteCursor>| RemoteSubscription {
         pull_fn: "t:list".to_owned(),
-        pull_args: args,
+        pull_args: remote::sync::decode(args).unwrap(),
         result_cache_key: "result".to_owned(),
         cursor,
         end: None,
@@ -260,7 +258,7 @@ fn pages_serve_every_page_of_a_whole_number_of_rows() {
     assert!(entry(later, None).paged());
     let resolved = RemoteCursor {
         path: "/paginationOpts/cursor".to_owned(),
-        boundary: serde_json::json!({ "rowId": "r1", "values": [] }),
+        boundary: remote::sync::decode(serde_json::json!({ "rowId": "r1", "values": [] })).unwrap(),
     };
     let local = serde_json::json!({ "paginationOpts": { "numItems": 8, "cursor": null } });
     assert!(entry(local, Some(resolved)).paged());
@@ -280,7 +278,10 @@ fn a_page_size_no_query_can_ask_for_is_refused_and_never_opened() {
     let opens = device.model().counters.opens;
     for items in [serde_json::json!(0), serde_json::json!(2.5)] {
         let mut entry = deployment::subscription(1, 1);
-        entry.pull_args["paginationOpts"]["numItems"] = items.clone();
+        *entry
+            .pull_args
+            .pointer_mut("/paginationOpts/numItems")
+            .unwrap() = remote::sync::decode(items.clone()).unwrap();
         let tick = device.watch(entry);
         assert_eq!(tick.pull_diagnostics, 0, "{items} rows is no pull failure");
         let messages = deployment::refused(&tick);

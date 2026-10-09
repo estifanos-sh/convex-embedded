@@ -480,7 +480,7 @@ impl CommitOptions {
 }
 
 /// Metadata returned after a batch commits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommitResult {
     pub commit_seq: i64,
     /// Allocated only for a transaction which requested `commit_ts`.

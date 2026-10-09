@@ -308,9 +308,9 @@ fn a_mutation_response_settles_exactly_the_request_it_names() {
 fn a_value_round_trips_through_its_wire_json() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let drawn = value(&tc, 3);
-        let text = JsonValue::from(drawn.clone()).to_string();
+        let text = remote::sync::json(&drawn).to_string();
         let parsed: JsonValue = serde_json::from_str(&text).unwrap();
-        assert_eq!(Value::try_from(parsed).unwrap(), drawn);
+        assert_eq!(remote::sync::decode(parsed).unwrap(), drawn);
     })
     .settings(settings())
     .run();
@@ -347,7 +347,7 @@ fn an_encoded_client_message_reads_back_field_for_field() {
         assert_eq!(add["type"], "Add");
         assert_eq!(add["queryId"], subscriber.query());
         assert_eq!(add["udfPath"], "issues:read");
-        let args = Value::try_from(add["args"][0].clone()).unwrap();
+        let args = remote::sync::decode(add["args"][0].clone()).unwrap();
         assert_eq!(args, Value::Object(BTreeMap::from([(key, arg)])));
         let mutation = read(&mut client);
         assert_eq!(
@@ -373,7 +373,7 @@ fn a_server_frame_decodes_to_the_message_it_spells() {
             "type": "MutationResponse",
             "requestId": request_id,
             "success": true,
-            "result": JsonValue::from(result.clone()),
+            "result": remote::sync::json(&result),
             "ts": encoded_ts,
             "logLines": [],
         });
@@ -393,7 +393,7 @@ fn a_server_frame_decodes_to_the_message_it_spells() {
             "requestId": request_id,
             "success": false,
             "result": message,
-            "errorData": JsonValue::from(data.clone()),
+            "errorData": remote::sync::json(&data),
             "logLines": [],
         });
         assert!(matches!(

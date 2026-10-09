@@ -433,7 +433,7 @@ fn held_record(subscription: &str) -> storage::RemoteHeldPage {
         subscription: subscription.to_owned(),
         scope: String::new(),
         function: "documents:read".to_owned(),
-        args: "{}".to_owned(),
+        args: storage::Value::Object(std::collections::BTreeMap::new()),
         position: String::new(),
         result: None,
         epoch: 0,
@@ -523,7 +523,7 @@ fn merge_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> St
             "rowId": "documents|row",
             "field": "body",
             "kind": "text",
-            "payload": serde_json::Value::from(Value::Bytes(payload.clone())),
+            "payload": remote::sync::json(&Value::Bytes(payload.clone())),
             "hash": remote::codec::sha256_hex(&payload),
             "actorId": "00000000000000000000000000000001",
             "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "" },
@@ -776,7 +776,7 @@ fn documents_page_write(server_id: &str) -> storage::RemotePageWrite {
             projection_hash: format!("wire:{server_id}"),
             logical_clock: Some(1.0),
             received_time: 5,
-            row: Some(r#"{"_id":"{server_id}","_creationTime":1}"#.to_owned()),
+            row: Some(storage::json::parse(r#"{"_id":"{server_id}","_creationTime":1}"#).unwrap()),
             server_document_id: server_id.to_owned(),
             table: "documents".to_owned(),
         }],
@@ -979,7 +979,7 @@ fn checkpoint_page(
     continue_cursor: Option<&str>,
     is_done: bool,
 ) -> Value {
-    Value::try_from(serde_json::json!({
+    remote::sync::decode(serde_json::json!({
             "checkpoint": {
                 "id": checkpoint_id,
                 "throughCursor": through_cursor,
@@ -1026,7 +1026,7 @@ fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
             Some("chunk:1"),
             false,
         ),
-        Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap(),
+        remote::sync::decode(serde_json::json!({ "kind": "stale" })).unwrap(),
         checkpoint_page(
             "checkpoint-c",
             c,
@@ -1067,7 +1067,7 @@ fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
 /// A live manifest naming `fields` distinct rows, each with one unconverged `body` field, so
 /// every one of them needs its own hosted causal history request.
 fn documents_many_merge_result(fields: usize) -> Value {
-    Value::try_from(serde_json::json!({
+    remote::sync::decode(serde_json::json!({
         "members": (0..fields)
             .map(|index| serde_json::json!({
                 "table": "documents",
@@ -1115,7 +1115,7 @@ fn causal_manifest(server_id: &str, cursor: &str) -> serde_json::Value {
 
 /// A causal page of a body's log that runs past one page, offering its state image `checkpoint`.
 fn offering_page(checkpoint_id: &str, checkpoint: &[u8]) -> Value {
-    Value::try_from(serde_json::json!({
+    remote::sync::decode(serde_json::json!({
         "effects": [],
         "continueCursor": "cursor-0",
         "isDone": false,
@@ -1138,12 +1138,12 @@ fn effects_page(effects: &[(&str, &str, &[u8])]) -> Value {
             serde_json::json!({
                 "effectId": effect.effect_id,
                 "cursor": effect.cursor,
-                "bytes": serde_json::Value::from(Value::Bytes(effect.payload)),
+                "bytes": remote::sync::json(&Value::Bytes(effect.payload)),
                 "hash": effect.hash,
             })
         })
         .collect::<Vec<_>>();
-    Value::try_from(serde_json::json!({
+    remote::sync::decode(serde_json::json!({
         "effects": effects,
         "continueCursor": null,
         "isDone": true,
@@ -1168,7 +1168,7 @@ fn body_manifest(store: &storage::EmbeddedStore, server_id: &str) -> storage::Me
 }
 
 fn causal_page(continue_cursor: Option<&str>, is_done: bool) -> Value {
-    Value::try_from(serde_json::json!({
+    remote::sync::decode(serde_json::json!({
         "effects": [],
         "continueCursor": continue_cursor,
         "isDone": is_done,
@@ -1178,7 +1178,7 @@ fn causal_page(continue_cursor: Option<&str>, is_done: bool) -> Value {
 
 /// A batched causal read's answer for `fields` fields, each a complete empty page.
 fn causal_batch(fields: usize) -> Value {
-    Value::try_from(serde_json::json!({
+    remote::sync::decode(serde_json::json!({
         "answers": (0..fields)
             .map(|_| serde_json::json!({ "effects": [], "continueCursor": null, "isDone": true }))
             .collect::<Vec<_>>(),
@@ -1206,7 +1206,7 @@ fn prefetch_driver(
 fn prefetch_descriptor() -> RemoteSubscription {
     RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
-        pull_args: serde_json::json!({}),
+        pull_args: remote::sync::decode(serde_json::json!({})).unwrap(),
         result_cache_key: String::new(),
         cursor: None,
         end: None,
@@ -1241,7 +1241,7 @@ fn result_driver(name: &str) -> TraceDriver {
     let mut driver = test_driver(test_store(name), transport);
     driver.subscriptions.scope = keyed(vec![RemoteSubscription {
         pull_fn: "stats:list".to_owned(),
-        pull_args: serde_json::json!({ "owner": "a" }),
+        pull_args: remote::sync::decode(serde_json::json!({ "owner": "a" })).unwrap(),
         result_cache_key: "ts-authoritative-stats-key".to_owned(),
         cursor: None,
         end: None,
@@ -1250,7 +1250,7 @@ fn result_driver(name: &str) -> TraceDriver {
 }
 
 fn result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> Value {
-    Value::try_from(serde_json::json!({
+    remote::sync::decode(serde_json::json!({
         "members": [],
         "changes": [],
         "merge": [],
@@ -1305,7 +1305,7 @@ fn point_get_page(server_id: &str, with_member: bool) -> Value {
     } else {
         serde_json::json!([])
     };
-    Value::try_from(serde_json::json!({
+    remote::sync::decode(serde_json::json!({
         "members": members,
         "changes": [{
             "op": "put",
@@ -1327,19 +1327,19 @@ fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
     driver.session.connected = true;
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
-        pull_args: serde_json::json!({ "id": "srv1" }),
+        pull_args: remote::sync::decode(serde_json::json!({ "id": "srv1" })).unwrap(),
         result_cache_key: "documents:read:srv1".to_owned(),
         cursor: None,
         end: None,
     };
-    let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
+    let key = remote::driver::testkit::remote_subscription_key(&subscription);
     driver.subscriptions.scope = keyed(vec![subscription]);
     (driver, key)
 }
 
 /// A page whose deployment discloses a member the page carries nothing for.
 fn undisclosed_member_page() -> Value {
-    Value::try_from(serde_json::json!({
+    remote::sync::decode(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
         "changes": [],
         "merge": [],
@@ -1384,7 +1384,7 @@ fn keyed(subscriptions: Vec<RemoteSubscription>) -> remote::driver::scope::Scope
     subscriptions
         .into_iter()
         .map(|subscription| {
-            let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
+            let key = remote::driver::testkit::remote_subscription_key(&subscription);
             (key, subscription)
         })
         .collect()
@@ -1534,8 +1534,10 @@ fn documents_page_at(
 
 /// One field's causal answer `value` folded into `fetch`, decoded as a batched read answers it.
 fn apply_causal(fetch: &mut MergeFetch, value: Value) -> RemoteResult<bool> {
-    let batch = Value::try_from(serde_json::json!({ "answers": [serde_json::Value::from(value)] }))
-        .unwrap();
+    let batch = Value::Object(std::collections::BTreeMap::from([(
+        "answers".to_owned(),
+        Value::Array(vec![value]),
+    )]));
     let mut answers = remote::pull::CausalAnswer::decode_batch(batch)?;
     apply_causal_answer(fetch, answers.remove(0))
 }

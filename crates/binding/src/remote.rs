@@ -83,12 +83,13 @@ impl TryFrom<Scope> for RemoteScope {
 
 #[cold]
 #[inline(never)]
-fn unparsed(error: &serde_json::Error) -> Failure {
+fn unparsed(error: &storage::StorageError) -> Failure {
     RemoteError::Command(format!("scope was not a scope: {error}")).into()
 }
 
-fn json(text: &str) -> Result<serde_json::Value, Failure> {
-    serde_json::from_str(text).map_err(|error| unparsed(&error))
+/// The Convex value the Convex JSON `text` spells.
+fn json(text: &str) -> Result<storage::Value, Failure> {
+    storage::json::parse(text).map_err(|error| unparsed(&error))
 }
 
 fn count(value: usize) -> u32 {

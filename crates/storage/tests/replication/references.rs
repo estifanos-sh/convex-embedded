@@ -242,7 +242,7 @@ fn row(table: &str, hosted: &str, value: &Value, clock: f64) -> AuthoritativeRow
         projection_hash: format!("projection:{clock}"),
         current_root_id: None,
         current_node_id: None,
-        row: Some(Value::Object(fields).to_string()),
+        row: Some(storage::json::decode(Value::Object(fields)).unwrap()),
         logical_clock: Some(clock),
         received_time: 1,
     }
@@ -363,9 +363,11 @@ impl Delivered {
                 fields.remove("_id");
                 fields.remove("_creationTime");
             }
-            store.id().hosted().bind("items", &mut held).expect("bind");
+            let mut bound = storage::json::decode(held).unwrap();
+            store.id().hosted().bind("items", &mut bound).expect("bind");
             assert_eq!(
-                held, item.value,
+                storage::json::encode(&bound),
+                item.value,
                 "a pushed after-image names every reference as the deployment sent it"
             );
             if let Some(reference) = item.value["ref"].as_str() {

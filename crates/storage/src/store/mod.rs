@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 
 use crate::field::MergeField;
@@ -75,7 +75,6 @@ static PATH_LOCKS: LazyLock<Guarded<FxHashMap<String, Weak<Guarded<()>>>>> =
     LazyLock::new(|| Guarded::new(FxHashMap::default()));
 static COMMIT_SEQ_CACHE: LazyLock<Guarded<FxHashMap<String, i64>>> =
     LazyLock::new(|| Guarded::new(FxHashMap::default()));
-static NEXT_STORE_INSTANCE: AtomicU64 = AtomicU64::new(1);
 const SCHEMA_SIGNATURE_KEY: &str = "schema_signature";
 const SCHEMA_MANIFEST_KEY: &str = "schema_manifest";
 const STORE_META_IDENTITY: &str = "";
@@ -115,24 +114,14 @@ impl MergeAuthorField {
 }
 
 pub(crate) struct MergeGroupDraft {
-    authority: Option<MergeDraftAuthority>,
     pub(crate) author: merge::Author,
 }
 
 impl MergeGroupDraft {
-    /// A draft no store authority guards: one a commit authors inside its own transaction.
+    /// A draft a commit authors inside its own transaction.
     pub(crate) const fn unbound(author: merge::Author) -> Self {
-        Self {
-            authority: None,
-            author,
-        }
+        Self { author }
     }
-}
-
-struct MergeDraftAuthority {
-    field: MergeAuthorField,
-    store_instance: u64,
-    generation: i64,
 }
 
 fn contract_matches_current_layout(contract: &StoreContract) -> bool {
@@ -205,7 +194,6 @@ struct LocalEditBase {
 }
 
 pub struct EmbeddedStore {
-    instance: u64,
     open_id: [u8; 16],
     driver: Driver,
     identity_key: Guarded<String>,

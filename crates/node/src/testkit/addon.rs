@@ -321,8 +321,7 @@ pub fn testkit_envelope(family: String, input: String) -> napi::Result<String> {
 /// One identity or causal-context derivation on the Rust side, for the cross-language derivation
 /// property. `request` is JSON tagged by `kind`: `identityKey { tokenIdentifier }`,
 /// `unauthenticated`, `provisionalKey { identityKey (hex), mutationId, insertOrdinal, table, field }`,
-/// `lineageKey { table, rowId, field }`, `canonicalHash { value }` (the hash both languages take
-/// of a Convex JSON value), or `contextRoot { table, rowId, field,
+/// `lineageKey { table, rowId, field }`, or `contextRoot { table, rowId, field,
 /// leaves: [[actor (hex), counter, height]] }` with counters and heights as decimal strings. Answers the derived value as the TypeScript side spells it, or `null` when refused.
 #[napi(js_name = "testkitMergeDerive")]
 pub fn testkit_merge_derive(request: String) -> napi::Result<Option<String>> {
@@ -381,12 +380,6 @@ pub fn testkit_merge_derive(request: String) -> napi::Result<Option<String>> {
                 })
         }
         Some("lineageKey") => Some(hex(&final_lineage()?.key())),
-        Some("canonicalHash") => {
-            let mut text = String::new();
-            remote::codec::canonical_text(&request["value"], &mut text)
-                .map_err(|error| reason(&error.to_string()))?;
-            Some(remote::codec::sha256_hex(text.as_bytes()))
-        }
         Some("contextRoot") => {
             let leaves = request["leaves"]
                 .as_array()
@@ -537,7 +530,7 @@ impl Store {
                 projection_hash: "projection".to_owned(),
                 current_root_id: None,
                 current_node_id: None,
-                row: Some(text(&page, "row")?),
+                row: Some(storage::json::parse(&text(&page, "row")?).map_err(storage_error)?),
                 logical_clock: Some(1.0),
                 received_time: 1,
             }],
@@ -605,7 +598,10 @@ impl Store {
                 projection_hash: "projection".to_owned(),
                 current_root_id: None,
                 current_node_id: None,
-                row: Some(format!(r#"{{"_id":"{server}","_creationTime":1}}"#)),
+                row: Some(storage::Value::Object(std::collections::BTreeMap::from([
+                    ("_id".to_owned(), storage::Value::String(server.clone())),
+                    ("_creationTime".to_owned(), storage::Value::Float64(1.0)),
+                ]))),
                 logical_clock: Some(1.0),
                 received_time: 1,
             }],

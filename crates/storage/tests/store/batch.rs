@@ -23,9 +23,12 @@ fn projection(server_id: &str, rank: i64, clock: Option<f64>) -> AuthoritativeRo
         projection_hash: format!("sha256:{server_id}:{rank}"),
         logical_clock: clock,
         received_time: 1,
-        row: Some(format!(
-            r#"{{"_id":"{server_id}","_creationTime":1,"rank":{rank}}}"#
-        )),
+        row: Some(
+            storage::json::parse(&format!(
+                r#"{{"_id":"{server_id}","_creationTime":1,"rank":{rank}}}"#
+            ))
+            .unwrap(),
+        ),
         server_document_id: server_id.into(),
         table: "notes".into(),
     }

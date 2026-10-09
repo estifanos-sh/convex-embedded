@@ -66,9 +66,9 @@ fn page(pages: &Pages, first: usize, count: usize) -> RemotePageWrite {
                     projection_hash: format!("projection:{id}"),
                     current_root_id: None,
                     current_node_id: None,
-                    row: Some(format!(
+                    row: Some(storage::json::parse(&format!(
                         r#"{{"_id":"{id}","_creationTime":{row},"status":"open","title":"{title}"}}"#
-                    )),
+                    )).unwrap()),
                     logical_clock: Some(1.0),
                     received_time: 10,
                 }

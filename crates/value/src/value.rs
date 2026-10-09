@@ -132,4 +132,71 @@ impl Value {
             _ => return Err(input.refusal_at(at, "a value tag")),
         })
     }
+
+    /// The field `name` of an object.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Self> {
+        match self {
+            Self::Object(fields) => fields.get(name),
+            _ => None,
+        }
+    }
+
+    /// The field `name` of an object, to change in place.
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Self> {
+        match self {
+            Self::Object(fields) => fields.get_mut(name),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The value an RFC 6901 JSON Pointer names: `""` the whole value, else `/`-separated
+    /// tokens, `~1` spelling `/` and `~0` spelling `~`, an array token a decimal index with no
+    /// leading zero.
+    #[must_use]
+    pub fn pointer(&self, path: &str) -> Option<&Self> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        path.strip_prefix('/')?
+            .split('/')
+            .try_fold(self, |target, token| match target {
+                Self::Object(fields) => fields.get(&unescape(token)),
+                Self::Array(items) => items.get(index(token)?),
+                _ => None,
+            })
+    }
+
+    /// The value an RFC 6901 JSON Pointer names, to change in place.
+    pub fn pointer_mut(&mut self, path: &str) -> Option<&mut Self> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        path.strip_prefix('/')?
+            .split('/')
+            .try_fold(self, |target, token| match target {
+                Self::Object(fields) => fields.get_mut(&unescape(token)),
+                Self::Array(items) => items.get_mut(index(token)?),
+                _ => None,
+            })
+    }
+}
+
+fn unescape(token: &str) -> String {
+    token.replace("~1", "/").replace("~0", "~")
+}
+
+fn index(token: &str) -> Option<usize> {
+    let digits = token.bytes().all(|byte| byte.is_ascii_digit());
+    (digits && !token.is_empty() && (token == "0" || !token.starts_with('0')))
+        .then(|| token.parse().ok())
+        .flatten()
 }

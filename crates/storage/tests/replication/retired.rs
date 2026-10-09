@@ -81,9 +81,9 @@ fn a_held_page_keeps_its_record_and_epoch_until_its_subscription_is_deleted() {
         subscription: subscription.into(),
         scope: "entry".into(),
         function: "t:list".into(),
-        args: "{}".into(),
+        args: storage::Value::Object(std::collections::BTreeMap::new()),
         position: String::new(),
-        result: Some("{}".into()),
+        result: Some(storage::Value::Object(std::collections::BTreeMap::new())),
         epoch: 7,
         result_key: String::new(),
     };

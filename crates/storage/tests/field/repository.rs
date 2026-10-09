@@ -501,9 +501,9 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
             projection_hash: format!("projection:{ordinal}"),
             current_root_id: None,
             current_node_id: None,
-            row: Some(format!(
+            row: Some(storage::json::parse(&format!(
                 r#"{{"_id":"srv-{ordinal}","_creationTime":1,"title":"draft","body":"stale plain"}}"#
-            )),
+            )).unwrap()),
             logical_clock: Some(1.0),
             received_time: 1,
         })
@@ -569,9 +569,12 @@ fn pulled_page(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageW
             projection_hash: "projection".to_owned(),
             current_root_id: None,
             current_node_id: None,
-            row: Some(format!(
-                r#"{{"_id":"{PULLED}","_creationTime":1,"title":"remote","body":""}}"#
-            )),
+            row: Some(
+                storage::json::parse(&format!(
+                    r#"{{"_id":"{PULLED}","_creationTime":1,"title":"remote","body":""}}"#
+                ))
+                .unwrap(),
+            ),
             logical_clock: Some(1.0),
             received_time: 10,
         }],
@@ -659,9 +662,12 @@ fn pulled_title(store: &EmbeddedStore) -> String {
                 projection_hash: "projection".to_owned(),
                 current_root_id: None,
                 current_node_id: None,
-                row: Some(format!(
-                    r#"{{"_id":"{PULLED}","_creationTime":1,"title":"draft"}}"#
-                )),
+                row: Some(
+                    storage::json::parse(&format!(
+                        r#"{{"_id":"{PULLED}","_creationTime":1,"title":"draft"}}"#
+                    ))
+                    .unwrap(),
+                ),
                 logical_clock: Some(1.0),
                 received_time: 10,
             }],

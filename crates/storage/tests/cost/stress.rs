@@ -174,9 +174,12 @@ fn result_path_projections(rows: usize) -> Vec<AuthoritativeRow> {
                 projection_hash: format!("projection:{index}"),
                 current_root_id: None,
                 current_node_id: None,
-                row: Some(format!(
-                    r#"{{"_id":"{server_id}","_creationTime":1,"value":{index}}}"#
-                )),
+                row: Some(
+                    storage::json::parse(&format!(
+                        r#"{{"_id":"{server_id}","_creationTime":1,"value":{index}}}"#
+                    ))
+                    .unwrap(),
+                ),
                 logical_clock: Some(f64::from(u32::try_from(index).unwrap())),
                 received_time: 1,
             }

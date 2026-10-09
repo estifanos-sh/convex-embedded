@@ -1,8 +1,7 @@
-use serde_json::{json, Value as JsonValue};
 use storage::{MergeFieldKind, RowChange, RowChangeOp};
 
 use crate::{
-    codec, fields::Fields, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError,
+    codec::Object, fields::Fields, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError,
     RemoteResult,
 };
 
@@ -19,7 +18,7 @@ pub struct PullChange {
 }
 
 impl PullChange {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
+    fn decode(value: Value) -> RemoteResult<Self> {
         let mut wire = Fields::open(value, "pull change")?;
         let op = wire.string("op")?;
         let table = wire.string("table")?;
@@ -27,22 +26,19 @@ impl PullChange {
         let plain_hash = wire.string("plainHash")?;
         Ok(match op.as_str() {
             "put" => {
-                let fields = wire.required("fields")?;
-                let JsonValue::Object(mut json) = fields else {
-                    return Err(RemoteError::Protocol(format!(
-                        "projection fields must be an object, got {fields:?}"
-                    )));
+                let Value::Object(mut fields) = wire.required("fields")? else {
+                    return Err(wire.invalid("fields", "an object"));
                 };
-                json.insert("_id".to_owned(), JsonValue::String(row_id.clone()));
+                fields.insert("_id".to_owned(), Value::String(row_id.clone()));
                 if let Some(value) = wire.optional("creationTime") {
-                    json.insert("_creationTime".to_owned(), value);
+                    fields.insert("_creationTime".to_owned(), value);
                 }
                 Self {
                     row: RowChange {
                         op: RowChangeOp::Write,
                         table,
                         id: row_id,
-                        row: Some(serde_json::to_string(&json)?),
+                        row: Some(Value::Object(fields)),
                     },
                     plain_hash,
                     lineage: wire.optional_string("lineage")?,
@@ -79,7 +75,7 @@ pub struct PullMerge {
 }
 
 impl PullMerge {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
+    fn decode(value: Value) -> RemoteResult<Self> {
         let mut wire = Fields::exact(
             value,
             "pull merge",
@@ -147,7 +143,7 @@ pub struct PullEffect {
 }
 
 impl PullEffect {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
+    fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "pull effect")?;
         Ok(Self {
             effect_id: fields.text("effectId")?,
@@ -168,7 +164,7 @@ pub struct PullCheckpoint {
 }
 
 impl PullCheckpoint {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
+    fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "pull checkpoint")?;
         Ok(Self {
             id: fields.string("id")?,
@@ -193,7 +189,7 @@ pub struct CheckpointPage {
 }
 
 impl CheckpointPage {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
+    fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::exact(
             value,
             "checkpoint page",
@@ -225,7 +221,7 @@ pub struct CausalPage {
 }
 
 impl CausalPage {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
+    fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::exact(
             value,
             "causal page",
@@ -255,7 +251,7 @@ pub struct CheckpointChunk {
 }
 
 impl CheckpointChunk {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
+    fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "checkpoint chunk")?;
         Ok(Self {
             ordinal: fields.index("ordinal")?,
@@ -273,8 +269,8 @@ pub struct PullMember {
 
 impl PullMember {
     /// Every member a wire array names.
-    pub(crate) fn decode_all(value: JsonValue) -> RemoteResult<Vec<Self>> {
-        let JsonValue::Array(items) = value else {
+    pub(crate) fn decode_all(value: Value) -> RemoteResult<Vec<Self>> {
+        let Value::Array(items) = value else {
             return Err(RemoteError::protocol("page members must be an array"));
         };
         each(items, |value| {
@@ -293,7 +289,7 @@ impl PullMember {
 /// present-but-empty still writes the transformed-scalar cache.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullResult {
-    pub skeleton: JsonValue,
+    pub skeleton: Value,
     pub rows: Vec<PullResultRow>,
 }
 
@@ -308,8 +304,8 @@ pub struct PullResultRow {
 
 impl PullResultRow {
     /// Every address a wire array names.
-    pub(crate) fn decode_all(value: JsonValue) -> RemoteResult<Vec<Self>> {
-        let JsonValue::Array(items) = value else {
+    pub(crate) fn decode_all(value: Value) -> RemoteResult<Vec<Self>> {
+        let Value::Array(items) = value else {
             return Err(RemoteError::protocol("result rows must be an array"));
         };
         each(items, |value| {
@@ -337,15 +333,12 @@ pub struct PullPage {
 
 impl PullPage {
     pub fn decode(value: Value) -> RemoteResult<Self> {
-        Self::decode_json(JsonValue::from(value))
+        Self::fields(Fields::open(value, "pull page")?)
     }
 
-    pub(crate) fn decode_json(value: JsonValue) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(
-            value,
-            "pull page",
-            &["members", "changes", "merge", "result", "resultRows"],
-        )?;
+    /// The page the result fields `fields` hold, none of them past a page's own.
+    pub(crate) fn fields(mut fields: Fields) -> RemoteResult<Self> {
+        fields.only(&["members", "changes", "merge", "result", "resultRows"])?;
         let members = PullMember::decode_all(fields.required("members")?)?;
         let changes = each(fields.array("changes")?, PullChange::decode)?;
         let merge = each(fields.array("merge")?, PullMerge::decode)?;
@@ -370,10 +363,12 @@ impl PullPage {
 /// A history answer: the page `decode` reads, or `Err` with the image the deployment offers when
 /// it reports the history stale under the read.
 fn history<T>(
-    value: JsonValue,
-    decode: fn(JsonValue) -> RemoteResult<T>,
+    value: Value,
+    decode: fn(Value) -> RemoteResult<T>,
 ) -> RemoteResult<Result<T, Option<PullCheckpoint>>> {
-    if value.get("kind").and_then(JsonValue::as_str) != Some("stale") {
+    let stale = matches!(&value, Value::Object(fields)
+        if matches!(fields.get("kind"), Some(Value::String(kind)) if kind == "stale"));
+    if !stale {
         return decode(value).map(Ok);
     }
     let mut fields = Fields::exact(value, "stale history", &["kind", "checkpoint"])?;
@@ -389,19 +384,17 @@ pub enum CheckpointAnswer {
 
 impl CheckpointAnswer {
     pub fn decode(value: Value) -> RemoteResult<Self> {
-        Ok(
-            match history(JsonValue::from(value), CheckpointPage::decode)? {
-                Ok(page) => Self::Page(page),
-                Err(offered) => Self::Stale(offered),
-            },
-        )
+        Ok(match history(value, CheckpointPage::decode)? {
+            Ok(page) => Self::Page(page),
+            Err(offered) => Self::Stale(offered),
+        })
     }
 }
 
 impl CausalAnswer {
     /// The answers of a batched causal read, one per field it named, in order.
     pub fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
-        let mut batch = Fields::exact(JsonValue::from(value), "causal batch", &["answers"])?;
+        let mut batch = Fields::exact(value, "causal batch", &["answers"])?;
         each(batch.array("answers")?, |answer| {
             Ok(match history(answer, CausalPage::decode)? {
                 Ok(page) => Self::Page(page),
@@ -413,8 +406,8 @@ impl CausalAnswer {
 
 /// Every item of a wire array, each decoded by `decode`.
 fn each<T>(
-    items: Vec<JsonValue>,
-    decode: impl FnMut(JsonValue) -> RemoteResult<T>,
+    items: Vec<Value>,
+    decode: impl FnMut(Value) -> RemoteResult<T>,
 ) -> RemoteResult<Vec<T>> {
     items.into_iter().map(decode).collect()
 }
@@ -436,18 +429,13 @@ pub fn checkpoint_args(
     checkpoint_id: &str,
     cursor: Option<&str>,
 ) -> RemoteResult<ConvexArgs> {
-    request(
-        "checkpoint",
-        runtime,
-        page,
-        [
-            ("table", json!(table)),
-            ("rowId", json!(row_id)),
-            ("field", json!(field)),
-            ("checkpointId", json!(checkpoint_id)),
-            ("cursor", json!(cursor)),
-        ],
-    )
+    Ok(request("checkpoint", runtime, page)
+        .text("table", table)
+        .text("rowId", row_id)
+        .text("field", field)
+        .text("checkpointId", checkpoint_id)
+        .nullable("cursor", cursor)
+        .request())
 }
 
 /// One field a batched causal read asks for: where it is and the cursor it reads past.
@@ -465,49 +453,28 @@ pub fn causal_args(
     page: HeldBy<'_>,
     reads: &[CausalRead<'_>],
 ) -> RemoteResult<ConvexArgs> {
-    request(
-        "causal",
-        runtime,
-        page,
-        [(
-            "reads",
-            JsonValue::Array(
-                reads
-                    .iter()
-                    .map(|read| {
-                        json!({
-                            "table": read.table,
-                            "rowId": read.row_id,
-                            "field": read.field,
-                            "cursor": read.cursor,
-                        })
-                    })
-                    .collect(),
-            ),
-        )],
-    )
+    let reads = reads
+        .iter()
+        .map(|read| {
+            Object::default()
+                .text("table", read.table)
+                .text("rowId", read.row_id)
+                .text("field", read.field)
+                .nullable("cursor", read.cursor)
+                .finish()
+        })
+        .collect();
+    Ok(request("causal", runtime, page)
+        .value("reads", Value::Array(reads))
+        .request())
 }
 
 /// One `embedded:pull` history request of `kind` for a row of the page `page`.
-fn request(
-    kind: &str,
-    runtime: &RuntimeWireIdentity,
-    page: HeldBy<'_>,
-    fields: impl IntoIterator<Item = (&'static str, JsonValue)>,
-) -> RemoteResult<ConvexArgs> {
-    let JsonValue::Object(mut request) = json!({
-        "kind": kind,
-        "replicaId": page.replica_id,
-        "epoch": page.epoch,
-        "pageId": page.page_id,
-        "runtime": runtime,
-    }) else {
-        unreachable!("a request literal is an object")
-    };
-    request.extend(
-        fields
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value)),
-    );
-    codec::object(json!({ "request": request }))
+fn request(kind: &str, runtime: &RuntimeWireIdentity, page: HeldBy<'_>) -> Object {
+    Object::default()
+        .text("kind", kind)
+        .text("replicaId", page.replica_id)
+        .number("epoch", page.epoch)
+        .text("pageId", page.page_id)
+        .value("runtime", runtime.value())
 }

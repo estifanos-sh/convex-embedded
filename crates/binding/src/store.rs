@@ -444,7 +444,7 @@ impl CommitResult {
                             },
                             table: change.table,
                             id: change.id,
-                            row: change.row.as_deref().map(json::parse).transpose()?,
+                            row: change.row,
                         })
                     })
                     .collect::<Result<_, Failure>>()?

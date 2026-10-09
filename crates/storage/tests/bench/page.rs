@@ -24,9 +24,9 @@ fn projection(page: usize, row: usize, clock: f64) -> AuthoritativeRow {
         projection_hash: format!("projection:{server_id}:{clock}"),
         current_root_id: None,
         current_node_id: None,
-        row: Some(format!(
+        row: Some(storage::json::parse(&format!(
             r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"row {row} at {clock}"}}"#
-        )),
+        )).unwrap()),
         logical_clock: Some(clock),
         received_time: 10,
     }

@@ -258,7 +258,7 @@ fn fetch_from(cursor: &str) -> MergeFetch {
 #[test]
 fn a_never_held_field_starts_from_the_offered_fold() {
     let page = || {
-        Value::try_from(serde_json::json!({
+        remote::sync::decode(serde_json::json!({
             "effects": [{ "effectId": "e1", "cursor": "cursor-1", "bytes": { "$bytes": "AQ==" },
                           "hash": remote::codec::sha256_hex(&[1]) }],
             "continueCursor": null,
@@ -283,7 +283,7 @@ fn a_never_held_field_starts_from_the_offered_fold() {
 #[test]
 fn a_held_field_pages_its_tail_past_an_offered_fold() {
     let mut fetch = fetch_from("cursor-5");
-    let page = Value::try_from(serde_json::json!({
+    let page = remote::sync::decode(serde_json::json!({
         "effects": [{ "effectId": "e6", "cursor": "cursor-6", "bytes": { "$bytes": "AQ==" },
                       "hash": remote::codec::sha256_hex(&[1]) }],
         "continueCursor": "cursor-6",

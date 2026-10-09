@@ -1,10 +1,8 @@
-use serde::Serialize;
-use serde_json::Value as JsonValue;
 use storage::push::Image;
 use storage::{MergeEffectRecord, MergeFieldKind, QueuedPush};
 
 use crate::{
-    codec::{self, Bytes, Seq},
+    codec::{self, Number, Object},
     fields::Fields,
     sync::Value,
     ConvexArgs, RemoteError, RemoteResult,
@@ -34,41 +32,36 @@ impl ReplicaId {
         consumed_seq: i64,
         runtime: &RuntimeWireIdentity,
     ) -> RemoteResult<ConvexArgs> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Progress<'a> {
-            kind: &'static str,
-            replica_id: &'a str,
-            consumed_seq: Seq,
-            runtime: &'a RuntimeWireIdentity,
-        }
         if consumed_seq < 0 {
             return Err(RemoteError::protocol(
                 "replica consumed sequence must be non-negative",
             ));
         }
-        codec::args(&Request {
-            request: Progress {
-                kind: "progress",
-                replica_id: &self.0,
-                consumed_seq: Seq(consumed_seq),
-                runtime,
-            },
-        })
+        Ok(Object::default()
+            .text("kind", "progress")
+            .text("replicaId", &self.0)
+            .value("consumedSeq", Value::Int64(consumed_seq))
+            .value("runtime", runtime.value())
+            .request())
     }
 }
 
-#[derive(Serialize)]
-struct Request<T> {
-    request: T,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeWireIdentity {
     pub schema_hash: String,
     pub module_graph_hash: String,
     pub contract_id: String,
+}
+
+impl RuntimeWireIdentity {
+    /// The runtime as a request names it.
+    pub(crate) fn value(&self) -> Value {
+        crate::codec::Object::default()
+            .text("schemaHash", &self.schema_hash)
+            .text("moduleGraphHash", &self.module_graph_hash)
+            .text("contractId", &self.contract_id)
+            .finish()
+    }
 }
 
 /// One durable local mutation and its deterministic replay envelope, as the store queues it.
@@ -84,7 +77,7 @@ pub struct PushEnvelope {
     pub commit_seq: i64,
     pub runtime: RuntimeWireIdentity,
     pub function: String,
-    pub args: JsonValue,
+    pub args: Value,
     pub id_paths: Vec<String>,
     pub mutation_time_hlc: f64,
     pub rng_seed: String,
@@ -97,31 +90,6 @@ pub struct PushEnvelope {
     pub after_images: Vec<RevisionCandidate>,
     pub merge: Vec<MergeEffect>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
-}
-
-/// The replay as the push endpoint takes it.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Wire<'a> {
-    kind: &'static str,
-    replica_id: &'a str,
-    commit_seq: Seq,
-    consumed_seq: Seq,
-    function_name: &'a str,
-    args: &'a JsonValue,
-    mutation_id: &'a str,
-    replay_id: &'a str,
-    logical_fingerprint: &'a str,
-    runtime: &'a RuntimeWireIdentity,
-    mutation_time: f64,
-    random_seed: &'a str,
-    inserts: &'a [InsertRef],
-    reads: &'a [MergeRead],
-    schedules: &'a [ScheduleRef],
-    uploads: &'a [UploadRef],
-    merge: &'a [MergeEffect],
-    revision_checkpoints: &'a [RevisionCheckpoint],
-    after_images: &'a [RevisionCandidate],
 }
 
 impl PushEnvelope {
@@ -202,7 +170,7 @@ impl PushEnvelope {
                 contract_id: push.runtime.contract_id,
             },
             function: push.function_name,
-            args: storage::json::encode(&push.args),
+            args: push.args,
             id_paths: push.id_paths,
             mutation_time_hlc: push.mutation_time,
             rng_seed: push.random_seed,
@@ -210,67 +178,128 @@ impl PushEnvelope {
         })
     }
 
-    fn request(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<JsonValue> {
+    /// The replay as the push endpoint takes it.
+    pub fn args(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<ConvexArgs> {
         if self.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= self.commit_seq {
             return Err(RemoteError::protocol(
                 "replica progress does not precede the mutation commit sequence",
             ));
         }
-        if !self.args.is_object() {
+        if !matches!(self.args, Value::Object(_)) {
             return Err(RemoteError::protocol(
                 "Embedded mutation arguments must be an object",
             ));
         }
-        Ok(serde_json::to_value(Wire {
-            kind: "mutation",
-            replica_id: &replica.0,
-            commit_seq: Seq(self.commit_seq),
-            consumed_seq: Seq(consumed_seq),
-            function_name: &self.function,
-            args: &self.args,
-            mutation_id: &self.mutation_id,
-            replay_id: &self.replay_id,
-            logical_fingerprint: &self.logical_fingerprint,
-            runtime: &self.runtime,
-            mutation_time: self.mutation_time_hlc,
-            random_seed: &self.rng_seed,
-            inserts: &self.inserts,
-            reads: &self.read_set,
-            schedules: &self.schedules,
-            uploads: &self.uploads,
-            merge: &self.merge,
-            revision_checkpoints: &self.revision_checkpoints,
-            after_images: &self.after_images,
-        })?)
-    }
-
-    /// The replay as the push endpoint takes it.
-    pub fn args(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<ConvexArgs> {
-        codec::object(serde_json::json!({ "request": self.request(replica, consumed_seq)? }))
+        let list = |items: Vec<Value>| Value::Array(items);
+        Ok(Object::default()
+            .text("kind", "mutation")
+            .text("replicaId", &replica.0)
+            .value("commitSeq", Value::Int64(self.commit_seq))
+            .value("consumedSeq", Value::Int64(consumed_seq))
+            .text("functionName", &self.function)
+            .value("args", self.args.clone())
+            .text("mutationId", &self.mutation_id)
+            .text("replayId", &self.replay_id)
+            .text("logicalFingerprint", &self.logical_fingerprint)
+            .value("runtime", self.runtime.value())
+            .value("mutationTime", Value::Float64(self.mutation_time_hlc))
+            .text("randomSeed", &self.rng_seed)
+            .value(
+                "inserts",
+                list(self.inserts.iter().map(InsertRef::value).collect()),
+            )
+            .value(
+                "reads",
+                list(self.read_set.iter().map(MergeRead::value).collect()),
+            )
+            .value(
+                "schedules",
+                list(
+                    self.schedules
+                        .iter()
+                        .map(|schedule| reference(&schedule.mutation_id, schedule.ordinal))
+                        .collect(),
+                ),
+            )
+            .value(
+                "uploads",
+                list(
+                    self.uploads
+                        .iter()
+                        .map(|upload| reference(&upload.mutation_id, upload.ordinal))
+                        .collect(),
+                ),
+            )
+            .value(
+                "merge",
+                list(self.merge.iter().map(MergeEffect::value).collect()),
+            )
+            .value(
+                "revisionCheckpoints",
+                list(
+                    self.revision_checkpoints
+                        .iter()
+                        .map(RevisionCheckpoint::value)
+                        .collect(),
+                ),
+            )
+            .value(
+                "afterImages",
+                list(
+                    self.after_images
+                        .iter()
+                        .map(RevisionCandidate::value)
+                        .collect(),
+                ),
+            )
+            .request())
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// An ordinal as the double JavaScript reads it.
+fn ordinal(ordinal: usize) -> Value {
+    Value::Float64(Number::encode(i64::try_from(ordinal).unwrap_or(i64::MAX)))
+}
+
+/// The `at`th schedule or upload `mutation_id` made.
+fn reference(mutation_id: &str, at: usize) -> Value {
+    Object::default()
+        .text("mutationId", mutation_id)
+        .value("ordinal", ordinal(at))
+        .finish()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InsertRef {
     pub mutation_id: String,
     pub ordinal: usize,
     pub table: String,
     /// The id the device minted for the row: its lineage id, which an id inside a collaborative
     /// value names it by until and after the deployment inserts it.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub local_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+impl InsertRef {
+    fn value(&self) -> Value {
+        let object = Object::default()
+            .text("mutationId", &self.mutation_id)
+            .value("ordinal", ordinal(self.ordinal))
+            .text("table", &self.table);
+        match &self.local_id {
+            Some(local_id) => object.text("localId", local_id),
+            None => object,
+        }
+        .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduleRef {
     pub mutation_id: String,
     pub ordinal: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadRef {
     pub mutation_id: String,
     pub ordinal: usize,
@@ -278,11 +307,9 @@ pub struct UploadRef {
 
 /// A row whose collaborative fields the optimistic run read without writing them. The hosted
 /// replay raises `EMBEDDED_REBASE` when a foreign effect sits past one of these witnesses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeRead {
     pub table: String,
-    #[serde(rename = "rowId")]
     pub id: String,
     /// What the optimistic run read; the remote driver re-reads it from the local manifest at
     /// dispatch so a retry after the releasing pull carries what that pull integrated.
@@ -290,6 +317,26 @@ pub struct MergeRead {
 }
 
 impl MergeRead {
+    fn value(&self) -> Value {
+        let witnesses = self
+            .merge
+            .iter()
+            .map(|witness| {
+                let object = Object::default().text("field", &witness.field);
+                match &witness.cursor {
+                    Some(cursor) => object.text("cursor", cursor),
+                    None => object,
+                }
+                .finish()
+            })
+            .collect();
+        Object::default()
+            .text("table", &self.table)
+            .text("rowId", &self.id)
+            .value("merge", Value::Array(witnesses))
+            .finish()
+    }
+
     /// A read the store queued, as its replay witnesses it.
     fn decode(read: storage::push::Read) -> Self {
         Self {
@@ -311,17 +358,15 @@ impl MergeRead {
 /// settled cursor the device had accepted at that moment. `cursor` is
 /// `None` until the device accepts its first settled effect for the field; the wire object omits
 /// the key entirely in that case.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeReadWitness {
     pub field: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
 
 /// One immutable merge effect. Its payload is opaque causal bytes; no materialized value,
 /// sequence-derived base, or projection hash crosses this boundary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MergeEffect {
     pub effect_id: String,
     pub actor_id: String,
@@ -329,13 +374,26 @@ pub struct MergeEffect {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    #[serde(serialize_with = "Bytes::encode")]
     pub payload: Vec<u8>,
     pub hash: String,
-    pub intent: JsonValue,
+    pub intent: Value,
 }
 
 impl MergeEffect {
+    fn value(&self) -> Value {
+        Object::default()
+            .text("effectId", &self.effect_id)
+            .text("actorId", &self.actor_id)
+            .text("table", &self.table)
+            .text("rowId", &self.row_id)
+            .text("field", &self.field)
+            .text("kind", self.kind.as_wire())
+            .value("payload", Value::Bytes(self.payload.clone()))
+            .text("hash", &self.hash)
+            .value("intent", self.intent.clone())
+            .finish()
+    }
+
     /// A merge effect the store authored, as its push carries it.
     fn decode(effect: MergeEffectRecord) -> RemoteResult<Self> {
         let (Some(actor_id), Some(intent)) = (effect.actor_id, effect.intent) else {
@@ -352,7 +410,7 @@ impl MergeEffect {
             kind: effect.kind,
             payload: effect.payload,
             hash: effect.hash,
-            intent,
+            intent: crate::sync::decode(intent)?,
         })
     }
 }
@@ -360,44 +418,42 @@ impl MergeEffect {
 /// A local after-image offered with the replay. Device runtime records the local creation time
 /// in its durable after-image; it is provenance, not a hosted document field, so it is checked
 /// and never sent.
-#[derive(Serialize)]
-#[serde(
-    tag = "content",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-enum RevisionCandidateWire {
-    Value {
-        table: String,
-        row_id: String,
-        value: JsonValue,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        collaborative: Option<JsonValue>,
-    },
-    Deleted {
-        table: String,
-        row_id: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(into = "RevisionCandidateWire")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RevisionCandidate {
     pub table: String,
     pub row_id: String,
     pub content: RevisionContent,
     /// The collaborative values the write left, beside its plain value; a refused write's
     /// revision restores them.
-    pub collaborative: Option<JsonValue>,
+    pub collaborative: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RevisionContent {
-    Value(JsonValue),
+    Value(Value),
     Deleted,
 }
 
 impl RevisionCandidate {
+    fn value(&self) -> Value {
+        let object = Object::default()
+            .text("table", &self.table)
+            .text("rowId", &self.row_id);
+        match &self.content {
+            RevisionContent::Deleted => object.text("content", "deleted"),
+            RevisionContent::Value(value) => {
+                let object = object
+                    .text("content", "value")
+                    .value("value", value.clone());
+                match &self.collaborative {
+                    Some(collaborative) => object.value("collaborative", collaborative.clone()),
+                    None => object,
+                }
+            }
+        }
+        .finish()
+    }
+
     /// The after-image as the store queues it; the creation time it records is checked and
     /// never sent.
     fn decode(image: Image) -> RemoteResult<Self> {
@@ -423,33 +479,15 @@ impl RevisionCandidate {
                 Self {
                     table,
                     row_id,
-                    content: RevisionContent::Value(storage::json::encode(&value)),
-                    collaborative: collaborative.as_ref().map(storage::json::encode),
+                    content: RevisionContent::Value(value),
+                    collaborative,
                 }
             }
         })
     }
 }
 
-impl From<RevisionCandidate> for RevisionCandidateWire {
-    fn from(candidate: RevisionCandidate) -> Self {
-        match candidate.content {
-            RevisionContent::Value(value) => Self::Value {
-                table: candidate.table,
-                row_id: candidate.row_id,
-                value,
-                collaborative: candidate.collaborative,
-            },
-            RevisionContent::Deleted => Self::Deleted {
-                table: candidate.table,
-                row_id: candidate.row_id,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RevisionCheckpoint {
     pub ordinal: usize,
     /// `create`, `retain` or `restore`: the deployment judges it, and dispatch only tells a
@@ -458,14 +496,25 @@ pub struct RevisionCheckpoint {
     pub table: String,
     pub row_id: String,
     /// The revision a restore of a refused write carries: the deployment never held one it denied.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision: Option<JsonValue>,
+    pub revision: Option<Value>,
     /// Where `revision` names a local id; dispatch maps each to its hosted id.
-    #[serde(skip_serializing)]
     pub id_paths: Vec<String>,
 }
 
 impl RevisionCheckpoint {
+    fn value(&self) -> Value {
+        let object = Object::default()
+            .value("ordinal", ordinal(self.ordinal))
+            .text("operation", &self.operation)
+            .text("table", &self.table)
+            .text("rowId", &self.row_id);
+        match &self.revision {
+            Some(revision) => object.value("revision", revision.clone()),
+            None => object,
+        }
+        .finish()
+    }
+
     /// The `ordinal`th checkpoint the store queued, its revision as Convex JSON.
     fn decode((ordinal, checkpoint): (usize, storage::push::Checkpoint)) -> Self {
         Self {
@@ -473,7 +522,7 @@ impl RevisionCheckpoint {
             operation: checkpoint.operation,
             table: checkpoint.table,
             row_id: checkpoint.row_id,
-            revision: checkpoint.revision.as_ref().map(storage::json::encode),
+            revision: checkpoint.revision,
             id_paths: checkpoint.id_paths,
         }
     }
@@ -599,7 +648,7 @@ pub enum AuthoritativeChange {
     Put {
         table: String,
         row_id: String,
-        fields: JsonValue,
+        fields: Value,
         plain_hash: String,
     },
     Delete {
@@ -636,9 +685,9 @@ pub struct PushResponse {
 }
 
 impl PushResponse {
-    pub fn decode(value: &Value) -> RemoteResult<Self> {
+    pub fn decode(value: Value) -> RemoteResult<Self> {
         let mut wire = Fields::exact(
-            JsonValue::from(value.clone()),
+            value,
             "push settlement",
             &[
                 "mutationId",
@@ -763,7 +812,7 @@ impl PushResponse {
 }
 
 impl AuthoritativeChange {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
+    fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "authoritative change")?;
         let op = fields.string("op")?;
         Ok(match op.as_str() {
@@ -789,8 +838,8 @@ impl AuthoritativeChange {
 
 /// Every item of a wire array, each decoded by `decode`.
 fn each<T>(
-    items: Vec<JsonValue>,
-    decode: impl FnMut(JsonValue) -> RemoteResult<T>,
+    items: Vec<Value>,
+    decode: impl FnMut(Value) -> RemoteResult<T>,
 ) -> RemoteResult<Vec<T>> {
     items.into_iter().map(decode).collect()
 }

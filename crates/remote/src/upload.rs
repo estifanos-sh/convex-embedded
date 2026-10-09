@@ -1,11 +1,9 @@
 use std::{future::Future, pin::Pin};
 
-use serde::Serialize;
-use serde_json::Value as JsonValue;
 use storage::PendingUpload;
 
 use crate::{
-    codec, fields::Fields, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError,
+    codec::Object, fields::Fields, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError,
     RemoteResult,
 };
 
@@ -36,29 +34,22 @@ pub(crate) fn args(
     upload: &PendingUpload,
     runtime: &RuntimeWireIdentity,
 ) -> RemoteResult<ConvexArgs> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Upload<'a> {
-        local_storage_id: &'a str,
-        sha256: &'a str,
-        size: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        content_type: Option<&'a str>,
-        runtime: &'a RuntimeWireIdentity,
-    }
     const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
     if !(0..=MAX_SAFE_INTEGER).contains(&upload.size) {
         return Err(RemoteError::protocol(
             "pending upload size must be a nonnegative safe integer",
         ));
     }
-    codec::args(&Upload {
-        local_storage_id: &upload.local_storage_id,
-        sha256: &upload.sha256,
-        size: upload.size,
-        content_type: upload.content_type.as_deref(),
-        runtime,
-    })
+    let object = Object::default()
+        .text("localStorageId", &upload.local_storage_id)
+        .text("sha256", &upload.sha256)
+        .number("size", upload.size)
+        .value("runtime", runtime.value());
+    Ok(match &upload.content_type {
+        Some(content_type) => object.text("contentType", content_type),
+        None => object,
+    }
+    .args())
 }
 
 /// The upload URL the deployment answers: `{ uploadUrl }`.
@@ -66,6 +57,6 @@ pub(crate) struct UploadUrl;
 
 impl UploadUrl {
     pub(crate) fn decode(value: Value) -> RemoteResult<String> {
-        Fields::exact(JsonValue::from(value), "upload url", &["uploadUrl"])?.string("uploadUrl")
+        Fields::exact(value, "upload url", &["uploadUrl"])?.string("uploadUrl")
     }
 }

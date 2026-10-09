@@ -82,7 +82,7 @@ impl SyncClient {
 
     /// A function's arguments as the one-element argument array the wire carries.
     fn args(args: BTreeMap<String, Value>) -> SerializedArgs {
-        let json = JsonValue::Array(vec![JsonValue::from(Value::Object(args))]);
+        let json = JsonValue::Array(vec![super::value::json(&Value::Object(args))]);
         SerializedArgs::new(json.to_string())
     }
 

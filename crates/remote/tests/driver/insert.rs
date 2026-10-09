@@ -91,7 +91,7 @@ fn an_applied_settlement_binds_the_inserts_the_run_made_and_drops_the_rest() {
             .map(|ordinal| serde_json::json!({ "ordinal": ordinal, "table": "t", "id": hosted(ordinal) }))
             .collect::<Vec<_>>();
         let result = FunctionResult::Value(
-            Value::try_from(serde_json::json!({
+            remote::sync::decode(serde_json::json!({
                 "mutationId": "insert",
                 "outcome": "applied",
                 "result": null,

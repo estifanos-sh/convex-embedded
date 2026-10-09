@@ -105,9 +105,12 @@ fn page(effects: Vec<RemoteMergeEffect>) -> RemotePageWrite {
             projection_hash: "projection".into(),
             current_root_id: None,
             current_node_id: None,
-            row: Some(format!(
-                r#"{{"_id":"{SERVER_ID}","_creationTime":1,"body":""}}"#
-            )),
+            row: Some(
+                storage::json::parse(&format!(
+                    r#"{{"_id":"{SERVER_ID}","_creationTime":1,"body":""}}"#
+                ))
+                .unwrap(),
+            ),
             logical_clock: Some(1.0),
             received_time: 10,
         }],

@@ -6,8 +6,8 @@ use merge::protocol::{
     CanonicalValue, ContainerKind, MarkBoundaryAffinity, ObjectEntry, TextMarkAffinity,
 };
 use merge::token::{
-    GroupTokenValue, IdentityKind, IdentityTokenValue, PositionAffinity, PositionContainer,
-    PositionKind, PositionTokenValue, TokenRefusal,
+    IdentityKind, IdentityTokenValue, PositionAffinity, PositionContainer, PositionKind,
+    PositionTokenValue, TokenRefusal,
 };
 use serde::{Deserialize, Serialize};
 use value::Reader;
@@ -129,7 +129,13 @@ impl MergeAuthorPlan {
 
 pub(crate) enum MergeAuthorSlot {
     Container(MergeCreatedContainer),
-    Operation(MergeToken),
+    Operation(
+        #[cfg_attr(
+            not(feature = "testkit"),
+            expect(dead_code, reason = "only a test's receipt reads it")
+        )]
+        MergeToken,
+    ),
     Text(MergeTextInsertion),
     Placement(MergePlacement),
 }
@@ -155,6 +161,10 @@ pub(crate) struct MergePlacement {
 
 #[derive(Clone, Debug)]
 pub(crate) struct MergeTextInsertion {
+    #[cfg_attr(
+        not(feature = "testkit"),
+        expect(dead_code, reason = "only a test's receipt reads it")
+    )]
     pub(crate) operation_id: MergeToken,
     pub(crate) scalars: Vec<MergeScalarSelector>,
 }
@@ -1136,16 +1146,17 @@ impl MergeFieldDraft {
     }
 }
 
+#[cfg(feature = "testkit")]
 pub(crate) fn group_token(
     scope: CausalScope,
     group: &merge::GroupId,
 ) -> Result<MergeToken, StorageError> {
-    let bytes = GroupTokenValue::new(scope.lineage_key, group)
+    let bytes = merge::token::GroupTokenValue::new(scope.lineage_key, group)
         .encode()
         .map_err(author_error)?
         .to_vec();
     Ok(MergeToken {
-        key: GroupTokenValue::key(&bytes),
+        key: merge::token::GroupTokenValue::key(&bytes),
         bytes,
     })
 }

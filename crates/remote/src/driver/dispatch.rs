@@ -672,7 +672,7 @@ pub fn queued_envelope(store: &EmbeddedStore) -> RemoteResult<Option<PushEnvelop
 
 fn map_id_paths_to_hosted(
     store: &EmbeddedStore,
-    args: &mut serde_json::Value,
+    args: &mut Value,
     paths: &[String],
 ) -> RemoteResult<bool> {
     for path in paths {
@@ -685,7 +685,7 @@ fn map_id_paths_to_hosted(
             RemoteError::Protocol(format!("validator-derived ID path is not a string: {path}"))
         })?;
         if let Some(hosted) = hosted_id_of(store, text)? {
-            *value = serde_json::Value::String(hosted);
+            *value = Value::String(hosted);
         } else if is_unresolved_local_id(text) {
             return Ok(false);
         }
@@ -695,13 +695,9 @@ fn map_id_paths_to_hosted(
 
 /// Whether an id path of `args` names a file whose upload this store still holds: the replay
 /// waits for the upload to map it rather than settle as a row no replay will map.
-fn uploading(
-    store: &EmbeddedStore,
-    args: &serde_json::Value,
-    paths: &[String],
-) -> RemoteResult<bool> {
+fn uploading(store: &EmbeddedStore, args: &Value, paths: &[String]) -> RemoteResult<bool> {
     for path in paths {
-        let Some(id) = args.pointer(path).and_then(serde_json::Value::as_str) else {
+        let Some(id) = args.pointer(path).and_then(Value::as_str) else {
             continue;
         };
         if id.starts_with("_storage|") && store.upload().read(id)?.is_some() {
@@ -794,7 +790,7 @@ pub fn mutation_push_response(
     result: &FunctionResult,
 ) -> RemoteResult<PushResponse> {
     match result {
-        FunctionResult::Value(value) => PushResponse::decode(value),
+        FunctionResult::Value(value) => PushResponse::decode(value.clone()),
         FunctionResult::ConvexError(_) | FunctionResult::ErrorMessage(_) => {
             Err(function_result_error(&envelope.function, result))
         }

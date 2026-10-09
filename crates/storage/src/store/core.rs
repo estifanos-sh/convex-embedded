@@ -4,8 +4,8 @@ use super::owner_lease;
 use super::{
     contract_matches_current_layout, Arc, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap,
     Guarded, Ordering, StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn,
-    Weak, COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY,
-    SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
+    Weak, COMMIT_SEQ_CACHE, IDENTITY_STATE_META, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
+    STORE_META_IDENTITY,
 };
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::marks::Mark;
@@ -84,7 +84,6 @@ impl EmbeddedStore {
             }
         };
         let store = Self {
-            instance: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             open_id: *uuid::Uuid::new_v4().as_bytes(),
             driver,
             identity_key: Guarded::new(identity_key.to_owned()),

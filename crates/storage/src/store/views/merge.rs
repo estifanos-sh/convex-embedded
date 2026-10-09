@@ -1,6 +1,6 @@
 use super::FieldAt;
 use super::{scoped, subviews};
-use crate::store::{MergeGroupDraft, MergeOp, StorageError};
+use crate::store::{MergeOp, StorageError};
 
 scoped! {
     Merge,
@@ -107,21 +107,17 @@ impl Author<'_> {
                 let reservation = txn.merge_writer_reserve_field(&field.at(), field.kind)?;
                 let kind = field.kind;
                 let held = txn.merge_manifest_read(&field.at())?;
-                let inner = txn.merge_field_author_open_reserved(field, &reservation)?;
+                let inner = txn.merge_field_author_open_reserved(&field, &reservation)?;
                 let mut draft = crate::field::MergeFieldDraft::new(scope, inner);
                 let result = crate::field::receipt(&draft.execute_plan(plan)?, receipt)?;
                 let (scope, inner) = draft.into_parts();
-                let MergeGroupDraft { authority, author } = inner;
-                let authored = author.finish().map_err(StorageError::from)?;
+                let authored = inner.author.finish().map_err(StorageError::from)?;
                 if let Some(manifest) = &held {
                     txn.merge_field_current_read(manifest, |doc| {
                         doc.authorable_frame(kind, authored.frame())
                     })?;
                 }
-                if let Some(authority) = &authority {
-                    txn.merge_member_check(&authority.field.at(), authored.frame())?;
-                }
-                txn.merge_draft_authority(authority, "encoding")?;
+                txn.merge_member_check(&field.at(), authored.frame())?;
                 Ok((
                     result,
                     crate::field::group_token(scope, &authored.group_id)?,

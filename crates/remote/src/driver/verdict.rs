@@ -13,7 +13,7 @@ use crate::push::PushResponse;
 use crate::{
     codec,
     push::{PushEnvelope, PushOutcome},
-    sync::FunctionResult,
+    sync::{FunctionResult, Value},
     ChangedRow, RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
 };
@@ -366,18 +366,13 @@ pub fn authoritative_projections(
         let Some(local_id) = rows.local_id(store, queued, table, server_id)? else {
             continue;
         };
-        let row = fields
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|error| {
-                RemoteError::Protocol(format!("authoritative row JSON encode failed: {error}"))
-            })?;
+        let row = fields.cloned();
         projections.push(AuthoritativeRow {
             table: table.clone(),
             local_document_id: Some(local_id),
             plain_hash: plain_hash.clone(),
             server_document_id: server_id.clone(),
-            projection_hash: codec::sha256_value(fields.unwrap_or(&serde_json::Value::Null))?,
+            projection_hash: codec::sha256_hex(&fields.unwrap_or(&Value::Null).encode()),
             current_root_id: None,
             current_node_id: None,
             row,

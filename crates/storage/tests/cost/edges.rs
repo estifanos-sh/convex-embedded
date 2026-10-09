@@ -41,9 +41,12 @@ fn projection(row: usize) -> AuthoritativeRow {
         projection_hash: format!("projection:{server_id}"),
         current_root_id: None,
         current_node_id: None,
-        row: Some(format!(
-            r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"row {row}"}}"#
-        )),
+        row: Some(
+            storage::json::parse(&format!(
+                r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"row {row}"}}"#
+            ))
+            .unwrap(),
+        ),
         logical_clock: Some(1.0),
         received_time: 10,
     }

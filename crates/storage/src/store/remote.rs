@@ -205,10 +205,19 @@ pub(super) fn adopt_batch(
     };
     Ok(match &record.row {
         Some(row) => WriteBatch {
-            doc_writes: vec![DocWrite::decode(
+            doc_writes: vec![DocWrite::listed(
                 table,
                 local_id,
-                row,
+                match row {
+                    Value::Object(fields) => fields.clone(),
+                    _ => {
+                        return Err(StorageError::Decode {
+                            expected: "remote projection object",
+                            index: 0,
+                            got: "another value".to_owned(),
+                        })
+                    }
+                },
                 record.received_time,
             )?],
             id_mappings: vec![mapping(IdMappingContent::Mapped {
@@ -378,7 +387,7 @@ impl Txn<'_> {
         let head = RowHead {
             current_rev_id,
             server_base: Some(record.plain_hash.clone()),
-            server_row: record.row.clone(),
+            server_row: record.row.as_ref().map(crate::json::text),
             current_node_id: record.current_node_id.clone(),
             current_root_id: record.current_root_id.clone(),
             local_document_id: local_id.to_owned(),
@@ -1990,7 +1999,7 @@ impl Txn<'_> {
             current_root_id: record.current_root_id.clone(),
             current_node_id: record.current_node_id.clone(),
             server_base: Some(record.plain_hash.clone()),
-            server_row: record.row.clone(),
+            server_row: record.row.as_ref().map(crate::json::text),
             logical_clock,
             updated_time: record.received_time,
         };

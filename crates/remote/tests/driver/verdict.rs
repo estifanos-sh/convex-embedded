@@ -78,7 +78,9 @@ fn an_authoritative_row_the_device_holds_none_of_is_left_to_row_sync() {
     queued.after_images.push(remote::push::RevisionCandidate {
         table: "issues".to_owned(),
         row_id: "issues|11111111111111111111111111111111".to_owned(),
-        content: remote::push::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
+        content: remote::push::RevisionContent::Value(
+            remote::sync::decode(serde_json::json!({ "title": "updated" })).unwrap(),
+        ),
         collaborative: None,
     });
     let response = remote::push::PushResponse {
@@ -92,7 +94,7 @@ fn an_authoritative_row_the_device_holds_none_of_is_left_to_row_sync() {
         authoritative: vec![remote::push::AuthoritativeChange::Put {
             table: "issues".to_owned(),
             row_id: "j575pnjjhzf95ze91djp5v26b188xreb".to_owned(),
-            fields: serde_json::json!({ "title": "swept" }),
+            fields: remote::sync::decode(serde_json::json!({ "title": "swept" })).unwrap(),
             plain_hash: "plain:swept".to_owned(),
         }],
     };
@@ -159,7 +161,7 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
             contract_id: "sha256:unknown-contract".to_owned(),
         },
         function: "documents:write".to_owned(),
-        args: serde_json::Value::Null,
+        args: storage::Value::Null,
         id_paths: Vec::new(),
         mutation_time_hlc: 1.0,
         rng_seed: "seed".to_owned(),
@@ -176,13 +178,17 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
     envelope.after_images.push(remote::push::RevisionCandidate {
         table: "documents".to_owned(),
         row_id: "documents|mixed".to_owned(),
-        content: remote::push::RevisionContent::Value(serde_json::json!({ "title": "mixed" })),
+        content: remote::push::RevisionContent::Value(
+            remote::sync::decode(serde_json::json!({ "title": "mixed" })).unwrap(),
+        ),
         collaborative: None,
     });
     envelope.after_images.push(remote::push::RevisionCandidate {
         table: "documents".to_owned(),
         row_id: "documents|plain".to_owned(),
-        content: remote::push::RevisionContent::Value(serde_json::json!({ "title": "plain" })),
+        content: remote::push::RevisionContent::Value(
+            remote::sync::decode(serde_json::json!({ "title": "plain" })).unwrap(),
+        ),
         collaborative: None,
     });
     envelope.merge.extend([
@@ -195,7 +201,7 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
             kind: storage::MergeFieldKind::Text,
             payload: vec![1],
             hash: String::new(),
-            intent: serde_json::json!({}),
+            intent: remote::sync::decode(serde_json::json!({})).unwrap(),
         },
         remote::push::MergeEffect {
             effect_id: "effect-merge".to_owned(),
@@ -206,7 +212,7 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
             kind: storage::MergeFieldKind::Text,
             payload: vec![2],
             hash: String::new(),
-            intent: serde_json::json!({}),
+            intent: remote::sync::decode(serde_json::json!({})).unwrap(),
         },
     ]);
 

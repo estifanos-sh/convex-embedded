@@ -79,13 +79,7 @@ fn commit_reports_row_changes_for_observability() {
     assert_eq!(doc_write.op, RowChangeOp::Write);
     assert_eq!(doc_write.table, "issues");
     assert_eq!(doc_write.id, "i1");
-    let row: serde_json::Value = serde_json::from_str(
-        doc_write
-            .row
-            .as_deref()
-            .expect("doc_write carries row body"),
-    )
-    .unwrap();
+    let row = storage::json::encode(doc_write.row.as_ref().expect("doc_write carries row body"));
     assert_eq!(row["_id"], "i1");
     assert_eq!(row["title"], "First");
 

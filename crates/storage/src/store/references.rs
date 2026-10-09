@@ -88,18 +88,18 @@ impl References {
     /// whether any changed.
     pub(crate) fn rewrite(
         &self,
-        value: &mut Value,
+        value: &mut value::Value,
         bind: &mut Bind<'_>,
     ) -> Result<bool, StorageError> {
         let mut changed = false;
         match value {
-            Value::String(id) if !self.tables.is_empty() => {
+            value::Value::String(id) if !self.tables.is_empty() => {
                 if let Some(bound) = bind(&self.tables, id)? {
                     changed = bound != *id;
                     *id = bound;
                 }
             }
-            Value::Object(object) => {
+            value::Value::Object(object) => {
                 for (name, child) in &self.fields {
                     if let Some(field) = object.get_mut(name) {
                         changed |= child.rewrite(field, bind)?;
@@ -111,7 +111,7 @@ impl References {
                     }
                 }
             }
-            Value::Array(items) => {
+            value::Value::Array(items) => {
                 if let Some(item) = &self.items {
                     for value in items {
                         changed |= item.rewrite(value, bind)?;

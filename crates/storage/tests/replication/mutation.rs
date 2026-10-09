@@ -315,9 +315,9 @@ fn a_settlement_under_a_later_local_edit_records_the_server_base() {
                     projection_hash: "projection:sent".into(),
                     current_root_id: None,
                     current_node_id: None,
-                    row: Some(format!(
+                    row: Some(storage::json::parse(&format!(
                         r#"{{"_id":"{SERVER}","_creationTime":1,"status":"open","title":"sent"}}"#
-                    )),
+                    )).unwrap()),
                     logical_clock: Some(1.0),
                     received_time: 7,
                 }],
@@ -511,7 +511,7 @@ fn answered(table: &str, server_id: &str, row: &serde_json::Value, at: i64) -> R
             projection_hash: format!("projection:{at}"),
             current_root_id: None,
             current_node_id: None,
-            row: Some(row.to_string()),
+            row: Some(storage::json::parse(&row.to_string()).unwrap()),
             logical_clock: Some(f64::from(u32::try_from(at).unwrap_or(0))),
             received_time: at,
         }],
@@ -1028,9 +1028,12 @@ fn deployed(local: &str, server: &str, title: &str, clock: f64) -> Authoritative
         projection_hash: format!("projection:{title}"),
         current_root_id: None,
         current_node_id: None,
-        row: Some(format!(
-            r#"{{"_id":"{server}","_creationTime":1,"status":"open","title":"{title}"}}"#
-        )),
+        row: Some(
+            storage::json::parse(&format!(
+                r#"{{"_id":"{server}","_creationTime":1,"status":"open","title":"{title}"}}"#
+            ))
+            .unwrap(),
+        ),
         logical_clock: Some(clock),
         received_time: 7,
     }

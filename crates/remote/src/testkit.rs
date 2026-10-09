@@ -75,11 +75,11 @@ fn replica(input: &JsonValue) -> Result<ReplicaId, String> {
 }
 
 fn args(args: ConvexArgs) -> JsonValue {
-    Value::Object(args).into()
+    crate::sync::json(&Value::Object(args))
 }
 
 fn value(input: &JsonValue) -> Result<Value, String> {
-    Value::try_from(field(input, "json")?.clone()).map_err(|error| error.to_string())
+    crate::sync::decode(field(input, "json")?.clone()).map_err(|error| error.to_string())
 }
 
 /// Encodes the request `input.request` names, or decodes the response `input.response` names;
@@ -208,7 +208,7 @@ fn response(kind: &str, input: &JsonValue) -> Result<(), String> {
             pull::CausalAnswer::decode_batch(value(input)?).map_err(error)?;
         }
         "push" => {
-            PushResponse::decode(&value(input)?).map_err(error)?;
+            PushResponse::decode(value(input)?).map_err(error)?;
         }
         "upload" => {
             upload::UploadUrl::decode(value(input)?).map_err(error)?;

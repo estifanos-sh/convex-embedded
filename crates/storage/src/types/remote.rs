@@ -50,7 +50,8 @@ pub struct AuthoritativeRow {
     pub projection_hash: String,
     pub current_root_id: Option<String>,
     pub current_node_id: Option<String>,
-    pub row: Option<String>,
+    /// The row as the deployment holds it, its id and creation time among its fields.
+    pub row: Option<value::Value>,
     pub logical_clock: Option<f64>,
     pub received_time: i64,
 }
@@ -129,20 +130,20 @@ impl RemotePageReceipt {
 
 /// A page the replica holds through its row-sync inbox, as it opened it: what a restarted replica
 /// knows of the pages it holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RemoteHeldPage {
     /// The store subscription the page's rows are held under.
     pub subscription: String,
     /// The scope entry the page was opened for.
     pub scope: String,
     pub function: String,
-    /// The page's query arguments, as JSON.
-    pub args: String,
+    /// The page's query arguments.
+    pub args: value::Value,
     /// Where the page sits among its scope entry's pages, in byte order; the page the entry
     /// opened is the empty position.
     pub position: String,
-    /// The page's own retained result, as JSON, which the entry's result is composed from.
-    pub result: Option<String>,
+    /// The page's own retained result, which the entry's result is composed from.
+    pub result: Option<value::Value>,
     /// The row-sync epoch the deployment opened the page at.
     pub epoch: i64,
     /// The retained result the page's query answers into, which leaves with the query's last
@@ -190,7 +191,7 @@ pub enum RemotePageAttemptResolution {
     NotApplied,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AuthoritativeApplyResult {
     pub committed: Vec<CommitResult>,
     /// Documents the server authoritatively re-rooted (a CAS reject): the local edit lost and was
@@ -206,7 +207,7 @@ pub struct RetainedRevision {
     pub archived_rev_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RemotePageWriteResult {
     pub projection: AuthoritativeApplyResult,
     pub projection_deleted: usize,
@@ -311,7 +312,7 @@ impl Rejection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
 }

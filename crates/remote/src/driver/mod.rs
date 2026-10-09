@@ -13,6 +13,7 @@ use crate::channel::{self, Receiver, Sender};
 use crate::{
     config::RemoteConfig,
     store::{RemoteClock, RemoteStore},
+    sync::Value,
     transport::{RemoteTransport, TransportEvent},
     upload::RemoteUploader,
     ChangedRow, RemoteError, RemotePending, RemoteResult, RemoteTick,
@@ -84,14 +85,14 @@ pub struct RemoteSubscription {
     /// The `FunctionReference` path of the app query the server re-runs for this subscription.
     pub pull_fn: String,
     /// The query's args after validator-derived local ids have been translated to hosted ids.
-    pub pull_args: serde_json::Value,
+    pub pull_args: Value,
     /// TS-authoritative retained-result cache key (Cut 7 §1/§14), stored verbatim by the pull apply.
     pub result_cache_key: String,
     pub cursor: Option<RemoteCursor>,
     /// Where the device pinned the query's page end, as `{ boundary }`: past the boundary row, or
     /// at the end of the range for a `null` one. The deployment's page ends there too. It is no
     /// part of the entry's key: a pin that moves re-opens the entry's pages in place.
-    pub end: Option<serde_json::Value>,
+    pub end: Option<Value>,
 }
 
 impl RemoteSubscription {
@@ -100,20 +101,22 @@ impl RemoteSubscription {
     /// page its cursor continues. Any other entry is refused.
     #[must_use]
     pub fn paged(&self) -> bool {
-        let Some(pagination) = self.pull_args.get("paginationOpts") else {
+        let Value::Object(args) = &self.pull_args else {
             return true;
         };
-        pagination
-            .get("numItems")
-            .and_then(serde_json::Value::as_f64)
-            .is_some_and(|rows| rows.fract() == 0.0 && rows >= 1.0)
+        let Some(pagination) = args.get("paginationOpts") else {
+            return true;
+        };
+        matches!(pagination, Value::Object(pagination)
+            if matches!(pagination.get("numItems"), Some(Value::Float64(rows))
+                if rows.fract() == 0.0 && *rows >= 1.0))
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RemoteCursor {
     pub path: String,
-    pub boundary: serde_json::Value,
+    pub boundary: Value,
 }
 
 /// A change to the hosted query subscriptions a host publishes: the subscriptions it took on and
@@ -125,18 +128,23 @@ pub struct RemoteScope {
     pub release: Vec<RemoteSubscription>,
 }
 
-fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<String> {
-    serde_json::to_string(&(
-        &subscription.pull_fn,
-        &subscription.pull_args,
-        subscription
-            .cursor
-            .as_ref()
-            .map(|cursor| (&cursor.path, &cursor.boundary)),
-    ))
-    .map_err(|error| {
-        RemoteError::Protocol(format!("pull subscription could not be encoded: {error}"))
-    })
+/// A subscription's identity: its function, arguments and cursor, as the hex of their one binary
+/// encoding, which orders an object's fields by name.
+fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
+    let cursor = subscription.cursor.as_ref().map_or(Value::Null, |cursor| {
+        Value::Array(vec![
+            Value::String(cursor.path.clone()),
+            cursor.boundary.clone(),
+        ])
+    });
+    crate::codec::hex(
+        &Value::Array(vec![
+            Value::String(subscription.pull_fn.clone()),
+            subscription.pull_args.clone(),
+            cursor,
+        ])
+        .encode(),
+    )
 }
 
 seam! {
@@ -254,7 +262,7 @@ seam! {
 /// `start_next_write` reads the admission its caller passed instead of a field some other
 /// call path may have left set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WriteAdmission {
+pub enum WriteAdmission {
     /// The next queued write starts as soon as the lane is free.
     Next,
     /// A replay is waiting behind the active write. Finish it and stop: otherwise the whole
@@ -784,10 +792,10 @@ impl RemoteDriver {
         self.session.transport.close().await
     }
 
-    pub(crate) fn scope_write(&mut self, scope: RemoteScope) -> RemoteResult<()> {
+    pub(crate) fn scope_write(&mut self, scope: RemoteScope) {
         let mut released = BTreeSet::new();
         for subscription in &scope.release {
-            let key = remote_subscription_key(subscription)?;
+            let key = remote_subscription_key(subscription);
             self.subscriptions.scope.remove(&key);
             released.insert(key);
         }
@@ -796,7 +804,7 @@ impl RemoteDriver {
             if subscription.pull_fn.is_empty() {
                 continue;
             }
-            let key = remote_subscription_key(&subscription)?;
+            let key = remote_subscription_key(&subscription);
             released.remove(&key);
             self.subscriptions.scope.insert(key.clone(), subscription);
             held.insert(key);
@@ -804,7 +812,6 @@ impl RemoteDriver {
         self.scope_written = true;
         self.rows
             .rescope(&released, &held, &self.subscriptions.scope);
-        Ok(())
     }
 
     /// The host end of this actor: every handle addresses the command stream [`Self::run`]
@@ -1224,7 +1231,8 @@ impl RemoteDriver {
                 }
             }
             RemoteCommand::ScopeWrite { scope, response } => {
-                response.send(self.scope_write(scope)).ok();
+                self.scope_write(scope);
+                response.send(Ok(())).ok();
             }
             RemoteCommand::Identity { response } => {
                 let identity: rows::Step<'_, String> =

@@ -192,9 +192,12 @@ fn pulled(row: &str, update: &[u8], cursor: &str) -> RemotePageWrite {
             projection_hash: "projection".into(),
             current_root_id: None,
             current_node_id: None,
-            row: Some(format!(
-                r#"{{"_id":"{hosted}","_creationTime":1,"body":null}}"#
-            )),
+            row: Some(
+                storage::json::parse(&format!(
+                    r#"{{"_id":"{hosted}","_creationTime":1,"body":null}}"#
+                ))
+                .unwrap(),
+            ),
             logical_clock: Some(1.0),
             received_time: 10,
         }],

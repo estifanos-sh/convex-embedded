@@ -31,9 +31,9 @@ fn page(subscription: &str, rows: usize, clock: f64) -> RemotePageWrite {
                     projection_hash: format!("projection:{clock}"),
                     current_root_id: None,
                     current_node_id: None,
-                    row: Some(format!(
+                    row: Some(storage::json::parse(&format!(
                         r#"{{"_id":"{id}","_creationTime":1,"status":"open","title":"at {clock}"}}"#
-                    )),
+                    )).unwrap()),
                     logical_clock: Some(clock),
                     received_time: 10,
                 }

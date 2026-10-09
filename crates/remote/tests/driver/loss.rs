@@ -315,8 +315,10 @@ impl World {
             sent_at: 0,
             consumed_seq: 0,
         });
-        send.send(FunctionResult::Value(Value::try_from(response).unwrap()))
-            .unwrap();
+        send.send(FunctionResult::Value(
+            remote::sync::decode(response).unwrap(),
+        ))
+        .unwrap();
         let tick = self.driver.settle().unwrap();
         for settlement in tick.settlements {
             self.retained.extend(settlement.retained_revisions);

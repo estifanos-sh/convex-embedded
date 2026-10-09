@@ -13,7 +13,8 @@ pub const MAX_CONCURRENT_HISTORY_REQUESTS: usize = super::MAX_CONCURRENT_HISTORY
 pub const PROGRESS_IDLE_MS: u64 = super::PROGRESS_IDLE_MS;
 pub const REPLAY_INFLIGHT_LIMIT: usize = super::REPLAY_INFLIGHT_LIMIT;
 
-pub fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<String> {
+#[must_use]
+pub fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
     super::remote_subscription_key(subscription)
 }
 
@@ -103,8 +104,8 @@ impl RemoteDriver {
         self.pull_interruptible(should_yield).await
     }
 
-    pub fn scope(&mut self, scope: RemoteScope) -> RemoteResult<()> {
-        self.scope_write(scope)
+    pub fn scope(&mut self, scope: RemoteScope) {
+        self.scope_write(scope);
     }
 
     pub fn complete(

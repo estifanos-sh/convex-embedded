@@ -1,8 +1,8 @@
 use super::{
     hex, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent_json,
     merge_wire_op, parse_json_row, read_json_path, EmbeddedStore, FieldAt, FxHashMap, FxHashSet,
-    InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField, MergeGroupDraft,
-    MergeWriterReservation, StorageError, Txn, WriteBatch,
+    InitialMergeValue, MergeAuthorField, MergeField, MergeWriterReservation, StorageError, Txn,
+    WriteBatch,
 };
 
 impl EmbeddedStore {
@@ -295,41 +295,12 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    /// The authority a draft was opened with, still valid: this store generation, and a manifest
-    /// whose kind is the one the draft saw.
-    pub(super) fn merge_draft_authority(
-        &self,
-        authority: Option<MergeDraftAuthority>,
-        step: &str,
-    ) -> Result<MergeDraftAuthority, StorageError> {
-        let authority = authority.ok_or_else(|| {
-            StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
-        })?;
-        if authority.store_instance != self.store().instance
-            || authority.generation != self.driver.generation()
-        {
-            return Err(StorageError::Unsatisfiable(
-                "merge group draft belongs to another store generation".to_owned(),
-            ));
-        }
-        let manifest = self
-            .merge_manifest_read(&authority.field.at())?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!("merge group {step} has no manifest"))
-            })?;
-        if manifest.kind != authority.field.kind {
-            return Err(StorageError::Unsatisfiable(format!(
-                "merge group {step} no longer matches its field"
-            )));
-        }
-        Ok(authority)
-    }
-
+    #[cfg(feature = "testkit")]
     pub(super) fn merge_field_author_open_reserved(
         &self,
-        field: MergeAuthorField,
+        field: &MergeAuthorField,
         reservation: &MergeWriterReservation,
-    ) -> Result<MergeGroupDraft, StorageError> {
+    ) -> Result<super::MergeGroupDraft, StorageError> {
         let manifest = self.merge_manifest_read(&field.at())?.ok_or_else(|| {
             StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
         })?;
@@ -355,14 +326,7 @@ impl Txn<'_> {
             source,
         )
         .map_err(StorageError::from)?;
-        Ok(MergeGroupDraft {
-            authority: Some(MergeDraftAuthority {
-                field,
-                store_instance: self.store().instance,
-                generation: self.driver.generation(),
-            }),
-            author,
-        })
+        Ok(super::MergeGroupDraft::unbound(author))
     }
 
     /// A set field's members are held to the member validator its schema declares, on every

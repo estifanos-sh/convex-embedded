@@ -6,7 +6,6 @@ use super::{
 use crate::data::Fields;
 use crate::push::{Image, Push};
 use crate::types::{Bound, ColValue};
-use serde_json::Value;
 
 /// The component's revisions table as the device store holds it; `revisions(table)` reads it.
 pub(super) const REVISIONS: &str = "__e_revisions";
@@ -88,25 +87,26 @@ impl Txn<'_> {
         &self,
         record: &AuthoritativeRow,
     ) -> Result<AuthoritativeRow, StorageError> {
-        let Some(row) = record.row.as_deref() else {
+        let Some(value::Value::Object(row)) = &record.row else {
             return Ok(record.clone());
         };
-        let mut value = serde_json::from_str::<Value>(row)
-            .map_err(|error| super::json_decode(&error.to_string()))?;
-        let rev_id = super::json_str(&value, "revId")?.to_owned();
-        let table = super::json_str(&value, "table")?.to_owned();
-        let hosted = super::json_str(&value, "rowId")?.to_owned();
+        let text = |name: &str| match row.get(name) {
+            Some(value::Value::String(text)) => Ok(text.clone()),
+            _ => Err(super::json_decode(name)),
+        };
+        let rev_id = text("revId")?;
+        let table = text("table")?;
+        let hosted = text("rowId")?;
         let row_id = match self.local_id_for_server(&table, &hosted)? {
             Some(local) => local,
             None => super::remote::remote_doc_id_encode(&table, &hosted),
         };
-        if let Some(fields) = value.as_object_mut() {
-            fields.insert("rowId".to_owned(), row_id.into());
-        }
+        let mut row = row.clone();
+        row.insert("rowId".to_owned(), value::Value::String(row_id));
         let id = self.rev_local_id(&rev_id)?;
         Ok(AuthoritativeRow {
             local_document_id: Some(id),
-            row: Some(value.to_string()),
+            row: Some(value::Value::Object(row)),
             ..record.clone()
         })
     }
@@ -157,7 +157,11 @@ impl Txn<'_> {
                 projection_hash: head.projection_hash.clone(),
                 current_root_id: head.current_root_id.clone(),
                 current_node_id: head.current_node_id.clone(),
-                row: head.server_row.clone(),
+                row: head
+                    .server_row
+                    .as_deref()
+                    .map(crate::json::parse)
+                    .transpose()?,
                 logical_clock: Some(head.logical_clock),
                 received_time: now_ms,
             };

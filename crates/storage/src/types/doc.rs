@@ -490,7 +490,7 @@ impl WriteBatch {
 
 impl DocWrite {
     /// The document as a page reader would materialize it.
-    pub(crate) fn row(&self) -> Result<String, StorageError> {
+    pub(crate) fn row(&self) -> Result<value::Value, StorageError> {
         let value::Value::Object(mut fields) = self.data.clone() else {
             return Err(StorageError::Decode {
                 expected: "document data object",
@@ -503,7 +503,7 @@ impl DocWrite {
             "_creationTime".to_owned(),
             value::Value::Float64(self.creation_time),
         );
-        Ok(crate::json::text(&value::Value::Object(fields)))
+        Ok(value::Value::Object(fields))
     }
 
     /// A row's fields as a local document write, keeping its creation time when they carry one.
@@ -593,13 +593,13 @@ pub enum MergeOperation {
 }
 
 /// One row-level change produced by a committed batch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RowChange {
     pub op: RowChangeOp,
     pub table: String,
     pub id: String,
-    /// Materialized document JSON for `doc_writes`; absent for deletes.
-    pub row: Option<String>,
+    /// The written row, its id and creation time among its fields; absent for deletes.
+    pub row: Option<value::Value>,
 }
 
 /// Row change operation.

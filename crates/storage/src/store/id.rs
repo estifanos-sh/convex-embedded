@@ -36,19 +36,14 @@ impl Txn<'_> {
         &self,
         record: &AuthoritativeRow,
     ) -> Result<Option<AuthoritativeRow>, StorageError> {
-        let Some(row) = record.row.as_deref() else {
+        let Some(row) = record.row.as_ref() else {
             return Ok(None);
         };
         let runtime = self.store().runtime(&record.table)?;
         let Some(references) = runtime.references.as_ref() else {
             return Ok(None);
         };
-        let mut value: serde_json::Value =
-            serde_json::from_str(row).map_err(|error| StorageError::Decode {
-                expected: "remote projection json",
-                index: 0,
-                got: error.to_string(),
-            })?;
+        let mut value = row.clone();
         let now = record.received_time;
         if !references.rewrite(&mut value, &mut |tables, id| {
             self.local_for(tables, id, now)
@@ -56,7 +51,7 @@ impl Txn<'_> {
             return Ok(None);
         }
         Ok(Some(AuthoritativeRow {
-            row: Some(value.to_string()),
+            row: Some(value),
             ..record.clone()
         }))
     }
@@ -66,7 +61,7 @@ impl Txn<'_> {
     pub(super) fn hosted_bind(
         &self,
         table: &str,
-        value: &mut serde_json::Value,
+        value: &mut value::Value,
     ) -> Result<bool, StorageError> {
         let runtime = self.store().runtime(table)?;
         let Some(references) = runtime.references.as_ref() else {

@@ -6,7 +6,7 @@ use super::{
 };
 
 /// What one run of a query or mutation returned.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub enum FunctionResult {
     Value(Value),
     /// A failure the deployment reports only as text, redacted in production.

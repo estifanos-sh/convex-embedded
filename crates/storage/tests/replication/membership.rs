@@ -15,9 +15,12 @@ fn projection(server_id: &str, title: &str, clock: f64, received_time: i64) -> A
         projection_hash: format!("projection:{server_id}:{clock}"),
         current_root_id: None,
         current_node_id: None,
-        row: Some(format!(
-            r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"{title}"}}"#
-        )),
+        row: Some(
+            storage::json::parse(&format!(
+                r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"{title}"}}"#
+            ))
+            .unwrap(),
+        ),
         logical_clock: Some(clock),
         received_time,
     }
@@ -560,9 +563,9 @@ fn merge_pull(server_id: &str, history: &[RemoteMergeEffect], clock: f64) -> Rem
             projection_hash: format!("projection:{server_id}"),
             current_root_id: None,
             current_node_id: None,
-            row: Some(format!(
+            row: Some(storage::json::parse(&format!(
                 r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"remote","body":""}}"#
-            )),
+            )).unwrap()),
             logical_clock: Some(clock),
             received_time: 10,
         }],

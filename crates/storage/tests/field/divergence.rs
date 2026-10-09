@@ -267,9 +267,12 @@ fn page(base: &(Vec<RemoteMergeEffect>, Vec<RemoteMergeEffect>), order: &Order) 
             projection_hash: "projection".into(),
             current_root_id: None,
             current_node_id: None,
-            row: Some(format!(
-                r#"{{"_id":"{SERVER}","_creationTime":1,"body":"","doc":null}}"#
-            )),
+            row: Some(
+                storage::json::parse(&format!(
+                    r#"{{"_id":"{SERVER}","_creationTime":1,"body":"","doc":null}}"#
+                ))
+                .unwrap(),
+            ),
             logical_clock: Some(1.0),
             received_time: 10,
         }],

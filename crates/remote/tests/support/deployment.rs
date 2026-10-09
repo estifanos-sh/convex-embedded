@@ -346,7 +346,7 @@ impl Model {
         } else {
             json!({ "pageIds": dirty })
         };
-        let value = Value::try_from(answer).unwrap();
+        let value = remote::sync::decode(answer).unwrap();
         self.transition(
             None,
             vec![StateModification::QueryUpdated {
@@ -381,7 +381,7 @@ impl Model {
         self.unstamped.push(read.clone());
         StateModification::QueryUpdated {
             query_id,
-            value: Value::try_from(read).unwrap(),
+            value: remote::sync::decode(read).unwrap(),
             log_lines: LogLinesMessage(Vec::new()),
             journal: None,
         }
@@ -404,7 +404,7 @@ impl Model {
         self.watching.insert(query_id, (page, Some(answer.clone())));
         StateModification::QueryUpdated {
             query_id,
-            value: Value::try_from(answer).unwrap(),
+            value: remote::sync::decode(answer).unwrap(),
             log_lines: LogLinesMessage(Vec::new()),
             journal: None,
         }
@@ -431,7 +431,7 @@ impl Model {
             self.unstamped.push(answer.clone());
             modifications.push(StateModification::QueryUpdated {
                 query_id,
-                value: Value::try_from(answer).unwrap(),
+                value: remote::sync::decode(answer).unwrap(),
                 log_lines: LogLinesMessage(Vec::new()),
                 journal: None,
             });
@@ -803,8 +803,8 @@ impl Model {
         let answers = reads
             .iter()
             .map(|read| match self.history.pop_front() {
-                Some(value) => JsonValue::from(value),
-                None => JsonValue::from(self.logged(read)),
+                Some(value) => remote::sync::json(&value),
+                None => remote::sync::json(&self.logged(read)),
             })
             .collect::<Vec<_>>();
         if answers.iter().any(|answer| answer["kind"] == "stale") {
@@ -813,9 +813,9 @@ impl Model {
             }
         }
         let value = if request["kind"] == "causal" {
-            Value::try_from(json!({ "answers": answers })).unwrap()
+            remote::sync::decode(json!({ "answers": answers })).unwrap()
         } else {
-            Value::try_from(answers.into_iter().next().unwrap_or(JsonValue::Null)).unwrap()
+            remote::sync::decode(answers.into_iter().next().unwrap_or(JsonValue::Null)).unwrap()
         };
         Some(StateModification::QueryUpdated {
             query_id,
@@ -840,7 +840,7 @@ impl Model {
             .collect::<Vec<_>>();
         let page = &past[..past.len().min(self.log_page)];
         let done = page.len() == past.len();
-        Value::try_from(json!({
+        remote::sync::decode(json!({
             "effects": page,
             "continueCursor": if done { JsonValue::Null } else { page.last().map_or(JsonValue::Null, |last| last["cursor"].clone()) },
             "isDone": done,
@@ -929,7 +929,7 @@ impl Model {
                 let result = if udf_path.get() == storage::WIRE_ENDPOINT_PAGE {
                     let answer = self.serve(&Self::request(args.get()));
                     served = Some(answer.clone());
-                    FunctionResult::Value(Value::try_from(answer).unwrap())
+                    FunctionResult::Value(remote::sync::decode(answer).unwrap())
                 } else {
                     self.counters.pushes += 1;
                     self.settlements
@@ -1025,7 +1025,10 @@ pub(crate) fn refused(tick: &RemoteTick) -> Vec<&str> {
 pub(crate) fn subscription(group: u8, items: usize) -> RemoteSubscription {
     RemoteSubscription {
         pull_fn: FUNCTION.to_owned(),
-        pull_args: json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": null } }),
+        pull_args: remote::sync::decode(
+            json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": null } }),
+        )
+        .unwrap(),
         result_cache_key: format!("result:{group}:{items}"),
         cursor: None,
         end: None,
@@ -1036,7 +1039,10 @@ pub(crate) fn subscription(group: u8, items: usize) -> RemoteSubscription {
 pub(crate) fn later(group: u8, items: usize, cursor: &str) -> RemoteSubscription {
     RemoteSubscription {
         pull_fn: FUNCTION.to_owned(),
-        pull_args: json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": cursor } }),
+        pull_args: remote::sync::decode(
+            json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": cursor } }),
+        )
+        .unwrap(),
         result_cache_key: format!("result:{group}:{items}:{cursor}"),
         cursor: None,
         end: None,
@@ -1151,7 +1157,7 @@ impl Device {
             clock,
             remote::testkit::Unreachable,
         );
-        driver.scope(crate::held(self.scope.clone())).unwrap();
+        driver.scope(crate::held(self.scope.clone()));
         self.written.clone_from(&self.scope);
         self.driver = Some(driver);
     }
@@ -1232,7 +1238,7 @@ impl Device {
     /// Writes what moved in the app's scope since the actor last heard it, as the host does.
     pub(crate) fn scope_write(&mut self) {
         let key = |subscription: &RemoteSubscription| {
-            remote::driver::testkit::remote_subscription_key(subscription).unwrap()
+            remote::driver::testkit::remote_subscription_key(subscription)
         };
         let next = self.scope.iter().map(key).collect::<BTreeSet<_>>();
         let release = self
@@ -1248,7 +1254,7 @@ impl Device {
             .cloned()
             .collect();
         self.written.clone_from(&self.scope);
-        self.driver().scope(RemoteScope { hold, release }).unwrap();
+        self.driver().scope(RemoteScope { hold, release });
     }
 
     pub(crate) fn settled(&mut self) -> bool {

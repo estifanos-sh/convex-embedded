@@ -136,7 +136,7 @@ fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
 fn a_plain_only_pull_writes_no_results_row() {
     crate::task::block_on(async move {
         let mut driver = result_driver("remote-result-plain-only.db");
-        let value = Value::try_from(serde_json::json!({
+        let value = remote::sync::decode(serde_json::json!({
             "members": [],
             "changes": [],
             "merge": [],
@@ -171,14 +171,14 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
         driver.session.connected = true;
         let subscription = RemoteSubscription {
             pull_fn: "documents:read".to_owned(),
-            pull_args: serde_json::json!({ "id": "srv1" }),
+            pull_args: remote::sync::decode(serde_json::json!({ "id": "srv1" })).unwrap(),
             result_cache_key: "documents:read:srv1".to_owned(),
             cursor: None,
             end: None,
         };
         driver.subscriptions.scope = keyed(vec![subscription]);
 
-        let initial_result = Value::try_from(serde_json::json!({
+        let initial_result = remote::sync::decode(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
         "merge": [],
@@ -195,7 +195,7 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
             .unwrap()
             .expect("the first pull materializes the disclosed row");
 
-        let v2 = Value::try_from(serde_json::json!({
+        let v2 = remote::sync::decode(serde_json::json!({
         "members": [],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
         "merge": [],
@@ -237,7 +237,7 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
         driver.session.connected = true;
         let subscription = RemoteSubscription {
             pull_fn: "documents:read".to_owned(),
-            pull_args: serde_json::json!({ "id": "srv1" }),
+            pull_args: remote::sync::decode(serde_json::json!({ "id": "srv1" })).unwrap(),
             result_cache_key: "documents:read:srv1".to_owned(),
             cursor: None,
             end: None,
@@ -247,7 +247,7 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
         // driver — a devtools reset, browser storage clearing, OPFS eviction. Nothing wakes the
         // driver to notice, so what it accepts is read from the store, never remembered.
 
-        let repull = Value::try_from(serde_json::json!({
+        let repull = remote::sync::decode(serde_json::json!({
         "members": [],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
         "merge": [],
@@ -451,14 +451,14 @@ fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skeleton()
 
         let subscription = RemoteSubscription {
             pull_fn: "documents:read".to_owned(),
-            pull_args: serde_json::json!({ "id": "srv1" }),
+            pull_args: remote::sync::decode(serde_json::json!({ "id": "srv1" })).unwrap(),
             result_cache_key: "documents:read:srv1".to_owned(),
             cursor: None,
             end: None,
         };
         driver.subscriptions.scope = keyed(vec![subscription]);
 
-        let value = Value::try_from(serde_json::json!({
+        let value = remote::sync::decode(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "srv1" }],
             "changes": [{
                 "op": "put",
@@ -505,7 +505,7 @@ fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_ac
 
         let subscription = RemoteSubscription {
             pull_fn: "documents:read".to_owned(),
-            pull_args: serde_json::json!({ "id": "srv1" }),
+            pull_args: remote::sync::decode(serde_json::json!({ "id": "srv1" })).unwrap(),
             result_cache_key: String::new(),
             cursor: None,
             end: None,
@@ -614,7 +614,7 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
             authoritative: vec![remote::push::AuthoritativeChange::Put {
                 table: "issues".to_owned(),
                 row_id: "j575pnjjhzf95ze91djp5v26b188xreb".to_owned(),
-                fields: serde_json::json!({ "title": "settled" }),
+                fields: remote::sync::decode(serde_json::json!({ "title": "settled" })).unwrap(),
                 plain_hash: "plain:settled".to_owned(),
             }],
         };
@@ -630,7 +630,7 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
 
         driver.session.results_ts = Some(3.5);
         let mut page = pull::PullPage::decode(
-        Value::try_from(serde_json::json!({
+        remote::sync::decode(serde_json::json!({
             "members": [{ "table": "issues", "rowId": "j575pnjjhzf95ze91djp5v26b188xreb" }],
             "changes": [{ "plainHash": "plain:earlier", "op": "put", "table": "issues",
                           "rowId": "j575pnjjhzf95ze91djp5v26b188xreb", "fields": { "title": "earlier" } }],

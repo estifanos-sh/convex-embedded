@@ -14,7 +14,8 @@ use super::{
     RemoteSubscription, WriteAdmission,
 };
 use crate::{
-    codec, pull, store::RemoteStoreFuture, ChangedRow, RemoteError, RemoteResult, RemoteTick,
+    codec, pull, store::RemoteStoreFuture, sync::Value, ChangedRow, RemoteError, RemoteResult,
+    RemoteTick,
 };
 
 pub struct PendingRemoteWrite {
@@ -169,7 +170,13 @@ impl PullLane {
             .map(|payload| {
                 let descriptor = descriptor
                     .ok_or_else(|| RemoteError::protocol("retained result has no scope entry"))?;
-                Self::result_entry(session, descriptor, payload, &projections, pulled_at)
+                Ok::<_, RemoteError>(Self::result_entry(
+                    session,
+                    descriptor,
+                    payload,
+                    &projections,
+                    pulled_at,
+                ))
             })
             .transpose()?;
         let pull_changes = projections.len();
@@ -194,31 +201,25 @@ impl PullLane {
         payload: &pull::PullResult,
         projections: &[storage::AuthoritativeRow],
         pulled_at: i64,
-    ) -> RemoteResult<storage::ResultEntry> {
-        let args_key = serde_json::to_string(&codec::canonical_json(&descriptor.pull_args))
-            .map_err(|error| {
-                RemoteError::Protocol(format!("result args encode failed: {error}"))
-            })?;
-        let skeleton =
-            serde_json::to_vec(&codec::canonical_json(&payload.skeleton)).map_err(|error| {
-                RemoteError::Protocol(format!("result skeleton encode failed: {error}"))
-            })?;
-        let rows = serde_json::Value::Array(
+    ) -> storage::ResultEntry {
+        // The retained result's spellings the runtime reads: Convex JSON of the arguments, the
+        // skeleton and the row addresses, each object's keys in name order.
+        let args_key = storage::json::text(&descriptor.pull_args);
+        let skeleton = storage::json::text(&payload.skeleton).into_bytes();
+        let rows = Value::Array(
             payload
                 .rows
                 .iter()
                 .map(|row| {
-                    serde_json::json!({
-                        "path": row.path,
-                        "table": row.table,
-                        "rowId": row.row_id,
-                    })
+                    codec::Object::default()
+                        .text("path", &row.path)
+                        .text("table", &row.table)
+                        .text("rowId", &row.row_id)
+                        .finish()
                 })
                 .collect(),
         );
-        let paths = serde_json::to_vec(&codec::canonical_json(&rows)).map_err(|error| {
-            RemoteError::Protocol(format!("result paths encode failed: {error}"))
-        })?;
+        let paths = storage::json::text(&rows).into_bytes();
         let skeleton_hash = codec::sha256_hex(&[skeleton.as_slice(), paths.as_slice()].concat());
         let clock = projections
             .iter()
@@ -228,7 +229,7 @@ impl PullLane {
                 Some(acc.map_or(value, |current: f64| current.max(value)))
             })
             .unwrap_or(codec::Number::encode(pulled_at));
-        Ok(storage::ResultEntry {
+        storage::ResultEntry {
             key: descriptor.result_cache_key.clone(),
             function: descriptor.pull_fn.clone(),
             args: args_key,
@@ -238,7 +239,7 @@ impl PullLane {
             paths,
             skeleton_hash,
             clock,
-        })
+        }
     }
 
     pub fn start_next_write(
@@ -354,7 +355,7 @@ fn pull_change_hash(change: &storage::RowChange) -> String {
     hash.update(change.id.as_bytes());
     hash.update([0u8]);
     match &change.row {
-        Some(row) => hash.update(row.as_bytes()),
+        Some(row) => hash.update(row.encode()),
         None => hash.update(b"__deleted__"),
     }
     format!("sha256:{}", codec::hex(&hash.finalize()))

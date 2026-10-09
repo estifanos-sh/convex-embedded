@@ -89,9 +89,12 @@ fn write_remote_view(store: &EmbeddedStore, local_id: &str, server_id: &str, res
                 projection_hash: "projection:remote".to_owned(),
                 current_root_id: Some("root:remote".to_owned()),
                 current_node_id: Some("node:remote".to_owned()),
-                row: Some(format!(
-                    r#"{{"_id":"{server_id}","_creationTime":1,"value":"offline"}}"#
-                )),
+                row: Some(
+                    storage::json::parse(&format!(
+                        r#"{{"_id":"{server_id}","_creationTime":1,"value":"offline"}}"#
+                    ))
+                    .unwrap(),
+                ),
                 logical_clock: Some(7.0),
                 received_time: 100,
             }],
@@ -219,7 +222,10 @@ fn deleting_remote_subscription_deletes_its_carried_membership_and_projection() 
                 projection_hash: "projection:deleted".to_owned(),
                 current_root_id: None,
                 current_node_id: None,
-                row: Some(format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#)),
+                row: Some(
+                    storage::json::parse(&format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#))
+                        .unwrap(),
+                ),
                 logical_clock: Some(1.0),
                 received_time: 10,
             }],
@@ -265,7 +271,10 @@ fn a_carried_membership_cannot_publish_without_its_projection_and_source_stays_a
                 projection_hash: "projection:guard".to_owned(),
                 current_root_id: None,
                 current_node_id: None,
-                row: Some(format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#)),
+                row: Some(
+                    storage::json::parse(&format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#))
+                        .unwrap(),
+                ),
                 logical_clock: Some(1.0),
                 received_time: 10,
             }],

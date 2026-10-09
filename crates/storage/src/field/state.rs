@@ -253,6 +253,7 @@ impl MergeField {
     }
 
     /// The canonical lineage key this field is scoped to.
+    #[cfg(feature = "testkit")]
     pub(crate) const fn lineage(&self) -> [u8; 32] {
         self.lineage
     }
@@ -268,6 +269,7 @@ impl MergeField {
 
     /// Whether this field already holds `frame`'s group with these exact bytes; a repeat of a
     /// held group is a delivery to skip, not a change.
+    #[cfg(feature = "testkit")]
     pub(crate) fn holds(&self, frame: &[u8]) -> Result<bool, StorageError> {
         let Ok(group) = decode_group(frame) else {
             return Ok(false);
@@ -853,6 +855,7 @@ impl MergeField {
 
     /// Refuse an authored group that writes into a container this replica holds retired: its
     /// author saw the retirement, so the edit could only land inert.
+    #[cfg(feature = "testkit")]
     pub(crate) fn authorable_frame(
         &self,
         kind: MergeFieldKind,

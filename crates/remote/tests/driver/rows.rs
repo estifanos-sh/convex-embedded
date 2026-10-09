@@ -277,9 +277,9 @@ fn a_reconnect_re_runs_the_dirty_pages_once_however_long_it_was_offline() {
 fn held_record(id: &str, entry: &RemoteSubscription) -> storage::RemoteHeldPage {
     storage::RemoteHeldPage {
         subscription: RowsLane::key(id),
-        scope: remote::driver::testkit::remote_subscription_key(entry).unwrap(),
+        scope: remote::driver::testkit::remote_subscription_key(entry),
         function: FUNCTION.to_owned(),
-        args: entry.pull_args.to_string(),
+        args: entry.pull_args.clone(),
         position: String::new(),
         result: None,
         epoch: 0,
@@ -557,8 +557,14 @@ fn cut(device: &mut Device, tc: &hegel::TestCase, group: u8) {
     let laters = device
         .scope
         .iter()
-        .filter(|entry| entry.pull_args["paginationOpts"]["cursor"].is_string())
-        .filter_map(|entry| u8::try_from(entry.pull_args["group"].as_u64()?).ok())
+        .filter(|entry| {
+            entry
+                .pull_args
+                .pointer("/paginationOpts/cursor")
+                .and_then(storage::Value::as_str)
+                .is_some()
+        })
+        .filter_map(|entry| u8::try_from(group_of(&entry.pull_args)?).ok())
         .collect::<Vec<_>>();
     let group = if laters.is_empty() {
         group
@@ -596,7 +602,7 @@ fn step(device: &mut Device, tc: &hegel::TestCase) {
             let entry = device.scope[index].clone();
             if let Some(cursor) = device.continued(&entry) {
                 let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(PAGE + 4));
-                let group = u8::try_from(entry.pull_args["group"].as_u64().unwrap()).unwrap();
+                let group = u8::try_from(group_of(&entry.pull_args).unwrap()).unwrap();
                 device.watch(later(group, items, &cursor));
             }
         }
@@ -710,7 +716,7 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
             "every held query has a page, and only those"
         );
         for entry in device.scope.clone() {
-            let key = remote::driver::testkit::remote_subscription_key(&entry).unwrap();
+            let key = remote::driver::testkit::remote_subscription_key(&entry);
             if !scopes.contains(&key) {
                 continue;
             }
@@ -775,7 +781,7 @@ fn wanted(device: &Device) -> BTreeSet<String> {
     device
         .scope
         .iter()
-        .map(|entry| remote::driver::testkit::remote_subscription_key(entry).unwrap())
+        .map(remote::driver::testkit::remote_subscription_key)
         .collect()
 }
 
@@ -783,22 +789,25 @@ fn wanted(device: &Device) -> BTreeSet<String> {
 /// two hold the query's rows between them in order, without a gap or a repeat.
 fn tiles(device: &mut Device, scopes: &BTreeSet<String>, model_pages: &BTreeMap<String, Page>) {
     for entry in device.scope.clone() {
-        let Some(cursor) = entry.pull_args["paginationOpts"]["cursor"].as_str() else {
+        let Some(cursor) = entry
+            .pull_args
+            .pointer("/paginationOpts/cursor")
+            .and_then(storage::Value::as_str)
+        else {
             continue;
         };
-        let key = remote::driver::testkit::remote_subscription_key(&entry).unwrap();
+        let key = remote::driver::testkit::remote_subscription_key(&entry);
         if !scopes.contains(&key) {
             continue;
         }
         let before = device.scope.clone().into_iter().find(|earlier| {
-            earlier.pull_args["group"] == entry.pull_args["group"]
-                && scopes
-                    .contains(&remote::driver::testkit::remote_subscription_key(earlier).unwrap())
+            earlier.pull_args.get("group") == entry.pull_args.get("group")
+                && scopes.contains(&remote::driver::testkit::remote_subscription_key(earlier))
                 && device.continued(earlier).as_deref() == Some(cursor)
         });
         let Some(before) = before else { continue };
         let windows = |device: &mut Device, entry: &RemoteSubscription| {
-            let key = remote::driver::testkit::remote_subscription_key(entry).unwrap();
+            let key = remote::driver::testkit::remote_subscription_key(entry);
             device
                 .driver()
                 .rows
@@ -885,7 +894,7 @@ fn a_watching_device_watches_the_pages_a_turn_opened() {
     let mut device = Device::watching("rows-opened-watched.db", seeded(1, 3));
     device.scope.push(subscription(0, 2));
     let scope = held(device.scope.clone());
-    device.driver().scope(scope).unwrap();
+    device.driver().scope(scope);
     task::block_on(device.driver().pull(|| false)).unwrap();
     let held = device.pages();
     assert!(!held.is_empty(), "the turn opened the entry's page");
@@ -1297,11 +1306,11 @@ fn a_paginated_query_read_page_by_page_holds_its_rows_in_order() {
 fn local(group: u8, items: usize, row: &str) -> RemoteSubscription {
     RemoteSubscription {
         pull_fn: FUNCTION.to_owned(),
-        pull_args: serde_json::json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": null } }),
+        pull_args: remote::sync::decode(serde_json::json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": null } })).unwrap(),
         result_cache_key: format!("result:{group}:{items}:local:{row}"),
         cursor: Some(RemoteCursor {
             path: "/paginationOpts/cursor".to_owned(),
-            boundary: serde_json::json!({ "rowId": row, "values": [] }),
+            boundary: remote::sync::decode(serde_json::json!({ "rowId": row, "values": [] })).unwrap(),
         }),
         end: None,
     }
@@ -1334,7 +1343,7 @@ fn a_later_page_opens_after_its_page_alone_from_its_cursor_or_refused_on_its_que
     let mut nameless = local(0, 3, "r003000");
     nameless.cursor = Some(RemoteCursor {
         path: "/paginationOpts/cursor".to_owned(),
-        boundary: serde_json::json!({ "values": [] }),
+        boundary: remote::sync::decode(serde_json::json!({ "values": [] })).unwrap(),
     });
     let tick = device.watch(nameless.clone());
     assert_eq!(
@@ -1486,11 +1495,15 @@ fn a_later_page_waits_unreported_while_its_first_page_is_pending() {
     let first = subscription(0, 300);
     let local = RemoteSubscription {
         pull_fn: FUNCTION.to_owned(),
-        pull_args: serde_json::json!({ "group": 0, "paginationOpts": { "numItems": 3, "cursor": null } }),
+        pull_args: remote::sync::decode(
+            serde_json::json!({ "group": 0, "paginationOpts": { "numItems": 3, "cursor": null } }),
+        )
+        .unwrap(),
         result_cache_key: "result:local".to_owned(),
         cursor: Some(RemoteCursor {
             path: "/paginationOpts/cursor".to_owned(),
-            boundary: serde_json::json!({ "rowId": rows[299], "values": [] }),
+            boundary: remote::sync::decode(serde_json::json!({ "rowId": rows[299], "values": [] }))
+                .unwrap(),
         }),
         end: None,
     };
@@ -1707,7 +1720,7 @@ fn a_query_dropped_offline_keeps_its_rows_until_its_page_is_released() {
         for entry in device.scope.clone() {
             if tc.draw(gs::booleans()) {
                 if let Some(cursor) = device.continued(&entry) {
-                    let group = u8::try_from(entry.pull_args["group"].as_u64().unwrap()).unwrap();
+                    let group = u8::try_from(group_of(&entry.pull_args).unwrap()).unwrap();
                     let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
                     device.watch(later(group, items, &cursor));
                 }
@@ -1789,7 +1802,7 @@ fn a_query_dropped_offline_keeps_its_rows_until_its_page_is_released() {
 /// end of the range (`None` inside).
 fn pinned(group: u8, items: usize, end: Option<serde_json::Value>) -> RemoteSubscription {
     RemoteSubscription {
-        end,
+        end: end.map(|end| remote::sync::decode(end).unwrap()),
         ..subscription(group, items)
     }
 }
@@ -1851,7 +1864,10 @@ fn a_moved_pin_reopens_the_page_where_the_device_pinned_it_and_keeps_its_rows() 
             let rows = group_rows(&device, 0);
             let expected = match &entry.end {
                 None => rows.iter().take(items).cloned().collect::<Vec<_>>(),
-                Some(pin) => match pin["boundary"]["rowId"].as_str() {
+                Some(pin) => match pin
+                    .pointer("/boundary/rowId")
+                    .and_then(storage::Value::as_str)
+                {
                     None => rows,
                     Some(row) => rows
                         .iter()
@@ -2399,10 +2415,9 @@ fn a_settled_insert_no_held_query_lists_leaves_the_device() {
             device.model().rows.insert(hosted.to_owned(), row.clone());
         }
         let settlement = insert_settlement(mutation, hosted, &row);
-        device
-            .model()
-            .settlements
-            .push_back(FunctionResult::Value(Value::try_from(settlement).unwrap()));
+        device.model().settlements.push_back(FunctionResult::Value(
+            remote::sync::decode(settlement).unwrap(),
+        ));
         let mut ticks = Vec::new();
         if listed {
             ticks.push(device.hold(0, 8));
@@ -2456,9 +2471,9 @@ fn a_settled_insert_stays_until_its_page_answers_after_it() {
             model.clock = Some(remote::sync::Timestamp::decode(now + gap).unwrap());
             model.offline = true;
             model.write(hosted, Some(row));
-            model
-                .settlements
-                .push_back(FunctionResult::Value(Value::try_from(settlement).unwrap()));
+            model.settlements.push_back(FunctionResult::Value(
+                remote::sync::decode(settlement).unwrap(),
+            ));
         }
         device.settle();
         let store = device.driver().db();
@@ -2569,4 +2584,14 @@ fn a_restored_page_leaves_only_once_its_query_is_dropped_in_the_session() {
     })
     .settings(hegel::Settings::new().test_cases(48).derandomize(true))
     .run();
+}
+
+/// The query group a test entry's arguments name.
+fn group_of(args: &storage::Value) -> Option<u64> {
+    match args.get("group")? {
+        storage::Value::Float64(group) => {
+            remote::codec::Number::decode(*group).and_then(|group| u64::try_from(group).ok())
+        }
+        _ => None,
+    }
 }

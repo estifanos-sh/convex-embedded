@@ -53,6 +53,11 @@ fn missing_envelope() -> StorageError {
     StorageError::IncompatibleStore("a queued push envelope index names no envelope".to_owned())
 }
 
+fn held_value(bytes: &[u8]) -> Result<value::Value, StorageError> {
+    value::Value::decode(bytes)
+        .map_err(|_| StorageError::IncompatibleStore("invalid held page value".to_owned()))
+}
+
 #[cold]
 #[inline(never)]
 fn invalid_attempt() -> StorageError {
@@ -305,9 +310,9 @@ impl Keys<'_> {
         let record = Record::default()
             .text(&page.scope)
             .text(&page.function)
-            .text(&page.args)
+            .bytes(&page.args.encode())
             .text(&page.position)
-            .opt_text(page.result.as_deref())
+            .opt_bytes(page.result.as_ref().map(value::Value::encode).as_deref())
             .int(page.epoch)
             .text(&page.result_key);
         self.write(key, record.into_bytes());
@@ -336,9 +341,9 @@ impl Keys<'_> {
                     subscription: fields.text()?,
                     scope: values.text()?,
                     function: values.text()?,
-                    args: values.text()?,
+                    args: held_value(values.bytes()?)?,
                     position: values.text()?,
-                    result: values.opt_text()?,
+                    result: values.opt_bytes()?.map(held_value).transpose()?,
                     epoch: values.int()?,
                     result_key: values.text()?,
                 });

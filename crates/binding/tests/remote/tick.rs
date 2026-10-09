@@ -70,9 +70,9 @@ fn a_tick_maps_a_revision_produced_by_real_rejection_settlement() {
                 projection_hash: "sha256:server-current".into(),
                 logical_clock: Some(0.0),
                 received_time: 5,
-                row: Some(format!(
+                row: Some(storage::json::parse(&format!(
                     r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"server current"}}"#
-                )),
+                )).unwrap()),
                 server_document_id: server_id.into(),
                 table: "issues".into(),
             }],
@@ -132,9 +132,9 @@ fn a_tick_maps_a_revision_produced_by_real_rejection_settlement() {
                     projection_hash: "sha256:server-current".into(),
                     logical_clock: storage::testkit::dominating_clock(),
                     received_time: 10,
-                    row: Some(format!(
+                    row: Some(storage::json::parse(&format!(
                         r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"server current"}}"#
-                    )),
+                    )).unwrap()),
                     server_document_id: server_id.into(),
                     table: "issues".into(),
                 }],

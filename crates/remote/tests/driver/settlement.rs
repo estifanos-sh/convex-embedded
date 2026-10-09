@@ -103,7 +103,7 @@ impl Hosted {
     }
 
     fn int(value: &serde_json::Value) -> i64 {
-        match Value::try_from(value.clone()).unwrap() {
+        match remote::sync::decode(value.clone()).unwrap() {
             Value::Int64(value) => value,
             other => panic!("expected an int64, got {other:?}"),
         }
@@ -118,7 +118,7 @@ impl Hosted {
         );
         self.removed
             .push(request["replicaId"].as_str().unwrap().to_owned());
-        FunctionResult::Value(Value::try_from(serde_json::json!({ "pages": [] })).unwrap())
+        FunctionResult::Value(remote::sync::decode(serde_json::json!({ "pages": [] })).unwrap())
     }
 
     /// The deployment's answer to one replay through the push endpoint: the settlement it already
@@ -202,7 +202,7 @@ impl Hosted {
 
 fn applied(mutation_id: &str, merge: &[serde_json::Value]) -> FunctionResult {
     FunctionResult::Value(
-        Value::try_from(serde_json::json!({
+        remote::sync::decode(serde_json::json!({
             "mutationId": mutation_id,
             "outcome": "applied",
             "result": null,
@@ -219,7 +219,7 @@ fn applied(mutation_id: &str, merge: &[serde_json::Value]) -> FunctionResult {
 
 fn inadmissible(mutation_id: &str, refusal: &str) -> FunctionResult {
     FunctionResult::Value(
-        Value::try_from(serde_json::json!({
+        remote::sync::decode(serde_json::json!({
             "mutationId": mutation_id,
             "outcome": "rejected",
             "error": { "code": "EMBEDDED_INADMISSIBLE", "refusal": refusal },

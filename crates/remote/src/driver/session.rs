@@ -257,7 +257,7 @@ impl Session {
             return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
         };
         let accepted =
-            parse_identity_response(&serde_json::Value::from(value), &[CURRENT_WIRE_CONTRACT_ID])?;
+            parse_identity_response(&crate::sync::json(&value), &[CURRENT_WIRE_CONTRACT_ID])?;
         self.config.runtime.contract_id = accepted.contract_id;
         let key = accepted.identity_key;
         let json = accepted.identity_json;

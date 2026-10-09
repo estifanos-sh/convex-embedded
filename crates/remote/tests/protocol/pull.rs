@@ -1,10 +1,9 @@
-use remote::sync::Value;
 use remote::{pull::*, RemoteResult};
 use serde_json::{json, Value as JsonValue};
 use storage::{MergeFieldKind, RowChangeOp};
 
 fn page(value: JsonValue) -> RemoteResult<PullPage> {
-    PullPage::decode(Value::try_from(value).unwrap())
+    PullPage::decode(remote::sync::decode(value).unwrap())
 }
 
 fn merge(entry: &JsonValue) -> RemoteResult<PullMerge> {
@@ -32,8 +31,8 @@ fn decode_reads_snapshot_page() {
     );
     assert_eq!(page.changes[0].row.op, RowChangeOp::Write);
     assert_eq!(
-        page.changes[0].row.row.as_deref(),
-        Some(r#"{"text":"hi","_id":"m1","_creationTime":3.0}"#)
+        page.changes[0].row.row,
+        Some(storage::json::parse(r#"{"text":"hi","_id":"m1","_creationTime":3.0}"#).unwrap())
     );
     assert_eq!(page.changes[1].row.op, RowChangeOp::Delete);
     assert!(page.changes[1].row.row.is_none());
@@ -82,7 +81,7 @@ fn decode_reads_a_merge_manifest_and_refuses_a_malformed_cursor() {
 
 #[test]
 fn decode_reads_a_bounded_checkpoint_page_and_a_stale_outcome() {
-    let value = Value::try_from(json!({
+    let value = remote::sync::decode(json!({
         "checkpoint": { "id": "ready-1", "throughCursor": "cursor-8", "bytes": 3, "hash": "whole" },
         "chunks": [{ "ordinal": 0, "bytes": { "$bytes": "AQI=" }, "hash": "chunk" }],
         "effects": [],
@@ -99,12 +98,12 @@ fn decode_reads_a_bounded_checkpoint_page_and_a_stale_outcome() {
     assert_eq!(page.continue_cursor.as_deref(), Some("cursor:8"));
     assert!(!page.is_done);
 
-    let stale = Value::try_from(json!({ "kind": "stale" })).unwrap();
+    let stale = remote::sync::decode(json!({ "kind": "stale" })).unwrap();
     assert!(matches!(
         CheckpointAnswer::decode(stale).unwrap(),
         CheckpointAnswer::Stale(None)
     ));
-    let moved = Value::try_from(json!({
+    let moved = remote::sync::decode(json!({
         "kind": "stale",
         "checkpoint": { "id": "ready-2", "throughCursor": "cursor-9", "bytes": 4, "hash": "h" },
     }))
@@ -132,15 +131,16 @@ fn decode_reads_a_bounded_checkpoint_page_and_a_stale_outcome() {
     assert!(done.is_done && done.checkpoint.is_some());
     assert!(causal(&json!({ "effects": [], "continueCursor": "", "isDone": false })).is_err());
     let batch =
-        Value::try_from(json!({ "answers": [{ "kind": "stale" }, { "kind": "stale" }] })).unwrap();
+        remote::sync::decode(json!({ "answers": [{ "kind": "stale" }, { "kind": "stale" }] }))
+            .unwrap();
     assert_eq!(CausalAnswer::decode_batch(batch).unwrap().len(), 2);
-    let unknown = Value::try_from(json!({ "answers": [], "more": true })).unwrap();
+    let unknown = remote::sync::decode(json!({ "answers": [], "more": true })).unwrap();
     assert!(CausalAnswer::decode_batch(unknown).is_err());
 }
 
 /// One field's answer, decoded as a batched causal read carries it.
 fn causal(answer: &JsonValue) -> RemoteResult<CausalAnswer> {
-    let batch = Value::try_from(json!({ "answers": [answer] })).unwrap();
+    let batch = remote::sync::decode(json!({ "answers": [answer] })).unwrap();
     Ok(CausalAnswer::decode_batch(batch)?.remove(0))
 }
 
@@ -156,7 +156,10 @@ fn decode_reads_the_retained_result_and_its_rows() {
     .unwrap()
     .result
     .unwrap();
-    assert_eq!(result.skeleton, json!({ "latest": null, "total": 42.0 }));
+    assert_eq!(
+        result.skeleton,
+        remote::sync::decode(json!({ "latest": null, "total": 42.0 })).unwrap()
+    );
     assert_eq!(
         result.rows,
         vec![PullResultRow {
@@ -169,13 +172,13 @@ fn decode_reads_the_retained_result_and_its_rows() {
         .unwrap()
         .result
         .unwrap();
-    assert_eq!(scalar.skeleton, json!(42.0));
+    assert_eq!(scalar.skeleton, remote::sync::Value::Float64(42.0));
     assert_eq!(scalar.rows, []);
     let null = page(json!({ "members": [], "changes": [], "merge": [], "result": null }))
         .unwrap()
         .result
         .unwrap();
-    assert_eq!(null.skeleton, JsonValue::Null);
+    assert_eq!(null.skeleton, remote::sync::Value::Null);
 }
 
 #[test]

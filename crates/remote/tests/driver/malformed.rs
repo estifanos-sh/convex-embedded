@@ -40,7 +40,7 @@ fn settlement(fields: &serde_json::Value) -> FunctionResult {
     for (key, value) in fields.as_object().unwrap() {
         settlement[key] = value.clone();
     }
-    FunctionResult::Value(Value::try_from(settlement).unwrap())
+    FunctionResult::Value(remote::sync::decode(settlement).unwrap())
 }
 
 /// Hands `result` to the push lane as the answer to the queued `envelope`, and reports whether it
@@ -168,7 +168,7 @@ fn an_applied_settlement_acknowledges_every_merge_effect_and_no_other() {
         let hash = remote::codec::sha256_hex(b"effect");
         let mut prepared: serde_json::Value =
             serde_json::from_str(&merge_row_envelope_json("edit", 1, &row, &hash)).unwrap();
-        prepared["merge"][0]["payload"] = serde_json::Value::from(Value::Bytes(b"effect".to_vec()));
+        prepared["merge"][0]["payload"] = remote::sync::json(&Value::Bytes(b"effect".to_vec()));
         let prepared = if grown { prepared.to_string() } else { queued };
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let mut driver = test_driver(Arc::clone(&store), TraceTransport { trace });

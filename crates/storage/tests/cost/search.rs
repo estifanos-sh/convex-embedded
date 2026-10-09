@@ -590,9 +590,12 @@ fn pulled(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageWrite 
             projection_hash: "projection".into(),
             current_root_id: None,
             current_node_id: None,
-            row: Some(format!(
-                r#"{{"_id":"{PULLED_ROW}","_creationTime":1,"body":"","note":""}}"#
-            )),
+            row: Some(
+                storage::json::parse(&format!(
+                    r#"{{"_id":"{PULLED_ROW}","_creationTime":1,"body":"","note":""}}"#
+                ))
+                .unwrap(),
+            ),
             logical_clock: Some(1.0),
             received_time: 10,
         }],

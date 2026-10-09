@@ -322,7 +322,7 @@ fn an_advanced_consumed_sequence_is_reported_again() {
                                 .get("consumedSeq")
                                 .cloned()
                         })
-                        .and_then(|consumed| Value::try_from(consumed).ok())
+                        .and_then(|consumed| remote::sync::decode(consumed).ok())
                         .and_then(|value| match value {
                             Value::Int64(sequence) => Some(sequence),
                             _ => None,

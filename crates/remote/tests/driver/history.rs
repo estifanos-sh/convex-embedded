@@ -62,7 +62,7 @@ fn a_stale_checkpoint_restarts_from_the_page_s_current_history() {
 /// unbounded loop of `embedded:pull` reads that never converges.
 #[test]
 fn an_unsatisfiable_page_history_is_reported_once_and_not_re_attempted() {
-    let stale = || Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
+    let stale = || remote::sync::decode(serde_json::json!({ "kind": "stale" })).unwrap();
     let mut model = documents_model(&["srv1"]);
     model.merge.insert(
         "srv1".to_owned(),
@@ -125,7 +125,7 @@ fn a_manifest_that_moves_restarts_until_it_holds_still() {
                 .collect(),
         );
         model.history = (0..moves)
-            .map(|_| Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap())
+            .map(|_| remote::sync::decode(serde_json::json!({ "kind": "stale" })).unwrap())
             .collect();
         model.history.push_back(effects_page(&[(
             "remote:initial",
@@ -197,7 +197,7 @@ fn an_image_that_moves_mid_transfer_switches_to_the_newest_one() {
         remote::driver::history::apply_checkpoint_page(&mut fetch, FunctionResult::Value(first)),
         Ok(false)
     ));
-    let stale = Value::try_from(serde_json::json!({
+    let stale = remote::sync::decode(serde_json::json!({
         "kind": "stale",
         "checkpoint": manifest("checkpoint-c", &c),
     }))
@@ -398,7 +398,7 @@ fn a_prefetch_error_unsubscribes_every_outstanding_request() {
     crate::task::block_on(async move {
         let batch = storage::WIRE_HISTORY_FIELDS;
         let mut query_results = (0..4).map(|_| causal_batch(batch)).collect::<Vec<_>>();
-        query_results[2] = Value::try_from(serde_json::json!({
+        query_results[2] = remote::sync::decode(serde_json::json!({
             "answers": (0..batch).map(|_| serde_json::json!({
                 "effects": [],
                 "continueCursor": null,
@@ -453,7 +453,7 @@ fn a_stale_causal_field_restarts_from_the_current_membership() {
         );
     }
     model.history = (0..4).map(|_| causal_page(None, true)).collect();
-    model.history[3] = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
+    model.history[3] = remote::sync::decode(serde_json::json!({ "kind": "stale" })).unwrap();
     model
         .history
         .extend((0..3).map(|_| causal_page(None, true)));
@@ -597,7 +597,7 @@ fn transfer_chunks(
             let wrong = ordinal == flawed_chunk;
             serde_json::json!({
                 "ordinal": ordinal + usize::from(wrong && flaw == TransferFlaw::ChunkOrdinal),
-                "bytes": serde_json::Value::from(Value::Bytes(vec![*byte])),
+                "bytes": remote::sync::json(&Value::Bytes(vec![*byte])),
                 "hash": if wrong && flaw == TransferFlaw::ChunkHash {
                     remote::codec::sha256_hex(&[byte.wrapping_add(1)])
                 } else {
@@ -663,7 +663,7 @@ fn a_checkpoint_transfer_completes_exactly_when_every_page_and_chunk_is_whole() 
             } else {
                 Some(format!("cursor-{index}"))
             };
-            let page = Value::try_from(serde_json::json!({
+            let page = remote::sync::decode(serde_json::json!({
                 "checkpoint": manifest,
                 "chunks": group,
                 "effects": [],
@@ -714,7 +714,7 @@ fn an_offered_image_of_any_size_is_taken_up() {
             effects: Vec::new(),
             effect_ids: std::collections::BTreeSet::new(),
         };
-        let stale = Value::try_from(serde_json::json!({
+        let stale = remote::sync::decode(serde_json::json!({
             "kind": "stale",
             "checkpoint": {
                 "id": "checkpoint",
@@ -963,11 +963,11 @@ fn a_causal_read_below_the_collected_floor_installs_the_offered_image() {
                 &format!("cursor-{}", page + 2),
                 &payload,
             );
-            let value = Value::try_from(serde_json::json!({
+            let value = remote::sync::decode(serde_json::json!({
                 "effects": [{
                     "effectId": effect.effect_id,
                     "cursor": effect.cursor,
-                    "bytes": serde_json::Value::from(Value::Bytes(effect.payload)),
+                    "bytes": remote::sync::json(&Value::Bytes(effect.payload)),
                     "hash": effect.hash,
                 }],
                 "continueCursor": format!("cursor-{}", page + 2),
@@ -977,7 +977,7 @@ fn a_causal_read_below_the_collected_floor_installs_the_offered_image() {
             let paged = apply_causal(&mut fetch, value);
             assert!(matches!(paged, Ok(false)), "{paged:?}");
         }
-        let stale = Value::try_from(if offered {
+        let stale = remote::sync::decode(if offered {
             serde_json::json!({ "kind": "stale", "checkpoint": checkpoint_json })
         } else {
             serde_json::json!({ "kind": "stale" })
@@ -1034,7 +1034,7 @@ fn a_device_behind_a_field_s_newest_commit_catches_up_and_converges() {
                 serde_json::json!({
                     "effectId": effect.effect_id,
                     "cursor": effect.cursor,
-                    "bytes": serde_json::Value::from(Value::Bytes(effect.payload)),
+                    "bytes": remote::sync::json(&Value::Bytes(effect.payload)),
                     "hash": effect.hash,
                 })
             })

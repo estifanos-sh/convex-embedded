@@ -17,9 +17,12 @@ fn pull_projection(server_id: &str, status: &str, seq: f64) -> AuthoritativeRow 
         projection_hash: format!("sha256:{server_id}:{seq}"),
         logical_clock: Some(seq),
         received_time: 5,
-        row: Some(format!(
-            r#"{{"_id":"{server_id}","_creationTime":1,"status":"{status}"}}"#
-        )),
+        row: Some(
+            storage::json::parse(&format!(
+                r#"{{"_id":"{server_id}","_creationTime":1,"status":"{status}"}}"#
+            ))
+            .unwrap(),
+        ),
         server_document_id: server_id.into(),
         table: "issues".into(),
     }

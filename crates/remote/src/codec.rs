@@ -1,8 +1,7 @@
-use serde::{Serialize, Serializer};
-use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
-use crate::{sync::Value, ConvexArgs, RemoteError, RemoteResult};
+use crate::{sync::Value, ConvexArgs};
 
 /// A wire number: JSON and JavaScript carry every number as a double.
 pub struct Number;
@@ -31,162 +30,58 @@ impl Number {
     }
 }
 
-/// A typed request as the Convex arguments it is sent with.
-pub(crate) fn args(request: &impl Serialize) -> RemoteResult<ConvexArgs> {
-    let json = serde_json::to_value(request)
-        .map_err(|error| RemoteError::Protocol(format!("request could not be encoded: {error}")))?;
-    object(json)
-}
+/// A Convex object built a field at a time, as a request's arguments carry it.
+#[derive(Default)]
+pub(crate) struct Object(BTreeMap<String, Value>);
 
-pub(crate) fn object(json: JsonValue) -> RemoteResult<ConvexArgs> {
-    match Value::try_from(json) {
-        Ok(Value::Object(fields)) => Ok(fields),
-        Ok(_) => Err(RemoteError::protocol("request must be an object")),
-        Err(error) => Err(RemoteError::Protocol(format!(
-            "not a Convex value: {error}"
-        ))),
+impl Object {
+    #[must_use]
+    pub(crate) fn value(mut self, name: &str, value: Value) -> Self {
+        self.0.insert(name.to_owned(), value);
+        self
     }
-}
 
-/// Convex bytes as JSON carries them: `{ "$bytes": base64 }`.
-pub(crate) struct Bytes;
-
-impl Bytes {
-    pub(crate) fn encode<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        JsonValue::from(Value::Bytes(bytes.to_vec())).serialize(serializer)
+    #[must_use]
+    pub(crate) fn text(self, name: &str, text: &str) -> Self {
+        self.value(name, Value::String(text.to_owned()))
     }
-}
 
-/// A replica sequence, sent as a Convex `Int64` rather than a double.
-pub(crate) struct Seq(pub(crate) i64);
+    /// A count or millisecond time, as the double JavaScript reads it.
+    #[must_use]
+    pub(crate) fn number(self, name: &str, number: i64) -> Self {
+        self.value(name, Value::Float64(Number::encode(number)))
+    }
 
-impl Serialize for Seq {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        JsonValue::from(Value::Int64(self.0)).serialize(serializer)
+    /// Text, or `null` when there is none.
+    #[must_use]
+    pub(crate) fn nullable(self, name: &str, text: Option<&str>) -> Self {
+        self.value(
+            name,
+            text.map_or(Value::Null, |text| Value::String(text.to_owned())),
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn finish(self) -> Value {
+        Value::Object(self.0)
+    }
+
+    /// This object as a function's arguments.
+    #[must_use]
+    pub(crate) fn args(self) -> ConvexArgs {
+        self.0
+    }
+
+    /// The arguments `{ request }` that send this object.
+    #[must_use]
+    pub(crate) fn request(self) -> ConvexArgs {
+        BTreeMap::from([("request".to_owned(), self.finish())])
     }
 }
 
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
-}
-
-/// The hex SHA-256 of a JSON value's canonical text: what `canonicalJson` in
-/// `packages/embedded/src/lib/hash.ts` hashes for the same value.
-pub(crate) fn sha256_value(value: &JsonValue) -> RemoteResult<String> {
-    let mut text = String::new();
-    canonical_text(value, &mut text)?;
-    Ok(sha256_hex(text.as_bytes()))
-}
-
-/// One spelling of a JSON value both languages write: object keys in code-point order (the
-/// byte order of their UTF-8), every number as ECMAScript's `Number.prototype.toString` prints
-/// it, and strings escaped as `JSON.stringify` escapes them.
-pub fn canonical_text(value: &JsonValue, out: &mut String) -> RemoteResult<()> {
-    match value {
-        JsonValue::Array(values) => {
-            out.push('[');
-            for (at, each) in values.iter().enumerate() {
-                if at > 0 {
-                    out.push(',');
-                }
-                canonical_text(each, out)?;
-            }
-            out.push(']');
-        }
-        JsonValue::Object(fields) => {
-            let mut keys = fields.keys().collect::<Vec<_>>();
-            keys.sort();
-            out.push('{');
-            for (at, key) in keys.into_iter().enumerate() {
-                if at > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(key).map_err(|error| {
-                    RemoteError::Protocol(format!("hash JSON encode failed: {error}"))
-                })?);
-                out.push(':');
-                canonical_text(&fields[key], out)?;
-            }
-            out.push('}');
-        }
-        JsonValue::Number(number) => {
-            let value = number.as_f64().ok_or_else(|| {
-                RemoteError::protocol("a hashed JSON number is not a finite double")
-            })?;
-            out.push_str(&ecma_number(value)?);
-        }
-        scalar => {
-            out.push_str(&serde_json::to_string(scalar).map_err(|error| {
-                RemoteError::Protocol(format!("hash JSON encode failed: {error}"))
-            })?);
-        }
-    }
-    Ok(())
-}
-
-/// A finite double as ECMAScript's `Number.prototype.toString` prints it (ECMA-262
-/// `Number::toString`): the shortest digits that round-trip, positional between 1e-7 and 1e21
-/// and exponential outside, with `-0` as `0`.
-pub fn ecma_number(value: f64) -> RemoteResult<String> {
-    if !value.is_finite() {
-        return Err(RemoteError::protocol("a hashed JSON number is not finite"));
-    }
-    if value == 0.0 {
-        return Ok("0".to_owned());
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    // `{:e}` writes the shortest round-tripping digits as `d[.ddd]e±x`.
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .ok_or_else(|| RemoteError::protocol("a double printed without an exponent"))?;
-    let exponent: i64 = exponent
-        .parse()
-        .map_err(|_| RemoteError::protocol("a double printed a malformed exponent"))?;
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let digits = digits.trim_end_matches('0');
-    let digits = if digits.is_empty() { "0" } else { digits };
-    let count = i64::try_from(digits.len()).unwrap_or(i64::MAX);
-    let point = exponent + 1;
-    let text = if count <= point && point <= 21 {
-        format!(
-            "{digits}{}",
-            "0".repeat(usize::try_from(point - count).unwrap_or(0))
-        )
-    } else if 0 < point && point <= 21 {
-        let split = usize::try_from(point).unwrap_or(0);
-        format!("{}.{}", &digits[..split], &digits[split..])
-    } else if -6 < point && point <= 0 {
-        format!(
-            "0.{}{digits}",
-            "0".repeat(usize::try_from(-point).unwrap_or(0))
-        )
-    } else {
-        let shown = point - 1;
-        let direction = if shown < 0 { "-" } else { "+" };
-        let (first, rest) = digits.split_at(1);
-        if rest.is_empty() {
-            format!("{first}e{direction}{}", shown.abs())
-        } else {
-            format!("{first}.{rest}e{direction}{}", shown.abs())
-        }
-    };
-    Ok(format!("{sign}{text}"))
-}
-
-pub(crate) fn canonical_json(value: &JsonValue) -> JsonValue {
-    match value {
-        JsonValue::Array(values) => JsonValue::Array(values.iter().map(canonical_json).collect()),
-        JsonValue::Object(fields) => {
-            let mut keys = fields.keys().collect::<Vec<_>>();
-            keys.sort();
-            keys.into_iter()
-                .map(|key| (key.clone(), canonical_json(&fields[key])))
-                .collect()
-        }
-        scalar => scalar.clone(),
-    }
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

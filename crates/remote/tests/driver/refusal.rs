@@ -114,7 +114,7 @@ impl Hosted {
             serde_json::json!([])
         };
         let applied = FunctionResult::Value(
-            Value::try_from(serde_json::json!({
+            remote::sync::decode(serde_json::json!({
                 "mutationId": id,
                 "outcome": "applied",
                 "result": null,

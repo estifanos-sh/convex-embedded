@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{RemoteError, RemoteResult};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum StateModification {
     QueryUpdated {
         query_id: QueryId,
@@ -31,7 +31,7 @@ pub enum StateModification {
 
 /// The messages a deployment sends. An `ActionResponse` answers a request this client never
 /// makes, so it does not decode.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ServerMessage {
     Transition {
         start_version: StateVersion,
@@ -148,7 +148,7 @@ impl Fields {
             .as_bool()
             .ok_or_else(|| RemoteError::protocol("success is not a boolean"))?;
         if success {
-            return Ok(FunctionResult::Value(Value::try_from(
+            return Ok(FunctionResult::Value(super::value::decode(
                 self.required("result")?,
             )?));
         }
@@ -156,7 +156,7 @@ impl Fields {
         Ok(match self.0.remove("errorData") {
             Some(data) => FunctionResult::ConvexError(ConvexError {
                 message,
-                data: Value::try_from(data)?,
+                data: super::value::decode(data)?,
             }),
             None => FunctionResult::ErrorMessage(message),
         })
@@ -169,7 +169,7 @@ impl Fields {
         Ok(match kind.as_str() {
             "QueryUpdated" => StateModification::QueryUpdated {
                 query_id,
-                value: Value::try_from(fields.required("value")?)?,
+                value: super::value::decode(fields.required("value")?)?,
                 log_lines: LogLinesMessage::default(),
                 journal: None,
             },
@@ -181,7 +181,7 @@ impl Fields {
                 error_data: fields
                     .0
                     .remove("errorData")
-                    .map(Value::try_from)
+                    .map(super::value::decode)
                     .transpose()?,
             },
             "QueryRemoved" => StateModification::QueryRemoved { query_id },

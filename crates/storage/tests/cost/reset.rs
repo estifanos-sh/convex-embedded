@@ -52,11 +52,14 @@ fn page(first: usize, width: usize) -> RemotePageWrite {
                 projection_hash: format!("projection:{row}"),
                 current_root_id: None,
                 current_node_id: None,
-                row: Some(format!(
-                    r#"{{"_id":"{}","_creationTime":{row},"title":"{}"}}"#,
-                    server_id(row),
-                    "t".repeat(width)
-                )),
+                row: Some(
+                    storage::json::parse(&format!(
+                        r#"{{"_id":"{}","_creationTime":{row},"title":"{}"}}"#,
+                        server_id(row),
+                        "t".repeat(width)
+                    ))
+                    .unwrap(),
+                ),
                 logical_clock: Some(1.0),
                 received_time: 10,
             })

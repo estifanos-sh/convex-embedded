@@ -13,7 +13,8 @@ use testkit::{Dimension, Scaling, Shape, Work};
 fn subscription(index: usize) -> RemoteSubscription {
     RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
-        pull_args: serde_json::json!({ "id": format!("srv{index}") }),
+        pull_args: remote::sync::decode(serde_json::json!({ "id": format!("srv{index}") }))
+            .unwrap(),
         result_cache_key: format!("documents:read:srv{index}"),
         cursor: None,
         end: None,
@@ -31,7 +32,7 @@ fn subscribed(count: usize) -> (RemoteDriver, Vec<String>) {
     let subscriptions = (0..count).map(subscription).collect::<Vec<_>>();
     let keys = subscriptions
         .iter()
-        .map(|subscription| remote::driver::testkit::remote_subscription_key(subscription).unwrap())
+        .map(remote::driver::testkit::remote_subscription_key)
         .collect();
     driver.subscriptions.scope = keyed(subscriptions);
     (driver, keys)
@@ -91,7 +92,9 @@ fn pulled_row(row: usize) -> storage::AuthoritativeRow {
         projection_hash: format!("wire:{server_id}"),
         logical_clock: Some(1.0),
         received_time: 5,
-        row: Some(format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#)),
+        row: Some(
+            storage::json::parse(&format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#)).unwrap(),
+        ),
         server_document_id: server_id,
         table: "documents".to_owned(),
     }
@@ -134,7 +137,7 @@ fn one_moved(shape: &Shape) -> Work {
             })
         })
         .collect::<Vec<_>>();
-    let value = Value::try_from(serde_json::json!({
+    let value = remote::sync::decode(serde_json::json!({
         "members": (0..rows)
             .map(|row| serde_json::json!({ "table": "documents", "rowId": format!("srv{row}") }))
             .collect::<Vec<_>>(),
@@ -222,16 +225,13 @@ fn a_turn_visits_what_it_touches_not_the_queries_held_as_it_scales() {
 fn hold_one(shape: &Shape) -> Work {
     let held = usize::try_from(shape.get("held")).expect("held");
     let (mut driver, _) = subscribed(0);
-    driver
-        .scope(crate::held((0..held).map(subscription).collect()))
-        .unwrap();
+    driver.scope(crate::held((0..held).map(subscription).collect()));
     let scope = crate::held(vec![subscription(held)]);
     let before = driver
         .rows
         .visits
         .load(std::sync::atomic::Ordering::Relaxed);
-    let (heap, written) = HEAP.measure(|| driver.scope(scope));
-    written.unwrap();
+    let (heap, ()) = HEAP.measure(|| driver.scope(scope));
     let visits = driver
         .rows
         .visits

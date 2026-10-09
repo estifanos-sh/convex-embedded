@@ -7,8 +7,6 @@ use std::future::Future;
 use std::ops::Bound;
 use std::pin::Pin;
 
-use serde_json::{json, Value as JsonValue};
-
 use super::{
     backlog::Backlog,
     dispatch::PushLane,
@@ -19,10 +17,12 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
+    codec::{self, Object},
+    fields::Fields,
     page::{Answered, Inbox, PageAnswer, PageRead, PageRequest, Watch, Watched, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
-    sync::{FunctionResult, QueryId, SubscriberId, Timestamp},
+    sync::{FunctionResult, QueryId, SubscriberId, Timestamp, Value},
     QueryRefusal, RemoteError, RemoteResult, RemoteTick,
 };
 
@@ -59,7 +59,7 @@ struct PageWatch {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldPage {
     pub function: String,
-    pub args: JsonValue,
+    pub args: Value,
     /// The scope entry it was opened for.
     pub scope: String,
     /// Where it sits among the entry's pages, in byte order: segments of four hex digits, empty
@@ -95,7 +95,7 @@ impl HeldPage {
     /// the row its last item is.
     fn end(&self) -> Option<(&str, Option<&str>)> {
         let result = self.result.as_ref()?;
-        if result.skeleton.get("isDone") != Some(&JsonValue::Bool(false)) {
+        if result.skeleton.get("isDone") != Some(&Value::Boolean(false)) {
             return None;
         }
         let cursor = result.skeleton.get("continueCursor")?.as_str()?;
@@ -112,11 +112,11 @@ impl HeldPage {
     }
 
     /// Whether `args` asks this page's query, whatever page of it.
-    fn asks(&self, function: &str, args: &JsonValue) -> bool {
+    fn asks(&self, function: &str, args: &Value) -> bool {
         const PAGINATION: &str = "paginationOpts";
         self.function == function
-            && match (self.args.as_object(), args.as_object()) {
-                (Some(held), Some(asked)) => {
+            && match (&self.args, args) {
+                (Value::Object(held), Value::Object(asked)) => {
                     held.len() == asked.len()
                         && held
                             .iter()
@@ -134,11 +134,11 @@ enum Start {
     First,
     After {
         page_id: String,
-        args: JsonValue,
+        args: Value,
     },
     Lone {
-        args: JsonValue,
-        boundary: Option<JsonValue>,
+        args: Value,
+        boundary: Option<Value>,
     },
     Orphan,
 }
@@ -560,7 +560,7 @@ impl RowsLane {
                 .and_then(|page| Some((page_id.clone(), page.end()?.0)))
         };
         if let Some(cursor) = &subscription.cursor {
-            let Some(row) = cursor.boundary.get("rowId").and_then(JsonValue::as_str) else {
+            let Some(row) = cursor.boundary.get("rowId").and_then(Value::as_str) else {
                 return Start::Orphan;
             };
             let key = format!("{function}\0{row}");
@@ -574,13 +574,13 @@ impl RowsLane {
             let Some(slot) = args.pointer_mut(&cursor.path) else {
                 return Start::Orphan;
             };
-            *slot = JsonValue::from(hosted);
+            *slot = Value::String(hosted.to_owned());
             return Start::After { page_id, args };
         }
         let Some(hosted) = subscription
             .pull_args
             .pointer("/paginationOpts/cursor")
-            .and_then(JsonValue::as_str)
+            .and_then(Value::as_str)
         else {
             return Start::First;
         };
@@ -670,7 +670,7 @@ impl RowsLane {
                 self.superseded.push(page.subscription);
                 continue;
             }
-            let result = page.result.as_deref().map(Self::decode).transpose()?;
+            let result = page.result.map(Self::decode).transpose()?;
             let page_id = page_id.to_owned();
             if !self.standings.contains_key(&page.scope) && self.subscribed.contains(&page.scope) {
                 self.closing.insert(page_id.clone());
@@ -680,7 +680,7 @@ impl RowsLane {
                 &page_id,
                 HeldPage {
                     function: page.function,
-                    args: serde_json::from_str(&page.args)?,
+                    args: page.args,
                     scope: page.scope,
                     position: page.position,
                     result,
@@ -704,20 +704,30 @@ impl RowsLane {
         Ok(())
     }
 
-    fn encode(result: &pull::PullResult) -> String {
+    /// A page's retained result as the store holds it: `{ skeleton, rows }`.
+    fn encode(result: &pull::PullResult) -> Value {
         let rows = result
             .rows
             .iter()
-            .map(|row| json!({ "path": row.path, "table": row.table, "rowId": row.row_id }))
-            .collect::<Vec<_>>();
-        json!({ "skeleton": result.skeleton, "rows": rows }).to_string()
+            .map(|row| {
+                Object::default()
+                    .text("path", &row.path)
+                    .text("table", &row.table)
+                    .text("rowId", &row.row_id)
+                    .finish()
+            })
+            .collect();
+        Object::default()
+            .value("skeleton", result.skeleton.clone())
+            .value("rows", Value::Array(rows))
+            .finish()
     }
 
-    fn decode(text: &str) -> RemoteResult<pull::PullResult> {
-        let mut value: JsonValue = serde_json::from_str(text)?;
+    fn decode(value: Value) -> RemoteResult<pull::PullResult> {
+        let mut fields = Fields::exact(value, "held result", &["skeleton", "rows"])?;
         Ok(pull::PullResult {
-            skeleton: value["skeleton"].take(),
-            rows: pull::PullResultRow::decode_all(value["rows"].take())?,
+            skeleton: fields.required("skeleton")?,
+            rows: pull::PullResultRow::decode_all(fields.required("rows")?)?,
         })
     }
 
@@ -1169,18 +1179,18 @@ impl RowsLane {
         }
     }
 
-    /// The pin `subscription` carries, as its JSON text: empty for none. Kept as text so the
-    /// lane's map of pins is one the lane already compiles.
+    /// The pin `subscription` carries, as the hex of its binary encoding: empty for none. Kept
+    /// as text so the lane's map of pins is one the lane already compiles.
     fn pin(subscription: &RemoteSubscription) -> String {
         subscription
             .end
             .as_ref()
-            .map_or_else(String::new, JsonValue::to_string)
+            .map_or_else(String::new, |end| codec::hex(&end.encode()))
     }
 
     /// Whether the entry's pages end where `pin` puts its end: past the pin's row while not done,
     /// or at the end of the range once done. Any end holds for no pin.
-    fn ends_at(&self, key: &str, pin: Option<&JsonValue>) -> bool {
+    fn ends_at(&self, key: &str, pin: Option<&Value>) -> bool {
         let Some(pin) = pin else {
             return true;
         };
@@ -1191,7 +1201,12 @@ impl RowsLane {
         else {
             return false;
         };
-        match (last.end(), pin["boundary"]["rowId"].as_str()) {
+        match (
+            last.end(),
+            pin.get("boundary")
+                .and_then(|boundary| boundary.get("rowId"))
+                .and_then(Value::as_str),
+        ) {
             (None, None) => last.result.is_some(),
             (Some((_, Some(row))), Some(pinned)) => row == pinned,
             _ => false,
@@ -1553,7 +1568,7 @@ impl RowsLane {
         };
         let page = pull::PullPage {
             result: Some(pull::PullResult {
-                skeleton: JsonValue::Null,
+                skeleton: Value::Null,
                 rows: Vec::new(),
             }),
             ..Self::empty()
@@ -1579,8 +1594,8 @@ impl RowsLane {
         pulls: &'a mut PullLane,
         held: HeldPage,
         after: Option<String>,
-        boundary: Option<JsonValue>,
-        end: Option<JsonValue>,
+        boundary: Option<Value>,
+        end: Option<Value>,
     ) -> Step<'a, RemoteTick> {
         Box::pin(self.opened(session, pushes, pulls, held, after, boundary, end))
     }
@@ -1593,8 +1608,8 @@ impl RowsLane {
         pulls: &mut PullLane,
         held: HeldPage,
         after: Option<String>,
-        boundary: Option<JsonValue>,
-        end: Option<JsonValue>,
+        boundary: Option<Value>,
+        end: Option<Value>,
     ) -> RemoteResult<RemoteTick> {
         let key = held.scope.clone();
         let key = key.as_str();
@@ -2058,7 +2073,7 @@ impl RowsLane {
                         );
                     }
                     held.result = Some(pull::PullResult {
-                        skeleton: JsonValue::Null,
+                        skeleton: Value::Null,
                         rows: Vec::new(),
                     });
                     Some((page_id, Self::empty(), merge))
@@ -2114,10 +2129,10 @@ impl RowsLane {
             .entry_pages(scope)
             .filter_map(|(_, page_id)| self.pages.get(page_id));
         let pull::PullResult { mut skeleton, rows } = pages.next()?.result.clone()?;
-        let Some(mut items) = skeleton
-            .get_mut("page")
-            .and_then(|page| page.as_array_mut().map(std::mem::take))
-        else {
+        let Some(mut items) = skeleton.get_mut("page").and_then(|page| match page {
+            Value::Array(items) => Some(std::mem::take(items)),
+            _ => None,
+        }) else {
             return Some(pull::PullResult { skeleton, rows });
         };
         let mut rows = rows;
@@ -2126,7 +2141,7 @@ impl RowsLane {
             let Some(result) = &page.result else {
                 continue;
             };
-            let Some(more) = result.skeleton.get("page").and_then(JsonValue::as_array) else {
+            let Some(Value::Array(more)) = result.skeleton.get("page") else {
                 continue;
             };
             let offset = items.len();
@@ -2143,14 +2158,17 @@ impl RowsLane {
             items.extend(more.iter().cloned());
             last = Some(&result.skeleton);
         }
-        if let (Some(last), JsonValue::Object(fields)) = (last, &mut skeleton) {
+        let Value::Object(fields) = &mut skeleton else {
+            return Some(pull::PullResult { skeleton, rows });
+        };
+        if let Some(last) = last {
             for key in ["isDone", "continueCursor"] {
                 if let Some(value) = last.get(key) {
                     fields.insert(key.to_owned(), value.clone());
                 }
             }
         }
-        skeleton["page"] = JsonValue::Array(items);
+        fields.insert("page".to_owned(), Value::Array(items));
         Some(pull::PullResult { skeleton, rows })
     }
 
@@ -2210,7 +2228,7 @@ impl RowsLane {
             subscription: key.clone(),
             scope: held.scope.clone(),
             function: held.function.clone(),
-            args: serde_json::to_string(&held.args)?,
+            args: held.args.clone(),
             position: held.position.clone(),
             result: held.result.as_ref().map(Self::encode),
             epoch: self.epoch,
