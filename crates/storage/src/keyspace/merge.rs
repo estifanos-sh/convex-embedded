@@ -541,31 +541,6 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// Up to `limit` of the field's effects in append order, strictly after `after`.
-    pub(crate) fn effects_page(
-        &mut self,
-        place: Place<'_>,
-        after: Option<(i64, &str)>,
-        limit: usize,
-    ) -> Result<Vec<MergeEffectRecord>, StorageError> {
-        let prefix = self.field_key(Table::MergeEffects, place);
-        let after = after.map(|(time, id)| prefix.clone().int(time).text(id).into_bytes());
-        let mut out = Vec::new();
-        self.range(
-            &prefix,
-            after.as_deref(),
-            lsm::Order::Asc,
-            limit,
-            &mut |mut fields, value| {
-                let created_time = fields.int()?;
-                let effect_id = fields.text()?;
-                out.push(effect_decode(place, created_time, effect_id, value)?);
-                Ok(true)
-            },
-        )?;
-        Ok(out)
-    }
-
     /// The id and payload of each of the field's pending effects, in append order, until
     /// `visit` answers `false`.
     pub(crate) fn effects_pending(

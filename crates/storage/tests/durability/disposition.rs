@@ -344,7 +344,7 @@ pub(crate) fn open_merge(dir: &Path) -> EmbeddedStore {
 }
 
 /// Authors one group from `commands` and commits it with its push envelope under `mutation_id`.
-fn author(store: &EmbeddedStore, commands: &serde_json::Value, mutation_id: &str) -> i64 {
+fn author(store: &EmbeddedStore, commands: &serde_json::Value, mutation_id: &str) -> CommitResult {
     let plan = json!({ "commands": commands, "result": {"type": "null"} }).to_string();
     store
         .doc()
@@ -379,7 +379,6 @@ fn author(store: &EmbeddedStore, commands: &serde_json::Value, mutation_id: &str
             ),
         )
         .unwrap()
-        .commit_seq
 }
 
 /// One container of every kind published under the root, each written by its own kind's
@@ -424,10 +423,19 @@ fn rendered(projected: &serde_json::Value, kind: &str) -> bool {
     }
 }
 
-fn effects(store: &EmbeddedStore) -> Vec<MergeEffectRecord> {
-    let page = store.merge().effect().list_after(&AT, None, 64).unwrap();
-    assert!(page.is_done);
-    page.entries
+/// Each of the groups `ids` names that the field holds, by id.
+fn groups(store: &EmbeddedStore, ids: &[String]) -> Vec<MergeEffectRecord> {
+    ids.iter()
+        .filter_map(|id| store.merge().effect().read(&AT, id).unwrap())
+        .collect()
+}
+
+fn ids(committed: &CommitResult) -> Vec<String> {
+    committed
+        .merge_ops
+        .iter()
+        .map(|op| op.effect_id.clone())
+        .collect()
 }
 
 fn value(store: &EmbeddedStore) -> String {
@@ -441,8 +449,10 @@ fn value(store: &EmbeddedStore) -> String {
 
 fn merge_child(dir: &Path, edge: MergeEdge) -> ! {
     let store = open_merge(dir);
-    let commit_seq = author(&store, &every_kind(), MUTATION);
-    let written = effects(&store);
+    let committed = author(&store, &every_kind(), MUTATION);
+    let commit_seq = committed.commit_seq;
+    let authored = ids(&committed);
+    let written = groups(&store, &authored);
     let rejection = match edge {
         MergeEdge::Pending => None,
         MergeEdge::Accepted => Some(false),
@@ -482,7 +492,12 @@ fn merge_child(dir: &Path, edge: MergeEdge) -> ! {
         settle(&store, commit_seq, outcome);
     }
     std::fs::write(dir.join("commit_seq"), commit_seq.to_string()).unwrap();
-    std::fs::write(dir.join("effects"), format!("{:?}", effects(&store))).unwrap();
+    std::fs::write(dir.join("ids"), authored.join("\n")).unwrap();
+    std::fs::write(
+        dir.join("effects"),
+        format!("{:?}", groups(&store, &authored)),
+    )
+    .unwrap();
     std::fs::write(dir.join("value"), value(&store)).unwrap();
     std::fs::write(
         dir.join("envelope"),
@@ -507,7 +522,8 @@ fn a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writ
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
         let commit_seq: i64 = read("commit_seq").parse().unwrap();
         let store = open_merge(&dir);
-        let held = effects(&store);
+        let authored: Vec<String> = read("ids").lines().map(str::to_owned).collect();
+        let held = groups(&store, &authored);
         assert_eq!(
             format!("{held:?}"),
             read("effects"),
@@ -569,7 +585,7 @@ fn a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writ
             },
         );
 
-        author(
+        let next = author(
             &store,
             &json!([
                 {"type": "containerCreate", "slot": 0, "kind": "cell"},
@@ -579,7 +595,7 @@ fn a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writ
             ]),
             "mutation-after-restart",
         );
-        let after = effects(&store);
+        let after = groups(&store, &[authored, ids(&next)].concat());
         let next = after
             .iter()
             .find(|effect| effect.effect_id != group.effect_id)
@@ -610,7 +626,7 @@ fn a_rejected_field_group_leaves_its_field_authorable() {
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     let store = open_merge(&dir);
-    let commit_seq = author(&store, &every_kind(), MUTATION);
+    let commit_seq = author(&store, &every_kind(), MUTATION).commit_seq;
     settle(
         &store,
         commit_seq,

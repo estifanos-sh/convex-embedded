@@ -160,7 +160,7 @@ export function pageWrite(store: Store<NativeStore>, page: PulledField): string[
   }
 }
 
-/** One merge effect a store holds, as its push queue carries it. */
+/** One merge effect a store authored, as its push queue carries it. */
 export interface AuthoredEffect {
   readonly effectId: string;
   readonly actorId: string;
@@ -171,7 +171,6 @@ export interface AuthoredEffect {
   readonly payload: Uint8Array;
   readonly hash: string;
   readonly intentJson: string | null;
-  readonly status: string;
 }
 
 /**
@@ -198,14 +197,11 @@ export function authored(
     } catch (error) {
       throw storageError(error);
     }
-    const parsed: Array<
-      Omit<AuthoredEffect, "actorId" | "payload"> & { actorId: string | null; payload: string }
-    > = JSON.parse(listed);
+    const parsed: Array<Omit<AuthoredEffect, "payload"> & { payload: string }> = JSON.parse(listed);
     for (const effect of parsed) {
-      // A pulled effect names no author: only this store's own writes authored one.
-      if (effect.actorId === null || seen.has(effect.effectId)) continue;
+      if (seen.has(effect.effectId)) continue;
       seen.add(effect.effectId);
-      effects.push({ ...effect, actorId: effect.actorId, payload: unhex(effect.payload) });
+      effects.push({ ...effect, payload: unhex(effect.payload) });
     }
   }
   return effects;

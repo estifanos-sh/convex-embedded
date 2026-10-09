@@ -1,4 +1,4 @@
-use super::{FieldAt, StorageError, Txn, READ_CAP};
+use super::{FieldAt, StorageError, Txn};
 use crate::keyspace::merge::Place;
 
 impl Txn<'_> {
@@ -35,26 +35,6 @@ impl Txn<'_> {
         self.merge_effect_append(effect)
     }
 
-    pub(super) fn merge_effect_read(
-        &self,
-        at: &FieldAt<'_>,
-        effect_id: &str,
-    ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
-        let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("merge effect read has no field manifest".to_owned())
-        })?;
-        let effect = self.merge_effect_row_read(at, effect_id)?;
-        if effect
-            .as_ref()
-            .is_some_and(|effect| effect.kind != manifest.kind)
-        {
-            return Err(StorageError::Unsatisfiable(
-                "merge effect repository kind does not match its manifest".to_owned(),
-            ));
-        }
-        Ok(effect)
-    }
-
     pub(super) fn merge_effect_row_read(
         &self,
         at: &FieldAt<'_>,
@@ -68,70 +48,6 @@ impl Txn<'_> {
             crate::types::MergeEffectRecord::decode(effect)?;
         }
         Ok(effect)
-    }
-
-    /// The field's effects in append order, `limit` per page after `after`.
-    pub(super) fn merge_effect_page_read(
-        &self,
-        at: &FieldAt<'_>,
-        after: Option<&crate::types::MergeEffectCursor>,
-        limit: usize,
-    ) -> Result<crate::types::MergeEffectPage, StorageError> {
-        if limit == 0 || limit > READ_CAP {
-            return Err(StorageError::Unsatisfiable(format!(
-                "merge effect page size {limit} outside 1..={READ_CAP}"
-            )));
-        }
-        let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("merge effect page has no manifest".to_owned())
-        })?;
-        self.merge_effect_scan(at, manifest.kind, after, limit)
-    }
-
-    /// The field's effects in append order, `limit` per page after `after`; every one must be of
-    /// `kind`.
-    fn merge_effect_scan(
-        &self,
-        at: &FieldAt<'_>,
-        kind: crate::types::MergeFieldKind,
-        after: Option<&crate::types::MergeEffectCursor>,
-        limit: usize,
-    ) -> Result<crate::types::MergeEffectPage, StorageError> {
-        let identity = self.identity_key.read();
-        let mut entries = self.driver.keys(&mut |keys| {
-            keys.effects_page(
-                Place::new(&identity, at),
-                after.map(|cursor| (cursor.created_time, cursor.effect_id.as_str())),
-                limit.saturating_add(1),
-            )
-        })?;
-        for effect in &entries {
-            crate::types::MergeEffectRecord::decode(effect)?;
-            if effect.kind != kind {
-                return Err(StorageError::Unsatisfiable(
-                    "merge effect repository kind does not match its manifest".to_owned(),
-                ));
-            }
-        }
-        let is_done = entries.len() <= limit;
-        if !is_done {
-            entries.pop();
-        }
-        let cursor = (!is_done).then(|| crate::types::MergeEffectCursor {
-            created_time: entries.last().map_or(0, |effect| effect.created_time),
-            effect_id: entries
-                .last()
-                .map_or_else(String::new, |effect| effect.effect_id.clone()),
-            cursor: entries
-                .last()
-                .and_then(|effect| effect.append_cursor.clone())
-                .unwrap_or_default(),
-        });
-        Ok(crate::types::MergeEffectPage {
-            entries,
-            cursor,
-            is_done,
-        })
     }
 
     /// Mark this replica's own pending effect as applied by the deployment. Its cursor arrives

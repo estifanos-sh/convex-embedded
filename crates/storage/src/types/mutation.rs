@@ -115,22 +115,6 @@ impl MergeCheckpoint {
     }
 }
 
-/// One bounded page of causal entries after a stable append-order cursor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeEffectPage {
-    pub entries: Vec<MergeEffectRecord>,
-    pub cursor: Option<MergeEffectCursor>,
-    pub is_done: bool,
-}
-
-/// Resumption position for [`MergeEffectPage`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeEffectCursor {
-    pub created_time: i64,
-    pub effect_id: String,
-    pub cursor: String,
-}
-
 /// One canonical write request for the immutable merge repository.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeRepositoryIntent {

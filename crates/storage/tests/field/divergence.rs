@@ -424,7 +424,8 @@ struct Held {
 }
 
 impl Held {
-    fn read(store: &EmbeddedStore, row: &str, field: &str) -> Self {
+    /// The field as `store` holds it, its groups each of those `ids` names that it holds.
+    fn read(store: &EmbeddedStore, row: &str, field: &str, ids: &[&str]) -> Self {
         let at = FieldAt::new("issues", row, field);
         let value = store.merge().value().read(&at, &[]).unwrap().unwrap();
         let value = storage::json::text(&value);
@@ -434,20 +435,10 @@ impl Held {
             .find(|materialized| materialized.field == field)
             .unwrap()
             .bytes;
-        let mut groups = Vec::new();
-        let mut after = None;
-        loop {
-            let page = store
-                .merge()
-                .effect()
-                .list_after(&at, after.as_ref(), 256)
-                .unwrap();
-            groups.extend(page.entries);
-            if page.is_done {
-                break;
-            }
-            after = page.cursor;
-        }
+        let groups = ids
+            .iter()
+            .filter_map(|id| store.merge().effect().read(&at, id).unwrap())
+            .collect();
         Self {
             value,
             state,
@@ -877,12 +868,27 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
         .map(|effect| effect.effect_id.as_str())
         .chain(acknowledged_doc.iter().map(|op| op.effect_id.as_str()))
         .collect();
-    let reference_doc = Held::read(&stores[0], &row, "doc");
+    // Every group any replica authored or was shipped, each once: a device holds no other.
+    let ids: Vec<&str> = base
+        .0
+        .iter()
+        .chain(&base.1)
+        .map(|effect| effect.effect_id.as_str())
+        .chain(
+            body.iter()
+                .chain(&doc)
+                .flatten()
+                .map(|op| op.effect_id.as_str()),
+        )
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let reference_doc = Held::read(&stores[0], &row, "doc", &ids);
     let reference_inert = inert(&stores[0], &row);
-    let reference_body = Held::read(&stores[devices - 1], &row, "body");
+    let reference_body = Held::read(&stores[devices - 1], &row, "body", &ids);
     let mut held = 0;
     for (device, store) in stores.iter().enumerate() {
-        let doc = Held::read(store, &row, "doc");
+        let doc = Held::read(store, &row, "doc", &ids);
         assert_eq!(
             doc.history(),
             reference_doc.history(),
@@ -919,7 +925,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
         } else {
             assert_eq!(doc.count(MergeEffectStatus::Rejected), 0);
         }
-        let body = Held::read(store, &row, "body");
+        let body = Held::read(store, &row, "body", &ids);
         // A checkpoint holds frames in the order this replica admitted them, so replicas agree on
         // its groups and value, not its bytes.
         assert_eq!(

@@ -942,15 +942,13 @@ fn a_refused_cell_and_set_group_lands_nothing() {
         let row = row.as_str();
         let at = FieldAt::new("lists", row, "body");
         let effects = || {
-            format!(
-                "{:?}",
+            ["c0", "c1"].map(|cursor| {
                 store
                     .merge()
                     .effect()
-                    .list_after(&at, None, 64)
+                    .read(&at, &format!("pulled:list-1:{cursor}"))
                     .unwrap()
-                    .entries
-            )
+            })
         };
         let before = (body(&store, row), effects());
         assert!(

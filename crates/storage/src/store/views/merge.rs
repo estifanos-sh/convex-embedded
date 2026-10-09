@@ -65,17 +65,8 @@ impl Effect<'_> {
         at: &FieldAt<'_>,
         effect_id: &str,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
-        self.store.read(|txn| txn.merge_effect_read(at, effect_id))
-    }
-
-    pub fn list_after(
-        &self,
-        at: &FieldAt<'_>,
-        after: Option<&crate::types::MergeEffectCursor>,
-        limit: usize,
-    ) -> Result<crate::types::MergeEffectPage, StorageError> {
         self.store
-            .read(|txn| txn.merge_effect_page_read(at, after, limit))
+            .read(|txn| txn.merge_effect_row_read(at, effect_id))
     }
 }
 

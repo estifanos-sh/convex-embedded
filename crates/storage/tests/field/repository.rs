@@ -5,7 +5,7 @@ use storage::{
     ColValue, ColumnDef, CommitOptions, DocWrite, MergeFieldDef, MergeOp, RowKey, TableDef,
     TablePlacement, WriteBatch,
 };
-use storage::{EmbeddedStore, MergeFieldKind, StoreSchema};
+use storage::{EmbeddedStore, MergeEffectRecord, MergeFieldKind, StoreSchema};
 
 fn document_store(path: &std::path::Path, kind: MergeFieldKind) -> EmbeddedStore {
     document_store_as(path, kind, "")
@@ -189,7 +189,8 @@ fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
     }
 }
 
-fn seed_text_document(store: &EmbeddedStore) {
+/// Seeds the document and answers the ids of the groups its commit authored.
+fn seed_text_document(store: &EmbeddedStore) -> Vec<String> {
     let row = RowKey {
         table: "issues".to_owned(),
         document_id: "row-1".to_owned(),
@@ -216,7 +217,24 @@ fn seed_text_document(store: &EmbeddedStore) {
             },
             &support::inserting("m-seed"),
         )
-        .expect("commit seed document");
+        .expect("commit seed document")
+        .merge_ops
+        .into_iter()
+        .map(|op| op.effect_id)
+        .collect()
+}
+
+/// Each of the groups `ids` names that `row-1`'s body holds.
+fn body_effects(store: &EmbeddedStore, ids: &[String]) -> Vec<MergeEffectRecord> {
+    ids.iter()
+        .filter_map(|id| {
+            store
+                .merge()
+                .effect()
+                .read(&FieldAt::new("issues", "row-1", "body"), id)
+                .expect("read effect")
+        })
+        .collect()
 }
 
 /// The finalize reset deliberately leaves the merge repository standing, so the copy it rewinds
@@ -225,13 +243,8 @@ fn seed_text_document(store: &EmbeddedStore) {
 fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing() {
     let path = storage::testkit::Scratch::path("merge_replayed_copy.db");
     let store = document_store(&path, MergeFieldKind::Text);
-    seed_text_document(&store);
-    let source_effects = store
-        .merge()
-        .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
-        .map(|page| page.entries)
-        .expect("read source effects");
+    let seeded = seed_text_document(&store);
+    let source_effects = body_effects(&store, &seeded);
     assert_eq!(source_effects.len(), 1);
     let target = document_target('2', MergeFieldKind::Text);
     let candidate = store
@@ -286,12 +299,7 @@ fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing(
         .expect("materialize")
         .done
     {}
-    let copied = store
-        .merge()
-        .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
-        .map(|page| page.entries)
-        .expect("read replayed effects");
+    let copied = body_effects(&store, &seeded);
     store.migration().unbind().expect("unbind candidate");
     assert_eq!(copied, source_effects);
 }
@@ -379,27 +387,14 @@ fn gain_title(store: &EmbeddedStore) {
 fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy() {
     let path = storage::testkit::Scratch::path("merge_seeded_kind.db");
     let store = document_store(&path, MergeFieldKind::Text);
-    seed_text_document(&store);
-    let source_effects = store
-        .merge()
-        .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
-        .map(|page| page.entries)
-        .expect("read source effects");
+    let seeded = seed_text_document(&store);
+    let source_effects = body_effects(&store, &seeded);
     assert_eq!(source_effects.len(), 1);
     gain_title(&store);
 
     // The field that kept its kind kept its history; the field that gained merge status starts with
     // none, which is what lets its first edit seed from the row's stored plain value.
-    assert_eq!(
-        store
-            .merge()
-            .effect()
-            .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
-            .map(|page| page.entries)
-            .expect("read migrated effects"),
-        source_effects
-    );
+    assert_eq!(body_effects(&store, &seeded), source_effects);
     assert!(store
         .merge()
         .manifest()
@@ -415,13 +410,8 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
 fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant() {
     let path = storage::testkit::Scratch::path("merge_dormant.db");
     let store = document_store(&path, MergeFieldKind::Text);
-    seed_text_document(&store);
-    let source_effects = store
-        .merge()
-        .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
-        .map(|page| page.entries)
-        .expect("read source effects");
+    let seeded = seed_text_document(&store);
+    let source_effects = body_effects(&store, &seeded);
     assert_eq!(source_effects.len(), 1);
     let source_manifest = store
         .merge()
@@ -480,15 +470,7 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
             .expect("read dormant manifest"),
         Some(source_manifest)
     );
-    assert_eq!(
-        store
-            .merge()
-            .effect()
-            .list_after(&FieldAt::new("issues", "row-1", "body"), None, 8)
-            .map(|page| page.entries)
-            .expect("read dormant effects"),
-        source_effects
-    );
+    assert_eq!(body_effects(&store, &seeded), source_effects);
 }
 
 /// A cold first pull writes its rows through a batched seed path. That path must strip declared
