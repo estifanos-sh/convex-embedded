@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
 use super::documents::TableRuntime;
-use super::{Projection, StorageError, Txn};
+use super::{FxHashMap, Projection, StorageError, Txn};
 use crate::keyspace::search::{
     self, sort, Chosen, Entry, Hit, Ranked, Terms, Tiebreak, Totals, RESULTS, UNIQUE_TERMS,
 };
@@ -174,15 +174,26 @@ impl Txn<'_> {
                     }
                     let bound = UNIQUE_TERMS.saturating_sub(filters);
                     expansions.terms = search.expansions(&terms, bound, &excluded)?;
-                    // Each posting's row: its creation time, length and whether it passes the filters.
+                    // Each posting's row: its creation time, length and whether it passes the
+                    // filters, read once however many of the chosen terms the row holds.
+                    let mut heads: FxHashMap<String, (f64, u32, bool)> = FxHashMap::default();
                     for term in chosen.terms.iter_mut().chain(&mut expansions.terms) {
                         for hit in &mut term.hits {
-                            let head = search
-                                .head(&hit.id)?
-                                .ok_or_else(|| unsatisfiable("a posting has no head", &hit.id))?;
-                            hit.creation_time = head.creation_time;
-                            hit.length = head.length;
-                            hit.admitted = head.admits(wanted);
+                            let (creation_time, length, admitted) = if let Some(held) =
+                                heads.get(&hit.id)
+                            {
+                                *held
+                            } else {
+                                let head = search.head(&hit.id)?.ok_or_else(|| {
+                                    unsatisfiable("a posting has no head", &hit.id)
+                                })?;
+                                let read = (head.creation_time, head.length, head.admits(wanted));
+                                heads.insert(hit.id.clone(), read);
+                                read
+                            };
+                            hit.creation_time = creation_time;
+                            hit.length = length;
+                            hit.admitted = admitted;
                         }
                     }
                     Ok(())
