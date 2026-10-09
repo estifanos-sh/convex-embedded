@@ -1002,11 +1002,9 @@ export class EmbeddedClient {
       const changed = new Promise<void>((resolve) => {
         wake = resolve;
       });
-      // A turn that settles a write or completes an upload may commit no row, so its closing
-      // `remote.tick` span is the event; a commit is one too.
-      const stopTicks = runner.trace.subscribe((span) => {
-        if (span.name === "remote.tick" && span.end !== undefined) wake?.();
-      });
+      // Read before the route: a turn consumed while it runs has already moved the count.
+      const turn = runner.turns.get();
+      const stopTurns = runner.turns.subscribe(() => wake?.());
       const stopChanges = runner.changes.subscribe(() => wake?.());
       try {
         const route = await runner.route(name, args, kind);
@@ -1014,9 +1012,9 @@ export class EmbeddedClient {
         if (route.execution === "unmapped") throw new EmbeddedHostedDependencyError();
         if (route.execution !== "blocked") return route;
         if (!this.hosted) throw new EmbeddedOfflineError();
-        await changed;
+        if (runner.turns.get() === turn) await changed;
       } finally {
-        stopTicks();
+        stopTurns();
         stopChanges();
       }
     }

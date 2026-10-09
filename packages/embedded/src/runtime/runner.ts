@@ -91,6 +91,11 @@ export interface Runner {
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
   readonly changes: Source<Commit>;
+  /**
+   * How many remote turns this runtime has consumed. A turn that settles a write or finishes an
+   * upload may commit no row, so this, not `changes`, is what moves when one does.
+   */
+  readonly turns: Signal<number>;
   /** Connection frames a runtime produces elsewhere, such as a worker's replication loop. */
   readonly connection?: Source<ConnectionFrame>;
   readonly remote?: {
@@ -148,6 +153,7 @@ export type RunnerPath = Paths<
       | "local"
       | "trace"
       | "changes"
+      | "turns"
       | "connection"
       | "field"
       | "close"
@@ -203,6 +209,7 @@ export class LocalRunner implements Runner {
   readonly merge: MergeFieldPort;
   readonly trace: Trace;
   readonly changes: Source<Commit>;
+  readonly turns = new Signal<number>(0);
   readonly rows: Rows;
   readonly schema: Runner["schema"];
   private readonly core: Core;

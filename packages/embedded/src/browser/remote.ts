@@ -693,6 +693,7 @@ export class WorkerRemote {
     this.replication = this.replicationState(reported, detail.error, detail.tick);
     const frame: WorkerFrame = {
       replication: this.replication,
+      ...(detail.tick === undefined ? {} : { turned: true }),
       ...(host.term === undefined ? {} : { fence: { ...host.term, generation, sequence } }),
     };
     this.frame = frame;

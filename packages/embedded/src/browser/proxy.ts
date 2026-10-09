@@ -365,6 +365,8 @@ export class WorkerRunner implements EmbeddedRunner {
 
   readonly changes = this.trace.commits;
 
+  readonly turns = new Signal<number>(0);
+
   readonly connection = new Signal<ConnectionFrame>({});
 
   get durable(): boolean {
@@ -859,6 +861,7 @@ export class WorkerRunner implements EmbeddedRunner {
         const local = message.frame.local;
         if (local?.status === "ready" && !local.durable) this.memory = true;
         this.connection.write(message.frame);
+        if (message.frame.turned === true) this.turns.write(this.turns.get() + 1);
         const replication = message.frame.replication;
         if (
           replication?.status === "error" &&

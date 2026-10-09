@@ -14,9 +14,10 @@ import type { Program } from "./program";
 
 /**
  * A connection frame the worker produces; `fence` orders the frames of one leader term across
- * the worker boundary.
+ * the worker boundary, and `turned` marks the frame of a remote turn the store consumed.
  */
 export interface WorkerFrame extends ConnectionFrame {
+  readonly turned?: true;
   readonly fence?: {
     readonly leader: string;
     readonly incarnation: string;
