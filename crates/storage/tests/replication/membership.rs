@@ -1367,33 +1367,19 @@ fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
 
 /// A retained result under `key` disclosing `rows`.
 fn disclosing(key: &str, rows: &[&str]) -> ResultEntry {
-    let members = rows
-        .iter()
-        .map(|id| format!(r#"{{"table":"issues","rowId":"{id}"}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
     ResultEntry {
         key: key.to_owned(),
-        function: "issues:get".to_owned(),
-        args: "{}".to_owned(),
-        schema_hash: "0".repeat(64),
-        module_hash: "module".to_owned(),
-        skeleton: b"{}".to_vec(),
-        paths: format!(r#"{{"rows":[],"members":[{members}]}}"#).into_bytes(),
+        skeleton: storage::Value::Object(std::collections::BTreeMap::new()),
+        rows: Vec::new(),
+        members: rows.iter().map(|id| member(id)).collect(),
         skeleton_hash: format!("skeleton:{key}"),
-        clock: 1.0,
     }
 }
 
 /// `subscription`'s page holding `rows`, carrying `result` as the page's own result.
 fn owning(subscription: &str, rows: &[&str], result: Option<&str>, at: i64) -> RemotePageWrite {
     RemotePageWrite {
-        result: result.map(|key| {
-            Box::new(ResultEntry {
-                paths: b"[]".to_vec(),
-                ..disclosing(key, &[])
-            })
-        }),
+        result: result.map(|key| Box::new(disclosing(key, &[]))),
         ..snapshot(
             subscription,
             rows.iter().map(|id| member(id)).collect(),

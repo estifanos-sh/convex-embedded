@@ -19,34 +19,22 @@ fn a_page_result_writes_a_retained_entry_inside_the_page_transaction() {
         driver.db().remote().page().write(pull).unwrap();
 
         let stored = driver.db().result().read(&entry.key).unwrap().unwrap();
-        // The page transaction owns the entry's edges, so the stored blob carries the page
-        // membership beside the addresses the driver assembled.
-        assert_eq!(
-        stored,
-        storage::ResultEntry {
-            paths:
-                br#"{"rows":[{"path":"/latest","rowId":"j57","table":"documents"}],"members":[]}"#
-                    .to_vec(),
-            ..entry
-        }
-    );
+        assert_eq!(stored, entry);
         assert_eq!(
             stored.key, "ts-authoritative-stats-key",
             "the TS-authoritative cache key is stored verbatim, not re-derived Rust-side",
         );
-        assert_eq!(stored.function, "stats:list");
-        let skeleton: serde_json::Value = serde_json::from_slice(&stored.skeleton).unwrap();
         assert_eq!(
-            skeleton,
+            storage::json::encode(&stored.skeleton),
             serde_json::json!({ "latest": null, "total": 42.0 })
         );
-        let paths: serde_json::Value = serde_json::from_slice(&stored.paths).unwrap();
         assert_eq!(
-            paths,
-            serde_json::json!({
-                "rows": [{ "path": "/latest", "rowId": "j57", "table": "documents" }],
-                "members": [],
-            })
+            stored.rows,
+            [storage::ResultRow {
+                path: "/latest".to_owned(),
+                table: "documents".to_owned(),
+                row_id: "j57".to_owned(),
+            }]
         );
     });
 }
@@ -65,16 +53,15 @@ fn re_delivering_the_same_skeleton_hash_is_a_zero_write_skip() {
 
         let mut replay = pull;
         let mut later = entry.clone();
-        later.clock = 999.0;
+        later.skeleton = storage::Value::Null;
         replay.result = Some(Box::new(later));
         driver.db().remote().page().write(replay).unwrap();
 
         let stored = driver.db().result().read(&entry.key).unwrap().unwrap();
         assert_eq!(
-            stored.skeleton_hash, entry.skeleton_hash,
-            "a matching skeleton hash skips the write, leaving the original clock intact",
+            stored.skeleton, entry.skeleton,
+            "a matching skeleton hash skips the write, leaving the original skeleton intact",
         );
-        assert!((stored.clock - entry.clock).abs() < f64::EPSILON);
     });
 }
 
@@ -120,13 +107,13 @@ fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
             .read(&first_entry.key)
             .unwrap()
             .unwrap();
-        let paths: serde_json::Value = serde_json::from_slice(&stored.paths).unwrap();
         assert_eq!(
-            paths,
-            serde_json::json!({
-                "rows": [{ "path": "/latest", "rowId": "j99", "table": "documents" }],
-                "members": [],
-            }),
+            stored.rows,
+            [storage::ResultRow {
+                path: "/latest".to_owned(),
+                table: "documents".to_owned(),
+                row_id: "j99".to_owned(),
+            }],
             "the paths-only change is durably applied, not skipped",
         );
     });

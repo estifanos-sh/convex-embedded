@@ -72,6 +72,8 @@ import type {
   LedgerDelete,
   MaintenanceWake,
   MaintenanceStep,
+  ResultRow,
+  ResultMember,
   ResultEntry,
   FileMetadata,
   FileStore,
@@ -1039,26 +1041,31 @@ export function drawMaintenanceStep(tc: TestCase): MaintenanceStep {
   const result: MaintenanceStep = { frames: $frames, remaining: $remaining, next: $next };
   return result;
 }
+export function drawResultRow(tc: TestCase): ResultRow {
+  const $path = tc.draw(TEXT);
+  const $table = tc.draw(TEXT);
+  const $rowId = tc.draw(TEXT);
+  const result: ResultRow = { path: $path, table: $table, rowId: $rowId };
+  return result;
+}
+export function drawResultMember(tc: TestCase): ResultMember {
+  const $table = tc.draw(TEXT);
+  const $rowId = tc.draw(TEXT);
+  const result: ResultMember = { table: $table, rowId: $rowId };
+  return result;
+}
 export function drawResultEntry(tc: TestCase): ResultEntry {
   const $key = tc.draw(TEXT);
-  const $function = tc.draw(TEXT);
-  const $args = tc.draw(TEXT);
-  const $schemaHash = tc.draw(TEXT);
-  const $moduleHash = tc.draw(TEXT);
-  const $skeleton = Uint8Array.from(tc.draw(BYTES));
-  const $paths = Uint8Array.from(tc.draw(BYTES));
+  const $skeleton = drawValue(tc, 2);
+  const $rows = Array.from({ length: tc.draw(COUNT) }, () => drawResultRow(tc));
+  const $members = Array.from({ length: tc.draw(COUNT) }, () => drawResultMember(tc));
   const $skeletonHash = tc.draw(TEXT);
-  const $clock = tc.draw(gs.floats());
   const result: ResultEntry = {
     key: $key,
-    function: $function,
-    args: $args,
-    schemaHash: $schemaHash,
-    moduleHash: $moduleHash,
     skeleton: $skeleton,
-    paths: $paths,
+    rows: $rows,
+    members: $members,
     skeletonHash: $skeletonHash,
-    clock: $clock,
   };
   return result;
 }
@@ -1387,6 +1394,8 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   LedgerDelete: drawLedgerDelete,
   MaintenanceWake: drawMaintenanceWake,
   MaintenanceStep: drawMaintenanceStep,
+  ResultRow: drawResultRow,
+  ResultMember: drawResultMember,
   ResultEntry: drawResultEntry,
   FileMetadata: drawFileMetadata,
   FileStore: drawFileStore,

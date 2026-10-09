@@ -122,7 +122,7 @@ class SeamStore extends RetainedResultStore {
 }
 
 const entryOf = (skeleton: Value, rows: Row[] = [], members: Member[] = [], key = "seam") =>
-  entry(key, "seam:test", skeleton, rows, members);
+  entry(key, skeleton, rows, members);
 
 function tick(ids: string[], changedResults: string[]): RemoteTick {
   return {
@@ -501,7 +501,7 @@ describe("the read seam", () => {
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
     const entry = entryOf([{ _id: hosted, title: "server" }], [], [member(hosted)]);
     await new Retained(entry, store).reconstruct({ tables: ["messages"] });
-    expect(strings(JSON.parse(new TextDecoder().decode(entry.skeleton)))).toContain(hosted);
+    expect(strings(entry.skeleton)).toContain(hosted);
   });
 
   test("a query cannot return an undisclosed hosted id through a v.id return validator", async () => {

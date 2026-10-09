@@ -1,4 +1,4 @@
-import { convexToJson, type Value } from "convex/values";
+import type { Value } from "convex/values";
 
 import { Folded, type HeldScope } from "./scope";
 import { FakeRemote } from "./fake/remote";
@@ -27,31 +27,14 @@ export type Row = { path: string; table: string; rowId: string };
 /** One row of the page membership a pull ships: the deployment owed this replica a twin for it. */
 export const member = (rowId: string, table = "messages"): Member => ({ table, rowId });
 
-export const skeletonBytes = (value: Value): Uint8Array =>
-  new TextEncoder().encode(JSON.stringify(convexToJson(value)));
-
-export const pathBytes = (rows: readonly Row[], members: readonly Member[] = []): Uint8Array =>
-  new TextEncoder().encode(JSON.stringify({ rows, members }));
-
-/** A retained result entry of `fn` under `key`, carrying `skeleton` and the rows it splices. */
+/** A retained result entry under `key`, carrying `skeleton` and the rows it splices. */
 export function entry(
   key: string,
-  fn: string,
   skeleton: Value,
   rows: readonly Row[] = [],
   members: readonly Member[] = [],
 ): ResultEntry {
-  return {
-    key,
-    function: fn,
-    args: "{}",
-    schemaHash: "local",
-    moduleHash: "local",
-    skeleton: skeletonBytes(skeleton),
-    paths: pathBytes(rows, members),
-    skeletonHash: "test",
-    clock: 1,
-  };
+  return { key, skeleton, rows: [...rows], members: [...members], skeletonHash: "test" };
 }
 
 export class RetainedResultStore implements RuntimeStorage {

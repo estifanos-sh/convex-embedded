@@ -46,14 +46,14 @@ fn complete_queue_policy(store: &EmbeddedStore, generation: i64, policy: &str) {
 /// The stored form of a retained entry the page transaction owned: the addresses the pull carried,
 /// plus the membership that page disclosed.
 fn owned(entry: &ResultEntry, members: &[&str]) -> ResultEntry {
-    let rows = std::str::from_utf8(&entry.paths).unwrap();
-    let members = members
-        .iter()
-        .map(|server_id| format!(r#"{{"table":"issues","rowId":"{server_id}"}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
     ResultEntry {
-        paths: format!(r#"{{"rows":{rows},"members":[{members}]}}"#).into_bytes(),
+        members: members
+            .iter()
+            .map(|server_id| storage::RemoteMember {
+                table: "issues".to_owned(),
+                server_document_id: (*server_id).to_owned(),
+            })
+            .collect(),
         ..entry.clone()
     }
 }
@@ -120,19 +120,14 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     let server_id = "j575pnjjhzf95ze91djp5v26b188xreb";
     let result = ResultEntry {
         key: "result:issues:list".to_owned(),
-        function: "issues:list".to_owned(),
-        args: "{}".to_owned(),
-        schema_hash: active.hash,
-        module_hash: "module:baseline".to_owned(),
-        skeleton: br#"{"items":[null]}"#.to_vec(),
-        paths: serde_json::to_vec(&serde_json::json!([{
-            "path": "/items/0",
-            "table": "issues",
-            "rowId": server_id,
-        }]))
-        .unwrap(),
+        skeleton: storage::json::parse(r#"{"items":[null]}"#).unwrap(),
+        rows: vec![storage::ResultRow {
+            path: "/items/0".to_owned(),
+            table: "issues".to_owned(),
+            row_id: server_id.to_owned(),
+        }],
+        members: Vec::new(),
         skeleton_hash: "skeleton:issues:list".to_owned(),
-        clock: 7.0,
     };
     write_remote_view(&store, local_id, server_id, &result);
 
@@ -321,19 +316,14 @@ fn result_paths_are_cache_only_and_do_not_claim_projection_dependencies() {
     store.setup(&active).unwrap();
     let result = ResultEntry {
         key: "result:cursorless".to_owned(),
-        function: "issues:read".to_owned(),
-        args: "{}".to_owned(),
-        schema_hash: active.hash,
-        module_hash: "module:cursorless".to_owned(),
-        skeleton: br#"{"value":null}"#.to_vec(),
-        paths: serde_json::to_vec(&serde_json::json!([{
-            "path": "/value",
-            "table": "issues",
-            "rowId": "n575pnjjhzf95ze91djp5v26b188xreb",
-        }]))
-        .unwrap(),
+        skeleton: storage::json::parse(r#"{"value":null}"#).unwrap(),
+        rows: vec![storage::ResultRow {
+            path: "/value".to_owned(),
+            table: "issues".to_owned(),
+            row_id: "n575pnjjhzf95ze91djp5v26b188xreb".to_owned(),
+        }],
+        members: Vec::new(),
         skeleton_hash: "skeleton:cursorless".to_owned(),
-        clock: 1.0,
     };
     store
         .remote()

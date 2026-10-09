@@ -69,7 +69,7 @@ pub use views::{
 
 #[cfg(not(target_arch = "wasm32"))]
 use lease::owner_lease;
-use result::{result_disclosed_rows, result_paths_encode};
+use result::result_disclosed_rows;
 
 static PATH_LOCKS: LazyLock<Guarded<FxHashMap<String, Weak<Guarded<()>>>>> =
     LazyLock::new(|| Guarded::new(FxHashMap::default()));

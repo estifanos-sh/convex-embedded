@@ -2,15 +2,7 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { nextUpdate, settled, until } from "../testkit/runtime";
 import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
-import {
-  entry,
-  type Member,
-  member,
-  pathBytes,
-  RetainedResultStore,
-  type Row,
-  skeletonBytes,
-} from "../testkit/result";
+import { entry, type Member, member, RetainedResultStore, type Row } from "../testkit/result";
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import type { Value } from "convex/values";
@@ -203,7 +195,7 @@ class CacheStore extends RetainedResultStore {
 }
 
 const makeEntry = (key: string, skeleton: Value, rows: Row[] = [], members: Member[] = []) =>
-  entry(key, "cache:test", skeleton, rows, members);
+  entry(key, skeleton, rows, members);
 
 const localId = localIdForKey;
 
@@ -1007,23 +999,17 @@ describe("retained-result cache read path", () => {
     const members = [member(hostedIdNamed("X"))];
     const entry: ResultEntry = {
       key: "native-key",
-      function: "cache:agg",
-      args: '{"channel":"live"}',
-      schemaHash: "local",
-      moduleHash: "local",
-      skeleton: skeletonBytes(skeleton),
-      paths: pathBytes(rows, members),
+      skeleton,
+      rows,
+      members,
       skeletonHash: "hash-1",
-      clock: 3,
     };
     expect(await store.result.write(entry)).toBe(true);
     expect(await store.result.write(entry)).toBe(false);
     const read = await store.result.read("native-key");
     expect(read).toBeDefined();
     if (!read) throw new Error("the entry did not read back");
-    expect(new TextDecoder().decode(read.skeleton)).toBe(new TextDecoder().decode(entry.skeleton));
-    expect(new TextDecoder().decode(read.paths)).toBe(new TextDecoder().decode(entry.paths));
-    expect(read.clock).toBe(3);
+    expect(read).toEqual(entry);
     await store.result.delete("native-key");
     expect(await store.result.read("native-key")).toBeUndefined();
     await store.close();
@@ -1055,14 +1041,10 @@ describe("retained-result cache read path", () => {
       const first = await resultCacheKey({ ...inputs, identity: "identity-one" });
       await store.result.write({
         key: first,
-        function: inputs.functionPath,
-        args: inputs.argsKey,
-        schemaHash: inputs.schemaHash,
-        moduleHash: inputs.moduleGraphHash,
-        skeleton: skeletonBytes([{ _id: own, channel: "live", title: "mine" }]),
-        paths: pathBytes([]),
+        skeleton: [{ _id: own, channel: "live", title: "mine" }],
+        rows: [],
+        members: [],
         skeletonHash: "hash-one",
-        clock: 1,
       });
       expect(await store.result.read(first)).toBeDefined();
 

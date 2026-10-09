@@ -193,16 +193,7 @@ impl Origin {
                 .text(subscription)
                 .text(&member.table)
                 .text(&member.server_document_id),
-            Self::RemoteResult(entry) => record
-                .text(&entry.key)
-                .text(&entry.function)
-                .text(&entry.args)
-                .text(&entry.schema_hash)
-                .text(&entry.module_hash)
-                .bytes(&entry.skeleton)
-                .bytes(&entry.paths)
-                .text(&entry.skeleton_hash)
-                .real(entry.clock),
+            Self::RemoteResult(entry) => entry.record(record.text(&entry.key)),
         }
         .into_bytes()
     }
@@ -326,17 +317,8 @@ impl Origin {
     }
 
     fn result(values: &mut Values<'_>) -> Result<ResultEntry, StorageError> {
-        Ok(ResultEntry {
-            key: values.text()?,
-            function: values.text()?,
-            args: values.text()?,
-            schema_hash: values.text()?,
-            module_hash: values.text()?,
-            skeleton: values.bytes()?.to_vec(),
-            paths: values.bytes()?.to_vec(),
-            skeleton_hash: values.text()?,
-            clock: values.real()?,
-        })
+        let key = values.text()?;
+        ResultEntry::decode(key, values)
     }
 
     /// The payload digests this record keeps apart and must outlive it.

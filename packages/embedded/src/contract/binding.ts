@@ -332,17 +332,15 @@ export const BINDING_DECLARATION = {
     LedgerDelete: { fields: { commitsDeleted: "i64", mutationsDeleted: "i64" } },
     MaintenanceWake: { values: ["commit", "idle"] },
     MaintenanceStep: { fields: { frames: "u32", remaining: "u32", next: "u32" } },
+    ResultRow: { fields: { path: "str", table: "str", rowId: "str" } },
+    ResultMember: { fields: { table: "str", rowId: "str" } },
     ResultEntry: {
       fields: {
         key: "str",
-        function: "str",
-        args: "json",
-        schemaHash: "str",
-        moduleHash: "str",
-        skeleton: "bytes",
-        paths: "bytes",
+        skeleton: "value",
+        rows: "ResultRow[]",
+        members: "ResultMember[]",
         skeletonHash: "str",
-        clock: "f64",
       },
     },
     FileMetadata: {

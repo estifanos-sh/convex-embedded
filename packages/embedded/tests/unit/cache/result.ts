@@ -1,5 +1,4 @@
 import { resultReader as reader } from "../../testkit/result";
-import { convexToJson } from "convex/values";
 import type { Value } from "convex/values";
 import { describe, expect, test } from "vitest";
 
@@ -7,35 +6,8 @@ import type { ResultEntry } from "../../../src/storage/types";
 import { Pointer } from "../../../src/lib/pointer";
 import { Retained } from "../../../src/runtime/cache";
 
-function skeletonBytes(value: unknown): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(convexToJson(value as Value)));
-}
-
-type Member = { table: string; rowId: string };
-
-function pathsBytes(
-  rows: Array<{ path: string; table: string; rowId: string }>,
-  members: Member[] = [],
-): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify({ rows, members }));
-}
-
-function stored(skeleton: unknown, paths: Uint8Array): ResultEntry {
-  return {
-    key: "k",
-    function: "f",
-    args: "{}",
-    schemaHash: "local",
-    moduleHash: "local",
-    skeleton: skeletonBytes(skeleton),
-    paths,
-    skeletonHash: "h",
-    clock: 1,
-  };
-}
-
-function paths(bytes: Uint8Array): Array<{ path: string; table: string; rowId: string }> {
-  return new Retained(stored(null, bytes), reader(new Map(), new Map(), [])).rows;
+function stored(skeleton: Value): ResultEntry {
+  return { key: "k", skeleton, rows: [], members: [], skeletonHash: "h" };
 }
 
 describe("retained-result skeleton codec", () => {
@@ -46,7 +18,7 @@ describe("retained-result skeleton codec", () => {
       label: "server",
       ratio: 1.5,
     };
-    const retained = new Retained(stored(value, pathsBytes([])), reader(new Map(), new Map(), []));
+    const retained = new Retained(stored(value), reader(new Map(), new Map(), []));
     const decoded = (await retained.reconstruct({ tables: [] })) as {
       count: bigint;
       digest: ArrayBuffer;
@@ -57,41 +29,6 @@ describe("retained-result skeleton codec", () => {
     expect(new Uint8Array(decoded.digest)).toEqual(new Uint8Array([1, 2, 3, 255]));
     expect(decoded.label).toBe("server");
     expect(decoded.ratio).toBe(1.5);
-  });
-
-  test("decodePaths recovers the resultRows array", () => {
-    const rows = [{ path: "/latest", table: "documents", rowId: "j57" }];
-    expect(paths(pathsBytes(rows))).toEqual(rows);
-    expect(paths(pathsBytes([]))).toEqual([]);
-  });
-
-  test("decodePaths splices only the addressed rows, never the entry's ownership edges", () => {
-    const rows = [{ path: "/latest", table: "documents", rowId: "j57" }];
-    const stored = new TextEncoder().encode(
-      JSON.stringify({ rows, members: [{ table: "documents", rowId: "j99" }] }),
-    );
-    expect(paths(stored)).toEqual(rows);
-  });
-
-  test("decodePaths rejects a result path payload outside the current object shape", () => {
-    const bytes = new TextEncoder().encode(JSON.stringify([]));
-    expect(() => paths(bytes)).toThrow(expect.objectContaining({ code: "EMBEDDED_INVARIANT" }));
-  });
-
-  test("decodePaths rejects malformed result row fields", () => {
-    const bytes = new TextEncoder().encode(
-      JSON.stringify({ rows: [{ path: "/latest", table: "documents", rowId: 1 }], members: [] }),
-    );
-    expect(() => paths(bytes)).toThrow(expect.objectContaining({ code: "EMBEDDED_INVARIANT" }));
-  });
-
-  test("decodePaths rejects malformed member fields", () => {
-    const bytes = new TextEncoder().encode(
-      JSON.stringify({ rows: [], members: [{ table: "documents", rowId: 1 }] }),
-    );
-    expect(() => paths(bytes)).toThrow(
-      "retained result paths.members entry.rowId must be a string",
-    );
   });
 
   test("splicePointer follows RFC-6901 escapes and array indices", () => {

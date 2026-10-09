@@ -1366,9 +1366,14 @@ impl Device {
             .result()
             .read(&entry.result_cache_key)
             .unwrap()?;
-        let skeleton: JsonValue = serde_json::from_slice(&result.skeleton).unwrap();
-        (skeleton["isDone"] == JsonValue::Bool(false))
-            .then(|| skeleton["continueCursor"].as_str().map(str::to_owned))
+        (result.skeleton.get("isDone") == Some(&storage::Value::Boolean(false)))
+            .then(|| {
+                result
+                    .skeleton
+                    .get("continueCursor")
+                    .and_then(storage::Value::as_str)
+                    .map(str::to_owned)
+            })
             .flatten()
     }
 

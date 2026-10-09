@@ -1,9 +1,9 @@
 use super::{
-    hex, origin_key, push_decode, push_encode, result_disclosed_rows, result_paths_encode,
-    ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult,
-    CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping,
-    IdMappingContent, Ident, MutationStatus, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
+    hex, origin_key, push_decode, push_encode, result_disclosed_rows, ArchivedRev,
+    AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
+    DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
+    Ident, MutationStatus, OriginKind, ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite,
+    RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, RowChangeOp, RowHead, Sha256, StorageError,
     SubscriptionState, TableDef, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
@@ -1686,7 +1686,7 @@ impl Txn<'_> {
                 ));
             }
         }
-        let disclosed = result_disclosed_rows(pull.result.as_deref())?;
+        let disclosed = result_disclosed_rows(pull.result.as_deref());
         let disclosed = disclosed
             .iter()
             .map(|member| (member.table.as_str(), member.server_document_id.as_str()))
@@ -1774,22 +1774,19 @@ impl Txn<'_> {
         }
         let mut projection = self.remote_doc_page_write(&fresh)?;
 
-        let owning = result
-            .map(|entry| {
-                let mut entry = *entry;
-                entry.paths = result_paths_encode(&entry.paths, &pull.members)?;
-                Ok::<_, StorageError>(entry)
-            })
-            .transpose()?;
-        let retained = result_disclosed_rows(owning.as_ref())?;
+        let owning = result.map(|entry| {
+            let mut entry = *entry;
+            entry.members.clone_from(&pull.members);
+            entry.members.sort();
+            entry
+        });
+        let retained = result_disclosed_rows(owning.as_ref());
         let disclosure = match owning.as_ref() {
             Some(entry) => {
                 let previous = self
                     .result_read(&entry.key)?
                     .as_ref()
-                    .map(|entry| result_disclosed_rows(Some(entry)))
-                    .transpose()?
-                    .unwrap_or_default();
+                    .map_or_default(ResultEntry::disclosed);
                 ResultDisclosure {
                     released: previous.difference(&retained).cloned().collect(),
                     retained,

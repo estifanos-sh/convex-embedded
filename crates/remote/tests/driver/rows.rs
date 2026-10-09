@@ -476,9 +476,7 @@ fn a_page_answers_its_scope_entry_s_retained_result() {
         .read(&key)
         .unwrap()
         .expect("the page's write retains the query's result");
-    let paths = String::from_utf8_lossy(&entry.paths).into_owned();
-    assert_eq!(paths.matches("\"path\"").count(), 3, "{paths}");
-    assert_eq!(entry.function, FUNCTION);
+    assert_eq!(entry.rows.len(), 3, "{:?}", entry.rows);
     let pending = device.driver().read_pending().unwrap();
     assert_eq!(pending.scope, 0, "the entry's page has landed");
 }
@@ -924,25 +922,20 @@ fn a_split_entry_s_retained_result_names_every_piece_s_rows() {
         .read(&subscription(0, 3).result_cache_key)
         .unwrap()
         .unwrap();
-    let paths: JsonValue = serde_json::from_slice(&entry.paths).unwrap();
-    let rows = paths["rows"]
-        .as_array()
-        .unwrap()
+    let rows = entry
+        .rows
         .iter()
-        .map(|row| {
-            (
-                row["path"].as_str().unwrap().to_owned(),
-                row["rowId"].as_str().unwrap().to_owned(),
-            )
-        })
+        .map(|row| (row.path.clone(), row.row_id.clone()))
         .collect::<Vec<_>>();
     let named = (0..expected.len())
         .map(|index| (format!("/page/{index}"), expected[index].clone()))
         .collect::<Vec<_>>();
     assert!(device.model().pages.len() > 1, "the entry split");
     assert_eq!(rows, named, "the result names every piece's rows in order");
-    let skeleton: JsonValue = serde_json::from_slice(&entry.skeleton).unwrap();
-    assert_eq!(skeleton["page"].as_array().unwrap().len(), expected.len());
+    let Some(storage::Value::Array(page)) = entry.skeleton.get("page") else {
+        panic!("the skeleton holds the page");
+    };
+    assert_eq!(page.len(), expected.len());
 }
 
 /// Rows per page on the deployment itself, past twice which a page splits.
@@ -957,12 +950,10 @@ fn retained(device: &mut Device, entry: &RemoteSubscription) -> Vec<String> {
         .read(&entry.result_cache_key)
         .unwrap()
         .map_or_default(|result| {
-            let paths: JsonValue = serde_json::from_slice(&result.paths).unwrap();
-            paths["rows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| row["rowId"].as_str().unwrap().to_owned())
+            result
+                .rows
+                .into_iter()
+                .map(|row| row.row_id)
                 .collect::<Vec<_>>()
         })
 }

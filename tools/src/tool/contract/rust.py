@@ -553,7 +553,11 @@ class Rust:
             f"{shapes}\n"
             f"{self.store(store)}\n{self.remote(remote)}\n{self.host(list(binding.host))}\n"
             f"{self.TESTKIT}mod calls {{\n"
-            '    #![expect(clippy::too_many_lines, reason = "one arm per declared operation")]\n\n'
+            '    #![expect(clippy::too_many_lines, reason = "one arm per declared operation")]\n'
+            "    #![expect(\n"
+            "        clippy::large_enum_variant,\n"
+            '        reason = "a drawn call holds its arguments inline, as its call does"\n'
+            "    )]\n\n"
             f"    use super::{{{self.imports()}}};\n"
             '    #[cfg(not(target_arch = "wasm32"))]\n'
             "    use super::{count, gs};\n\n"

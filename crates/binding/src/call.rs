@@ -3309,42 +3309,94 @@ impl MaintenanceStep {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ResultRow {
+    pub path: String,
+    pub table: String,
+    pub row_id: String,
+}
+
+impl ResultRow {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.path);
+        out.str(&self.table);
+        out.str(&self.row_id);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            path: input.str()?,
+            table: input.str()?,
+            row_id: input.str()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            path: tc.draw(gs::text().max_size(12)),
+            table: tc.draw(gs::text().max_size(12)),
+            row_id: tc.draw(gs::text().max_size(12)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResultMember {
+    pub table: String,
+    pub row_id: String,
+}
+
+impl ResultMember {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.row_id);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            row_id: input.str()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            table: tc.draw(gs::text().max_size(12)),
+            row_id: tc.draw(gs::text().max_size(12)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResultEntry {
     pub key: String,
-    pub function: String,
-    pub args: String,
-    pub schema_hash: String,
-    pub module_hash: String,
-    pub skeleton: Vec<u8>,
-    pub paths: Vec<u8>,
+    pub skeleton: Value,
+    pub rows: Vec<ResultRow>,
+    pub members: Vec<ResultMember>,
     pub skeleton_hash: String,
-    pub clock: f64,
 }
 
 impl ResultEntry {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.key);
-        out.str(&self.function);
-        out.str(&self.args);
-        out.str(&self.schema_hash);
-        out.str(&self.module_hash);
-        out.bytes(&self.skeleton);
-        out.bytes(&self.paths);
+        Value::write(&self.skeleton, out);
+        out.list(&self.rows, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.members, &mut |out, v0| {
+            v0.encode(out);
+        });
         out.str(&self.skeleton_hash);
-        out.f64(self.clock);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             key: input.str()?,
-            function: input.str()?,
-            args: input.str()?,
-            schema_hash: input.str()?,
-            module_hash: input.str()?,
-            skeleton: input.bytes()?,
-            paths: input.bytes()?,
+            skeleton: Value::read(input)?,
+            rows: input.list(&mut |input| ResultRow::decode(input))?,
+            members: input.list(&mut |input| ResultMember::decode(input))?,
             skeleton_hash: input.str()?,
-            clock: input.f64()?,
         })
     }
 
@@ -3352,14 +3404,12 @@ impl ResultEntry {
     pub fn draw(tc: &hegel::TestCase) -> Self {
         Self {
             key: tc.draw(gs::text().max_size(12)),
-            function: tc.draw(gs::text().max_size(12)),
-            args: tc.draw(gs::text().max_size(12)),
-            schema_hash: tc.draw(gs::text().max_size(12)),
-            module_hash: tc.draw(gs::text().max_size(12)),
-            skeleton: tc.draw(gs::binary().max_size(12)),
-            paths: tc.draw(gs::binary().max_size(12)),
+            skeleton: Value::draw(tc, 2),
+            rows: (0..tc.draw(count())).map(|_| ResultRow::draw(tc)).collect(),
+            members: (0..tc.draw(count()))
+                .map(|_| ResultMember::draw(tc))
+                .collect(),
             skeleton_hash: tc.draw(gs::text().max_size(12)),
-            clock: tc.draw(gs::floats::<f64>()),
         }
     }
 }
@@ -5681,6 +5731,10 @@ fn read_upload(reply: &[u8]) -> Result<String, Failure> {
 #[cfg(feature = "testkit")]
 mod calls {
     #![expect(clippy::too_many_lines, reason = "one arm per declared operation")]
+    #![expect(
+        clippy::large_enum_variant,
+        reason = "a drawn call holds its arguments inline, as its call does"
+    )]
 
     #[cfg(not(target_arch = "wasm32"))]
     use super::{count, gs};
@@ -6861,6 +6915,8 @@ macro_rules! types {
             LedgerDelete,
             MaintenanceWake,
             MaintenanceStep,
+            ResultRow,
+            ResultMember,
             ResultEntry,
             FileMetadata,
             FileStore,

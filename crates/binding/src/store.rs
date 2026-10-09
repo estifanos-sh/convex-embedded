@@ -10,8 +10,9 @@ use crate::{
     FileStore, Handler, IdMapping, IdentityState, LedgerDelete, MaintenanceStep, MaintenanceWake,
     Manifest, MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef, MergeValue,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage,
-    Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScalarId, ScheduledJob,
-    Schema, SearchPage, SearchSpec, SequenceEntry, TextScalar, Token, TreeEntry, WriteBatch,
+    Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, ResultMember, ResultRow, Row, Scalar,
+    ScalarId, ScheduledJob, Schema, SearchPage, SearchSpec, SequenceEntry, TextScalar, Token,
+    TreeEntry, WriteBatch,
 };
 use storage::json;
 
@@ -694,14 +695,25 @@ impl From<storage::ResultEntry> for ResultEntry {
     fn from(entry: storage::ResultEntry) -> Self {
         Self {
             key: entry.key,
-            function: entry.function,
-            args: entry.args,
-            schema_hash: entry.schema_hash,
-            module_hash: entry.module_hash,
             skeleton: entry.skeleton,
-            paths: entry.paths,
+            rows: entry
+                .rows
+                .into_iter()
+                .map(|row| ResultRow {
+                    path: row.path,
+                    table: row.table,
+                    row_id: row.row_id,
+                })
+                .collect(),
+            members: entry
+                .members
+                .into_iter()
+                .map(|member| ResultMember {
+                    table: member.table,
+                    row_id: member.server_document_id,
+                })
+                .collect(),
             skeleton_hash: entry.skeleton_hash,
-            clock: entry.clock,
         }
     }
 }
@@ -710,14 +722,25 @@ impl From<ResultEntry> for storage::ResultEntry {
     fn from(entry: ResultEntry) -> Self {
         Self {
             key: entry.key,
-            function: entry.function,
-            args: entry.args,
-            schema_hash: entry.schema_hash,
-            module_hash: entry.module_hash,
             skeleton: entry.skeleton,
-            paths: entry.paths,
+            rows: entry
+                .rows
+                .into_iter()
+                .map(|row| storage::ResultRow {
+                    path: row.path,
+                    table: row.table,
+                    row_id: row.row_id,
+                })
+                .collect(),
+            members: entry
+                .members
+                .into_iter()
+                .map(|member| storage::RemoteMember {
+                    table: member.table,
+                    server_document_id: member.row_id,
+                })
+                .collect(),
             skeleton_hash: entry.skeleton_hash,
-            clock: entry.clock,
         }
     }
 }

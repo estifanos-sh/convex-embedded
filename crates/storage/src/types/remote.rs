@@ -1,3 +1,4 @@
+use crate::keyspace::record::{Record, Values};
 use crate::StorageError;
 use std::cmp::Ordering;
 
@@ -72,18 +73,79 @@ pub struct RemoteBlob {
 /// One retained authored-result cache entry. `key` is the precomputed `ResultKey` hash
 /// and sole primary key; the store fills the partition column from its active identity, and
 /// `skeleton_hash` gates the zero-write fast path.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResultEntry {
     pub key: String,
-    pub function: String,
-    pub args: String,
-    pub schema_hash: String,
-    pub module_hash: String,
-    pub skeleton: Vec<u8>,
-    pub paths: Vec<u8>,
+    /// The result with each row it splices in left `null`.
+    pub skeleton: value::Value,
+    /// Where each row goes in the skeleton.
+    pub rows: Vec<ResultRow>,
+    /// Every row the page holds, in table and id order; the store sets them from the page.
+    pub members: Vec<RemoteMember>,
     pub skeleton_hash: String,
-    pub clock: f64,
+}
+
+/// One row a retained result splices in: an RFC 6901 pointer into its skeleton and the hosted
+/// row that goes there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultRow {
+    pub path: String,
+    pub table: String,
+    pub row_id: String,
+}
+
+impl ResultEntry {
+    pub(crate) fn record(&self, mut record: Record) -> Record {
+        record = record.value(&self.skeleton).count(self.rows.len());
+        for row in &self.rows {
+            record = record.text(&row.path).text(&row.table).text(&row.row_id);
+        }
+        record = record.count(self.members.len());
+        for member in &self.members {
+            record = record.text(&member.table).text(&member.server_document_id);
+        }
+        record.text(&self.skeleton_hash)
+    }
+
+    pub(crate) fn decode(key: String, values: &mut Values<'_>) -> Result<Self, StorageError> {
+        let skeleton = values.value()?;
+        let rows = (0..values.count()?)
+            .map(|_| {
+                Ok(ResultRow {
+                    path: values.text()?,
+                    table: values.text()?,
+                    row_id: values.text()?,
+                })
+            })
+            .collect::<Result<_, StorageError>>()?;
+        let members = (0..values.count()?)
+            .map(|_| {
+                Ok(RemoteMember {
+                    table: values.text()?,
+                    server_document_id: values.text()?,
+                })
+            })
+            .collect::<Result<_, StorageError>>()?;
+        Ok(Self {
+            key,
+            skeleton,
+            rows,
+            members,
+            skeleton_hash: values.text()?,
+        })
+    }
+
+    /// Every row the result names: those it splices in and those its page holds.
+    pub(crate) fn disclosed(&self) -> rustc_hash::FxHashSet<RemoteMember> {
+        self.rows
+            .iter()
+            .map(|row| RemoteMember {
+                table: row.table.clone(),
+                server_document_id: row.row_id.clone(),
+            })
+            .chain(self.members.iter().cloned())
+            .collect()
+    }
 }
 
 /// One indivisible page write: its projections, its complete membership, its merge changes and

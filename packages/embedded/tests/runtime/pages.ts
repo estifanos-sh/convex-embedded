@@ -433,7 +433,7 @@ class Served {
       rank: index + 1,
     }));
     await this.store.result.write(
-      entry(key, "served:page", {
+      entry(key, {
         page: hosted,
         isDone,
         continueCursor: "07cf1d80fd4b002295ad",
@@ -676,7 +676,7 @@ describe("a page chained from a provisional end", () => {
                 : ranks.slice(0, numItems);
           const isDone = through === undefined && page.length === ranks.length;
           await device.store.result.write(
-            entry(key, "served:page", {
+            entry(key, {
               page: page.map((rank) => ({
                 _id: Served.hosted(rank),
                 _creationTime: rank,
@@ -981,7 +981,7 @@ describe("a connected device shows the deployment's pages", () => {
           }
           const key = keys[index] ?? "";
           await device.store.result.write(
-            entry(key, "served:page", {
+            entry(key, {
               page: ranks.map((rank) => ({
                 _id: Served.hosted(rank),
                 _creationTime: rank,

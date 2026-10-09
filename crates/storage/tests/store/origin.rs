@@ -130,14 +130,21 @@ fn head(tc: &TestCase) -> RowHead {
 fn result(tc: &TestCase) -> ResultEntry {
     ResultEntry {
         key: text(tc),
-        function: text(tc),
-        args: text(tc),
-        schema_hash: text(tc),
-        module_hash: text(tc),
-        skeleton: bytes(tc),
-        paths: bytes(tc),
+        skeleton: storage::Value::Bytes(bytes(tc)),
+        rows: (0..tc.draw(gs::integers::<u8>().max_value(3)))
+            .map(|_| storage::ResultRow {
+                path: text(tc),
+                table: text(tc),
+                row_id: text(tc),
+            })
+            .collect(),
+        members: (0..tc.draw(gs::integers::<u8>().max_value(3)))
+            .map(|_| storage::RemoteMember {
+                table: text(tc),
+                server_document_id: text(tc),
+            })
+            .collect(),
         skeleton_hash: text(tc),
-        clock: real(tc),
     }
 }
 

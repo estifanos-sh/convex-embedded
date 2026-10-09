@@ -907,17 +907,7 @@ describe("native storage details", () => {
 });
 
 function resultEntry(key: string): ResultEntry {
-  return {
-    key,
-    function: "issues:list",
-    args: "{}",
-    schemaHash: "local",
-    moduleHash: "local",
-    skeleton: new TextEncoder().encode("[]"),
-    paths: new TextEncoder().encode(JSON.stringify({ rows: [], members: [] })),
-    skeletonHash: "test",
-    clock: 1,
-  };
+  return { key, skeleton: [], rows: [], members: [], skeletonHash: "test" };
 }
 
 /** The canonical lineage of `deviceField(name, kind)`: a row the deployment knows as `roots:name`. */

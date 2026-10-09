@@ -55,26 +55,20 @@ fn projection(row: usize) -> AuthoritativeRow {
 /// A retained result disclosing one row outside the subscription, and the first member when
 /// `holds` is set.
 fn result(at: usize, holds: bool) -> ResultEntry {
-    let mut members = vec![format!(
-        r#"{{"table":"issues","rowId":"{}"}}"#,
-        server_id(1_000_000 + at)
-    )];
+    let issue = |at| storage::RemoteMember {
+        table: "issues".to_owned(),
+        server_document_id: server_id(at),
+    };
+    let mut members = vec![issue(1_000_000 + at)];
     if holds {
-        members.push(format!(
-            r#"{{"table":"issues","rowId":"{}"}}"#,
-            server_id(0)
-        ));
+        members.push(issue(0));
     }
     ResultEntry {
         key: format!("issues:get:{at:06}"),
-        function: "issues:get".to_owned(),
-        args: format!(r#"{{"at":{at}}}"#),
-        schema_hash: "0".repeat(64),
-        module_hash: "module".to_owned(),
-        skeleton: b"{}".to_vec(),
-        paths: format!(r#"{{"rows":[],"members":[{}]}}"#, members.join(",")).into_bytes(),
+        skeleton: storage::Value::Object(std::collections::BTreeMap::new()),
+        rows: Vec::new(),
+        members,
         skeleton_hash: "skeleton".to_owned(),
-        clock: 1.0,
     }
 }
 

@@ -187,19 +187,14 @@ fn result_path_projections(rows: usize) -> Vec<AuthoritativeRow> {
         .collect()
 }
 
-fn result_path_paths(rows: usize) -> Vec<u8> {
-    serde_json::to_vec(
-        &(0..rows)
-            .map(|index| {
-                serde_json::json!({
-                    "path": format!("/items/{index}"),
-                    "rowId": format!("{index:032x}"),
-                    "table": "issues",
-                })
-            })
-            .collect::<Vec<_>>(),
-    )
-    .unwrap()
+fn result_path_paths(rows: usize) -> Vec<storage::ResultRow> {
+    (0..rows)
+        .map(|index| storage::ResultRow {
+            path: format!("/items/{index}"),
+            table: "issues".to_owned(),
+            row_id: format!("{index:032x}"),
+        })
+        .collect()
 }
 
 #[test]
@@ -295,14 +290,10 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
         let paths = result_path_paths(rows);
         let result = |revision: usize| ResultEntry {
             key: "issues:result-only".to_owned(),
-            function: "issues:list".to_owned(),
-            args: "{}".to_owned(),
-            schema_hash: "c".repeat(64),
-            module_hash: "module".to_owned(),
-            skeleton: br#"{"items":[]}"#.to_vec(),
-            paths: paths.clone(),
+            skeleton: storage::json::parse(r#"{"items":[]}"#).unwrap(),
+            rows: paths.clone(),
+            members: Vec::new(),
             skeleton_hash: format!("skeleton:{revision}"),
-            clock: f64::from(u32::try_from(revision).unwrap()),
         };
         store
             .remote()

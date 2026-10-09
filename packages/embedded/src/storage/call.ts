@@ -365,16 +365,21 @@ export interface MaintenanceStep {
   remaining: number;
   next: number;
 }
+export interface ResultRow {
+  path: string;
+  table: string;
+  rowId: string;
+}
+export interface ResultMember {
+  table: string;
+  rowId: string;
+}
 export interface ResultEntry {
   key: string;
-  function: string;
-  args: string;
-  schemaHash: string;
-  moduleHash: string;
-  skeleton: Uint8Array;
-  paths: Uint8Array;
+  skeleton: ConvexValue;
+  rows: ResultRow[];
+  members: ResultMember[];
   skeletonHash: string;
-  clock: number;
 }
 export interface FileMetadata {
   storageId: string;
@@ -2435,37 +2440,53 @@ function readMaintenanceStep(input: Reader): MaintenanceStep {
   const result: MaintenanceStep = { frames: $frames, remaining: $remaining, next: $next };
   return result;
 }
+function writeResultRow(out: Writer, value: ResultRow): void {
+  out.str(value.path);
+  out.str(value.table);
+  out.str(value.rowId);
+}
+function readResultRow(input: Reader): ResultRow {
+  const $path = input.str();
+  const $table = input.str();
+  const $rowId = input.str();
+  const result: ResultRow = { path: $path, table: $table, rowId: $rowId };
+  return result;
+}
+function writeResultMember(out: Writer, value: ResultMember): void {
+  out.str(value.table);
+  out.str(value.rowId);
+}
+function readResultMember(input: Reader): ResultMember {
+  const $table = input.str();
+  const $rowId = input.str();
+  const result: ResultMember = { table: $table, rowId: $rowId };
+  return result;
+}
 function writeResultEntry(out: Writer, value: ResultEntry): void {
   out.str(value.key);
-  out.str(value.function);
-  out.str(value.args);
-  out.str(value.schemaHash);
-  out.str(value.moduleHash);
-  out.bytes(value.skeleton);
-  out.bytes(value.paths);
+  out.value(value.skeleton);
+  out.count(value.rows.length);
+  for (const v0 of value.rows) {
+    writeResultRow(out, v0);
+  }
+  out.count(value.members.length);
+  for (const v0 of value.members) {
+    writeResultMember(out, v0);
+  }
   out.str(value.skeletonHash);
-  out.f64(value.clock);
 }
 function readResultEntry(input: Reader): ResultEntry {
   const $key = input.str();
-  const $function = input.str();
-  const $args = input.str();
-  const $schemaHash = input.str();
-  const $moduleHash = input.str();
-  const $skeleton = input.bytes();
-  const $paths = input.bytes();
+  const $skeleton = input.value();
+  const $rows = input.list(() => readResultRow(input));
+  const $members = input.list(() => readResultMember(input));
   const $skeletonHash = input.str();
-  const $clock = input.f64();
   const result: ResultEntry = {
     key: $key,
-    function: $function,
-    args: $args,
-    schemaHash: $schemaHash,
-    moduleHash: $moduleHash,
     skeleton: $skeleton,
-    paths: $paths,
+    rows: $rows,
+    members: $members,
     skeletonHash: $skeletonHash,
-    clock: $clock,
   };
   return result;
 }
@@ -4199,6 +4220,8 @@ export interface Types {
   LedgerDelete: LedgerDelete;
   MaintenanceWake: MaintenanceWake;
   MaintenanceStep: MaintenanceStep;
+  ResultRow: ResultRow;
+  ResultMember: ResultMember;
   ResultEntry: ResultEntry;
   FileMetadata: FileMetadata;
   FileStore: FileStore;
@@ -4370,6 +4393,8 @@ const CODECS: Codecs = {
   LedgerDelete: [writeLedgerDelete, readLedgerDelete],
   MaintenanceWake: [writeMaintenanceWake, readMaintenanceWake],
   MaintenanceStep: [writeMaintenanceStep, readMaintenanceStep],
+  ResultRow: [writeResultRow, readResultRow],
+  ResultMember: [writeResultMember, readResultMember],
   ResultEntry: [writeResultEntry, readResultEntry],
   FileMetadata: [writeFileMetadata, readFileMetadata],
   FileStore: [writeFileStore, readFileStore],

@@ -3,7 +3,9 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 
 import type { AdmissionCode } from "../merge/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
-import type { MergeRead, ReadAnswer } from "./call";
+import type { MergeRead, ReadAnswer, ResultEntry } from "./call";
+
+export type { ResultEntry, ResultRow } from "./call";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -393,18 +395,6 @@ export interface MergeField {
    * fails on its own.
    */
   read(requests: readonly MergeRead[]): Promise<readonly MergeReadAnswer[]>;
-}
-
-export interface ResultEntry {
-  key: string;
-  function: string;
-  args: string;
-  schemaHash: string;
-  moduleHash: string;
-  skeleton: Uint8Array;
-  paths: Uint8Array;
-  skeletonHash: string;
-  clock: number;
 }
 
 export interface ResultSurface {

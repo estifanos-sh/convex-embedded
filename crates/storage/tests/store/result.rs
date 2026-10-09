@@ -5,17 +5,17 @@ use crate::support;
 use storage::*;
 use support::*;
 
-fn entry(key: &str, skeleton_hash: &str, clock: f64) -> ResultEntry {
+fn entry(key: &str, skeleton_hash: &str) -> ResultEntry {
     ResultEntry {
         key: key.into(),
-        function: "stats:list".into(),
-        args: r#"{"owner":"a"}"#.to_owned(),
-        schema_hash: "schema-current".into(),
-        module_hash: "module-current".into(),
-        skeleton: format!("skeleton::{skeleton_hash}").into_bytes(),
-        paths: br#"[{"path":"/latest"}]"#.to_vec(),
+        skeleton: Value::String(format!("skeleton::{skeleton_hash}")),
+        rows: vec![ResultRow {
+            path: "/latest".into(),
+            table: "stats".into(),
+            row_id: "latest".into(),
+        }],
+        members: Vec::new(),
         skeleton_hash: skeleton_hash.into(),
-        clock,
     }
 }
 
@@ -33,7 +33,7 @@ fn open(name: &str) -> EmbeddedStore {
 #[test]
 fn result_write_reads_back_the_whole_entry() {
     let store = open("result_roundtrip.db");
-    let written = entry("key-a", "hash-a", 12.0);
+    let written = entry("key-a", "hash-a");
     assert!(store.result().write(&written).unwrap());
     let read = store.result().read("key-a").unwrap().unwrap();
     assert_eq!(read, written);
@@ -43,27 +43,21 @@ fn result_write_reads_back_the_whole_entry() {
 #[test]
 fn result_delete_removes_one_entry() {
     let store = open("result_delete.db");
-    store
-        .result()
-        .write(&entry("key-a", "hash-a", 1.0))
-        .unwrap();
-    store
-        .result()
-        .write(&entry("key-b", "hash-b", 1.0))
-        .unwrap();
+    store.result().write(&entry("key-a", "hash-a")).unwrap();
+    store.result().write(&entry("key-b", "hash-b")).unwrap();
     store.result().delete("key-a").unwrap();
     assert_eq!(store.result().read("key-a").unwrap(), None);
     assert!(store.result().read("key-b").unwrap().is_some());
     store.result().delete("absent").unwrap();
 }
 
-/// A result that discloses no rows carries empty paths; it writes, reads back and deletes.
+/// A result that discloses no rows carries no rows; it writes, reads back and deletes.
 #[test]
-fn a_result_with_empty_paths_writes_reads_back_and_deletes() {
+fn a_result_with_no_rows_writes_reads_back_and_deletes() {
     let store = open("result_empty_paths.db");
     let written = ResultEntry {
-        paths: Vec::new(),
-        ..entry("key-empty", "hash-empty", 1.0)
+        rows: Vec::new(),
+        ..entry("key-empty", "hash-empty")
     };
     assert!(store.result().write(&written).unwrap());
     assert_eq!(store.result().read("key-empty").unwrap(), Some(written));

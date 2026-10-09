@@ -184,29 +184,11 @@ impl Keys<'_> {
             return Ok(None);
         };
         let mut values = Values::new(&bytes);
-        Ok(Some(ResultEntry {
-            key: key.to_owned(),
-            function: values.text()?,
-            args: values.text()?,
-            schema_hash: values.text()?,
-            module_hash: values.text()?,
-            skeleton: values.bytes()?.to_vec(),
-            paths: values.bytes()?.to_vec(),
-            skeleton_hash: values.text()?,
-            clock: values.real()?,
-        }))
+        ResultEntry::decode(key.to_owned(), &mut values).map(Some)
     }
 
     pub(crate) fn result_write(&mut self, identity: &str, entry: &ResultEntry) {
-        let record = Record::default()
-            .text(&entry.function)
-            .text(&entry.args)
-            .text(&entry.schema_hash)
-            .text(&entry.module_hash)
-            .bytes(&entry.skeleton)
-            .bytes(&entry.paths)
-            .text(&entry.skeleton_hash)
-            .real(entry.clock);
+        let record = entry.record(Record::default());
         let key = self.result_key(identity, &entry.key).into_bytes();
         self.write(key, record.into_bytes());
     }

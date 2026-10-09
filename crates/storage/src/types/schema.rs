@@ -18,18 +18,6 @@ fn corrupt(what: &'static str) -> StorageError {
     }
 }
 
-fn len(count: usize) -> i64 {
-    i64::try_from(count).unwrap_or(i64::MAX)
-}
-
-/// A count of entries that follow, refused when the bytes left cannot hold that many.
-fn count(values: &mut Values<'_>) -> Result<usize, StorageError> {
-    usize::try_from(values.int()?)
-        .ok()
-        .filter(|count| *count <= values.remaining())
-        .ok_or_else(|| corrupt("schema entry count"))
-}
-
 fn validator(record: Record, value: Option<&serde_json::Value>) -> Record {
     record.opt_text(value.map(serde_json::Value::to_string).as_deref())
 }
@@ -42,7 +30,7 @@ fn read_validator(values: &mut Values<'_>) -> Result<Option<serde_json::Value>, 
 }
 
 fn texts(mut record: Record, texts: &[String]) -> Record {
-    record = record.int(len(texts.len()));
+    record = record.count(texts.len());
     for text in texts {
         record = record.text(text);
     }
@@ -50,11 +38,11 @@ fn texts(mut record: Record, texts: &[String]) -> Record {
 }
 
 fn read_texts(values: &mut Values<'_>) -> Result<Vec<String>, StorageError> {
-    (0..count(values)?).map(|_| values.text()).collect()
+    (0..values.count()?).map(|_| values.text()).collect()
 }
 
 fn indexes(mut record: Record, indexes: &[IndexDef]) -> Record {
-    record = record.int(len(indexes.len()));
+    record = record.count(indexes.len());
     for index in indexes {
         record = texts(record.text(&index.name), &index.fields);
         record = match &index.columns {
@@ -66,7 +54,7 @@ fn indexes(mut record: Record, indexes: &[IndexDef]) -> Record {
 }
 
 fn read_indexes(values: &mut Values<'_>) -> Result<Vec<IndexDef>, StorageError> {
-    (0..count(values)?)
+    (0..values.count()?)
         .map(|_| {
             Ok(IndexDef {
                 name: values.text()?,
@@ -94,11 +82,11 @@ fn table(mut record: Record, table: &TableDef) -> Record {
     record = record
         .text(&table.name)
         .flag(table.placement == TablePlacement::Device)
-        .int(len(table.columns.len()));
+        .count(table.columns.len());
     for column in &table.columns {
         record = record.text(&column.name).opt_text(column.field.as_deref());
     }
-    record = record.int(len(table.merge_fields.len()));
+    record = record.count(table.merge_fields.len());
     for field in &table.merge_fields {
         record = validator(
             record
@@ -121,7 +109,7 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
     } else {
         TablePlacement::Replicated
     };
-    let columns = (0..count(values)?)
+    let columns = (0..values.count()?)
         .map(|_| {
             Ok(ColumnDef {
                 name: values.text()?,
@@ -129,7 +117,7 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
             })
         })
         .collect::<Result<_, StorageError>>()?;
-    let merge_fields = (0..count(values)?)
+    let merge_fields = (0..values.count()?)
         .map(|_| {
             Ok(MergeFieldDef {
                 field: values.text()?,
@@ -161,9 +149,7 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
 impl StoreSchema {
     #[must_use]
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut record = Record::default()
-            .text(&self.hash)
-            .int(len(self.tables.len()));
+        let mut record = Record::default().text(&self.hash).count(self.tables.len());
         for def in &self.tables {
             record = table(record, def);
         }
@@ -173,7 +159,7 @@ impl StoreSchema {
     pub(crate) fn read(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let hash = values.text()?;
-        let tables = (0..count(&mut values)?)
+        let tables = (0..values.count()?)
             .map(|_| read_table(&mut values))
             .collect::<Result<_, _>>()?;
         values.end()?;

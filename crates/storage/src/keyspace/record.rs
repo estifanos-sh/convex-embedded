@@ -75,6 +75,12 @@ impl Record {
         }
     }
 
+    /// A count of entries that follow.
+    #[must_use]
+    pub(crate) fn count(self, count: usize) -> Self {
+        self.int(i64::try_from(count).unwrap_or(i64::MAX))
+    }
+
     /// A Convex value in its canonical encoding.
     #[must_use]
     pub(crate) fn value(self, value: &value::Value) -> Self {
@@ -180,6 +186,14 @@ impl<'a> Values<'a> {
         } else {
             Ok(None)
         }
+    }
+
+    /// A count of entries that follow, refused when the bytes left cannot hold that many.
+    pub(crate) fn count(&mut self) -> Result<usize, StorageError> {
+        usize::try_from(self.int()?)
+            .ok()
+            .filter(|count| *count <= self.remaining())
+            .ok_or_else(corrupt)
     }
 
     pub(crate) fn value(&mut self) -> Result<value::Value, StorageError> {

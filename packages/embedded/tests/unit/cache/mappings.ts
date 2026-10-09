@@ -69,7 +69,6 @@ async function read(held: number): Promise<{ served: number; resolved: number }>
   const retained = new Retained(
     entry(
       "k",
-      "messages:list",
       named.map(() => null),
       named.map((at, index) => ({ path: `/${index}`, table: "messages", rowId: `hosted${at}` })),
     ),

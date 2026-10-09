@@ -1,6 +1,6 @@
-import { record, text } from "../lib/record";
+import { record } from "../lib/record";
 import { Pointer } from "../lib/pointer";
-import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
+import type { ResultEntry, ResultRow, RuntimeStorageReader } from "../storage/types";
 import { pointerPart, validatorIdReferences } from "../schema/id";
 import { Value } from "./value";
 import { owner } from "./doc";
@@ -12,21 +12,9 @@ type LocalId = { localId: string; deleted: boolean } | undefined;
 
 export class UnattributableIdError extends Error {}
 
-function fields(value: unknown, name: string): Record<string, unknown> {
-  const found = record(value);
-  if (found === undefined) throw new EmbeddedInvariantError(`${name} must be an object`);
-  return found;
-}
-
-function string(value: unknown, name: string): string {
-  const found = text(value);
-  if (found === undefined) throw new EmbeddedInvariantError(`${name} must be a string`);
-  return found;
-}
-
 /** One retained hosted result: its skeleton, the rows it references, and how they map locally. */
 export class Retained {
-  readonly rows: Array<{ path: string; table: string; rowId: string }>;
+  readonly rows: readonly ResultRow[];
   private readonly members = new Map<string, string>();
   private readonly locals = new Map<string, Promise<LocalId>>();
   private readonly skeleton: unknown;
@@ -35,41 +23,24 @@ export class Retained {
     readonly entry: ResultEntry,
     private readonly store: RuntimeStorageReader,
   ) {
-    const paths = fields(
-      Value.parse(new TextDecoder().decode(entry.paths)),
-      "retained result paths",
-    );
-    if (!Array.isArray(paths.rows))
-      throw new EmbeddedInvariantError("retained result paths.rows must be an array");
-    if (!Array.isArray(paths.members)) {
-      throw new EmbeddedInvariantError("retained result paths.members must be an array");
-    }
-    for (const entry of paths.members) {
-      const member = fields(entry, "retained result paths.members entry");
-      const table = string(member.table, "retained result paths.members entry.table");
-      const rowId = string(member.rowId, "retained result paths.members entry.rowId");
-      if (this.members.has(rowId)) {
-        throw new EmbeddedInvariantError(`retained result paths has duplicate member ${rowId}`);
+    for (const member of entry.members) {
+      if (this.members.has(member.rowId)) {
+        throw new EmbeddedInvariantError(
+          `retained result paths has duplicate member ${member.rowId}`,
+        );
       }
-      this.members.set(rowId, table);
+      this.members.set(member.rowId, member.table);
     }
-    this.skeleton = Value.convex(Value.parse(new TextDecoder().decode(entry.skeleton)));
-    this.rows = paths.rows.map((entry) => {
-      const row = fields(entry, "retained result paths.rows entry");
-      return {
-        path: string(row.path, "retained result paths.rows entry.path"),
-        table: string(row.table, "retained result paths.rows entry.table"),
-        rowId: string(row.rowId, "retained result paths.rows entry.rowId"),
-      };
-    });
+    this.skeleton = entry.skeleton;
+    this.rows = entry.rows;
   }
 
   /**
    * The hosted result with every referenced row and id translated to its local counterpart,
-   * written into the skeleton in place: a result is reconstructed once.
+   * written into a copy of the skeleton, which the entry keeps as the store answered it.
    */
   async reconstruct(scope: { tables: readonly string[]; returns?: unknown }): Promise<unknown> {
-    let root = this.skeleton;
+    let root = Value.clone(this.skeleton);
     for (const row of this.rows) {
       const localId = (await this.local(row.table, row.rowId))?.localId;
       if (localId === undefined) {

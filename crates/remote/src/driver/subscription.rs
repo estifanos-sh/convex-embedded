@@ -170,13 +170,7 @@ impl PullLane {
             .map(|payload| {
                 let descriptor = descriptor
                     .ok_or_else(|| RemoteError::protocol("retained result has no scope entry"))?;
-                Ok::<_, RemoteError>(Self::result_entry(
-                    session,
-                    descriptor,
-                    payload,
-                    &projections,
-                    pulled_at,
-                ))
+                Ok::<_, RemoteError>(Self::result_entry(descriptor, payload))
             })
             .transpose()?;
         let pull_changes = projections.len();
@@ -192,24 +186,23 @@ impl PullLane {
         Ok((page, pull_changes))
     }
 
-    /// Assemble the retained authored-result cache entry (Cut 7 §2/§3) for the writing pull page. The
-    /// skeleton is the Convex-value codec with matched subtrees encoded as `null`; `paths` is the codec of `resultRows`,
-    /// and `skeleton_hash` covers BOTH so a paths-only change still leaves the zero-write fast path.
+    /// The retained result a writing page carries: its skeleton and the rows it splices in,
+    /// `skeleton_hash` covering both so a change to the rows alone still writes.
     fn result_entry(
-        session: &Session,
         descriptor: &RemoteSubscription,
         payload: &pull::PullResult,
-        projections: &[storage::AuthoritativeRow],
-        pulled_at: i64,
     ) -> storage::ResultEntry {
-        // The retained result's spellings the runtime reads: Convex JSON of the arguments, the
-        // skeleton and the row addresses, each object's keys in name order.
-        let args_key = storage::json::text(&descriptor.pull_args);
-        let skeleton = storage::json::text(&payload.skeleton).into_bytes();
-        let rows = Value::Array(
-            payload
-                .rows
-                .iter()
+        let rows = payload
+            .rows
+            .iter()
+            .map(|row| storage::ResultRow {
+                path: row.path.clone(),
+                table: row.table.clone(),
+                row_id: row.row_id.clone(),
+            })
+            .collect::<Vec<_>>();
+        let addresses = Value::Array(
+            rows.iter()
                 .map(|row| {
                     codec::Object::default()
                         .text("path", &row.path)
@@ -219,26 +212,13 @@ impl PullLane {
                 })
                 .collect(),
         );
-        let paths = storage::json::text(&rows).into_bytes();
-        let skeleton_hash = codec::sha256_hex(&[skeleton.as_slice(), paths.as_slice()].concat());
-        let clock = projections
-            .iter()
-            .filter_map(|record| record.logical_clock)
-            .filter(|value| value.is_finite())
-            .fold(None, |acc, value| {
-                Some(acc.map_or(value, |current: f64| current.max(value)))
-            })
-            .unwrap_or(codec::Number::encode(pulled_at));
+        let hashed = [payload.skeleton.encode(), addresses.encode()].concat();
         storage::ResultEntry {
             key: descriptor.result_cache_key.clone(),
-            function: descriptor.pull_fn.clone(),
-            args: args_key,
-            schema_hash: session.config.runtime.schema_hash.clone(),
-            module_hash: session.config.runtime.module_graph_hash.clone(),
-            skeleton,
-            paths,
-            skeleton_hash,
-            clock,
+            skeleton: payload.skeleton.clone(),
+            rows,
+            members: Vec::new(),
+            skeleton_hash: codec::sha256_hex(&hashed),
         }
     }
 

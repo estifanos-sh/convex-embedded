@@ -190,7 +190,6 @@ class Device {
     await this.store.result.write(
       entry(
         key,
-        "loading:all",
         truth.map((rank) => ({
           _id: Device.hosted(rank),
           _creationTime: rank,
