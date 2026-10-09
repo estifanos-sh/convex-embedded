@@ -8,7 +8,6 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod addon;
-pub(crate) mod jobs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lane;
 #[cfg(not(target_arch = "wasm32"))]

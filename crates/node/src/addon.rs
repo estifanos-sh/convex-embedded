@@ -17,7 +17,7 @@ use napi::Env;
 use napi_derive::napi;
 use storage::EmbeddedStore;
 
-use crate::jobs::Job;
+use crate::lane::Job;
 use crate::lane::{store_closed, Inner, Lane};
 use crate::remote::{Host, HostFunction};
 

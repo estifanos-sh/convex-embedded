@@ -16,6 +16,7 @@ testkit = ["dep:hegeltest", "value/testkit", "storage/testkit"]
 
 [dependencies]
 base64 = { workspace = true }
+futures-channel = { workspace = true }
 futures-util = { workspace = true }
 remote = { workspace = true }
 serde_json = { workspace = true }

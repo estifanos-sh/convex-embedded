@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, VecDeque},
     future::Future,
     sync::{
-        atomic::{AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicU32, Ordering},
         mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
 };
@@ -11,11 +11,7 @@ use binding::{Failure, HostRequest, RemoteOptions, Resident, Tick};
 use futures_channel::oneshot;
 use remote::executor::block_on;
 use remote::AuthenticationToken;
-use remote::{
-    RemoteAuth, RemoteConfig, RemoteError, RemoteScope, RemoteStore, RemoteTick, StoreJob,
-    StoreJobs,
-};
-use storage::StorageError;
+use remote::{RemoteAuth, RemoteConfig, RemoteError, RemoteScope, RemoteTick};
 
 use crate::host::Job;
 
@@ -169,10 +165,7 @@ impl RemoteHost {
         let exit = events.clone();
         let resident = Resident::open(
             config,
-            MobileRemoteStore {
-                jobs,
-                job_count: Arc::new(AtomicUsize::new(0)),
-            },
+            binding::LaneStore::from(jobs),
             events.clone(),
             move |error| exit.actor_exit(error.to_string()),
         )?;
@@ -216,61 +209,13 @@ impl RemoteHost {
     }
 }
 
-struct MobileRemoteStore {
-    jobs: mpsc::Sender<Job>,
-    job_count: Arc<AtomicUsize>,
-}
-
-impl RemoteStore for MobileRemoteStore {
-    fn jobs(&self) -> StoreJobs {
-        StoreJobs {
-            count: self.job_count.load(Ordering::Relaxed),
-            ..StoreJobs::default()
-        }
-    }
-
-    fn run(&self, job: StoreJob) -> Result<(), StorageError> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.post(Box::new(move |store| {
-            (job.run)(store);
-            tx.send(()).ok();
-        }))?;
-        rx.recv().map_err(|_| storage_thread_terminated())
-    }
-
-    fn queue(&self, job: StoreJob) -> remote::RemoteStoreFuture<()> {
-        let (tx, rx) = oneshot::channel();
-        if let Err(error) = self.post(Box::new(move |store| {
-            (job.run)(store);
-            tx.send(()).ok();
-        })) {
-            return Box::pin(std::future::ready(Err(error)));
-        }
-        Box::pin(async move { rx.await.map_err(|_| storage_thread_terminated()) })
-    }
-}
-
-impl MobileRemoteStore {
-    fn post(&self, job: Job) -> Result<(), StorageError> {
-        self.jobs
-            .send(job)
-            .map_err(|_| storage_thread_terminated())?;
-        self.job_count.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-}
-
-fn storage_thread_terminated() -> StorageError {
-    StorageError::Unsatisfiable("storage thread terminated".to_owned())
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{atomic::AtomicUsize, mpsc, Arc, Barrier};
+    use std::sync::{mpsc, Arc, Barrier};
 
     use binding::{Failure, HostCall, Reader, Reply};
     use remote::AuthenticationToken;
@@ -279,7 +224,7 @@ mod tests {
 
     use remote::executor::block_on;
 
-    use super::{MobileRemoteStore, RemoteEvents};
+    use super::RemoteEvents;
     use crate::host::Job;
 
     /// The host call a queued request encodes.
@@ -337,10 +282,7 @@ mod tests {
                 job(&store);
             }
         });
-        let remote = MobileRemoteStore {
-            jobs,
-            job_count: Arc::new(AtomicUsize::new(0)),
-        };
+        let remote = binding::LaneStore::from(jobs);
         remote
             .run(StoreJob {
                 write: true,
@@ -394,10 +336,7 @@ mod tests {
                 job(&store);
             }
         });
-        let remote = MobileRemoteStore {
-            jobs,
-            job_count: Arc::new(AtomicUsize::new(0)),
-        };
+        let remote = binding::LaneStore::from(jobs);
         remote
             .run(StoreJob {
                 write: true,

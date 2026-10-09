@@ -14,8 +14,6 @@ use remote::{RemoteAuth, RemoteConfig, RemoteError, RemoteScope};
 
 use crate::lane::{store_closed, Inner, Lane};
 
-pub(crate) use crate::jobs::LaneStore;
-
 /// The host's one function: an encoded host call in, the promise of its encoded reply out.
 pub type HostFunction =
     ThreadsafeFunction<Uint8Array, Promise<Uint8Array>, Uint8Array, Status, false>;
@@ -206,7 +204,7 @@ impl Lane {
         let (config, host) = configured(inner, options)?;
         inner.remote = Some(Resident::open(
             config,
-            LaneStore::new(inner.jobs.clone()),
+            binding::LaneStore::from(inner.jobs.clone()),
             host,
             |_| {},
         )?);

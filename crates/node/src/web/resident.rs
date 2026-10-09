@@ -12,9 +12,17 @@ use remote::{
 };
 use storage::EmbeddedStore;
 
-use crate::jobs::LaneStore;
 use crate::web::host::Port;
 use binding::{Transport, Uploader};
+
+/// The lane of a store the owner worker alone can reach: each job is queued for it.
+fn lane(store: Arc<EmbeddedStore>) -> binding::LaneStore {
+    binding::LaneStore::new(move |job| {
+        let store = Arc::clone(&store);
+        crate::web::host::Queue::job(Box::new(move || job(&store)));
+        Ok(())
+    })
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -53,7 +61,7 @@ impl Resident {
         let (ingress, signals) = HostIngress::new();
         let driver = RemoteDriver::open(
             config,
-            LaneStore::new(Arc::clone(store)),
+            lane(Arc::clone(store)),
             Transport::new(Port, signals),
             remote::SystemClock::default(),
             Uploader::new(Port),

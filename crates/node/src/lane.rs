@@ -16,7 +16,7 @@ use binding::Resident;
 
 use crate::remote::Host;
 
-pub(crate) use crate::jobs::Job;
+pub(crate) type Job = storage::StoreJob;
 
 pub(crate) struct Inner {
     /// Shared so a sync call (clock-only, no I/O) can answer on the JS thread. No database call

@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod call;
+mod lane;
 mod remote;
 #[cfg(not(target_arch = "wasm32"))]
 mod resident;
@@ -21,6 +22,7 @@ mod transport;
 use std::future::Future;
 
 pub use call::*;
+pub use lane::LaneStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub use resident::Resident;
 #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
