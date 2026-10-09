@@ -1,6 +1,6 @@
 //! Adopting a hosted push verdict: validation of the settlement against the queued envelope, and the local write it becomes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use storage::{AuthoritativeRow, EmbeddedStore};
@@ -344,6 +344,10 @@ pub fn authoritative_projections(
     committed_at: Option<f64>,
 ) -> RemoteResult<Vec<AuthoritativeRow>> {
     let mut projections = Vec::with_capacity(response.authoritative.len());
+    if response.authoritative.is_empty() {
+        return Ok(projections);
+    }
+    let rows = Rows::new(store, queued, response)?;
     for change in &response.authoritative {
         let (table, server_id, fields, plain_hash) = match change {
             crate::push::AuthoritativeChange::Put {
@@ -358,8 +362,7 @@ pub fn authoritative_projections(
                 plain_hash,
             } => (table, row_id, None, plain_hash),
         };
-        let Some(local_id) = local_id_for_authoritative(store, queued, response, table, server_id)?
-        else {
+        let Some(local_id) = rows.local_id(store, queued, table, server_id)? else {
             continue;
         };
         let row = fields
@@ -393,81 +396,83 @@ pub fn authoritative_projections(
     Ok(projections)
 }
 
-/// The local row an authoritative row replaces: one the push inserted or wrote, or one the device
-/// holds under the hosted id; `None` when the device holds no row of it.
-pub fn local_id_for_authoritative(
-    store: &EmbeddedStore,
-    queued: &PushEnvelope,
-    response: &crate::push::PushResponse,
-    table: &str,
-    server_id: &str,
-) -> RemoteResult<Option<String>> {
-    if let Some(local_id) = authoritative_insert_local_id(queued, response, table, server_id)? {
-        return Ok(Some(local_id));
-    }
-    if let Some(local_id) = after_image_local_id(store, queued, table, server_id)? {
-        return Ok(Some(local_id));
-    }
-    let Some(local_id) = store.id().local().read(table, server_id)? else {
-        return Ok(None);
-    };
-    Ok(store
-        .remote()
-        .doc()
-        .read(table, &local_id)?
-        .map(|_| local_id))
+/// The rows a push names by hosted id, looked up once for every authoritative row it answers:
+/// each insert the run made, by the device ordinal it took, and each row the push wrote or edited
+/// a field of, by the local row it holds.
+struct Rows<'a> {
+    inserted: BTreeMap<(&'a str, &'a str), usize>,
+    written: BTreeMap<String, (&'a str, &'a str)>,
 }
 
-fn authoritative_insert_local_id(
-    queued: &PushEnvelope,
-    response: &crate::push::PushResponse,
-    table: &str,
-    server_id: &str,
-) -> RemoteResult<Option<String>> {
-    let Some(insert) = response
-        .inserts
-        .iter()
-        .find(|insert| insert.table == table && insert.id == server_id)
-    else {
-        return Ok(None);
-    };
-    queued
-        .id_allocations
-        .get(insert.ordinal)
-        .cloned()
-        .map(Some)
-        .ok_or_else(|| {
-            RemoteError::protocol("authoritative insert has no matching local allocation")
-        })
-}
-
-/// The local row a push wrote, or edited a field of, by its hosted id.
-fn after_image_local_id(
-    store: &EmbeddedStore,
-    envelope: &PushEnvelope,
-    table: &str,
-    server_id: &str,
-) -> RemoteResult<Option<String>> {
-    let written = envelope
-        .after_images
-        .iter()
-        .map(|candidate| (&candidate.table, &candidate.row_id))
-        .chain(
-            envelope
-                .merge
-                .iter()
-                .map(|effect| (&effect.table, &effect.row_id)),
-        );
-    for (candidate_table, row_id) in written {
-        if candidate_table == table && hosted_id_of(store, row_id)?.as_deref() == Some(server_id) {
-            return Ok(Some(row_id.clone()));
+impl<'a> Rows<'a> {
+    fn new(
+        store: &EmbeddedStore,
+        queued: &'a PushEnvelope,
+        response: &'a crate::push::PushResponse,
+    ) -> RemoteResult<Self> {
+        let inserted = response
+            .inserts
+            .iter()
+            .map(|insert| ((insert.table.as_str(), insert.id.as_str()), insert.ordinal))
+            .collect();
+        let mut written = BTreeMap::new();
+        let rows = queued
+            .after_images
+            .iter()
+            .map(|candidate| (&candidate.table, &candidate.row_id))
+            .chain(
+                queued
+                    .merge
+                    .iter()
+                    .map(|effect| (&effect.table, &effect.row_id)),
+            );
+        for (table, row_id) in rows {
+            if let Some(hosted) = hosted_id_of(store, row_id)? {
+                written
+                    .entry(hosted)
+                    .or_insert((table.as_str(), row_id.as_str()));
+            }
         }
+        Ok(Self { inserted, written })
     }
-    Ok(None)
+
+    /// The local row an authoritative row replaces: one the push inserted or wrote, or one the
+    /// device holds under the hosted id; `None` when the device holds no row of it.
+    fn local_id(
+        &self,
+        store: &EmbeddedStore,
+        queued: &PushEnvelope,
+        table: &str,
+        server_id: &str,
+    ) -> RemoteResult<Option<String>> {
+        if let Some(ordinal) = self.inserted.get(&(table, server_id)) {
+            return queued
+                .id_allocations
+                .get(*ordinal)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| {
+                    RemoteError::protocol("authoritative insert has no matching local allocation")
+                });
+        }
+        if let Some((_, row_id)) = self
+            .written
+            .get(server_id)
+            .filter(|(written, _)| *written == table)
+        {
+            return Ok(Some((*row_id).to_owned()));
+        }
+        let Some(local_id) = store.id().local().read(table, server_id)? else {
+            return Ok(None);
+        };
+        Ok(store
+            .remote()
+            .doc()
+            .read(table, &local_id)?
+            .map(|_| local_id))
+    }
 }
 
-/// The merge writes an applied settlement acknowledges, each checked against the envelope that
-/// was sent and the one that is queued.
 /// The groups an applied settlement admitted, and the effect id of each it did not. The run wins,
 /// so the acknowledgements are the envelope's effects in order with those the run did not take
 /// left out: each left out is a group the deployment never admitted, which the device keeps
@@ -620,8 +625,9 @@ fn validate_insert_settlement(
             "queued push insert declarations do not match its local ID allocations",
         ));
     }
-    for (ordinal, allocation) in envelope.id_allocations.iter().enumerate() {
-        if allocation.is_empty() || envelope.id_allocations[..ordinal].contains(allocation) {
+    let mut allocated = BTreeSet::new();
+    for allocation in &envelope.id_allocations {
+        if allocation.is_empty() || !allocated.insert(allocation) {
             return Err(RemoteError::protocol(
                 "queued push contains an empty or duplicate local ID allocation",
             ));
@@ -645,7 +651,8 @@ fn validate_insert_settlement(
     let mut mappings = Vec::with_capacity(response.inserts.len());
     let mut taken = vec![false; envelope.inserts.len()];
     let mut previous = None;
-    for (index, settled) in response.inserts.iter().enumerate() {
+    let mut hosted = BTreeSet::new();
+    for settled in &response.inserts {
         let declared = envelope.inserts.get(settled.ordinal);
         if previous.is_some_and(|previous| settled.ordinal <= previous)
             || declared.is_none_or(|declared| declared.table != settled.table)
@@ -655,10 +662,7 @@ fn validate_insert_settlement(
                 "applied push inserts must name declared ordinals in ascending order",
             ));
         }
-        if response.inserts[..index]
-            .iter()
-            .any(|prior| prior.table == settled.table && prior.id == settled.id)
-        {
+        if !hosted.insert((&settled.table, &settled.id)) {
             return Err(RemoteError::protocol(
                 "applied push contains a duplicate hosted insert ID",
             ));
@@ -695,8 +699,9 @@ fn validate_schedule_settlement(
             "queued push schedule declarations do not match its local schedule IDs",
         ));
     }
-    for (ordinal, local) in envelope.local_schedule_ids.iter().enumerate() {
-        if envelope.local_schedule_ids[..ordinal].contains(local) {
+    let mut scheduled = BTreeSet::new();
+    for local in &envelope.local_schedule_ids {
+        if !scheduled.insert(local) {
             return Err(RemoteError::protocol(
                 "queued push contains a duplicate local schedule ID",
             ));
@@ -712,12 +717,9 @@ fn validate_schedule_settlement(
         |settled| settled.ordinal,
     )?;
     let mut mappings = Vec::with_capacity(settled.len());
+    let mut hosted = BTreeSet::new();
     for (ordinal, settled) in settled.iter().enumerate() {
-        if settled.id.is_empty()
-            || response.schedules[..ordinal]
-                .iter()
-                .any(|prior| prior.id == settled.id)
-        {
+        if settled.id.is_empty() || !hosted.insert(&settled.id) {
             return Err(RemoteError::protocol(
                 "applied push contains an empty or duplicate hosted schedule ID",
             ));
@@ -743,12 +745,9 @@ fn validate_upload_settlement(
         |reference| (reference.mutation_id.as_str(), reference.ordinal),
         |settled| settled.ordinal,
     )?;
-    for (ordinal, settled) in settled.iter().enumerate() {
-        if settled.url.is_empty()
-            || response.uploads[..ordinal]
-                .iter()
-                .any(|prior| prior.url == settled.url)
-        {
+    let mut urls = BTreeSet::new();
+    for settled in settled {
+        if settled.url.is_empty() || !urls.insert(&settled.url) {
             return Err(RemoteError::protocol(
                 "applied push contains an empty or duplicate hosted upload URL",
             ));

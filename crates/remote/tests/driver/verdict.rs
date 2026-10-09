@@ -97,17 +97,6 @@ fn an_authoritative_row_the_device_holds_none_of_is_left_to_row_sync() {
         }],
     };
     assert_eq!(
-        remote::driver::verdict::local_id_for_authoritative(
-            &driver.db(),
-            &queued,
-            &response,
-            "issues",
-            "j575pnjjhzf95ze91djp5v26b188xreb",
-        )
-        .unwrap(),
-        None
-    );
-    assert_eq!(
         remote::driver::verdict::authoritative_projections(
             &driver.db(),
             &queued,
