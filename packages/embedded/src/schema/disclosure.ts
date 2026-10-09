@@ -25,9 +25,10 @@ export class Disclosure {
   }
 
   /**
-   * Runs `pass` until a run misses no field, each with the fields the last one read, the first
-   * with `built`. A pass that throws after a miss threw on a field that was never built, so only a
-   * run that missed nothing answers with its own outcome.
+   * Runs `pass` until a run misses no field and read nothing the store moved under it, each
+   * with the fields the last one read, the first with `built`. A pass that throws after a miss
+   * threw on a field that was never built or a read that was never whole, so only a run that
+   * missed nothing answers with its own outcome.
    */
   static async run(
     pass: (disclosure: Disclosure) => Promise<unknown>,
@@ -91,6 +92,11 @@ export class Disclosure {
     });
     this.#rows.set(watched, { target: document, table, declared });
     return watched;
+  }
+
+  /** A read the store moved under after the handler took some of it: the run goes again. */
+  stale(): void {
+    this.#missed = true;
   }
 
   #mark(table: string, field: string): void {

@@ -312,6 +312,8 @@ export interface SearchRanked {
   scores: readonly number[];
   times: readonly number[];
   capped: boolean;
+  /** The store's version the ranking read; a later read of its rows names it. */
+  version: number;
   /** The stored rows of the first `rows` ranked ids in rank order, leaving out staged ones. */
   page: DocPage;
 }
@@ -338,6 +340,19 @@ export interface DocSurface {
   count: { read(spec: CountSpec): Promise<number | null> };
   search: {
     read(spec: SearchSpec, rows: number, merge?: readonly string[]): Promise<SearchRanked>;
+    /**
+     * The stored rows of `table` that `ids` names with their creation `times`, in that order,
+     * read at the state the ranking under `version` read; `undefined` once a commit moved it.
+     */
+    rows: {
+      read(
+        table: string,
+        ids: readonly string[],
+        times: readonly number[],
+        version: number,
+        merge?: readonly string[],
+      ): Promise<DocPage | undefined>;
+    };
   };
   base: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }

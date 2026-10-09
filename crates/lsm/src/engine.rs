@@ -154,6 +154,8 @@ pub(crate) struct State {
     jobs: Vec<Job>,
     /// The id the next segment written takes.
     next: u64,
+    /// Commits attempted since open: while it holds, every read answers the same state.
+    commits: u64,
 }
 
 impl Engine {
@@ -228,6 +230,7 @@ impl Engine {
                 stepping: false,
                 jobs: Vec::new(),
                 next,
+                commits: 0,
             }),
             io,
         })
@@ -268,6 +271,12 @@ impl Engine {
             return Err(Error::Ended);
         }
         Ok(state)
+    }
+
+    /// The engine's version: it moves with every commit and nothing else, so two reads under one
+    /// version read one state. Folds and merges move no value and leave it.
+    pub fn version(&self) -> Result<u64, Error> {
+        Ok(self.state()?.commits)
     }
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
@@ -519,6 +528,8 @@ impl Engine {
         if state.phase != Phase::Open {
             return Err(Error::Closing);
         }
+        // Counted before the append: a failed one may have moved the memtable.
+        state.commits += 1;
         let State { log, memtable, .. } = &mut *state;
         let before = log.size();
         if let Err(error) = log.append(batch.ops, memtable, durable) {

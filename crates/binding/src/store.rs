@@ -903,8 +903,31 @@ impl Handler for EmbeddedStore {
             scores: read.scores,
             times: read.times,
             capped: read.capped,
+            version: read.version,
             page: read.page.try_into()?,
         })
+    }
+
+    fn doc_search_rows_read(
+        &self,
+        table: String,
+        ids: Vec<String>,
+        times: Vec<f64>,
+        version: i64,
+        merge: Option<Vec<String>>,
+    ) -> Result<Option<Page>, Failure> {
+        if ids.len() != times.len() {
+            return Err(StorageError::Unsatisfiable(
+                "a search's rows name each id with its creation time".to_owned(),
+            )
+            .into());
+        }
+        let rows = ids.into_iter().zip(times).collect::<Vec<_>>();
+        self.doc()
+            .search()
+            .rows(&table, &rows, version, merge.as_deref())?
+            .map(Page::try_from)
+            .transpose()
     }
 
     fn doc_read_batch(&self, requests: Vec<DocReadRequest>) -> Result<Vec<DocReadAnswer>, Failure> {

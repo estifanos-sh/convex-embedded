@@ -1,9 +1,11 @@
 //! The frames the encoder writes for a fixed set of histories, one line per field, each frame in
 //! authored order as hex separated by spaces. Every operation kind, every root and nested container
 //! kind, every canonical value kind and every witness form (no base, a group base, actors past
-//! either) is authored through [`Author`] as the device authors it. `tool contract` digests this
-//! output into the wire identity, so an encoder that writes other bytes rotates it even when no
-//! signature moves.
+//! either) is authored through [`Author`] as the device authors it, and every varint the frame
+//! carries (string and bytes lengths, array and object counts, scalar runs and their lengths,
+//! witness changes and their counters) at the one-, two- and three-byte boundaries. `tool
+//! contract` digests this output into the wire identity, so an encoder that writes other bytes
+//! rotates it even when no signature moves.
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -33,12 +35,16 @@ struct Writer {
     learned: usize,
 }
 
-/// One field authored by three writers, each learning the others' groups only when told to.
+/// One field authored by its writers, each learning the others' groups only when told to.
 struct Field {
     root: ContainerKind,
+    actors: Vec<[u8; 16]>,
     writers: Vec<Writer>,
     groups: Vec<merge::protocol::Group>,
     frames: Vec<Vec<u8>>,
+    /// Whether the groups authored now are left out of the field's line: a chain that only
+    /// carries a counter to a varint boundary.
+    quiet: bool,
 }
 
 fn failure(error: impl std::fmt::Debug) -> Failure {
@@ -119,9 +125,24 @@ const fn affinity(start: MarkBoundaryAffinity, end: MarkBoundaryAffinity) -> Tex
 
 impl Field {
     fn new(root: ContainerKind) -> Self {
+        Self::with(root, ACTORS.to_vec())
+    }
+
+    /// A field of `count` writers beside the first of [`ACTORS`].
+    fn many(root: ContainerKind, count: u16) -> Self {
+        let mut actors = vec![ACTORS[0]];
+        for at in 1..count {
+            let mut actor = [0x11; 16];
+            actor[14..].copy_from_slice(&at.to_be_bytes());
+            actors.push(actor);
+        }
+        Self::with(root, actors)
+    }
+
+    fn with(root: ContainerKind, actors: Vec<[u8; 16]>) -> Self {
         Self {
             root,
-            writers: ACTORS
+            writers: actors
                 .iter()
                 .map(|_| Writer {
                     engine: Engine::new(root).scoped(LINEAGE),
@@ -130,8 +151,10 @@ impl Field {
                     learned: 0,
                 })
                 .collect(),
+            actors,
             groups: Vec::new(),
             frames: Vec::new(),
+            quiet: false,
         }
     }
 
@@ -157,11 +180,11 @@ impl Field {
         let writer = &self.writers[who];
         let mut author = Author::new(
             GroupHeader {
-                actor: ACTORS[who],
+                actor: self.actors[who],
                 counter: writer.counter,
                 context_root: writer.engine.context_root(),
                 lineage: writer.engine.lineage(),
-                witness: writer.engine.context_witness(&ACTORS[who]),
+                witness: writer.engine.context_witness(&self.actors[who]),
             },
             self.root,
             Arc::new(writer.history.clone()),
@@ -170,7 +193,9 @@ impl Field {
         let made = edit(&mut author).map_err(failure)?;
         let frame = author.finish().map_err(failure)?.frame().to_vec();
         self.groups.push(decode_group(&frame).map_err(failure)?);
-        self.frames.push(frame);
+        if !self.quiet {
+            self.frames.push(frame);
+        }
         self.writers[who].counter += 1;
         self.learn(who);
         Ok(made)
@@ -399,9 +424,156 @@ fn tree() -> Result<Field, Failure> {
     Ok(field)
 }
 
+/// The lengths at each varint width's edges: one byte through 127, two from 128, three from
+/// 16,384, and four past 2,097,151.
+const LENGTHS: [usize; 4] = [127, 128, 16_384, 1 << 21];
+
+/// Strings and bytes of every boundary length, and arrays and objects of each boundary count up
+/// to the most a frame holds (8,192 items, 1,024 entries).
+fn lengths() -> Result<Field, Failure> {
+    let mut field = Field::new(ContainerKind::Cell);
+    for length in LENGTHS {
+        field.author(0, |author| {
+            author.cell_assign(ROOT, string(&"a".repeat(length)))
+        })?;
+        let bytes = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(vec![0x5a; length])
+        };
+        field.author(0, |author| {
+            author.cell_assign(ROOT, CanonicalValue::Bytes { base64: bytes })
+        })?;
+    }
+    for count in [127, 128, 8_192] {
+        field.author(0, |author| {
+            author.cell_assign(
+                ROOT,
+                CanonicalValue::Array {
+                    items: vec![CanonicalValue::Null; count],
+                },
+            )
+        })?;
+    }
+    for count in [127, 128, 1_024] {
+        field.author(0, |author| {
+            author.cell_assign(
+                ROOT,
+                CanonicalValue::Object {
+                    entries: (0..count)
+                        .map(|at| ObjectEntry {
+                            key: format!("k{at:05}"),
+                            value: CanonicalValue::Null,
+                        })
+                        .collect(),
+                },
+            )
+        })?;
+    }
+    Ok(field)
+}
+
+/// Map keys of every boundary length.
+fn keys() -> Result<Field, Failure> {
+    let mut field = Field::new(ContainerKind::Map);
+    field.author(0, |author| {
+        for length in &LENGTHS[..3] {
+            author.map_assign(ROOT, "k".repeat(*length), CanonicalValue::Null)?;
+        }
+        Ok(())
+    })?;
+    Ok(field)
+}
+
+/// Inserts as long as one insert may be, and retractions and a mark whose scalar runs, and the
+/// runs' lengths, cross each boundary up to the 65,536 scalars one operation covers. A run is one
+/// insertion's, so a retraction spans that many one-scalar inserts to name that many runs.
+fn runs() -> Result<Field, Failure> {
+    const SCALARS: usize = 1 << 16;
+    const COMMANDS: usize = 256;
+    let mut field = Field::new(ContainerKind::Text);
+    let held = field.author(0, |author| {
+        let start = at(author, ROOT, None, 0, PositionAffinity::Left)?;
+        Ok(author
+            .text_insert_at(ROOT, &start, "a".repeat(SCALARS))?
+            .scalars)
+    })?;
+    let marked = field.author(0, |author| {
+        let start = at(author, ROOT, None, 0, PositionAffinity::Left)?;
+        Ok(author
+            .text_insert_at(ROOT, &start, "b".repeat(SCALARS))?
+            .scalars)
+    })?;
+    for range in [0..127, 127..255, 256..16_640] {
+        field.author(0, |author| author.text_retract(ROOT, &held[range]))?;
+    }
+    field.author(0, |author| {
+        author.text_mark_assign(
+            ROOT,
+            &marked,
+            "k".repeat(128),
+            CanonicalValue::Boolean { value: true },
+            affinity(MarkBoundaryAffinity::Fixed, MarkBoundaryAffinity::Fixed),
+        )
+    })?;
+    let counts = [127, 128, 16_384];
+    let mut singles = Vec::new();
+    while singles.len() < counts.iter().sum() {
+        singles.extend(field.author(0, |author| {
+            let mut made = Vec::with_capacity(COMMANDS);
+            for _ in 0..COMMANDS {
+                let start = at(author, ROOT, None, 0, PositionAffinity::Left)?;
+                made.extend(author.text_insert_at(ROOT, &start, "c")?.scalars);
+            }
+            Ok(made)
+        })?);
+    }
+    // Each insert lands before the last, so document order is the reverse of authored order.
+    singles.reverse();
+    let mut from = 0;
+    for count in counts {
+        field.author(0, |author| {
+            author.text_retract(ROOT, &singles[from..from + count])
+        })?;
+        from += count;
+    }
+    Ok(field)
+}
+
+/// Witnesses naming 127 and then 128 actors past their base.
+fn witnesses() -> Result<Field, Failure> {
+    let mut field = Field::many(ContainerKind::Count, 1 + 127 + 128);
+    field.author(0, |author| author.count_add(ROOT, "1"))?;
+    for round in [1..128, 128..256] {
+        for who in round {
+            field.author(who, |author| author.count_add(ROOT, "1"))?;
+        }
+        field.learn(0);
+        field.author(0, |author| author.count_add(ROOT, "1"))?;
+    }
+    Ok(field)
+}
+
+/// A witness naming an actor through each boundary counter, past a chain of that actor's groups
+/// the line leaves out.
+fn counters() -> Result<Field, Failure> {
+    let mut field = Field::new(ContainerKind::Count);
+    field.author(0, |author| author.count_add(ROOT, "1"))?;
+    for through in [127_u64, 128, 16_383, 16_384] {
+        field.quiet = true;
+        while field.writers[1].counter < through {
+            field.author(1, |author| author.count_add(ROOT, "1"))?;
+        }
+        field.quiet = false;
+        field.author(1, |author| author.count_add(ROOT, "1"))?;
+        field.learn(0);
+        field.author(0, |author| author.count_add(ROOT, "1"))?;
+    }
+    Ok(field)
+}
+
 fn frames() -> Result<String, Failure> {
     let mut out = String::new();
-    let fields: [(&str, Sample); 7] = [
+    let fields: [(&str, Sample); 12] = [
         ("nested", nested),
         ("cell", cell),
         ("count", count),
@@ -409,6 +581,11 @@ fn frames() -> Result<String, Failure> {
         ("sequence", sequence),
         ("text", text),
         ("tree", tree),
+        ("lengths", lengths),
+        ("keys", keys),
+        ("runs", runs),
+        ("witnesses", witnesses),
+        ("counters", counters),
     ];
     for (name, author) in fields {
         let field = author().map_err(|error| format!("{name}: {error}"))?;

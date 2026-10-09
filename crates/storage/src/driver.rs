@@ -125,6 +125,12 @@ impl Driver {
         })
     }
 
+    /// The engine's version, which every commit moves: two reads under one read one state.
+    pub(crate) fn version(&self) -> Result<u64, StorageError> {
+        self.live()?;
+        self.engine.version().map_err(|error| self.failed(error))
+    }
+
     pub(crate) fn generation(&self) -> i64 {
         self.generation.load(Ordering::Acquire)
     }

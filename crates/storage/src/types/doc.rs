@@ -291,6 +291,9 @@ pub struct DeleteIn {
     pub id: String,
 }
 
+/// The tables a file's reads watch, as the TypeScript runtime's `STORAGE_TABLES` names them.
+const STORAGE_TABLES: [&str; 3] = ["_storage", "_pending_uploads", "_id_mappings"];
+
 /// A batch of `doc_writes` and deletes applied in one transaction. Mirrors the TS `WriteBatch`.
 #[derive(Debug, Clone, Default)]
 pub struct WriteBatch {
@@ -315,12 +318,18 @@ pub struct WriteBatch {
 }
 
 impl WriteBatch {
-    /// The tables this batch touches, each once, in first-touch order.
+    /// The tables this batch touches, each once, in first-touch order; a file delete touches
+    /// every table a file read watches.
     pub(crate) fn tables(&self) -> Vec<String> {
-        if self.deletes.is_empty() && self.doc_writes.len() == 1 {
+        let files: &[&str] = if self.file_deletes.is_empty() {
+            &[]
+        } else {
+            &STORAGE_TABLES
+        };
+        if files.is_empty() && self.deletes.is_empty() && self.doc_writes.len() == 1 {
             return vec![self.doc_writes[0].table.clone()];
         }
-        if self.doc_writes.is_empty() && self.deletes.len() == 1 {
+        if files.is_empty() && self.doc_writes.is_empty() && self.deletes.len() == 1 {
             return vec![self.deletes[0].table.clone()];
         }
         let mut seen = FxHashSet::default();
@@ -328,11 +337,12 @@ impl WriteBatch {
         for table in self
             .doc_writes
             .iter()
-            .map(|doc_write| &doc_write.table)
-            .chain(self.deletes.iter().map(|delete| &delete.table))
+            .map(|doc_write| doc_write.table.as_str())
+            .chain(self.deletes.iter().map(|delete| delete.table.as_str()))
+            .chain(files.iter().copied())
         {
-            if seen.insert(table.as_str()) {
-                tables.push(table.clone());
+            if seen.insert(table) {
+                tables.push(table.to_owned());
             }
         }
         tables
@@ -676,6 +686,8 @@ pub struct SearchRanked {
     pub times: Vec<f64>,
     /// Whether rows past the ranked cap match too.
     pub capped: bool,
+    /// The store's version the ranking read, which a later read of its rows names.
+    pub version: i64,
     /// The stored rows of the first ranked ids the caller asked for, in rank order, leaving out
     /// the rows the mutation staged.
     pub page: Page,

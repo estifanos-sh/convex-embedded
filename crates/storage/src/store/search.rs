@@ -119,8 +119,30 @@ impl Txn<'_> {
             scores,
             times,
             capped,
+            version: self.version()?,
             page,
         })
+    }
+
+    /// The stored rows of `table` that `rows` names, read at the state a ranking under `version`
+    /// read, or `None` once a commit has moved the store past it.
+    #[inline(never)]
+    pub(super) fn search_rows(
+        &self,
+        table: &str,
+        rows: &[(String, f64)],
+        version: i64,
+        merge: Option<&[String]>,
+    ) -> Result<Option<Page>, StorageError> {
+        if self.version()? != version {
+            return Ok(None);
+        }
+        let runtime = self.store().runtime(table)?;
+        self.rows_read(&runtime, rows, merge).map(Some)
+    }
+
+    fn version(&self) -> Result<i64, StorageError> {
+        Ok(i64::try_from(self.driver.version()?).unwrap_or(i64::MAX))
     }
 
     /// The stored rows `rows` names by id and creation time, in that order, with the merge fields

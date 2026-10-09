@@ -176,7 +176,14 @@ export const BINDING_DECLARATION = {
     },
     Row: { fields: { shape: "str[]", row: "bytes" } },
     SearchRanked: {
-      fields: { ids: "str[]", scores: "f64[]", times: "f64[]", capped: "bool", page: "Page" },
+      fields: {
+        ids: "str[]",
+        scores: "f64[]",
+        times: "f64[]",
+        capped: "bool",
+        version: "i64",
+        page: "Page",
+      },
     },
     DocReadRequest: {
       tag: "kind",
@@ -498,6 +505,10 @@ export const BINDING_DECLARATION = {
     "doc.searchRead": {
       args: { spec: "SearchSpec", rows: "u32", merge: "str[]?" },
       returns: "SearchRanked",
+    },
+    "doc.searchRowsRead": {
+      args: { table: "str", ids: "str[]", times: "f64[]", version: "i64", merge: "str[]?" },
+      returns: "Page?",
     },
     "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },

@@ -699,12 +699,15 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
   /**
    * A search's rows in relevance order past `after`, with the mutation's staged rows of the table
-   * laid over the store's. The ranking and the rows it answers are one store read, as every read
-   * of a Convex query is at one timestamp: a read that ranked more rows than it read and still
-   * wants more (its filters dropped some, or a page runs to a pinned end) ranks and reads again
-   * with twice the rows, so the answer is always one read's. A read from the start (`capped`)
-   * that asks past the 1024th ranked result fails, as Convex's does; a page past a cursor ends at
-   * the last of them.
+   * laid over the store's. Every answer is one store state's, as every read of a Convex query is
+   * at one timestamp: the ranking reads the bodies of its leading rows, and each later chunk of
+   * twice as many reads its bodies at the state the ranking read, so a handler that stops early
+   * reads no body past it. A chunk the store moved under ranks again with every body up to it,
+   * and carries on only when the rows already taken stand as they were; otherwise a run that has
+   * handed none to its handler starts over on the new ranking, and one that has asks its
+   * disclosure to run again, answering nothing. A run that cannot go again (a mutation's) hands
+   * nothing on until its answer is whole. A read from the start (`capped`) that asks past the
+   * 1024th ranked result fails, as Convex's does; a page past a cursor ends at the last of them.
    *
    * @param enough Whether the rows kept so far answer the caller, beside the query's limit.
    */
@@ -729,6 +732,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const deleted = overlay === undefined ? [] : [...overlay.deleted];
     const watch = this.watcher();
     const merge = watch ? this.disclosure?.fields(this.def.name) : undefined;
+    const again = this.disclosure;
     const limit = this.limitCount;
     const spec = {
       table: this.def.name,
@@ -747,36 +751,86 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
             },
           }),
     };
-    for (
-      let rows = Math.min(limitHint ?? SEARCH_RESULTS, limit ?? Infinity, SEARCH_RESULTS);
-      ;
-      rows = Math.min(rows * 2, SEARCH_RESULTS)
-    ) {
-      const ranked = await reader.read(spec, rows, merge);
-      const bodies = new Map(ranked.page.docs.map((doc) => [doc._id, doc]));
+    let rows = Math.min(
+      limitHint ?? (again === undefined ? SEARCH_RESULTS : 1),
+      limit ?? Infinity,
+      SEARCH_RESULTS,
+    );
+    let ranked = await reader.read(spec, rows, merge);
+    let bodies = new Map(ranked.page.docs.map((doc) => [doc._id, doc]));
+    /** The rows taken so far, as the store held them, in rank order. */
+    const taken: StoredDoc[] = [];
+    const kept: StoredDoc[] = [];
+    let out: StoredDoc[] = [];
+    let handed = false;
+    for (;;) {
       const read = Math.min(rows, ranked.ids.length);
-      const out: StoredDoc[] = [];
       let answered = false;
-      for (let at = 0; at < read && !answered; at++) {
+      while (taken.length < read && !answered) {
+        const at = taken.length;
         const id = ranked.ids[at] ?? "";
         const stored = staging.get(id) ?? bodies.get(id);
         if (stored === undefined)
           throw new EmbeddedInvariantError(`the search ranked ${id} without reading its row`);
+        taken.push(stored);
         this.tracker?.doc?.(this.def.name, stored._id);
         const doc = watch ? watch(stored) : stored;
         this.scores.set(doc._id, ranked.scores[at] ?? 0);
         if (!this.predicates.every((predicate) => predicate(doc))) continue;
+        kept.push(doc);
         out.push(doc);
-        answered = (limit !== undefined && out.length >= limit) || enough?.(out) === true;
+        answered = (limit !== undefined && kept.length >= limit) || enough?.(kept) === true;
       }
-      if (!answered && read < ranked.ids.length) continue;
-      if (!answered && capped && ranked.capped) {
-        throw new EmbeddedInvalidArgumentError(
-          `Search query scanned too many documents (fetched ${SEARCH_RESULTS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.`,
+      if (answered || read >= ranked.ids.length) {
+        if (!answered && capped && ranked.capped) {
+          throw new EmbeddedInvalidArgumentError(
+            `Search query scanned too many documents (fetched ${SEARCH_RESULTS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.`,
+          );
+        }
+        if (out.length) yield out;
+        return;
+      }
+      if (again !== undefined && out.length) {
+        handed = true;
+        yield out;
+        out = [];
+      }
+      rows = Math.min(rows * 2, SEARCH_RESULTS);
+      const ids: string[] = [];
+      const times: number[] = [];
+      for (let at = read; at < Math.min(rows, ranked.ids.length); at++) {
+        const id = ranked.ids[at] ?? "";
+        if (staging.has(id)) continue;
+        ids.push(id);
+        times.push(ranked.times[at] ?? 0);
+      }
+      const page = await reader.rows.read(this.def.name, ids, times, ranked.version, merge);
+      if (page !== undefined) {
+        for (const doc of page.docs) bodies.set(doc._id, doc);
+        continue;
+      }
+      const moved = await reader.read(spec, rows, merge);
+      const held = new Map(moved.page.docs.map((doc) => [doc._id, doc]));
+      const stands = taken.every((doc, at) => {
+        const id = moved.ids[at];
+        const now = id === undefined ? undefined : (staging.get(id) ?? held.get(id));
+        return (
+          id === ranked.ids[at] &&
+          moved.scores[at] === ranked.scores[at] &&
+          now !== undefined &&
+          Value.equal(now, doc)
         );
+      });
+      ranked = moved;
+      bodies = held;
+      if (stands) continue;
+      if (handed) {
+        again?.stale();
+        return;
       }
-      if (out.length) yield out;
-      return;
+      taken.length = 0;
+      kept.length = 0;
+      out = [];
     }
   }
 

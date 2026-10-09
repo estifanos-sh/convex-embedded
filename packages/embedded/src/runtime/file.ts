@@ -145,7 +145,6 @@ export class FileWriter extends FileReader {
     const gone = (): void => {
       const url = this.core.objects.get(local);
       if (url !== undefined) this.revoke(local, url);
-      this.core.trace.change("local", STORAGE_TABLES, { deletes: 2 });
     };
     if (this.effects) {
       this.effects.delete(local);
@@ -153,6 +152,7 @@ export class FileWriter extends FileReader {
     } else {
       await this.service.file.delete(local);
       gone();
+      this.core.trace.change("local", STORAGE_TABLES, { deletes: 2 });
     }
   }
 

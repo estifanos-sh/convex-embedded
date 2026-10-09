@@ -19,7 +19,8 @@ import { Pointer } from "../lib/pointer";
 import { validatorIdReferences } from "../schema/id";
 import type { Core } from "./core";
 import type { Queries } from "./execute";
-import { FileWriter } from "./file";
+import { Change } from "./change";
+import { FileWriter, STORAGE_TABLES } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { afterImages, ReadSet } from "./push-envelope";
 import { embeddedComponentReference, Registry, type RuntimeScope } from "./registry";
@@ -444,7 +445,10 @@ export class Mutations {
                 };
       if (effects.schedules.length > 0) batchInfo.batch.schedules = effects.schedules;
       if (effects.cancels.length > 0) batchInfo.batch.cancels = effects.cancels;
-      if (effects.deletes.size > 0) batchInfo.batch.fileDeletes = [...effects.deletes];
+      if (effects.deletes.size > 0) {
+        batchInfo.batch.fileDeletes = [...effects.deletes];
+        batchInfo.change?.add(Change.wholesale(STORAGE_TABLES));
+      }
       if (options.job !== undefined)
         batchInfo.batch.completes = { jobId: options.job, nowMs: core.now() };
       const commit = await core.trace.commit(

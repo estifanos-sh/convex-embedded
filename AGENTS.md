@@ -570,10 +570,17 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   table is unchanged, and a write between pages moves the statistics every score reads.
 - Consistency: postings are written in the commit that writes the row, merged by the engine's own
   compaction, and never rebuilt on open. A mutation's search reads its own staged writes as a query
-  run after it commits would, as Convex's `TransactionTextSnapshot` does. A search ranks and reads
-  the rows it answers in one store read, so no write lands between a score and its row; one whose
-  filters leave it short ranks and reads again with twice the rows, never extending an older read.
-  A watch of a search re-runs on every write to its table.
+  run after it commits would, as Convex's `TransactionTextSnapshot` does. Every answer is one
+  store state's: the ranking reads the bodies of the rows it was asked for in the same read, and
+  each later chunk of twice as many reads its bodies only while the store stands at the version the
+  ranking read (the engine's commit count, `Engine::version`; the engine keeps no older state to
+  read). A chunk the store moved under ranks again with every body up to it and carries on only when
+  the rows already taken stand as they were; otherwise a query that has handed none to its handler
+  starts over on the new ranking, and one that has runs again (`Disclosure.stale`), answering
+  nothing. A mutation, which cannot run twice, hands its handler nothing until its answer is
+  whole. So a `take`, a page or a `collect` is one read, a short one re-ranks a logarithmic number
+  of times, and an iteration that stops at its first match reads one body. A watch of a search
+  re-runs on every write to its table.
 - Cost: a search reads the postings of the terms it scores (the prefix scan stops at the first
   row of the 65th term), the head of each row they name, the index's totals and the rows it
   returns, never the table; a row's write costs its own terms.

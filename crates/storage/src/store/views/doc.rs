@@ -119,4 +119,18 @@ impl Search<'_> {
     ) -> Result<crate::types::SearchRanked, StorageError> {
         self.store.read(|txn| txn.search_read(spec, rows, merge))
     }
+
+    /// The stored rows of `table` that `rows` names by id and creation time, in that order, read
+    /// only while the store stands at `version`, the state a ranking read: `None` once a commit
+    /// has moved it.
+    pub fn rows(
+        &self,
+        table: &str,
+        rows: &[(String, f64)],
+        version: i64,
+        merge: Option<&[String]>,
+    ) -> Result<Option<Page>, StorageError> {
+        self.store
+            .read(|txn| txn.search_rows(table, rows, version, merge))
+    }
 }

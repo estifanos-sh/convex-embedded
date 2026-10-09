@@ -463,8 +463,12 @@ export const search = replicated.query({
 });
 ```
 
-A search is ranked once, and its rows are read a page at a time, so it costs one ranking and the
-rows it returns. Scores use the statistics of the rows each side holds, so a device holding part
+Every answer reads one state of the store, as a Convex query reads one timestamp: the ranking reads
+the rows a `take` or a page asks for in the same read, and one whose filters leave it short ranks
+again with twice the rows, at most a logarithmic number of times. Iterating a search reads its rows
+in growing chunks at the state its ranking read, so a loop that stops at the first match reads
+about one row; a write that moves the rows it already took makes the query run again rather than
+answer from two states. Scores use the statistics of the rows each side holds, so a device holding part
 of a table matches the same rows as the deployment but can rank them differently.
 
 ## Errors and limits

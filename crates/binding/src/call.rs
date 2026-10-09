@@ -700,6 +700,7 @@ pub struct SearchRanked {
     pub scores: Vec<f64>,
     pub times: Vec<f64>,
     pub capped: bool,
+    pub version: i64,
     pub page: Page,
 }
 
@@ -715,6 +716,7 @@ impl SearchRanked {
             out.f64(*v0);
         });
         out.bool(self.capped);
+        out.i64(self.version);
         self.page.encode(out);
     }
 }
@@ -2232,6 +2234,14 @@ pub trait Handler {
         rows: u32,
         merge: Option<Vec<String>>,
     ) -> Result<SearchRanked, Failure>;
+    fn doc_search_rows_read(
+        &self,
+        table: String,
+        ids: Vec<String>,
+        times: Vec<f64>,
+        version: i64,
+        merge: Option<Vec<String>>,
+    ) -> Result<Option<Page>, Failure>;
     fn doc_read_batch(&self, requests: Vec<DocReadRequest>) -> Result<Vec<DocReadAnswer>, Failure>;
     fn doc_base_read(&self, table: String, id: String) -> Result<Option<Value>, Failure>;
     fn merge_manifest_read(&self, field: FieldRef) -> Result<Option<Manifest>, Failure>;
@@ -2304,9 +2314,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=35 | 37..=56 => Mode::Lane,
-        3 | 36 => Mode::Sync,
-        57..=66 => Mode::Remote,
+        0..=2 | 4..=36 | 38..=57 => Mode::Lane,
+        3 | 37 => Mode::Sync,
+        58..=67 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2343,37 +2353,38 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             23 => answer_doc_page_read(handler, &mut input),
             24 => answer_doc_count_read(handler, &mut input),
             25 => answer_doc_search_read(handler, &mut input),
-            26 => answer_doc_read_batch(handler, &mut input),
-            27 => answer_doc_base_read(handler, &mut input),
-            28 => answer_merge_manifest_read(handler, &mut input),
-            29 => answer_merge_value_read(handler, &mut input),
-            30 => answer_merge_field_has(handler, &mut input),
-            31 => answer_merge_field_read_batch(handler, &mut input),
-            32 => answer_merge_field_writer(handler, &mut input),
-            33 => answer_wal_fence_write(handler, &mut input),
-            34 => answer_maintenance_wake(handler, &mut input),
-            35 => answer_maintenance_step(handler, &mut input),
-            36 => answer_maintenance_due(handler, &mut input),
-            37 => answer_blob_read(handler, &mut input),
-            38 => answer_result_read(handler, &mut input),
-            39 => answer_result_delete(handler, &mut input),
-            40 => answer_id_write(handler, &mut input),
-            41 => answer_id_read(handler, &mut input),
-            42 => answer_id_pending(handler, &mut input),
-            43 => answer_id_hosted_read(handler, &mut input),
-            44 => answer_id_list(handler, &mut input),
-            45 => answer_file_write(handler, &mut input),
-            46 => answer_file_read(handler, &mut input),
-            47 => answer_file_delete(handler, &mut input),
-            48 => answer_upload_list(handler, &mut input),
-            49 => answer_schedule_write(handler, &mut input),
-            50 => answer_schedule_list(handler, &mut input),
-            51 => answer_schedule_wake_read(handler, &mut input),
-            52 => answer_schedule_lease_write(handler, &mut input),
-            53 => answer_schedule_complete(handler, &mut input),
-            54 => answer_schedule_fail(handler, &mut input),
-            55 => answer_schedule_cancel(handler, &mut input),
-            56 => answer_fence_write(handler, &mut input),
+            26 => answer_doc_search_rows_read(handler, &mut input),
+            27 => answer_doc_read_batch(handler, &mut input),
+            28 => answer_doc_base_read(handler, &mut input),
+            29 => answer_merge_manifest_read(handler, &mut input),
+            30 => answer_merge_value_read(handler, &mut input),
+            31 => answer_merge_field_has(handler, &mut input),
+            32 => answer_merge_field_read_batch(handler, &mut input),
+            33 => answer_merge_field_writer(handler, &mut input),
+            34 => answer_wal_fence_write(handler, &mut input),
+            35 => answer_maintenance_wake(handler, &mut input),
+            36 => answer_maintenance_step(handler, &mut input),
+            37 => answer_maintenance_due(handler, &mut input),
+            38 => answer_blob_read(handler, &mut input),
+            39 => answer_result_read(handler, &mut input),
+            40 => answer_result_delete(handler, &mut input),
+            41 => answer_id_write(handler, &mut input),
+            42 => answer_id_read(handler, &mut input),
+            43 => answer_id_pending(handler, &mut input),
+            44 => answer_id_hosted_read(handler, &mut input),
+            45 => answer_id_list(handler, &mut input),
+            46 => answer_file_write(handler, &mut input),
+            47 => answer_file_read(handler, &mut input),
+            48 => answer_file_delete(handler, &mut input),
+            49 => answer_upload_list(handler, &mut input),
+            50 => answer_schedule_write(handler, &mut input),
+            51 => answer_schedule_list(handler, &mut input),
+            52 => answer_schedule_wake_read(handler, &mut input),
+            53 => answer_schedule_lease_write(handler, &mut input),
+            54 => answer_schedule_complete(handler, &mut input),
+            55 => answer_schedule_fail(handler, &mut input),
+            56 => answer_schedule_cancel(handler, &mut input),
+            57 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -2777,6 +2788,32 @@ fn answer_doc_search_read<H: Handler>(
         }
         Err(failure) => Reply::failed(failure),
     })
+}
+
+#[inline(never)]
+fn answer_doc_search_rows_read<H: Handler>(
+    handler: &H,
+    input: &mut Reader<'_>,
+) -> Result<Vec<u8>, Refusal> {
+    let table = input.str()?;
+    let ids = input.list(&mut |input| input.str())?;
+    let times = input.list(&mut |input| input.f64())?;
+    let version = input.i64()?;
+    let merge = input.option(&mut |input| input.list(&mut |input| input.str()))?;
+    input.finish()?;
+    Ok(
+        match handler.doc_search_rows_read(table, ids, times, version, merge) {
+            Ok(value) => {
+                let mut reply = Reply::ok();
+                let out = &mut reply;
+                out.option(value.as_ref(), &mut |out, v1| {
+                    v1.encode(out);
+                });
+                reply.finish()
+            }
+            Err(failure) => Reply::failed(failure),
+        },
+    )
 }
 
 #[inline(never)]
@@ -3348,29 +3385,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            57 => Self::RemoteStart {
+            58 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            58 => Self::RemoteClose,
-            59 => Self::RemotePull {
+            59 => Self::RemoteClose,
+            60 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            60 => Self::RemoteIdentity,
-            61 => Self::RemoteScopeWrite {
+            61 => Self::RemoteIdentity,
+            62 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            62 => Self::RemoteNext,
-            63 => Self::RemoteAnswer {
+            63 => Self::RemoteNext,
+            64 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            64 => Self::RemoteFrame {
+            65 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            65 => Self::RemoteClosed {
+            66 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            66 => Self::RemoteWake,
+            67 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
