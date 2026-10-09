@@ -26,9 +26,29 @@ struct Entry {
 
 #[derive(Default)]
 struct Held {
-    blocks: HashMap<(u64, usize), Entry>,
+    /// By segment, then block, so a segment's blocks leave together.
+    blocks: HashMap<u64, HashMap<usize, Entry>>,
+    /// Holds the key of every cached block once, and the keys of deleted segments' blocks until
+    /// the ring passes them or they outnumber the live ones; segment ids are never reused, so
+    /// such a key never names a block again.
     ring: VecDeque<(u64, usize)>,
+    stale: usize,
     bytes: usize,
+}
+
+impl Held {
+    fn entry(&mut self, (segment, block): (u64, usize)) -> Option<&mut Entry> {
+        self.blocks.get_mut(&segment)?.get_mut(&block)
+    }
+
+    fn remove(&mut self, (segment, block): (u64, usize)) -> Option<Entry> {
+        let blocks = self.blocks.get_mut(&segment)?;
+        let entry = blocks.remove(&block);
+        if blocks.is_empty() {
+            self.blocks.remove(&segment);
+        }
+        entry
+    }
 }
 
 impl Cache {
@@ -91,7 +111,7 @@ impl Cache {
 
     pub(crate) fn read(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = held.blocks.get_mut(&(segment, block))?;
+        let entry = held.entry((segment, block))?;
         entry.referenced = true;
         Some(Arc::clone(&entry.block))
     }
@@ -100,7 +120,8 @@ impl Cache {
     pub(crate) fn hot(&self, segment: u64, block: usize) -> bool {
         let held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         held.blocks
-            .get(&(segment, block))
+            .get(&segment)
+            .and_then(|blocks| blocks.get(&block))
             .is_some_and(|entry| entry.referenced)
     }
 
@@ -117,12 +138,12 @@ impl Cache {
 
     fn insert(&self, key: (u64, usize), decoded: &Arc<Block>, cold: bool, referenced: bool) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = held.blocks.get_mut(&key) {
+        if let Some(entry) = held.entry(key) {
             entry.referenced |= referenced;
             return;
         }
-        held.blocks.insert(
-            key,
+        held.blocks.entry(key.0).or_default().insert(
+            key.1,
             Entry {
                 block: Arc::clone(decoded),
                 referenced,
@@ -138,13 +159,14 @@ impl Cache {
             let Some(oldest) = held.ring.pop_front() else {
                 break;
             };
-            let Some(entry) = held.blocks.get_mut(&oldest) else {
+            let Some(entry) = held.entry(oldest) else {
+                held.stale -= 1;
                 continue;
             };
             if entry.referenced {
                 entry.referenced = false;
                 held.ring.push_back(oldest);
-            } else if let Some(dropped) = held.blocks.remove(&oldest) {
+            } else if let Some(dropped) = held.remove(oldest) {
                 held.bytes -= dropped.block.size();
             }
         }
@@ -161,17 +183,22 @@ impl Cache {
     /// Drops every block of a segment the engine no longer keeps.
     pub(crate) fn delete(&self, segment: u64) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let Held {
-            blocks,
-            ring,
-            bytes,
-        } = &mut *held;
-        blocks.retain(|(owner, _), entry| {
-            if *owner == segment {
-                *bytes -= entry.block.size();
-            }
-            *owner != segment
-        });
-        ring.retain(|(owner, _)| *owner != segment);
+        let Some(blocks) = held.blocks.remove(&segment) else {
+            return;
+        };
+        held.bytes -= blocks
+            .values()
+            .map(|entry| entry.block.size())
+            .sum::<usize>();
+        held.stale += blocks.len();
+        if held.stale * 2 > held.ring.len() {
+            let Held { blocks, ring, .. } = &mut *held;
+            ring.retain(|(segment, block)| {
+                blocks
+                    .get(segment)
+                    .is_some_and(|blocks| blocks.contains_key(block))
+            });
+            held.stale = 0;
+        }
     }
 }
