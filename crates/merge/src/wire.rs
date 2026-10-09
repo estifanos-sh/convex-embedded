@@ -549,10 +549,8 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
     }
 
     let group_bytes = &bytes[4..4 + GROUP_ID_BYTES];
-    nonzero_actor(group_bytes)?;
-    let group_id = group_text(group_bytes);
-    let actor_id = hex(&group_bytes[..ACTOR_BYTES]);
-    let counter = u64_be(&group_bytes[ACTOR_BYTES..]).to_string();
+    let id = crate::GroupId::decode(group_bytes).map_err(|_| WireError::ZeroActor)?;
+    let group_id = id.to_string();
     // Every frame commits to the clock its author held, the empty clock included. The codec reads
     // the digest structurally; whether any clock digests to it is the engine's question, and the
     // all-zero bytes are simply a root no clock produces.
@@ -586,9 +584,7 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
 
     Ok((
         Group {
-            id: group_id,
-            actor_id,
-            counter,
+            id,
             context_root,
             lineage,
             witness,
@@ -828,8 +824,8 @@ pub(crate) fn decode_kept(
     lineage: [u8; 32],
     kept: &[(usize, &[u8])],
 ) -> Result<Group, WireError> {
-    nonzero_actor(group)?;
-    let group_id = group_text(group);
+    let id = crate::GroupId::decode(group).map_err(|_| WireError::ZeroActor)?;
+    let group_id = id.to_string();
     let root = String::new();
     let mut operations = Vec::with_capacity(kept.last().map_or(0, |(ordinal, _)| ordinal + 1));
     for (ordinal, bytes) in kept {
@@ -854,9 +850,7 @@ pub(crate) fn decode_kept(
     resolve_container_kinds(&mut operations);
     derive_container_owners(&mut operations);
     Ok(Group {
-        id: group_id,
-        actor_id: hex(&group[..ACTOR_BYTES]),
-        counter: u64_be(&group[ACTOR_BYTES..]).to_string(),
+        id,
         // An image places its groups at the heights it gives them, so a kept group's context is
         // never resolved.
         context_root: [0; 32],

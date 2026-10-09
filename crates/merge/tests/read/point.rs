@@ -34,7 +34,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
     .unwrap();
     let group = decode_group(&frame).unwrap();
     engine.deliver(&group);
-    group.id
+    group.id.to_string()
 }
 
 fn text(value: String) -> CanonicalValue {

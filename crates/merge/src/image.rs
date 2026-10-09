@@ -77,8 +77,8 @@ pub struct Kept {
     pub height: u64,
     /// The group with every operation the image does not carry elided.
     pub group: Group,
-    /// Each mark's frozen window, by operation.
-    pub windows: Vec<(String, Window)>,
+    /// Each mark's frozen window, by its ordinal in the group.
+    pub windows: Vec<(usize, Window)>,
 }
 
 /// A decoded image.
@@ -226,10 +226,6 @@ impl<'a> Image<'a> {
                 kept.push((ordinal, operation));
             }
             let group = decode_kept(&id, lineage, &kept)?;
-            let windows = windows
-                .into_iter()
-                .map(|(ordinal, window)| (format!("{}:{ordinal}", group.id), window))
-                .collect();
             groups.push(Kept {
                 height,
                 group,

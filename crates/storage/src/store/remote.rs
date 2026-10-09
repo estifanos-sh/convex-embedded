@@ -570,10 +570,10 @@ impl Txn<'_> {
         frames: &[(&[u8], merge::protocol::Group)],
     ) -> Result<bool, StorageError> {
         let mut admitted = false;
-        let positions: merge::hash::HashMap<String, usize> = frames
+        let positions: merge::hash::HashMap<merge::GroupId, usize> = frames
             .iter()
             .enumerate()
-            .map(|(at, (_, group))| (group.id.clone(), at))
+            .map(|(at, (_, group))| (group.id, at))
             .collect();
         for (at, (frame, group)) in frames.iter().enumerate() {
             // A group this replica already holds — its own, echoed back at its server cursor —
@@ -616,7 +616,7 @@ impl Txn<'_> {
         let at = FieldAt::new(&change.table, local_id, &change.field);
         for (effect, frames) in change.effects.iter().zip(groups) {
             for (_, group) in frames {
-                self.merge_actor_bind(&at, &group.actor_id)?;
+                self.merge_actor_bind(&at, &merge::bytes::hex(&group.id.actor()))?;
             }
             let already_applied =
                 self.merge_remote_effect_write(change, local_id, effect, now_ms)?;

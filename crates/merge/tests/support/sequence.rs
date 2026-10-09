@@ -61,7 +61,7 @@ impl Sequence {
                 self.placements.push(format!("{}:{ordinal}", group.id));
             }
         }
-        group.id
+        group.id.to_string()
     }
 
     /// `size` elements, each appended after the last: the anchor chain a person typing a list

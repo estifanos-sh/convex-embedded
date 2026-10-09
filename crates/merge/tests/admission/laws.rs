@@ -368,10 +368,10 @@ fn a_leaf_naming_a_later_frame_of_the_update_is_a_cycle_before_a_self_leaf() {
                 group(actors[author], 0, &seen, &operations)
             })
             .collect();
-        let positions: HashMap<String, usize> = groups
+        let positions: HashMap<merge::GroupId, usize> = groups
             .iter()
             .enumerate()
-            .map(|(at, group)| (group.id.clone(), at))
+            .map(|(at, group)| (group.id, at))
             .collect();
         let position = |author: usize| order.iter().position(|&at| at == author).expect("placed");
         let mut engine = engine(ContainerKind::Map);

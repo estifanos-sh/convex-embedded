@@ -147,7 +147,7 @@ impl std::error::Error for Refusal {}
 impl Engine {
     /// Why this engine refused `group_id`, if it did.
     #[must_use]
-    pub fn refusal(&self, group_id: &str) -> Option<Refusal> {
+    pub fn refusal(&self, group_id: &crate::GroupId) -> Option<Refusal> {
         self.refused.get(group_id).copied()
     }
 
@@ -170,9 +170,10 @@ impl Engine {
         self.examined.set(self.examined.get() + 1);
         let named: Vec<([u8; 16], u64)> =
             super::context::ContextClock::named(&group.witness).collect();
-        if named.iter().any(|(actor, counter)| {
-            later.contains(&format!("{}:{counter}", crate::bytes::hex(actor)))
-        }) {
+        if named
+            .iter()
+            .any(|(actor, counter)| later.contains(actor, *counter))
+        {
             return Err(Refusal::DependencyCycle);
         }
         // Judged on the frame alone, never on what the field holds, so the code is the same
@@ -406,30 +407,34 @@ impl Engine {
         accepts: Accepts,
         anchor: bool,
     ) -> Result<&'a Operation, Refusal> {
-        let (group, ordinal) = id
-            .rsplit_once(':')
-            .and_then(|(group, ordinal)| Some((group, ordinal.parse::<usize>().ok()?)))
-            .unwrap_or((id, usize::MAX));
-        let (operation, causal) = if group == source.group.id.as_ref() {
+        let unknown = || {
+            Err(if anchor {
+                Refusal::NoncausalReference
+            } else {
+                Refusal::UnknownReference
+            })
+        };
+        let Some((group, ordinal)) = super::operation_key(id) else {
+            return unknown();
+        };
+        let (operation, causal) = if group == source.group.identity {
             (
                 source.group.operations.get(ordinal),
                 ordinal < source.ordinal,
             )
-        } else if let Some(record) = self.reachable.get(group) {
+        } else if let Some(record) = self.reachable.get(&group) {
             (record.operations.get(ordinal), source.group.knows(record))
         } else {
             (
                 self.withheld
-                    .get(group)
+                    .get(&group)
                     .and_then(|withheld| withheld.operations.get(ordinal)),
                 false,
             )
         };
-        let operation = operation.ok_or(if anchor {
-            Refusal::NoncausalReference
-        } else {
-            Refusal::UnknownReference
-        })?;
+        let Some(operation) = operation else {
+            return unknown();
+        };
         if !accepts.admits(operation) {
             return Err(Refusal::ReferenceKindMismatch);
         }
@@ -683,8 +688,7 @@ fn published_value(operation: &Operation) -> Option<&CanonicalValue> {
 }
 
 fn same_group(source: &OpRef, id: &str) -> bool {
-    id.rsplit_once(':')
-        .is_some_and(|(group, _)| group == source.group.id.as_ref())
+    super::operation_key(id).is_some_and(|(group, _)| group == source.group.identity)
 }
 
 /// Every container a group creates is owned by exactly one of its own publications, and no chain

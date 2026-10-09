@@ -40,13 +40,8 @@ impl<'a> Names<'a> {
 
     /// The applied operation whose production identity is `bytes`.
     fn find(self, bytes: &[u8; 26]) -> Option<&'a Operation> {
-        let counter = u64::from_be_bytes(bytes[16..24].try_into().ok()?);
-        let group_id = format!("{}:{counter}", crate::bytes::hex(&bytes[..16]));
+        let group = crate::GroupId::decode(&bytes[..24]).ok()?;
         let ordinal = usize::from(u16::from_be_bytes([bytes[24], bytes[25]]));
-        self.engine
-            .reachable
-            .get(&group_id)?
-            .operations
-            .get(ordinal)
+        self.engine.reachable.get(&group)?.operations.get(ordinal)
     }
 }

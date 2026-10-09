@@ -12,11 +12,7 @@ pub struct Group<'a> {
 
 impl Group<'_> {
     fn record(&self) -> Option<&GroupRecord> {
-        let actor = crate::bytes::hex(&self.id.as_bytes()[..16]);
-        self.engine
-            .reachable
-            .get(&format!("{actor}:{}", self.id.counter()))
-            .map(AsRef::as_ref)
+        self.engine.reachable.get(self.id).map(AsRef::as_ref)
     }
 
     /// Every applied group whose author had merged this one, this one included.
@@ -28,7 +24,7 @@ impl Group<'_> {
         self.engine
             .reachable
             .values()
-            .filter(|group| group.id == target.id || group.knows(target))
+            .filter(|group| group.identity == target.identity || group.knows(target))
             .map(|group| group.identity)
             .collect()
     }

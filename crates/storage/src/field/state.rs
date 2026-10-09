@@ -56,7 +56,7 @@ pub(crate) struct MergeField {
     groups: PersistentVector<Arc<Group>>,
     /// The index in `groups` of each held group, so a repeated frame is recognized without a
     /// scan of everything held.
-    delivered: PersistentMap<String, usize>,
+    delivered: PersistentMap<merge::GroupId, usize>,
     /// The exact frames the groups were decoded from.
     ///
     /// Kept rather than re-encoded on demand, because a decoded group has already lost the one
@@ -72,9 +72,8 @@ pub(crate) struct MergeField {
     /// while it works copies rather than moves under it.
     history: RefCell<Option<Arc<merge::AuthorHistory>>>,
     /// The counters held per actor, sorted, kept as groups arrive so an actor's next counter and
-    /// the groups past an image's cut are read off them rather than off every group; `None` once
-    /// a counter is not numeric.
-    counters: Option<PersistentOrdMap<String, PersistentVector<u64>>>,
+    /// the groups past an image's cut are read off them rather than off every group.
+    counters: PersistentOrdMap<[u8; 16], PersistentVector<u64>>,
     /// Groups no engine has verified, by index: admitted while none was materialized, or
     /// withheld by the one that was. A rebuild verifies these and trusts the rest — every other
     /// group was either applied live or hydrated from frames this replica or the deployment
@@ -103,7 +102,7 @@ struct Base {
     /// Its groups, each operation it does not carry elided: what an author reads of the cut.
     groups: Vec<Arc<Group>>,
     /// Each actor's counter at the cut: every group of that actor through it is placed.
-    through: std::collections::BTreeMap<String, u64>,
+    through: std::collections::BTreeMap<[u8; 16], u64>,
 }
 
 impl Base {
@@ -117,7 +116,7 @@ impl Base {
         let through = image
             .clock
             .iter()
-            .map(|fact| (hex(&fact.actor), fact.counter))
+            .map(|fact| (fact.actor, fact.counter))
             .collect();
         Ok(Self {
             image: bytes,
@@ -175,13 +174,11 @@ impl Base {
         }
     }
 
-    /// Whether the group `actor:counter` lies below the cut.
-    fn covers(&self, id: &str) -> bool {
-        id.split_once(':').is_some_and(|(actor, counter)| {
-            counter
-                .parse::<u64>()
-                .is_ok_and(|counter| self.through.get(actor).is_some_and(|at| counter <= *at))
-        })
+    /// Whether the group `id` lies below the cut.
+    fn covers(&self, id: &merge::GroupId) -> bool {
+        self.through
+            .get(&id.actor())
+            .is_some_and(|at| id.counter() <= *at)
     }
 }
 
@@ -193,7 +190,7 @@ impl Default for MergeField {
             frames: PersistentVector::new(),
             engine: RefCell::new(None),
             history: RefCell::new(None),
-            counters: Some(PersistentOrdMap::new()),
+            counters: PersistentOrdMap::new(),
             unverified: RefCell::new(PersistentSet::new()),
             projected: Cell::new(None),
             lineage: [0; 32],
@@ -290,7 +287,7 @@ impl MergeField {
         self.admit_update(kind, bytes, true)
     }
 
-    fn held_frame_matches(&self, id: &str, frame: &[u8]) -> Result<bool, StorageError> {
+    fn held_frame_matches(&self, id: &merge::GroupId, frame: &[u8]) -> Result<bool, StorageError> {
         // A group below the image's cut is placed; its bytes are not held to compare.
         if self.base.as_deref().is_some_and(|base| base.covers(id)) {
             return Ok(true);
@@ -344,10 +341,10 @@ impl MergeField {
             .borrow()
             .as_ref()
             .map(|(_, engine)| engine.clone());
-        let positions: HashMap<String, usize> = groups
+        let positions: HashMap<merge::GroupId, usize> = groups
             .iter()
             .enumerate()
-            .map(|(at, group)| (group.id.clone(), at))
+            .map(|(at, group)| (group.id, at))
             .collect();
         for (at, group) in groups.iter().enumerate() {
             let later = merge::engine::Later::new(&positions, at);
@@ -366,12 +363,8 @@ impl MergeField {
     fn truncate(&mut self, held: usize) {
         for group in self.groups.split_off(held) {
             self.delivered.remove(&group.id);
-            if let (Some(counters), Ok(counter)) =
-                (&mut self.counters, group.counter.parse::<u64>())
-            {
-                if let Some(held) = counters.get_mut(&group.actor_id) {
-                    held.retain(|at| *at != counter);
-                }
+            if let Some(held) = self.counters.get_mut(&group.id.actor()) {
+                held.retain(|at| *at != group.id.counter());
             }
         }
         self.frames.truncate(held);
@@ -421,16 +414,10 @@ impl MergeField {
                 history.record(operation);
             }
         }
-        self.delivered.insert(group.id.clone(), self.groups.len());
-        match (&mut self.counters, group.counter.parse::<u64>()) {
-            (Some(counters), Ok(counter)) => {
-                let held = counters.entry(group.actor_id.clone()).or_default();
-                if let Err(at) = held.binary_search(&counter) {
-                    held.insert(at, counter);
-                }
-            }
-            (counters, Err(_)) => *counters = None,
-            (None, Ok(_)) => {}
+        self.delivered.insert(group.id, self.groups.len());
+        let held = self.counters.entry(group.id.actor()).or_default();
+        if let Err(at) = held.binary_search(&group.id.counter()) {
+            held.insert(at, group.id.counter());
         }
         self.groups.push_back(Arc::new(group.clone()));
         self.frames.push_back(Arc::from(frame));
@@ -456,16 +443,11 @@ impl MergeField {
     /// Derived from the groups rather than stored, because the groups are what a peer can check. A
     /// counter kept beside them could disagree with them after a crash, and the disagreement would
     /// only show when two groups claimed one identity.
-    fn next_counter(&self, actor: &str) -> u64 {
-        let greatest = match &self.counters {
-            Some(counters) => counters.get(actor).and_then(|held| held.last().copied()),
-            None => self
-                .groups
-                .iter()
-                .filter(|group| group.actor_id == actor)
-                .filter_map(|group| group.counter.parse::<u64>().ok())
-                .max(),
-        };
+    fn next_counter(&self, actor: &[u8; 16]) -> u64 {
+        let greatest = self
+            .counters
+            .get(actor)
+            .and_then(|held| held.last().copied());
         let base = self
             .base
             .as_deref()
@@ -509,7 +491,7 @@ impl MergeField {
         actor: [u8; 16],
         operations: &[AuthoredOperation],
     ) -> Result<Vec<u8>, StorageError> {
-        self.author_reserved(kind, actor, self.next_counter(&hex(&actor)), operations)
+        self.author_reserved(kind, actor, self.next_counter(&actor), operations)
     }
 
     pub(crate) fn author_reserved(
@@ -548,7 +530,7 @@ impl MergeField {
         plan: crate::field::MergeAuthorPlan,
     ) -> Result<Vec<u8>, StorageError> {
         let (context_root, witness) = self.author_context(kind, &actor)?;
-        let counter = counter.unwrap_or_else(|| self.next_counter(&hex(&actor)));
+        let counter = counter.unwrap_or_else(|| self.next_counter(&actor));
         let scope = merge::checkpoint::CausalScope {
             lineage_key: self.lineage,
         };
@@ -682,24 +664,14 @@ impl MergeField {
 
     /// Where in `groups`, in delivery order, this field holds each group `rebased`'s image does not
     /// cover and it does not hold: read off each actor's sorted counters past the cut, so it costs
-    /// the groups past the cut, never every group held. A field whose counters are not all numeric
-    /// is read whole.
+    /// the groups past the cut, never every group held.
     fn past(&self, rebased: &Self) -> Vec<usize> {
-        let outside = |id: &str| {
+        let outside = |id: &merge::GroupId| {
             !rebased.base.as_deref().is_some_and(|base| base.covers(id))
                 && !rebased.delivered.contains_key(id)
         };
-        let Some(counters) = &self.counters else {
-            return self
-                .groups
-                .iter()
-                .enumerate()
-                .filter(|(_, group)| outside(&group.id))
-                .map(|(at, _)| at)
-                .collect();
-        };
         let mut past = Vec::new();
-        for (actor, held) in counters {
+        for (actor, held) in &self.counters {
             let from = rebased
                 .base
                 .as_deref()
@@ -710,7 +682,9 @@ impl MergeField {
                     }
                 });
             for counter in &held.skip(from) {
-                let id = format!("{actor}:{counter}");
+                let Some(id) = merge::GroupId::of(*actor, *counter) else {
+                    continue;
+                };
                 if let Some(&at) = self.delivered.get(&id) {
                     if outside(&id) {
                         past.push(at);
@@ -1091,7 +1065,7 @@ mod tests {
     /// A map created and published at the document root's `key` by `actor`'s next group, as the
     /// operation identity that creates it.
     fn published_map(field: &mut MergeField, actor: [u8; 16], key: &str) -> [u8; 26] {
-        let counter = field.next_counter(&super::hex(&actor));
+        let counter = field.next_counter(&actor);
         field
             .author(
                 MergeFieldKind::Doc,

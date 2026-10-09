@@ -291,15 +291,15 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
              "value": {"type": "string", "value": value}},
         ], "result": {"type": "null"}})
     };
-    let counter = |update: &[u8]| merge::decode_group(update).expect("group").counter;
-    assert_eq!(counter(&commit(&store, &title("one"), "first")), "0");
+    let counter = |update: &[u8]| merge::decode_group(update).expect("group").id.counter();
+    assert_eq!(counter(&commit(&store, &title("one"), "first")), 0);
 
     let uncommitted = store
         .merge()
         .author()
         .execute(request(), plan(title("two")))
         .expect("author without committing");
-    assert_eq!(counter(&uncommitted.update), "1");
+    assert_eq!(counter(&uncommitted.update), 1);
     drop(store);
 
     let reopened = open_schema(&path);
@@ -310,7 +310,7 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
         .expect("author after reopen");
     assert_eq!(
         counter(&next.update),
-        "1",
+        1,
         "a counter reserved for a group that never committed is taken again"
     );
 }

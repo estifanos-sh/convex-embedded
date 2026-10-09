@@ -136,7 +136,6 @@ fn cold_deep_chain_topology_visits_scale_with_nodes_in_release() {
             })
             .collect();
         let group = Arc::new(GroupRecord {
-            id: Arc::from("chain"),
             identity: identity(),
             height: 1,
             sequence: 0,
@@ -196,7 +195,6 @@ fn disjoint_cycle_state(size: usize, cycles: usize, retries: usize) -> TreeState
         });
     }
     let group = Arc::new(GroupRecord {
-        id: Arc::from("cycles"),
         identity: identity(),
         height: 1,
         sequence: 0,

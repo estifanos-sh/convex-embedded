@@ -5,23 +5,24 @@ use crate::hash::HashMap;
 /// so judging every frame of an update reads one index rather than building a set per frame.
 #[derive(Clone, Copy, Default)]
 pub struct Later<'a> {
-    positions: Option<&'a HashMap<String, usize>>,
+    positions: Option<&'a HashMap<crate::GroupId, usize>>,
     at: usize,
 }
 
 impl<'a> Later<'a> {
     /// The groups after position `at` of an update whose group ids sit at `positions`.
     #[must_use]
-    pub fn new(positions: &'a HashMap<String, usize>, at: usize) -> Self {
+    pub fn new(positions: &'a HashMap<crate::GroupId, usize>, at: usize) -> Self {
         Self {
             positions: Some(positions),
             at,
         }
     }
 
-    pub(crate) fn contains(&self, id: &str) -> bool {
+    pub(crate) fn contains(&self, actor: &[u8; 16], counter: u64) -> bool {
         self.positions
-            .and_then(|positions| positions.get(id))
+            .zip(crate::GroupId::of(*actor, counter))
+            .and_then(|(positions, id)| positions.get(&id))
             .is_some_and(|position| *position > self.at)
     }
 }

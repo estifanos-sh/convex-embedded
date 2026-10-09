@@ -18,7 +18,6 @@ pub(crate) fn op_at(index: usize, height: usize, actor: u8, operation: Operation
     let counter = index + 1;
     OpRef {
         group: Arc::new(GroupRecord {
-            id: Arc::from(format!("group:{counter}")),
             identity: merge::GroupId::from_parts(identity, counter as u64),
             height,
             sequence: index,

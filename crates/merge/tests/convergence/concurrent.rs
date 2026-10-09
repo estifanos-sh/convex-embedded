@@ -75,12 +75,9 @@ fn retract(actor: [u8; 16], counter: u64, scalar: &str, seen: &[ActorClockLeaf])
 }
 
 fn authored(actor: [u8; 16], counter: u64, seen: &[ActorClockLeaf], operation: Operation) -> Group {
-    let id = format!("{}:{counter}", actor_id(actor));
     Group {
         lineage: [0; 32],
-        id,
-        actor_id: actor_id(actor),
-        counter: counter.to_string(),
+        id: merge::GroupId::of(actor, counter).expect("an actor"),
         context_root: root(seen),
         witness: merge::witness::Witness::full(seen),
         operations: vec![operation],
@@ -246,8 +243,7 @@ fn admitting_work_does_not_revisit_irreparable_contexts() {
         let mut invalid = group(A, 0, None, "?", &[]);
         invalid.context_root[0] ^= 1;
         for counter in 0..rejected {
-            invalid.id = format!("{}:{counter}", actor_id(A));
-            invalid.counter = counter.to_string();
+            invalid.id = merge::GroupId::of(A, counter).expect("an actor");
             if let Operation::TextInsert { id, .. } = &mut invalid.operations[0] {
                 *id = format!("{}:0", invalid.id);
             }

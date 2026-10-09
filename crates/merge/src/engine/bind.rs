@@ -75,7 +75,7 @@ impl Engine {
 
     /// Bring one operation's rendered membership back in line with what activation now says.
     pub(super) fn resync(&mut self, key: &OpKey) {
-        let Some(record) = self.reachable.get(key.0.as_ref()).cloned() else {
+        let Some(record) = self.reachable.get(&key.0).cloned() else {
             return;
         };
         let op = OpRef {
@@ -185,7 +185,7 @@ impl Engine {
         let mut candidates: Vec<OpKey> = Vec::new();
         for container in &changed {
             if let Some(keys) = self.references.get(container) {
-                candidates.extend(keys.iter().cloned());
+                candidates.extend(keys.iter().copied());
             }
         }
         candidates.sort_unstable();

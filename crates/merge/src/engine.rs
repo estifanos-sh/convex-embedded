@@ -109,7 +109,6 @@ enum Closure {
 
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct GroupRecord {
-    pub id: Arc<str>,
     pub identity: GroupId,
     pub height: usize,
     pub sequence: usize,
@@ -130,7 +129,7 @@ impl GroupRecord {
         match &self.closure {
             Closure::Prefix => other.sequence < self.sequence,
             Closure::Clock(through) => through
-                .get(other.identity.actor().as_bytes())
+                .get(&other.identity.actor())
                 .is_some_and(|last| other.identity.counter() <= last.through_counter),
         }
     }
@@ -144,20 +143,28 @@ impl GroupRecord {
     }
 }
 
-/// A group's identity from the spelling the wire decoder gives it.
-fn group_key(group: &Group) -> Option<([u8; 16], u64)> {
-    let actor = crate::bytes::decode_hex_array::<16>(&group.actor_id).ok()?;
-    Some((actor, group.counter.parse().ok()?))
+/// The group and ordinal an operation's name spells.
+fn operation_key(id: &str) -> Option<OpKey> {
+    let (group, ordinal) = id.rsplit_once(':')?;
+    let (actor, counter) = group.split_once(':')?;
+    let actor =
+        crate::identity::ActorId::decode(&crate::bytes::decode_hex_array::<16>(actor).ok()?)
+            .ok()?;
+    Some((
+        GroupId::from_parts(actor, counter.parse().ok()?),
+        ordinal.parse().ok()?,
+    ))
 }
 
-/// The group's wire identity, which every group a decoder produced has.
-fn group_identity(group: &Group) -> Option<GroupId> {
-    let (actor, counter) = group_key(group)?;
-    let actor = crate::identity::ActorId::decode(&actor).ok()?;
-    Some(GroupId::from_parts(actor, counter))
+/// What a withheld group waits on: a group not yet placed, or the facts of one an installed
+/// image placed.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Wait {
+    Group(GroupId),
+    Unlearned,
 }
 
-type OpKey = (Arc<str>, usize);
+type OpKey = (GroupId, usize);
 
 #[derive(Clone)]
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
@@ -178,7 +185,7 @@ impl OpRef {
     }
 
     fn key(&self) -> OpKey {
-        (Arc::clone(&self.group.id), self.ordinal)
+        (self.group.identity, self.ordinal)
     }
 
     fn id(&self) -> &str {
@@ -193,7 +200,7 @@ impl OpRef {
     /// closure, or an earlier ordinal of its own group.
     fn saw(&self, other: &Self) -> bool {
         self.group.knows(&other.group)
-            || (self.group.id == other.group.id && other.ordinal < self.ordinal)
+            || (self.group.identity == other.group.identity && other.ordinal < self.ordinal)
     }
 }
 
@@ -361,16 +368,16 @@ struct CreateRecord {
 pub struct Engine {
     lineage: [u8; 32],
     root_kinds: PersistentMap<String, ContainerKind>,
-    withheld: PersistentMap<String, Group>,
-    blocked: PersistentMap<String, HashSet<String>>,
-    waiters: PersistentMap<String, Vec<String>>,
+    withheld: PersistentMap<GroupId, Group>,
+    blocked: PersistentMap<GroupId, HashSet<Wait>>,
+    waiters: PersistentMap<Wait, Vec<GroupId>>,
     /// What a ready group's context root resolved to when it was scheduled, for its promotion.
-    resolved: PersistentMap<String, context::Context>,
+    resolved: PersistentMap<GroupId, context::Context>,
     /// Withheld groups delivered as trusted, whose roots are not derived when they resolve.
-    trusted: PersistentSet<String>,
+    trusted: PersistentSet<GroupId>,
     context: ContextClock,
-    ready: Vec<String>,
-    reachable: PersistentMap<String, Arc<GroupRecord>>,
+    ready: Vec<GroupId>,
+    reachable: PersistentMap<GroupId, Arc<GroupRecord>>,
     order: PersistentVector<Arc<GroupRecord>>,
     coverage: PersistentMap<String, Vec<String>>,
     windows: PersistentMap<String, Arc<MarkWindow>>,
@@ -403,7 +410,7 @@ pub struct Engine {
     chain_intact: bool,
     /// The last delivery of each id admission turned away, with why; none of its operations ever
     /// folds, and a later delivery of the id is judged afresh.
-    refused: PersistentMap<String, Refusal>,
+    refused: PersistentMap<GroupId, Refusal>,
     /// Groups admission has examined: the work a cost gate counts.
     #[cfg(any(test, feature = "testkit"))]
     examined: std::cell::Cell<usize>,
@@ -499,7 +506,7 @@ impl Engine {
         for fact in facts {
             self.context.learn(fact);
         }
-        self.release(fold::UNLEARNED);
+        self.release(Wait::Unlearned);
         self.drain();
         Ok(())
     }
@@ -691,10 +698,7 @@ impl Engine {
     }
 
     fn deliver_as(&mut self, group: &Group, trusted: bool, later: Later<'_>) {
-        let Some((actor, counter)) = group_key(group) else {
-            self.refuse(&group.id, Refusal::NonCanonical);
-            return;
-        };
+        let (actor, counter) = (group.id.actor(), group.id.counter());
         if self.reachable.contains_key(&group.id)
             || self.withheld.contains_key(&group.id)
             || self.context.installed(&actor, counter)
@@ -719,20 +723,17 @@ impl Engine {
 
     #[cold]
     #[inline(never)]
-    fn refuse(&mut self, group_id: &str, refusal: Refusal) {
-        self.refused.insert(group_id.to_owned(), refusal);
+    fn refuse(&mut self, group_id: &GroupId, refusal: Refusal) {
+        self.refused.insert(*group_id, refusal);
     }
 
     /// Whether a delivered group is applied rather than withheld.
     #[must_use]
-    pub fn applied(&self, group_id: &str) -> bool {
+    pub fn applied(&self, group_id: &GroupId) -> bool {
         self.reachable.contains_key(group_id)
-            || group_id.split_once(':').is_some_and(|(actor, counter)| {
-                crate::bytes::decode_hex_array::<16>(actor)
-                    .ok()
-                    .zip(counter.parse::<u64>().ok())
-                    .is_some_and(|(actor, counter)| self.context.installed(&actor, counter))
-            })
+            || self
+                .context
+                .installed(&group_id.actor(), group_id.counter())
     }
 
     /// What the active container `id` renders, or `None` when no active container has that id.

@@ -132,7 +132,7 @@ impl Engine {
                 .reachable
                 .get(&group.id)
                 .expect("a carried group is placed");
-            let actor = *record.identity.actor().as_bytes();
+            let actor = record.identity.actor();
             let counter = record.identity.counter();
             match latest.iter_mut().find(|(held, _)| *held == actor) {
                 Some((_, through)) => *through = (*through).max(counter),
@@ -144,7 +144,9 @@ impl Engine {
                 .expect("an authored frame")
                 .into_iter()
                 .enumerate()
-                .filter(|(ordinal, _)| !elided.contains(&format!("{}:{ordinal}", record.id)))
+                .filter(|(ordinal, _)| {
+                    !elided.contains(&record.operations[*ordinal].id().to_owned())
+                })
                 .collect();
             kept.push((record.height as u64, id, actor, counter, operations));
         }

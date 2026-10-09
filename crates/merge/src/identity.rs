@@ -151,10 +151,6 @@ impl IdentityKey {
 }
 
 impl ActorId {
-    pub(crate) const fn as_bytes(&self) -> &[u8; ACTOR_BYTES] {
-        &self.0
-    }
-
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         let value: [u8; ACTOR_BYTES] = bytes.try_into().map_err(|_| {
@@ -201,15 +197,23 @@ impl GroupId {
         Self(bytes)
     }
 
-    pub(crate) fn actor(self) -> ActorId {
+    /// The group `actor`'s `counter` names, as a clock spells it; `None` for the all-zero actor.
+    #[must_use]
+    pub fn of(actor: [u8; ACTOR_BYTES], counter: u64) -> Option<Self> {
+        Some(Self::from_parts(ActorId::decode(&actor).ok()?, counter))
+    }
+
+    /// The bytes of the actor that wrote the group.
+    #[must_use]
+    pub fn actor(self) -> [u8; ACTOR_BYTES] {
         let mut actor = [0; ACTOR_BYTES];
         actor.copy_from_slice(&self.0[..ACTOR_BYTES]);
-        ActorId(actor)
+        actor
     }
 
     /// Returns the exact unsigned group counter.
     #[must_use]
-    pub(crate) fn counter(self) -> u64 {
+    pub fn counter(self) -> u64 {
         let mut counter = [0; size_of::<u64>()];
         counter.copy_from_slice(&self.0[ACTOR_BYTES..]);
         u64::from_be_bytes(counter)
@@ -217,8 +221,20 @@ impl GroupId {
 
     /// Borrows the authoritative fixed-width bytes.
     #[must_use]
-    pub(crate) const fn as_bytes(&self) -> &[u8; GROUP_BYTES] {
+    pub const fn as_bytes(&self) -> &[u8; GROUP_BYTES] {
         &self.0
+    }
+}
+
+/// `actor:counter`, the name an operation's own name extends while operations are named in text.
+impl fmt::Display for GroupId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}:{}",
+            crate::bytes::hex(&self.actor()),
+            self.counter()
+        )
     }
 }
 

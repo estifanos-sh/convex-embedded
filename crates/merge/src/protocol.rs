@@ -85,23 +85,17 @@ pub struct TextMarkAffinity {
     pub end: MarkBoundaryAffinity,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Group {
-    pub id: String,
-    pub actor_id: String,
-    pub counter: String,
+    pub id: crate::GroupId,
     /// The canonical causal-context root the group commits to: the digest of the clock its author
     /// held.
-    #[serde(skip)]
     pub context_root: [u8; 32],
     /// The canonical lineage key of the field the group was authored for; a group belongs to that
     /// field alone.
-    #[serde(skip)]
     pub lineage: [u8; 32],
     /// How a receiver rebuilds the actor clock the root digests: a base it holds and the actors
     /// past it. Not part of the group's identity; the root is.
-    #[serde(skip)]
     pub witness: crate::witness::Witness,
     pub operations: Vec<Operation>,
 }

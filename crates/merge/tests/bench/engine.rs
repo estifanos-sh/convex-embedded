@@ -32,12 +32,11 @@ struct Writer {
 
 impl Writer {
     fn group(&mut self, engine: &Engine, operations: Vec<Operation>) -> Group {
-        let id = format!("{}:{}", merge::bytes::hex(&self.actor), self.counter);
+        let identity = merge::GroupId::of(self.actor, self.counter).expect("an actor");
+        let id = identity.to_string();
         let group = Group {
             lineage: [0; 32],
-            id: id.clone(),
-            actor_id: merge::bytes::hex(&self.actor),
-            counter: self.counter.to_string(),
+            id: identity,
             context_root: engine.context_root(),
             witness: engine.context_witness(&self.actor),
             operations: operations
@@ -422,9 +421,7 @@ fn editor_history(blocks: usize, per_group: usize) -> Vec<Group> {
         if written % per_group == 0 || written == blocks {
             let group = Group {
                 lineage: [0; 32],
-                id: group_id.clone(),
-                actor_id: actor.clone(),
-                counter: a.counter.to_string(),
+                id: merge::GroupId::of(a.actor, a.counter).expect("an actor"),
                 context_root: engine.context_root(),
                 witness: engine
                     .context_witness(&merge::bytes::decode_hex_array(&actor).expect("an actor")),

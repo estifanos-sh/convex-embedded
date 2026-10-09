@@ -524,9 +524,12 @@ impl History {
             mutation_id,
             commit_seq: committed.commit_seq,
             row,
-            actor: ::merge::decode_group(&committed.merge_ops[0].payload)
-                .unwrap()
-                .actor_id,
+            actor: ::merge::bytes::hex(
+                &::merge::decode_group(&committed.merge_ops[0].payload)
+                    .unwrap()
+                    .id
+                    .actor(),
+            ),
             effect_id: queued.merge[0].effect_id.clone(),
             at: self.steps,
         });

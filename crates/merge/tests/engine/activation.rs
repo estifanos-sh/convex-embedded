@@ -11,13 +11,12 @@ struct Writer {
 
 impl Writer {
     fn group(&mut self, engine: &Engine, operations: impl FnOnce(&str) -> Vec<Operation>) -> Group {
-        let id = format!("{}:{}", merge::bytes::hex(&self.actor), self.counter);
+        let group = merge::GroupId::of(self.actor, self.counter).expect("an actor");
+        let id = group.to_string();
         self.counter += 1;
         Group {
             lineage: [0; 32],
-            id: id.clone(),
-            actor_id: merge::bytes::hex(&self.actor),
-            counter: (self.counter - 1).to_string(),
+            id: group,
             context_root: engine.context_root(),
             witness: engine.context_witness(&self.actor),
             operations: operations(&id),

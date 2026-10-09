@@ -1053,7 +1053,7 @@ pub(crate) fn operation_text(operation: &OperationId) -> String {
     let group = operation.group();
     format!(
         "{}:{}:{}",
-        hex(group.actor().as_bytes()),
+        hex(&group.actor()),
         group.counter(),
         operation.ordinal()
     )

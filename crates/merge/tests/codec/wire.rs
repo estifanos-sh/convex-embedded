@@ -70,7 +70,7 @@ mod authoring {
         let frame = encode_group(&header(), &operations).expect("encodes");
         let decoded = decode_group(&frame).expect("decodes");
         assert_eq!(decoded.operations.len(), operations.len());
-        assert_eq!(decoded.counter, "7");
+        assert_eq!(decoded.id.counter(), 7);
     }
 
     /// Parent and anchor are two optional identities in a row, so a decoder reading them in the

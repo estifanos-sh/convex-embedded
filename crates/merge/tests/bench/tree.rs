@@ -49,7 +49,6 @@ fn retained_tree(nodes: usize, placements: usize) -> TreeState {
     for (group_index, chunk) in operations.chunks(128).enumerate() {
         let counter = group_index + 1;
         let group = Arc::new(GroupRecord {
-            id: Arc::from(format!("group:{counter}")),
             identity: merge::GroupId::from_parts(actor, counter as u64),
             height: counter,
             sequence: group_index,

@@ -113,7 +113,7 @@ fn insert(text: &str) -> Value {
 
 fn group(payload: &[u8]) -> (String, u64) {
     let group = merge::decode_group(payload).expect("one canonical group");
-    (group.actor_id, group.counter.parse().expect("counter"))
+    (merge::bytes::hex(&group.id.actor()), group.id.counter())
 }
 
 #[test]

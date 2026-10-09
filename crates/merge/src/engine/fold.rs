@@ -9,41 +9,41 @@ use crate::hash::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::context::{ContextClock, Unresolved};
-use super::{Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
+use super::{Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation, Wait};
 use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
-
-/// What a group waits on while a group an installed image placed is named without its facts.
-pub(super) const UNLEARNED: &str = "\u{0}unlearned";
+use crate::GroupId;
 
 impl Engine {
     pub(super) fn enqueue(&mut self, group: &Group, trusted: bool) {
-        self.withheld.insert(group.id.clone(), group.clone());
+        self.withheld.insert(group.id, group.clone());
         if trusted {
-            self.trusted.insert(group.id.clone());
+            self.trusted.insert(group.id);
         }
-        self.schedule(&group.id);
+        self.schedule(group.id);
     }
 
     /// Queue one withheld group, or park it on whatever it is still waiting for.
     ///
     /// A group waits on the groups its witness names; once every one is applied its root either
     /// resolves or names a context no replica can hold, and the latter is refused.
-    fn schedule(&mut self, id: &str) {
+    fn schedule(&mut self, id: GroupId) {
         #[cfg(any(test, feature = "testkit"))]
         self.examined.set(self.examined.get() + 1);
-        let Some(group) = self.withheld.get(id) else {
+        let Some(group) = self.withheld.get(&id) else {
             return;
         };
-        let mut unmet: HashSet<String> = HashSet::default();
+        let mut unmet: HashSet<Wait> = HashSet::default();
         for (actor, counter) in ContextClock::named(&group.witness) {
-            let dependency = format!("{}:{counter}", crate::bytes::hex(&actor));
+            let Some(dependency) = GroupId::of(actor, counter) else {
+                continue;
+            };
             if !self.reachable.contains_key(&dependency) && !self.context.installed(&actor, counter)
             {
-                unmet.insert(dependency);
+                unmet.insert(Wait::Group(dependency));
             }
         }
         if unmet.is_empty() {
-            let verify = !self.trusted.contains(id);
+            let verify = !self.trusted.contains(&id);
             let resolved = self
                 .context
                 .resolve(&group.lineage, &group.context_root, &group.witness, verify)
@@ -59,34 +59,31 @@ impl Engine {
                 });
             match resolved {
                 Ok(context) => {
-                    self.resolved.insert(id.to_owned(), context);
+                    self.resolved.insert(id, context);
                 }
                 Err(None) => {
                     // A group the installed image placed is named without the facts that
                     // resolve it: the group waits for them, as for any group not yet placed.
-                    unmet.insert(UNLEARNED.to_owned());
+                    unmet.insert(Wait::Unlearned);
                 }
                 Err(Some(refusal)) => {
                     // Every group the witness names is placed at a height that never moves,
                     // so a context that does not resolve now never will.
-                    self.withheld.remove(id);
-                    self.trusted.remove(id);
-                    self.refused.insert(id.to_owned(), refusal);
+                    self.withheld.remove(&id);
+                    self.trusted.remove(&id);
+                    self.refused.insert(id, refusal);
                     return;
                 }
             }
         }
         if unmet.is_empty() {
-            self.ready.push(id.to_owned());
+            self.ready.push(id);
             return;
         }
         for dependency in &unmet {
-            self.waiters
-                .entry(dependency.clone())
-                .or_default()
-                .push(id.to_owned());
+            self.waiters.entry(*dependency).or_default().push(id);
         }
-        self.blocked.insert(id.to_owned(), unmet);
+        self.blocked.insert(id, unmet);
     }
 
     pub(super) fn drain(&mut self) {
@@ -111,13 +108,13 @@ impl Engine {
         let nesting = self.nesting(&record.operations);
         if let Err(refusal) = self.judge_group(&record, &nesting) {
             self.chain_intact = chain;
-            self.refused.insert(group.id.clone(), refusal);
+            self.refused.insert(group.id, refusal);
             return;
         }
-        self.reachable.insert(group.id.clone(), Arc::clone(&record));
+        self.reachable.insert(group.id, Arc::clone(&record));
         self.order.push_back(Arc::clone(&record));
         self.context.apply(
-            *record.identity.actor().as_bytes(),
+            record.identity.actor(),
             record.identity.counter(),
             record.height as u64,
             group.context_root,
@@ -163,7 +160,7 @@ impl Engine {
         if structural {
             self.sync_activity();
         }
-        self.release(&group.id);
+        self.release(Wait::Group(group.id));
     }
 
     /// Place one group an image carries at the height the image gives it, its operations folded
@@ -177,12 +174,8 @@ impl Engine {
             group,
             windows,
         } = kept;
-        let Some(identity) = super::group_identity(&group) else {
-            return;
-        };
         let record = Arc::new(GroupRecord {
-            id: Arc::from(group.id.as_str()),
-            identity,
+            identity: group.id,
             height: usize::try_from(height).unwrap_or(usize::MAX),
             sequence: self.order.len(),
             operations: group.operations,
@@ -190,18 +183,15 @@ impl Engine {
         });
         self.reachable.insert(group.id, Arc::clone(&record));
         self.order.push_back(Arc::clone(&record));
-        for (id, window) in windows {
-            let Some(ordinal) = record
-                .operations
-                .iter()
-                .position(|operation| operation.id() == id)
-            else {
+        for (ordinal, window) in windows {
+            if ordinal >= record.operations.len() {
                 continue;
-            };
+            }
             let op = OpRef {
                 group: Arc::clone(&record),
                 ordinal,
             };
+            let id = op.id().to_owned();
             match super::MarkWindow::installed(op.operation(), window) {
                 Some(window) => {
                     self.windows.insert(id, Arc::new(window));
@@ -245,7 +235,6 @@ impl Engine {
     fn record(&mut self, group: &Group, operations: Vec<Operation>) -> Option<Arc<GroupRecord>> {
         self.trusted.remove(&group.id);
         let context = self.resolved.remove(&group.id)?;
-        let identity = super::group_identity(group)?;
         let chained =
             self.chain_intact && context.prefix_closed && context.applied == self.order.len();
         self.chain_intact = chained;
@@ -257,8 +246,7 @@ impl Engine {
             Closure::Clock(context.tree)
         };
         Some(Arc::new(GroupRecord {
-            id: Arc::from(group.id.as_str()),
-            identity,
+            identity: group.id,
             height: usize::try_from(context.maximum_height).unwrap_or(usize::MAX) + 1,
             sequence: self.order.len(),
             operations,
@@ -266,18 +254,18 @@ impl Engine {
         }))
     }
 
-    pub(super) fn release(&mut self, id: &str) {
-        let Some(waiting) = self.waiters.remove(id) else {
+    pub(super) fn release(&mut self, wait: Wait) {
+        let Some(waiting) = self.waiters.remove(&wait) else {
             return;
         };
         for candidate in waiting {
             let Some(unmet) = self.blocked.get_mut(&candidate) else {
                 continue;
             };
-            unmet.remove(id);
+            unmet.remove(&wait);
             if unmet.is_empty() {
                 self.blocked.remove(&candidate);
-                self.schedule(&candidate);
+                self.schedule(candidate);
             }
         }
     }
@@ -445,9 +433,7 @@ impl Frozen {
 /// The actor-chain law over the rebuilt context, for an own leaf the witness left to its base: a
 /// group's own actor is held through exactly its previous counter, or not at all for its first.
 fn own_chain(group: &Group, context: &super::clock_tree::ClockTree) -> Result<(), super::Refusal> {
-    let Some((actor, counter)) = super::group_key(group) else {
-        return Ok(());
-    };
+    let (actor, counter) = (group.id.actor(), group.id.counter());
     let own = context.get(&actor).map(|leaf| leaf.through_counter);
     if own.is_some_and(|own| own >= counter) {
         return Err(super::Refusal::SelfDependency);

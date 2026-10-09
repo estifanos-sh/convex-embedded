@@ -37,12 +37,10 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
     let mut context: Vec<ActorClockLeaf> = Vec::new();
     for round in 0..rounds {
         let root = context_digest(&scope, &actor_clock_root(&context).expect("clock"));
-        for (_, id) in &actors {
+        for (actor, id) in &actors {
             let group = Group {
                 lineage: [0; 32],
-                id: format!("{id}:{round}"),
-                actor_id: id.clone(),
-                counter: round.to_string(),
+                id: merge::GroupId::of(*actor, round).expect("an actor"),
                 context_root: root,
                 witness: merge::witness::Witness::full(&context),
                 operations: vec![Operation::MapAssign {
@@ -120,9 +118,11 @@ fn offline_run(wide: u64) -> usize {
         .collect();
     let group = |id: &str, counter: u64, context: &[ActorClockLeaf]| Group {
         lineage: [0; 32],
-        id: format!("{id}:{counter}"),
-        actor_id: id.to_owned(),
-        counter: counter.to_string(),
+        id: merge::GroupId::of(
+            merge::bytes::decode_hex_array(id).expect("an actor"),
+            counter,
+        )
+        .expect("an actor"),
         context_root: context_digest(&scope, &actor_clock_root(context).expect("clock")),
         witness: merge::witness::Witness::full(context),
         operations: vec![Operation::MapAssign {

@@ -451,8 +451,7 @@ pub fn rescoped_roots(
     groups
         .iter()
         .map(|group| {
-            let (actor, counter) =
-                super::group_key(group).ok_or(super::Refusal::ContextMismatch)?;
+            let (actor, counter) = (group.id.actor(), group.id.counter());
             let root = group.context_root;
             let context = clock
                 .resolve(&group.lineage, &root, &group.witness, true)

@@ -182,7 +182,7 @@ fn a_group_below_the_cut_the_image_dropped_delivers_as_nothing() {
         let latest = |at: usize| {
             groups[at + 1..]
                 .iter()
-                .all(|later| later.actor_id != groups[at].actor_id)
+                .all(|later| later.id.actor() != groups[at].id.actor())
         };
         let kept: Vec<Vec<u8>> = (0..frames.len())
             .filter(|&at| latest(at))
@@ -262,7 +262,7 @@ fn an_image_reencodes_byte_for_byte_and_learns_each_fact_once() {
         let heights: Vec<_> = decoded
             .groups
             .iter()
-            .map(|kept| (kept.height, kept.group.id.clone()))
+            .map(|kept| (kept.height, kept.group.id))
             .collect();
         assert!(heights.windows(2).all(|pair| pair[0].0 <= pair[1].0));
         let complete = Image::decode(&full).expect("an image decodes");
@@ -472,7 +472,7 @@ fn an_image_decodes_every_window_bound_and_count_it_spells() {
             window
         );
         if let Some((operation, _)) = group.windows.first() {
-            assert_eq!(*operation, format!("{}:0", group.group.id));
+            assert_eq!(*operation, 0);
         }
     }
     let span = [&[0x03, 0x02][..], &scalar(1), &[0x01], &scalar(2)].concat();

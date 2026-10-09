@@ -108,7 +108,7 @@ impl<'a> Materialized<'a> {
             .iter()
             .filter_map(|(group, ordinal)| {
                 let op = super::OpRef {
-                    group: engine.reachable.get(group.as_ref())?.clone(),
+                    group: engine.reachable.get(group)?.clone(),
                     ordinal: *ordinal,
                 };
                 let container = op.operation().container_id()?;
