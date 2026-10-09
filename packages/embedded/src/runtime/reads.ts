@@ -1,17 +1,27 @@
 import type { StoredDoc } from "../storage/types";
 import type { ReadAuthority } from "./cache";
-import type { Change } from "./change";
 import type { InvalidationKey } from "./core";
 import type { Interval } from "./intervals";
 import type { Paged, ReadTracker, ScanPoint } from "./query";
 
-type Matcher = (doc: StoredDoc) => boolean;
+export type Matcher = (doc: StoredDoc) => boolean;
 
-/** A read of the rows whose key on one index lies inside an interval. */
+/** A read of the rows whose key on one index lies inside an interval, and its whole predicate. */
 export interface Window {
   readonly index: string;
   readonly fields: readonly string[];
   readonly interval: Interval;
+  readonly match: Matcher;
+}
+
+/** A scan with a leading equality, and its whole predicate. */
+export interface Point extends ScanPoint {
+  readonly match: Matcher;
+}
+
+/** Where a run in flight files each table it touches, as it touches it. */
+export interface Flight {
+  touch(reads: Reads, key: InvalidationKey): void;
 }
 
 /**
@@ -22,9 +32,8 @@ export interface Window {
 export class Reads implements ReadTracker {
   readonly whole = new Set<InvalidationKey>();
   readonly docs = new Map<InvalidationKey, Set<string>>();
-  readonly scans = new Map<InvalidationKey, Matcher[]>();
-  /** The leading equalities of scans that have one: only a row holding the value can match. */
-  readonly points = new Map<InvalidationKey, ScanPoint[]>();
+  /** The scans with a leading equality: only a row holding the value can match. */
+  readonly points = new Map<InvalidationKey, Point[]>();
   /** The scans without a leading equality, and the pages, by the interval of keys each covers. */
   readonly windows = new Map<InvalidationKey, Window[]>();
   authority: ReadAuthority | undefined;
@@ -40,6 +49,8 @@ export class Reads implements ReadTracker {
   readonly disclosed = new Map<InvalidationKey, Set<string>>();
   /** Whether the evaluation read a hosted file whose bytes the device does not hold yet. */
   waiting = false;
+
+  constructor(private readonly flight?: Flight) {}
 
   wait(): void {
     this.waiting = true;
@@ -68,10 +79,12 @@ export class Reads implements ReadTracker {
   }
 
   table(key: InvalidationKey): void {
+    this.flight?.touch(this, key);
     this.whole.add(key);
   }
 
   doc(key: InvalidationKey, id: string): void {
+    this.flight?.touch(this, key);
     let ids = this.docs.get(key);
     if (!ids) {
       ids = new Set();
@@ -81,13 +94,13 @@ export class Reads implements ReadTracker {
   }
 
   scan(key: InvalidationKey, match: Matcher, point: ScanPoint): void {
-    this.#match(key, match);
+    this.flight?.touch(this, key);
     let points = this.points.get(key);
     if (!points) {
       points = [];
       this.points.set(key, points);
     }
-    points.push(point);
+    points.push({ field: point.field, value: point.value, match });
   }
 
   range(
@@ -97,52 +110,21 @@ export class Reads implements ReadTracker {
     interval: Interval,
     match: Matcher,
   ): void {
-    this.#match(key, match);
+    this.flight?.touch(this, key);
     let windows = this.windows.get(key);
     if (!windows) {
       windows = [];
       this.windows.set(key, windows);
     }
-    windows.push({ index, fields, interval });
-  }
-
-  #match(key: InvalidationKey, match: Matcher): void {
-    let matchers = this.scans.get(key);
-    if (!matchers) {
-      matchers = [];
-      this.scans.set(key, matchers);
-    }
-    matchers.push(match);
+    windows.push({ index, fields, interval, match });
   }
 
   get tables(): Set<InvalidationKey> {
-    return new Set([...this.whole, ...this.docs.keys(), ...this.scans.keys()]);
-  }
-
-  touches(key: InvalidationKey): boolean {
-    return this.whole.has(key) || this.docs.has(key) || this.scans.has(key);
-  }
-
-  /** Whether `change` reaches anything this read set read. */
-  hits(change: Change): boolean {
-    for (const key of change.tables) if (this.touches(key)) return true;
-    for (const [key, rows] of change.rows) {
-      if (this.whole.has(key)) return true;
-      const ids = this.docs.get(key);
-      const matchers = this.scans.get(key);
-      const narrowed = change.fields.get(key);
-      const read = this.disclosed.get(key);
-      for (const [id, doc] of rows) {
-        const fields = narrowed?.get(id);
-        if (fields !== undefined) {
-          // Its keys did not move, so only a reader of the row that read a changed field sees it.
-          if (ids?.has(id) && [...fields].some((field) => read?.has(field))) return true;
-          continue;
-        }
-        if (ids?.has(id)) return true;
-        if (doc !== undefined && matchers?.some((match) => match(doc))) return true;
-      }
-    }
-    return false;
+    return new Set([
+      ...this.whole,
+      ...this.docs.keys(),
+      ...this.points.keys(),
+      ...this.windows.keys(),
+    ]);
   }
 }

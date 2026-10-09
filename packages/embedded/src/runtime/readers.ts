@@ -1,30 +1,40 @@
 import { fieldValue } from "../schema/field";
 import type { Change } from "./change";
 import type { InvalidationKey } from "./core";
-import { Intervals } from "./intervals";
-import type { Reads, Window } from "./reads";
+import { type Interval, Intervals } from "./intervals";
+import type { Matcher, Point, Reads, Window } from "./reads";
+
+/** One scan or page a reader made, filed with the predicate that decides whether a row hits it. */
+interface Filed<T> {
+  readonly reader: T;
+  readonly match: Matcher;
+}
 
 /**
  * The readers of each table, row, scan equality and window of index keys, so a change reaches
- * the readers whose read set can intersect its write set without visiting any other. A reader
- * reached is only a candidate: its own read set decides whether the change hits it.
+ * exactly the readers its write set hits without visiting any other: each entry carries what
+ * decides a hit on it, the reader's disclosed fields for a row and the scan's predicate for an
+ * equality or a window.
  */
 export class Readers<T> {
   private readonly tables = new Map<InvalidationKey, Set<T>>();
   private readonly whole = new Map<InvalidationKey, Set<T>>();
-  private readonly rows = new Map<InvalidationKey, Map<string, Set<T>>>();
-  private readonly points = new Map<InvalidationKey, Map<string, Map<string, Set<T>>>>();
+  private readonly rows = new Map<InvalidationKey, Map<string, Map<T, Reads>>>();
+  private readonly points = new Map<
+    InvalidationKey,
+    Map<string, Map<string, Map<Point, Filed<T>>>>
+  >();
   private readonly windows = new Map<
     InvalidationKey,
-    Map<string, { fields: readonly string[]; readers: Intervals<T> }>
+    Map<string, { fields: readonly string[]; readers: Intervals<Filed<T>> }>
   >();
-  /** The id each window was filed under, so the reader leaves exactly what it entered. */
-  private readonly filed = new WeakMap<Window, number>();
+  /** The id each window, or equality read as one, was filed under, so it leaves exactly that. */
+  private readonly filed = new WeakMap<Window | Point, number>();
 
   /**
    * An equality value's identity: equal keys exactly when `Value.compare` finds the values
    * equal. Only values whose equality is their primitive identity are keyed; a scan on any other
-   * is read as a range.
+   * is filed as the one-key interval holding its value, which `Value.compare` decides.
    */
   private static key(value: unknown): string | undefined {
     switch (typeof value) {
@@ -39,104 +49,174 @@ export class Readers<T> {
     }
   }
 
+  /** The index an unkeyed equality on `field` is filed under; no index name starts with NUL. */
+  private static equality(field: string): string {
+    return `\0${field}`;
+  }
+
+  private static only(value: unknown): Interval {
+    return { lower: { key: [value], side: -1 }, upper: { key: [value], side: 1 } };
+  }
+
   add(reader: T, reads: Reads): void {
-    this.visit(reads, (map, key) => {
-      let readers = map.get(key);
-      if (!readers) {
-        readers = new Set();
-        map.set(key, readers);
+    for (const table of reads.tables) Readers.enter(this.tables, table, reader);
+    for (const table of reads.whole) Readers.enter(this.whole, table, reader);
+    for (const [table, ids] of reads.docs) {
+      let rows = this.rows.get(table);
+      if (rows === undefined) this.rows.set(table, (rows = new Map()));
+      for (const id of ids) {
+        let held = rows.get(id);
+        if (held === undefined) rows.set(id, (held = new Map()));
+        held.set(reader, reads);
       }
-      readers.add(reader);
-    });
-    for (const [table, windows] of reads.windows) {
-      let indexes = this.windows.get(table);
-      if (!indexes) {
-        indexes = new Map();
-        this.windows.set(table, indexes);
-      }
-      for (const window of windows) {
-        let index = indexes.get(window.index);
-        if (!index) {
-          index = { fields: window.fields, readers: new Intervals<T>() };
-          indexes.set(window.index, index);
+    }
+    for (const [table, points] of reads.points) {
+      for (const point of points) {
+        const key = Readers.key(point.value);
+        const filed = { reader, match: point.match };
+        if (key === undefined) {
+          const index = this.index(table, Readers.equality(point.field), [point.field]);
+          this.filed.set(point, index.add(filed, Readers.only(point.value)));
+          continue;
         }
-        this.filed.set(window, index.readers.add(reader, window.interval));
+        let fields = this.points.get(table);
+        if (fields === undefined) this.points.set(table, (fields = new Map()));
+        let values = fields.get(point.field);
+        if (values === undefined) fields.set(point.field, (values = new Map()));
+        let entries = values.get(key);
+        if (entries === undefined) values.set(key, (entries = new Map()));
+        entries.set(point, filed);
+      }
+    }
+    for (const [table, windows] of reads.windows) {
+      for (const window of windows) {
+        const index = this.index(table, window.index, window.fields);
+        this.filed.set(window, index.add({ reader, match: window.match }, window.interval));
       }
     }
   }
 
   delete(reader: T, reads: Reads): void {
-    this.visit(reads, (map, key) => {
-      const readers = map.get(key);
-      readers?.delete(reader);
-      if (readers?.size === 0) map.delete(key);
-    });
-    for (const [table, windows] of reads.windows) {
-      const indexes = this.windows.get(table);
-      for (const window of windows) {
-        const id = this.filed.get(window);
-        const index = indexes?.get(window.index);
-        if (id === undefined || index === undefined) continue;
-        index.readers.delete(id, window.interval);
-        if (index.readers.size === 0) indexes?.delete(window.index);
+    for (const table of reads.tables) Readers.leave(this.tables, table, reader);
+    for (const table of reads.whole) Readers.leave(this.whole, table, reader);
+    for (const [table, ids] of reads.docs) {
+      const rows = this.rows.get(table);
+      if (rows === undefined) continue;
+      for (const id of ids) {
+        const held = rows.get(id);
+        held?.delete(reader);
+        if (held?.size === 0) rows.delete(id);
       }
-      if (indexes?.size === 0) this.windows.delete(table);
+      if (rows.size === 0) this.rows.delete(table);
+    }
+    for (const [table, points] of reads.points) {
+      for (const point of points) {
+        const key = Readers.key(point.value);
+        if (key === undefined) {
+          this.unfile(table, Readers.equality(point.field), point, Readers.only(point.value));
+          continue;
+        }
+        const fields = this.points.get(table);
+        const values = fields?.get(point.field);
+        const entries = values?.get(key);
+        entries?.delete(point);
+        if (entries?.size === 0) values?.delete(key);
+        if (values?.size === 0) fields?.delete(point.field);
+        if (fields?.size === 0) this.points.delete(table);
+      }
+    }
+    for (const [table, windows] of reads.windows) {
+      for (const window of windows) this.unfile(table, window.index, window, window.interval);
     }
   }
 
-  /** Adds to `into` every reader whose read set may intersect `change`. */
+  /** Adds to `into` every reader whose read set `change` hits. */
   reach(change: Change, into: Set<T>): void {
     for (const key of change.tables)
       for (const reader of this.tables.get(key) ?? []) into.add(reader);
+    const stabbed = new Set<Filed<T>>();
     for (const [key, rows] of change.rows) {
       if (change.tables.has(key)) continue;
       for (const reader of this.whole.get(key) ?? []) into.add(reader);
       const held = this.rows.get(key);
       const points = this.points.get(key);
       const windows = this.windows.get(key);
+      const narrowed = change.fields.get(key);
       for (const [id, doc] of rows) {
-        for (const reader of held?.get(id) ?? []) into.add(reader);
+        const readers = held?.get(id);
+        const fields = narrowed?.get(id);
+        if (fields !== undefined) {
+          // Its keys did not move, so only a reader of the row that read a changed field sees it.
+          for (const [reader, reads] of readers ?? []) {
+            const read = reads.disclosed.get(key);
+            if (read !== undefined && [...fields].some((field) => read.has(field)))
+              into.add(reader);
+          }
+          continue;
+        }
+        for (const reader of readers?.keys() ?? []) into.add(reader);
         if (doc === undefined) continue;
-        for (const { fields, readers } of windows?.values() ?? [])
-          readers.stab(
-            fields.map((field) => fieldValue(doc, field)),
-            into,
+        stabbed.clear();
+        for (const index of windows?.values() ?? [])
+          index.readers.stab(
+            index.fields.map((field) => fieldValue(doc, field)),
+            stabbed,
           );
-        if (points === undefined) continue;
-        for (const [field, values] of points) {
+        for (const [field, values] of points ?? []) {
           const value = Readers.key(fieldValue(doc, field));
           if (value === undefined) continue;
-          for (const reader of values.get(value) ?? []) into.add(reader);
+          for (const filed of values.get(value)?.values() ?? []) stabbed.add(filed);
         }
+        for (const { reader, match } of stabbed)
+          if (!into.has(reader) && match(doc)) into.add(reader);
       }
     }
   }
 
-  /**
-   * Calls `step` with every index entry `reads` belongs in, pruning each nested map it empties;
-   * `add` and `delete` walk the same entries, so a reader leaves every entry it entered.
-   */
-  private visit(reads: Reads, step: (map: Map<string, Set<T>>, key: string) => void): void {
-    for (const table of reads.tables) step(this.tables, table);
-    for (const table of reads.whole) step(this.whole, table);
-    for (const [table, ids] of reads.docs) {
-      const rows = this.rows.get(table) ?? new Map<string, Set<T>>();
-      for (const id of ids) step(rows, id);
-      if (rows.size === 0) this.rows.delete(table);
-      else this.rows.set(table, rows);
-    }
-    for (const [table, points] of reads.points) {
-      const fields = this.points.get(table) ?? new Map<string, Map<string, Set<T>>>();
-      for (const { field, value } of points) {
-        const key = Readers.key(value);
-        const values = fields.get(field) ?? new Map<string, Set<T>>();
-        if (key === undefined) step(this.whole, table);
-        else step(values, key);
-        if (values.size === 0) fields.delete(field);
-        else fields.set(field, values);
-      }
-      if (fields.size === 0) this.points.delete(table);
-      else this.points.set(table, fields);
-    }
+  private index(
+    table: InvalidationKey,
+    name: string,
+    fields: readonly string[],
+  ): Intervals<Filed<T>> {
+    let indexes = this.windows.get(table);
+    if (indexes === undefined) this.windows.set(table, (indexes = new Map()));
+    let index = indexes.get(name);
+    if (index === undefined) indexes.set(name, (index = { fields, readers: new Intervals() }));
+    return index.readers;
+  }
+
+  private unfile(
+    table: InvalidationKey,
+    name: string,
+    entry: Window | Point,
+    interval: Interval,
+  ): void {
+    const indexes = this.windows.get(table);
+    const index = indexes?.get(name);
+    const id = this.filed.get(entry);
+    if (index === undefined || id === undefined) return;
+    index.readers.delete(id, interval);
+    if (index.readers.size === 0) indexes?.delete(name);
+    if (indexes?.size === 0) this.windows.delete(table);
+  }
+
+  private static enter<T>(
+    map: Map<InvalidationKey, Set<T>>,
+    key: InvalidationKey,
+    reader: T,
+  ): void {
+    let readers = map.get(key);
+    if (readers === undefined) map.set(key, (readers = new Set()));
+    readers.add(reader);
+  }
+
+  private static leave<T>(
+    map: Map<InvalidationKey, Set<T>>,
+    key: InvalidationKey,
+    reader: T,
+  ): void {
+    const readers = map.get(key);
+    readers?.delete(reader);
+    if (readers?.size === 0) map.delete(key);
   }
 }

@@ -14,7 +14,8 @@ import type { Core, Stop } from "./core";
 import type { Queries, RunOptions } from "./execute";
 import type { FunctionReference } from "./functions";
 import { Readers } from "./readers";
-import { Reads } from "./reads";
+import { Owed } from "./owed";
+import { type Flight, Reads } from "./reads";
 import { Scope } from "./scope";
 import { functionName } from "./service";
 import { hostedPullArgs } from "./subscription";
@@ -64,14 +65,15 @@ interface Described {
   whole: boolean;
 }
 
-class Watcher {
+class Watcher implements Flight {
   readonly subscribers: Set<Subscriber>;
   reads = new Reads();
   inflight: Reads | null = null;
   /** The commit sequence the run in flight reads at. */
   reading = 0;
   dirty = false;
-  missed = false;
+  /** How many changes the watchers had been notified of when the run in flight began. */
+  notified = 0;
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
   coveredMemo: string | undefined;
   /** The last run read a collaborative field the device holds only as a manifest. */
@@ -103,17 +105,31 @@ class Watcher {
     readonly options: RunOptions,
     hosted: boolean,
     subscriber: Subscriber,
+    private readonly flying: Map<string, Set<Watcher>>,
   ) {
     this.remoteScope = options.remoteScope ?? (() => hosted);
     this.subscribers = new Set([subscriber]);
   }
 
-  // A rerun in flight has an incomplete read set, so any touched table counts as a hit.
-  hit(change: Change): boolean {
-    if (this.inflight === null) return this.reads.hits(change);
-    for (const key of change.tables) if (this.inflight.touches(key)) return true;
-    for (const key of change.rows.keys()) if (this.inflight.touches(key)) return true;
-    return false;
+  // A rerun in flight has an incomplete read set, so it is filed under each table it touches, and
+  // any change to one counts as a hit.
+  touch(reads: Reads, key: string): void {
+    if (this.inflight !== reads) return;
+    let flying = this.flying.get(key);
+    if (flying === undefined) this.flying.set(key, (flying = new Set()));
+    flying.add(this);
+  }
+
+  /** The run in flight ended: it leaves every table it touched. */
+  land(): void {
+    const reads = this.inflight;
+    if (reads === null) return;
+    this.inflight = null;
+    for (const key of reads.tables) {
+      const flying = this.flying.get(key);
+      flying?.delete(this);
+      if (flying?.size === 0) this.flying.delete(key);
+    }
   }
 
   /** Whether a reconstruction failure against `entry` is a repeat worth reporting. */
@@ -140,8 +156,8 @@ export class Watch {
   readonly changes = new Signal<Commit>({ change: new Change(), source: "local" });
   private readonly watchers = new Map<string, Watcher>();
   private readonly readers = new Readers<Watcher>();
-  /** Watchers with a rerun in flight, whose read set is still incomplete. */
-  private readonly running = new Set<Watcher>();
+  /** Watchers with a rerun in flight, whose read set is still incomplete, by the tables it touched. */
+  private readonly flying = new Map<string, Set<Watcher>>();
   /** Watchers whose `remoteScope` held when last asked; a forced refresh asks every watcher again. */
   private readonly scoped = new Set<Watcher>();
   /** Scoped watchers with no subscription kept, formed again on every publish. */
@@ -165,6 +181,8 @@ export class Watch {
   private readonly refusals = new Map<string, EmbeddedError>();
   private scopeIdentity: string | undefined;
   private notifyQueued = false;
+  /** How many changes the watchers have been notified of. */
+  private notified = 0;
   /** The sequence of the first change queued since the watchers were last judged. */
   private queuedFrom = 0;
   private queued = new Change();
@@ -180,9 +198,13 @@ export class Watch {
    * Each watcher a change hit that has not answered since, with the sequence of the first change
    * it owes an answer for: a watcher answers, or finds its value unchanged, at or after it.
    */
-  private readonly owed = new Map<Watcher, number>();
-  /** Each `fresh` caller, waiting for every watcher a change up to its sequence hit to answer. */
-  private readonly waiting: Array<{ seq: number; resolve: (at: Committed) => void }> = [];
+  private readonly owed = new Owed<Watcher>();
+  /**
+   * Each `fresh` caller, waiting for every watcher a change up to its sequence hit to answer, in
+   * sequence order from `answering` on.
+   */
+  private waiting: Array<{ seq: number; resolve: (at: Committed) => void }> = [];
+  private answering = 0;
   /** Whether the device is connected to its deployment; see `shown`. */
   private connected = false;
 
@@ -220,7 +242,15 @@ export class Watch {
         });
       }
     } else {
-      watcher = new Watcher(key, ref, detached, options, this.core.remoteEnabled, subscriber);
+      watcher = new Watcher(
+        key,
+        ref,
+        detached,
+        options,
+        this.core.remoteEnabled,
+        subscriber,
+        this.flying,
+      );
       watchers.set(key, watcher);
       this.rerun(watcher);
     }
@@ -255,8 +285,7 @@ export class Watch {
     this.sequence += 1;
     // Judged at the commit, before its write resolves: a run in flight that read what the commit
     // changed must never answer, however late the notification below runs.
-    for (const watcher of this.running) {
-      if (!watcher.hit(change)) continue;
+    for (const watcher of this.landing(change)) {
       watcher.dirty = true;
       this.owe(watcher);
     }
@@ -286,14 +315,25 @@ export class Watch {
   }
 
   private answered(): void {
-    if (this.waiting.length === 0) return;
-    const waiting = this.waiting.splice(0);
-    let oldest = Number.POSITIVE_INFINITY;
-    for (const seq of this.owed.values()) oldest = Math.min(oldest, seq);
-    for (const waiter of waiting) {
-      if (this.notifyQueued || oldest <= waiter.seq) this.waiting.push(waiter);
-      else waiter.resolve({ run: this.run, seq: waiter.seq });
+    if (this.notifyQueued || this.answering === this.waiting.length) return;
+    const { oldest } = this.owed;
+    for (let waiter = this.waiting[this.answering]; waiter !== undefined;) {
+      if (oldest <= waiter.seq) break;
+      this.answering += 1;
+      waiter.resolve({ run: this.run, seq: waiter.seq });
+      waiter = this.waiting[this.answering];
     }
+    if (2 * this.answering < this.waiting.length) return;
+    this.waiting = this.waiting.slice(this.answering);
+    this.answering = 0;
+  }
+
+  /** The watchers with a run in flight that touched a table `change` reaches. */
+  private landing(change: Change): Set<Watcher> {
+    const hit = new Set<Watcher>();
+    for (const key of [...change.tables, ...change.rows.keys()])
+      for (const watcher of this.flying.get(key) ?? []) hit.add(watcher);
+    return hit;
   }
 
   publish(refresh = false): Promise<void> {
@@ -330,13 +370,12 @@ export class Watch {
       try {
         do {
           watcher.dirty = false;
-          watcher.missed = false;
-          reads = new Reads();
+          watcher.notified = this.notified;
+          reads = new Reads(watcher);
           reads.ends = watcher.ends;
           reads.starts = this.starts;
           watcher.inflight = reads;
           watcher.reading = this.sequence;
-          this.running.add(watcher);
           if (core.store.remote !== undefined && this.rescope(watcher)) {
             reads.authority = new ReadAuthority();
           }
@@ -372,8 +411,7 @@ export class Watch {
             }
             this.paid(watcher);
           } finally {
-            watcher.inflight = null;
-            this.running.delete(watcher);
+            watcher.land();
             queueMicrotask(() => this.answered());
           }
         } while (watcher.dirty && watchers.has(watcher.key));
@@ -393,7 +431,8 @@ export class Watch {
           }
         }
         if (!watcher.dirty) this.paid(watcher);
-        if (watcher.dirty || watcher.missed) this.rerun(watcher);
+        // A change notified while it ran may have healed it, though it read nothing the change hit.
+        if (watcher.dirty || watcher.notified < this.notified) this.rerun(watcher);
       }
     });
   }
@@ -411,13 +450,13 @@ export class Watch {
 
   /** `watcher` owes an answer for the changes from `from` on. */
   private owe(watcher: Watcher, from = this.sequence): void {
-    const owed = this.owed.get(watcher);
-    if (owed === undefined || from < owed) this.owed.set(watcher, from);
+    // A closed watcher's run in flight never answers, so it owes nothing.
+    if (this.watchers.get(watcher.key) === watcher) this.owed.owe(watcher, from);
   }
 
   /** A watcher answered, or found nothing changed, at or after every change it owed. */
   private paid(watcher: Watcher): void {
-    if (this.owed.delete(watcher)) queueMicrotask(() => this.answered());
+    if (this.owed.pay(watcher)) queueMicrotask(() => this.answered());
   }
 
   private flush(): void {
@@ -429,14 +468,16 @@ export class Watch {
       this.answered();
       return;
     }
+    this.notified += 1;
     void this.core.trace.span("watch.notify", {}, async () => {
-      const reached = new Set(this.running);
-      this.readers.reach(change, reached);
-      for (const watcher of reached) {
-        if (watcher.hit(change)) {
-          this.owe(watcher, from);
-          this.rerun(watcher);
-        } else if (watcher.inflight) watcher.missed = true;
+      const hit = new Set<Watcher>();
+      this.readers.reach(change, hit);
+      // A run in flight is judged by what it has read so far, never by its last run's reads.
+      for (const watcher of hit) if (watcher.inflight !== null) hit.delete(watcher);
+      for (const watcher of this.landing(change)) hit.add(watcher);
+      for (const watcher of hit) {
+        this.owe(watcher, from);
+        this.rerun(watcher);
       }
       this.answered();
     });

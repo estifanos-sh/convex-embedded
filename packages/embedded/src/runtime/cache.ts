@@ -107,45 +107,39 @@ export class Retained {
     return { retained: foreign || !(await agrees()), covered: members.size > 0 && covered };
   }
 
+  /**
+   * Each hosted id is localized through the one table that names it: the `v.id` its validator
+   * path declares, else the table of the page member it is. An id neither names is one no
+   * disclosure attributes, so no mapping is probed for it.
+   */
   private async localizeIds(
     root: unknown,
     scope: { tables: readonly string[]; returns?: unknown },
   ): Promise<unknown> {
-    const positions = idPositions(root);
+    const replicated = new Set(scope.tables);
+    const positions = new Map<string, string | undefined>();
+    for (const path of idPositions(root)) positions.set(path, undefined);
     for (const reference of validatorIdReferences(scope.returns, root)) {
-      if (scope.tables.includes(reference.table)) positions.add(reference.path);
-    }
-    const hosted: Array<{ path: string; id: string }> = [];
-    for (const path of positions) {
-      const id = Pointer.read(root, path);
-      if (typeof id === "string" && owner(id) === undefined) hosted.push({ path, id });
-    }
-    if (hosted.length === 0) return root;
-    const localById = new Map<string, string>();
-    for (const { id } of hosted) {
-      if (localById.has(id)) continue;
-      for (const table of scope.tables) {
-        const local = await this.local(table, id);
-        if (local === undefined) continue;
-        localById.set(id, local.localId);
-        break;
-      }
+      if (replicated.has(reference.table)) positions.set(reference.path, reference.table);
     }
     let value = root;
-    for (const position of hosted) {
-      const localId = localById.get(position.id);
+    for (const [path, typed] of positions) {
+      const id = Pointer.read(root, path);
+      if (typeof id !== "string" || owner(id) !== undefined) continue;
+      const member = this.members.get(id);
+      const table = typed ?? (member !== undefined && replicated.has(member) ? member : undefined);
+      const localId = table === undefined ? undefined : (await this.local(table, id))?.localId;
       if (localId === undefined) {
-        const table = this.members.get(position.id);
-        if (table === undefined) {
+        if (member === undefined) {
           throw new UnattributableIdError(
-            `retained result carries an id no disclosure names, ${position.id} at ${position.path || "/"}`,
+            `retained result carries an id no disclosure names, ${id} at ${path || "/"}`,
           );
         }
         throw new EmbeddedInvariantError(
-          `retained result references unmapped id ${table}/${position.id} at ${position.path || "/"}: storage invariant`,
+          `retained result references unmapped id ${member}/${id} at ${path || "/"}: storage invariant`,
         );
       }
-      value = Pointer.write(value, position.path, localId);
+      value = Pointer.write(value, path, localId);
     }
     return value;
   }
