@@ -12,12 +12,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { encodePush } from "../storage/push";
 import { record, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
-import type {
-  CommitOptions,
-  JobCompletion,
-  ScheduledFunctionKind,
-  ScheduledJob,
-} from "../storage/types";
+import type { CommitOptions, ScheduledFunctionKind } from "../storage/types";
 import { mapped, type Writer } from "./database";
 import { owner } from "./doc";
 import { Pointer } from "../lib/pointer";
@@ -240,11 +235,7 @@ export class Mutations {
     }
     phaseAt = getTimerTime();
     let validated: unknown;
-    const pendingEffects: Array<() => Promise<void>> = [];
-    const pendingScheduleRows: ScheduledJob[] = [];
-    const pendingCancels: JobCompletion[] = [];
-    const scheduledJobs: string[] = [];
-    const generatedUploadUrls: string[] = [];
+    const { effects } = root;
     let schedulerService: Scheduler | undefined;
     let storageService: FileWriter | undefined;
     const pushEnvelopeTimeHlc = pushCall ? store.clock.read() : undefined;
@@ -274,10 +265,8 @@ export class Mutations {
           {
             local: device,
             wake: wake.scheduler,
-            pending: tx ? undefined : pendingEffects,
-            scheduled: scheduledJobs,
-            pendingRows: device || !core.remoteEnabled ? pendingScheduleRows : undefined,
-            pendingCancels: device ? pendingCancels : undefined,
+            effects,
+            carried: device || !core.remoteEnabled,
           },
         ));
       const runHandler = () =>
@@ -307,11 +296,7 @@ export class Mutations {
               if (fn.placement === "local") {
                 throw new EmbeddedUnsupportedError("Local functions cannot access file storage.");
               }
-              return (storageService ??= new FileWriter(
-                core,
-                generatedUploadUrls,
-                tx ? undefined : pendingEffects,
-              ));
+              return (storageService ??= new FileWriter(core, effects));
             },
           },
           checked,
@@ -363,7 +348,6 @@ export class Mutations {
     if (tx) return validated;
     try {
       const watching = watch.observed;
-      const localSchedules = (device || !core.remoteEnabled) && pendingScheduleRows.length > 0;
       const batchInfo = root.batch(watching);
       const resultHasCommitTs = Value.pending(validated);
       const batchHasCommitTs = batchInfo.batch.pendingCommitTs === true;
@@ -399,13 +383,13 @@ export class Mutations {
           idPaths: fn.idPaths(checked),
           mutationTime: pushEnvelopeNowMs,
           randomSeed: pushCall.rngSeed,
-          localSchedules: scheduledJobs,
+          localSchedules: effects.scheduled,
           inserts: (batchInfo.rootBatch.freshIds ?? []).map((fresh) => ({
             table: fresh.table,
             localId: fresh.id,
           })),
           reads: reads.witnesses(),
-          uploads: generatedUploadUrls.length,
+          uploads: effects.uploads.length,
           afterImages: afterImages(
             batchInfo.rootBatch,
             core.scope.schema,
@@ -459,8 +443,8 @@ export class Mutations {
                   ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
                   ...(push === undefined ? {} : { push }),
                 };
-      if (localSchedules) batchInfo.batch.schedules = pendingScheduleRows;
-      if (pendingCancels.length > 0) batchInfo.batch.cancels = pendingCancels;
+      if (effects.schedules.length > 0) batchInfo.batch.schedules = effects.schedules;
+      if (effects.cancels.length > 0) batchInfo.batch.cancels = effects.cancels;
       if (options.job !== undefined)
         batchInfo.batch.completes = { jobId: options.job, nowMs: core.now() };
       const commit = await core.trace.commit(
@@ -481,7 +465,7 @@ export class Mutations {
       if (pushRecord !== undefined) wake.remote();
       if (batchInfo.change) watch.invalidate(batchInfo.change);
       phase("notify_ms");
-      for (const apply of pendingEffects) await apply().catch(() => undefined);
+      for (const apply of effects.committed) await apply().catch(() => undefined);
       return resolvedResult;
     } catch (error) {
       if (mark !== undefined) root.rewind(mark);

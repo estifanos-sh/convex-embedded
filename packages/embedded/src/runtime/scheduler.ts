@@ -8,14 +8,10 @@ import {
   storeReopen,
 } from "../lib/error";
 import type { Core } from "./core";
-import type {
-  JobCompletion,
-  RuntimeStorageWriter,
-  ScheduleSurface,
-  ScheduledJob,
-} from "../storage/types";
+import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import type { Ids } from "./doc";
+import type { Effects } from "./effects";
 import type { FunctionReference } from "./functions";
 import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
 import type { Trace } from "./trace";
@@ -32,14 +28,13 @@ export interface SchedulerHost {
 }
 
 interface SchedulerOptions {
-  /** A device-only function's scheduler, which cancels only device-only jobs. */
+  /** A device-only function's scheduler, which schedules and cancels only device-only jobs. */
   local?: boolean;
   wake?: (delayMs: number) => void;
-  pending?: Array<() => Promise<void>>;
-  scheduled?: string[];
-  pendingRows?: ScheduledJob[];
-  /** Cancels that ride the mutation's commit, refused there unless each names a device-only job. */
-  pendingCancels?: JobCompletion[];
+  /** A mutation's: its jobs and cancels wait for its outermost commit. */
+  effects?: Effects;
+  /** Whether that commit writes the jobs' rows, rather than writing them once it lands. */
+  carried?: boolean;
 }
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
@@ -52,8 +47,9 @@ function scheduleArgs(args: Record<string, unknown>): Record<string, ConvexValue
 }
 
 /**
- * `ctx.scheduler`. Inside a mutation the writes wait in `options.pending` until the mutation
- * commits; a local-only runtime instead rides the job rows in `options.pendingRows` on the commit.
+ * `ctx.scheduler`. Inside a mutation its jobs and cancels wait in `options.effects` for the
+ * outermost commit, which carries the job rows when `options.carried` and a device-only
+ * function's cancels.
  */
 export class Scheduler {
   constructor(
@@ -94,21 +90,21 @@ export class Scheduler {
   async cancel(jobId: string): Promise<void> {
     const schedule = this.host.store.schedule;
     if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
-    const { pending, pendingCancels } = this.options;
-    if (pending && pendingCancels) {
-      pendingCancels.push({ jobId, nowMs: this.host.now() });
-      pending.push(async () => {
+    const { effects, local } = this.options;
+    if (effects && local) {
+      effects.cancel({ jobId, nowMs: this.host.now() });
+      effects.after(async () => {
         jobSpan(this.host.trace);
         this.options.wake?.(0);
       });
       return;
     }
     const apply = async () => {
-      const job = await schedule.cancel(jobId, this.host.now(), this.options.local === true);
+      const job = await schedule.cancel(jobId, this.host.now(), local === true);
       if (job) jobSpan(this.host.trace);
       this.options.wake?.(0);
     };
-    if (pending) pending.push(apply);
+    if (effects) effects.after(apply);
     else await apply();
   }
 
@@ -119,7 +115,7 @@ export class Scheduler {
     absolute: boolean,
   ): Promise<string> {
     const { host, calls } = this;
-    const { pending, pendingRows, scheduled } = this.options;
+    const { effects, carried = false } = this.options;
     const schedule = host.store.schedule;
     if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
     const now = host.now();
@@ -134,22 +130,19 @@ export class Scheduler {
       createdTime: now,
       updatedTime: now,
     };
-    scheduled?.push(job.jobId);
     const armed = async () => {
       jobSpan(host.trace);
       this.options.wake?.(Math.max(0, job.dueTime - host.now()));
     };
-    if (pending && pendingRows) {
-      pendingRows.push(job);
-      pending.push(armed);
-    } else if (pending) {
-      pending.push(async () => {
-        await schedule.write(job);
-        await armed();
-      });
-    } else {
+    const write = async () => {
       await schedule.write(job);
       await armed();
+    };
+    if (effects) {
+      effects.schedule(job, carried);
+      effects.after(carried ? armed : write);
+    } else {
+      await write();
     }
     return job.jobId;
   }

@@ -1,6 +1,7 @@
 import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
 import type { FileMetadata, FileStore } from "../storage/types";
 import type { Core } from "./core";
+import type { Effects } from "./effects";
 import type { ReadTracker } from "./query";
 import { getTimerTime } from "../lib/time";
 import { UploadToken } from "./upload-token";
@@ -124,15 +125,14 @@ export class FileReader {
 }
 
 /**
- * `ctx.storage` as a mutation sees it: upload URLs it mints are recorded in `generated`, and a
- * delete waits in `pending` until the mutation commits, so a handler that throws deletes nothing.
+ * `ctx.storage` as a mutation sees it: upload URLs it mints are recorded in `effects`, for its push
+ * envelope, and a delete waits there for the outermost commit, so a handler that throws deletes
+ * nothing.
  */
 export class FileWriter extends FileReader {
-  /** @param generated Receives every upload URL a mutation mints, for its push envelope. */
   constructor(
     core: Core,
-    private readonly generated?: string[],
-    private readonly pending?: Array<() => Promise<void>>,
+    private readonly effects?: Effects,
   ) {
     super(core);
   }
@@ -150,7 +150,7 @@ export class FileWriter extends FileReader {
       await this.service.file.delete(local);
       this.core.trace.change("local", STORAGE_TABLES, { deletes: 2 });
     };
-    if (this.pending) this.pending.push(apply);
+    if (this.effects) this.effects.after(apply);
     else await apply();
   }
 
@@ -162,7 +162,7 @@ export class FileWriter extends FileReader {
       used: false,
     });
     const url = UploadToken.encode(token);
-    this.generated?.push(url);
+    this.effects?.upload(url);
     return url;
   }
 

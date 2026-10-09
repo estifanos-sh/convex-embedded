@@ -13,6 +13,7 @@ import { Change } from "./change";
 import type { Core } from "./core";
 import { Writer } from "./database";
 import { materialize } from "./doc";
+import { Effects } from "./effects";
 import { Journal } from "./journal";
 import { Overlay } from "./overlay";
 import type { ReadTracker } from "./query";
@@ -260,6 +261,7 @@ export class Transaction {
   private readonly writers = new Map<string, Writer<GenericDataModel>>();
   private readonly scopes = new Map<string, Staged>();
   private readonly journal = new Journal();
+  readonly effects = new Effects(this.journal);
 
   constructor(
     private readonly core: Pick<Core, "store" | "scope" | "registry">,
