@@ -1,4 +1,8 @@
-import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
+import {
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
+  EmbeddedUnsupportedError,
+} from "../lib/error";
 import type {
   DocumentByName as Doc,
   FilterBuilder as ConvexFilterBuilder,
@@ -502,7 +506,13 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const batches =
       scan !== undefined
         ? query.batches(after, options.numItems, scan)
-        : query.searchBatches(after, options.numItems, after === undefined);
+        : query.searchBatches(after, options.numItems, after === undefined, (kept) => {
+            const last = kept.at(-1);
+            if (last === undefined) return false;
+            if (endKey !== undefined)
+              return query.compareKeys(query.key(last, orderFields), endKey) > 0;
+            return end === undefined && kept.length >= options.numItems;
+          });
     const page: StoredDoc[] = [];
     let exhausted = true;
     outer: for await (const batch of batches) {
@@ -692,15 +702,21 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   /**
-   * A search's rows in relevance order past `after`, ranked once and read a page of ranked
-   * results at a time, with the mutation's staged rows of the table laid over the store's. A read
-   * from the start (`capped`) that asks past the 1024th ranked result fails, as Convex's does; a
-   * page past a cursor ends at the last of them.
+   * A search's rows in relevance order past `after`, with the mutation's staged rows of the table
+   * laid over the store's. The ranking and the rows it answers are one store read, as every read
+   * of a Convex query is at one timestamp: a read that ranked more rows than it read and still
+   * wants more (its filters dropped some, or a page runs to a pinned end) ranks and reads again
+   * with twice the rows, so the answer is always one read's. A read from the start (`capped`)
+   * that asks past the 1024th ranked result fails, as Convex's does; a page past a cursor ends at
+   * the last of them.
+   *
+   * @param enough Whether the rows kept so far answer the caller, beside the query's limit.
    */
   private async *searchBatches(
     after: KeyTuple | undefined,
     limitHint: number | undefined,
     capped: boolean,
+    enough?: (kept: readonly StoredDoc[]) => boolean,
   ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
     const search = this.searching;
     const reader = this.store.doc.search;
@@ -720,7 +736,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const watch = this.watcher();
     const merge = watch ? this.disclosure?.fields(this.def.name) : undefined;
     const limit = this.limitCount;
-    const ranked = await reader.read({
+    const spec = {
       table: this.def.name,
       index: search.index,
       query: search.query,
@@ -736,45 +752,37 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
               id: String(after[2]),
             },
           }),
-    });
-    let emitted = 0;
-    let pageSize = Math.min(limitHint ?? 1, limit ?? Infinity, SEARCH_RESULTS);
-    for (let start = 0; start < ranked.ids.length;) {
-      const end = Math.min(start + pageSize, ranked.ids.length);
-      const ids: string[] = [];
-      const times: number[] = [];
-      for (let at = start; at < end; at++) {
-        const id = ranked.ids[at] ?? "";
-        if (staging.has(id)) continue;
-        ids.push(id);
-        times.push(ranked.times[at] ?? 0);
-      }
-      const read =
-        ids.length === 0 ? [] : (await reader.rows.read(this.def.name, ids, times, merge)).docs;
-      const bodies = new Map(read.map((doc) => [doc._id, doc]));
+    };
+    for (
+      let rows = Math.min(limitHint ?? SEARCH_RESULTS, limit ?? Infinity, SEARCH_RESULTS);
+      ;
+      rows = Math.min(rows * 2, SEARCH_RESULTS)
+    ) {
+      const ranked = await reader.read(spec, rows, merge);
+      const bodies = new Map(ranked.page.docs.map((doc) => [doc._id, doc]));
+      const read = Math.min(rows, ranked.ids.length);
       const out: StoredDoc[] = [];
-      for (let at = start; at < end; at++) {
+      let answered = false;
+      for (let at = 0; at < read && !answered; at++) {
         const id = ranked.ids[at] ?? "";
         const stored = staging.get(id) ?? bodies.get(id);
-        if (stored === undefined) continue;
+        if (stored === undefined)
+          throw new EmbeddedInvariantError(`the search ranked ${id} without reading its row`);
         this.tracker?.doc?.(this.def.name, stored._id);
         const doc = watch ? watch(stored) : stored;
         this.scores.set(doc._id, ranked.scores[at] ?? 0);
         if (!this.predicates.every((predicate) => predicate(doc))) continue;
         out.push(doc);
-        if (limit !== undefined && ++emitted >= limit) {
-          yield out;
-          return;
-        }
+        answered = (limit !== undefined && out.length >= limit) || enough?.(out) === true;
+      }
+      if (!answered && read < ranked.ids.length) continue;
+      if (!answered && capped && ranked.capped) {
+        throw new EmbeddedInvalidArgumentError(
+          `Search query scanned too many documents (fetched ${SEARCH_RESULTS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.`,
+        );
       }
       if (out.length) yield out;
-      start = end;
-      pageSize = Math.min(pageSize * 2, SEARCH_RESULTS);
-    }
-    if (capped && ranked.capped) {
-      throw new EmbeddedInvalidArgumentError(
-        `Search query scanned too many documents (fetched ${SEARCH_RESULTS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.`,
-      );
+      return;
     }
   }
 

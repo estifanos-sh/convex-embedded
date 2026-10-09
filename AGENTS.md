@@ -574,8 +574,10 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   table is unchanged, and a write between pages moves the statistics every score reads.
 - Consistency: postings are written in the commit that writes the row, merged by the engine's own
   compaction, and never rebuilt on open. A mutation's search reads its own staged writes as a query
-  run after it commits would, as Convex's `TransactionTextSnapshot` does. A watch of a search
-  re-runs on every write to its table.
+  run after it commits would, as Convex's `TransactionTextSnapshot` does. A search ranks and reads
+  the rows it answers in one store read, so no write lands between a score and its row; one whose
+  filters leave it short ranks and reads again with twice the rows, never extending an older read.
+  A watch of a search re-runs on every write to its table.
 - Cost: a search reads the postings of the terms it scores (the prefix scan stops at the first
   row of the 65th term), the head of each row they name, the index's totals and the rows it
   returns, never the table; a row's write costs its own terms.

@@ -175,10 +175,9 @@ export class NativeStore implements StoreBinding {
       page: { read: async (spec) => decodePage(await doc.pageRead(encodeSpec(spec))) },
       count: { read: async (spec) => doc.countRead(encodeCountSpec(spec)) },
       search: {
-        read: async (spec) => doc.searchRead(encodeSearchSpec(spec)),
-        rows: {
-          read: async (table, ids, times, merge) =>
-            decodePage(await doc.rowsRead(table, ids, times, merge)),
+        read: async (spec, rows, merge) => {
+          const ranked = await doc.searchRead(encodeSearchSpec(spec), rows, merge);
+          return { ...ranked, page: decodePage(ranked.page) };
         },
       },
       base: { read: async (table, id) => decodeDoc(await doc.baseRead(table, id)) },

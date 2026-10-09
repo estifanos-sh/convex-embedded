@@ -308,14 +308,17 @@ export interface SearchSpec {
 }
 
 /**
- * A search read's ranked ids past its cursor, each with its score and creation time, and whether
- * a read from the start reached the cap.
+ * A search read's ranked ids past its cursor, each with its score and creation time, whether a
+ * read from the start reached the cap, and the stored rows of the leading ids, read in the
+ * transaction that ranked them.
  */
 export interface SearchRanked {
   ids: readonly string[];
   scores: readonly number[];
   times: readonly number[];
   capped: boolean;
+  /** The stored rows of the first `rows` ranked ids in rank order, leaving out staged ones. */
+  page: DocPage;
 }
 
 /** One read of a document batch. */
@@ -339,16 +342,7 @@ export interface DocSurface {
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };
   search?: {
-    read(spec: SearchSpec): Promise<SearchRanked>;
-    /** The stored rows ranked ids name, in their order, past any deleted since they were ranked. */
-    rows: {
-      read(
-        table: string,
-        ids: readonly string[],
-        times: readonly number[],
-        merge?: readonly string[],
-      ): Promise<DocPage>;
-    };
+    read(spec: SearchSpec, rows: number, merge?: readonly string[]): Promise<SearchRanked>;
   };
   base?: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }

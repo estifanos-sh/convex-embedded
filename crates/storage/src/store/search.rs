@@ -47,9 +47,16 @@ fn unsatisfiable(what: &str, name: &str) -> StorageError {
 impl Txn<'_> {
     /// `spec`'s results: the rows its terms match and its filters admit, ranked by BM25 over the
     /// index's rows with the mutation's staged rows laid over them, the first [`RESULTS`] of that
-    /// order past `spec.after`.
+    /// order past `spec.after`, with the stored rows of the first `rows` of them and the merge
+    /// fields `merge` discloses rendered. Ranking and rows are one read, so a row answers as it
+    /// stood when it was scored.
     #[inline(never)]
-    pub(super) fn search_read(&self, spec: &SearchSpec) -> Result<SearchRanked, StorageError> {
+    pub(super) fn search_read(
+        &self,
+        spec: &SearchSpec,
+        rows: usize,
+        merge: Option<&[String]>,
+    ) -> Result<SearchRanked, StorageError> {
         let runtime = self.store().runtime(&spec.table)?;
         let layout = runtime
             .layout
@@ -95,35 +102,45 @@ impl Txn<'_> {
             let after: Ranked = (after.id.clone(), after.score as f32, after.creation_time);
             ranked.partition_point(|held| rank(held, &after) != Ordering::Greater)
         });
-        let page = &ranked[start..];
+        let stored = ranked[start..]
+            .iter()
+            .take(rows)
+            .filter(|(id, _, _)| !staged.holds(id))
+            .map(|(id, _, time)| (id.clone(), *time))
+            .collect::<Vec<_>>();
+        let page = self.rows_read(&runtime, &stored, merge)?;
+        let scores = ranked[start..]
+            .iter()
+            .map(|(_, score, _)| f64::from(*score))
+            .collect();
+        let times = ranked[start..].iter().map(|(_, _, time)| *time).collect();
         Ok(SearchRanked {
-            scores: page.iter().map(|(_, score, _)| f64::from(*score)).collect(),
-            times: page.iter().map(|(_, _, time)| *time).collect(),
             ids: ranked.drain(start..).map(|(id, _, _)| id).collect(),
+            scores,
+            times,
             capped,
+            page,
         })
     }
 
     /// The stored rows `rows` names by id and creation time, in that order, with the merge fields
-    /// `merge` discloses rendered; a row deleted since its id was read is left out.
-    #[inline(never)]
-    pub(super) fn rows_read(
+    /// `merge` discloses rendered.
+    fn rows_read(
         &self,
-        table: &str,
+        runtime: &TableRuntime,
         rows: &[(String, f64)],
         merge: Option<&[String]>,
     ) -> Result<Page, StorageError> {
-        let runtime = self.store().runtime(table)?;
         let mut kept = Vec::new();
         if !rows.is_empty() {
             let identity = self.identity_key.read();
-            self.documents_run(&runtime, &identity, &mut |documents| {
+            self.documents_run(runtime, &identity, &mut |documents| {
                 kept = documents.found(rows)?;
                 Ok(())
             })?;
         }
         kept.retain(|(_, doc)| doc.is_some());
-        self.page_of(&runtime, merge, &kept, Projection::Docs, None)
+        self.page_of(runtime, merge, &kept, Projection::Docs, None)
     }
 
     /// Every row the query matches, with its score: the index's postings of the terms it chooses

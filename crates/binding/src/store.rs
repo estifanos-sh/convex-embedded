@@ -896,27 +896,24 @@ impl Handler for EmbeddedStore {
         Ok(self.doc().count().read(&spec.into())?)
     }
 
-    fn doc_search_read(&self, spec: SearchSpec) -> Result<SearchRanked, Failure> {
-        let read = self.doc().search().read(&spec.try_into()?)?;
+    fn doc_search_read(
+        &self,
+        spec: SearchSpec,
+        rows: u32,
+        merge: Option<Vec<String>>,
+    ) -> Result<SearchRanked, Failure> {
+        let read = self.doc().search().read(
+            &spec.try_into()?,
+            usize::try_from(rows).unwrap_or(usize::MAX),
+            merge.as_deref(),
+        )?;
         Ok(SearchRanked {
             ids: read.ids,
             scores: read.scores,
             times: read.times,
             capped: read.capped,
+            page: read.page.try_into()?,
         })
-    }
-
-    fn doc_rows_read(
-        &self,
-        table: String,
-        ids: Vec<String>,
-        times: Vec<f64>,
-        merge: Option<Vec<String>>,
-    ) -> Result<Page, Failure> {
-        let rows = ids.into_iter().zip(times).collect::<Vec<_>>();
-        self.doc()
-            .read_rows(&table, &rows, merge.as_deref())?
-            .try_into()
     }
 
     fn doc_read_batch(&self, requests: Vec<DocReadRequest>) -> Result<Vec<DocReadAnswer>, Failure> {

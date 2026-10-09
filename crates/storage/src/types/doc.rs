@@ -694,7 +694,7 @@ impl SearchSpec {
 }
 
 /// A search read's answer: every ranked id past the cursor, each with its score and creation
-/// time, ranked once for however many pages the caller reads its rows in.
+/// time, and the stored rows of the leading ones, read in the transaction that ranked them.
 #[derive(Debug, Clone)]
 pub struct SearchRanked {
     pub ids: Vec<String>,
@@ -702,6 +702,9 @@ pub struct SearchRanked {
     pub times: Vec<f64>,
     /// Whether rows past the ranked cap match too.
     pub capped: bool,
+    /// The stored rows of the first ranked ids the caller asked for, in rank order, leaving out
+    /// the rows the mutation staged.
+    pub page: Page,
 }
 
 /// A count request. Mirrors the TS `CountSpec`.
