@@ -77,10 +77,6 @@ export class Bundle {
   readonly localImports: ReadonlyMap<string, string>;
   /** Named exports that the generated immutable facade replaces for each local module. */
   readonly localExports: Record<string, string[]>;
-  /** Hash of the current schema source bytes. */
-  readonly schemaSourceHash: string;
-  /** Hash of the canonical function manifest. */
-  readonly manifestHash: string;
   /**
    * Hash of the manifest plus every device source under its logical module id, used by the
    * runtime identity: no checkout path, timestamp, or package version enters it.
@@ -99,8 +95,6 @@ export class Bundle {
     this.modules = scan.modules;
     this.localModules = scan.localModules;
     this.manifest = scan.manifest;
-    this.schemaSourceHash = hashBytes(graph.source(project.schemaPath).source);
-    this.manifestHash = hashJson(this.manifest);
     this.files = new Set([project.schemaPath, ...graph.files]);
     const localImports = new Map<string, string>();
     for (const { file } of Object.values(this.localModules)) {
@@ -126,10 +120,7 @@ export class Bundle {
       return { contentHash: hashBytes(graph.source(file).source), exports, id };
     });
     this.moduleGraphHash = hashJson({ manifest: this.manifest, modules });
-    this.generated = new Generated(project, this.manifest, {
-      manifestHash: this.manifestHash,
-      schemaSourceHash: this.schemaSourceHash,
-    });
+    this.generated = new Generated(project, this.manifest);
     this.virtual = new Virtual(this);
   }
 

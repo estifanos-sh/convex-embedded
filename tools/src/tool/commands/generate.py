@@ -1,5 +1,7 @@
 import hashlib
+import json
 import os
+from pathlib import Path
 import re
 from typing import TYPE_CHECKING, ClassVar
 
@@ -10,8 +12,6 @@ from tool.core.dist import Dist
 from tool.core.fingerprint import Fingerprint
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from tool.core.shell import Shell
 
 
@@ -24,6 +24,30 @@ class Generate(Command):
     # The component's functions import the package's own modules, so any source can change its API.
     SOURCES = ("packages/embedded/src/", "packages/embedded/package.json")
     GENERATED: ClassVar[re.Pattern[str]] = re.compile(r".*/_generated/")
+    APPLICATIONS_SCRIPT: ClassVar[Path] = Path(__file__).parents[1] / "node/generated.mts"
+    # Each application with a checked-in `embedded.generated.ts`, laid out as its build's plugin
+    # lays it out: its root, Convex directory, device-only directory and schema module.
+    APPLICATIONS: ClassVar[tuple[tuple[str, str, str, str], ...]] = (
+        ("demos/browser/vite", "demos/app/convex", "demos/app/local", "demos/app/convex/schema.ts"),
+        (
+            "demos/quickstart",
+            "demos/quickstart/convex",
+            "demos/quickstart/local",
+            "demos/quickstart/convex/schema.ts",
+        ),
+        (
+            "packages/embedded",
+            "packages/embedded/tests/browser/convex",
+            "packages/embedded/tests/browser/local",
+            "packages/embedded/tests/fixture/convex/schema.ts",
+        ),
+        (
+            "packages/embedded",
+            "packages/embedded/tests/bench/linear/convex",
+            "packages/embedded/tests/bench/linear/local",
+            "packages/embedded/tests/bench/linear/convex/schema.ts",
+        ),
+    )
 
     @Command.line
     def run(self) -> None:
@@ -97,7 +121,35 @@ class Generate(Command):
         self.api(shell)
         # `build:ts` is `vp pack` as a cached Vite Task, so an unchanged package skips the rebuild.
         shell.run(workspace.vp, "run", "build:ts", cwd=workspace.package)
+        rewritten.extend(self.applications(shell))
         # `convex dev` resolves the component through `dist/` and rebundles only when its config
         # changes, so a running one picks the rebuild up from this touch.
         (workspace.root / "demos/app/convex/convex.config.ts").touch()
         return rewritten
+
+    def applications(self, shell: Shell) -> list[Path]:
+        """Write every application's embedded contract through the built bundler; say which moved.
+
+        Each is written as its own build writes it, so no contract waits on a test, bench or demo
+        build to stay current.
+        """
+        root = self.workspace.root
+        contracts = [
+            root / convex / "embedded.generated.ts" for _, convex, _, _ in self.APPLICATIONS
+        ]
+        before = [path.read_bytes() if path.is_file() else None for path in contracts]
+        applications = [
+            {
+                "root": str(root / app),
+                "convexDir": str(root / convex),
+                "local": [str(root / local)],
+                "schema": str(root / schema),
+            }
+            for app, convex, local, schema in self.APPLICATIONS
+        ]
+        shell.run("node", self.APPLICATIONS_SCRIPT, json.dumps(applications), cwd=root)
+        return [
+            path
+            for path, held in zip(contracts, before, strict=True)
+            if not path.is_file() or path.read_bytes() != held
+        ]

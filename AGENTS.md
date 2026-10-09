@@ -122,7 +122,7 @@ Tool: cargo-mutants for Rust; the ast-grep mutation rules (`.ast-grep/mutants/`)
 
 Tool: `tool generate`
 
-one step regenerates the contracts, runs Convex component codegen (against a private local backend of its own on free ports, `core/backend.py`, never a fixed port or the shared cloud deployment), and rebuilds `dist` through the cached `build:ts` task. Run it after any change to package source; never hand-edit `_generated/`, `src/contract/generated.ts`, or other generated files. `uv run tool contract` alone regenerates the contracts (see Contracts) and `uv run tool check contract` verifies
+one step regenerates the contracts, runs Convex component codegen (against a private local backend of its own on free ports, `core/backend.py`, never a fixed port or the shared cloud deployment), rebuilds `dist` through the cached `build:ts` task, and writes every application's checked-in `embedded.generated.ts` (the browser demo's, the quickstart's, the browser lane's and the bench's) through the built bundler, as each one's build would (`node/generated.mts`). Run it after any change to package source; never hand-edit `_generated/`, `src/contract/generated.ts`, or other generated files. `uv run tool contract` alone regenerates the contracts (see Contracts) and `uv run tool check contract` verifies
 
 ### Release packaging
 
