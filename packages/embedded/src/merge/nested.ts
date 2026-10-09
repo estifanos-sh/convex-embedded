@@ -230,6 +230,7 @@ export class Nested {
     for (let index = kept; index < length; index += 1) origin.push({ base: index });
     const had = marksAt(base.marks, length);
     const has = marksAt(written.marks, origin.length);
+    const valued = new Map(written.marks.map(({ value }) => [convexKey(value), value]));
     const keys = [
       ...new Set([...had.flatMap((at) => [...at.keys()]), ...has.flatMap((at) => [...at.keys()])]),
     ].toSorted();
@@ -253,7 +254,7 @@ export class Nested {
             target,
             scalars,
             key,
-            value: plain(JSON.parse(value)),
+            value: plain(valued.get(value) ?? null),
             affinity,
           });
       };

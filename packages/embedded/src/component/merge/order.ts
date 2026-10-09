@@ -603,7 +603,7 @@ export class Order {
       const [named, height, third, fourth, fifth, sixth, ...rest] = fields;
       if (rest.length > 0) throw malformed();
       const name = id(named);
-      if (!name.includes("/")) {
+      if (decodeScalarText(name) === undefined) {
         const shown = count(third);
         const value =
           fifth === undefined || fifth === null
@@ -1234,7 +1234,7 @@ export class Order {
   async #align(container: string, rank: number): Promise<void> {
     if (rank <= 0 || rank >= (await this.total(container))) return;
     const unit = await this.#unit(container, rank - 1);
-    if (unit.includes("/")) await this.#scalar(container, unit, true);
+    if (decodeScalarText(unit) !== undefined) await this.#scalar(container, unit, true);
   }
 
   async #hold(
@@ -1861,15 +1861,14 @@ export class Order {
       if (home !== leaf || away)
         this.#entries.set(Order.#spotKey(container, home, id), home === leaf ? undefined : leaf);
       if (!this.#created.has(id)) continue;
-      const slash = id.indexOf("/");
-      if (slash < 0) {
+      if (decodeScalarText(id) === undefined) {
         const spot = await this.#spot(container, id);
         if (spot !== undefined) this.#setSpot(id, { home, element: spot.element });
         continue;
       }
-      const op = id.slice(0, slash);
+      const op = scalarInsertion(id);
       const runs = await this.#runs(op);
-      const start = Number(id.slice(slash + 1));
+      const start = scalarOffset(id);
       if (runs !== undefined) {
         this.#setRuns(
           op,
