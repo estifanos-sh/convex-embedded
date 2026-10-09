@@ -3290,30 +3290,26 @@ function requestResultRead(out: Writer, key: string): void {
   out.u32(39);
   out.str(key);
 }
-function requestResultWrite(out: Writer, entry: ResultEntry): void {
-  out.u32(40);
-  writeResultEntry(out, entry);
-}
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(41);
+  out.u32(40);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(42);
+  out.u32(41);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(43);
+  out.u32(42);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(44);
+  out.u32(43);
   out.str(table);
   out.str(convexId);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(45);
+  out.u32(44);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -3323,19 +3319,19 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestFileWrite(out: Writer, input: FileStore): void {
-  out.u32(46);
+  out.u32(45);
   writeFileStore(out, input);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(47);
+  out.u32(46);
   out.str(storageId);
 }
 function requestFileDelete(out: Writer, storageId: string): void {
-  out.u32(48);
+  out.u32(47);
   out.str(storageId);
 }
 function requestUploadList(out: Writer, after: string | undefined, limit: number): void {
-  out.u32(49);
+  out.u32(48);
   if (after === undefined || after === null) out.byte(0);
   else {
     out.byte(1);
@@ -3344,11 +3340,11 @@ function requestUploadList(out: Writer, after: string | undefined, limit: number
   out.u32(limit);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(50);
+  out.u32(49);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer, after: string | undefined, limit: number): void {
-  out.u32(51);
+  out.u32(50);
   if (after === undefined || after === null) out.byte(0);
   else {
     out.byte(1);
@@ -3357,66 +3353,66 @@ function requestScheduleList(out: Writer, after: string | undefined, limit: numb
   out.u32(limit);
 }
 function requestScheduleWakeRead(out: Writer): void {
-  out.u32(52);
+  out.u32(51);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number): void {
-  out.u32(53);
+  out.u32(52);
   out.i64(nowMs);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(54);
+  out.u32(53);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(55);
+  out.u32(54);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleCancel(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(56);
+  out.u32(55);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestFenceWrite(out: Writer): void {
-  out.u32(57);
+  out.u32(56);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(58);
+  out.u32(57);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(59);
+  out.u32(58);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(60);
+  out.u32(59);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(61);
+  out.u32(60);
 }
 function requestRemoteScopeWrite(out: Writer, scope: Scope): void {
-  out.u32(62);
+  out.u32(61);
   writeScope(out, scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(63);
+  out.u32(62);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(64);
+  out.u32(63);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(65);
+  out.u32(64);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(66);
+  out.u32(65);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(67);
+  out.u32(66);
 }
 function hostAuth(out: Writer, forceRefreshToken: boolean): void {
   out.u32(0);
@@ -3792,7 +3788,6 @@ class BlobCalls implements NativeBlob {
 
 export interface NativeResult {
   read(key: string): Promise<ResultEntry | null>;
-  write(entry: ResultEntry): Promise<boolean>;
   delete(key: string): Promise<void>;
 }
 
@@ -3804,11 +3799,6 @@ class ResultCalls implements NativeResult {
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.bool() ? readResultEntry(input) : null,
     );
-  }
-  async write(entry: ResultEntry): Promise<boolean> {
-    const out = new Writer();
-    requestResultWrite(out, entry);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => input.bool());
   }
   async delete(key: string): Promise<void> {
     const out = new Writer();
@@ -4371,7 +4361,6 @@ export interface Operations {
   "maintenance.due": [];
   "blob.read": [key: string];
   "result.read": [key: string];
-  "result.write": [entry: ResultEntry];
   "result.delete": [key: string];
   "id.write": [mapping: IdMapping];
   "id.read": [table: string, localId: string];
@@ -4548,7 +4537,6 @@ const REQUESTS: Requests = {
   "maintenance.due": requestMaintenanceDue,
   "blob.read": requestBlobRead,
   "result.read": requestResultRead,
-  "result.write": requestResultWrite,
   "result.delete": requestResultDelete,
   "id.write": requestIdWrite,
   "id.read": requestIdRead,
@@ -4630,7 +4618,6 @@ const PATHS: (keyof Operations)[] = [
   "maintenance.due",
   "blob.read",
   "result.read",
-  "result.write",
   "result.delete",
   "id.write",
   "id.read",

@@ -526,7 +526,6 @@ export const BINDING_DECLARATION = {
     "maintenance.due": { mode: "sync", returns: "u32" },
     "blob.read": { args: { key: "str" }, returns: "bytes?" },
     "result.read": { args: { key: "str" }, returns: "ResultEntry?" },
-    "result.write": { args: { entry: "ResultEntry" }, returns: "bool" },
     "result.delete": { args: { key: "str" } },
     "id.write": { args: { mapping: "IdMapping" } },
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },

@@ -15,7 +15,6 @@ import {
   type DocPage,
   type DocWrite,
   type WriteBatch,
-  type ResultEntry,
   type StoreSchema,
 } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
@@ -879,18 +878,6 @@ describe("native storage details", () => {
     await store.close();
   });
 
-  test("clear empties the retained-result surface with the rest of the scope", async () => {
-    const store = await open(tmp("native_clear_results.db"));
-    await store.setup(schema);
-    await store.result.write(resultEntry("retained-across-clear"));
-    expect(await store.result.read("retained-across-clear")).toBeDefined();
-
-    await store.clear();
-
-    expect(await store.result.read("retained-across-clear")).toBeUndefined();
-    await store.close();
-  });
-
   test("a closed store refuses a read it had already cached", async () => {
     const store = await open(tmp("native_closed_cached_read.db"));
     await store.setup(cacheSchema);
@@ -905,10 +892,6 @@ describe("native storage details", () => {
     await expect(store.doc.read("issues", "cached")).rejects.toThrow();
   });
 });
-
-function resultEntry(key: string): ResultEntry {
-  return { key, skeleton: [], rows: [], members: [], skeletonHash: "test" };
-}
 
 /** The canonical lineage of `deviceField(name, kind)`: a row the deployment knows as `roots:name`. */
 

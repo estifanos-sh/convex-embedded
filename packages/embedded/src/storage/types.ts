@@ -399,7 +399,6 @@ export interface MergeField {
 
 export interface ResultSurface {
   read(key: string): Promise<ResultEntry | undefined>;
-  write(entry: ResultEntry): Promise<boolean>;
   delete(key: string): Promise<void>;
 }
 

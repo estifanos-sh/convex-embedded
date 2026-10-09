@@ -213,7 +213,6 @@ export class NativeStore implements StoreBinding {
     this.blob = native.blob();
     this.result = {
       read: async (key) => maybe(await result.read(key)),
-      write: async (entry) => result.write(entry),
       delete: async (key) => result.delete(key),
     };
     this.id = {

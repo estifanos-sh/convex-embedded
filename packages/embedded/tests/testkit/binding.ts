@@ -1513,7 +1513,6 @@ export const OPERATIONS: {
   "maintenance.due": () => [],
   "blob.read": (tc) => [tc.draw(TEXT)],
   "result.read": (tc) => [tc.draw(TEXT)],
-  "result.write": (tc) => [drawResultEntry(tc)],
   "result.delete": (tc) => [tc.draw(TEXT)],
   "id.write": (tc) => [drawIdMapping(tc)],
   "id.read": (tc) => [tc.draw(TEXT), tc.draw(TEXT)],

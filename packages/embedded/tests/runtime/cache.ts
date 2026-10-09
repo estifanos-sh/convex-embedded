@@ -991,30 +991,6 @@ describe("retained-result cache read path", () => {
     await until(() => !store.results.has(key));
   });
 
-  test("the native result binding round-trips an Int64/Bytes skeleton (S3 FFI)", async () => {
-    const store = await openNativeStore(nativeModule().Store, temporaryPath("rt_cache_native"));
-    await store.setup(runtimeSchema);
-    const skeleton = { count: 9_007_199_254_740_993n, digest: new Uint8Array([7, 8, 9]).buffer };
-    const rows = [{ path: "/latest", table: "messages", rowId: hostedIdNamed("X") }];
-    const members = [member(hostedIdNamed("X"))];
-    const entry: ResultEntry = {
-      key: "native-key",
-      skeleton,
-      rows,
-      members,
-      skeletonHash: "hash-1",
-    };
-    expect(await store.result.write(entry)).toBe(true);
-    expect(await store.result.write(entry)).toBe(false);
-    const read = await store.result.read("native-key");
-    expect(read).toBeDefined();
-    if (!read) throw new Error("the entry did not read back");
-    expect(read).toEqual(entry);
-    await store.result.delete("native-key");
-    expect(await store.result.read("native-key")).toBeUndefined();
-    await store.close();
-  });
-
   test("a cache-serve lookup after an identity change misses, because the key carries the identity", async () => {
     const store = await openNativeStore(
       nativeModule().Store,
@@ -1039,14 +1015,6 @@ describe("retained-result cache read path", () => {
         updatedTime: 1,
       });
       const first = await resultCacheKey({ ...inputs, identity: "identity-one" });
-      await store.result.write({
-        key: first,
-        skeleton: [{ _id: own, channel: "live", title: "mine" }],
-        rows: [],
-        members: [],
-        skeletonHash: "hash-one",
-      });
-      expect(await store.result.read(first)).toBeDefined();
 
       await store.identity.write("identity-two");
       expect(await store.id.page.read("messages", null, 0xffff_ffff)).toEqual([]);

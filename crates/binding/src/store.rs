@@ -1058,10 +1058,6 @@ impl Handler for EmbeddedStore {
         Ok(self.result().read(&key)?.map(Into::into))
     }
 
-    fn result_write(&self, entry: ResultEntry) -> Result<bool, Failure> {
-        Ok(self.result().write(&entry.into())?)
-    }
-
     fn result_delete(&self, key: String) -> Result<(), Failure> {
         Ok(self.result().delete(&key)?)
     }

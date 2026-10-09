@@ -64,3 +64,13 @@ fn a_result_with_no_rows_writes_reads_back_and_deletes() {
     store.result().delete("key-empty").unwrap();
     assert_eq!(store.result().read("key-empty").unwrap(), None);
 }
+
+/// Clearing the partition empties its retained results with the rest of its rows.
+#[test]
+fn clearing_the_partition_drops_its_retained_results() {
+    let store = open("result_clear.db");
+    store.result().write(&entry("kept", "hash-kept")).unwrap();
+    assert!(store.result().read("kept").unwrap().is_some());
+    store.identity().clear().unwrap();
+    assert_eq!(store.result().read("kept").unwrap(), None);
+}

@@ -141,7 +141,6 @@ export class FakeBinding implements NativeBinding {
   result(): NativeResult {
     return {
       read: undrawn("result.read"),
-      write: undrawn("result.write"),
       delete: undrawn("result.delete"),
       ...this.drawn.result?.(),
     };

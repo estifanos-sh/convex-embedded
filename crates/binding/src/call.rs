@@ -4485,7 +4485,6 @@ pub trait Handler {
     fn maintenance_due(&self) -> Result<u32, Failure>;
     fn blob_read(&self, key: String) -> Result<Option<Vec<u8>>, Failure>;
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure>;
-    fn result_write(&self, entry: ResultEntry) -> Result<bool, Failure>;
     fn result_delete(&self, key: String) -> Result<(), Failure>;
     fn id_write(&self, mapping: IdMapping) -> Result<(), Failure>;
     fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMapping>, Failure>;
@@ -4528,9 +4527,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=36 | 38..=57 => Mode::Lane,
+        0..=2 | 4..=36 | 38..=56 => Mode::Lane,
         3 | 37 => Mode::Sync,
-        58..=67 => Mode::Remote,
+        57..=66 => Mode::Remote,
         _ => return None,
     })
 }
@@ -4581,24 +4580,23 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             37 => answer_maintenance_due(handler, &mut input),
             38 => answer_blob_read(handler, &mut input),
             39 => answer_result_read(handler, &mut input),
-            40 => answer_result_write(handler, &mut input),
-            41 => answer_result_delete(handler, &mut input),
-            42 => answer_id_write(handler, &mut input),
-            43 => answer_id_read(handler, &mut input),
-            44 => answer_id_hosted_read(handler, &mut input),
-            45 => answer_id_list(handler, &mut input),
-            46 => answer_file_write(handler, &mut input),
-            47 => answer_file_read(handler, &mut input),
-            48 => answer_file_delete(handler, &mut input),
-            49 => answer_upload_list(handler, &mut input),
-            50 => answer_schedule_write(handler, &mut input),
-            51 => answer_schedule_list(handler, &mut input),
-            52 => answer_schedule_wake_read(handler, &mut input),
-            53 => answer_schedule_lease_write(handler, &mut input),
-            54 => answer_schedule_complete(handler, &mut input),
-            55 => answer_schedule_fail(handler, &mut input),
-            56 => answer_schedule_cancel(handler, &mut input),
-            57 => answer_fence_write(handler, &mut input),
+            40 => answer_result_delete(handler, &mut input),
+            41 => answer_id_write(handler, &mut input),
+            42 => answer_id_read(handler, &mut input),
+            43 => answer_id_hosted_read(handler, &mut input),
+            44 => answer_id_list(handler, &mut input),
+            45 => answer_file_write(handler, &mut input),
+            46 => answer_file_read(handler, &mut input),
+            47 => answer_file_delete(handler, &mut input),
+            48 => answer_upload_list(handler, &mut input),
+            49 => answer_schedule_write(handler, &mut input),
+            50 => answer_schedule_list(handler, &mut input),
+            51 => answer_schedule_wake_read(handler, &mut input),
+            52 => answer_schedule_lease_write(handler, &mut input),
+            53 => answer_schedule_complete(handler, &mut input),
+            54 => answer_schedule_fail(handler, &mut input),
+            55 => answer_schedule_cancel(handler, &mut input),
+            56 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -5256,24 +5254,6 @@ fn answer_result_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
 }
 
 #[inline(never)]
-fn answer_result_write<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
-    let entry = ResultEntry::decode(input)?;
-    input.finish()?;
-    Ok(match handler.result_write(entry) {
-        Ok(value) => {
-            let mut reply = Reply::ok();
-            let out = &mut reply;
-            out.bool(value);
-            reply.finish()
-        }
-        Err(failure) => Reply::failed(failure),
-    })
-}
-
-#[inline(never)]
 fn answer_result_delete<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
@@ -5588,29 +5568,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            58 => Self::RemoteStart {
+            57 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            59 => Self::RemoteClose,
-            60 => Self::RemotePull {
+            58 => Self::RemoteClose,
+            59 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            61 => Self::RemoteIdentity,
-            62 => Self::RemoteScopeWrite {
+            60 => Self::RemoteIdentity,
+            61 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            63 => Self::RemoteNext,
-            64 => Self::RemoteAnswer {
+            62 => Self::RemoteNext,
+            63 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            65 => Self::RemoteFrame {
+            64 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            66 => Self::RemoteClosed {
+            65 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            67 => Self::RemoteWake,
+            66 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -5861,8 +5841,8 @@ mod calls {
     use super::{
         AuthorRequest, CommitOptions, CountSpec, DispositionWrite, DocReadRequest, FieldRef,
         FileStore, IdMapping, MaintenanceWake, MergeOp, MergeRead, MutationCall, OriginCursor,
-        QueuePolicy, ReadSpec, Reader, Refusal, RemoteCall, RemoteOptions, ResultEntry,
-        ScheduledJob, Schema, Scope, SearchSpec, Tick, Upload, Value, WriteBatch, Writer,
+        QueuePolicy, ReadSpec, Reader, Refusal, RemoteCall, RemoteOptions, ScheduledJob, Schema,
+        Scope, SearchSpec, Tick, Upload, Value, WriteBatch, Writer,
     };
 
     #[cfg(feature = "testkit")]
@@ -5990,9 +5970,6 @@ mod calls {
         },
         ResultRead {
             key: String,
-        },
-        ResultWrite {
-            entry: ResultEntry,
         },
         ResultDelete {
             key: String,
@@ -6246,25 +6223,21 @@ mod calls {
                     out.u64(39);
                     out.str(key);
                 }
-                Self::ResultWrite { entry } => {
-                    out.u64(40);
-                    entry.encode(out);
-                }
                 Self::ResultDelete { key } => {
-                    out.u64(41);
+                    out.u64(40);
                     out.str(key);
                 }
                 Self::IdWrite { mapping } => {
-                    out.u64(42);
+                    out.u64(41);
                     mapping.encode(out);
                 }
                 Self::IdRead { table, local_id } => {
-                    out.u64(43);
+                    out.u64(42);
                     out.str(table);
                     out.str(local_id);
                 }
                 Self::IdHostedRead { table, convex_id } => {
-                    out.u64(44);
+                    out.u64(43);
                     out.str(table);
                     out.str(convex_id);
                 }
@@ -6273,7 +6246,7 @@ mod calls {
                     after,
                     limit,
                 } => {
-                    out.u64(45);
+                    out.u64(44);
                     out.str(table);
                     out.option(after.as_ref(), &mut |out, v0| {
                         out.str(v0);
@@ -6281,59 +6254,59 @@ mod calls {
                     out.u32(*limit);
                 }
                 Self::FileWrite { input } => {
-                    out.u64(46);
+                    out.u64(45);
                     input.encode(out);
                 }
                 Self::FileRead { storage_id } => {
-                    out.u64(47);
+                    out.u64(46);
                     out.str(storage_id);
                 }
                 Self::FileDelete { storage_id } => {
-                    out.u64(48);
+                    out.u64(47);
                     out.str(storage_id);
                 }
                 Self::UploadList { after, limit } => {
-                    out.u64(49);
+                    out.u64(48);
                     out.option(after.as_ref(), &mut |out, v0| {
                         out.str(v0);
                     });
                     out.u32(*limit);
                 }
                 Self::ScheduleWrite { job } => {
-                    out.u64(50);
+                    out.u64(49);
                     job.encode(out);
                 }
                 Self::ScheduleList { after, limit } => {
-                    out.u64(51);
+                    out.u64(50);
                     out.option(after.as_ref(), &mut |out, v0| {
                         out.str(v0);
                     });
                     out.u32(*limit);
                 }
                 Self::ScheduleWakeRead => {
-                    out.u64(52);
+                    out.u64(51);
                 }
                 Self::ScheduleLeaseWrite { now_ms } => {
-                    out.u64(53);
+                    out.u64(52);
                     out.i64(*now_ms);
                 }
                 Self::ScheduleComplete { job_id, now_ms } => {
-                    out.u64(54);
+                    out.u64(53);
                     out.str(job_id);
                     out.i64(*now_ms);
                 }
                 Self::ScheduleFail { job_id, now_ms } => {
-                    out.u64(55);
+                    out.u64(54);
                     out.str(job_id);
                     out.i64(*now_ms);
                 }
                 Self::ScheduleCancel { job_id, now_ms } => {
-                    out.u64(56);
+                    out.u64(55);
                     out.str(job_id);
                     out.i64(*now_ms);
                 }
                 Self::FenceWrite => {
-                    out.u64(57);
+                    out.u64(56);
                 }
             }
         }
@@ -6460,70 +6433,67 @@ mod calls {
                 37 => Self::MaintenanceDue,
                 38 => Self::BlobRead { key: input.str()? },
                 39 => Self::ResultRead { key: input.str()? },
-                40 => Self::ResultWrite {
-                    entry: ResultEntry::decode(input)?,
-                },
-                41 => Self::ResultDelete { key: input.str()? },
-                42 => Self::IdWrite {
+                40 => Self::ResultDelete { key: input.str()? },
+                41 => Self::IdWrite {
                     mapping: IdMapping::decode(input)?,
                 },
-                43 => Self::IdRead {
+                42 => Self::IdRead {
                     table: input.str()?,
                     local_id: input.str()?,
                 },
-                44 => Self::IdHostedRead {
+                43 => Self::IdHostedRead {
                     table: input.str()?,
                     convex_id: input.str()?,
                 },
-                45 => Self::IdList {
+                44 => Self::IdList {
                     table: input.str()?,
                     after: input.option(&mut |input| input.str())?,
                     limit: input.u32()?,
                 },
-                46 => Self::FileWrite {
+                45 => Self::FileWrite {
                     input: FileStore::decode(input)?,
                 },
-                47 => Self::FileRead {
+                46 => Self::FileRead {
                     storage_id: input.str()?,
                 },
-                48 => Self::FileDelete {
+                47 => Self::FileDelete {
                     storage_id: input.str()?,
                 },
-                49 => Self::UploadList {
+                48 => Self::UploadList {
                     after: input.option(&mut |input| input.str())?,
                     limit: input.u32()?,
                 },
-                50 => Self::ScheduleWrite {
+                49 => Self::ScheduleWrite {
                     job: ScheduledJob::decode(input)?,
                 },
-                51 => Self::ScheduleList {
+                50 => Self::ScheduleList {
                     after: input.option(&mut |input| input.str())?,
                     limit: input.u32()?,
                 },
-                52 => Self::ScheduleWakeRead,
-                53 => Self::ScheduleLeaseWrite {
+                51 => Self::ScheduleWakeRead,
+                52 => Self::ScheduleLeaseWrite {
                     now_ms: input.i64()?,
                 },
-                54 => Self::ScheduleComplete {
+                53 => Self::ScheduleComplete {
                     job_id: input.str()?,
                     now_ms: input.i64()?,
                 },
-                55 => Self::ScheduleFail {
+                54 => Self::ScheduleFail {
                     job_id: input.str()?,
                     now_ms: input.i64()?,
                 },
-                56 => Self::ScheduleCancel {
+                55 => Self::ScheduleCancel {
                     job_id: input.str()?,
                     now_ms: input.i64()?,
                 },
-                57 => Self::FenceWrite,
+                56 => Self::FenceWrite,
                 _ => return Ok(None),
             }))
         }
 
         #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
         pub fn draw(tc: &hegel::TestCase) -> Self {
-            match tc.draw(gs::integers::<u64>().max_value(57)) {
+            match tc.draw(gs::integers::<u64>().max_value(56)) {
                 0 => Self::Setup {
                     schema: Schema::draw(tc),
                 },
@@ -6653,67 +6623,64 @@ mod calls {
                 39 => Self::ResultRead {
                     key: tc.draw(gs::text().max_size(12)),
                 },
-                40 => Self::ResultWrite {
-                    entry: ResultEntry::draw(tc),
-                },
-                41 => Self::ResultDelete {
+                40 => Self::ResultDelete {
                     key: tc.draw(gs::text().max_size(12)),
                 },
-                42 => Self::IdWrite {
+                41 => Self::IdWrite {
                     mapping: IdMapping::draw(tc),
                 },
-                43 => Self::IdRead {
+                42 => Self::IdRead {
                     table: tc.draw(gs::text().max_size(12)),
                     local_id: tc.draw(gs::text().max_size(12)),
                 },
-                44 => Self::IdHostedRead {
+                43 => Self::IdHostedRead {
                     table: tc.draw(gs::text().max_size(12)),
                     convex_id: tc.draw(gs::text().max_size(12)),
                 },
-                45 => Self::IdList {
+                44 => Self::IdList {
                     table: tc.draw(gs::text().max_size(12)),
                     after: tc
                         .draw(gs::booleans())
                         .then(|| tc.draw(gs::text().max_size(12))),
                     limit: tc.draw(gs::integers::<u32>()),
                 },
-                46 => Self::FileWrite {
+                45 => Self::FileWrite {
                     input: FileStore::draw(tc),
                 },
-                47 => Self::FileRead {
+                46 => Self::FileRead {
                     storage_id: tc.draw(gs::text().max_size(12)),
                 },
-                48 => Self::FileDelete {
+                47 => Self::FileDelete {
                     storage_id: tc.draw(gs::text().max_size(12)),
                 },
-                49 => Self::UploadList {
+                48 => Self::UploadList {
                     after: tc
                         .draw(gs::booleans())
                         .then(|| tc.draw(gs::text().max_size(12))),
                     limit: tc.draw(gs::integers::<u32>()),
                 },
-                50 => Self::ScheduleWrite {
+                49 => Self::ScheduleWrite {
                     job: ScheduledJob::draw(tc),
                 },
-                51 => Self::ScheduleList {
+                50 => Self::ScheduleList {
                     after: tc
                         .draw(gs::booleans())
                         .then(|| tc.draw(gs::text().max_size(12))),
                     limit: tc.draw(gs::integers::<u32>()),
                 },
-                52 => Self::ScheduleWakeRead,
-                53 => Self::ScheduleLeaseWrite {
+                51 => Self::ScheduleWakeRead,
+                52 => Self::ScheduleLeaseWrite {
                     now_ms: tc.draw(gs::integers::<i64>()),
                 },
-                54 => Self::ScheduleComplete {
+                53 => Self::ScheduleComplete {
                     job_id: tc.draw(gs::text().max_size(12)),
                     now_ms: tc.draw(gs::integers::<i64>()),
                 },
-                55 => Self::ScheduleFail {
+                54 => Self::ScheduleFail {
                     job_id: tc.draw(gs::text().max_size(12)),
                     now_ms: tc.draw(gs::integers::<i64>()),
                 },
-                56 => Self::ScheduleCancel {
+                55 => Self::ScheduleCancel {
                     job_id: tc.draw(gs::text().max_size(12)),
                     now_ms: tc.draw(gs::integers::<i64>()),
                 },
@@ -6727,41 +6694,41 @@ mod calls {
         pub fn encode(&self, out: &mut Writer) {
             match self {
                 Self::RemoteStart { options } => {
-                    out.u64(58);
+                    out.u64(57);
                     options.encode(out);
                 }
                 Self::RemoteClose => {
-                    out.u64(59);
+                    out.u64(58);
                 }
                 Self::RemotePull { local_progress } => {
-                    out.u64(60);
+                    out.u64(59);
                     out.bool(*local_progress);
                 }
                 Self::RemoteIdentity => {
-                    out.u64(61);
+                    out.u64(60);
                 }
                 Self::RemoteScopeWrite { scope } => {
-                    out.u64(62);
+                    out.u64(61);
                     scope.encode(out);
                 }
                 Self::RemoteNext => {
-                    out.u64(63);
+                    out.u64(62);
                 }
                 Self::RemoteAnswer { id, reply } => {
-                    out.u64(64);
+                    out.u64(63);
                     out.u32(*id);
                     out.bytes(reply);
                 }
                 Self::RemoteFrame { message } => {
-                    out.u64(65);
+                    out.u64(64);
                     out.str(message);
                 }
                 Self::RemoteClosed { reason } => {
-                    out.u64(66);
+                    out.u64(65);
                     out.str(reason);
                 }
                 Self::RemoteWake => {
-                    out.u64(67);
+                    out.u64(66);
                 }
             }
         }
@@ -6769,29 +6736,29 @@ mod calls {
         /// The call `op` numbers, its arguments read from `input`.
         pub fn read(op: u64, input: &mut Reader<'_>) -> Result<Option<Self>, Refusal> {
             Ok(Some(match op {
-                58 => Self::RemoteStart {
+                57 => Self::RemoteStart {
                     options: RemoteOptions::decode(input)?,
                 },
-                59 => Self::RemoteClose,
-                60 => Self::RemotePull {
+                58 => Self::RemoteClose,
+                59 => Self::RemotePull {
                     local_progress: input.bool()?,
                 },
-                61 => Self::RemoteIdentity,
-                62 => Self::RemoteScopeWrite {
+                60 => Self::RemoteIdentity,
+                61 => Self::RemoteScopeWrite {
                     scope: Scope::decode(input)?,
                 },
-                63 => Self::RemoteNext,
-                64 => Self::RemoteAnswer {
+                62 => Self::RemoteNext,
+                63 => Self::RemoteAnswer {
                     id: input.u32()?,
                     reply: input.bytes()?,
                 },
-                65 => Self::RemoteFrame {
+                64 => Self::RemoteFrame {
                     message: input.str()?,
                 },
-                66 => Self::RemoteClosed {
+                65 => Self::RemoteClosed {
                     reason: input.str()?,
                 },
-                67 => Self::RemoteWake,
+                66 => Self::RemoteWake,
                 _ => return Ok(None),
             }))
         }
