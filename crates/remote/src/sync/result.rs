@@ -42,9 +42,12 @@ impl SubscriberId {
 /// The latest result of each subscribed query, read by subscriber, each stamped when it changed.
 #[derive(Debug, Default)]
 pub struct QueryResults {
-    pub(crate) results: BTreeMap<QueryId, (u64, FunctionResult)>,
+    results: BTreeMap<QueryId, (u64, FunctionResult)>,
     pub(crate) subscribers: BTreeSet<SubscriberId>,
     stamps: u64,
+    /// Each held result's query by its stamp, so a reader finds what changed since a stamp it
+    /// kept without visiting every query.
+    stamped: BTreeMap<u64, QueryId>,
 }
 
 impl QueryResults {
@@ -67,6 +70,19 @@ impl QueryResults {
         self.results.get(&subscriber.0)
     }
 
+    /// The newest stamp any result was given.
+    #[must_use]
+    pub const fn latest(&self) -> u64 {
+        self.stamps
+    }
+
+    /// Each query whose held result is newer than `stamp`, in stamp order.
+    pub fn since(&self, stamp: u64) -> impl Iterator<Item = QueryId> + '_ {
+        self.stamped
+            .range(stamp.saturating_add(1)..)
+            .map(|(_, query)| *query)
+    }
+
     /// Holds `result` as the query's latest. A result equal to the one held keeps its stamp: a
     /// new connection's query set is answered again from scratch, and an unchanged answer is no
     /// new result.
@@ -79,6 +95,16 @@ impl QueryResults {
             return;
         }
         self.stamps += 1;
-        self.results.insert(query, (self.stamps, result));
+        self.stamped.insert(self.stamps, query);
+        if let Some((before, _)) = self.results.insert(query, (self.stamps, result)) {
+            self.stamped.remove(&before);
+        }
+    }
+
+    /// Drops the query's result, handing it over.
+    pub(crate) fn remove(&mut self, query: QueryId) -> Option<FunctionResult> {
+        let (stamp, result) = self.results.remove(&query)?;
+        self.stamped.remove(&stamp);
+        Some(result)
     }
 }

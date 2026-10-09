@@ -153,9 +153,9 @@ impl SyncClient {
         if let Some(key) = self.keys.remove(&id) {
             self.queries.remove(&key);
         }
-        let removed = self.results.results.remove(&id);
+        let removed = self.results.remove(id);
         self.modify(QuerySetModification::Remove { query_id: id });
-        removed.map(|(_, result)| result)
+        removed
     }
 
     fn modify(&mut self, modification: QuerySetModification) {

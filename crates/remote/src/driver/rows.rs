@@ -2,7 +2,7 @@
 //! inbox subscription, and the re-runs that bring its dirty pages current. Every page write goes
 //! through the pull lane's write queue, one batch at a time.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::Bound;
 use std::pin::Pin;
@@ -10,8 +10,10 @@ use std::pin::Pin;
 use serde_json::{json, Value as JsonValue};
 
 use super::{
+    backlog::Backlog,
     dispatch::PushLane,
     history::{PreparedMerge, Query},
+    scope::Scope,
     session::{function_result_error, Session},
     subscription::{HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
     RemoteSubscription,
@@ -20,7 +22,7 @@ use crate::{
     page::{Answered, Inbox, PageAnswer, PageRead, PageRequest, Watch, Watched, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
-    sync::{FunctionResult, SubscriberId, Timestamp},
+    sync::{FunctionResult, QueryId, SubscriberId, Timestamp},
     QueryRefusal, RemoteError, RemoteResult, RemoteTick,
 };
 
@@ -30,7 +32,7 @@ const PAGE_ENDPOINT: &str = "embedded:page";
 pub type Step<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + Send + 'a>>;
 /// The page answers held pages' watches gave, and the stamp of the result each came from, by
 /// page.
-type Answers = (Vec<(PageAnswer, HeldPage)>, Vec<(usize, u64)>);
+type Answers = (Vec<(PageAnswer, HeldPage)>, Vec<(String, u64)>);
 /// The merge history a request's answers need, or the answer whose history failed and why.
 type Merges<'a> = Pin<
     Box<dyn Future<Output = Result<Vec<Vec<PreparedMerge>>, (usize, RemoteError)>> + Send + 'a>,
@@ -48,7 +50,6 @@ const RETIRED_BATCH: usize = 8;
 
 /// A held page's watch subscription, and the answer the lane last took up from it.
 struct PageWatch {
-    page_id: String,
     subscriber_id: SubscriberId,
     /// The stamp of the answer taken up.
     taken: Option<u64>,
@@ -270,11 +271,22 @@ pub struct RowsLane {
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
     /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
-    backlog: VecDeque<String>,
+    backlog: Backlog,
     /// Held pages a rebased replay is waiting on a re-read of, issued after its verdict.
     rereads: BTreeSet<String>,
-    /// Each held page's watch while the replica watches its pages, in page order.
-    watches: Vec<PageWatch>,
+    /// Each held page's watch while the replica watches its pages, by page, and the page each
+    /// watch's query answers for.
+    watches: BTreeMap<String, PageWatch>,
+    watching: BTreeMap<QueryId, String>,
+    /// Held pages not yet watched, and watched pages no longer held: what the next subscribe
+    /// changes, so it costs the pages that came and went, never every page held.
+    unwatched: BTreeSet<String>,
+    unheld: BTreeSet<String>,
+    /// Watched pages whose latest answer may not be taken up yet: those whose result is newer
+    /// than `seen`, the newest result stamp the lane has looked through, and those whose answer a
+    /// turn has yet to record as taken.
+    untaken: BTreeSet<String>,
+    seen: u64,
     /// Pages to release on the deployment: listed by the inbox but unknown here, dropped because
     /// the store could not hold what they answered, or whose entry left the scope.
     closing: BTreeSet<String>,
@@ -350,6 +362,10 @@ impl RowsLane {
                     .insert((format!("{}\0{last}", page.function), page_id.to_owned()));
             }
         }
+        if !self.watches.contains_key(page_id) {
+            self.unwatched.insert(page_id.to_owned());
+        }
+        self.unheld.remove(page_id);
         self.pages.insert(page_id.to_owned(), page);
     }
 
@@ -363,6 +379,10 @@ impl RowsLane {
         let Some(held) = self.pages.remove(page_id) else {
             return false;
         };
+        self.unwatched.remove(page_id);
+        if self.watches.contains_key(page_id) {
+            self.unheld.insert(page_id.to_owned());
+        }
         self.unmark(page_id, &held);
         if held.primary() {
             self.mark(&held.scope, Mark::Landed, false);
@@ -422,12 +442,7 @@ impl RowsLane {
     /// Takes up a scope write: entries it released close their pages, and entries it held open
     /// theirs or reopen them at a moved pin. An entry no scope of this session named, restored at
     /// open, is not one that left. Costs the entries the write names, never the scope held.
-    pub fn rescope(
-        &mut self,
-        released: &BTreeSet<String>,
-        held: &BTreeSet<String>,
-        scope: &BTreeMap<String, RemoteSubscription>,
-    ) {
+    pub fn rescope(&mut self, released: &BTreeSet<String>, held: &BTreeSet<String>, scope: &Scope) {
         self.scoped = true;
         for key in released {
             self.visit();
@@ -779,9 +794,7 @@ impl RowsLane {
             self.due.remove(&(at, retry.clone()));
             match retry {
                 Retry::Page(page_id) => {
-                    if self.pages.contains_key(&page_id)
-                        && !self.backlog.iter().any(|held| *held == page_id)
-                    {
+                    if self.pages.contains_key(&page_id) {
                         self.backlog.push_back(page_id);
                     }
                 }
@@ -831,7 +844,7 @@ impl RowsLane {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
-        if self.pages.contains_key(page_id) && !self.backlog.iter().any(|held| held == page_id) {
+        if self.pages.contains_key(page_id) {
             self.backlog.push_back(page_id.to_owned());
         }
     }
@@ -862,10 +875,15 @@ impl RowsLane {
             || results
                 .stamp(subscriber_id)
                 .is_some_and(|latest| current && Some(latest) != *observed)
-            || self.watches.iter().any(|watch| {
-                results
-                    .stamp(&watch.subscriber_id)
-                    .is_some_and(|latest| Some(latest) != watch.taken)
+            || results
+                .since(self.seen)
+                .any(|query| self.watching.contains_key(&query))
+            || self.untaken.iter().any(|page_id| {
+                self.watches.get(page_id).is_some_and(|watch| {
+                    results
+                        .stamp(&watch.subscriber_id)
+                        .is_some_and(|latest| Some(latest) != watch.taken)
+                })
             })
     }
 
@@ -873,9 +891,13 @@ impl RowsLane {
         if let InboxState::Open { subscriber_id, .. } = std::mem::take(&mut self.inbox) {
             session.base.unsubscribe(subscriber_id);
         }
-        for watch in std::mem::take(&mut self.watches) {
+        for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
         }
+        self.watching.clear();
+        self.unheld.clear();
+        self.untaken.clear();
+        self.unwatched = self.pages.keys().cloned().collect();
         self.backlog.clear();
         self.rereads.clear();
     }
@@ -896,9 +918,7 @@ impl RowsLane {
                     .any(|row| rows.contains(&(row.table.as_str(), row.row_id.as_str())))
             });
             if holds {
-                if !self.backlog.contains(page_id) {
-                    self.backlog.push_front(page_id.clone());
-                }
+                self.backlog.push_front(page_id.clone());
                 self.rereads.insert(page_id.clone());
             }
         }
@@ -1222,114 +1242,142 @@ impl RowsLane {
         Ok(sent)
     }
 
-    /// Watches each held page and stops watching each page no longer held; whether any changed.
-    /// `pages` and `watches` are both in page order, so the watches still held are walked once.
+    /// Watches each page held since and stops watching each page no longer held; whether any
+    /// changed. It costs the pages that came and went, never every page held.
     fn watched(&mut self, session: &mut Session) -> RemoteResult<bool> {
         if !session.config.watch {
             return Ok(false);
         }
-        let before = self.watches.len();
-        let pages = &self.pages;
-        let base = &mut session.base;
-        self.watches.retain(|watch| {
-            let held = pages.contains_key(&watch.page_id);
-            if !held {
-                base.unsubscribe(watch.subscriber_id);
+        let mut changed = false;
+        for page_id in std::mem::take(&mut self.unheld) {
+            if let Some(watch) = self.watches.remove(&page_id) {
+                session.base.unsubscribe(watch.subscriber_id);
+                self.watching.remove(&watch.subscriber_id.query());
+                self.untaken.remove(&page_id);
+                changed = true;
             }
-            held
-        });
-        if self.watches.len() == self.pages.len() {
-            return Ok(self.watches.len() != before);
+        }
+        if self.unwatched.is_empty() {
+            return Ok(changed);
         }
         let replica = session.replica()?;
-        let mut held = std::mem::take(&mut self.watches).into_iter().peekable();
-        let mut watches = Vec::with_capacity(self.pages.len());
-        for page_id in self.pages.keys() {
-            if let Some(watch) = held.next_if(|watch| watch.page_id == *page_id) {
-                watches.push(watch);
-                continue;
-            }
+        while let Some(page_id) = self.unwatched.first() {
             let args = Watch::args(
                 &session.config.runtime,
                 replica.as_str(),
                 self.epoch,
                 page_id,
             )?;
-            watches.push(PageWatch {
-                page_id: page_id.clone(),
-                subscriber_id: session
-                    .base
-                    .subscribe(protocol::pull_function()?.into_udf_path(), args),
-                taken: None,
-            });
+            let subscriber_id = session
+                .base
+                .subscribe(protocol::pull_function()?.into_udf_path(), args);
+            let Some(page_id) = self.unwatched.pop_first() else {
+                break;
+            };
+            self.watching.insert(subscriber_id.query(), page_id.clone());
+            self.watches.insert(
+                page_id,
+                PageWatch {
+                    subscriber_id,
+                    taken: None,
+                },
+            );
         }
-        self.watches = watches;
         Ok(true)
     }
 
     /// The answers held pages' watches gave since this lane last took them up: a page to re-run
     /// when its watch split, and a rebase when the deployment left the epoch. A page's answer is
     /// returned with the result it came from, and counts as taken up only once `took` records it:
-    /// a turn whose history read the socket lost leaves it to the next.
+    /// a turn whose history read the socket lost leaves it to the next. It looks through the
+    /// results newer than the last it looked through, and the answers not yet taken up, never
+    /// every watch.
     fn watch_answers(&mut self, session: &mut Session) -> RemoteResult<Answers> {
-        let mut owned = Vec::new();
-        let mut results = Vec::new();
+        let results = session.base.latest_results();
+        for query in results.since(self.seen) {
+            if let Some(page_id) = self.watching.get(&query) {
+                self.untaken.insert(page_id.clone());
+            }
+        }
+        self.seen = results.latest();
+        let mut answers = (Vec::new(), Vec::new());
         let mut rebase = None;
-        for (at, watch) in self.watches.iter_mut().enumerate() {
-            let page_id = &watch.page_id;
-            let held = session.base.latest_results();
-            let Some(latest) = held
-                .stamp(&watch.subscriber_id)
-                .filter(|latest| Some(*latest) != watch.taken)
-            else {
-                continue;
-            };
-            let value = match held.get(&watch.subscriber_id) {
-                Some(FunctionResult::Value(value)) => value,
-                Some(result) => {
-                    return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result))
+        let mut pending = std::mem::take(&mut self.untaken).into_iter();
+        while let Some(page_id) = pending.next() {
+            match self.watch_answer(session, &page_id, &mut answers, &mut rebase) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.untaken.insert(page_id);
                 }
-                None => continue,
-            };
-            let watched = Watch::decode(value.clone())?;
-            match watched {
-                Watched::Rebase(epoch) => rebase = Some(epoch),
-                Watched::Split => {
-                    if !self.backlog.contains(page_id) {
-                        self.backlog.push_back(page_id.clone());
-                    }
-                }
-                Watched::Page(answer) => {
-                    if answer.page_id() != page_id {
-                        return Err(RemoteError::protocol(
-                            "embedded:pull watch answered another page",
-                        ));
-                    }
-                    if let Some(held) = self.pages.get(page_id) {
-                        // A watch answers as of the newest transition, which nothing has moved
-                        // since: the merge history read before staging may move it.
-                        owned.push((answer.at(session.results_ts), held.asked()));
-                        results.push((at, latest));
-                        continue;
-                    }
+                Err(error) => {
+                    self.untaken.insert(page_id);
+                    self.untaken.extend(pending);
+                    return Err(error);
                 }
             }
-            watch.taken = Some(latest);
         }
         if let Some(epoch) = rebase {
             self.rebase(session, epoch);
             return Ok((Vec::new(), Vec::new()));
         }
-        Ok((owned, results))
+        Ok(answers)
     }
 
-    /// Records each watch result as taken up, by its place among the watches, which a turn's
-    /// take-up leaves as they were.
-    fn took(&mut self, results: Vec<(usize, u64)>) {
-        for (at, result) in results {
-            if let Some(watch) = self.watches.get_mut(at) {
+    /// Takes up the latest answer of `page_id`'s watch into `answers` or `rebase`; whether it
+    /// stays to be recorded as taken.
+    fn watch_answer(
+        &mut self,
+        session: &Session,
+        page_id: &str,
+        answers: &mut Answers,
+        rebase: &mut Option<i64>,
+    ) -> RemoteResult<bool> {
+        let Some(watch) = self.watches.get_mut(page_id) else {
+            return Ok(false);
+        };
+        let results = session.base.latest_results();
+        let Some(latest) = results
+            .stamp(&watch.subscriber_id)
+            .filter(|latest| Some(*latest) != watch.taken)
+        else {
+            return Ok(false);
+        };
+        let value = match results.get(&watch.subscriber_id) {
+            Some(FunctionResult::Value(value)) => value,
+            Some(result) => return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result)),
+            None => return Ok(false),
+        };
+        match Watch::decode(value.clone())? {
+            Watched::Rebase(epoch) => *rebase = Some(epoch),
+            Watched::Split => self.backlog.push_back(page_id.to_owned()),
+            Watched::Page(answer) => {
+                if answer.page_id() != page_id {
+                    return Err(RemoteError::protocol(
+                        "embedded:pull watch answered another page",
+                    ));
+                }
+                if let Some(held) = self.pages.get(page_id) {
+                    // A watch answers as of the newest transition, which nothing has moved
+                    // since: the merge history read before staging may move it.
+                    answers
+                        .0
+                        .push((answer.at(session.results_ts), held.asked()));
+                    answers.1.push((page_id.to_owned(), latest));
+                    return Ok(true);
+                }
+            }
+        }
+        watch.taken = Some(latest);
+        Ok(false)
+    }
+
+    /// Records each watch result as taken up, by its page.
+    fn took(&mut self, results: Vec<(String, u64)>) {
+        for (page_id, result) in results {
+            if let Some(watch) = self.watches.get_mut(&page_id) {
                 watch.taken = Some(result);
             }
+            self.untaken.remove(&page_id);
         }
     }
 
@@ -1589,11 +1637,10 @@ impl RowsLane {
                 Self::release(session, pulls, Self::key(page_id))?;
             }
             if let Some((scope, key)) = left {
-                let read = pulls
-                    .scope
-                    .values()
-                    .any(|subscription| subscription.result_cache_key == key);
-                if !key.is_empty() && !read && self.entry_pages(&scope).next().is_none() {
+                if !key.is_empty()
+                    && !pulls.scope.reads(&key)
+                    && self.entry_pages(&scope).next().is_none()
+                {
                     session
                         .store
                         .write(move |store| Ok(store.result().delete(&key)?))?;
@@ -1666,7 +1713,11 @@ impl RowsLane {
             let inbox = Inbox::decode(value.clone())?;
             *observed = Some(latest);
             match inbox {
-                Answered::Pages(inbox) => self.backlog.extend(inbox.page_ids),
+                Answered::Pages(inbox) => {
+                    for page_id in inbox.page_ids {
+                        self.backlog.push_back(page_id);
+                    }
+                }
                 Answered::Rebase(epoch) => {
                     self.rebase(session, epoch);
                     return Ok(tick);

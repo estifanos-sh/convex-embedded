@@ -19,6 +19,8 @@ use crate::{
 };
 
 #[cfg(feature = "testkit")]
+pub mod backlog;
+#[cfg(feature = "testkit")]
 pub mod dispatch;
 #[cfg(feature = "testkit")]
 pub mod exit;
@@ -26,6 +28,8 @@ pub mod exit;
 pub mod history;
 #[cfg(feature = "testkit")]
 pub mod rows;
+#[cfg(feature = "testkit")]
+pub mod scope;
 #[cfg(feature = "testkit")]
 pub mod session;
 #[cfg(feature = "testkit")]
@@ -35,10 +39,12 @@ pub mod uploads;
 #[cfg(feature = "testkit")]
 pub mod verdict;
 seam! {
+mod backlog;
 mod dispatch;
 mod exit;
 mod history;
 pub(crate) mod rows;
+mod scope;
 pub(crate) mod session;
 mod subscription;
 mod uploads;

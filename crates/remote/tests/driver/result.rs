@@ -151,9 +151,9 @@ fn a_plain_only_pull_writes_no_results_row() {
         let key = driver
             .subscriptions
             .scope
-            .values()
-            .next()
+            .first()
             .unwrap()
+            .1
             .result_cache_key
             .clone();
         driver.db().remote().page().write(pull).unwrap();

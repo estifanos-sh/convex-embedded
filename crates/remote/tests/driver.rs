@@ -1261,7 +1261,7 @@ fn result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> Value
 }
 
 fn assemble_result_pull(driver: &mut TraceDriver, value: Value) -> storage::RemotePageWrite {
-    let (key, _) = driver.subscriptions.scope.iter().next().unwrap();
+    let (key, _) = driver.subscriptions.scope.first().unwrap();
     let page = remote::pull::PullPage::decode(value).unwrap();
     let pending = prepare(driver, page, Vec::new(), &key.clone());
     let RemoteWrite::Held(held) = pending.write else {
@@ -1380,7 +1380,7 @@ fn held(subscriptions: Vec<RemoteSubscription>) -> RemoteScope {
     }
 }
 
-fn keyed(subscriptions: Vec<RemoteSubscription>) -> BTreeMap<String, RemoteSubscription> {
+fn keyed(subscriptions: Vec<RemoteSubscription>) -> remote::driver::scope::Scope {
     subscriptions
         .into_iter()
         .map(|subscription| {

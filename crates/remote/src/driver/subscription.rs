@@ -9,6 +9,7 @@ use storage::AuthoritativeRow;
 use super::{
     dispatch::PushLane,
     history::{History, PreparedMerge},
+    scope::Scope,
     session::Session,
     RemoteSubscription, WriteAdmission,
 };
@@ -112,9 +113,7 @@ impl WriteQueue {
 
 #[derive(Default)]
 pub struct PullLane {
-    /// The published scope, keyed once by each entry's subscription key when it is written, so no
-    /// lookup re-encodes an entry.
-    pub scope: BTreeMap<String, RemoteSubscription>,
+    pub scope: Scope,
     pub writes: WriteQueue,
     pub history: History,
 }
