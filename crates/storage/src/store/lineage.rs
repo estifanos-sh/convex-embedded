@@ -292,16 +292,6 @@ impl Txn<'_> {
             && !self.doc_has(at.table, at.row_id)?)
     }
 
-    pub(super) fn merge_lineage_scope(
-        &self,
-        at: &FieldAt<'_>,
-    ) -> Result<Option<CausalScope>, StorageError> {
-        Ok(self
-            .lineage_record_read(at)?
-            .filter(|record| !record.cleared)
-            .map(|record| record.scope))
-    }
-
     pub(super) fn merge_lineage_ensure(
         &self,
         at: &FieldAt<'_>,

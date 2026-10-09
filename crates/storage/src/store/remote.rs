@@ -1282,7 +1282,7 @@ impl Txn<'_> {
                     "rejected merge effect hash does not match its queued reference".to_owned(),
                 ));
             }
-            self.merge_reject_descendants(&FieldAt::new(table, row_id, field), effect_id)?;
+            self.merge_reject_descendants(&FieldAt::new(table, row_id, field), &effect.payload)?;
             changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
             match effect.status {
                 crate::types::MergeEffectStatus::Pending => {

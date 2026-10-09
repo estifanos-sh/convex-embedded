@@ -398,7 +398,22 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
-        let (doc, bytes) = self.merge_repository_hydrate_filtered(manifest, false)?;
+        #[cfg(feature = "testkit")]
+        super::projection::HYDRATIONS.with(|count| count.set(count.get() + 1));
+        let checkpoint = self.merge_manifest_checkpoint(manifest)?;
+        let effects = self.merge_effects_for_manifest(manifest)?;
+        let bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len())
+            + effects
+                .iter()
+                .map(|effect| effect.payload.len())
+                .sum::<usize>();
+        let effects = merge_hydration_effects(checkpoint.as_ref(), effects)?;
+        let doc = crate::field::hydrate_field(
+            manifest,
+            self.merge_lineage_key(&manifest.at())?,
+            checkpoint.as_ref(),
+            &effects,
+        )?;
         self.merge_projection_adopt(manifest, &doc)?;
         Ok((doc, bytes))
     }
@@ -454,37 +469,6 @@ impl Txn<'_> {
         Ok((doc, bytes))
     }
 
-    pub(super) fn merge_repository_hydrate_filtered(
-        &self,
-        manifest: &crate::types::MergeFieldManifest,
-        include_rejected: bool,
-    ) -> Result<(MergeField, usize), StorageError> {
-        #[cfg(feature = "testkit")]
-        super::projection::HYDRATIONS.with(|count| count.set(count.get() + 1));
-        let checkpoint = self.merge_manifest_checkpoint(manifest)?;
-        let mut effects = self.merge_effects_for_manifest(manifest)?;
-        if include_rejected {
-            for effect in &mut effects {
-                if effect.status == crate::types::MergeEffectStatus::Rejected {
-                    effect.status = crate::types::MergeEffectStatus::Pending;
-                }
-            }
-        }
-        let bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len())
-            + effects
-                .iter()
-                .map(|effect| effect.payload.len())
-                .sum::<usize>();
-        let effects = merge_hydration_effects(checkpoint.as_ref(), effects)?;
-        let doc = crate::field::hydrate_field(
-            manifest,
-            self.merge_lineage_key(&manifest.at())?,
-            checkpoint.as_ref(),
-            &effects,
-        )?;
-        Ok((doc, bytes))
-    }
-
     pub(super) fn merge_repository_has_pending(
         &self,
         manifest: &crate::types::MergeFieldManifest,
@@ -492,7 +476,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let mut pending = false;
         self.driver.keys(&mut |keys| {
-            keys.effects_pending(Place::new(&identity, &manifest.at()), &mut |_| {
+            keys.effects_pending(Place::new(&identity, &manifest.at()), &mut |_, _| {
                 pending = true;
                 Ok(false)
             })

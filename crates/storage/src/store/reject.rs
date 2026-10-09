@@ -1,53 +1,81 @@
-use std::collections::BTreeSet;
+use merge::witness::{split, Base, Witness};
 
-use super::{FieldAt, Txn};
+use super::{FieldAt, FxHashMap, Txn};
+use crate::keyspace::merge::Place;
 use crate::StorageError;
+
+const GROUP: std::ops::Range<usize> = 4..28;
 
 impl Txn<'_> {
     // A rejected root takes every pending group that causally depends on it out of
-    // materialization with it; an accepted descendant of a rejected group cannot exist.
+    // materialization with it; an accepted descendant of a rejected group cannot exist. No
+    // pending context holds a rejected group (its descendants went with it, and nothing authors
+    // against one), so a context reaches the root only through the root's actor or a chain of
+    // pending bases: the pending witnesses alone decide it, never the field's history.
     pub(super) fn merge_reject_descendants(
         &self,
         at: &FieldAt<'_>,
-        root_effect_id: &str,
+        root: &[u8],
     ) -> Result<(), StorageError> {
-        let manifest = self
-            .merge_manifest_read(at)?
-            .ok_or_else(|| StorageError::Unsatisfiable("rejected merge field is missing".into()))?;
-        self.merge_lineage_scope(at)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("rejected merge lineage is missing".into())
+        let root: [u8; 24] = root
+            .get(GROUP)
+            .and_then(|id| id.try_into().ok())
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("rejected merge group is malformed".into())
+            })?;
+        let (actor, counter) = split(&root);
+        let mut pending: FxHashMap<[u8; 24], (String, Witness)> = FxHashMap::default();
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.effects_pending(Place::new(&identity, at), &mut |effect_id, payload| {
+                let group = merge::decode_group(payload)
+                    .map_err(|error| StorageError::Inadmissible(error.refusal()))?;
+                if let Some(id) = payload.get(GROUP).and_then(|id| id.try_into().ok()) {
+                    pending.insert(id, (effect_id.to_owned(), group.witness));
+                }
+                Ok(true)
+            })
         })?;
-        let (field_state, _) = self.merge_repository_hydrate_filtered(&manifest, true)?;
-        let root = self.merge_effect_read(at, root_effect_id)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("rejected merge effect is missing".into())
-        })?;
-        let root_group =
-            merge::decode_group_id(&root.payload).map_err(StorageError::Unsatisfiable)?;
-        let descendants = field_state.with_materialized_engine(manifest.kind, |engine| {
-            Ok(engine
-                .group(&root_group)
-                .descendants()
-                .into_iter()
-                .collect::<BTreeSet<_>>())
-        })?;
-        if !descendants.contains(&root_group) {
-            return Err(StorageError::Unsatisfiable(
-                "rejected merge group is not materialized".into(),
-            ));
-        }
-        for effect in self.merge_effects_for_manifest(&manifest)? {
-            if effect.status != crate::types::MergeEffectStatus::Pending {
-                continue;
-            }
-            let Ok(group) = merge::decode_group_id(&effect.payload) else {
-                continue;
+        drop(identity);
+        let mut knows: FxHashMap<[u8; 24], bool> = FxHashMap::default();
+        let mut rejected = Vec::new();
+        for (id, (effect_id, _)) in &pending {
+            let mut path = Vec::new();
+            let mut group = *id;
+            let verdict = loop {
+                if let Some(&verdict) = knows.get(&group) {
+                    break verdict;
+                }
+                let Some((_, witness)) = pending.get(&group) else {
+                    break false;
+                };
+                path.push(group);
+                if group == root
+                    || witness
+                        .changes
+                        .binary_search_by(|change| change.actor.cmp(&actor))
+                        .is_ok_and(|index| witness.changes[index].counter >= counter)
+                {
+                    break true;
+                }
+                let Base::Group(base) = witness.base else {
+                    break false;
+                };
+                let (base_actor, base_counter) = split(&base);
+                if base_actor == actor && base_counter >= counter {
+                    break true;
+                }
+                group = base;
             };
-            if !descendants.contains(&group) {
-                continue;
+            knows.extend(path.into_iter().map(|group| (group, verdict)));
+            if verdict {
+                rejected.push(effect_id.as_str());
             }
+        }
+        for effect_id in rejected {
             self.merge_effect_status_write(
                 at,
-                &effect.effect_id,
+                effect_id,
                 crate::types::MergeEffectStatus::Rejected,
                 None,
             )?;

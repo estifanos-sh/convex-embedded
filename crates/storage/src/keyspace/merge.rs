@@ -18,6 +18,8 @@ use crate::types::{
     MergeFieldManifest,
 };
 
+type Pending<'v> = dyn FnMut(&str, &[u8]) -> Result<bool, StorageError> + 'v;
+
 /// Where a field's records sit: its identity, table, row and field.
 #[derive(Clone, Copy)]
 pub(crate) struct Place<'a> {
@@ -519,12 +521,12 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// The payload of each of the field's pending effects, in append order, until `visit`
-    /// answers `false`.
+    /// The id and payload of each of the field's pending effects, in append order, until
+    /// `visit` answers `false`.
     pub(crate) fn effects_pending(
         &mut self,
         place: Place<'_>,
-        visit: &mut dyn FnMut(&[u8]) -> Result<bool, StorageError>,
+        visit: &mut Pending<'_>,
     ) -> Result<(), StorageError> {
         const BATCH: usize = 64;
         let index = self.field_key(Table::MergeEffectsPending, place);
@@ -538,17 +540,19 @@ impl Keys<'_> {
                 after.as_deref(),
                 lsm::Order::Asc,
                 BATCH,
-                &mut |fields, _| {
-                    batch.push(fields.rest().to_vec());
+                &mut |mut fields, _| {
+                    let rest = fields.rest().to_vec();
+                    fields.int()?;
+                    batch.push((rest, fields.text()?));
                     Ok(true)
                 },
             )?;
-            for rest in &batch {
+            for (rest, effect_id) in &batch {
                 let mut key = effects.as_bytes().to_vec();
                 key.extend_from_slice(rest);
                 let held = self.read_with(&key, &mut |value| {
                     outcome = match effect_pending(value) {
-                        Ok(Some(payload)) => visit(payload),
+                        Ok(Some(payload)) => visit(effect_id, payload),
                         Ok(None) => Err(invalid("pending merge effect status")),
                         Err(error) => Err(error),
                     };
@@ -560,7 +564,7 @@ impl Keys<'_> {
                     return outcome.map(|_| ());
                 }
             }
-            let Some(last) = batch.last() else {
+            let Some((last, _)) = batch.last() else {
                 return Ok(());
             };
             if batch.len() < BATCH {
