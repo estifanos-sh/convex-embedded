@@ -218,3 +218,32 @@ test("pages past a drawn boundary on a two-field index hold the rows past it, ch
     }
   }, settings(150));
 }, 600_000);
+
+/**
+ * A filtered page past a boundary reads as Convex's `queryPage` does: `maximumRowsRead` counts the
+ * rows the index yields before the filter, so a page that finds nothing within them ends there,
+ * not done, `SplitRequired`, past the last row it read (convex-backend `index_range.rs`).
+ */
+test("a filtered page past a boundary stops at maximumRowsRead, split required", async () => {
+  await hegel.testAsync(async (tc) => {
+    const app = new App();
+    const misses = tc.draw(gs.integers({ minValue: 2, maxValue: 12 }));
+    const maximumRowsRead = tc.draw(gs.integers({ minValue: 1, maxValue: misses - 1 }));
+    await app.seed(async (ctx) => {
+      for (let row = 0; row <= misses; row += 1)
+        await ctx.db.insert("members", { team: "a", user: "x" });
+      await ctx.db.insert("members", { team: "b", user: "z" });
+    });
+    const [start] = await members(app, "asc");
+    if (start === undefined) throw new Error("no boundary row");
+    const { answered } = await app.page("u", {
+      kind: "open",
+      functionName: "app:enrolled",
+      args: { paginationOpts: { numItems: 1, cursor: null, maximumRowsRead }, user: "z" },
+      boundary: boundary(start),
+    });
+    const [page] = answered.pages;
+    expect(page?.refused).toBeUndefined();
+    expect(page?.result).toMatchObject({ page: [], isDone: false, pageStatus: "SplitRequired" });
+  }, settings(20));
+}, 120_000);

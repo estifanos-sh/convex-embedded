@@ -42,6 +42,7 @@ import type { ReadAuthority } from "./cache";
 import { Value } from "./value";
 import { type End, type Interval, Intervals } from "./intervals";
 import { column } from "./doc";
+import { Filter } from "./filter";
 import type { Ordered } from "./ordered";
 
 /** A row a mutation read, and each collaborative field of it as the read saw it. */
@@ -405,9 +406,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
   filter(predicate: FilterPredicate<DM, T>): Query<DM, T> {
     const query = this.chain();
-    // The callback is typed by Convex's own filter builder; `Filter` answers the same calls.
-    const expression = predicate(new Filter() as unknown as ConvexFilterBuilder<TableInfo<DM, T>>);
-    query.predicates.push((doc) => truth(Expression.read(expression, doc)));
+    query.predicates.push(Filter.compile<ConvexFilterBuilder<TableInfo<DM, T>>>(predicate));
     return query;
   }
 
@@ -1160,102 +1159,4 @@ export function typed<DM extends GenericDataModel, T extends TableNamesInDataMod
 ): Promise<Doc<DM, T> | null>;
 export function typed(docs: StoredDoc | StoredDoc[] | Promise<StoredDoc | null>): unknown {
   return docs;
-}
-
-/** A filter term evaluated against each row; a value that is not one stands for itself. */
-class Expression<T> {
-  constructor(readonly at: (doc: StoredDoc) => T) {}
-
-  static read(value: unknown, doc: StoredDoc): unknown {
-    return value instanceof Expression ? value.at(doc) : value;
-  }
-}
-
-type Comparison = "eq" | "neq" | RangeType;
-type Arithmetic = "add" | "sub" | "mul" | "div" | "mod";
-
-/** The receiver of a `filter` callback, answering Convex's filter-builder calls with expressions. */
-class Filter {
-  readonly eq = (l: unknown, r: unknown): Expression<boolean> => this.compare("eq", l, r);
-  readonly neq = (l: unknown, r: unknown): Expression<boolean> => this.compare("neq", l, r);
-  readonly lt = (l: unknown, r: unknown): Expression<boolean> => this.compare("lt", l, r);
-  readonly lte = (l: unknown, r: unknown): Expression<boolean> => this.compare("lte", l, r);
-  readonly gt = (l: unknown, r: unknown): Expression<boolean> => this.compare("gt", l, r);
-  readonly gte = (l: unknown, r: unknown): Expression<boolean> => this.compare("gte", l, r);
-  readonly add = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("add", l, r);
-  readonly sub = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("sub", l, r);
-  readonly mul = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("mul", l, r);
-  readonly div = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("div", l, r);
-  readonly mod = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("mod", l, r);
-
-  neg(x: unknown): Expression<unknown> {
-    return new Expression((doc) => {
-      const value = Expression.read(x, doc);
-      if (typeof value === "number" || typeof value === "bigint") return -value;
-      throw new EmbeddedInvalidArgumentError("filter neg: value must be numeric");
-    });
-  }
-
-  not(x: unknown): Expression<boolean> {
-    return new Expression((doc) => !truth(Expression.read(x, doc)));
-  }
-
-  and(...terms: unknown[]): Expression<boolean> {
-    return new Expression((doc) => terms.every((term) => truth(Expression.read(term, doc))));
-  }
-
-  or(...terms: unknown[]): Expression<boolean> {
-    return new Expression((doc) => terms.some((term) => truth(Expression.read(term, doc))));
-  }
-
-  field(fieldPath: string): Expression<unknown> {
-    return new Expression((doc) => fieldValue(doc, fieldPath));
-  }
-
-  private compare(op: Comparison, l: unknown, r: unknown): Expression<boolean> {
-    return new Expression((doc) =>
-      COMPARED[op](Value.compare(Expression.read(l, doc), Expression.read(r, doc))),
-    );
-  }
-
-  private arithmetic(op: Arithmetic, l: unknown, r: unknown): Expression<unknown> {
-    return new Expression((doc) => numeric(op, Expression.read(l, doc), Expression.read(r, doc)));
-  }
-}
-
-const COMPARED: Record<Comparison, (c: number) => boolean> = {
-  eq: (c) => c === 0,
-  neq: (c) => c !== 0,
-  lt: (c) => c < 0,
-  lte: (c) => c <= 0,
-  gt: (c) => c > 0,
-  gte: (c) => c >= 0,
-};
-
-function numeric(op: Arithmetic, l: unknown, r: unknown): unknown {
-  if (typeof l === "bigint" && typeof r === "bigint") return arithmetic(op, l, r);
-  if (typeof l === "number" && typeof r === "number") return arithmetic(op, l, r);
-  throw new EmbeddedInvalidArgumentError(`filter ${op}: values must have the same numeric type`);
-}
-
-function arithmetic<N extends number | bigint>(op: Arithmetic, l: N, r: N): N;
-function arithmetic(op: Arithmetic, l: number, r: number): number {
-  switch (op) {
-    case "add":
-      return l + r;
-    case "sub":
-      return l - r;
-    case "mul":
-      return l * r;
-    case "div":
-      return l / r;
-    case "mod":
-      return l % r;
-  }
-}
-
-function truth(value: unknown): boolean {
-  if (typeof value !== "boolean")
-    throw new EmbeddedInvalidArgumentError("filter expression must evaluate to a boolean");
-  return value;
 }

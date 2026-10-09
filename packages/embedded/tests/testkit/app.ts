@@ -108,6 +108,19 @@ export const ranked = replicated.query({
   },
 });
 
+/** One user's memberships a page at a time, read by filtering every member. */
+export const enrolled = replicated.query({
+  args: { paginationOpts: paginationOptsValidator, user: v.string() },
+  handler: async (ctx, { paginationOpts, user }) => {
+    const page = await ctx.db
+      .query("members")
+      .withIndex("by_team_and_user")
+      .filter((q) => q.eq(q.field("user"), user))
+      .paginate(paginationOpts);
+    return { ...page, page: page.page.map(({ _id }) => ({ _id })) };
+  },
+});
+
 /** Enrolls `user` in `team`. */
 export const enroll = replicated.mutation({
   args: { team: v.string(), user: v.string() },
