@@ -327,7 +327,7 @@ fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
             received_time: 0,
             result: None,
         };
-        let receipt = WriteQueue::receipt(&page).unwrap();
+        let receipt = WriteQueue::receipt();
         let remote = store.remote();
         remote
             .page()

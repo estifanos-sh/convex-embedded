@@ -2148,7 +2148,7 @@ impl RowsLane {
         };
         let read_at = page.read_at;
         let (write, pull_changes) = PullLane::prepare_page(session, page, merge, &key, descriptor)?;
-        let receipt = WriteQueue::receipt(&write)?;
+        let receipt = WriteQueue::receipt();
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,
             read_at,

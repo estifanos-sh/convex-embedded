@@ -418,7 +418,7 @@ fn empty_remote_write(subscription: &str) -> RemoteWrite {
         received_time: 0,
         result: None,
     };
-    let receipt = WriteQueue::receipt(&page).unwrap();
+    let receipt = WriteQueue::receipt();
     let record = held_record(subscription);
     RemoteWrite::Held(Box::new(HeldWrite {
         page,
@@ -1286,7 +1286,7 @@ fn prepare(
         descriptor,
     )
     .unwrap();
-    let receipt = WriteQueue::receipt(&page).unwrap();
+    let receipt = WriteQueue::receipt();
     PendingRemoteWrite {
         pull_changes,
         read_at: None,
@@ -1528,7 +1528,7 @@ fn documents_page_at(
 ) -> (storage::RemotePageWrite, storage::RemotePageReceipt) {
     let mut page = documents_page_write(server_id);
     page.subscription = remote::driver::rows::RowsLane::key(page_id);
-    let receipt = WriteQueue::receipt(&page).unwrap();
+    let receipt = WriteQueue::receipt();
     (page, receipt)
 }
 

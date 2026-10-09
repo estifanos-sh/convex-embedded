@@ -91,7 +91,7 @@ impl World {
             page.members.extend(other.members);
             page.projections.extend(other.projections);
         }
-        let receipt = WriteQueue::receipt(&page).unwrap();
+        let receipt = WriteQueue::receipt();
         let remote = store.remote();
         remote
             .page()

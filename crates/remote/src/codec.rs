@@ -1,7 +1,6 @@
 use serde::{Serialize, Serializer};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
-use std::io::{self, Write};
 
 use crate::{sync::Value, ConvexArgs, RemoteError, RemoteResult};
 
@@ -174,27 +173,6 @@ pub fn ecma_number(value: f64) -> RemoteResult<String> {
         }
     };
     Ok(format!("{sign}{text}"))
-}
-
-pub(crate) fn sha256_serializable(value: &impl Serialize, domain: &[u8]) -> RemoteResult<String> {
-    struct DigestWriter(Sha256);
-
-    impl Write for DigestWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut writer = DigestWriter(Sha256::new());
-    writer.0.update(domain);
-    serde_json::to_writer(&mut writer, value)
-        .map_err(|error| RemoteError::Protocol(format!("hash JSON encode failed: {error}")))?;
-    Ok(hex(&writer.0.finalize()))
 }
 
 pub(crate) fn canonical_json(value: &JsonValue) -> JsonValue {

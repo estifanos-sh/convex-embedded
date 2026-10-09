@@ -1,18 +1,6 @@
 use super::*;
 
 #[test]
-fn receipt_digest_covers_prepared_merge_bytes_and_distinguishes_equal_cursors() {
-    let page =
-        documents_merge_effect_pull("srv1", vec![remote_effect("effect", "same", &[1, 2, 3])]);
-    let first = WriteQueue::receipt(&page).unwrap();
-    let mut changed = page;
-    changed.merge[0].effects[0].payload[0] = 9;
-    let second = WriteQueue::receipt(&changed).unwrap();
-
-    assert_ne!(first.page_id, second.page_id);
-}
-
-#[test]
 fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
     let first = remote::pull::PullEffect {
         learned: None,
@@ -455,7 +443,7 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
                 &initial_payload,
             )],
         );
-        let receipt = WriteQueue::receipt(&page).unwrap();
+        let receipt = WriteQueue::receipt();
         driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
             read_at: None,

@@ -40,7 +40,7 @@ pub struct HeldRow<'a> {
     pub live: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AuthoritativeRow {
     pub table: String,
     pub local_document_id: Option<String>,
@@ -56,13 +56,13 @@ pub struct AuthoritativeRow {
 }
 
 /// Hosted identity of one row in an authorized query result.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RemoteMember {
     pub table: String,
     pub server_document_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteBlob {
     pub(crate) key: String,
     pub(crate) bytes: Vec<u8>,
@@ -87,7 +87,7 @@ pub struct ResultEntry {
 
 /// One indivisible page write: its projections, its complete membership, its merge changes and
 /// its retained result commit together or not at all.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RemotePageWrite {
     pub subscription: String,
     pub members: Vec<RemoteMember>,

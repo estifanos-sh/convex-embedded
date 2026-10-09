@@ -63,9 +63,14 @@ pub struct WriteQueue {
 }
 
 impl WriteQueue {
-    pub fn receipt(page: &storage::RemotePageWrite) -> RemoteResult<storage::RemotePageReceipt> {
-        let page_id = codec::sha256_serializable(page, b"convex-embedded-remote-page\0")?;
-        Ok(storage::RemotePageReceipt { page_id })
+    /// A receipt no other write of the page has carried: a page write that may not have committed
+    /// resolves as applied only when the page holds this receipt. Nothing reads what a receipt
+    /// spells, so it names the write and hashes none of its content.
+    #[must_use]
+    pub fn receipt() -> storage::RemotePageReceipt {
+        storage::RemotePageReceipt {
+            page_id: codec::sha256_hex(uuid::Uuid::new_v4().as_bytes()),
+        }
     }
 
     /// Stages `pending` behind every write already queued, its own earlier one included, so writes
