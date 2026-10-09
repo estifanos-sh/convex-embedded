@@ -11,7 +11,7 @@ fn job(at: usize, due_time: i64) -> ScheduledJob {
         job_id: format!("job-{at:06}"),
         kind: ScheduledFunctionKind::Mutation,
         name: "tasks:run".to_owned(),
-        args: "{}".to_owned(),
+        args: storage::json::parse("{}").unwrap(),
         due_time,
         state: ScheduledState::Pending,
         created_time: 1,

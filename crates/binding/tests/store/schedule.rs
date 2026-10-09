@@ -54,7 +54,7 @@ fn a_batch_across_the_call_table_completes_the_job_it_runs() {
             job_id: "job:1".into(),
             kind: ScheduledFunctionKind::Mutation,
             name: "tasks:run".into(),
-            args: "{}".into(),
+            args: storage::json::parse("{}").unwrap(),
             due_time: 1,
             state: ScheduledState::Pending,
             created_time: 1,

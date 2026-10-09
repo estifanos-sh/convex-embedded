@@ -53,7 +53,7 @@ fn schedule(tc: &TestCase) -> ScheduledJob {
             ScheduledFunctionKind::Action
         },
         name: text(tc),
-        args: text(tc),
+        args: storage::Value::String(text(tc)),
         due_time: int(tc),
         state: match tc.draw(gs::integers::<u8>().max_value(4)) {
             0 => ScheduledState::Pending,

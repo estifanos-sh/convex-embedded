@@ -22,7 +22,7 @@ fn encode(job: &ScheduledJob) -> Vec<u8> {
     Record::default()
         .text(job.kind.as_str())
         .text(&job.name)
-        .text(&job.args)
+        .value(&job.args)
         .int(job.due_time)
         .text(job.state.as_str())
         .opt_bytes(job.state.owner().as_ref().map(<[u8; 16]>::as_slice))
@@ -37,7 +37,7 @@ fn decode(job_id: String, bytes: &[u8]) -> Result<ScheduledJob, StorageError> {
     let kind = ScheduledFunctionKind::decode(kind)
         .ok_or_else(|| undecodable("scheduled function kind", kind))?;
     let name = values.text()?;
-    let args = values.text()?;
+    let args = values.value()?;
     let due_time = values.int()?;
     let state = values.text_ref()?;
     let state = ScheduledState::decode_stored(state, values.opt_bytes()?)

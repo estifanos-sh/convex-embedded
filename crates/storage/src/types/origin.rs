@@ -135,7 +135,7 @@ impl Origin {
                 .text(&job.job_id)
                 .text(job.kind.as_str())
                 .text(&job.name)
-                .text(&job.args)
+                .value(&job.args)
                 .int(job.due_time)
                 .text(job.state.as_str())
                 .opt_bytes(job.state.owner().as_ref().map(<[u8; 16]>::as_slice))
@@ -272,7 +272,7 @@ impl Origin {
             kind: ScheduledFunctionKind::decode(values.text_ref()?)
                 .ok_or_else(|| invalid("scheduled function kind"))?,
             name: values.text()?,
-            args: values.text()?,
+            args: values.value()?,
             due_time: values.int()?,
             state: {
                 let state = values.text_ref()?;

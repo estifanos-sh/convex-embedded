@@ -5,12 +5,12 @@ use serde::{de, Deserialize, Deserializer};
 /// A running job names the store instance that leased it: no later lease takes it while that
 /// instance holds the store, and any later instance takes it, since the one that leased it ended
 /// before it could complete, fail or cancel the job.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScheduledJob {
     pub job_id: String,
     pub kind: ScheduledFunctionKind,
     pub name: String,
-    pub args: String,
+    pub args: value::Value,
     pub due_time: i64,
     pub state: ScheduledState,
     pub created_time: i64,
@@ -28,7 +28,7 @@ impl<'de> Deserialize<'de> for ScheduledJob {
             job_id: String,
             kind: String,
             name: String,
-            args: String,
+            args: serde_json::Value,
             due_time: i64,
             state: String,
             created_time: i64,
@@ -44,7 +44,7 @@ impl<'de> Deserialize<'de> for ScheduledJob {
             job_id: wire.job_id,
             kind,
             name: wire.name,
-            args: wire.args,
+            args: crate::json::decode_pending(wire.args).map_err(de::Error::custom)?,
             due_time: wire.due_time,
             state,
             created_time: wire.created_time,
