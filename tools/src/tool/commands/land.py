@@ -48,7 +48,6 @@ class Land(Command):
     examples = (
         ("tool land toolux", "one lane, validated by what it touches"),
         ("tool land a b c", "three lanes; ones that stack cleanly validate as one"),
-        ("tool land fix --full", "every validate step first"),
     )
 
     @Command.line
@@ -61,11 +60,6 @@ class Land(Command):
                 help="In landing order: a lane (its `rift/<lane>` bookmark) or a revision.",
             ),
         ],
-        *,
-        full: Annotated[
-            bool,
-            typer.Option("--full", help="Run every validate step, not only what the diff affects."),
-        ] = False,
     ) -> None:
         """Land each batch in turn, carrying on past a lane that cannot land, then say each fate.
 
@@ -81,7 +75,7 @@ class Land(Command):
                 remaining.remove(lane)
             while remaining:
                 try:
-                    batch = self.batch(remaining, full=full)
+                    batch = self.batch(remaining)
                 except ConflictError as conflict:
                     if conflict.lane not in remaining:
                         raise
@@ -182,14 +176,14 @@ class Land(Command):
             stack.listed(f"{lane}@ & empty() & (::main)+") or stack.listed(f"{lane}@ & ::main"),
         )
 
-    def batch(self, lanes: list[str], *, full: bool) -> Batch:
+    def batch(self, lanes: list[str]) -> Batch:
         """Land the longest prefix of `lanes` that stacks onto main with no hand-written conflict.
 
         Lanes that edit the same files in compatible ways land together; a lane that conflicts
         with one before it starts the next batch, and one that conflicts with main is refused.
         """
         try:
-            return self.tried(tuple(lanes), full=full)
+            return self.tried(tuple(lanes))
         except ConflictError as conflict:
             if conflict.lane not in lanes[1:]:
                 raise
@@ -197,18 +191,18 @@ class Land(Command):
             self.output.progress(
                 f"{conflict.lane} conflicts with {' '.join(ahead)}; landing those first",
             )
-            return self.tried(tuple(ahead), full=full)
+            return self.tried(tuple(ahead))
 
-    def tried(self, lanes: tuple[str, ...], *, full: bool) -> Batch:
+    def tried(self, lanes: tuple[str, ...]) -> Batch:
         """Attempt `lanes` as one batch; a failed generate or validate leaves it unlanded."""
         try:
-            self.attempt(list(lanes), full=full)
+            self.attempt(list(lanes))
             return Batch(lanes, landed=True)
         except FailureError as failure:
             self.output.warning(f"land: {' '.join(lanes)} did not land: {failure}")
             return Batch(lanes, landed=False)
 
-    def attempt(self, batch: list[str], *, full: bool) -> None:
+    def attempt(self, batch: list[str]) -> None:
         """Land `batch`, or roll the repository back to where it started, whatever stopped it.
 
         Every jj operation the landing runs, its children's included, is recorded under a user
@@ -235,7 +229,7 @@ class Land(Command):
             shell = self.shell
             self.shell = shell.with_env({"JJ_OP_USERNAME": marker})
             try:
-                stack = self.land(batch, full=full)
+                stack = self.land(batch)
             except BaseException:
                 self.rollback(start, marker)
                 raise
@@ -280,7 +274,7 @@ class Land(Command):
             f"{self.one('main', 'change_id')}",
         )
 
-    def land(self, batch: list[str], *, full: bool) -> Stack:
+    def land(self, batch: list[str]) -> Stack:
         """Stack, validate and move main to `batch`."""
         stack = Stack(self.workspace, self.shell, self.output)
         base = self.one("main", "commit_id")
@@ -293,7 +287,7 @@ class Land(Command):
         # The stacked tree's own `tool` generates and validates it, never this process's: a lane
         # that changes `tools/` (a gate, the affected-steps table) is judged by its own code.
         self.shell.run("uv", "run", "tool", "generate")
-        self.validate(batch, full=full)
+        self.validate(batch)
         self.fresh()
         landed = "@-"
         if self.one("@ ~ empty()", "change_id"):
@@ -372,9 +366,9 @@ class Land(Command):
             if self.one(spent, "change_id"):
                 self.shell.run("jj", "abandon", "--quiet", spent)
 
-    def validate(self, batch: list[str], *, full: bool) -> None:
+    def validate(self, batch: list[str]) -> None:
         """Run the stacked tree's validate over what `batch` can break, as a child process."""
-        chosen = ("--fail-fast", "--skip", "install", "generate") if full else ("--landing", "main")
+        chosen = ("--landing", "main")
         plan = json.loads(self.shell.read("uv", "run", "tool", "validate", *chosen, "--plan"))
         steps = [str(step) for step in plan["steps"]]
         paths = self.paths("main", "@")

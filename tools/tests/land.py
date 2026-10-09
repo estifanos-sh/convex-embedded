@@ -205,10 +205,10 @@ def test_lanes_whose_stacks_resolve_land_as_one_batch_and_one_conflicting_with_m
 class Failing(Land):
     """A landing whose validation fails every batch holding lane `z`."""
 
-    def validate(self, batch: list[str], *, full: bool) -> None:
+    def validate(self, batch: list[str]) -> None:
         if "z" in batch:
             raise FailureError(what=f"landing {' '.join(batch)}", detail="validation failed")
-        super().validate(batch, full=full)
+        super().validate(batch)
 
 
 def test_a_batch_that_fails_validation_is_reported_and_the_lanes_after_it_land(
@@ -795,8 +795,8 @@ class Moved(Land):
 
     how = "advance"
 
-    def validate(self, batch: list[str], *, full: bool) -> None:
-        super().validate(batch, full=full)
+    def validate(self, batch: list[str]) -> None:
+        super().validate(batch)
         # Another process, not this landing: its operations are not the landing's to roll back.
         other = Shell(
             self.shell.cwd,

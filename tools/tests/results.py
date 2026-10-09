@@ -41,7 +41,7 @@ def test_a_lane_says_where_it_is_and_what_finishes_it(tmp_path: Path) -> None:
     lines = _lines(Lane.ready("toolux", tmp_path, "abcd1234 main", [Path(".env.local")]))
     assert lines[0].split() == ["lane", "toolux"]
     assert lines[1] == f"path  {tmp_path}"
-    assert any("uv run tool validate --changed" in line for line in lines)
+    assert any("uv run tool check" in line for line in lines)
     assert lines[-1].strip().endswith("jj bookmark set rift/toolux -r @")
 
 

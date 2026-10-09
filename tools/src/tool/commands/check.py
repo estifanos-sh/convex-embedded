@@ -35,13 +35,11 @@ class Check(Command):
         Gate.CONTRACT: "generated files match their sources",
         Gate.SHAPE: "ast-grep rules, test layout and the docs' cited tests",
         Gate.TS: "vp check: format, lint, types",
-        Gate.PY: "ruff, ty and pytest",
+        Gate.PY: "ruff and ty",
         Gate.DEAD: "fallow: unused files, exports and types",
         Gate.RUST: "rustfmt and clippy",
     }
     GATES = "; ".join(f"{gate}: {what}" for gate, what in WHAT.items()) + ". None runs every gate."
-    # The suite waits on jj's and git's disk syncs, not the CPU, so it runs wider than a slot.
-    PYTEST_WORKERS = 8
     DEAD_CODE = (
         ("--unused-files", "--unused-exports", "--unused-types", "--boundary-violations"),
         ("--unused-files", "--unused-exports", "--production"),
@@ -138,7 +136,6 @@ class Check(Command):
         self.shell.run("uv", "run", "ruff", "format", "--check", "tools")
         self.shell.run("uv", "run", "ruff", "check", "tools")
         self.shell.run("uv", "run", "ty", "check", "tools")
-        self.shell.run("uv", "run", "pytest", "-q", "-n", str(self.PYTEST_WORKERS), "tools/tests")
 
     def dead(self) -> None:
         for flags in self.DEAD_CODE:

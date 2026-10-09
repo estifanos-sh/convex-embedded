@@ -108,7 +108,8 @@ class Lane(Command):
             (("base", "label"), (base[:72], "dim")),
             (("env", "label"), (", ".join(map(str, copied)) or "no .env.local files", "dim")),
             (("next", "label"), (f"cd {path}", "hit")),
-            (("", ""), ("uv run tool validate --changed", "hit")),
+            (("", ""), ("cargo fmt && vp fmt && uv run tool generate", "hit")),
+            (("", ""), ("uv run tool check", "hit")),
             (("", ""), (f"jj describe -m '...' && jj bookmark set rift/{name} -r @", "hit")),
         )
         return Table(("", ""), rows)
