@@ -129,13 +129,14 @@ class Contract:
                 declared = {}
         # A generated identity is part of the compiled surface it guards (a public constant, a
         # literal type), so it is masked there rather than hashed into its own derivation.
-        return Canonical.text(
-            {
-                "contract": name,
-                "declared": declared,
-                "compiled": Canonical.mask(compiled),
-            },
-        )
+        derived: dict[str, object] = {
+            "contract": name,
+            "declared": declared,
+            "compiled": Canonical.mask(compiled),
+        }
+        if name == "wire":
+            derived["frames"] = self.surfaces.frames
+        return Canonical.text(derived)
 
     def id(self, name: str) -> str:
         return f"sha256:{hashlib.sha256(self.declared(name).encode()).hexdigest()}"
