@@ -1,3 +1,4 @@
+#[cfg(feature = "testkit")]
 use serde::{de, Deserialize, Deserializer};
 
 /// A scheduled local runtime job.
@@ -17,13 +18,14 @@ pub struct ScheduledJob {
     pub updated_time: i64,
 }
 
+#[cfg(feature = "testkit")]
 impl<'de> Deserialize<'de> for ScheduledJob {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
+        #[cfg_attr(feature = "testkit", derive(Deserialize))]
+        #[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
         struct Wire {
             job_id: String,
             kind: String,
@@ -55,8 +57,9 @@ impl<'de> Deserialize<'de> for ScheduledJob {
 
 /// The scheduled job a commit completes: the job whose mutation the commit's batch is, completed
 /// at `now_ms` in the same transaction, so a crash leaves the job either unrun or complete.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "testkit", derive(Deserialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct JobCompletion {
     pub job_id: String,
     pub now_ms: i64,

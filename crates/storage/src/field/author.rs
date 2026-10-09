@@ -9,6 +9,7 @@ use merge::token::{
     IdentityKind, IdentityTokenValue, PositionAffinity, PositionContainer, PositionKind,
     PositionTokenValue, TokenRefusal,
 };
+#[cfg(feature = "testkit")]
 use serde::{Deserialize, Serialize};
 use value::Reader;
 
@@ -20,14 +21,16 @@ use super::{MergeObjectEntry, MergeValue};
 use crate::store::MergeGroupDraft;
 use crate::{MergeFieldKind, StorageError};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "testkit", derive(Serialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct MergeToken {
-    #[serde(with = "token_bytes")]
+    #[cfg_attr(feature = "testkit", serde(with = "token_bytes"))]
     pub bytes: Vec<u8>,
     pub key: String,
 }
 
+#[cfg(feature = "testkit")]
 /// Identity bytes on the wire as base64 text: a page of a document names thousands of
 /// identities, and an array of numbers costs three characters a byte and a number parse each.
 pub(crate) mod token_bytes {
@@ -89,8 +92,12 @@ impl MergeToken {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "testkit", derive(Deserialize))]
+#[cfg_attr(
+    feature = "testkit",
+    serde(rename_all = "camelCase", deny_unknown_fields)
+)]
 pub struct MergeFieldAuthorRequest {
     pub table: String,
     pub row_id: String,
@@ -140,8 +147,9 @@ pub(crate) enum MergeAuthorSlot {
     Placement(MergePlacement),
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "testkit", derive(Serialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub(crate) struct MergeScalarSelector {
     pub(crate) operation_id: MergeToken,
     pub(crate) scalar_offset: u16,

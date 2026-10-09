@@ -1,20 +1,22 @@
 /// Metadata for a blob stored through the local file storage surface.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "testkit", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct FileMetadata {
     pub storage_id: String,
     pub sha256: String,
     pub size: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "testkit", serde(skip_serializing_if = "Option::is_none"))]
     pub content_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "testkit", serde(skip_serializing_if = "Option::is_none"))]
     pub source: Option<String>,
     pub created_time: i64,
     pub updated_time: i64,
 }
 
 /// Atomic local file store input: blob bytes plus every durable row that makes the file visible.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "testkit", derive(serde::Deserialize))]
 pub struct FileStore {
     pub bytes: Vec<u8>,
     pub metadata: FileMetadata,

@@ -44,11 +44,7 @@ impl Bounds {
                 }
                 Value::String(text) => bytes += Self::quoted(text),
                 Value::Int64(_) => bytes += tagged("$integer", 8),
-                Value::Float64(number) => {
-                    bytes += serde_json::Number::from_f64(*number)
-                        .filter(|_| number.to_bits() != (-0.0_f64).to_bits())
-                        .map_or_else(|| tagged("$float", 8), |number| number.to_string().len());
-                }
+                Value::Float64(number) => bytes += crate::json::float_size(*number),
                 Value::Bytes(data) => bytes += tagged("$bytes", data.len()),
                 Value::Boolean(true) | Value::Null => bytes += 4,
                 Value::Boolean(false) => bytes += 5,

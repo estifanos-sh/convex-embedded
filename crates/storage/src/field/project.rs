@@ -32,13 +32,16 @@ const FIELD_DEPTH: usize = 16;
 
 /// Why a container reference renders as `null`: the groups that produced it are admitted, so a
 /// read must render the rest of the field instead of refusing it.
-#[derive(
-    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
-)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "testkit", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 #[cfg_attr(
     not(feature = "testkit"),
-    expect(unreachable_pub, reason = "named by the testkit's inert listing")
+    expect(
+        unreachable_pub,
+        dead_code,
+        reason = "named by the testkit's inert listing, which reads every reason the TypeScript engine names"
+    )
 )]
 pub enum InertReason {
     /// The reference names no container the table holds.

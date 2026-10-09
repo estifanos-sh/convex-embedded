@@ -12,14 +12,14 @@ doctest = false
 
 [features]
 # Seeding hooks for the binding crates' tests; enabled only by their dev-dependencies.
-testkit = ["lsm/testkit", "merge/testkit"]
+testkit = ["lsm/testkit", "merge/testkit", "dep:serde"]
 
 [dependencies]
 base64 = { workspace = true }
 imbl = { workspace = true }
 lsm = { path = "../lsm" }
 merge = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = { workspace = true }
 thiserror = { workspace = true }

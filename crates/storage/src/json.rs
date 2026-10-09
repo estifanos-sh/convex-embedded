@@ -154,17 +154,7 @@ pub fn size(value: &Value) -> usize {
             Value::Null | Value::Boolean(true) => 4,
             Value::Boolean(false) => 5,
             Value::Int64(_) => tagged_size("$integer", 8),
-            Value::Float64(value) => number(*value).map_or_else(
-                || tagged_size("$float", 8),
-                |number| {
-                    let mut counter = Counter(0);
-                    if write!(counter, "{number}").is_ok() {
-                        counter.0
-                    } else {
-                        0
-                    }
-                },
-            ),
+            Value::Float64(value) => float_size(*value),
             Value::String(text) => quoted(text),
             Value::Bytes(bytes) => tagged_size("$bytes", bytes.len()),
             Value::Array(items) => {
@@ -180,6 +170,22 @@ pub fn size(value: &Value) -> usize {
         };
     }
     bytes
+}
+
+/// The length of a double as [`text`] writes it: a JSON number, or `{"$float":…}` where JSON
+/// has none.
+pub(crate) fn float_size(value: f64) -> usize {
+    number(value).map_or_else(
+        || tagged_size("$float", 8),
+        |number| {
+            let mut counter = Counter(0);
+            if write!(counter, "{number}").is_ok() {
+                counter.0
+            } else {
+                0
+            }
+        },
+    )
 }
 
 struct Counter(usize);
