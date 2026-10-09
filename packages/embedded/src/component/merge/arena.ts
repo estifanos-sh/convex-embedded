@@ -166,7 +166,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     });
     const holds = (groupId: string) =>
       rows.nodes.run(() => {
-        const { actor, counter } = identity(`${groupId}:0`);
+        const { actor, counter } = identity(`${groupId}0000`);
         return (counts.trie.get(unhex(actor))?.counter ?? -1n) >= counter;
       });
     const [checkpoint] = await this.ctx.db
