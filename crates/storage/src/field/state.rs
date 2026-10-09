@@ -333,14 +333,19 @@ impl MergeField {
             );
         }
         let held = self.groups.len();
-        if held > 0 || self.base.is_some() {
+        // A hydration that fails discards the field, so only an update from elsewhere keeps the
+        // engine it stood on to roll back to.
+        if !trusted && (held > 0 || self.base.is_some()) {
             self.materialized(kind)?;
         }
-        let engine = self
-            .engine
-            .borrow()
-            .as_ref()
-            .map(|(_, engine)| engine.clone());
+        let engine = if trusted {
+            None
+        } else {
+            self.engine
+                .borrow()
+                .as_ref()
+                .map(|(_, engine)| engine.clone())
+        };
         let positions: HashMap<merge::GroupId, usize> = groups
             .iter()
             .enumerate()
