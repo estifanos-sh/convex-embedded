@@ -1,5 +1,7 @@
 import { sha256Digest } from "../../lib/sha";
-import { hex } from "../../merge/identity";
+import { hex, unhex } from "../../merge/identity";
+import { Packer } from "./packer";
+import { Unpacker } from "./unpacker";
 
 /**
  * A leaf holds at most this many entries and bytes; past either it splits on the next bit of its
@@ -22,7 +24,6 @@ export const RANGES = 256;
 /** A directory node's page sits at this mark and its position, before every leaf. */
 export const NODE = "/";
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 /**
  * One entry of a directory node: a leaf, or a child node standing for its subtree, with the
@@ -100,8 +101,7 @@ const bits = (key: string, paths: Map<string, string>): string => {
   return path;
 };
 
-const sizeOf = (key: string, payload: string): number =>
-  encoder.encode(key).length + encoder.encode(payload).length;
+const sizeOf = (key: string, payload: string): number => Packer.size(key) + Packer.size(payload);
 
 const fits = (count: number, size: number): boolean =>
   count <= 1 || (count <= LEAF_ENTRIES && size <= LEAF_BYTES);
@@ -116,7 +116,9 @@ const spanOf = (position: string, branch: boolean): string =>
     branch ? position.length - STRIDE : position.length - (position.length % STRIDE),
   );
 
-const EMPTY = digestOf(encoder.encode("[]"));
+const EMPTY = digestOf(new Packer().count(0).bytes);
+/** Bytes of a page digest. */
+const DIGEST = 32;
 
 /**
  * A key-value tree whose pages are keyed by tree position — a prefix of the bits of their keys'
@@ -180,68 +182,62 @@ export class Tree {
     return ranges;
   }
 
-  /** The entries of the node at `prefix`, checked against the digest its parent names it by. */
+  /**
+   * The entries of the node at `prefix`, checked against the digest its parent names it by. A node
+   * page is its entries in position order, each its position past `prefix` (a branch's whole
+   * stride, a leaf's fewer bits) as a shape byte (`STRIDE + 1` for a branch, else the bits' count)
+   * and the bits, its page's digest, and its entries and bytes.
+   */
   static node(bytes: ArrayBuffer | undefined, prefix: string, digest: string): Named[] {
     if (bytes === undefined) throw new Finding(`arena node ${prefix} is missing`);
     const view = new Uint8Array(bytes);
     if (digestOf(view) !== digest) throw new Finding(`arena node ${prefix} is corrupt`);
-    const parsed: unknown = JSON.parse(decoder.decode(view));
-    if (!Array.isArray(parsed) || (parsed.length === 0 && prefix !== "")) {
-      throw new Finding(`arena node ${prefix} is malformed`);
-    }
-    const entries = parsed.map((entry: unknown): Named => {
-      const [branch, position, held, count, size, ...rest]: unknown[] = Array.isArray(entry)
-        ? entry
-        : [];
-      if (
-        (branch !== 0 && branch !== 1) ||
-        typeof position !== "string" ||
-        !/^[01]*$/.test(position) ||
-        typeof held !== "string" ||
-        typeof count !== "number" ||
-        !Number.isSafeInteger(count) ||
-        count < 1 ||
-        typeof size !== "number" ||
-        !Number.isSafeInteger(size) ||
-        rest.length > 0 ||
-        !position.startsWith(prefix) ||
-        spanOf(position, branch === 1) !== prefix
-      ) {
-        throw new Finding(`arena node ${prefix} is malformed`);
+    const malformed = () => new Finding(`arena node ${prefix} is malformed`);
+    const page = new Unpacker(view, malformed);
+    const length = page.count();
+    if (length === 0 && prefix !== "") throw malformed();
+    const entries: Named[] = [];
+    for (let index = 0; index < length; index += 1) {
+      const shape = page.byte();
+      const branch = shape === STRIDE + 1;
+      const width = branch ? STRIDE : shape;
+      const value = page.byte();
+      if (width >= STRIDE + (branch ? 1 : 0) || value >= 1 << width) throw malformed();
+      const position = prefix + (width === 0 ? "" : value.toString(2).padStart(width, "0"));
+      const held = hex(page.raw(DIGEST));
+      const count = page.count();
+      const size = page.count();
+      if (count < 1) throw malformed();
+      const last = entries.at(-1);
+      if (last !== undefined && (last.position >= position || position.startsWith(last.position))) {
+        throw malformed();
       }
-      return { position, digest: held, count, size, branch: branch === 1 };
-    });
-    for (const [index, held] of entries.entries()) {
-      const next = entries[index + 1];
-      if (
-        next !== undefined &&
-        (held.position >= next.position || next.position.startsWith(held.position))
-      ) {
-        throw new Finding(`arena node ${prefix} is malformed`);
-      }
+      entries.push({ position, digest: held, count, size, branch });
     }
+    page.end();
     return entries;
   }
 
-  static #nodeBytes(entries: readonly Named[]): Uint8Array {
-    return encoder.encode(
-      JSON.stringify(
-        entries
-          .toSorted((left, right) => (left.position < right.position ? -1 : 1))
-          .map(({ branch, position, digest, count, size }) => [
-            branch ? 1 : 0,
-            position,
-            digest,
-            count,
-            size,
-          ]),
-      ),
-    );
+  static #nodeBytes(prefix: string, entries: readonly Named[]): Uint8Array {
+    const page = new Packer().count(entries.length);
+    for (const { branch, position, digest, count, size } of entries.toSorted((left, right) =>
+      left.position < right.position ? -1 : 1,
+    )) {
+      const bits = position.slice(prefix.length);
+      page
+        .byte(branch ? STRIDE + 1 : bits.length)
+        .byte(bits.length === 0 ? 0 : Number.parseInt(bits, 2))
+        .raw(unhex(digest))
+        .count(count)
+        .count(size);
+    }
+    return page.bytes;
   }
 
   /**
    * A leaf's entries, checked against the digest the node entry naming it gives: a digest chained
-   * to the root names exactly the bytes the update that placed those keys wrote.
+   * to the root names exactly the bytes the update that placed those keys wrote. A leaf page is
+   * its entries in key order, each its key and payload spelled with the page's actors.
    */
   static leaf(bytes: ArrayBuffer | undefined, named: Named): Map<string, string> {
     if (bytes === undefined) throw new Finding(`arena leaf ${named.position} is missing`);
@@ -249,21 +245,18 @@ export class Tree {
     if (digestOf(view) !== named.digest) {
       throw new Finding(`arena leaf ${named.position} is corrupt`);
     }
-    const held: unknown = JSON.parse(decoder.decode(view));
-    if (!Array.isArray(held)) throw new Finding("arena leaf is malformed");
+    const page = new Unpacker(view, () => new Finding("arena leaf is malformed"));
     const entries = new Map<string, string>();
-    for (const entry of held) {
-      const [key, payload]: unknown[] = Array.isArray(entry) ? entry : [];
-      if (typeof key !== "string" || typeof payload !== "string") {
-        throw new Finding("arena entry is malformed");
-      }
-      entries.set(key, payload);
-    }
+    for (let length = page.count(); length > 0; length -= 1)
+      entries.set(page.spelled(), page.spelled());
+    page.end();
     return entries;
   }
 
   static #made(position: string, entries: ReadonlyMap<string, string>) {
-    const bytes = encoder.encode(JSON.stringify([...entries].toSorted(byKey)));
+    const page = new Packer().count(entries.size);
+    for (const [key, payload] of [...entries].toSorted(byKey)) page.spelled(key).spelled(payload);
+    const { bytes } = page;
     let size = 0;
     for (const [key, payload] of entries) size += sizeOf(key, payload);
     return {
@@ -538,7 +531,7 @@ export class Tree {
     for (const span of [...pending].toSorted((left, right) => right.length - left.length)) {
       const entries = spans.get(span) ?? [];
       if (entries.length === 0) continue;
-      const bytes = Tree.#nodeBytes(entries);
+      const bytes = Tree.#nodeBytes(span, entries);
       const digest = digestOf(bytes);
       if (span === "") top = digest;
       else {
