@@ -39,10 +39,8 @@ from tool.tui.menu import Menu
 from tool.tui.notes import Notes
 from tool.tui.paint import Paint
 from tool.tui.picker import Picker
-from tool.tui.results import Results
 from tool.tui.run import Run
 from tool.tui.runs import Runs
-from tool.tui.size import Size
 
 if TYPE_CHECKING:
     from textual.screen import Screen as Page
@@ -392,11 +390,8 @@ def test_a_text_field_takes_typing_and_enter_or_esc_hand_back_the_keys() -> None
 
 def _screens() -> tuple[Page, ...]:
     job = _job()
-    look = Tool({}).look
-    results = Results(look, Path("no/such/folder"))
-    size = Size(look, Path("no/such/report.json"))
     notes = Notes(Path("no/such.md"))
-    return (Editor(_size()), Run(job), Runs([job]), Machine(), results, size, notes)
+    return (Editor(_size()), Run(job), Runs([job]), Machine(), notes)
 
 
 @pytest.mark.parametrize("height", [12, 24, 60])
@@ -713,8 +708,6 @@ def test_every_screen_is_one_frame_with_one_left_edge_gutter_and_title_row() -> 
         "Run",
         "Runs",
         "Machine",
-        "Results",
-        "Size",
         "Notes",
     }
     for name, lefts, rights, title in seen:

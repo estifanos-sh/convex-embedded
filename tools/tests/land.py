@@ -205,10 +205,10 @@ def test_lanes_whose_stacks_resolve_land_as_one_batch_and_one_conflicting_with_m
 class Failing(Land):
     """A landing whose validation fails every batch holding lane `z`."""
 
-    def validate(self, batch: list[str], *, full: bool) -> list[str]:
+    def validate(self, batch: list[str], *, full: bool) -> None:
         if "z" in batch:
             raise FailureError(what=f"landing {' '.join(batch)}", detail="validation failed")
-        return super().validate(batch, full=full)
+        super().validate(batch, full=full)
 
 
 def test_a_batch_that_fails_validation_is_reported_and_the_lanes_after_it_land(
@@ -353,7 +353,7 @@ def _view(repo: Repo, beside: str = "none()") -> tuple[list[str], str, str]:
 class Interrupted(Land):
     """A landing stopped by the person running it while it validates."""
 
-    def validate(self, *_: object, **__: object) -> list[str]:
+    def validate(self, *_: object, **__: object) -> None:
         raise KeyboardInterrupt
 
 
@@ -795,8 +795,8 @@ class Moved(Land):
 
     how = "advance"
 
-    def validate(self, batch: list[str], *, full: bool) -> list[str]:
-        steps = super().validate(batch, full=full)
+    def validate(self, batch: list[str], *, full: bool) -> None:
+        super().validate(batch, full=full)
         # Another process, not this landing: its operations are not the landing's to roll back.
         other = Shell(
             self.shell.cwd,
@@ -816,7 +816,6 @@ class Moved(Land):
             )
         else:
             other.run("jj", "describe", "--quiet", "main", "-m", "main rewritten")
-        return steps
 
 
 @settings(max_examples=2, deadline=None, derandomize=True, database=None)

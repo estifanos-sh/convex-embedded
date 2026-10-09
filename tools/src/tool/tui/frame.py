@@ -23,8 +23,6 @@ class Frame(Screen):
     GUTTER: ClassVar[int] = 2
     # Blank rows between the header, the title row, the body and the action bar.
     GAP: ClassVar[int] = 1
-    # Width of a list beside the body's main pane, such as the Results screen's reports.
-    SIDE: ClassVar[int] = 28
 
     DEFAULT_CSS = f"""
     Frame {{ background: $background; }}

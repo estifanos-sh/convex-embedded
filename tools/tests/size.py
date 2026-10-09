@@ -1,10 +1,7 @@
-import asyncio
-import json
 from typing import TYPE_CHECKING, Any
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from textual.widgets import DataTable
 
 from tool.commands.size import Size
 from tool.size.breakdown import Breakdown
@@ -14,10 +11,6 @@ from tool.size.native import Native
 from tool.size.record import Record
 from tool.size.report import Sizes
 from tool.size.symbol import Symbol
-from tool.theme.theme import Theme
-from tool.tui.app import Tool
-from tool.tui.drill import Drill
-from tool.tui.size import Size as Screen
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -107,25 +100,12 @@ def test_nm_sizes_a_macho_symbol_to_the_next_and_an_elf_symbol_by_its_size() -> 
     assert Native.parse(elf) == (Symbol("merge::apply", 32),)
 
 
-def test_the_landing_line_names_the_move_since_main_last_shipped() -> None:
-    now = {"raw": 3 * 1024 * 1024, "brotli": 1024 * 1024}
-    line = Record.moved(
-        now,
-        {"change": "abcd1234", "raw": now["raw"] - 2048, "brotli": now["brotli"] + 512},
-    )
-    assert line == (
-        "size: browser wasm 1.00 MiB brotli (-512 B), 3.00 MiB raw (+2.0 KiB) since main abcd1234"
-    )
-    assert Record.moved(now, None).endswith("main's first measurement")
-
-
-def test_the_record_keeps_mains_report_and_what_it_shipped(tmp_path: Path) -> None:
+def test_the_record_keeps_mains_report(tmp_path: Path) -> None:
     record = Record(tmp_path / "size")
     assert record.report is None
     report = _report([Symbol("storage::store::f", 300)])
     record.keep(report)
     assert record.report == report
-    assert record.shipped == {"change": "abc", "raw": 1_000, "brotli": 333}
 
 
 SAMPLE = [
@@ -134,27 +114,6 @@ SAMPLE = [
     Symbol("storage::field::read", 2_000),
     Symbol("merge::engine::apply", 3_000),
 ]
-
-
-def test_the_drill_descends_crate_module_function_and_counts_what_it_does_not_list() -> None:
-    drill = Drill(_report(SAMPLE))
-    assert [row.name for row in drill.rows()] == ["storage", "merge"]
-    assert drill.open("storage")
-    assert [(row.name, row.size) for row in drill.rows()] == [
-        ("storage::store", 4_100),
-        ("storage::field", 2_000),
-    ]
-    assert drill.open("storage::store")
-    rows = drill.rows()
-    assert sum(row.size for row in rows) == SAMPLE[0].size + SAMPLE[1].size
-    assert rows[-1].name == f"1 functions under {Breakdown.LISTED} bytes"
-    assert not drill.open(rows[0].name)
-    assert drill.up()
-    assert drill.up()
-    assert not drill.up()
-    drill.cycle("order")
-    drill.cycle("order")
-    assert [row.name for row in drill.rows()] == ["merge", "storage"]
 
 
 def test_the_summary_reads_as_tables() -> None:
@@ -185,28 +144,3 @@ def test_the_package_payload_reads_as_one_row_per_kind(sizes: list[int], name: s
         Entry.human(gzip),
         Entry.human(brotli),
     ]
-
-
-def test_the_size_screen_opens_a_crate_and_backs_out_to_the_menu(tmp_path: Path) -> None:
-    path = tmp_path / "report.json"
-    path.write_text(json.dumps(_report(SAMPLE)))
-
-    async def scenario() -> list[object]:
-        app = Tool({}, poll=False)
-        async with app.run_test(size=(120, 30)) as pilot:
-            await app.push_screen(Screen(Theme(Theme.DARK), path))
-            await pilot.pause()
-            table = app.screen.query_one(DataTable)
-            seen: list[object] = [table.row_count]
-            await pilot.press("enter")
-            await pilot.pause()
-            seen.append(table.row_count)
-            screen = app.screen
-            assert isinstance(screen, Screen)
-            seen.append(screen.drill.crumbs)
-            await pilot.press("escape", "escape")
-            await pilot.pause()
-            seen.append(isinstance(app.screen, Screen))
-            return seen
-
-    assert asyncio.run(scenario()) == [2, 2, ("modules", "storage"), False]

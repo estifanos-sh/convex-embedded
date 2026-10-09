@@ -14,8 +14,6 @@ class Glyph:
     FREE: ClassVar[str] = "○"
     CURSOR: ClassVar[str] = "\u203a"
     WARN: ClassVar[str] = "!"
-    # The fastest contender in a bench chart.
-    BEST: ClassVar[str] = "◆"
     GUTTER: ClassVar[str] = "│"
     TOP: ClassVar[str] = "╭─"
     BOTTOM: ClassVar[str] = "╰─"

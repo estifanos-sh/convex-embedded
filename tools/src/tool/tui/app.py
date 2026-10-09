@@ -19,10 +19,8 @@ from tool.tui.job import Job
 from tool.tui.machine import Machine
 from tool.tui.menu import Menu
 from tool.tui.notes import Notes
-from tool.tui.results import Results
 from tool.tui.run import Run
 from tool.tui.runs import Runs
-from tool.tui.size import Size
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -60,8 +58,6 @@ class Tool(App):
         Binding("q", "quit", "quit"),
         Binding("r", "runs", "runs"),
         Binding("b", "budget", "budget"),
-        Binding("c", "results", "results"),
-        Binding("s", "size", "size"),
         Binding("u", "notes", "notes"),
         Binding("t", "theme", "theme"),
     ]
@@ -75,7 +71,6 @@ class Tool(App):
         catalog: Catalog | None = None,
         poll: bool = True,
         notes: Path | None = None,
-        bench: Path | None = None,
     ) -> None:
         super().__init__()
         Job.prepare()
@@ -98,8 +93,6 @@ class Tool(App):
         self.polling = poll
         # Where `tool update` writes its release notes, which the Notes screen shows after one.
         self.notes = notes or Workspace.open().scratch / "update" / Report.MARKDOWN
-        # Where `tool bench` writes its reports, which the Results screen lists.
-        self.bench = bench or Workspace.open().scratch / "bench"
 
     def on_mount(self) -> None:
         self.push_screen(Menu(self.catalog))
@@ -123,8 +116,6 @@ class Tool(App):
             banner.show(gauge, self.look)
         if isinstance(self.screen, Machine):
             self.screen.show(gauge, self.look)
-        if isinstance(self.screen, (Results, Size)):
-            self.screen.show(self.look)
 
     def on_banner_ready(self) -> None:
         self.read(self.gauge)
@@ -163,12 +154,6 @@ class Tool(App):
 
     def action_budget(self) -> None:
         self.push_screen(Machine())
-
-    def action_results(self) -> None:
-        self.push_screen(Results(self.look, self.bench))
-
-    def action_size(self) -> None:
-        self.push_screen(Size(self.look, Workspace.open().scratch / "size/report.json"))
 
     def action_notes(self) -> None:
         self.push_screen(Notes(self.notes))

@@ -19,8 +19,6 @@ from tool.core.copies import Copies
 from tool.core.error import ConflictError, FailureError, RefusalError
 from tool.core.lock import Lock
 from tool.core.screen import Screen
-from tool.size.attribution import Attribution
-from tool.size.record import Record
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -28,11 +26,10 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Batch:
-    """The lanes one landing attempt took, whether it moved main, and whether it built WASM."""
+    """The lanes one landing attempt took and whether it moved main."""
 
     lanes: tuple[str, ...]
     landed: bool
-    built: bool
 
 
 class Land(Command):
@@ -76,7 +73,6 @@ class Land(Command):
         reported failed; a lane that conflicts with main by hand is refused for a rebase.
         """
         fates: dict[str, str] = {}
-        sizes = []
         with self.hold(" ".join(lanes)):
             self.start()
             remaining = list(lanes)
@@ -94,12 +90,8 @@ class Land(Command):
                     continue
                 for lane in batch.lanes:
                     fates[lane] = "landed" if batch.landed else "failed validation"
-                if batch.built and (line := self.size()):
-                    sizes.append(line)
                 remaining = remaining[len(batch.lanes) :]
             self.prune()
-        for line in sizes:
-            self.output.result(line)
         for lane in lanes:
             self.output.result(f"{lane}: {fates[lane]}")
         self.output.result(f"main is {self.one('main', 'change_id')}")
@@ -210,12 +202,13 @@ class Land(Command):
     def tried(self, lanes: tuple[str, ...], *, full: bool) -> Batch:
         """Attempt `lanes` as one batch; a failed generate or validate leaves it unlanded."""
         try:
-            return Batch(lanes, landed=True, built=self.attempt(list(lanes), full=full))
+            self.attempt(list(lanes), full=full)
+            return Batch(lanes, landed=True)
         except FailureError as failure:
             self.output.warning(f"land: {' '.join(lanes)} did not land: {failure}")
-            return Batch(lanes, landed=False, built=False)
+            return Batch(lanes, landed=False)
 
-    def attempt(self, batch: list[str], *, full: bool) -> bool:
+    def attempt(self, batch: list[str], *, full: bool) -> None:
         """Land `batch`, or roll the repository back to where it started, whatever stopped it.
 
         Every jj operation the landing runs, its children's included, is recorded under a user
@@ -242,14 +235,13 @@ class Land(Command):
             shell = self.shell
             self.shell = shell.with_env({"JJ_OP_USERNAME": marker})
             try:
-                built, stack = self.land(batch, full=full)
+                stack = self.land(batch, full=full)
             except BaseException:
                 self.rollback(start, marker)
                 raise
             finally:
                 self.shell = shell
             self.settle(batch, stack)
-            return built
         finally:
             copies.refresh(marks)
 
@@ -288,8 +280,8 @@ class Land(Command):
             f"{self.one('main', 'change_id')}",
         )
 
-    def land(self, batch: list[str], *, full: bool) -> tuple[bool, Stack]:
-        """Stack, validate and move main to `batch`; return whether it built the browser module."""
+    def land(self, batch: list[str], *, full: bool) -> Stack:
+        """Stack, validate and move main to `batch`."""
         stack = Stack(self.workspace, self.shell, self.output)
         base = self.one("main", "commit_id")
         own = self.touched([stack.revset(lane) for lane in batch], base)
@@ -301,7 +293,7 @@ class Land(Command):
         # The stacked tree's own `tool` generates and validates it, never this process's: a lane
         # that changes `tools/` (a gate, the affected-steps table) is judged by its own code.
         self.shell.run("uv", "run", "tool", "generate")
-        built = "wasm" in self.validate(batch, full=full)
+        self.validate(batch, full=full)
         self.fresh()
         landed = "@-"
         if self.one("@ ~ empty()", "change_id"):
@@ -317,7 +309,7 @@ class Land(Command):
         self.shell.run("jj", "bookmark", "set", "--quiet", "main", "-r", landed)
         if landed == "@":
             self.shell.run("jj", "new", "--quiet", "main")
-        return built, stack
+        return stack
 
     def touched(self, revisions: list[str], base: str) -> set[str]:
         """Return the paths the lanes' own commits change, each against its own parents."""
@@ -380,7 +372,7 @@ class Land(Command):
             if self.one(spent, "change_id"):
                 self.shell.run("jj", "abandon", "--quiet", spent)
 
-    def validate(self, batch: list[str], *, full: bool) -> list[str]:
+    def validate(self, batch: list[str], *, full: bool) -> None:
         """Run the stacked tree's validate over what `batch` can break, as a child process."""
         chosen = ("--fail-fast", "--skip", "install", "generate") if full else ("--landing", "main")
         plan = json.loads(self.shell.read("uv", "run", "tool", "validate", *chosen, "--plan"))
@@ -390,7 +382,7 @@ class Land(Command):
             f"{len(paths)} paths changed; validating {', '.join(steps) or 'nothing'}",
         )
         if not steps:
-            return steps
+            return
         name = f"land-{'-'.join(batch)}"
         # The child's steps take the budget's landing slots ahead of lane work.
         code = self.shell.run(
@@ -410,7 +402,6 @@ class Land(Command):
                 what=f"landing {' '.join(batch)}",
                 detail=f"validation failed (see {summary})",
             )
-        return steps
 
     def prune(self) -> None:
         """Delete each `rift/` bookmark (and its `base/`) whose commits main holds, copies included.
@@ -442,21 +433,6 @@ class Land(Command):
             self.output.progress(
                 f"deleted the bookmarks of lanes main already holds: {' '.join(spent)}",
             )
-
-    def size(self) -> str | None:
-        """Measure the browser module the landing built against the one main last shipped.
-
-        A report line, never a verdict: it reads the module the validation already built, and
-        an unreadable one only leaves the line out.
-        """
-        record = Record(self.workspace.scratch / "size")
-        try:
-            now = Attribution.entry(self.workspace.package / "dist/wasm/index.wasm")
-        except OSError:
-            return None
-        then = record.shipped
-        record.ship(self.one("main", "change_id.short(8)"), now)
-        return Record.moved(now, then)
 
     def release(self, lane: str, stacked: set[str]) -> None:
         """Delete a landed lane's bookmarks, and its workspace once nothing unlanded is in it.
