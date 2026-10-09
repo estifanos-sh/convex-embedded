@@ -43,7 +43,7 @@ fn page(page: usize, clock: f64) -> RemotePageWrite {
             .collect(),
         projections: (0..ROWS).map(|row| projection(page, row, clock)).collect(),
         merge: Vec::new(),
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 10,
         result: None,
     }

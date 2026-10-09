@@ -12,6 +12,7 @@ use crate::channel::{self, Receiver, Sender};
 
 use crate::{
     config::RemoteConfig,
+    download::RemoteDownloader,
     store::{RemoteClock, RemoteStore},
     sync::Value,
     transport::{RemoteTransport, TransportEvent},
@@ -23,6 +24,8 @@ use crate::{
 pub mod backlog;
 #[cfg(feature = "testkit")]
 pub mod dispatch;
+#[cfg(feature = "testkit")]
+pub mod downloads;
 #[cfg(feature = "testkit")]
 pub mod exit;
 #[cfg(feature = "testkit")]
@@ -42,6 +45,7 @@ pub mod verdict;
 seam! {
 mod backlog;
 mod dispatch;
+mod downloads;
 mod exit;
 mod history;
 pub(crate) mod rows;
@@ -55,6 +59,7 @@ mod verdict;
 pub mod testkit;
 
 use dispatch::PushLane;
+use downloads::Downloads;
 use exit::ExitSender;
 pub use exit::{RemoteEnd, RemoteExit};
 use rows::RowsLane;
@@ -69,6 +74,7 @@ const SETTLED_BATCH: usize = 256;
 const RECEIVE_DRAIN_LIMIT: usize = 4;
 const REPLAY_INFLIGHT_LIMIT: usize = RECEIVE_DRAIN_LIMIT;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
+const DOWNLOAD_DRAIN_LIMIT: usize = 4;
 /// How long the push lane stays idle before a standalone consumed-progress report is sent. Every
 /// push carries the sequence itself, so a report only prunes what the last push left behind.
 const PROGRESS_IDLE_MS: u64 = 1_000;
@@ -289,6 +295,7 @@ pub struct RemoteDriver {
     subscriptions: PullLane,
     rows: RowsLane,
     uploads: Uploads,
+    downloads: Downloads,
     /// The `pending` the observer was last shown. The watchdog's lane arm hangs off `pending`, and
     /// `has_observable_progress` deliberately ignores it, so an actor that settles its last work
     /// quietly would otherwise leave a healthy idle client looking wedged.
@@ -356,6 +363,7 @@ impl RemoteDriver {
         transport: impl RemoteTransport + Send + 'static,
         clock: impl RemoteClock + Send + 'static,
         uploader: impl RemoteUploader + Send + 'static,
+        downloader: impl RemoteDownloader + Send + 'static,
     ) -> Self {
         let store_writes_before = store.jobs().writes;
         let (sender, commands) = channel::unbounded();
@@ -377,6 +385,7 @@ impl RemoteDriver {
             subscriptions: PullLane::default(),
             rows: RowsLane::default(),
             uploads: Uploads::new(Box::new(uploader)),
+            downloads: Downloads::new(Box::new(downloader)),
             last_observed_pending: None,
             store_writes_before,
             store_wait_before: 0,
@@ -452,6 +461,9 @@ impl RemoteDriver {
             let started = self.session.clock.monotonic_ms();
             tick.merge(self.rows_sync().await?);
             tick.hosted_wait_ms += self.session.clock.monotonic_ms().saturating_sub(started);
+        }
+        if !should_yield() {
+            tick.merge(self.downloads.drain(&mut self.session).await?);
         }
         if should_yield() {
             tick.sent += self.session.flush_outbound().await?;
@@ -534,6 +546,9 @@ impl RemoteDriver {
         }
         if !should_yield() {
             tick.merge(self.rows_sync().await?);
+        }
+        if !should_yield() {
+            tick.merge(self.downloads.drain(&mut self.session).await?);
         }
         if should_yield() {
             return Ok(());
@@ -1007,6 +1022,7 @@ impl RemoteDriver {
             .as_ref()
             .and_then(|active| active.read_at);
         let committed = applied.as_ref().is_ok_and(|applied| !applied.stale);
+        let downloads = applied.as_ref().is_ok_and(|applied| applied.downloads);
         let stale = applied.as_ref().is_ok_and(|applied| applied.stale);
         if matches!(&applied, Err(storage::StorageError::CommitIndeterminate(_))) {
             self.attempts_checked = false;
@@ -1039,6 +1055,10 @@ impl RemoteDriver {
         let tick = self
             .subscriptions
             .complete_write(&mut self.pushes, applied)?;
+        // A file the page left waiting is read on the next turn, which nothing else may announce.
+        if downloads {
+            self.session.transport.arm_wake(Duration::ZERO);
+        }
         if let Some(subscription) = subscription {
             if committed {
                 self.rows.landed(&subscription, read_at);

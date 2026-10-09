@@ -218,13 +218,22 @@ fn response(kind: &str, input: &JsonValue) -> Result<(), String> {
     Ok(())
 }
 
-/// An uploader for an actor whose tests never upload: every upload fails as a transport error.
+/// An uploader and downloader for an actor whose tests never move a file: every transfer fails as
+/// a transport error.
 pub struct Unreachable;
 
 impl upload::RemoteUploader for Unreachable {
     fn upload(&mut self, _request: upload::RemoteUploadRequest) -> upload::RemoteUploadFuture<'_> {
         Box::pin(std::future::ready(Err(crate::RemoteError::Transport(
             "the test host uploads nothing".to_owned(),
+        ))))
+    }
+}
+
+impl crate::download::RemoteDownloader for Unreachable {
+    fn download(&mut self, _url: String) -> crate::download::RemoteDownloadFuture<'_> {
+        Box::pin(std::future::ready(Err(crate::RemoteError::Transport(
+            "the test host downloads nothing".to_owned(),
         ))))
     }
 }

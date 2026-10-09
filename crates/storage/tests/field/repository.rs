@@ -529,7 +529,7 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
             members,
             projections,
             merge: vec![],
-            blobs: vec![],
+            files: vec![],
             received_time: 1,
             result: None,
         })
@@ -601,7 +601,7 @@ fn pulled_page(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageW
             accepted_cursor: None,
             lazy: false,
         }],
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 10,
         result: None,
     }
@@ -684,7 +684,7 @@ fn pulled_title(store: &EmbeddedStore) -> String {
                 received_time: 10,
             }],
             merge: Vec::new(),
-            blobs: Vec::new(),
+            files: Vec::new(),
             received_time: 10,
             result: None,
         })

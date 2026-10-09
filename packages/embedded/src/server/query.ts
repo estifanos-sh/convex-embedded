@@ -127,10 +127,30 @@ const transportResultValidator = v.union(
   }),
 );
 
+/**
+ * A file a page's rows name, as the deployment holds it where it ran the page: its metadata (the
+ * digest lowercase hex, the creation time in whole milliseconds) and the URL its bytes are read
+ * from, or `null` once it holds no such file.
+ */
+const pageFileValidator = v.object({
+  storageId: v.string(),
+  file: v.union(
+    v.null(),
+    v.object({
+      sha256: v.string(),
+      size: v.number(),
+      contentType: v.optional(v.string()),
+      creationTime: v.number(),
+      url: v.string(),
+    }),
+  ),
+});
+
 export const pageRowsValidator = v.object({
   members: v.array(v.object({ table: v.string(), rowId: v.string() })),
   changes: v.array(changeValidator),
   merge: v.array(pullMergeValidator),
+  files: v.array(pageFileValidator),
   result: v.any(),
   resultRows: v.array(v.object({ path: v.string(), table: v.string(), rowId: v.string() })),
 });

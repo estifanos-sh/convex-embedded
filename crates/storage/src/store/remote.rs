@@ -11,7 +11,7 @@ use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
 use crate::push::{Image, Push};
-use crate::types::{FieldKey, QueuedPush, RemoteBlob, RowKey};
+use crate::types::{FieldKey, QueuedPush, RowKey};
 use std::sync::Arc;
 use value::Value;
 
@@ -1717,23 +1717,22 @@ impl Txn<'_> {
                 ));
             }
         }
-        let mut blob_keys = FxHashSet::default();
-        for blob in &pull.blobs {
-            if blob.key.is_empty() || !blob_keys.insert(blob.key.as_str()) {
+        let mut files = FxHashSet::default();
+        for file in &pull.files {
+            if file.storage_id.is_empty() || !files.insert(file.storage_id.as_str()) {
                 return Err(StorageError::Unsatisfiable(
-                    "remote pull contains an invalid or duplicate blob".to_owned(),
+                    "remote pull contains an invalid or duplicate file".to_owned(),
                 ));
             }
         }
         Ok(())
     }
 
-    /// Writes `pull`, whose blobs and result entry its owner hands over apart, so their bytes move
-    /// into the store instead of being copied.
+    /// Writes `pull`, whose result entry its owner hands over apart, so it moves into the store
+    /// instead of being copied.
     pub(super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
-        blobs: Vec<RemoteBlob>,
         result: Option<Box<ResultEntry>>,
     ) -> Result<RemotePageWriteResult, StorageError> {
         // Whether the store already holds a carried row is judged here, in the page's own
@@ -1768,6 +1767,8 @@ impl Txn<'_> {
                     merge: Vec::new(),
                     result_changed: None,
                     stale: true,
+                    files: Vec::new(),
+                    downloads: false,
                 });
             }
             fresh.push(record);
@@ -1811,16 +1812,7 @@ impl Txn<'_> {
         }
         let merge = self.remote_pull_merge(&pull.merge, pull.received_time)?;
 
-        if !blobs.is_empty() {
-            let identity = self.identity_key.read();
-            let mut blobs = blobs.into_iter();
-            self.driver.keys(&mut |keys| {
-                for blob in blobs.by_ref() {
-                    keys.blob_write(&identity, &blob.key, blob.bytes);
-                }
-                Ok(())
-            })?;
-        }
+        let (files, downloads) = self.remote_files_write(&pull.files, pull.received_time)?;
 
         let result_changed = match &owning {
             Some(entry) if self.result_write(entry)? => Some(entry.key.clone()),
@@ -1833,6 +1825,8 @@ impl Txn<'_> {
             merge,
             result_changed,
             stale: false,
+            files,
+            downloads,
         })
     }
 

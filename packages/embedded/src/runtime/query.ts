@@ -85,6 +85,11 @@ export interface ReadTracker {
    */
   anchor?(page: string): string | undefined;
   paged?(read: Paged): void;
+  /**
+   * The run read what the device holds of a file a held page names whose bytes have not landed
+   * yet: a connected watch loads until they do, and the store answers it offline.
+   */
+  wait?(): void;
   /** The collaborative fields of `table` the evaluation read. */
   read?(table: string, fields: Iterable<string>): void;
   authority?: ReadAuthority;

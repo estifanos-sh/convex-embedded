@@ -202,7 +202,7 @@ impl Exchange {
                 received_time: 10,
             }],
             merge,
-            blobs: Vec::new(),
+            files: Vec::new(),
             received_time: 10,
             result: None,
         }

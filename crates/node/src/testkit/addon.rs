@@ -545,7 +545,7 @@ impl Store {
                 accepted_cursor: optional(&page, "acceptedCursor"),
                 lazy: false,
             }],
-            blobs: Vec::new(),
+            files: Vec::new(),
             received_time: 1,
             result: None,
         };
@@ -622,7 +622,7 @@ impl Store {
                 accepted_cursor: None,
                 lazy: false,
             }],
-            blobs: Vec::new(),
+            files: Vec::new(),
             received_time: 1,
             result: None,
         };

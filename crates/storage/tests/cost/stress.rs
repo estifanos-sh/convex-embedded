@@ -312,7 +312,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                     .collect(),
                 projections,
                 merge: vec![],
-                blobs: vec![],
+                files: vec![],
                 received_time: 1,
                 result: Some(Box::new(result(0))),
             })
@@ -329,7 +329,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                 members: vec![],
                 projections: vec![],
                 merge: vec![],
-                blobs: vec![],
+                files: vec![],
                 received_time: 2,
                 result: Some(Box::new(result(0))),
             })
@@ -349,7 +349,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                     members: vec![],
                     projections: vec![],
                     merge: vec![],
-                    blobs: vec![],
+                    files: vec![],
                     received_time: i64::try_from(revision).unwrap() + 1,
                     result: Some(Box::new(result(revision))),
                 })

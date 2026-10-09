@@ -9,7 +9,7 @@ use remote::{
     RemoteResult, RemoteScope, RemoteStore, RemoteTick, SystemClock,
 };
 
-use crate::transport::{Transport, Uploader};
+use crate::transport::{Downloader, Transport, Uploader};
 use crate::{Failure, Host, HostPort, Tick};
 
 #[derive(Clone)]
@@ -38,6 +38,7 @@ impl Resident {
             Transport::new(port.clone(), signals),
             SystemClock::default(),
             Uploader::new(port.clone()),
+            Downloader::new(port.clone()),
         );
         let resident = Self {
             ingress: Arc::new(ingress),

@@ -5738,6 +5738,10 @@ impl<P: HostPort> Host<P> {
     pub async fn upload(&self, upload: &Upload) -> Result<String, Failure> {
         read_upload(&self.port.call(host_upload(upload)).await?)
     }
+
+    pub async fn download(&self, url: &str) -> Result<Vec<u8>, Failure> {
+        read_download(&self.port.call(host_download(url)).await?)
+    }
 }
 
 fn host_auth(force_refresh_token: bool) -> Vec<u8> {
@@ -5826,6 +5830,18 @@ fn host_upload(upload: &Upload) -> Vec<u8> {
 
 fn read_upload(reply: &[u8]) -> Result<String, Failure> {
     Reply::decode(reply, &mut |input| input.str())
+}
+
+fn host_download(url: &str) -> Vec<u8> {
+    let mut writer = Writer::new();
+    let out = &mut writer;
+    out.u64(8);
+    out.str(url);
+    writer.finish()
+}
+
+fn read_download(reply: &[u8]) -> Result<Vec<u8>, Failure> {
+    Reply::decode(reply, &mut |input| input.bytes())
 }
 
 #[cfg(feature = "testkit")]
@@ -6819,6 +6835,9 @@ mod calls {
         Upload {
             upload: Upload,
         },
+        Download {
+            url: String,
+        },
     }
 
     #[cfg(feature = "testkit")]
@@ -6862,6 +6881,10 @@ mod calls {
                     out.u64(7);
                     upload.encode(out);
                 }
+                Self::Download { url } => {
+                    out.u64(8);
+                    out.str(url);
+                }
             }
         }
 
@@ -6891,13 +6914,14 @@ mod calls {
                 7 => Self::Upload {
                     upload: Upload::decode(input)?,
                 },
+                8 => Self::Download { url: input.str()? },
                 _ => return Ok(None),
             }))
         }
 
         #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
         pub fn draw(tc: &hegel::TestCase) -> Self {
-            match tc.draw(gs::integers::<u64>().max_value(7)) {
+            match tc.draw(gs::integers::<u64>().max_value(8)) {
                 0 => Self::Auth {
                     force_refresh_token: tc.draw(gs::booleans()),
                 },
@@ -6918,8 +6942,11 @@ mod calls {
                     delay_ms: tc.draw(gs::integers::<u32>()),
                 },
                 6 => Self::Close,
-                _ => Self::Upload {
+                7 => Self::Upload {
                     upload: Upload::draw(tc),
+                },
+                _ => Self::Download {
+                    url: tc.draw(gs::text().max_size(12)),
                 },
             }
         }

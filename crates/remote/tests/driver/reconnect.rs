@@ -28,6 +28,7 @@ fn reconnected_after(failures: usize) -> (bool, u64, usize) {
             },
             clock.clone(),
             remote::testkit::Unreachable,
+            remote::testkit::Unreachable,
         );
         driver.session.connected = false;
         let deadline = driver.session.operation_deadline();
@@ -395,6 +396,7 @@ fn partitioned(tc: &hegel::TestCase, held: bool) -> Arc<Mutex<Network>> {
             signals,
         },
         clock.clone(),
+        remote::testkit::Unreachable,
         remote::testkit::Unreachable,
     );
     let handle = driver.handle();

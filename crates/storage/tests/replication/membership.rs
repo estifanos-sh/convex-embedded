@@ -37,7 +37,7 @@ fn snapshot(
         members,
         projections,
         merge: Vec::new(),
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time,
         result: None,
     }
@@ -580,7 +580,7 @@ fn merge_pull(server_id: &str, history: &[RemoteMergeEffect], clock: f64) -> Rem
             accepted_cursor: None,
             lazy: false,
         }],
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 10,
         result: None,
     }

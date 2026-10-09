@@ -7,7 +7,7 @@ fn page(value: JsonValue) -> RemoteResult<PullPage> {
 }
 
 fn merge(entry: &JsonValue) -> RemoteResult<PullMerge> {
-    page(json!({ "members": [], "changes": [], "merge": [entry] }))
+    page(json!({ "members": [], "files": [], "changes": [], "merge": [entry] }))
         .map(|page| page.merge.into_iter().next().unwrap())
 }
 
@@ -15,6 +15,7 @@ fn merge(entry: &JsonValue) -> RemoteResult<PullMerge> {
 fn decode_reads_snapshot_page() {
     let page = page(json!({
         "members": [{ "table": "messages", "rowId": "m1" }],
+        "files": [],
         "changes": [
             { "plainHash": "h1", "op": "put", "table": "messages", "rowId": "m1", "fields": { "text": "hi" }, "creationTime": 3 },
             { "plainHash": "h2", "op": "del", "table": "messages", "rowId": "m2" },
@@ -148,6 +149,7 @@ fn causal(answer: &JsonValue) -> RemoteResult<CausalAnswer> {
 fn decode_reads_the_retained_result_and_its_rows() {
     let result = page(json!({
         "members": [{ "table": "documents", "rowId": "j57" }],
+        "files": [],
         "changes": [],
         "merge": [],
         "result": { "latest": null, "total": 42 },
@@ -168,22 +170,24 @@ fn decode_reads_the_retained_result_and_its_rows() {
             row_id: "j57".to_owned(),
         }]
     );
-    let scalar = page(json!({ "members": [], "changes": [], "merge": [], "result": 42 }))
-        .unwrap()
-        .result
-        .unwrap();
+    let scalar =
+        page(json!({ "members": [], "files": [], "changes": [], "merge": [], "result": 42 }))
+            .unwrap()
+            .result
+            .unwrap();
     assert_eq!(scalar.skeleton, remote::sync::Value::Float64(42.0));
     assert_eq!(scalar.rows, []);
-    let null = page(json!({ "members": [], "changes": [], "merge": [], "result": null }))
-        .unwrap()
-        .result
-        .unwrap();
+    let null =
+        page(json!({ "members": [], "files": [], "changes": [], "merge": [], "result": null }))
+            .unwrap()
+            .result
+            .unwrap();
     assert_eq!(null.skeleton, remote::sync::Value::Null);
 }
 
 #[test]
 fn decode_rejects_a_result_without_membership() {
-    assert!(page(json!({ "changes": [], "merge": [] }))
+    assert!(page(json!({ "files": [], "changes": [], "merge": [] }))
         .unwrap_err()
         .to_string()
         .contains("members"));

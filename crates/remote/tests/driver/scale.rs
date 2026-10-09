@@ -120,7 +120,7 @@ fn one_moved(shape: &Shape) -> Work {
                 .collect(),
             projections: (0..rows).map(pulled_row).collect(),
             merge: Vec::new(),
-            blobs: Vec::new(),
+            files: Vec::new(),
             received_time: 5,
             result: None,
         })
@@ -141,6 +141,7 @@ fn one_moved(shape: &Shape) -> Work {
         "members": (0..rows)
             .map(|row| serde_json::json!({ "table": "documents", "rowId": format!("srv{row}") }))
             .collect::<Vec<_>>(),
+        "files": [],
         "changes": rows_json,
         "merge": [],
     }))

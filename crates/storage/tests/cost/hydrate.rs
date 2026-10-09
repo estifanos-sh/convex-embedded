@@ -482,7 +482,7 @@ pub(super) fn pulled(effects: Vec<storage::RemoteMergeEffect>) -> storage::Remot
             accepted_cursor: None,
             lazy: false,
         }],
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 10,
         result: None,
     }

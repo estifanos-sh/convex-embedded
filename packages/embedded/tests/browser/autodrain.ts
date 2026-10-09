@@ -206,6 +206,9 @@ function createLoopbackTransport(
       new Promise<void>((resolve) => {
         setTimeout(resolve, timeoutMs);
       }),
+    download: async () => {
+      throw new Error("the autodrain loopback serves no downloads");
+    },
     upload: async (args) => {
       onUpload();
       const mappedStorageId = `kg2-hosted-${Math.random().toString(36).slice(2)}`;

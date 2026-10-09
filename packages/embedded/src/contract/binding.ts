@@ -563,5 +563,6 @@ export const BINDING_DECLARATION = {
     armWake: { mode: "post", args: { delayMs: "u32" } },
     close: {},
     upload: { args: { upload: "Upload" }, returns: "str" },
+    download: { args: { url: "str" }, returns: "bytes" },
   },
 } as const;

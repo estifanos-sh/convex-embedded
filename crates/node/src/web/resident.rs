@@ -13,7 +13,7 @@ use remote::{
 use storage::EmbeddedStore;
 
 use crate::web::host::Port;
-use binding::{Transport, Uploader};
+use binding::{Downloader, Transport, Uploader};
 
 /// The lane of a store the owner worker alone can reach: each job is queued for it.
 fn lane(store: Arc<EmbeddedStore>) -> binding::LaneStore {
@@ -65,6 +65,7 @@ impl Resident {
             Transport::new(Port, signals),
             remote::SystemClock::default(),
             Uploader::new(Port),
+            Downloader::new(Port),
         );
         Ok(Self {
             ingress: Arc::new(ingress),

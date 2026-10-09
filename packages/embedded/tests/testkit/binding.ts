@@ -1558,4 +1558,5 @@ export const HOST: {
   armWake: (tc) => [tc.draw(U32)],
   close: () => [],
   upload: (tc) => [drawUpload(tc)],
+  download: (tc) => [tc.draw(TEXT)],
 };

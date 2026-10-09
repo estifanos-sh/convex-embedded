@@ -766,6 +766,7 @@ impl Model {
         json!({
             "pageId": page_id,
             "members": rows.iter().map(|(row, _)| json!({ "table": self.table, "rowId": row })).collect::<Vec<_>>(),
+            "files": [],
             "changes": changes,
             "merge": merge,
             "result": {
@@ -1155,6 +1156,7 @@ impl Device {
             Stepped::new(store, self.pace.clone()),
             self.transport(),
             clock,
+            remote::testkit::Unreachable,
             remote::testkit::Unreachable,
         );
         driver.scope(crate::held(self.scope.clone()));

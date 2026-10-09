@@ -42,7 +42,7 @@ fn pull(projections: Vec<AuthoritativeRow>, received_time: i64) -> RemotePageWri
         members,
         projections,
         merge: Vec::new(),
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time,
         result: None,
     }

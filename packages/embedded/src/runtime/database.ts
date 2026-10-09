@@ -368,9 +368,14 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       );
     }
     this.tracker?.table("_storage");
-    const local = owner(id) === undefined ? await mapped(this.store, "_storage", id) : id;
-    const metadata = await this.store.file.read(local ?? id);
-    if (!metadata) return null;
+    const local = (owner(id) === undefined ? await mapped(this.store, "_storage", id) : id) ?? id;
+    const metadata = await this.store.file.read(local);
+    if (!metadata) {
+      // A hosted file a held page names stays mapped until its bytes land: the run waits for it.
+      if ((await this.store.id.read("_storage", local))?.mapping === "mapped")
+        this.tracker?.wait?.();
+      return null;
+    }
     const { storageId: _id, sha256, ...file } = fileMetadata(metadata);
     return typed<DM, T>({
       _id,

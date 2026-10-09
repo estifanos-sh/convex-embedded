@@ -73,7 +73,7 @@ fn a_held_page_keeps_its_record_and_epoch_until_its_subscription_is_deleted() {
         members: Vec::new(),
         projections: Vec::new(),
         merge: Vec::new(),
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 1,
         result: None,
     };

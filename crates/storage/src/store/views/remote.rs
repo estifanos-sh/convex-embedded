@@ -92,6 +92,8 @@ impl Subscription<'_> {
                     merge: Vec::new(),
                     result_changed: None,
                     stale: false,
+                    files: Vec::new(),
+                    downloads: false,
                 })
             })?;
             txn.store()
@@ -351,7 +353,6 @@ impl RemotePage<'_> {
                 receipt.decode()?;
             }
             txn.validate_remote_pull(&pull)?;
-            let blobs = std::mem::take(&mut pull.blobs);
             let entry = pull.result.take();
             let result = txn.atomic(|| {
                 if let Some(receipt) = receipt {
@@ -376,7 +377,7 @@ impl RemotePage<'_> {
                         ));
                     }
                 }
-                let result = txn.remote_page_write(&pull, blobs, entry)?;
+                let result = txn.remote_page_write(&pull, entry)?;
                 if result.stale {
                     if receipt.is_some() {
                         let identity = txn.identity_key.read();

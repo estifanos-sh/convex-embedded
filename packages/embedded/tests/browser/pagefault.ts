@@ -446,6 +446,9 @@ class Loopback {
       upload: async () => {
         throw new Error("the page fault loopback serves no uploads");
       },
+      download: async () => {
+        throw new Error("the page fault loopback serves no downloads");
+      },
     };
   }
 
@@ -479,6 +482,7 @@ class Loopback {
       members: [],
       changes: [],
       merge: [],
+      files: [],
       result: null,
       resultRows: [],
       removed: [],

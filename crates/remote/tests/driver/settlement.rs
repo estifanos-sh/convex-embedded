@@ -446,6 +446,7 @@ impl History {
             },
             clock.clone(),
             remote::testkit::Unreachable,
+            remote::testkit::Unreachable,
         )
     }
 

@@ -2116,6 +2116,7 @@ impl RowsLane {
             members: Vec::new(),
             changes: Vec::new(),
             merge: Vec::new(),
+            files: Vec::new(),
             result: None,
             read_at: None,
         }

@@ -51,6 +51,7 @@ seam! {
 mod codec;
 mod config;
 }
+pub mod download;
 pub mod driver;
 mod error;
 pub mod executor;

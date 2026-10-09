@@ -3,6 +3,7 @@ use super::{EmbeddedStore, StorageError};
 pub(crate) mod blob;
 pub(crate) mod clock;
 pub(crate) mod doc;
+pub(crate) mod download;
 pub(crate) mod fence;
 pub(crate) mod file;
 pub(crate) mod id;
@@ -73,6 +74,7 @@ receivers! {
     doc: doc::Doc,
     id: id::Id,
     file: file::File,
+    download: download::Download,
     blob: blob::Blob,
     mutation: mutation::Mutation,
     result: result::Results,

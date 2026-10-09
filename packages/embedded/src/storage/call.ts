@@ -3446,6 +3446,10 @@ function hostUpload(out: Writer, upload: Upload): void {
   out.u32(7);
   writeUpload(out, upload);
 }
+function hostDownload(out: Writer, url: string): void {
+  out.u32(8);
+  out.str(url);
+}
 
 export interface NativeClock {
   read(): number;
@@ -4146,6 +4150,7 @@ export interface HostHandler {
   armWake(delayMs: number): void;
   close(): Promise<void>;
   upload(upload: Upload): Promise<string>;
+  download(url: string): Promise<Uint8Array>;
 }
 
 /** The host's side of the calls the artifact makes to it. */
@@ -4217,6 +4222,13 @@ export class HostCalls {
         input.finish();
         return Writer.reply(await handler.upload($upload), (out, value) => {
           out.str(value);
+        });
+      }
+      case 8: {
+        const $url = input.str();
+        input.finish();
+        return Writer.reply(await handler.download($url), (out, value) => {
+          out.bytes(value);
         });
       }
       default:
@@ -4399,6 +4411,7 @@ export interface HostOperations {
   armWake: [delayMs: number];
   close: [];
   upload: [upload: Upload];
+  download: [url: string];
 }
 
 const CODECS: Codecs = {
@@ -4575,6 +4588,7 @@ const HOSTS: Hosts = {
   armWake: hostArmWake,
   close: hostClose,
   upload: hostUpload,
+  download: hostDownload,
 };
 
 const PATHS: (keyof Operations)[] = [

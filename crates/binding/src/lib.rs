@@ -29,7 +29,7 @@ pub use resident::Resident;
 pub use testkit::draw;
 #[cfg(feature = "testkit")]
 pub use testkit::{echo, Call, TYPES};
-pub use transport::{Transport, Uploader};
+pub use transport::{Downloader, Transport, Uploader};
 pub use value::{Reader, Refusal, Shape, Value, Writer};
 
 /// A call's failure, as the message the caller's error carries.

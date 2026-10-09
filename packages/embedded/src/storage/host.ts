@@ -58,6 +58,10 @@ export class Host implements HostHandler {
     return receipt.storageId;
   }
 
+  download(url: string): Promise<Uint8Array> {
+    return this.transport().download({ url });
+  }
+
   private transport(): RemoteTransportHost {
     const transport = this.options?.transport;
     if (transport === undefined)

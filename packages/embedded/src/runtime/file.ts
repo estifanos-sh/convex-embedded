@@ -59,14 +59,24 @@ export class FileReader {
     this.core.objects.delete(local);
   }
 
-  /** The file `storageId` names, by the id this device minted or the hosted id it maps to. */
+  /**
+   * The file `storageId` names, by the id this device minted or the hosted id it maps to. A hosted
+   * file a held page names stays mapped until its bytes land, and the run waits for them.
+   */
   protected async metadata(storageId: string): Promise<FileMetadata | undefined> {
     if (!this.service.file) {
       throw new EmbeddedUnsupportedError(
         "Convex embedded runtime storage backend does not support file metadata.",
       );
     }
-    return await this.service.file.read(await this.local(storageId));
+    const local = await this.local(storageId);
+    const metadata = await this.service.file.read(local);
+    if (
+      metadata === undefined &&
+      (await this.service.id.read("_storage", local))?.mapping === "mapped"
+    )
+      this.tracker?.wait?.();
+    return metadata;
   }
 
   /** The device's own id for `storageId`: itself when this device minted it, else its mapping. */

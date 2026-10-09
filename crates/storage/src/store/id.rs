@@ -83,7 +83,7 @@ impl Txn<'_> {
     /// The local id a hosted `id` in one of `tables` names: the row or file it is mapped to, else
     /// a stable alias recorded as its mapping, which the row adopts when it arrives. An id two
     /// tables could hold and neither maps is left as it came: a hosted id does not name its table.
-    fn local_for(
+    pub(super) fn local_for(
         &self,
         tables: &[String],
         id: &str,

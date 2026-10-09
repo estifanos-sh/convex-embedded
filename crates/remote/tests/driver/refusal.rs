@@ -287,6 +287,7 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
             },
             clock,
             remote::testkit::Unreachable,
+            remote::testkit::Unreachable,
         );
         driver.session.connected = true;
         let mut settled = BTreeMap::new();
@@ -459,6 +460,7 @@ fn faulty_driver(
             hosted: Arc::clone(hosted),
         },
         StepClock::default(),
+        remote::testkit::Unreachable,
         remote::testkit::Unreachable,
     );
     driver.session.connected = true;

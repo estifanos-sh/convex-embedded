@@ -521,7 +521,7 @@ fn answered(table: &str, server_id: &str, row: &serde_json::Value, at: i64) -> R
             received_time: at,
         }],
         merge: Vec::new(),
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: at,
         result: None,
     }

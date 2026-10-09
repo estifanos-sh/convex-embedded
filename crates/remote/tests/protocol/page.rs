@@ -78,6 +78,7 @@ fn every_page_answer_decodes_to_its_kind() {
         {
             "pageId": "a",
             "members": [{ "table": "t", "rowId": "r1" }],
+            "files": [],
             "changes": [],
             "merge": [],
             "removed": [{ "table": "t", "rowId": "r0" }],
@@ -105,8 +106,8 @@ fn a_malformed_page_answer_is_refused() {
         json!({ "pending": true }),
         json!({ "pageId": "a", "pending": true, "members": [] }),
         json!({ "pageId": "a", "refused": "no", "removed": [], "members": [] }),
-        json!({ "pageId": "a", "members": [], "changes": [], "merge": [], "removed": [] }),
-        json!({ "pageId": "a", "members": [], "changes": [], "merge": [], "removed": [], "continueCursor": null, "extra": 1 }),
+        json!({ "pageId": "a", "members": [], "files": [], "changes": [], "merge": [], "removed": [] }),
+        json!({ "pageId": "a", "members": [], "files": [], "changes": [], "merge": [], "removed": [], "continueCursor": null, "extra": 1 }),
     ] {
         assert!(
             PageAnswer::decode(value(json!({ "pages": [page] }))).is_err(),

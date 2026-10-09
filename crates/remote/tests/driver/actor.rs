@@ -317,6 +317,7 @@ fn native_actor_waits_for_socket_without_a_pull_command() {
             transport,
             SystemClock::default(),
             remote::testkit::Unreachable,
+            remote::testkit::Unreachable,
         );
         driver.session.connected = true;
 
@@ -792,6 +793,7 @@ fn an_indeterminate_page_commit_ends_the_actor_before_it_retries_the_page() {
                 model: Arc::clone(&model),
             },
             SystemClock::default(),
+            remote::testkit::Unreachable,
             remote::testkit::Unreachable,
         );
         driver.session.connected = true;

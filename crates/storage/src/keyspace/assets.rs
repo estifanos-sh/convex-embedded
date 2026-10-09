@@ -1,11 +1,12 @@
-//! Stored files and pending uploads, each `[table][identity][storage id]` → its metadata.
+//! Stored files, pending uploads and pending downloads, each `[table][identity][storage id]` → its
+//! metadata.
 
 use super::counts::Count;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::{FileMetadata, PendingUpload, UploadLease};
+use crate::types::{FileMetadata, HostedFile, PendingDownload, PendingUpload, UploadLease};
 
 fn file_encode(file: &FileMetadata) -> Vec<u8> {
     Record::default()
@@ -63,6 +64,36 @@ fn upload_decode(local_storage_id: String, bytes: &[u8]) -> Result<PendingUpload
         lease,
         created_time: values.int()?,
         updated_time: values.int()?,
+    })
+}
+
+fn download_encode(download: &PendingDownload) -> Vec<u8> {
+    let file = &download.file;
+    Record::default()
+        .text(&download.storage_id)
+        .text(&file.sha256)
+        .int(file.size)
+        .opt_text(file.content_type.as_deref())
+        .int(file.created_time)
+        .text(&file.url)
+        .into_bytes()
+}
+
+fn download_decode(
+    local_storage_id: String,
+    bytes: &[u8],
+) -> Result<PendingDownload, StorageError> {
+    let mut values = Values::new(bytes);
+    Ok(PendingDownload {
+        local_storage_id,
+        storage_id: values.text()?,
+        file: HostedFile {
+            sha256: values.text()?,
+            size: values.int()?,
+            content_type: values.opt_text()?,
+            created_time: values.int()?,
+            url: values.text()?,
+        },
     })
 }
 
@@ -270,5 +301,53 @@ impl Keys<'_> {
             self.upload_delete(identity, storage_id)?;
         }
         Ok(claimed)
+    }
+
+    fn download_key(&self, identity: &str, storage_id: &str) -> Vec<u8> {
+        self.key(Table::Downloads, &[identity, storage_id])
+            .into_bytes()
+    }
+
+    pub(crate) fn download_read(
+        &mut self,
+        identity: &str,
+        storage_id: &str,
+    ) -> Result<Option<PendingDownload>, StorageError> {
+        self.read(&self.download_key(identity, storage_id))?
+            .map(|bytes| download_decode(storage_id.to_owned(), &bytes))
+            .transpose()
+    }
+
+    pub(crate) fn download_write(&mut self, identity: &str, download: &PendingDownload) {
+        let key = self.download_key(identity, &download.local_storage_id);
+        self.write(key, download_encode(download));
+    }
+
+    pub(crate) fn download_delete(&mut self, identity: &str, storage_id: &str) {
+        let key = self.download_key(identity, storage_id);
+        self.delete(key);
+    }
+
+    /// Up to `limit` downloads of `identity` past the download `after`, by local storage id.
+    pub(crate) fn download_page(
+        &mut self,
+        identity: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PendingDownload>, StorageError> {
+        let prefix = self.key(Table::Downloads, &[identity]);
+        let after = after.map(|storage_id| self.download_key(identity, storage_id));
+        let mut downloads = Vec::new();
+        self.range(
+            &prefix,
+            after.as_deref(),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                downloads.push(download_decode(fields.text()?, value)?);
+                Ok(true)
+            },
+        )?;
+        Ok(downloads)
     }
 }

@@ -664,6 +664,8 @@ export interface RemoteTransportHost {
     size: number;
     uploadUrl: string;
   }): Promise<{ storageId: string }>;
+  /** The bytes of the file the deployment answered `url` for. */
+  download(args: { url: string }): Promise<Uint8Array>;
 }
 
 export interface ClockSurface {

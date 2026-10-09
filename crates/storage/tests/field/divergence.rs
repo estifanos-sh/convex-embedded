@@ -280,7 +280,7 @@ fn page(base: &(Vec<RemoteMergeEffect>, Vec<RemoteMergeEffect>), order: &Order) 
             change("body", &base.0, MergeFieldKind::Text, &order.body),
             change("doc", &base.1, MergeFieldKind::Doc, &order.doc),
         ],
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 10,
         result: None,
     }

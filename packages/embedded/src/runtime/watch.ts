@@ -709,6 +709,8 @@ export class Watch {
     const { core } = this;
     const { store } = core;
     const { authority } = reads;
+    // A hosted file the run read has not landed: online the watch waits for it, as for a page.
+    if (reads.waiting) return { value, cache: false, complete: false };
     // A run that read with no hosted copy is complete only while the watcher still has none: one
     // scoped while it ran answers before the deployment's copy of its page reached the device.
     if (authority === undefined)

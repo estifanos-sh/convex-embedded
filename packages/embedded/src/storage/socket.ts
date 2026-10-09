@@ -27,10 +27,11 @@ export class SocketTransport implements RemoteTransportHost {
   private wakeTimer?: ReturnType<typeof setTimeout>;
   private tail: Promise<void> = Promise.resolve();
   /**
-   * Aborts the uploads in flight when the socket they ride beside goes: an upload ends by its
-   * answer or that event, never by how long it takes, so a large file on a slow link still lands.
+   * Aborts the uploads and downloads in flight when the socket they ride beside goes: a transfer
+   * ends by its answer or that event, never by how long it takes, so a large file on a slow link
+   * still lands.
    */
-  private uploads = new AbortController();
+  private transfers = new AbortController();
 
   constructor(
     private readonly ingress: SocketIngress,
@@ -147,7 +148,7 @@ export class SocketTransport implements RemoteTransportHost {
       body,
       headers: contentType === undefined ? undefined : { "content-type": contentType },
       method: "POST",
-      signal: this.uploads.signal,
+      signal: this.transfers.signal,
     });
     const reply = await response.text();
     if (!response.ok) {
@@ -168,6 +169,17 @@ export class SocketTransport implements RemoteTransportHost {
     return { storageId };
   }
 
+  async download({ url }: { url: string }): Promise<Uint8Array> {
+    const response = await fetch(url, { signal: this.transfers.signal });
+    if (!response.ok) {
+      throw new EmbeddedError(
+        "EMBEDDED_REPLICATION",
+        `download GET failed with status ${response.status}`,
+      );
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
   /** The ingress calls run one at a time, in order; one that fails is the client's to report. */
   private deliver(call: () => Promise<void>): void {
     this.tail = this.tail.then(call).catch(() => undefined);
@@ -181,8 +193,8 @@ export class SocketTransport implements RemoteTransportHost {
 
   /** Lets go of the held socket without reporting it, settling a connect awaiting it with `error`. */
   private abort(error: Error): void {
-    this.uploads.abort(error);
-    this.uploads = new AbortController();
+    this.transfers.abort(error);
+    this.transfers = new AbortController();
   }
 
   private drop(error: Error, code?: number, reason?: string): void {

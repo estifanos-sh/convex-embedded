@@ -64,12 +64,6 @@ pub struct RemoteMember {
     pub server_document_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteBlob {
-    pub(crate) key: String,
-    pub(crate) bytes: Vec<u8>,
-}
-
 /// One retained authored-result cache entry. `key` is the precomputed `ResultKey` hash
 /// and sole primary key; the store fills the partition column from its active identity, and
 /// `skeleton_hash` gates the zero-write fast path.
@@ -156,7 +150,8 @@ pub struct RemotePageWrite {
     pub members: Vec<RemoteMember>,
     pub projections: Vec<AuthoritativeRow>,
     pub merge: Vec<super::mutation::RemoteMergeChange>,
-    pub blobs: Vec<RemoteBlob>,
+    /// The files the page's rows name, as the deployment answered them.
+    pub files: Vec<super::RemoteFile>,
     pub received_time: i64,
     /// The retained authored-result cache entry, written inside this page's transaction so
     /// it commits atomically with membership/projection/merge and a rollback strands no results row.
@@ -282,6 +277,11 @@ pub struct RemotePageWriteResult {
     /// The page named live a row this replica holds as deleted by the deployment: an answer read
     /// before that delete, so it wrote nothing and the page is read again.
     pub stale: bool,
+    /// The device's ids of the files the page found the deployment no longer holds, which left
+    /// the device.
+    pub files: Vec<String>,
+    /// Whether the page left a file waiting for its bytes.
+    pub downloads: bool,
 }
 
 /// One hosted/local document-ID binding accepted with an applied push verdict.

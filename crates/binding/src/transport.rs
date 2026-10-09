@@ -1,4 +1,4 @@
-//! The replication client's socket and uploader, each a call to its host: the browser worker's,
+//! The replication client's socket, uploader and downloader, each a call to its host: the browser worker's,
 //! the Node and Bun addon's JavaScript, or the mobile bridge's. What the host's socket receives
 //! returns through the actor's [`HostIngress`](remote::HostIngress).
 
@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use futures_util::future::{select, BoxFuture, Either, FutureExt};
 use remote::{
+    download::{RemoteDownloadFuture, RemoteDownloader},
     sync::ClientMessage,
     transport::{ConnectRequest, TransportEvent},
     upload::{RemoteUploadFuture, RemoteUploadReceipt, RemoteUploadRequest, RemoteUploader},
@@ -132,5 +133,25 @@ impl<P: HostPort + Send + Sync> RemoteUploader for Uploader<P> {
             Ok(RemoteUploadReceipt { storage_id })
         }
         .boxed()
+    }
+}
+
+/// The driver's download lane hands the host the URL the deployment answered for a file a held
+/// page names; the host reads its bytes, which the lane checks before the store installs them.
+pub struct Downloader<P> {
+    host: Host<P>,
+}
+
+impl<P> Downloader<P> {
+    pub const fn new(port: P) -> Self {
+        Self {
+            host: Host { port },
+        }
+    }
+}
+
+impl<P: HostPort + Send + Sync> RemoteDownloader for Downloader<P> {
+    fn download(&mut self, url: String) -> RemoteDownloadFuture<'_> {
+        async move { self.host.download(&url).await.map_err(transport) }.boxed()
     }
 }

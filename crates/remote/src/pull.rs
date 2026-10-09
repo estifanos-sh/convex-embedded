@@ -325,6 +325,8 @@ pub struct PullPage {
     pub members: Vec<PullMember>,
     pub changes: Vec<PullChange>,
     pub merge: Vec<PullMerge>,
+    /// The files the page's rows name, as the deployment answered them where it ran the page.
+    pub files: Vec<storage::RemoteFile>,
     pub result: Option<PullResult>,
     /// The deployment's snapshot these rows were read at, in server milliseconds: the transition
     /// or mutation response that carried them, never one the turn reached afterwards.
@@ -338,10 +340,18 @@ impl PullPage {
 
     /// The page the result fields `fields` hold, none of them past a page's own.
     pub(crate) fn fields(mut fields: Fields) -> RemoteResult<Self> {
-        fields.only(&["members", "changes", "merge", "result", "resultRows"])?;
+        fields.only(&[
+            "members",
+            "changes",
+            "merge",
+            "files",
+            "result",
+            "resultRows",
+        ])?;
         let members = PullMember::decode_all(fields.required("members")?)?;
         let changes = each(fields.array("changes")?, PullChange::decode)?;
         let merge = each(fields.array("merge")?, PullMerge::decode)?;
+        let files = each(fields.array("files")?, PullFile::decode)?;
         let result = fields.present("result");
         let rows = fields
             .optional("resultRows")
@@ -351,12 +361,47 @@ impl PullPage {
             members,
             changes,
             merge,
+            files,
             result: result.map(|skeleton| PullResult {
                 skeleton,
                 rows: rows.unwrap_or_default(),
             }),
             read_at: None,
         })
+    }
+}
+
+/// A file a page's rows name: its hosted id and what the deployment holds of it, `null` once it
+/// holds no such file.
+struct PullFile;
+
+impl PullFile {
+    fn decode(value: Value) -> RemoteResult<storage::RemoteFile> {
+        let mut fields = Fields::exact(value, "page file", &["storageId", "file"])?;
+        let storage_id = fields.string("storageId")?;
+        let file = match fields.required("file")? {
+            Value::Null => None,
+            file => {
+                let mut file = Fields::exact(
+                    file,
+                    "hosted file",
+                    &["sha256", "size", "contentType", "creationTime", "url"],
+                )?;
+                Some(storage::HostedFile {
+                    sha256: file.string("sha256")?,
+                    size: Self::count(&mut file, "size")?,
+                    content_type: file.present_string("contentType")?,
+                    created_time: Self::count(&mut file, "creationTime")?,
+                    url: file.string("url")?,
+                })
+            }
+        };
+        Ok(storage::RemoteFile { storage_id, file })
+    }
+
+    fn count(fields: &mut Fields, name: &str) -> RemoteResult<i64> {
+        let count = fields.index(name)?;
+        i64::try_from(count).map_err(|_| fields.invalid(name, "a count within i64"))
     }
 }
 

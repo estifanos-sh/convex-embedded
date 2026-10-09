@@ -44,7 +44,7 @@ fn page(rows: usize, projections: Vec<AuthoritativeRow>) -> RemotePageWrite {
             .collect(),
         projections,
         merge: Vec::new(),
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 10,
         result: None,
     }

@@ -88,7 +88,7 @@ fn page(first: usize) -> RemotePageWrite {
             })
             .collect(),
         merge: Vec::new(),
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 10,
         result: None,
     }

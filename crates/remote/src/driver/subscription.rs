@@ -179,7 +179,7 @@ impl PullLane {
             members,
             projections,
             merge: merge.into_iter().flatten().collect(),
-            blobs: Vec::new(),
+            files: page.files,
             received_time: pulled_at,
             result: result_entry.map(Box::new),
         };
@@ -305,6 +305,13 @@ impl PullLane {
         tick.retained_revisions.extend(apply.projection.reroots);
         for commit in &apply.projection.committed {
             tick.changed_rows.extend(ChangedRow::committed(commit));
+        }
+        for id in apply.files {
+            tick.changed_rows.push(ChangedRow {
+                table: "_storage".to_owned(),
+                id,
+                fields: Vec::new(),
+            });
         }
         for change in apply.merge {
             tick.changed_rows.push(ChangedRow {

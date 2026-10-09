@@ -56,6 +56,7 @@ fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once_idle(
             transport,
             clock.clone(),
             remote::testkit::Unreachable,
+            remote::testkit::Unreachable,
         );
         driver.session.connected = true;
         let pushed = driver.ready(false, || false).await.unwrap();
@@ -128,6 +129,7 @@ fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
             },
             SystemClock::default(),
             remote::testkit::Unreachable,
+            remote::testkit::Unreachable,
         );
         driver.session.connected = true;
         let pushed = driver.ready(false, || false).await.unwrap();
@@ -184,6 +186,7 @@ fn a_replay_is_sent_once_through_the_push_endpoint_whatever_its_outcome() {
                 },
                 StepClock::default(),
                 remote::testkit::Unreachable,
+                remote::testkit::Unreachable,
             );
             driver.session.connected = true;
             let pushed = driver.ready(false, || false).await.unwrap();
@@ -229,6 +232,7 @@ fn a_failed_consumed_progress_report_is_retried() {
             },
             SystemClock::default(),
             remote::testkit::Unreachable,
+            remote::testkit::Unreachable,
         );
         driver.session.connected = true;
 
@@ -264,6 +268,7 @@ fn an_advanced_consumed_sequence_is_reported_again() {
                 trace: Arc::clone(&trace),
             },
             SystemClock::default(),
+            remote::testkit::Unreachable,
             remote::testkit::Unreachable,
         );
         driver.session.connected = true;

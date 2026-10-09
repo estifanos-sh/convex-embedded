@@ -78,7 +78,7 @@ fn write(store: &EmbeddedStore, subscription: &str, projections: Vec<Authoritati
             members,
             projections,
             merge: Vec::new(),
-            blobs: Vec::new(),
+            files: Vec::new(),
             received_time: 1,
             result: None,
         })

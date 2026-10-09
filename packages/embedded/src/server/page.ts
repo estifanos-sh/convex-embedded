@@ -14,6 +14,9 @@ import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_BATCH, WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument } from "../lib/hash";
 import { record } from "../lib/record";
+import { unbase64 } from "../lib/base64";
+import { hex } from "../merge/identity";
+import { validatorIdReferences } from "../schema/id";
 import { memberKey } from "./capture";
 import type { Installation } from "./installation";
 import {
@@ -888,9 +891,47 @@ export class Page {
     return {
       pageId,
       ...live,
+      files: await this.files(ctx, run.rows),
       removed,
       continueCursor: run.continueCursor,
     };
+  }
+
+  /**
+   * Every file the page's rows name where their table's validator types a `v.id("_storage")`, as
+   * this run reads it. The run is the page's watch, so a file deleted later runs it again, and
+   * the answer that names it `null` takes it off every device holding it. A row discloses the
+   * files it names: the device holds a file only while a page it holds names it.
+   */
+  private async files(ctx: Reader, rows: readonly QueryRow[]) {
+    const ids = new Set<string>();
+    for (const row of rows) {
+      const document = this.installation.documents.get(row.table);
+      for (const reference of validatorIdReferences(document, row.fields))
+        if (reference.table === "_storage") ids.add(reference.id);
+    }
+    const files = [];
+    for (const id of [...ids].sort()) {
+      const storageId = ctx.db.system.normalizeId("_storage", id);
+      if (storageId === null) continue;
+      const stored = await ctx.db.system.get("_storage", storageId);
+      const url = stored === null ? null : await ctx.storage.getUrl(storageId);
+      files.push({
+        storageId: id,
+        file:
+          stored === null || url === null
+            ? null
+            : {
+                // A `_storage` document carries its digest base64; the device keeps it hex.
+                sha256: hex(unbase64(stored.sha256)),
+                size: stored.size,
+                ...(stored.contentType === undefined ? {} : { contentType: stored.contentType }),
+                creationTime: Math.floor(stored._creationTime),
+                url,
+              },
+      });
+    }
+    return files;
   }
 
   private async members(rows: readonly QueryRow[]): Promise<Member[]> {

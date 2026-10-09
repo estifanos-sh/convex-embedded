@@ -38,6 +38,12 @@ export class Reads implements ReadTracker {
   readonly anchors = new Set<string>();
   /** The collaborative fields of each table the evaluation read. */
   readonly disclosed = new Map<InvalidationKey, Set<string>>();
+  /** Whether the evaluation read a hosted file whose bytes the device does not hold yet. */
+  waiting = false;
+
+  wait(): void {
+    this.waiting = true;
+  }
 
   read(key: InvalidationKey, fields: Iterable<string>): void {
     let read = this.disclosed.get(key);

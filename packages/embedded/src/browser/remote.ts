@@ -106,10 +106,10 @@ export class WorkerRemote {
   private backoff = false;
   private wakeTimer?: ReturnType<typeof setTimeout>;
   /**
-   * Aborts the uploads in flight when the socket goes: an upload ends by its answer or that event,
-   * never by how long it takes, so a large file on a slow link still lands.
+   * Aborts the uploads and downloads in flight when the socket goes: a transfer ends by its answer
+   * or that event, never by how long it takes, so a large file on a slow link still lands.
    */
-  private uploads = new AbortController();
+  private transfers = new AbortController();
   private startImmediate = false;
   private startAttempt = 0;
   private startTimer?: ReturnType<typeof setTimeout>;
@@ -508,6 +508,7 @@ export class WorkerRemote {
         setTimeout(resolve, timeoutMs);
       }),
     upload: (args) => this.upload(args),
+    download: ({ url }) => this.download(url),
   };
 
   private connect(url: string): Promise<void> {
@@ -573,8 +574,8 @@ export class WorkerRemote {
   private gone(socket: WebSocket, error: Error): void {
     const previous = this.socket;
     if (previous.kind === "idle" || previous.socket !== socket) return;
-    this.uploads.abort(error);
-    this.uploads = new AbortController();
+    this.transfers.abort(error);
+    this.transfers = new AbortController();
     this.socket =
       previous.kind === "invalidated" ? { kind: "invalidated", refused: false } : { kind: "idle" };
     if (previous.kind === "connect") previous.reject(error);
@@ -636,7 +637,7 @@ export class WorkerRemote {
       body: blob,
       headers: contentType ? { "content-type": contentType } : undefined,
       method: "POST",
-      signal: this.uploads.signal,
+      signal: this.transfers.signal,
     });
     const body = await response.text();
     this.host.recovery?.active();
@@ -656,6 +657,20 @@ export class WorkerRemote {
     if (storageId === undefined)
       throw new EmbeddedError("EMBEDDED_REPLICATION", "upload response missing storageId");
     return { storageId };
+  }
+
+  private async download(url: string): Promise<Uint8Array> {
+    this.host.recovery?.active();
+    const response = await fetch(url, { signal: this.transfers.signal });
+    if (!response.ok) {
+      throw new EmbeddedError(
+        "EMBEDDED_REPLICATION",
+        `download GET failed with status ${response.status}`,
+      );
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    this.host.recovery?.active();
+    return bytes;
   }
 
   private get open(): boolean {

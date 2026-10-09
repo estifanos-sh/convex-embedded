@@ -373,7 +373,9 @@ export class LocalRunner implements Runner {
    * change to some collaborative fields without one, since it moves none of the row's keys.
    */
   private async landed(rows: readonly ChangedRow[], source: CommitSource): Promise<void> {
-    const whole = rows.filter((row) => row.fields.length === 0);
+    // A file the remote installed or let go is no document: every read of a file sees it change.
+    const files = rows.some((row) => row.table === "_storage");
+    const whole = rows.filter((row) => row.fields.length === 0 && row.table !== "_storage");
     const reads: DocRead[] = whole.map((row) => ({
       kind: "doc",
       table: row.table,
@@ -391,6 +393,7 @@ export class LocalRunner implements Runner {
           )
         : await doc.batch.read(reads);
     const change = new Change();
+    if (files) change.add(Change.wholesale(["_storage"]));
     for (const [index, row] of whole.entries()) {
       const answer = answers[index];
       if (answer?.kind === "doc") change.row(row.table, row.id, answer.doc);

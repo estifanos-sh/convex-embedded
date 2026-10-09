@@ -125,6 +125,7 @@ fn a_plain_only_pull_writes_no_results_row() {
         let mut driver = result_driver("remote-result-plain-only.db");
         let value = remote::sync::decode(serde_json::json!({
             "members": [],
+            "files": [],
             "changes": [],
             "merge": [],
         }))
@@ -167,6 +168,7 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
 
         let initial_result = remote::sync::decode(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
+        "files": [],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
         "merge": [],
         "result": null,
@@ -184,6 +186,7 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
 
         let v2 = remote::sync::decode(serde_json::json!({
         "members": [],
+        "files": [],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
         "merge": [],
         "result": null,
@@ -236,6 +239,7 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
 
         let repull = remote::sync::decode(serde_json::json!({
         "members": [],
+        "files": [],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
         "merge": [],
         "result": null,
@@ -447,6 +451,7 @@ fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skeleton()
 
         let value = remote::sync::decode(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "srv1" }],
+            "files": [],
             "changes": [{
                 "op": "put",
                 "table": "documents",
@@ -619,6 +624,7 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
         let mut page = pull::PullPage::decode(
         remote::sync::decode(serde_json::json!({
             "members": [{ "table": "issues", "rowId": "j575pnjjhzf95ze91djp5v26b188xreb" }],
+            "files": [],
             "changes": [{ "plainHash": "plain:earlier", "op": "put", "table": "issues",
                           "rowId": "j575pnjjhzf95ze91djp5v26b188xreb", "fields": { "title": "earlier" } }],
             "merge": [],

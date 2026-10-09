@@ -84,7 +84,7 @@ fn placement_is_enforced_at_the_transaction_boundary() {
             }],
             projections: vec![],
             merge: vec![],
-            blobs: vec![],
+            files: vec![],
             received_time: 1,
             result: None,
         })

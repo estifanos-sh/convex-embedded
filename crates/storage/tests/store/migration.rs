@@ -94,7 +94,7 @@ fn write_remote_view(store: &EmbeddedStore, local_id: &str, server_id: &str, res
                 received_time: 100,
             }],
             merge: vec![],
-            blobs: vec![],
+            files: vec![],
             received_time: 100,
             result: Some(Box::new(result.clone())),
         })
@@ -223,7 +223,7 @@ fn deleting_remote_subscription_deletes_its_carried_membership_and_projection() 
                 received_time: 10,
             }],
             merge: vec![],
-            blobs: vec![],
+            files: vec![],
             received_time: 10,
             result: None,
         })
@@ -272,7 +272,7 @@ fn a_carried_membership_cannot_publish_without_its_projection_and_source_stays_a
                 received_time: 10,
             }],
             merge: vec![],
-            blobs: vec![],
+            files: vec![],
             received_time: 10,
             result: None,
         })
@@ -331,7 +331,7 @@ fn result_paths_are_cache_only_and_do_not_claim_projection_dependencies() {
             members: vec![],
             projections: vec![],
             merge: vec![],
-            blobs: vec![],
+            files: vec![],
             received_time: 10,
             result: Some(Box::new(result.clone())),
         })

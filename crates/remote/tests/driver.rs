@@ -156,6 +156,7 @@ fn test_driver(
         transport,
         SystemClock::default(),
         remote::testkit::Unreachable,
+        remote::testkit::Unreachable,
     )
 }
 
@@ -376,6 +377,8 @@ fn empty_pull_result() -> storage::RemotePageWriteResult {
         merge: Vec::new(),
         result_changed: None,
         stale: false,
+        files: Vec::new(),
+        downloads: false,
     }
 }
 
@@ -414,7 +417,7 @@ fn empty_remote_write(subscription: &str) -> RemoteWrite {
         members: Vec::new(),
         projections: Vec::new(),
         merge: Vec::new(),
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 0,
         result: None,
     };
@@ -781,7 +784,7 @@ fn documents_page_write(server_id: &str) -> storage::RemotePageWrite {
             table: "documents".to_owned(),
         }],
         merge: Vec::new(),
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 5,
         result: None,
     }
@@ -809,7 +812,7 @@ fn documents_merge_effect_pull(
             effects,
             lazy: false,
         }],
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 6,
         result: None,
     }
@@ -1074,6 +1077,7 @@ fn documents_many_merge_result(fields: usize) -> Value {
                 "rowId": format!("srv{index}"),
             }))
             .collect::<Vec<_>>(),
+        "files": [],
         "changes": [],
         "merge": (0..fields)
             .map(|index| serde_json::json!({
@@ -1252,6 +1256,7 @@ fn result_driver(name: &str) -> TraceDriver {
 fn result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> Value {
     remote::sync::decode(serde_json::json!({
         "members": [],
+        "files": [],
         "changes": [],
         "merge": [],
         "result": skeleton,
@@ -1307,6 +1312,7 @@ fn point_get_page(server_id: &str, with_member: bool) -> Value {
     };
     remote::sync::decode(serde_json::json!({
         "members": members,
+        "files": [],
         "changes": [{
             "op": "put",
             "table": "documents",
@@ -1341,6 +1347,7 @@ fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
 fn undisclosed_member_page() -> Value {
     remote::sync::decode(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
+        "files": [],
         "changes": [],
         "merge": [],
         "result": null,

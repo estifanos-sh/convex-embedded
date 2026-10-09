@@ -55,7 +55,7 @@ fn pull(frames: &[Vec<u8>]) -> RemotePageWrite {
             accepted_cursor: Some(format!("c{:04}", frames.len().saturating_sub(1))),
             lazy: false,
         }],
-        blobs: Vec::new(),
+        files: Vec::new(),
         received_time: 10,
         result: None,
     }

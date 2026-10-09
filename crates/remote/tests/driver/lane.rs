@@ -12,6 +12,7 @@ fn a_permanent_storage_pull_failure_reports_the_stores_own_code() {
         Deployment { model },
         FailingClock(|| storage::StorageError::Clock),
         remote::testkit::Unreachable,
+        remote::testkit::Unreachable,
     );
     driver.scope(crate::held(vec![subscription(0, 1)]));
 
@@ -62,6 +63,7 @@ fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
             NativeStore::new(Arc::clone(&store)),
             TraceTransport { trace },
             SystemClock::default(),
+            remote::testkit::Unreachable,
             remote::testkit::Unreachable,
         );
         driver.session.connected = true;

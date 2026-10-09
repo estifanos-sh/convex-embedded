@@ -145,7 +145,7 @@ fn batched_page_sidecars_match_every_per_row_read() {
                 projection("s-c", 3, Some(33.0)),
             ],
             merge: Vec::new(),
-            blobs: Vec::new(),
+            files: Vec::new(),
             received_time: 1,
             result: None,
         })

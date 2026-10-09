@@ -91,3 +91,32 @@ impl UploadLease {
         }
     }
 }
+
+/// A file the rows of a page name, as the deployment answered it while it ran the page: what it
+/// holds, or `None` once it holds no such file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteFile {
+    /// The deployment's id of the file.
+    pub storage_id: String,
+    pub file: Option<HostedFile>,
+}
+
+/// A file the deployment holds: its metadata, and the URL its bytes are read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedFile {
+    /// Lowercase hex, as the device keeps every digest.
+    pub sha256: String,
+    pub size: i64,
+    pub content_type: Option<String>,
+    pub created_time: i64,
+    pub url: String,
+}
+
+/// A hosted file a held page discloses whose bytes the device does not hold yet, under the
+/// device's id for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingDownload {
+    pub local_storage_id: String,
+    pub storage_id: String,
+    pub file: HostedFile,
+}
