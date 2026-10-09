@@ -52,7 +52,7 @@ pub enum Origin {
     Mutation {
         call: MutationCall,
         status: MutationStatus,
-        result: Option<String>,
+        result: Option<value::Value>,
         error: Option<String>,
         commit_seq: Option<i64>,
     },
@@ -126,9 +126,9 @@ impl Origin {
             } => record
                 .text(&call.mutation_id)
                 .text(&call.name)
-                .text(&call.args)
+                .value(&call.args)
                 .text(status.as_str())
-                .opt_text(result.as_deref())
+                .opt_value(result.as_ref())
                 .opt_text(error.as_deref())
                 .opt_int(*commit_seq),
             Self::Schedule(job) => record
@@ -217,11 +217,11 @@ impl Origin {
                 call: MutationCall {
                     mutation_id: values.text()?,
                     name: values.text()?,
-                    args: values.text()?,
+                    args: values.value()?,
                 },
                 status: MutationStatus::decode(values.text_ref()?)
                     .ok_or_else(|| invalid("mutation status"))?,
-                result: values.opt_text()?,
+                result: values.opt_value()?,
                 error: values.opt_text()?,
                 commit_seq: values.opt_int()?,
             },

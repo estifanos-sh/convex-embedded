@@ -91,7 +91,7 @@ fn identity_switch_preserves_and_isolates_each_partition() {
 fn envelope_options(mutation_id: &str, partition: &str, now_ms: i64) -> CommitOptions {
     terminal_options(
         MutationCall {
-            args: "{}".into(),
+            args: storage::json::parse("{}").unwrap(),
             mutation_id: mutation_id.into(),
             name: "issues:write".into(),
         },

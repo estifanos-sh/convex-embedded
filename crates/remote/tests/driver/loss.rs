@@ -182,8 +182,8 @@ impl World {
                     None,
                     Some(mutation_id.clone()),
                     Some("documents:write".to_owned()),
-                    Some("{}".to_owned()),
-                    Some("null".to_owned()),
+                    Some(storage::json::parse("{}").unwrap()),
+                    Some(storage::json::parse("null").unwrap()),
                     Some(
                         storage::testkit::record(
                             &envelope(&mutation_id, &self.locals[row], &fields).to_string(),

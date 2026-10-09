@@ -99,7 +99,7 @@ fn commit(
         },
         &terminal_options(
             MutationCall {
-                args: "{}".to_owned(),
+                args: storage::json::parse("{}").unwrap(),
                 mutation_id: mutation.to_owned(),
                 name: "lists:apply".to_owned(),
             },

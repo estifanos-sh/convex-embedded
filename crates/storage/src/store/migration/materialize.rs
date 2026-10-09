@@ -201,7 +201,7 @@ impl Txn<'_> {
                 record,
                 &call,
                 status,
-                result.as_deref(),
+                result.as_ref(),
                 error.as_deref(),
                 commit_seq,
             ),
@@ -519,7 +519,7 @@ impl Txn<'_> {
         record: &OriginRecord,
         call: &MutationCall,
         status: MutationStatus,
-        result: Option<&str>,
+        result: Option<&value::Value>,
         error: Option<&str>,
         commit_seq: Option<i64>,
     ) -> Result<(), StorageError> {

@@ -46,7 +46,7 @@ impl Edge {
 
 fn call() -> MutationCall {
     MutationCall {
-        args: r#"{"title":"kept"}"#.into(),
+        args: storage::json::parse(r#"{"title":"kept"}"#).unwrap(),
         mutation_id: MUTATION.into(),
         name: "issues:write".into(),
     }
@@ -198,7 +198,7 @@ fn every_lifecycle_edge_survives_a_kill_with_its_acknowledged_disposition() {
             },
             Edge::Apply => Disposition::Committed {
                 commit_seq: commit_seq.unwrap(),
-                result: Some(r#""kept""#.into()),
+                result: Some(storage::json::parse(r#""kept""#).unwrap()),
             },
             Edge::Reject => Disposition::Rejected {
                 commit_seq: commit_seq.unwrap(),
@@ -366,7 +366,7 @@ fn author(store: &EmbeddedStore, commands: &serde_json::Value, mutation_id: &str
             },
             &terminal_options(
                 MutationCall {
-                    args: "{}".to_owned(),
+                    args: storage::json::parse("{}").unwrap(),
                     mutation_id: mutation_id.to_owned(),
                     name: "lists:apply".to_owned(),
                 },
@@ -576,7 +576,7 @@ fn a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writ
                 },
                 MergeEdge::Accepted => Disposition::Committed {
                     commit_seq,
-                    result: Some("null".into()),
+                    result: Some(storage::json::parse("null").unwrap()),
                 },
                 MergeEdge::Rejected => Disposition::Rejected {
                     commit_seq,

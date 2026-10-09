@@ -255,7 +255,7 @@ fn a_reopened_text_hydrates_beside_any_outbox_as_it_scales() {
                     support::insert_text("end", "queued"),
                     &terminal_options(
                         MutationCall {
-                            args: "{}".to_owned(),
+                            args: storage::json::parse("{}").unwrap(),
                             mutation_id: format!("queued-{row}"),
                             name: "notes:edit".to_owned(),
                         },

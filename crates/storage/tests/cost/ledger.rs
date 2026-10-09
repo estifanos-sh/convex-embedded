@@ -12,7 +12,7 @@ fn pruned(shape: &Shape) -> Work {
     store.setup(&schema()).expect("setup");
     for at in 0..shape.count("failed") {
         let call = MutationCall {
-            args: "{}".into(),
+            args: storage::json::parse("{}").unwrap(),
             mutation_id: format!("failed-{at:06}"),
             name: "issues:send".into(),
         };

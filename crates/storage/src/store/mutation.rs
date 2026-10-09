@@ -24,7 +24,7 @@ impl EmbeddedStore {
         &self,
         mutation_id: &str,
         options: &CommitOptions,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, value::Value)> {
         let mut absent = self.absent_mutations.lock();
         let absent_call = absent.get(mutation_id)?;
         let terminal_call = options.terminal_call()?;
@@ -38,7 +38,7 @@ impl EmbeddedStore {
     pub(super) fn take_absent_mutation_call_for_fail(
         &self,
         mutation_id: &str,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, value::Value)> {
         let mut absent = self.absent_mutations.lock();
         let call = absent.remove(mutation_id)?;
         Some((call.name, call.args))

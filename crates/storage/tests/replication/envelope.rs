@@ -61,7 +61,7 @@ fn local_commit_writes_its_push_envelope_atomically() {
     store.setup(&schema()).unwrap();
     let options = terminal_options(
         MutationCall {
-            args: "{}".into(),
+            args: storage::json::parse("{}").unwrap(),
             mutation_id: "mutation-1".into(),
             name: "issues:write".into(),
         },
@@ -88,7 +88,7 @@ fn local_commit_writes_its_push_envelope_atomically() {
         doc_writes(vec![issue(&store, "second", "second", "open")]),
         &terminal_options(
             MutationCall {
-                args: "{}".into(),
+                args: storage::json::parse("{}").unwrap(),
                 mutation_id: "mutation-2".into(),
                 name: "issues:write".into(),
             },

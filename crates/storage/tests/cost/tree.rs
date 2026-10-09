@@ -99,7 +99,7 @@ fn author(store: &EmbeddedStore, commands: &Value, result: &Value, mutation: &st
             },
             &terminal_options(
                 MutationCall {
-                    args: "{}".to_owned(),
+                    args: storage::json::parse("{}").unwrap(),
                     mutation_id: mutation.to_owned(),
                     name: "outlines:apply".to_owned(),
                 },

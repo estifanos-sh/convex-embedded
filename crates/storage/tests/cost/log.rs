@@ -186,7 +186,7 @@ fn held(pages: usize, outbox: usize) -> String {
                 },
                 &support::terminal_options(
                     storage::MutationCall {
-                        args: "{}".to_owned(),
+                        args: storage::json::parse("{}").unwrap(),
                         mutation_id: mutation.clone(),
                         name: "issues:create".to_owned(),
                     },

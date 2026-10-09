@@ -89,7 +89,7 @@ fn commit(store: &EmbeddedStore, plan: &Value, mutation_id: &str) {
             },
             &terminal_options(
                 MutationCall {
-                    args: "{}".to_owned(),
+                    args: storage::json::parse("{}").unwrap(),
                     mutation_id: mutation_id.to_owned(),
                     name: "notes:bodyApply".to_owned(),
                 },

@@ -1172,7 +1172,7 @@ fn a_rejected_write_leaves_no_word_it_wrote_in_the_search_index() {
                 },
                 &support::terminal_options(
                     storage::MutationCall {
-                        args: "{}".into(),
+                        args: storage::json::parse("{}").unwrap(),
                         mutation_id: "refused".into(),
                         name: "notes:edit".into(),
                     },

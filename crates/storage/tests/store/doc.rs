@@ -978,7 +978,7 @@ fn note_insert(store: &EmbeddedStore, mutation_id: &str) {
             },
             &terminal_options(
                 MutationCall {
-                    args: "{}".into(),
+                    args: storage::json::parse("{}").unwrap(),
                     mutation_id: mutation_id.into(),
                     name: "notes:create".into(),
                 },

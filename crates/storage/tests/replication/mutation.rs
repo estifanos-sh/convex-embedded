@@ -12,8 +12,8 @@ fn commit_metadata_rejects_partial_and_cross_source_variants() {
         Some("local"),
         Some("mutation-1".into()),
         Some("issues:send".into()),
-        Some("{}".into()),
-        Some("null".into()),
+        Some(storage::json::parse("{}").unwrap()),
+        Some(storage::json::parse("null").unwrap()),
         Some("{}".into()),
         None,
         false,
@@ -25,7 +25,7 @@ fn commit_metadata_rejects_partial_and_cross_source_variants() {
         Some("mutation-1".into()),
         Some("issues:send".into()),
         None,
-        Some("null".into()),
+        Some(storage::json::parse("null").unwrap()),
         None,
         None,
         false,
@@ -95,7 +95,7 @@ fn first_seen_mutation_id_commits_terminal_record() {
             doc_writes(vec![issue(&store, "first-seen", "first", "open")]),
             &terminal_options(
                 MutationCall {
-                    args: r#"{"body":"first"}"#.into(),
+                    args: storage::json::parse(r#"{"body":"first"}"#).unwrap(),
                     mutation_id: "mutation-first-seen".into(),
                     name: "issues:send".into(),
                 },
@@ -110,14 +110,17 @@ fn first_seen_mutation_id_commits_terminal_record() {
         .mutation()
         .cache()
         .read(&MutationCall {
-            args: r#"{"body":"first"}"#.into(),
+            args: storage::json::parse(r#"{"body":"first"}"#).unwrap(),
             mutation_id: "mutation-first-seen".into(),
             name: "issues:send".into(),
         })
         .unwrap();
     assert_eq!(record.status, MutationStatus::Committed);
     assert_eq!(record.commit_seq, Some(result.commit_seq));
-    assert_eq!(record.result.as_deref(), Some(r#""first-seen""#));
+    assert_eq!(
+        record.result,
+        Some(storage::Value::String("first-seen".to_owned()))
+    );
     assert!(store.doc().read("issues", "first-seen").unwrap().is_some());
 }
 
@@ -133,7 +136,7 @@ fn lookup_absent_mutation_id_commits_terminal_record() {
     .unwrap();
     store.setup(&schema()).unwrap();
     let call = MutationCall {
-        args: r#"{"body":"first"}"#.into(),
+        args: storage::json::parse(r#"{"body":"first"}"#).unwrap(),
         mutation_id: "mutation-lookup-first-seen".into(),
         name: "issues:send".into(),
     };
@@ -153,7 +156,10 @@ fn lookup_absent_mutation_id_commits_terminal_record() {
     let record = store.mutation().cache().read(&call).unwrap();
     assert_eq!(record.status, MutationStatus::Committed);
     assert_eq!(record.commit_seq, Some(result.commit_seq));
-    assert_eq!(record.result.as_deref(), Some(r#""lookup-first-seen""#));
+    assert_eq!(
+        record.result,
+        Some(storage::Value::String("lookup-first-seen".to_owned()))
+    );
     assert!(store
         .doc()
         .read("issues", "lookup-first-seen")
@@ -173,7 +179,7 @@ fn lookup_absent_mutation_id_fails_terminal_record() {
     .unwrap();
     store.setup(&schema()).unwrap();
     let call = MutationCall {
-        args: r#"{"body":"fail"}"#.into(),
+        args: storage::json::parse(r#"{"body":"fail"}"#).unwrap(),
         mutation_id: "mutation-lookup-failed".into(),
         name: "issues:send".into(),
     };
@@ -220,7 +226,7 @@ fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
     let mutation_id = "timestamp-push";
     let mut options = terminal_options(
         MutationCall {
-            args: "{}".into(),
+            args: storage::json::parse("{}").unwrap(),
             mutation_id: mutation_id.into(),
             name: "issues:timestamp".into(),
         },
@@ -238,13 +244,12 @@ fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
         .mutation()
         .cache()
         .read(&MutationCall {
-            args: "{}".into(),
+            args: storage::json::parse("{}").unwrap(),
             mutation_id: mutation_id.into(),
             name: "issues:timestamp".into(),
         })
         .unwrap();
-    let result: serde_json::Value =
-        serde_json::from_str(record.result.as_deref().unwrap()).unwrap();
+    let result = storage::json::encode(record.result.as_ref().unwrap());
     let encoded = base64::engine::general_purpose::STANDARD.encode(timestamp.to_le_bytes());
     assert_eq!(result["first"]["$integer"], encoded);
     assert_eq!(result["second"]["$integer"], encoded);
@@ -272,7 +277,7 @@ fn a_settlement_under_a_later_local_edit_records_the_server_base() {
     let mut committed = Vec::new();
     for (mutation, title) in [("first", "sent"), ("second", "edited")] {
         let call = MutationCall {
-            args: "{}".into(),
+            args: storage::json::parse("{}").unwrap(),
             mutation_id: mutation.into(),
             name: "issues:write".into(),
         };
@@ -359,7 +364,7 @@ fn queued_title_at(
     mutation_time: Option<u32>,
 ) -> i64 {
     let call = MutationCall {
-        args: "{}".into(),
+        args: storage::json::parse("{}").unwrap(),
         mutation_id: mutation_id.into(),
         name: "issues:write".into(),
     };
@@ -722,7 +727,7 @@ fn restore_queued(store: &EmbeddedStore, rev_id: &str) -> (String, i64) {
     fields.remove("_creationTime");
     fields.insert("status".into(), "active".into());
     let call = MutationCall {
-        args: "{}".into(),
+        args: storage::json::parse("{}").unwrap(),
         mutation_id: "restore".into(),
         name: "rev:restore".into(),
     };
@@ -995,7 +1000,7 @@ fn assert_listed(store: &EmbeddedStore, rev_id: &str, title: &str, created: f64)
 /// Commits `title` over `LOCAL` as the queued push `mutation_id`; its commit sequence.
 fn queued_issue(store: &EmbeddedStore, local: &str, mutation_id: &str, title: &str) -> i64 {
     let call = MutationCall {
-        args: "{}".into(),
+        args: storage::json::parse("{}").unwrap(),
         mutation_id: mutation_id.into(),
         name: "issues:write".into(),
     };

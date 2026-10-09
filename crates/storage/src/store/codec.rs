@@ -29,9 +29,9 @@ pub(super) fn resolve_pending_commit_ts(
             CommitMutation::Existing {
                 result: Some(result),
                 ..
-            } => *result = resolve_pending_commit_ts_json(result, timestamp)?,
-            CommitMutation::Terminal { result, .. } => {
-                *result = resolve_pending_commit_ts_json(result, timestamp)?;
+            }
+            | CommitMutation::Terminal { result, .. } => {
+                crate::data::Data::resolve_commit_ts(result, timestamp);
             }
             CommitMutation::None | CommitMutation::Existing { result: None, .. } => {
                 return Err(StorageError::Unsatisfiable(
@@ -52,52 +52,6 @@ pub(super) fn resolve_pending_commit_ts(
         }
     }
     options.commit_ts = false;
-    Ok(())
-}
-
-fn resolve_pending_commit_ts_json(data: &str, timestamp: i64) -> Result<String, StorageError> {
-    let mut value =
-        serde_json::from_str::<serde_json::Value>(data).map_err(|error| StorageError::Decode {
-            expected: "commit timestamp JSON",
-            index: 0,
-            got: error.to_string(),
-        })?;
-    resolve_pending_commit_ts_value(&mut value, timestamp)?;
-    serde_json::to_string(&value).map_err(|error| StorageError::Decode {
-        expected: "encoded commit timestamp JSON",
-        index: 0,
-        got: error.to_string(),
-    })
-}
-
-fn resolve_pending_commit_ts_value(
-    value: &mut serde_json::Value,
-    timestamp: i64,
-) -> Result<(), StorageError> {
-    match value {
-        serde_json::Value::Array(items) => {
-            for item in items {
-                resolve_pending_commit_ts_value(item, timestamp)?;
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            if fields.len() == 1 && fields.contains_key("$commitTs") {
-                if fields.get("$commitTs") != Some(&serde_json::Value::Null) {
-                    return Err(StorageError::Unsatisfiable(
-                        "malformed $commitTs marker in commit timestamp write".to_owned(),
-                    ));
-                }
-                *value = serde_json::json!({
-                    "$integer": base64::engine::general_purpose::STANDARD.encode(timestamp.to_le_bytes()),
-                });
-                return Ok(());
-            }
-            for item in fields.values_mut() {
-                resolve_pending_commit_ts_value(item, timestamp)?;
-            }
-        }
-        _ => {}
-    }
     Ok(())
 }
 

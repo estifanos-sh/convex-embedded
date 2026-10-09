@@ -113,7 +113,7 @@ fn settle(store: &EmbeddedStore, settled: usize) {
     use crate::support::{doc_writes, issue, terminal_options};
     let local = "issues|00000000000000000000000000000fff";
     let call = storage::MutationCall {
-        args: "{}".into(),
+        args: storage::json::parse("{}").unwrap(),
         mutation_id: "write".into(),
         name: "issues:write".into(),
     };

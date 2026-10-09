@@ -385,8 +385,8 @@ impl TryFrom<Commit> for storage::CommitOptions {
             commit.source.map(crate::Source::text),
             commit.mutation_id,
             commit.mutation_name,
-            commit.mutation_args.as_ref().map(json::text),
-            commit.mutation_result.as_ref().map(json::text),
+            commit.mutation_args,
+            commit.mutation_result,
             push,
             push_now_ms,
             commit.fresh,
@@ -730,11 +730,7 @@ impl TryFrom<storage::MutationRecord> for MutationRecord {
             commit_seq: record.commit_seq,
             error: record.error,
             mutation_id: record.mutation_id,
-            result: record
-                .result
-                .as_deref()
-                .map(json::parse_pending)
-                .transpose()?,
+            result: record.result,
             status: match record.status {
                 storage::MutationStatus::Accepted => crate::MutationStatus::Accepted,
                 storage::MutationStatus::Committed => crate::MutationStatus::Committed,
@@ -747,7 +743,7 @@ impl TryFrom<storage::MutationRecord> for MutationRecord {
 
 fn call(call: MutationCall) -> storage::MutationCall {
     storage::MutationCall {
-        args: json::text(&call.args),
+        args: call.args,
         mutation_id: call.mutation_id,
         name: call.name,
     }

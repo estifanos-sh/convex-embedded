@@ -70,7 +70,7 @@ fn store(name: &str) -> EmbeddedStore {
             },
             &terminal_options(
                 MutationCall {
-                    args: "{}".to_owned(),
+                    args: storage::json::parse("{}").unwrap(),
                     mutation_id: "seed".to_owned(),
                     name: "notes:apply".to_owned(),
                 },
@@ -120,7 +120,7 @@ fn author(store: &EmbeddedStore, commands: &Value, result: &Value) -> Value {
             },
             &terminal_options(
                 MutationCall {
-                    args: "{}".to_owned(),
+                    args: storage::json::parse("{}").unwrap(),
                     mutation_id: format!("marks-{mutation}"),
                     name: "notes:apply".to_owned(),
                 },

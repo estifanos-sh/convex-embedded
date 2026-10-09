@@ -18,9 +18,9 @@ use crate::types::{MutationRecord, MutationStatus};
 /// One mutation row.
 pub(crate) struct MutationRow<'a> {
     pub(crate) name: &'a str,
-    pub(crate) args: &'a str,
+    pub(crate) args: &'a value::Value,
     pub(crate) status: MutationStatus,
-    pub(crate) result: Option<&'a str>,
+    pub(crate) result: Option<&'a value::Value>,
     pub(crate) error: Option<&'a str>,
     pub(crate) commit_seq: Option<i64>,
 }
@@ -28,7 +28,7 @@ pub(crate) struct MutationRow<'a> {
 /// What settling a mutation writes over it.
 pub(crate) struct Outcome<'a> {
     pub(crate) status: MutationStatus,
-    pub(crate) result: Option<&'a str>,
+    pub(crate) result: Option<&'a value::Value>,
     pub(crate) error: Option<&'a str>,
     pub(crate) commit_seq: Seq,
 }
@@ -43,9 +43,9 @@ pub(crate) enum Seq {
 /// A stored mutation row, decoded.
 struct Stored {
     name: String,
-    args: String,
+    args: value::Value,
     status: MutationStatus,
-    result: Option<String>,
+    result: Option<value::Value>,
     error: Option<String>,
     commit_seq: Option<i64>,
 }
@@ -70,9 +70,9 @@ impl MutationRow<'_> {
     fn encode(&self) -> Vec<u8> {
         Record::default()
             .text(self.name)
-            .text(self.args)
+            .value(self.args)
             .text(self.status.as_str())
-            .opt_text(self.result)
+            .opt_value(self.result)
             .opt_text(self.error)
             .opt_int(self.commit_seq)
             .into_bytes()
@@ -83,14 +83,14 @@ impl Stored {
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let name = values.text()?;
-        let args = values.text()?;
+        let args = values.value()?;
         let status = values.text_ref()?;
         let status = MutationStatus::decode(status).ok_or_else(|| status_corrupt(status))?;
         Ok(Self {
             name,
             args,
             status,
-            result: values.opt_text()?,
+            result: values.opt_value()?,
             error: values.opt_text()?,
             commit_seq: values.opt_int()?,
         })
@@ -101,7 +101,7 @@ impl Stored {
             name: &self.name,
             args: &self.args,
             status: self.status,
-            result: self.result.as_deref(),
+            result: self.result.as_ref(),
             error: self.error.as_deref(),
             commit_seq: self.commit_seq,
         }
@@ -255,7 +255,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         mutation_id: &str,
-    ) -> Result<Option<(String, String)>, StorageError> {
+    ) -> Result<Option<(String, value::Value)>, StorageError> {
         Ok(self
             .mutation_stored(identity, mutation_id)?
             .map(|stored| (stored.name, stored.args)))

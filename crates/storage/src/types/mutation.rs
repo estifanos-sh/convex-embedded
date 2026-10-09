@@ -290,16 +290,16 @@ pub struct CommitPush {
     pub after_images_commit_ts: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CommitMutation {
     None,
     Existing {
         mutation_id: String,
-        result: Option<String>,
+        result: Option<value::Value>,
     },
     Terminal {
         call: MutationCall,
-        result: String,
+        result: value::Value,
         fresh: bool,
     },
 }
@@ -314,7 +314,7 @@ pub struct CommitOptions {
     /// Request transaction-local allocation and substitution of `db.vars.commitTs`.
     /// The floor is store-global rather than identity or generation scoped.
     pub commit_ts: bool,
-    /// Resolve the encoded terminal/existing result; omitted results pay no JSON parse.
+    /// Resolve the terminal or existing result's pending commit timestamps.
     pub mutation_result_commit_ts: bool,
 }
 
@@ -341,8 +341,8 @@ impl CommitOptions {
         source: Option<&str>,
         mutation_id: Option<String>,
         mutation_name: Option<String>,
-        mutation_args: Option<String>,
-        mutation_result: Option<String>,
+        mutation_args: Option<value::Value>,
+        mutation_result: Option<value::Value>,
         push: Option<Vec<u8>>,
         push_now_ms: Option<i64>,
         mutation_is_fresh: bool,
@@ -439,10 +439,10 @@ impl CommitOptions {
     }
 
     #[must_use]
-    pub(crate) fn mutation_result(&self) -> Option<&str> {
+    pub(crate) fn mutation_result(&self) -> Option<&value::Value> {
         match &self.mutation {
             CommitMutation::None => None,
-            CommitMutation::Existing { result, .. } => result.as_deref(),
+            CommitMutation::Existing { result, .. } => result.as_ref(),
             CommitMutation::Terminal { result, .. } => Some(result),
         }
     }
@@ -463,7 +463,7 @@ impl CommitOptions {
     pub(crate) fn terminal_call_required(
         &self,
         mutation_id: &str,
-    ) -> Result<(String, String), StorageError> {
+    ) -> Result<(String, value::Value), StorageError> {
         let call = self.terminal_call().ok_or_else(|| {
             StorageError::Unsatisfiable(format!(
                 "mutation id {mutation_id} was committed before mutation_write"
@@ -499,21 +499,20 @@ pub struct CommitResult {
 }
 
 /// Durable mutation call metadata.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MutationCall {
-    pub args: String,
+    pub args: value::Value,
     pub mutation_id: String,
     pub name: String,
 }
 
 /// Durable mutation state used to make local retries idempotent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MutationRecord {
     pub commit_seq: Option<i64>,
     pub error: Option<String>,
     pub mutation_id: String,
-    pub result: Option<String>,
+    pub result: Option<value::Value>,
     pub status: MutationStatus,
 }
 
@@ -566,7 +565,7 @@ impl MutationStatus {
 /// one transaction, so no crash leaves a partial `Queued`. A rejecting settlement records its
 /// closed code on the mutation in the same transaction that re-roots its rows and marks its
 /// field groups `Rejected`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Disposition {
     /// No durable trace: never acknowledged here, or reclaimed after the deployment reported
     /// progress past it.
@@ -579,7 +578,7 @@ pub enum Disposition {
     /// Committed locally and no longer queued: applied by the deployment, or never replicated.
     Committed {
         commit_seq: i64,
-        result: Option<String>,
+        result: Option<value::Value>,
     },
     /// Committed locally, then settled without being applied. `error` is the closed
     /// [`crate::Rejection`] as [`crate::Rejection::record`] spells it, an inadmissible append's

@@ -467,7 +467,7 @@ impl History {
         let mutation_id = format!("m{}", self.authored.len());
         let store = self.store();
         let call = storage::MutationCall {
-            args: "{}".to_owned(),
+            args: storage::json::parse("{}").unwrap(),
             mutation_id: mutation_id.clone(),
             name: "documents:write".to_owned(),
         };
@@ -496,7 +496,7 @@ impl History {
                     Some(call.mutation_id),
                     Some(call.name),
                     Some(call.args),
-                    Some("null".to_owned()),
+                    Some(storage::json::parse("null").unwrap()),
                     Some(storage::testkit::record(&replay_envelope_json(&mutation_id, 0)).unwrap()),
                     Some(1),
                     true,
@@ -809,7 +809,7 @@ fn every_write_settles_once_with_the_deployments_verdict() {
                 .mutation()
                 .cache()
                 .read(&storage::MutationCall {
-                    args: "{}".to_owned(),
+                    args: storage::json::parse("{}").unwrap(),
                     mutation_id: authored.mutation_id.clone(),
                     name: "documents:write".to_owned(),
                 })

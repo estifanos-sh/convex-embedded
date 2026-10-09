@@ -1498,7 +1498,7 @@ fn a_member_that_leaves_every_page_leaves_its_projection() {
 /// Commits the delete of `local_id` as the queued push `mutation_id`; its commit sequence.
 fn queued_delete(store: &EmbeddedStore, mutation_id: &str, local_id: &str) -> i64 {
     let call = MutationCall {
-        args: "{}".into(),
+        args: storage::json::parse("{}").unwrap(),
         mutation_id: mutation_id.into(),
         name: "issues:remove".into(),
     };
@@ -1654,7 +1654,7 @@ fn a_page_read_before_the_replicas_settled_delete_is_stale_and_the_next_one_land
 /// Commits `rows` written to `local_id` as the queued push `mutation_id`; its commit sequence.
 fn queued_write(store: &EmbeddedStore, mutation_id: &str, local_id: &str, title: &str) -> i64 {
     let call = MutationCall {
-        args: "{}".into(),
+        args: storage::json::parse("{}").unwrap(),
         mutation_id: mutation_id.into(),
         name: "issues:write".into(),
     };

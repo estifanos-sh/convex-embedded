@@ -494,7 +494,7 @@ struct Report {
 fn refusing(mutation_id: &str) -> CommitOptions {
     terminal_options(
         MutationCall {
-            args: "{}".into(),
+            args: storage::json::parse("{}").unwrap(),
             mutation_id: mutation_id.into(),
             name: "issues:edit".into(),
         },

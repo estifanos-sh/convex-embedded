@@ -707,8 +707,9 @@ impl EmbeddedStore {
         let state = self.read(|txn| txn.read_rev(&key))?;
         state
             .map(|state| {
-                crate::field::rev_snapshot(&state)
-                    .map(|root| crate::json::encode(&value::Value::Object(root)))
+                value::Value::decode(&state.snapshot)
+                    .map(|snapshot| crate::json::encode(&snapshot))
+                    .map_err(|refusal| StorageError::Unsatisfiable(refusal.expected.to_owned()))
             })
             .transpose()
     }

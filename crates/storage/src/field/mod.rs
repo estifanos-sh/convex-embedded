@@ -53,6 +53,4 @@ pub use read::{
     MergeReadTextScalar, MergeReadTreeEntry, MergeValue,
 };
 
-pub(crate) use row::{
-    archive_rev_id, projection_to_state, refused_rev_id, rev_doc_read, rev_snapshot,
-};
+pub(crate) use row::{archive_rev_id, projection_to_state, refused_rev_id, rev_doc_read};

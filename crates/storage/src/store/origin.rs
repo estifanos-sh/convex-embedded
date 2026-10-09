@@ -207,7 +207,7 @@ impl Txn<'_> {
         &self,
         call: &MutationCall,
         status: MutationStatus,
-        result: Option<&str>,
+        result: Option<&value::Value>,
         error: Option<&str>,
         commit_seq: Option<i64>,
     ) -> Result<(), StorageError> {
@@ -216,7 +216,7 @@ impl Txn<'_> {
             &Origin::Mutation {
                 call: call.clone(),
                 status,
-                result: result.map(str::to_owned),
+                result: result.cloned(),
                 error: error.map(str::to_owned),
                 commit_seq,
             },

@@ -75,7 +75,7 @@ fn store(name: &str) -> EmbeddedStore {
 
 fn call(mutation_id: &str) -> MutationCall {
     MutationCall {
-        args: "{}".to_owned(),
+        args: storage::json::parse("{}").unwrap(),
         mutation_id: mutation_id.to_owned(),
         name: "notes:apply".to_owned(),
     }

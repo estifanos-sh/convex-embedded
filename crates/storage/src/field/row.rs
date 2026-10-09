@@ -117,7 +117,7 @@ fn is_system_field(key: &str) -> bool {
 }
 
 /// A rev's snapshot as the value it encodes: `{ deleted, creationTime?, fields? }`.
-pub(crate) fn rev_snapshot(state: &RevState) -> Result<Fields, StorageError> {
+fn rev_snapshot(state: &RevState) -> Result<Fields, StorageError> {
     if state.snapshot.is_empty() {
         return Ok(Fields::new());
     }

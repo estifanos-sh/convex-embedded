@@ -9,7 +9,7 @@ fn entry(key: &str, skeleton_hash: &str, clock: f64) -> ResultEntry {
     ResultEntry {
         key: key.into(),
         function: "stats:list".into(),
-        args: r#"{"owner":"a"}"#.into(),
+        args: r#"{"owner":"a"}"#.to_owned(),
         schema_hash: "schema-current".into(),
         module_hash: "module-current".into(),
         skeleton: format!("skeleton::{skeleton_hash}").into_bytes(),

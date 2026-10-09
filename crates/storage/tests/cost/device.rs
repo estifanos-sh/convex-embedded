@@ -87,7 +87,7 @@ fn outbox(fixture: &Fixture, count: usize) {
 fn queued(mutation: &str) -> CommitOptions {
     terminal_options(
         MutationCall {
-            args: "{}".to_owned(),
+            args: storage::json::parse("{}").unwrap(),
             mutation_id: mutation.to_owned(),
             name: "notes:edit".to_owned(),
         },

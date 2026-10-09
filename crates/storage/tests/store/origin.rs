@@ -149,7 +149,7 @@ fn origin(tc: &TestCase) -> Origin {
         }),
         1 => Origin::Mutation {
             call: MutationCall {
-                args: text(tc),
+                args: storage::Value::String(text(tc)),
                 mutation_id: text(tc),
                 name: text(tc),
             },
@@ -159,7 +159,7 @@ fn origin(tc: &TestCase) -> Origin {
                 2 => MutationStatus::Failed,
                 _ => MutationStatus::Rejected,
             },
-            result: opt_text(tc),
+            result: opt_text(tc).map(storage::Value::String),
             error: opt_text(tc),
             commit_seq: tc.draw(gs::booleans()).then(|| int(tc)),
         },
