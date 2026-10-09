@@ -37,7 +37,7 @@ export const rename = replicated.mutation({
 | `e.text()`                | a string                                      | character inserts and removals                               |
 | `e.text({ marks: true })` | `{ text, marks: { from, to, key, value }[] }` | characters, then each mark over the characters it changed    |
 | `e.count()`               | a number                                      | the difference added                                         |
-| `e.set(member)`           | an array                                      | members added and removed                                    |
+| `e.set(member)`           | an array, in Convex's value order             | members added and removed                                    |
 | `e.doc(projection)`       | an object                                     | key by key; a key typed as a nested kind merges by that kind |
 | `e.list(item)`            | items with `_id`, or plain values             | inserts, removals and moves                                  |
 | `e.tree(node)`            | nodes with `_id` and `children`               | inserts, removals, moves and new parents                     |

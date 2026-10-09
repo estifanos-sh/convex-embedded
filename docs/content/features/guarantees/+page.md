@@ -166,6 +166,8 @@ claimed for a document's map and text alone.
 - A page watch reads as Convex's server reads a paginated query it holds. Its first complete answer pins the page's end: a page not done at its `continueCursor`, a done page at the end of the range, where it grows with every row written past its start. Every later run reads from the page's start to that end, so pages chained by `continueCursor` hold every row once. An answer is complete unless it is a done answer given before the deployment's copy of the page reached the device, which pins nothing.
 - Every cursor an application sees is the device's. A page answered from the deployment's copy ends at the device cursor of its end, and is served only when that end is where the watch pinned its read; otherwise the device's own run answers. The device sends its pin with the page, and the deployment's page ends there too: past the pinned row, or at the end of the range. A pin that moves reopens the page's pages in place, and no row leaves the store while they reopen.
 - No run of a page's query asks for more rows than the device asked for: a page is pinned, counted and tiled in runs of at most its own `numItems`.
+- A page reads as Convex's `paginate` does on the device and the deployment alike: `maximumRowsRead` and `maximumBytesRead` count the rows read before any filter and stop the page after at least one, which then answers `pageStatus` `"SplitRequired"` (`"SplitRecommended"` past three quarters of a limit) and a `splitCursor`. A page pinned at an end cursor, and a search, read whole.
+- A file a held page's rows name is downloaded, checked by size and sha256, and installed whole under the id the row names; online a read of it loads until it lands. It leaves the device, bytes and all, once no held page names it, and a delete on the deployment removes it from every device. A failed download is retried on a later turn, never dropped.
 - A row the device holds for a page stays in its store while the page is held, and a dropped query's page stays held until the deployment has released it: no row leaves the device while it is offline.
 - A replay the deployment refuses on every run settles rejected on its first answer, with its code, and the queue behind it drains; one naming a row no earlier replay inserted on the deployment settles `EMBEDDED_REJECTED` without being sent. A settlement the store fails to write is written again from the answer the device holds, never asked of the deployment again.
 - A replicated query the deployment refuses, one whose page size no query can ask, and a later page whose cursor names nothing it could start from are refused on that query's own watchers, as `EMBEDDED_REPLICATION`, until it answers again. Replication stays `online`: only a transport or protocol failure moves it to `error`.
@@ -214,8 +216,8 @@ try {
 
 Every error a caller can see carries a code: an `EmbeddedError` with its `code` on the device, and
 a `ConvexError` whose `data.code` names it on the deployment. A caller branches on the code; the
-message is diagnostic text. The package constructs no untyped `Error` outside `lib/error.ts`
-(`tool check shape`), except where it rebuilds an application's own error as it was thrown.
+message is diagnostic text. The one exception is an application's own error, which is rethrown
+as the handler threw it.
 
 | Code                                                                               | Meaning                                                                                                                                                                          |
 | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

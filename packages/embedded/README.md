@@ -288,8 +288,9 @@ function that reads a table which is not replicated fails `EMBEDDED_UNSUPPORTED`
 A collaborative field (`e.text()`, `e.count()`, `e.set()`, `e.doc()` with nested `e.list()`,
 `e.tree()` and `e.cell()`) is a column a query returns as a plain value and a mutation writes with
 `ctx.db.insert`, `ctx.db.patch` or `ctx.db.replace`; concurrent writes merge instead of
-overwriting. [Collaborative fields](../../docs/content/features/collaborative-fields/+page.md)
-covers each kind, how it merges, and the limits a write must respect.
+overwriting, and a set reads in Convex's value order.
+[Collaborative fields](../../docs/content/features/collaborative-fields/+page.md) covers each kind,
+how it merges, and the limits a write must respect.
 
 ## Functions
 
@@ -308,11 +309,24 @@ wins unless the handler reads and decides. A replay the handler throws on settle
 `EMBEDDED_REJECTED`, and the device keeps its version as a revision. Collaborative fields merge and
 never conflict.
 
-A local action runs on the device with Convex's action context, for what only the device can do:
+A local action runs on the device with Convex's action context (`runQuery`, `runMutation`,
+`runAction`, `scheduler`, `storage`, `auth`), online or offline, for what only the device can do:
 `fetch` from it, its secrets, its network. As in Convex it is no transaction: each `runQuery` and
 `runMutation` is its own, and a replicated mutation it runs replicates as a client's does. Its
 `ctx.storage.store` and `get` work offline, and a file it stores uploads as any device file does.
-Its `ctx.scheduler` schedules local functions, which the device runs at most once for an action.
+The client calls a public one by its import with `client.action`, as step 8 calls `drafts.save`
+with `client.mutation`; a `local.internalAction` is reached through `ctx.runAction` or the
+scheduler.
+
+A local mutation's and a local action's `ctx.scheduler` schedule and cancel local functions only
+(anything else is `EMBEDDED_INVALID_ARGUMENT`), and the device runs them. As in Convex, a
+mutation's jobs and cancels take effect only if it commits, an action's take effect at once
+whatever its outcome, and a scheduled action runs at most once.
+
+A paginated query reads as Convex's does on either side: `maximumRowsRead` and `maximumBytesRead`
+bound the rows read before any filter, and a page cut by them answers `pageStatus`
+`"SplitRequired"` (`"SplitRecommended"` as it nears them) with a `splitCursor`. Search pages are
+not bounded by them, as in Convex.
 
 ## Client
 
@@ -327,7 +341,7 @@ await client.open();
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `open()`                                          | opens the local store and starts replication; resolves once local work can run                 |
 | `query(ref, args)`, `mutation(ref, args)`         | run a function where its placement allows: on the device when it can, else on the deployment   |
-| `action(ref, args)`                               | runs a hosted Convex action                                                                    |
+| `action(ref, args)`                               | runs a local action on the device, or a hosted Convex action on the deployment                 |
 | `watch(ref, args)`                                | a `Watch`: `onUpdate(callback)` returns an unsubscriber, `localQueryResult()` the latest value |
 | `connection.get()`, `connection.subscribe(fn)`    | the local store's state and replication's state (below)                                        |
 | `auth.set(fetchToken, onChange?)`, `auth.clear()` | hosted authentication, taking what `ConvexClient.setAuth` takes                                |
@@ -420,6 +434,16 @@ export async function attach(note: Id<"notes">, file: File): Promise<void> {
 
 `getUrl` answers a device-local URL while the device holds the bytes.
 
+A file created on the deployment or on another device reaches the device through the rows that
+name it: when a held page's rows name it, the device downloads it, checks its size and sha256, and
+installs it under the id the row names. Online, a query reading it loads (`undefined`) until it
+lands; offline, it reads as the store holds it. It leaves the device once no held page names it,
+and a delete on the deployment takes it off every device.
+
+The sha256 is encoded as the deployment encodes it: base64 in a `_storage` document, hex from
+`ctx.storage.getMetadata`, and base64 in `ctx.storage.store(blob, { sha256 })`, which refuses a
+blob whose digest differs.
+
 ## Search
 
 A `searchIndex` on a replicated or local table is kept on the device too, and `withSearchIndex`
@@ -439,8 +463,9 @@ export const search = replicated.query({
 });
 ```
 
-Scores use the statistics of the rows each side holds, so a device holding part of a table matches
-the same rows as the deployment but can rank them differently.
+A search is ranked once, and its rows are read a page at a time, so it costs one ranking and the
+rows it returns. Scores use the statistics of the rows each side holds, so a device holding part
+of a table matches the same rows as the deployment but can rank them differently.
 
 ## Errors and limits
 
