@@ -85,7 +85,7 @@ export const BINDING_DECLARATION = {
         table: "str",
         id: "str",
         field: "str",
-        seed: "json",
+        seed: "value",
         plan: "bytes",
         group: "bytes",
       },

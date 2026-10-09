@@ -167,7 +167,9 @@ impl Txn<'_> {
         &self,
         row: &RowKey,
     ) -> Result<Option<String>, StorageError> {
-        self.doc_read(&row.table, &row.document_id)
+        Ok(self
+            .doc_read(&row.table, &row.document_id)?
+            .map(|row| crate::json::text(&row)))
     }
 
     /// The document's `fields` with the merge `fields` it declares rendered into them.

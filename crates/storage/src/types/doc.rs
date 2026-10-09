@@ -578,7 +578,7 @@ pub struct MergeSeed {
 pub struct MergeOp {
     pub row: RowKey,
     pub field: String,
-    pub seed: Option<serde_json::Value>,
+    pub seed: Option<value::Value>,
     pub operation: MergeOperation,
 }
 

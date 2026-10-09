@@ -292,7 +292,7 @@ export function drawMergeOp(tc: TestCase): MergeOp {
   const $table = tc.draw(TEXT);
   const $id = tc.draw(TEXT);
   const $field = tc.draw(TEXT);
-  const $seed = tc.draw(TEXT);
+  const $seed = drawValue(tc, 2);
   const $plan = Uint8Array.from(tc.draw(BYTES));
   const $group = Uint8Array.from(tc.draw(BYTES));
   const result: MergeOp = {

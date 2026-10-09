@@ -38,69 +38,39 @@ pub(crate) fn hydrate_field(
     Ok(field)
 }
 
-/// One canonical JSON value as the engine's value model.
-fn canonical(value: &JsonValue) -> CanonicalValue {
+/// One Convex value as the engine's value model. A float keeps its bits, because a decimal
+/// rendering of a float round-trips differently on a different platform and these bytes are
+/// compared across replicas.
+fn canonical(value: &value::Value) -> CanonicalValue {
+    use base64::Engine as _;
     match value {
-        JsonValue::Null => CanonicalValue::Null,
-        JsonValue::Bool(value) => CanonicalValue::Boolean { value: *value },
-        JsonValue::String(value) => CanonicalValue::String {
+        value::Value::Null | value::Value::CommitTs => CanonicalValue::Null,
+        value::Value::Boolean(value) => CanonicalValue::Boolean { value: *value },
+        value::Value::String(value) => CanonicalValue::String {
             value: value.clone(),
         },
-        // A JSON number is a Convex float64, integral or not: an int64 is spelled `$integer`. It
-        // keeps its bits, because a decimal rendering of a float round-trips differently on a
-        // different platform and these bytes are compared across replicas.
-        JsonValue::Number(number) => CanonicalValue::Float {
-            bits: format!("{:016x}", number.as_f64().unwrap_or(0.0).to_bits()),
+        value::Value::Int64(value) => CanonicalValue::Integer {
+            value: value.to_string(),
         },
-        JsonValue::Object(entries) if entries.len() == 1 => {
-            match entries
-                .iter()
-                .next()
-                .map(|(key, value)| (key.as_str(), value.as_str()))
-            {
-                Some(("$integer", Some(encoded))) => {
-                    tagged(encoded).map_or(CanonicalValue::Null, |bytes| CanonicalValue::Integer {
-                        value: i64::from_le_bytes(bytes).to_string(),
-                    })
-                }
-                Some(("$float", Some(encoded))) => {
-                    tagged(encoded).map_or(CanonicalValue::Null, |bytes| CanonicalValue::Float {
-                        bits: format!("{:016x}", f64::from_le_bytes(bytes).to_bits()),
-                    })
-                }
-                Some(("$bytes", Some(encoded))) => CanonicalValue::Bytes {
-                    base64: encoded.to_owned(),
-                },
-                _ => object(entries),
-            }
-        }
-        JsonValue::Array(items) => CanonicalValue::Array {
+        value::Value::Float64(value) => CanonicalValue::Float {
+            bits: format!("{:016x}", value.to_bits()),
+        },
+        value::Value::Bytes(bytes) => CanonicalValue::Bytes {
+            base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        },
+        value::Value::Array(items) => CanonicalValue::Array {
             items: items.iter().map(canonical).collect(),
         },
-        JsonValue::Object(entries) => object(entries),
+        value::Value::Object(entries) => CanonicalValue::Object {
+            entries: entries
+                .iter()
+                .map(|(key, value)| merge::protocol::ObjectEntry {
+                    key: key.clone(),
+                    value: canonical(value),
+                })
+                .collect(),
+        },
     }
-}
-
-fn object(entries: &serde_json::Map<String, JsonValue>) -> CanonicalValue {
-    CanonicalValue::Object {
-        entries: entries
-            .iter()
-            .map(|(key, value)| merge::protocol::ObjectEntry {
-                key: key.clone(),
-                value: canonical(value),
-            })
-            .collect(),
-    }
-}
-
-/// The eight little-endian bytes a Convex `$integer` or `$float` spells in base64.
-fn tagged(encoded: &str) -> Option<[u8; 8]> {
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .ok()?
-        .try_into()
-        .ok()
 }
 
 /// The scalars one insertion may hold: its last scalar's offset is a `u16` of at most 65,535.
@@ -134,31 +104,36 @@ fn text_seed(text: &str) -> Vec<AuthoredOperation> {
 /// The operations that seed a field with the plain value it held before it became collaborative.
 fn seed_operations(
     kind: MergeFieldKind,
-    seed: &JsonValue,
+    seed: &value::Value,
 ) -> Result<Vec<AuthoredOperation>, StorageError> {
     Ok(match kind {
         MergeFieldKind::Text => seed
             .as_str()
-            .or_else(|| seed.get("text").and_then(JsonValue::as_str))
+            .or_else(|| seed.get("text").and_then(value::Value::as_str))
             .map_or_else(Vec::new, text_seed),
-        MergeFieldKind::Count => match seed.as_f64().filter(|value| *value != 0.0) {
-            None => Vec::new(),
-            Some(value) => vec![AuthoredOperation::CountAdd {
+        MergeFieldKind::Count => match seed {
+            value::Value::Float64(value) if *value != 0.0 => vec![AuthoredOperation::CountAdd {
                 container: None,
-                delta: format!("{}", whole(value, "count seed")?),
+                delta: format!("{}", whole(*value, "count seed")?),
             }],
+            value::Value::Int64(value) if *value != 0 => vec![AuthoredOperation::CountAdd {
+                container: None,
+                delta: value.to_string(),
+            }],
+            _ => Vec::new(),
         },
-        MergeFieldKind::Set => seed.as_array().map_or_default(|members| {
-            members
+        MergeFieldKind::Set => match seed {
+            value::Value::Array(members) => members
                 .iter()
                 .map(|member| AuthoredOperation::SetAdd {
                     container: None,
                     value: canonical(member),
                 })
-                .collect()
-        }),
+                .collect(),
+            _ => Vec::new(),
+        },
         MergeFieldKind::Doc => {
-            let JsonValue::Object(entries) = seed else {
+            let value::Value::Object(entries) = seed else {
                 return Err(StorageError::Unsatisfiable(
                     "doc initial value must be a JSON object".to_owned(),
                 ));
@@ -369,7 +344,7 @@ mod field_tests {
             SEED_ACTOR,
             None,
             &MergeRepositoryIntentKind::Initializer {
-                value: JsonValue::from(text.clone()),
+                value: value::Value::String(text.clone()),
                 plan: None,
             },
         )
@@ -410,7 +385,7 @@ mod field_tests {
             SEED_ACTOR,
             None,
             &MergeRepositoryIntentKind::Initializer {
-                value: JsonValue::from("history"),
+                value: value::Value::String("history".to_owned()),
                 plan: None,
             },
         )
@@ -463,7 +438,7 @@ mod field_tests {
                 SEED_ACTOR,
                 None,
                 &MergeRepositoryIntentKind::Initializer {
-                    value: JsonValue::from("history"),
+                    value: value::Value::String("history".to_owned()),
                     plan: None,
                 },
             )
@@ -513,7 +488,7 @@ mod field_tests {
             Some(0),
             &MergeRepositoryIntentKind::SeededOperation {
                 operation,
-                seed: JsonValue::from("history"),
+                seed: value::Value::String("history".to_owned()),
             },
         )
         .expect("apply the seeded operation");
@@ -540,7 +515,7 @@ mod field_tests {
             None,
             &MergeRepositoryIntentKind::SeededOperation {
                 operation: insert("end", "!"),
-                seed: JsonValue::from("history"),
+                seed: value::Value::String("history".to_owned()),
             },
         )
         .expect("apply the seeded operation")
@@ -694,7 +669,7 @@ mod field_tests {
                 operation: plan(&serde_json::json!([{
                     "type": "countAdd", "slot": 0, "target": {"type": "root"}, "delta": "2",
                 }])),
-                seed: JsonValue::from(5.0),
+                seed: value::Value::Float64(5.0),
             },
         )
         .expect("apply seeded count");

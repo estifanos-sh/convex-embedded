@@ -121,22 +121,17 @@ fn checkpoint_decode(
     })
 }
 
-fn effect_encode(effect: &MergeEffectRecord) -> Result<Vec<u8>, StorageError> {
-    let intent = effect
-        .intent
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-    Ok(Record::default()
+fn effect_encode(effect: &MergeEffectRecord) -> Vec<u8> {
+    let intent = effect.intent.as_ref().map(value::Value::encode);
+    Record::default()
         .opt_text(effect.actor_id.as_deref())
         .text(effect.kind.as_wire())
         .text(&effect.hash)
-        .opt_text(intent.as_deref())
+        .opt_bytes(intent.as_deref())
         .text(effect.status.as_wire())
         .opt_text(effect.append_cursor.as_deref())
         .bytes(&effect.payload)
-        .into_bytes())
+        .into_bytes()
 }
 
 fn effect_decode(
@@ -150,14 +145,8 @@ fn effect_decode(
     let kind = kind(&mut values)?;
     let hash = values.text()?;
     let intent = values
-        .opt_text()?
-        .map(|intent| {
-            serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
-                expected: "merge effect intent JSON",
-                index: 0,
-                got: error.to_string(),
-            })
-        })
+        .opt_bytes()?
+        .map(|intent| value::Value::decode(intent).map_err(|_| invalid("merge effect intent")))
         .transpose()?;
     let status = MergeEffectStatus::decode(values.text_ref()?)
         .ok_or_else(|| invalid("merge effect status"))?;
@@ -488,7 +477,7 @@ impl Keys<'_> {
         let key = self
             .effect_key(place, effect.created_time, &effect.effect_id)
             .into_bytes();
-        self.write(key, effect_encode(effect)?);
+        self.write(key, effect_encode(effect));
         self.effect_index(place, effect, true);
         Ok(())
     }
@@ -520,7 +509,7 @@ impl Keys<'_> {
         let key = self
             .effect_key(place, effect.created_time, effect_id)
             .into_bytes();
-        self.write(key, effect_encode(&effect)?);
+        self.write(key, effect_encode(&effect));
         if !both {
             self.effect_index(place, &effect, true);
         }

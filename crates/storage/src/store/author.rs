@@ -1,6 +1,6 @@
 use super::{
-    hex, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent_json,
-    merge_wire_op, parse_json_row, read_json_path, EmbeddedStore, FieldAt, FxHashMap, FxHashSet,
+    hex, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent,
+    merge_update_intent, merge_wire_op, EmbeddedStore, FieldAt, FxHashMap, FxHashSet,
     InitialMergeValue, MergeAuthorField, MergeField, MergeWriterReservation, StorageError, Txn,
     WriteBatch,
 };
@@ -50,7 +50,7 @@ impl Txn<'_> {
     pub(super) fn pre_capture_merge_seeds(
         &self,
         batch: &WriteBatch,
-    ) -> Result<FxHashMap<(String, String, String), serde_json::Value>, StorageError> {
+    ) -> Result<FxHashMap<(String, String, String), value::Value>, StorageError> {
         let mut seeds = FxHashMap::default();
         for op in &batch.merge_ops {
             let key = (
@@ -86,7 +86,7 @@ impl Txn<'_> {
                 .iter()
                 .find(|write| write.table == op.row.table && write.id == op.row.document_id)
             {
-                if let Some(value) = crate::data::Data::json_path(&write.data, &op.field)? {
+                if let Some(value) = crate::data::Data::value_at(&write.data, &op.field)? {
                     seeds.insert(key, value);
                 }
             }
@@ -109,7 +109,7 @@ impl Txn<'_> {
                 if rows.seeded(&write.table, &write.id, &field.field) {
                     continue;
                 }
-                let Some(value) = crate::data::Data::json_path(&write.data, &field.field)? else {
+                let Some(value) = crate::data::Data::value_at(&write.data, &field.field)? else {
                     continue;
                 };
                 let plan = batch
@@ -151,7 +151,7 @@ impl Txn<'_> {
                 ordinal,
                 &FieldAt::new(&value.table, &value.row_id, &value.field),
                 &intent,
-            )?;
+            );
             let effect = self
                 .merge_repository_intent_apply(
                     &crate::types::MergeRepositoryIntent {
@@ -179,12 +179,11 @@ impl Txn<'_> {
         table: &str,
         id: &str,
         field: &str,
-    ) -> Result<Option<serde_json::Value>, StorageError> {
-        let Some(row_json) = self.doc_read(table, id)? else {
+    ) -> Result<Option<value::Value>, StorageError> {
+        let Some(row) = self.doc_read(table, id)? else {
             return Ok(None);
         };
-        let value = parse_json_row(&row_json)?;
-        Ok(read_json_path(&value, field).cloned())
+        crate::data::Data::value_at(&row, field)
     }
 
     pub(super) fn merge_kind(
@@ -232,7 +231,7 @@ impl Txn<'_> {
         &self,
         batch: &WriteBatch,
         commit_seq: i64,
-        seeds: &FxHashMap<(String, String, String), serde_json::Value>,
+        seeds: &FxHashMap<(String, String, String), value::Value>,
         ordinal_offset: usize,
     ) -> Result<Vec<crate::types::MergeWireOp>, StorageError> {
         let mut out = Vec::with_capacity(batch.merge_ops.len());
@@ -271,7 +270,7 @@ impl Txn<'_> {
                         ordinal_offset + ordinal,
                         &at,
                         &intent,
-                    )?,
+                    ),
                     actor_id: hex(&reservation.actor),
                     table: table.clone(),
                     row_id: id.clone(),
@@ -397,9 +396,9 @@ impl Txn<'_> {
             // Once authored, a plan's group travels as the bytes it is: the deployment admits it
             // as it stands and never authors it again.
             self.merge_member_check(&request.at(), &payload)?;
-            serde_json::json!({ "op": "merge", "updateHash": hash })
+            merge_update_intent(&hash)
         } else {
-            merge_repository_intent_json(&request.intent)?
+            merge_repository_intent(&request.intent)
         };
         let effect = crate::types::MergeEffectRecord {
             effect_id: request.effect_id.clone(),

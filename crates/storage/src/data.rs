@@ -83,15 +83,12 @@ impl Data {
         Some(current)
     }
 
-    /// The Convex JSON at a dotted `path` of a written document, as a merge seed reads it.
-    pub(crate) fn json_path(
-        data: &Value,
-        path: &str,
-    ) -> Result<Option<serde_json::Value>, StorageError> {
+    /// The value at a dotted `path` of a written document, as a merge seed reads it.
+    pub(crate) fn value_at(data: &Value, path: &str) -> Result<Option<Value>, StorageError> {
         let Value::Object(fields) = data else {
             return Err(not_object());
         };
-        Ok(Self::path(fields, path).map(crate::json::encode))
+        Ok(Self::path(fields, path).cloned())
     }
 
     /// Removes the value at a dotted `path` of `fields`.

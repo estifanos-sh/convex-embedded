@@ -192,7 +192,7 @@ impl TryFrom<MergeOp> for storage::MergeOp {
         Ok(Self {
             row: row(table, id),
             field,
-            seed: Some(json(&seed, "merge seed JSON")?),
+            seed: Some(seed),
             operation: storage::MergeOperation::Plan {
                 plan,
                 group: Some(group),

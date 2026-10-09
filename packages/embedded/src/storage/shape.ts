@@ -220,7 +220,7 @@ export function encodeColumns(cols: ColValues, pending?: () => void): Call.Colum
 
 export function encodeOp(op: MergeOp): Call.MergeOp {
   const { table, id, field, plan, group } = op;
-  return { table, id, field, seed: RuntimeValue.encode(op.seed), plan, group };
+  return { table, id, field, seed: RuntimeValue.check(op.seed), plan, group };
 }
 
 /** The batch as the artifact commits it, and whether any of it awaits the commit timestamp. */

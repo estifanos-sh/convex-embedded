@@ -392,7 +392,7 @@ pub fn push(json: &str) -> Result<crate::types::QueuedPush, StorageError> {
                 .ok_or_else(|| unspelled("kind"))?,
             payload,
             hash: text(&effect, "hash")?,
-            intent: effect.get("intent").cloned(),
+            intent: convex(effect.get("intent"))?,
             status: crate::types::MergeEffectStatus::Pending,
             append_cursor: None,
             created_time: 0,
@@ -485,7 +485,7 @@ pub fn intent_write(
             },
         );
     let request = MergeRepositoryIntent {
-        effect_id: super::codec::merge_effect_id_for_intent(now_ms, 0, at, &intent)?,
+        effect_id: super::codec::merge_effect_id_for_intent(now_ms, 0, at, &intent),
         actor_id: super::hex(&replica_id),
         table: at.table.to_owned(),
         row_id: at.row_id.to_owned(),

@@ -1,4 +1,3 @@
-use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
 use super::doc::{MergeFieldKind, MergeOperation, RowChange};
@@ -7,7 +6,7 @@ use crate::StorageError;
 
 /// One immutable merge effect. Its payload is opaque Doc causal bytes; no materialized value,
 /// sequence-derived base, or projection hash crosses this boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MergeWireOp {
     pub effect_id: String,
     pub actor_id: String,
@@ -17,7 +16,7 @@ pub struct MergeWireOp {
     pub kind: MergeFieldKind,
     pub payload: Vec<u8>,
     pub hash: String,
-    pub intent: JsonValue,
+    pub intent: value::Value,
 }
 
 /// A queued push, and the record of each merge effect it references, in its order.
@@ -29,7 +28,7 @@ pub struct QueuedPush {
 
 /// Immutable local causal-log entry. Its `payload` is owned only by the effect repository; field
 /// manifests, origins, and queued envelopes retain this entry's identity and metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MergeEffectRecord {
     pub effect_id: String,
     /// Present only for effects originated locally. Remote applied effects are opaque causal
@@ -42,7 +41,7 @@ pub struct MergeEffectRecord {
     pub payload: Vec<u8>,
     pub hash: String,
     /// Local outbound metadata. It is not invented for an effect pulled from the server.
-    pub intent: Option<JsonValue>,
+    pub intent: Option<value::Value>,
     pub status: MergeEffectStatus,
     pub append_cursor: Option<String>,
     pub created_time: i64,
@@ -139,7 +138,7 @@ impl MergeRepositoryIntent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MergeRepositoryIntentKind {
     Initializer {
-        value: JsonValue,
+        value: value::Value,
         /// A document's seed: the plan the one shape-aware writer authors over the empty
         /// document. A value of any other kind seeds from itself.
         plan: Option<Vec<u8>>,
@@ -147,7 +146,7 @@ pub enum MergeRepositoryIntentKind {
     Operation(MergeOperation),
     SeededOperation {
         operation: MergeOperation,
-        seed: JsonValue,
+        seed: value::Value,
     },
 }
 

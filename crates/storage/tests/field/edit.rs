@@ -140,7 +140,10 @@ fn a_committed_plan_is_the_group_the_fields_author_drafts_under_its_writer() {
     assert_eq!(wire.payload, drafted.update);
     let hash = merge::bytes::hex(&Sha256::digest(&wire.payload));
     assert_eq!(wire.hash, hash);
-    assert_eq!(wire.intent, json!({"op": "merge", "updateHash": hash}));
+    assert_eq!(
+        storage::json::encode(&wire.intent),
+        json!({"op": "merge", "updateHash": hash})
+    );
     let (actor, counter) = group(&wire.payload);
     assert_eq!(actor, wire.actor_id);
     assert_eq!(counter, 0);

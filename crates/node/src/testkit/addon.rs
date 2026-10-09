@@ -456,7 +456,7 @@ impl Store {
                     "kind": effect.kind.as_wire(),
                     "payload": merge::bytes::hex(&effect.payload),
                     "hash": effect.hash,
-                    "intentJson": effect.intent.map(|intent| intent.to_string()),
+                    "intentJson": effect.intent.map(|intent| storage::json::text(&intent)),
                 }));
             }
         }

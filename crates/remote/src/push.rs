@@ -410,7 +410,7 @@ impl MergeEffect {
             kind: effect.kind,
             payload: effect.payload,
             hash: effect.hash,
-            intent: crate::sync::decode(intent)?,
+            intent,
         })
     }
 }

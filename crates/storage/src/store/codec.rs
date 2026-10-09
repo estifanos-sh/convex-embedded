@@ -286,16 +286,13 @@ pub(crate) fn merge_effect_id_for_intent(
     ordinal: usize,
     at: &FieldAt<'_>,
     intent: &crate::types::MergeRepositoryIntentKind,
-) -> Result<String, StorageError> {
-    let encoded = serde_json::to_vec(&merge_repository_intent_json(intent)?).map_err(|error| {
-        StorageError::Unsatisfiable(format!("merge effect intent JSON encode failed: {error}"))
-    })?;
-    Ok(merge_effect_id(
+) -> String {
+    merge_effect_id(
         commit_seq,
         ordinal,
         at,
-        &hex(&Sha256::digest(encoded)),
-    ))
+        &hex(&Sha256::digest(merge_repository_intent(intent).encode())),
+    )
 }
 
 pub(super) fn merge_hydrated_field_key(
@@ -309,38 +306,44 @@ pub(super) fn merge_hydrated_field_key(
     }
 }
 
-pub(super) fn merge_repository_intent_json(
+/// What an effect records of the intent that authored it, as the push carries it.
+pub(super) fn merge_repository_intent(
     intent: &crate::types::MergeRepositoryIntentKind,
-) -> Result<serde_json::Value, StorageError> {
+) -> value::Value {
+    let text = |text: &str| value::Value::String(text.to_owned());
+    let mut fields = crate::data::Fields::new();
     match intent {
         crate::types::MergeRepositoryIntentKind::Initializer { value, .. } => {
-            Ok(serde_json::json!({ "op": "initialize", "value": value }))
+            fields.insert("op".to_owned(), text("initialize"));
+            fields.insert("value".to_owned(), value.clone());
         }
-        crate::types::MergeRepositoryIntentKind::Operation(operation) => {
-            merge_intent_json(operation, None)
+        crate::types::MergeRepositoryIntentKind::Operation(MergeOperation::Plan {
+            plan, ..
+        }) => {
+            fields.insert("op".to_owned(), text("plan"));
+            fields.insert("plan".to_owned(), value::Value::Bytes(plan.clone()));
         }
-        crate::types::MergeRepositoryIntentKind::SeededOperation { operation, seed } => {
-            merge_intent_json(operation, Some(seed))
+        crate::types::MergeRepositoryIntentKind::SeededOperation {
+            operation: MergeOperation::Plan { plan, .. },
+            seed,
+        } => {
+            fields.insert("op".to_owned(), text("plan"));
+            fields.insert("plan".to_owned(), value::Value::Bytes(plan.clone()));
+            fields.insert("seed".to_owned(), seed.clone());
         }
     }
+    value::Value::Object(fields)
 }
 
-fn merge_intent_json(
-    operation: &MergeOperation,
-    seed: Option<&serde_json::Value>,
-) -> Result<serde_json::Value, StorageError> {
-    let mut intent = match operation {
-        MergeOperation::Plan { plan, .. } => serde_json::json!({ "op": "plan", "plan": hex(plan) }),
-    };
-    if let Some(seed) = seed {
-        intent
-            .as_object_mut()
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("merge intent must be an object".to_owned())
-            })?
-            .insert("seed".to_owned(), seed.clone());
-    }
-    Ok(intent)
+/// The intent an effect records once its group is authored: the update it carries, by hash.
+pub(super) fn merge_update_intent(hash: &str) -> value::Value {
+    value::Value::Object(crate::data::Fields::from([
+        ("op".to_owned(), value::Value::String("merge".to_owned())),
+        (
+            "updateHash".to_owned(),
+            value::Value::String(hash.to_owned()),
+        ),
+    ]))
 }
 
 pub(super) fn json_decode(got: &str) -> StorageError {

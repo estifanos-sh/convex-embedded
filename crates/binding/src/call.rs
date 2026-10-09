@@ -556,7 +556,7 @@ pub struct MergeOp {
     pub table: String,
     pub id: String,
     pub field: String,
-    pub seed: String,
+    pub seed: Value,
     pub plan: Vec<u8>,
     pub group: Vec<u8>,
 }
@@ -566,7 +566,7 @@ impl MergeOp {
         out.str(&self.table);
         out.str(&self.id);
         out.str(&self.field);
-        out.str(&self.seed);
+        Value::write(&self.seed, out);
         out.bytes(&self.plan);
         out.bytes(&self.group);
     }
@@ -576,7 +576,7 @@ impl MergeOp {
             table: input.str()?,
             id: input.str()?,
             field: input.str()?,
-            seed: input.str()?,
+            seed: Value::read(input)?,
             plan: input.bytes()?,
             group: input.bytes()?,
         })
@@ -588,7 +588,7 @@ impl MergeOp {
             table: tc.draw(gs::text().max_size(12)),
             id: tc.draw(gs::text().max_size(12)),
             field: tc.draw(gs::text().max_size(12)),
-            seed: tc.draw(gs::text().max_size(12)),
+            seed: Value::draw(tc, 2),
             plan: tc.draw(gs::binary().max_size(12)),
             group: tc.draw(gs::binary().max_size(12)),
         }

@@ -419,7 +419,7 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
             &pending.hash,
         ))
         .unwrap();
-        envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
+        envelope["merge"][0]["intent"] = storage::json::encode(pending.intent.as_ref().unwrap());
         envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
         storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
 
@@ -623,7 +623,7 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
             &pending.hash,
         ))
         .unwrap();
-        envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
+        envelope["merge"][0]["intent"] = storage::json::encode(pending.intent.as_ref().unwrap());
         envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
         storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
         store

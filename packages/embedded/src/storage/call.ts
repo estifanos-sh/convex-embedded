@@ -77,7 +77,7 @@ export interface MergeOp {
   table: string;
   id: string;
   field: string;
-  seed: string;
+  seed: ConvexValue;
   plan: Uint8Array;
   group: Uint8Array;
 }
@@ -839,7 +839,7 @@ function writeMergeOp(out: Writer, value: MergeOp): void {
   out.str(value.table);
   out.str(value.id);
   out.str(value.field);
-  out.str(value.seed);
+  out.value(value.seed);
   out.bytes(value.plan);
   out.bytes(value.group);
 }
@@ -847,7 +847,7 @@ function readMergeOp(input: Reader): MergeOp {
   const $table = input.str();
   const $id = input.str();
   const $field = input.str();
-  const $seed = input.str();
+  const $seed = input.value();
   const $plan = input.bytes();
   const $group = input.bytes();
   const result: MergeOp = {

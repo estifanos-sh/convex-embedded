@@ -470,9 +470,12 @@ impl Txn<'_> {
         self.documents(&table, |documents| documents.has(id))
     }
 
-    /// The document as Convex JSON text, for what keeps documents as JSON: revisions, merge seeds
-    /// and the sync edge.
-    pub(super) fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
+    /// The document with its merge fields rendered, its id and creation time among its fields.
+    pub(super) fn doc_read(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
         let table = self.store().runtime(table)?;
         let Some(doc) = self.documents(&table, |documents| documents.read(id))? else {
             return Ok(None);
@@ -491,7 +494,7 @@ impl Txn<'_> {
             "_creationTime".to_owned(),
             value::Value::Float64(doc.creation_time),
         );
-        Ok(Some(crate::json::text(&value::Value::Object(fields))))
+        Ok(Some(value::Value::Object(fields)))
     }
 
     /// The document as the row its table stores, materialising only the merge `fields` the

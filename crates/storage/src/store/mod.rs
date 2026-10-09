@@ -138,7 +138,7 @@ struct InitialMergeValue {
     row_id: String,
     field: String,
     kind: crate::types::MergeFieldKind,
-    value: serde_json::Value,
+    value: value::Value,
     plan: Option<Vec<u8>>,
 }
 
@@ -252,14 +252,6 @@ fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<Str
     })
 }
 
-fn read_json_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
-    let mut current = value;
-    for segment in path.split('.') {
-        current = current.as_object()?.get(segment)?;
-    }
-    Some(current)
-}
-
 fn remove_json_path(object: &mut serde_json::Map<String, serde_json::Value>, path: &str) {
     let mut segments = path.split('.').peekable();
     let Some(first) = segments.next() else {
@@ -279,23 +271,16 @@ fn remove_json_path(object: &mut serde_json::Map<String, serde_json::Value>, pat
     current.remove(first);
 }
 
-fn parse_json_row(row: &str) -> Result<serde_json::Value, StorageError> {
-    serde_json::from_str(row).map_err(|error| StorageError::Decode {
-        expected: "json row",
-        index: 0,
-        got: error.to_string(),
-    })
-}
-
 pub(crate) mod codec;
 pub(super) mod lineage;
 mod migration;
 
 use codec::{
     decode_base64_field, json_decode, json_i64, json_str, merge_effect_id_for_intent,
-    merge_hydrated_field_key, merge_repository_intent_json, merge_wire_op, origin_cursor_json,
-    origin_disposition_decode, origin_hash, origin_key, origin_payload_references,
-    origin_record_check, push_decode, push_encode, resolve_pending_commit_ts,
+    merge_hydrated_field_key, merge_repository_intent, merge_update_intent, merge_wire_op,
+    origin_cursor_json, origin_disposition_decode, origin_hash, origin_key,
+    origin_payload_references, origin_record_check, push_decode, push_encode,
+    resolve_pending_commit_ts,
 };
 use writer_state::MergeWriterState;
 
