@@ -25,7 +25,7 @@ import type {
   StoredDoc,
   TableDef,
 } from "../storage/types";
-import { fileMetadata } from "../storage/file";
+import { fileMetadata, sha256Base64 } from "../storage/file";
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue } from "../schema/field";
@@ -371,8 +371,13 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const local = owner(id) === undefined ? await mapped(this.store, "_storage", id) : id;
     const metadata = await this.store.file.read(local ?? id);
     if (!metadata) return null;
-    const { storageId: _id, ...file } = fileMetadata(metadata);
-    return typed<DM, T>({ _id, _creationTime: metadata.createdTime, ...file });
+    const { storageId: _id, sha256, ...file } = fileMetadata(metadata);
+    return typed<DM, T>({
+      _id,
+      _creationTime: metadata.createdTime,
+      sha256: sha256Base64(sha256),
+      ...file,
+    });
   }
 }
 

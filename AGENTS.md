@@ -1016,8 +1016,11 @@ fans to it. The fan and the inbox keep only the pages a device holds without wat
 
 Convex's file storage works on a device as on the deployment, offline included: `generateUploadUrl`
 and an upload to it, `ctx.storage.store`, `get`, `getUrl`, `delete`, `getMetadata`, and
-`ctx.db.system.get("_storage", id)` with Convex's `{ _id, _creationTime, sha256, size, contentType }`
-(a base64 digest). `getUrl` answers `null` only for a file that does not exist; while the device
+`ctx.db.system.get("_storage", id)` with Convex's `{ _id, _creationTime, sha256, size, contentType }`.
+The digest is encoded as the deployment encodes it, whatever its documentation says: base64 in a
+`_storage` document (convex-backend `file_storage/virtual_table.rs`, for convex 1.9.0 on), lowercase
+hex from `getMetadata` (`storage_get_metadata`), and base64 in `store(blob, { sha256 })`, which
+Convex reads as a `Digest: sha-256=` header (`common/src/sha256.rs`). `getUrl` answers `null` only for a file that does not exist; while the device
 holds its bytes it answers a device-local URL (`blob:` where the platform has object URLs).
 
 | Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                 |
@@ -1026,7 +1029,7 @@ holds its bytes it answers a device-local URL (`blob:` where the platform has ob
 | One id    | A file keeps the id its device minted (`_storage\|…`) there for its whole life, as a row keeps its local id; its upload maps it to the deployment's id, and nothing rewrites a row that names it. Every file read on the device answers the local id and the hosted id it maps to alike, as `ctx.db.get` does for rows, and the deployment only ever sees its own ids.    |
 | Order     | A replay never runs ahead of the upload of a file it names: an envelope naming a file whose upload the device still holds waits for it, however many uploads are queued. One naming a file no upload will map settles `EMBEDDED_REJECTED` and is archived, as an unresolved row is.                                                                                       |
 | Delete    | `ctx.storage.delete` applies when its mutation commits, and reads answer `null` at once. A file deleted while its upload is held is still uploaded, so replays queued before the delete reach it and the delete's own replay removes it on the deployment; its bytes leave the device once the upload maps it. Deleting a row that names a file does nothing to the file. |
-| Integrity | An upload sends exactly the bytes the store recorded, checked by size and sha256 before it is sent; `store(blob, { sha256 })` refuses a blob whose base64 digest differs.                                                                                                                                                                                                 |
+| Integrity | An upload sends exactly the bytes the store recorded, checked by size and sha256 before it is sent; `store(blob, { sha256 })` refuses a blob whose digest differs.                                                                                                                                                                                                        |
 | Durable   | A transient upload failure releases the upload for a later turn; nothing is dropped.                                                                                                                                                                                                                                                                                      |
 
 ### Offline shell

@@ -1,22 +1,28 @@
 import { base64 } from "../lib/base64";
 import type { FileMetadata } from "./types";
 
-/** The stored digest as Convex's `_storage` rows carry it: the same bytes, base64 rather than hex. */
+/**
+ * The stored digest as Convex's `_storage` documents carry it, base64 rather than hex
+ * (convex-backend `crates/model/src/file_storage/virtual_table.rs`, `as_base64` from npm 1.9.0).
+ */
 export function sha256Base64(hex: string): string {
   return base64(Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16)));
 }
 
-/** A stored file as a function reads it: the four fields Convex's `FileMetadata` declares. */
+/**
+ * A stored file as `ctx.storage.getMetadata` reads it: the four fields Convex's `FileMetadata`
+ * declares, its digest hex as the stored one is (convex-backend `storage_get_metadata`).
+ */
 export function fileMetadata(metadata: FileMetadata): {
   storageId: string;
   sha256: string;
   size: number;
   contentType?: string;
 } {
-  const { storageId, size, contentType } = metadata;
+  const { storageId, sha256, size, contentType } = metadata;
   return {
     storageId,
-    sha256: sha256Base64(metadata.sha256),
+    sha256,
     size,
     ...(contentType === undefined ? {} : { contentType }),
   };
