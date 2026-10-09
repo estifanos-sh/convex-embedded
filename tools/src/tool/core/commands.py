@@ -53,14 +53,13 @@ class Commands:
             "land": "tool.commands.land:Land",
             "dev": "tool.commands.dev:Dev",
             "demo": "tool.commands.demo:Demo",
-            "release": "tool.commands.release:Release",
         },
     )
 
     def run(self, argv: list[str], screen: Screen | None = None) -> int:
         """Parse `argv`, run the command it names on `screen`, and return its exit status.
 
-        With no words at all on an interactive terminal it opens the TUI instead; a pipe, CI or
+        With no words at all on an interactive terminal it opens the TUI instead; a pipe or
         `NO_COLOR` keeps the command line.
         """
         if not argv and screen is None and self.interactive(Screen()):

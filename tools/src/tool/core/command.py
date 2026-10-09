@@ -22,7 +22,7 @@ class Command:
     panel: ClassVar[str]
     # `(command line, what it does)` pairs, shown at the foot of the command's help.
     examples: ClassVar[tuple[tuple[str, str], ...]] = ()
-    # Methods registered as subcommands (`tool release pack`) in place of `run`.
+    # Methods registered as subcommands (`tool dev deploy`) in place of `run`.
     verbs: ClassVar[tuple[str, ...]] = ()
     # Options that take every word after them up to the next option (`--only a b`), as
     # argparse's `nargs="+"` did; Typer repeats the option once per value.

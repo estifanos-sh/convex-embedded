@@ -9,15 +9,15 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 import typer
 
 from tool.commands.generate import Generate
-from tool.commands.setup import Browser, Setup
+from tool.commands.setup import Setup
 from tool.core.command import Command
 from tool.core.error import FailureError, RefusalError
 from tool.notes.changelog import Changelog
 from tool.notes.scope import Scope
+from tool.pnpm.manifest import Manifest
 from tool.pnpm.patch import Patch
 from tool.pnpm.settings import Settings
 from tool.pnpm.spec import Spec
-from tool.release.manifest import Manifest
 
 if TYPE_CHECKING:
     from tool.notes.locks import Locks
@@ -159,8 +159,7 @@ class Update(Command):
             self.repatch(key, path)
         self.shell.run("pnpm", *self.INSTALL)
         if Scope.PACKAGE in scopes and self.locked("playwright") != playwright:
-            browsers = [Browser.CHROMIUM, Browser.WEBKIT]
-            Setup(self.workspace, self.shell, self.output).run(browsers=browsers)
+            Setup(self.workspace, self.shell, self.output).browsers()
 
     def filters(self, scopes: frozenset[Scope]) -> tuple[str, ...]:
         """Return the `pnpm update` filter that keeps the refresh inside the chosen scopes."""

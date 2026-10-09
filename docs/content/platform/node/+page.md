@@ -31,9 +31,10 @@ Convex `url`. A Bun program built with `bun build --compile` also passes
 `native` from `@estifanos-sh/convex-embedded/bun/native`, so the binary embeds
 the addon.
 
-The package selects a native artifact for the current operating system and
-architecture. Prebuilt addons ship for macOS on Apple silicon, Linux x64 and arm64
-(glibc), and Windows x64. Set `CONVEX_EMBEDDED_NATIVE` to an absolute `.node` path to use a
+The package carries its native addons inside itself, under
+`dist/native/<target>`, and loads the one for the current operating system and
+architecture: macOS on Apple silicon (Intel Macs are not supported), Linux x64
+and arm64 (glibc), and Windows x64. There are no per-platform packages. Set `CONVEX_EMBEDDED_NATIVE` to an absolute `.node` path to use a
 source-built artifact. `CONVEX_EMBEDDED_NATIVE_TRACE=1` prints resolution
 diagnostics.
 

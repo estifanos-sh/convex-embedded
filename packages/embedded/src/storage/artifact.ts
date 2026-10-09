@@ -21,8 +21,6 @@ export interface ArtifactHost {
   trace(line: string): void;
 }
 
-const PACKAGE = "@estifanos-sh/convex-embedded-";
-
 /** A loaded native or WASM artifact: the module both compiled-in contracts vouch for. */
 export class Artifact {
   constructor(readonly module: ArtifactModule) {}
@@ -93,20 +91,13 @@ export class Artifact {
       host.trace(`Loaded native artifact: ${explicit}`);
       return loaded;
     }
-    if (host.platform === "darwin" && host.arch === "x64") {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        "Convex Embedded does not ship a prebuilt native artifact for Intel macOS (darwin-x64). Use an Apple Silicon Mac, or build a compatible .node artifact from source and set CONVEX_EMBEDDED_NATIVE to its absolute path.",
-      );
-    }
     const { platform, arch } = host;
     // glibc and musl share a platform and arch pair; the addon linked against the other libc
-    // fails to load, so a Linux host tries the gnu package and then the musl one.
+    // fails to load, so a Linux host tries the gnu addon and then the musl one.
     const targets =
       platform === "linux" ? [`linux-${arch}-gnu`, `linux-${arch}-musl`] : [`${platform}-${arch}`];
     const failures: string[] = [];
     for (const candidate of targets.flatMap((target) => [
-      `${PACKAGE}${target}/convex-embedded.node`,
       `./native/${target}/convex-embedded.node`,
       `../../dist/native/${target}/convex-embedded.node`,
     ])) {
@@ -124,7 +115,7 @@ export class Artifact {
       "EMBEDDED_RUNTIME",
       [
         "ConvexEmbeddedClient could not load the native storage artifact.",
-        `Reinstall so the optional dependency ${PACKAGE}${targets[0]} is present, set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`uv run tool build native\` in a checkout to build one.`,
+        `No addon this package carries loads for ${targets[0]}: set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`uv run tool build native\` in a checkout to build one.`,
         "Checked:",
         ...failures,
       ].join("\n"),

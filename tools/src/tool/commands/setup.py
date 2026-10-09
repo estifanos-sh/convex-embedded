@@ -1,5 +1,3 @@
-from enum import StrEnum
-import os
 import re
 import sys
 from typing import Annotated, ClassVar
@@ -14,22 +12,14 @@ from tool.core.workspace import Workspace
 from tool.mobile.preflight import Preflight
 
 
-class Browser(StrEnum):
-    CHROMIUM = "chromium"
-    WEBKIT = "webkit"
-
-
 class Setup(Command):
     name = "setup"
     summary = "Prepare a checkout: .env.local, browsers, deployment URL."
     panel = "Set up"
-    greedy = ("--browsers",)
     examples = (
         ("tool setup", "asks for the deployment URL"),
         ("tool setup --link", "provision a dev deployment"),
         ("tool setup --mobile", "also report the mobile toolchain"),
-        ("tool setup --browsers chromium webkit", "a CI runner's browsers"),
-        ("tool setup --rust", "a CI runner's pinned Rust toolchain"),
     )
     NEXT: ClassVar[tuple[tuple[str, str], ...]] = (
         ("uv run tool demo dev", "the browser demo"),
@@ -47,48 +37,12 @@ class Setup(Command):
             typer.Option(help="Provision a Convex dev deployment."),
         ] = False,
         yes: Annotated[bool, typer.Option("--yes", help="Never prompt.")] = False,
-        browsers: Annotated[
-            list[Browser] | None,
-            typer.Option(
-                metavar="BROWSER...",
-                help=(
-                    "Only install these Playwright browsers (chromium, webkit) with their system "
-                    "dependencies, as a CI runner needs, and prepare nothing else."
-                ),
-                show_default=False,
-            ),
-        ] = None,
-        rust: Annotated[
-            bool,
-            typer.Option(
-                "--rust",
-                help=(
-                    "Only install the Rust toolchain rust-toolchain.toml pins, with its components "
-                    "and targets, as a CI runner needs, and prepare nothing else."
-                ),
-            ),
-        ] = False,
     ) -> None:
-        if rust:
-            # With no toolchain named, rustup (1.28 on) installs the one rust-toolchain.toml pins.
-            self.shell.run("rustup", "toolchain", "install")
-            return
-        if browsers:
-            self.shell.run(
-                self.workspace.vp,
-                "exec",
-                "playwright",
-                "install",
-                "--with-deps",
-                *browsers,
-                cwd=self.workspace.package,
-            )
-            return
         self.env_file()
         self.browsers()
         if mobile:
             Preflight(self.workspace, self.shell).report()
-        interactive = sys.stdin.isatty() and not os.environ.get("CI") and not yes
+        interactive = sys.stdin.isatty() and not yes
         self.deployment(interactive=interactive, link=link)
         url = self.workspace.deployment_url()
         if not url:

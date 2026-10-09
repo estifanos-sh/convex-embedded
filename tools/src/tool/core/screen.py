@@ -2,7 +2,7 @@
 
 On a terminal (stderr a TTY, `NO_COLOR` unset, `TERM` not `dumb`) status is styled from the theme
 (`tool/theme/`) and running work animates in a region redrawn in place below the lines already
-printed. Anywhere else (a log, an agent, CI) every line is plain text written once, with the same
+printed. Anywhere else (a log, an agent) every line is plain text written once, with the same
 glyphs and words. `TOOL_VERBOSE` streams commands' own output to the terminal, which a redrawn
 region would tear, so it keeps the styles and drops the animation.
 """

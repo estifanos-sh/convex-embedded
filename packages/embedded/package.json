@@ -25,7 +25,6 @@
     "dist/*-*.mjs",
     "dist/browser-embedded.d.mts",
     "dist/browser-embedded.mjs",
-    "dist/artifact.json",
     "dist/browser.d.mts",
     "dist/browser.mjs",
     "dist/bun.d.mts",
@@ -60,6 +59,7 @@
     "dist/local.mjs",
     "dist/node.d.mts",
     "dist/node.mjs",
+    "dist/native/*/convex-embedded.node",
     "dist/metro.cjs",
     "dist/metro.d.cts",
     "dist/metro.d.mts",
@@ -197,9 +197,6 @@
       "import": "./dist/vite.mjs"
     },
     "./package.json": "./package.json"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "scripts": {
     "prepack": "uv run tool build all"

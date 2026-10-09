@@ -1,4 +1,4 @@
-"""Install the pinned toolchain a mobile build needs on a bare machine (an EAS or CI builder)."""
+"""Install the pinned toolchain a mobile build needs on a bare machine (an EAS builder)."""
 
 import hashlib
 import os
@@ -23,7 +23,6 @@ RUSTUP_VERSION = "1.28.2"
 RUSTUP_INSTALLERS = MappingProxyType(
     {
         "aarch64-apple-darwin": "20ef5516c31b1ac2290084199ba77dbbcaa1406c45c1d978ca68558ef5964ef5",
-        "x86_64-apple-darwin": "9c331076f62b4d0edeae63d9d1c9442d5fe39b37b05025ec8d41c5ed35486496",
         "x86_64-unknown-linux-gnu": (
             "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c"
         ),
@@ -110,12 +109,11 @@ class Toolchain:
             return
         host = {
             ("darwin", "arm64"): "aarch64-apple-darwin",
-            ("darwin", "x86_64"): "x86_64-apple-darwin",
             ("linux", "x86_64"): "x86_64-unknown-linux-gnu",
         }.get((sys.platform, platform.machine()))
         if host is None:
             action = f"bootstrap rustup {RUSTUP_VERSION} on {sys.platform} {platform.machine()}"
-            reason = "it supports only macOS arm64, macOS x64 and Linux x64"
+            reason = "it supports only macOS arm64 and Linux x64"
             raise RefusalError(action=action, reason=reason)
         url = f"https://static.rust-lang.org/rustup/archive/{RUSTUP_VERSION}/{host}/rustup-init"
         self.shell.output.result(f"+ curl {url}")
