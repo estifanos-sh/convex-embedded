@@ -35,7 +35,7 @@ export class Rows {
           pageSize: PAGE,
           table,
         });
-        return { cursor: page.cursor, rows: page.docs.map((doc) => Value.object(doc)) };
+        return { cursor: page.cursor, rows: page.docs };
       }
       const page = await this.system(table, cursor);
       return { cursor: page.cursor, rows: page.rows.map((row) => Value.object(row)) };

@@ -18,6 +18,8 @@ export interface Frame {
 export interface Tab extends Frame {
   readonly id: string;
   readonly label: string;
+  /** Whether the tab is the one shown; a hidden tab keeps its state and renders nothing. */
+  show(active: boolean): void;
 }
 
 /** The embedded devtools application inside the TanStack panel: a tab strip over one client. */
@@ -63,7 +65,7 @@ export class App implements Frame {
     this.host = undefined;
   }
 
-  /** A tab renders on first selection and stays mounted, hidden, once opened. */
+  /** A tab opens on first selection and stays mounted, hidden, once opened. */
   select(id: string): void {
     localStorage.setItem(ACTIVE_KEY, id);
     for (const { tab, button, section } of this.slots) {
@@ -71,9 +73,11 @@ export class App implements Frame {
       button.dataset.active = String(active);
       section.dataset.active = String(active);
       section.ariaHidden = String(!active);
-      if (!active || this.opened.has(tab)) continue;
-      this.opened.add(tab);
-      tab.open(section);
+      if (active && !this.opened.has(tab)) {
+        this.opened.add(tab);
+        tab.open(section);
+      }
+      if (this.opened.has(tab)) tab.show(active);
     }
   }
 }

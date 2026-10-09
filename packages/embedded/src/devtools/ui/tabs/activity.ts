@@ -15,6 +15,7 @@ export class ActivityTab implements Tab {
   private filter = "";
   private kind = "all";
   private selected: string | null = null;
+  private active = false;
   private stop: (() => void) | undefined;
   private readonly main = el("main", { className: "ce-admin-main" });
   private readonly detail = el("aside", { className: "ce-admin-detail" });
@@ -52,7 +53,6 @@ export class ActivityTab implements Tab {
       ),
     );
     this.stop = this.spans.signal.subscribe(() => this.render());
-    this.render();
   }
 
   close(): void {
@@ -60,7 +60,13 @@ export class ActivityTab implements Tab {
     this.stop = undefined;
   }
 
+  show(active: boolean): void {
+    this.active = active;
+    if (active) this.render();
+  }
+
   private render(): void {
+    if (!this.active) return;
     const spans = this.spans.signal.get();
     const retained = new Set(spans.map((span) => span.id));
     const roots = spans

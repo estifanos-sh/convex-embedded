@@ -47,6 +47,7 @@ export class ReplicationTab implements Tab {
   readonly label = "Replication";
   private filter = "all";
   private selected: string | null = null;
+  private active = false;
   private stops: Array<() => void> = [];
   private readonly toolbar = el("div", { className: "ce-toolbar" });
   private readonly summary = el("div", {});
@@ -75,7 +76,6 @@ export class ReplicationTab implements Tab {
       this.spans.signal.subscribe(() => this.render()),
       this.client.connection.subscribe(() => this.render()),
     ];
-    this.render();
   }
 
   close(): void {
@@ -83,7 +83,13 @@ export class ReplicationTab implements Tab {
     this.stops = [];
   }
 
+  show(active: boolean): void {
+    this.active = active;
+    if (active) this.render();
+  }
+
   private render(): void {
+    if (!this.active) return;
     const all = this.spans.signal
       .get()
       .filter((span) => span.name.startsWith("remote.") && span.end !== undefined)

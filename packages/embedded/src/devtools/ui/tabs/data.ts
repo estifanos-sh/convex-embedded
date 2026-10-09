@@ -31,6 +31,7 @@ export class DataTab implements Tab {
   private loaded: Loaded | undefined;
   private selected: string | null = null;
   private editing = false;
+  private active = false;
   private editError = "";
   private editor: JsonEditor | undefined;
   private generation = 0;
@@ -71,6 +72,12 @@ export class DataTab implements Tab {
     this.stops = [];
   }
 
+  /** A table whose rows a commit changed while the tab was hidden is read again when it shows. */
+  show(active: boolean): void {
+    this.active = active;
+    if (active && this.loaded?.stale) this.refresh();
+  }
+
   /** The runtime's tables are read once it is ready; a failed open shows its error and the reset. */
   private connected(state: EmbeddedConnectionState): void {
     if (state.local.status === "ready" && this.tables === undefined) {
@@ -97,6 +104,7 @@ export class DataTab implements Tab {
     if (span.name !== "store.commit" || span.end === undefined || loaded === undefined) return;
     if (!strings(span.attributes, "tables").includes(loaded.table)) return;
     loaded.stale = true;
+    if (!this.active) return;
     this.reload?.();
     this.reload = wait(100, () => this.refresh());
   }
