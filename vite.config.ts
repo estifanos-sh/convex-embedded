@@ -52,7 +52,6 @@ export default defineConfig({
             "packages/*/tests/**/*.ts",
             "demos/**/tests/**/*.ts",
             "tools/src/**/*.py",
-            "tools/tests/**/*.py",
             "crates/*/src/**/*.rs",
             "crates/*/tests/**/*.rs",
           ],

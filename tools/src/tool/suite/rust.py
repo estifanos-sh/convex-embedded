@@ -90,7 +90,6 @@ class Rust:
         """Return a nextest filter over the crates `paths` change and every crate using them."""
         root = self.workspace.root
         crates: set[str] = set()
-        # cargo-fuzz keeps `crates/fuzz` out of the workspace, so nextest cannot name it.
         members = set(re.findall(r'"crates/([^"]+)"', (root / "Cargo.toml").read_text()))
         for path in paths:
             if (match := re.match(r"^crates/([^/]+)/", path)) and match.group(1) in members:

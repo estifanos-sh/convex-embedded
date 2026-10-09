@@ -51,8 +51,8 @@ class Validate(Command):
         **dict.fromkeys(("fmt", "clippy"), RUST),
         **dict.fromkeys(("contract", "check", "shape", "py", "dead"), ()),
     }
-    # What a whole-tree step never reads: Rust tests, benches and fuzz targets reach no artifact.
-    UNREAD: ClassVar[re.Pattern[str]] = re.compile(r"crates/(fuzz/|[^/]+/(tests|benches)/)")
+    # What a whole-tree step never reads: Rust tests and benches reach no artifact.
+    UNREAD: ClassVar[re.Pattern[str]] = re.compile(r"crates/[^/]+/(tests|benches)/")
     # Whole-tree steps that read those too: the ast-grep rules, the test layout and the docs'
     # cited tests.
     WHOLE: ClassVar[frozenset[str]] = frozenset({"shape"})
@@ -60,7 +60,6 @@ class Validate(Command):
     # configuration) is formatting `vp check` owns.
     GATES: ClassVar[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = (
         (re.compile(r"tools/"), ("py", "shape", "dead")),
-        (re.compile(r"crates/fuzz/"), ("fmt",)),
         (re.compile(r"crates/[^/]+/(tests|benches)/"), ("fmt", "clippy", "shape")),
         (
             re.compile(r"crates/|Cargo\.(toml|lock)$|rust-toolchain|\.config/"),

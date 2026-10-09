@@ -24,7 +24,7 @@ class Adoption:
     CONFIGS: ClassVar[tuple[str, ...]] = ("pnpm-workspace.yaml", "Cargo.toml", "package.json")
     SKIP: ClassVar[tuple[str, ...]] = (
         "!**/_generated/**", "!**/generated.ts", "!*.snap", "!*.lock", "!**/CHANGELOG*",
-        "!**/*.patch", "!tools/tests/**",
+        "!**/*.patch",
     )  # fmt: skip
     MARKER: ClassVar[str] = (
         r"(?i)\b(todo|fixme|hack|xxx|workaround|work around|until|upstream|once .* (fix|land))\b"

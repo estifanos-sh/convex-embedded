@@ -9,7 +9,7 @@ dependencies = ["defusedxml>=0.7.1", "rich>=15.0.0", "textual>=8.2.8", "typer>=0
 tool = "tool.cli:main"
 
 [dependency-groups]
-dev = ["hypothesis", "pytest", "pytest-xdist", "ruff", "ty"]
+dev = ["ruff", "ty"]
 
 [build-system]
 requires = ["uv_build>=0.12,<0.13"]
@@ -49,8 +49,6 @@ ignore = [
 "src/tool/cli.py" = ["TID251"]
 # `Workspace` places every temporary directory in this lane's own space.
 "src/tool/core/workspace.py" = ["TID251"]
-# pytest's assertions are `assert`; the budget tests drive child processes from outside `tool`.
-"tests/**" = ["S101", "TID251", "S603"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -68,13 +66,8 @@ convention = "pep257"
 
 [tool.ruff.lint.flake8-type-checking]
 strict = true
-# Typer reads a command's parameters from the signature `Command.line` marks, at runtime, and
-# Hypothesis reads a property's and a composite strategy's.
-runtime-evaluated-decorators = [
-  "tool.core.command.Command.line",
-  "hypothesis.given",
-  "hypothesis.strategies.composite",
-]
+# Typer reads a command's parameters from the signature `Command.line` marks, at runtime.
+runtime-evaluated-decorators = ["tool.core.command.Command.line"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["tool"]
@@ -93,17 +86,6 @@ max-complexity = 10
 
 [tool.ruff.format]
 docstring-code-format = true
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-# Test files are named for their subject, like the Rust and TypeScript suites.
-python_files = ["*.py"]
-addopts = ["--import-mode=importlib"]
-# A passing test's throwaway repositories go with it, in its own worker, instead of all at once
-# when the next session starts; a failing test's stay for a look.
-tmp_path_retention_policy = "failed"
-# `contender.py` drives the holder processes the budget and dist tests contend with.
-pythonpath = ["tests"]
 
 [tool.ty.environment]
 python-version = "3.14"
