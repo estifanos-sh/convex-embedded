@@ -168,8 +168,9 @@ test("a page's window and interval hold exactly the rows it can show", async () 
     const { page, window } = held;
     for (let probe = 0; probe < 8; probe += 1) {
       const doc = event(`w${probe}`, tc.draw(gs.booleans()) ? value() : undefined, value());
-      expect(window.misses(doc)).toBe(!appears(page, doc));
-      const key = window.keyOf(doc);
+      const row = window.key(doc);
+      expect(window.misses(row)).toBe(!appears(page, doc));
+      const key = Window.text(row);
       const modelled = keyOf(page, doc);
       if (key === undefined || modelled === undefined) throw new Error("a stamped row has a key");
       if (page.point !== undefined) continue;

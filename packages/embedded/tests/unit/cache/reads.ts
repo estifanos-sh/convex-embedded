@@ -57,8 +57,6 @@ class Model {
     doc: new Map(),
     page: new Map(),
   };
-  readonly hits: Record<Kind, number> = { count: 0, doc: 0, page: 0 };
-  readonly misses: Record<Kind, number> = { count: 0, doc: 0, page: 0 };
 
   get bytes(): number {
     let total = 0;
@@ -82,11 +80,7 @@ class Model {
 
   read(kind: Kind, key: string): Held | undefined {
     const entry = this.held[kind].get(key);
-    if (entry === undefined) {
-      this.misses[kind] += 1;
-      return undefined;
-    }
-    this.hits[kind] += 1;
+    if (entry === undefined) return undefined;
     this.held[kind].delete(key);
     this.held[kind].set(key, entry);
     return entry;
@@ -175,9 +169,9 @@ function handed(answer: unknown, entry: Held): void {
 
 /**
  * Under any drawn reads, writes, races, changes and clears: a read answers exactly what the model
- * holds and counts as a hit or a miss; a write lands unless a change to its table or a clear came
- * between its slot and the write; a change drops what it reaches; and the cache's entries, bytes,
- * hits and misses are the model's after every step.
+ * holds; a write lands unless a change to its table or a clear came between its slot and the
+ * write; a change drops what it reaches; and the cache's entries and bytes are the model's after
+ * every step.
  */
 test("the read cache holds, answers and drops exactly what a model of it does", () => {
   hegel.test((tc) => {
@@ -308,8 +302,6 @@ test("the read cache holds, answers and drops exactly what a model of it does", 
         page: model.held.page.size,
       });
       expect(stats.bytes).toBe(model.bytes);
-      expect(stats.hits).toEqual(model.hits);
-      expect(stats.misses).toEqual(model.misses);
     }
   }, settings(300));
 });

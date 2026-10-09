@@ -4,7 +4,7 @@ import { Value } from "../runtime/value";
 import { remoteTickTables } from "../runtime/rev";
 import { Batch } from "./batch";
 import type { StorageBackend, StoreBinding } from "./binding";
-import { ReadCache, type ReadCacheStats } from "./cache";
+import { ReadCache } from "./cache";
 import type {
   CommitOptions,
   CommitResult,
@@ -169,10 +169,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
   close(): Promise<void> {
     this.readCache.clear();
     return this.binding.close();
-  }
-
-  readCacheStats(): ReadCacheStats {
-    return this.readCache.stats();
   }
 
   clearReadCacheForBench(): void {

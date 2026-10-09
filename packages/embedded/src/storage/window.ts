@@ -1,4 +1,5 @@
-import { extractColEntries } from "../runtime/doc";
+import { column } from "../runtime/doc";
+import { fieldValue } from "../schema/field";
 import { encodeColKey } from "./keys";
 import { pendingColumn } from "./types";
 import type { Bound, ColValue, StoredDoc, TableDef } from "./types";
@@ -36,17 +37,49 @@ function orderable(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-function outside(bound: Bound, value: Uint8Array): boolean {
-  if (bound.kind === "eq") return compare(value, encoded(bound.value)) !== 0;
+/** A bound with its edges in the store's byte collation. */
+type Encoded =
+  | { kind: "eq"; value: Uint8Array }
+  | {
+      kind: "range";
+      lower: Uint8Array | undefined;
+      lowerInclusive: boolean | undefined;
+      upper: Uint8Array | undefined;
+      upperInclusive: boolean | undefined;
+    };
+
+function encodeBound(bound: Bound): Encoded {
+  if (bound.kind === "eq") return { kind: "eq", value: encoded(bound.value) };
+  return {
+    kind: "range",
+    lower: bound.lower === undefined ? undefined : encoded(bound.lower),
+    lowerInclusive: bound.lowerInclusive,
+    upper: bound.upper === undefined ? undefined : encoded(bound.upper),
+    upperInclusive: bound.upperInclusive,
+  };
+}
+
+function outside(bound: Encoded, value: Uint8Array): boolean {
+  if (bound.kind === "eq") return compare(value, bound.value) !== 0;
   if (bound.lower !== undefined) {
-    const against = compare(value, encoded(bound.lower));
+    const against = compare(value, bound.lower);
     if (against < 0 || (against === 0 && bound.lowerInclusive === false)) return true;
   }
   if (bound.upper !== undefined) {
-    const against = compare(value, encoded(bound.upper));
+    const against = compare(value, bound.upper);
     if (against > 0 || (against === 0 && bound.upperInclusive === false)) return true;
   }
   return false;
+}
+
+/**
+ * A row's key in a window's columns: the encoded values of its leading columns up to the first it
+ * holds no value for, and whether that is every column. Windows filed together share their table
+ * and columns, so one row's key serves all of them.
+ */
+export interface RowKey {
+  readonly parts: readonly Uint8Array[];
+  readonly whole: boolean;
 }
 
 /**
@@ -55,25 +88,34 @@ function outside(bound: Bound, value: Uint8Array): boolean {
  */
 export class Window {
   /** The key of the page's last row, derived when a write first asks whether it can follow it. */
-  private lastKey: Uint8Array[] | undefined | null = null;
+  private lastKey: readonly Uint8Array[] | undefined | null = null;
   /**
    * The encoded value of a leading equality bound: a row whose first index column encodes to
    * anything else is outside the window, so pages are reached by it without testing each.
    */
   readonly point: string | undefined;
+  private readonly encoded: readonly Encoded[];
+  /** Each column's field path, `undefined` for the creation time and `null` for none. */
+  private readonly fields: readonly (string | null | undefined)[];
 
   private constructor(
-    readonly table: TableDef,
+    table: TableDef,
     readonly columns: readonly string[],
-    readonly bounds: readonly Bound[],
+    bounds: readonly Bound[],
     readonly order: "asc" | "desc",
     readonly closed: boolean,
     private readonly lastDoc: StoredDoc | undefined,
     /** The key the page resumed past, as far as the window's columns go, or none from the start. */
     private readonly start: Uint8Array[] | undefined,
   ) {
-    const [first] = bounds;
-    this.point = first?.kind === "eq" ? Window.text(encoded(first.value)) : undefined;
+    this.encoded = bounds.map(encodeBound);
+    const [first] = this.encoded;
+    this.point = first?.kind === "eq" ? Window.code(first.value) : undefined;
+    this.fields = columns.map((name) => {
+      if (name === CREATION_TIME_COLUMN) return undefined;
+      const def = table.columns.find((entry) => entry.name === name);
+      return def === undefined ? null : (def.field ?? def.name);
+    });
   }
 
   /** The window of a page read by `index` within `bounds`, or `undefined` when none can be proven. */
@@ -128,24 +170,24 @@ export class Window {
       : [...columns, CREATION_TIME_COLUMN];
   }
 
-  /** The encoded first column of `doc`, comparable with `point`; `undefined` when unknown. */
-  head(doc: StoredDoc): string | undefined {
-    const first = this.key(doc, 1)?.[0];
-    return first === undefined ? undefined : Window.text(first);
+  /** The encoded first column of a row's key, comparable with `point`; `undefined` when unknown. */
+  static head(key: RowKey): string | undefined {
+    const [first] = key.parts;
+    return first === undefined ? undefined : Window.code(first);
   }
 
   /** Encoded bytes as a string of one code unit each, ordered as the bytes are: never shown. */
-  private static text(bytes: Uint8Array): string {
+  private static code(bytes: Uint8Array): string {
     let text = "";
     for (const byte of bytes) text += String.fromCharCode(byte);
     return text;
   }
 
-  /** Whether `doc`, a row the page does not hold, provably cannot appear in it. */
-  misses(doc: StoredDoc): boolean {
-    const key = this.key(doc);
-    if (!key) return false;
-    for (const [index, bound] of this.bounds.entries()) {
+  /** Whether the row of `row`'s key, one the page does not hold, provably cannot appear in it. */
+  misses(row: RowKey): boolean {
+    if (!row.whole) return false;
+    const key = row.parts;
+    for (const [index, bound] of this.encoded.entries()) {
       const value = key[index];
       if (value !== undefined && outside(bound, value)) return true;
     }
@@ -167,7 +209,7 @@ export class Window {
    * up to its last row when it closed, narrowed to a leading range bound on a side it leaves open.
    */
   get interval(): Interval {
-    const [first] = this.bounds;
+    const [first] = this.encoded;
     const bound: Interval =
       first?.kind === "range"
         ? {
@@ -175,14 +217,14 @@ export class Window {
               first.lower === undefined
                 ? undefined
                 : {
-                    key: [Window.text(encoded(first.lower))],
+                    key: [Window.code(first.lower)],
                     side: first.lowerInclusive === false ? 1 : -1,
                   },
             upper:
               first.upper === undefined
                 ? undefined
                 : {
-                    key: [Window.text(encoded(first.upper))],
+                    key: [Window.code(first.upper)],
                     side: first.upperInclusive === false ? -1 : 1,
                   },
           }
@@ -190,47 +232,49 @@ export class Window {
     const last = this.closed ? this.last : undefined;
     // Ends at a resumed key take its ties in, and ends at the last row take that row in.
     const start = (side: -1 | 1): End | undefined =>
-      this.start === undefined ? undefined : { key: this.start.map(Window.text), side };
+      this.start === undefined ? undefined : { key: this.start.map(Window.code), side };
     const stop = (side: -1 | 1): End | undefined =>
-      last === undefined ? undefined : { key: last.map(Window.text), side };
+      last === undefined ? undefined : { key: last.map(Window.code), side };
     return this.order === "asc"
       ? { lower: start(-1) ?? bound.lower, upper: stop(1) ?? bound.upper }
       : { lower: stop(-1) ?? bound.lower, upper: start(1) ?? bound.upper };
   }
 
   /**
-   * `doc`'s key in the window's columns, comparable with its interval's ends: each value as the
-   * text of its encoded bytes, whose code units order as the bytes do.
+   * A row's whole key comparable with the interval's ends: each value as the text of its encoded
+   * bytes, whose code units order as the bytes do.
    */
-  keyOf(doc: StoredDoc): string[] | undefined {
-    return this.key(doc)?.map(Window.text);
+  static text(key: RowKey): string[] | undefined {
+    return key.whole ? key.parts.map(Window.code) : undefined;
   }
 
-  private get last(): Uint8Array[] | undefined {
+  private get last(): readonly Uint8Array[] | undefined {
     if (this.lastKey === null) {
-      this.lastKey = this.lastDoc === undefined ? undefined : this.key(this.lastDoc);
+      const key = this.lastDoc === undefined ? undefined : this.key(this.lastDoc);
+      this.lastKey = key?.whole === true ? key.parts : undefined;
     }
     return this.lastKey;
   }
 
-  private key(doc: StoredDoc, length = this.columns.length): Uint8Array[] | undefined {
-    let entries;
-    try {
-      entries = new Map(extractColEntries(this.table, doc));
-    } catch {
-      return undefined;
-    }
-    const key: Uint8Array[] = [];
-    for (const column of this.columns.slice(0, length)) {
-      if (column === CREATION_TIME_COLUMN) {
-        if (!orderable(doc._creationTime)) return undefined;
-        key.push(encoded(doc._creationTime));
+  /** `doc`'s key in the window's columns. */
+  key(doc: StoredDoc): RowKey {
+    const parts: Uint8Array[] = [];
+    for (const field of this.fields) {
+      if (field === null) return { parts, whole: false };
+      if (field === undefined) {
+        if (!orderable(doc._creationTime)) return { parts, whole: false };
+        parts.push(encoded(doc._creationTime));
         continue;
       }
-      const value = entries.get(column);
-      if (!entries.has(column) || pendingColumn(value)) return undefined;
-      key.push(encoded(value));
+      let value: ColValue;
+      try {
+        value = column(fieldValue(doc, field));
+      } catch {
+        return { parts, whole: false };
+      }
+      if (pendingColumn(value)) return { parts, whole: false };
+      parts.push(encoded(value));
     }
-    return key;
+    return { parts, whole: true };
   }
 }

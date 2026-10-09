@@ -2,17 +2,23 @@ import { Value, type Frozen } from "../runtime/value";
 import type { Change } from "../runtime/change";
 import { fieldValue } from "../schema/field";
 import { PageIndex } from "./pages";
-import type { ColValue, CountSpec, DocPage, ReadSpec, StoreSchema, StoredDoc } from "./types";
+import type {
+  ColValue,
+  CountSpec,
+  DocPage,
+  ReadSpec,
+  StoreSchema,
+  StoredDoc,
+  TableDef,
+} from "./types";
 import { Window } from "./window";
 
 type ReadCacheKind = "count" | "doc" | "page";
 
-/** What the cache holds and how reads fared against it: what a bench reports. */
+/** What the cache holds. */
 export interface ReadCacheStats {
   bytes: number;
   entries: Record<ReadCacheKind, number>;
-  hits: Record<ReadCacheKind, number>;
-  misses: Record<ReadCacheKind, number>;
 }
 
 const READ_CACHE_LIMIT_BYTES = 64 * 1024 * 1024;
@@ -32,7 +38,6 @@ interface CacheSlot {
   cleared: number;
   epoch: number;
   key: string;
-  kind: ReadCacheKind;
   table: string;
 }
 
@@ -109,30 +114,28 @@ export class ReadCache {
   private readonly doc = new CacheStore<StoredDoc | undefined>();
   private readonly pages = new PageIndex();
   private readonly page = new CacheStore<DocPage>(this.pages);
-  private readonly hits: Record<ReadCacheKind, number> = { count: 0, doc: 0, page: 0 };
-  private readonly misses: Record<ReadCacheKind, number> = { count: 0, doc: 0, page: 0 };
-  private schema: StoreSchema | undefined;
+  private tables = new Map<string, TableDef>();
   private cleared = 0;
   private readonly epochs = new Map<string, number>();
 
   adoptSchema(schema: StoreSchema): void {
     this.clear();
-    this.schema = schema;
+    this.tables = new Map(schema.tables.map((def) => [def.name, def]));
   }
 
   docSlot(table: string, id: string): CacheSlot {
-    return this.slot("doc", table, `${table}\0${id}`);
+    return this.slot(table, `${table}\0${id}`);
   }
 
   pageSlot(spec: ReadSpec): CacheSlot {
     let key = ReadCache.scan(spec) + (spec.order === "asc" ? "a" : "d");
     key += ReadCache.value(spec.pageSize) + ReadCache.value(spec.cursor);
     key += ReadCache.values(spec.resumeAfterKey) + ReadCache.values(spec.merge);
-    return this.slot("page", spec.table, key);
+    return this.slot(spec.table, key);
   }
 
   countSlot(spec: CountSpec): CacheSlot {
-    return this.slot("count", spec.table, ReadCache.scan(spec));
+    return this.slot(spec.table, ReadCache.scan(spec));
   }
 
   readDoc(slot: CacheSlot): CacheLookup<StoredDoc | undefined> {
@@ -174,13 +177,13 @@ export class ReadCache {
       const reached = new Set<string>();
       for (const [id, doc] of rows) this.pages.reach(table, id, doc, reached);
       for (const key of reached) this.delete(this.page, key);
-      const merge = this.schema?.tables.find((def) => def.name === table)?.mergeFields ?? [];
+      const merge = this.tables.get(table)?.mergeFields ?? [];
       for (const [id, doc] of rows) {
         // The doc slot holds the row with every merge field rendered. A writer stages only the
         // merge fields its function disclosed, so a written row missing one is read through.
         if (doc === undefined || merge.some(({ field }) => fieldValue(doc, field) === undefined))
           this.delete(this.doc, `${table}\0${id}`);
-        else this.writeDoc(this.docSlot(table, id), doc);
+        else this.put(this.doc, this.docSlot(table, id), doc);
       }
     }
   }
@@ -201,13 +204,11 @@ export class ReadCache {
         doc: this.doc.size,
         page: this.page.size,
       },
-      hits: { ...this.hits },
-      misses: { ...this.misses },
     };
   }
 
   private window(spec: ReadSpec, page: DocPage): Window | undefined {
-    const table = this.schema?.tables.find((def) => def.name === spec.table);
+    const table = this.tables.get(spec.table);
     if (!table) return undefined;
     return Window.decode(
       table,
@@ -261,8 +262,8 @@ export class ReadCache {
     return value === null ? "z" : "p";
   }
 
-  private slot(kind: ReadCacheKind, table: string, key: string): CacheSlot {
-    return { cleared: this.cleared, epoch: this.epoch(table), key, kind, table };
+  private slot(table: string, key: string): CacheSlot {
+    return { cleared: this.cleared, epoch: this.epoch(table), key, table };
   }
 
   private dropTable<T>(store: CacheStore<T>, table: string): void {
@@ -271,11 +272,7 @@ export class ReadCache {
 
   private get<T>(store: CacheStore<T>, slot: CacheSlot): CacheLookup<T> {
     const entry = store.read(slot.key);
-    if (!entry) {
-      this.misses[slot.kind] += 1;
-      return { found: false };
-    }
-    this.hits[slot.kind] += 1;
+    if (!entry) return { found: false };
     store.touch(slot.key, entry);
     return { found: true, value: entry.shareable ? entry.value : Value.clone(entry.value) };
   }
@@ -285,8 +282,20 @@ export class ReadCache {
     slot: CacheSlot,
     value: T,
     window?: Window,
-    frozen: Frozen = Value.freeze(value),
+    frozen?: Frozen,
   ): T {
+    const entry = this.put(store, slot, value, window, frozen);
+    return entry.shareable ? entry.value : Value.clone(entry.value);
+  }
+
+  /** Keeps `value` in `slot` unless a change or clear came between the slot and now. */
+  private put<T>(
+    store: CacheStore<T>,
+    slot: CacheSlot,
+    value: T,
+    window?: Window,
+    frozen: Frozen = Value.freeze(value),
+  ): CachedValue<T> {
     const entry: CachedValue<T> = {
       bytes: frozen.bytes,
       shareable: frozen.shareable,
@@ -300,7 +309,7 @@ export class ReadCache {
       this.bytes += entry.bytes;
       this.evict();
     }
-    return entry.shareable ? entry.value : Value.clone(entry.value);
+    return entry;
   }
 
   private delete<T>(store: CacheStore<T>, key: string): void {

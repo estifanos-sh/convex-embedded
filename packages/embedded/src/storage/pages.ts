@@ -134,18 +134,20 @@ export class PageIndex {
     if (doc === undefined) return;
     for (const key of this.open.get(table) ?? []) into.add(key);
     for (const group of this.ranges.get(table)?.values() ?? []) {
-      const key = group.window.keyOf(doc);
+      const row = group.window.key(doc);
+      const text = Window.text(row);
       const reached = new Set<string>();
-      if (key === undefined) for (const page of group.ids.keys()) reached.add(page);
-      else group.pages.stab(key, reached);
+      if (text === undefined) for (const page of group.ids.keys()) reached.add(page);
+      else group.pages.stab(text, reached);
       for (const page of reached)
-        if (this.entries.get(page)?.window?.misses(doc) !== true) into.add(page);
+        if (this.entries.get(page)?.window?.misses(row) !== true) into.add(page);
     }
     for (const group of this.points.get(table)?.values() ?? []) {
-      const head = group.window.head(doc);
+      const row = group.window.key(doc);
+      const head = Window.head(row);
       const reached = head === undefined ? [...group.pages.values()] : [group.pages.get(head)];
       for (const pages of reached) {
-        for (const [key, window] of pages ?? []) if (!window.misses(doc)) into.add(key);
+        for (const [key, window] of pages ?? []) if (!window.misses(row)) into.add(key);
       }
     }
   }
