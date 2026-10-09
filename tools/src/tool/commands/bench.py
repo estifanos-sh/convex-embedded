@@ -1,21 +1,17 @@
-from contextlib import nullcontext
 from enum import StrEnum
-from json import dumps, loads
+import os
 from pathlib import Path
+import re
 import shutil
 from typing import Annotated, ClassVar
 
 import typer
 
+from tool.bench.linear import Linear
+from tool.bench.profile import Profile
 from tool.commands.build import Build
-from tool.core.budget import Budget
 from tool.core.command import Command
-from tool.core.dist import Dist
-from tool.core.outcome import Outcome
-from tool.core.quiet import Quiet
-from tool.suite.linear import Linear
-from tool.suite.vitest import Vitest
-from tool.trace.profile import Profile
+from tool.core.error import FailureError
 
 
 class Subject(StrEnum):
@@ -41,21 +37,19 @@ class Bench(Command):
     panel = "Measure"
     greedy = ("--scales", "--subjects", "--browsers")
     examples = (
-        ("tool bench --smoke --browsers chromium", "a quick race, every subject"),
+        ("tool bench --scales 1000 --browsers chromium", "a quick race, every subject"),
         ("tool bench --subjects embedded indexeddb", "two subjects, both browsers"),
     )
     TRACE_TOP = 25
-    # What `--smoke` races: a scale and an operation count that finish in a minute or two.
-    SMOKE: ClassVar[tuple[int, int]] = (1_000, 20)
+    # Work that skews a wall-clock race when another lane runs it beside the bench.
+    HEAVY: ClassVar[re.Pattern[str]] = re.compile(
+        r"(^|/)(cargo|rustc|wasm-opt)( |$)|vitest|playwright",
+    )
 
     @Command.line
     def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
         self,
         *,
-        smoke: Annotated[
-            bool,
-            typer.Option("--smoke", help="A quick race: 1,000 issues, 20 operations."),
-        ] = False,
         scales: Annotated[
             list[int] | None,
             typer.Option(metavar="N...", min=1, help="Issue counts.", show_default="10000 100000"),
@@ -98,9 +92,6 @@ class Bench(Command):
     ) -> None:
         """Race the stores on Linear-shaped data in each browser, then show the reports."""
         prefix = (out or self.workspace.scratch / "bench/linear").resolve()
-        if smoke:
-            scales = scales or [self.SMOKE[0]]
-            operations = operations or self.SMOKE[1]
         flags = self.flags(
             EMBEDDED_LINEAR_SCALES=scales,
             EMBEDDED_LINEAR_OPERATIONS=operations,
@@ -110,33 +101,42 @@ class Bench(Command):
             EMBEDDED_LINEAR_TRACE=str(trace.resolve()) if trace else None,
         )
         names = [browser.value for browser in browsers or (Browser.CHROMIUM, Browser.WEBKIT)]
-        record = prefix.with_name(f"{prefix.name}.quiet.json")
-        record.unlink(missing_ok=True)
-        self.measure(flags, names, traced=trace is not None, record=None if smoke else record)
-        quiet = Quiet.decode(record.read_text()) if record.exists() else None
+        self.prepare(flags, traced=trace is not None)
+        before = self.others()
         for browser in names:
-            path = prefix.with_name(f"{prefix.name}.{browser}.json")
-            report = Linear.open(path)
-            if report is not None:
-                if quiet is not None:
-                    path.write_text(
-                        dumps({**loads(path.read_text()), "quiet": loads(quiet.encode())}),
-                    )
-                self.output.table(report.table())
-                self.output.result()
-        if smoke:
-            self.output.result("a smoke race: it held one slot, so its timings measure nothing")
-        else:
-            self.hush(quiet)
+            self.shell.run(
+                self.workspace.vp,
+                "test",
+                "run",
+                "--config",
+                "bench/vite.config.ts",
+                "--project",
+                f"linear-{browser}",
+                "--disableConsoleIntercept",
+                cwd=self.workspace.package,
+                env={**self.workspace.environment(), **flags},
+            )
+        others = tuple(dict.fromkeys((*before, *self.others())))
+        for browser in names:
+            report = Linear.open(prefix.with_name(f"{prefix.name}.{browser}.json"))
+            if report is None:
+                raise FailureError(what=f"the {browser} race", detail="it wrote no report")
+            self.output.table(report.table())
+            self.output.result()
+        if others:
+            self.output.warning(
+                "not quiet: other heavy work ran beside the race, so its timings are skewed: "
+                + "; ".join(others),
+            )
         if trace is not None:
             for path in sorted(trace.glob("*.json")):
                 self.output.result(Profile.open(path).render(self.TRACE_TOP))
 
     @staticmethod
     def flags(**values: object) -> dict[str, str]:
-        """Return the environment a suite reads its options from: the ones given.
+        """Return the environment the race reads its options from: the ones given.
 
-        A list is the comma-separated value the suite splits.
+        A list is the comma-separated value the race splits.
         """
         return {
             name: ",".join(str(item) for item in value) if isinstance(value, list) else str(value)
@@ -144,64 +144,44 @@ class Bench(Command):
             if value is not None
         }
 
-    def hush(self, quiet: Quiet | None) -> None:
-        """Say whether the machine was quiet while the bench measured."""
-        if quiet is None:
-            self.output.warning("the bench ran inside a budget lease; its quiet is not recorded")
-        elif quiet.quiet:
-            self.output.result(
-                f"quiet: every one of {quiet.tokens} jobserver tokens held throughout",
-            )
-        else:
-            self.output.warning(
-                f"not quiet: {quiet.start} then {quiet.end} of {quiet.tokens} jobserver tokens "
-                f"held; outside the budget: {'; '.join(quiet.others) or 'nothing seen'}",
-            )
+    def others(self) -> tuple[str, ...]:
+        """Return the heavy processes running now outside this process's own tree."""
+        listed = self.shell.read("ps", "-Ao", "pid=,ppid=,command=", check=False)
+        parents: dict[int, int] = {}
+        commands: dict[int, str] = {}
+        for line in listed.splitlines():
+            fields = line.split(None, 2)
+            if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():  # noqa: PLR2004
+                parents[int(fields[0])] = int(fields[1])
+                commands[int(fields[0])] = fields[2]
+        ours = {os.getpid()}
+        grown = True
+        while grown:
+            children = {pid for pid, parent in parents.items() if parent in ours} - ours
+            ours |= children
+            grown = bool(children)
+        return tuple(
+            f"{pid} {command[:160]}"
+            for pid, command in sorted(commands.items())
+            if pid not in ours and self.HEAVY.search(command)
+        )
 
-    def measure(
-        self,
-        flags: dict[str, str],
-        browsers: list[str],
-        *,
-        traced: bool,
-        record: Path | None = None,
-    ) -> None:
-        """Run the Linear-shaped storage bench in each browser over the packed WASM artifact.
+    def prepare(self, flags: dict[str, str], *, traced: bool) -> None:
+        """Build what the race loads: the package, its WASM artifact, and the engine's module.
 
-        A traced run builds the artifact with function names, so its profile can name them. A
-        measurement (`record` given) holds the whole machine budget, so other lanes' work waits
-        instead of skewing its wall-clock rows; a smoke race only shows the race runs, so it holds
-        the one slot each browser's lane takes.
+        A traced run builds the artifact with function names, so its profile can name them.
         """
         workspace = self.workspace
-        with Dist.open(workspace).write(self.shell, "vp pack") as writing:
-            writing.run(workspace.vp, "pack", cwd=workspace.package)
+        self.shell.run(workspace.vp, "pack", cwd=workspace.package)
         build = Build(workspace, self.shell, self.output)
         artifact = build.wasm(names=traced)
         if traced:
             # The names build lands outside `dist`, so a traced run would otherwise profile
             # whatever module `dist` last held, without its names.
-            with Dist.open(workspace).write(self.shell, "the names wasm"):
-                served = workspace.package / "dist/wasm"
-                served.mkdir(parents=True, exist_ok=True)
-                for name in ("index.wasm", "memory.json"):
-                    shutil.copyfile(artifact.parent / name, served / name)
+            served = workspace.package / "dist/wasm"
+            served.mkdir(parents=True, exist_ok=True)
+            for name in ("index.wasm", "memory.json"):
+                shutil.copyfile(artifact.parent / name, served / name)
         subjects = flags.get("EMBEDDED_LINEAR_SUBJECTS", Subject.LSM_ENGINE).split(",")
         if Subject.LSM_ENGINE in subjects:
             build.lsm()
-        outcome = Outcome()
-        with Dist.open(workspace).read(self.shell, "the Linear bench") as reading:
-            held = (
-                Budget.open(reading.env).exclusive(reading, "the Linear bench", record=record)
-                if record is not None
-                else nullcontext(reading)
-            )
-            with held as quiet:
-                vitest = Vitest(workspace, quiet)
-                for browser in browsers:
-                    lane = f"linear-{browser}"
-                    outcome += Vitest.evidenced(
-                        lane,
-                        vitest.run(lane, "--disableConsoleIntercept", env=flags),
-                    )
-        outcome.raise_problems()

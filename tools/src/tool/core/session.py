@@ -4,10 +4,9 @@ from typing import TYPE_CHECKING, Any
 
 import typer
 
-from tool.core.budget import COMMAND
 from tool.core.change import Change
 from tool.core.error import ToolError
-from tool.core.outcome import Outcome
+from tool.core.holder import COMMAND
 from tool.core.output import Output
 from tool.core.screen import Screen
 from tool.core.shell import Shell
@@ -47,9 +46,7 @@ class Session:
         if Screen.terminal(output.screen.err):
             output.header(self.label, workspace.root.name, Change.open(shell))
         try:
-            done = getattr(command(workspace, shell, output), verb)(**values)
-            if isinstance(done, Outcome):
-                done.raise_problems()
+            getattr(command(workspace, shell, output), verb)(**values)
         except ToolError as error:
             output.close()
             output.error(command.name, error)
@@ -59,5 +56,4 @@ class Session:
             output.close()
             raise typer.Exit(self.INTERRUPTED) from None
         output.close()
-        if command.verdict:
-            output.closing(self.label, ok=True, seconds=time.monotonic() - started)
+        output.closing(self.label, ok=True, seconds=time.monotonic() - started)

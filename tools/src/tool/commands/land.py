@@ -13,10 +13,10 @@ import typer
 from tool.commands.lane import Lane
 from tool.commands.stack import Stack
 from tool.conflicts import Conflicts
-from tool.core.budget import COMMAND, LANDING, Budget, Holder
 from tool.core.command import Command
 from tool.core.copies import Copies
 from tool.core.error import ConflictError, FailureError, RefusalError
+from tool.core.holder import COMMAND, Holder
 from tool.core.lock import Lock
 from tool.core.screen import Screen
 
@@ -107,7 +107,6 @@ class Land(Command):
         Two landings in one checkout would each stack onto the main they found and move it to
         their own commit, the later dropping what the earlier landed.
         """
-        Budget.open(self.shell.env).ordered(self.shell.env, f"take the landing lock for {what}")
         lock = Lock.open(self.lock, block=False)
         if lock is None:
             with self.shell.waiting(f"land: {what} waits for {self.holder()}"):
@@ -130,7 +129,7 @@ class Land(Command):
         if fields is None:
             return "a landing that just finished"
         owners = Lock.owners(self.shell, [self.lock]).get(self.lock.name, [])
-        holder = Holder.decode(0, fields).verified(owners)
+        holder = Holder.decode(fields).verified(owners)
         held = Screen.span(time.time() - holder.since) if holder.since else "?"
         return f"the landing of {holder.lane} `{holder.command}` (pid {holder.pid}, held {held})"
 
@@ -330,7 +329,7 @@ class Land(Command):
         foreign = sorted(
             path
             for path in self.paths(base, top)
-            if path not in own and not Conflicts.GENERATED.match(path)
+            if path not in own and not Conflicts.generated(path)
         )
         if foreign:
             raise RefusalError(
@@ -378,18 +377,7 @@ class Land(Command):
         if not steps:
             return
         name = f"land-{'-'.join(batch)}"
-        # The child's steps take the budget's landing slots ahead of lane work.
-        code = self.shell.run(
-            "uv",
-            "run",
-            "tool",
-            "validate",
-            name,
-            *chosen,
-            tty=True,
-            check=False,
-            env={LANDING: "1"},
-        )
+        code = self.shell.run("uv", "run", "tool", "validate", name, *chosen, tty=True, check=False)
         if code:
             summary = self.workspace.scratch / "validate" / name / "summary.txt"
             raise FailureError(

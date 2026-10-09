@@ -77,12 +77,12 @@ force-sort-within-sections = true
 # past today's worst; lower a limit when that function shrinks.
 [tool.ruff.lint.pylint]
 max-args = 5
-max-branches = 9
+max-branches = 7
 max-returns = 5
-max-statements = 32
+max-statements = 27
 
 [tool.ruff.lint.mccabe]
-max-complexity = 10
+max-complexity = 8
 
 [tool.ruff.format]
 docstring-code-format = true

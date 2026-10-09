@@ -22,7 +22,6 @@ class Linear:
     browser: str
     rows: tuple[dict[str, Any], ...]
     seed: int = 0
-    quiet: dict[str, Any] | None = None
 
     @classmethod
     def open(cls, path: Path) -> Linear | None:
@@ -42,13 +41,7 @@ class Linear:
             for row in rows:
                 int(row["scale"]), str(row["subject"]), str(row["workload"]), str(row["phase"])
                 float(row["ms"])
-            quiet = loaded.get("quiet")
-            return cls(
-                str(loaded["browser"]),
-                rows,
-                int(loaded.get("seed", 0)),
-                quiet if isinstance(quiet, dict) else None,
-            )
+            return cls(str(loaded["browser"]), rows, int(loaded.get("seed", 0)))
         except KeyError, TypeError, ValueError:
             return None
 

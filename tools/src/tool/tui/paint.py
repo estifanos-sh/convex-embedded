@@ -70,7 +70,7 @@ class Paint:
         return Screen.named(title, tuple(facts))
 
     def live(self, views: tuple[Table, ...]) -> RenderableType:
-        """Draw the live region: a board as its table, each running task as its row."""
+        """Draw the live region: each running task as its row."""
         parts: list[RenderableType] = []
         for view in views:
             if len(view.columns) == 4 and not any(view.columns):  # noqa: PLR2004 -- a task's row

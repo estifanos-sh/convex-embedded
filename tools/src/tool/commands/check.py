@@ -5,11 +5,9 @@ from typing import Annotated, ClassVar
 import typer
 
 from tool.contract.contract import Contract
-from tool.core.budget import Budget
 from tool.core.choice import Choice
 from tool.core.citations import Citations
 from tool.core.command import Command
-from tool.core.dist import Dist
 from tool.core.error import FailureError, ToolError
 
 
@@ -66,23 +64,28 @@ class Check(Command):
         ] = None,
     ) -> None:
         """Run the gates side by side, one line each, and fail if any failed."""
-        gates = [Gate(gate) for gate in dict.fromkeys(only or Gate)]
-        width = max(map(len, gates))
-        with ThreadPoolExecutor(len(gates)) as pool:
-            running = [pool.submit(self.shown, gate, width) for gate in gates]
-        failed = []
-        for gate, run in zip(gates, running, strict=True):
-            error = run.exception()
-            if error is None:
-                continue
-            if not isinstance(error, ToolError):
-                raise error
-            # A command that failed already showed its log's end; any other refusal says why here.
-            if not isinstance(error, FailureError):
-                self.output.error(f"check {gate}", error)
-            failed.append(gate)
+        errors = self.each([Gate(gate) for gate in dict.fromkeys(only or Gate)])
+        failed = [gate for gate, error in errors.items() if error is not None]
         if failed:
             raise FailureError(what=f"the {', '.join(failed)} gate{'s' * (len(failed) > 1)}")
+
+    def each(self, gates: list[Gate]) -> dict[Gate, ToolError | None]:
+        """Run `gates` side by side, one line each; return what each failed with, if it did."""
+        if not gates:
+            return {}
+        width = max(map(len, gates))
+        with ThreadPoolExecutor(len(gates)) as pool:
+            running = {gate: pool.submit(self.shown, gate, width) for gate in gates}
+        errors: dict[Gate, ToolError | None] = {}
+        for gate, run in running.items():
+            error = run.exception()
+            if error is not None and not isinstance(error, ToolError):
+                raise error
+            # A command that failed already showed its log's end; any other refusal says why here.
+            if error is not None and not isinstance(error, FailureError):
+                self.output.error(f"check {gate}", error)
+            errors[gate] = error
+        return errors
 
     def shown(self, gate: Gate, width: int) -> None:
         with self.output.grouped(f"{gate:<{width}}  {self.WHAT[gate]}") as grouped:
@@ -115,18 +118,9 @@ class Check(Command):
             raise ToolError(f"cited file: {found[0]}{more}\n" + "\n".join(found[1:]))
 
     def ts(self) -> None:
-        self.vp()
-
-    def vp(self) -> None:
-        # The type check resolves the package's own entrypoints through dist/, so it reads it under
-        # the same shared lock the bench holds while a build rewrites it.
-        with Dist.open(self.workspace).read(self.shell, "vp check") as reading:
-            reading.run(self.workspace.vp, "check")
+        self.shell.run(self.workspace.vp, "check")
 
     def py(self) -> None:
-        self.python()
-
-    def python(self) -> None:
         self.shell.run("uv", "run", "ruff", "format", "--check", "tools")
         self.shell.run("uv", "run", "ruff", "check", "tools")
         self.shell.run("uv", "run", "ty", "check", "tools")
@@ -152,16 +146,15 @@ class Check(Command):
     def clippy(self) -> None:
         # Its own target directory, so clippy never waits on cargo's lock behind an artifact build.
         shell = self.shell.with_env({"CARGO_TARGET_DIR": str(self.workspace.target_dir / "clippy")})
-        with Budget.open(shell.env).jobserver.acquire(shell, "clippy") as built:
-            for features in (("--all-features",), ()):
-                built.run(
-                    "cargo",
-                    "clippy",
-                    "--workspace",
-                    "--all-targets",
-                    *features,
-                    "--locked",
-                    "--",
-                    "-D",
-                    "warnings",
-                )
+        for features in (("--all-features",), ()):
+            shell.run(
+                "cargo",
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                *features,
+                "--locked",
+                "--",
+                "-D",
+                "warnings",
+            )

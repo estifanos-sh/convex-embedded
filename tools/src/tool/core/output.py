@@ -14,7 +14,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
     from pathlib import Path
 
-    from tool.core.row import Row
     from tool.core.table import Cell, Table
 
 
@@ -23,22 +22,16 @@ class Output:
 
     One visual language for every command (`tool/theme/`): a header, a line per step (a spinner
     while it runs, then ✓, ✕ or ⧗ with its time), failure excerpts hung from a gutter, and a
-    closing line. Inside a validate step (`within`) a step's work and waits show on its board row
-    instead.
+    closing line.
     """
 
     def __init__(
         self,
         screen: Screen | None = None,
-        row: Row | None = None,
         group: Group | None = None,
     ) -> None:
         self.screen = screen or Screen()
-        self.row = row
         self.group = group
-
-    def within(self, row: Row) -> Output:
-        return Output(self.screen, row)
 
     @contextlib.contextmanager
     def grouped(self, label: str) -> Iterator[Output]:
@@ -48,7 +41,7 @@ class Output:
         label and its time alone, like any other task's.
         """
         with self.task(label) as task:
-            yield Output(self.screen, self.row, Group(task))
+            yield Output(self.screen, Group(task))
             task.update("")
 
     def result(self, text: object = "") -> None:
@@ -76,7 +69,7 @@ class Output:
 
     def start(self, label: str) -> Task:
         """Show work that started; `Task.done` replaces it with a line saying how it went."""
-        return Task(self.screen, label, row=self.row or self.group)
+        return Task(self.screen, label, place=self.group)
 
     @contextlib.contextmanager
     def task(self, label: str) -> Iterator[Task]:
@@ -90,10 +83,10 @@ class Output:
 
     @contextlib.contextmanager
     def wait(self, text: str) -> Iterator[None]:
-        """Show a wait on another process (a lock, a slot) for as long as it lasts."""
-        if self.row is None and not self.screen.animated:
+        """Show a wait on another process (a lock) for as long as it lasts."""
+        if not self.screen.animated:
             self.screen.line((f"{Glyph.WAIT} ", "wait"), (text, "wait"))
-        task = Task(self.screen, text, row=self.row, waiting=True)
+        task = Task(self.screen, text, waiting=True)
         try:
             yield
         finally:
@@ -118,8 +111,6 @@ class Output:
         reason: str = "",
     ) -> None:
         """Hang what failed from a gutter: its problems and errors first, then a folded tail."""
-        if self.row is not None:
-            return
         excerpt = Excerpt.fold(lines, lead, reason)
         self.screen.block(
             (f"{Glyph.FAIL} {what}", "fail"),

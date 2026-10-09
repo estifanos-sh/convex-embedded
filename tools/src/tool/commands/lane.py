@@ -5,10 +5,8 @@ from typing import Annotated
 import typer
 
 from tool.commands.build import Build
-from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.error import RefusalError
-from tool.core.lock import Lock
 from tool.core.table import Table
 from tool.core.workspace import Workspace
 
@@ -84,15 +82,11 @@ class Lane(Command):
         sccache reads SCCACHE_BASEDIRS once, when its server starts, and the wrapper lists every
         checkout; a server started before this lane existed would key the lane's crates by its
         full path and share nothing with the others. A running build would lose its compiles to
-        the restart, so while one holds the jobserver the lane waits for the server's idle exit.
+        the restart, so while any cargo runs the lane waits for the server's idle exit.
         """
-        users = Lock.open(Budget.open(self.shell.env).directory / "users.lock", block=False)
-        if users is None:
+        if self.shell.capture("pgrep", "-x", "cargo").returncode == 0:
             return
-        try:
-            self.shell.run("sccache", "--stop-server", check=False)
-        finally:
-            users.close()
+        self.shell.capture("sccache", "--stop-server")
 
     @staticmethod
     def bookmark(name: str) -> str:

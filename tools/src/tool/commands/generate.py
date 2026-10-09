@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, ClassVar
 from tool.contract.contract import Contract
 from tool.core.backend import Backend
 from tool.core.command import Command
-from tool.core.dist import Dist
 from tool.core.fingerprint import Fingerprint
 
 if TYPE_CHECKING:
@@ -43,6 +42,26 @@ class Generate(Command):
         ),
     )
 
+    # What the regeneration a stack runs rewrites beside `generate` itself: the lockfiles, which
+    # `pnpm install` and `cargo metadata` settle (`Conflicts.regenerate`).
+    LOCKS: ClassVar[frozenset[str]] = frozenset({"Cargo.lock", "pnpm-lock.yaml"})
+
+    @classmethod
+    def writes(cls, path: str) -> bool:
+        """Whether `generate` (or the lock settling beside it) writes `path`, a checkout path.
+
+        That is every contract output, the component API Convex codegen writes, and each
+        application's `embedded.generated.ts`.
+        """
+        applications = {f"{convex}/embedded.generated.ts" for _, convex, _, _ in cls.APPLICATIONS}
+        component = "packages/embedded/src/component/_generated/"
+        return (
+            path in Contract.paths()
+            or path in applications
+            or path in cls.LOCKS
+            or path.startswith(component)
+        )
+
     @Command.line
     def run(self) -> None:
         rewritten = self.write()
@@ -58,8 +77,7 @@ class Generate(Command):
 
         Return the generated contract outputs that drifted from their sources.
         """
-        with Dist.open(self.workspace).write(self.shell, "generate") as shell:
-            return self.rewrite(shell)
+        return self.rewrite(self.shell)
 
     def api(self, shell: Shell) -> bool:
         """Regenerate the component API unless its inputs match the last run's; say which."""

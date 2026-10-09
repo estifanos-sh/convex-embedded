@@ -385,7 +385,7 @@ class Stack(Command):
         for line in diff.splitlines():
             if line.startswith("diff --git "):
                 path = line.removeprefix("diff --git a/").split(" b/", 1)[0]
-                generated = Conflicts.GENERATED.match(path) is not None
+                generated = Conflicts.generated(path)
             if not generated and line.startswith(self.PATCH):
                 lines.add(line)
         return lines
@@ -434,8 +434,8 @@ class Stack(Command):
                 return
             self.shell.run("jj", "new", change, "--quiet")
             listed = conflicts.read()
-            regen = [path for path in listed if Conflicts.GENERATED.match(path)]
-            hand = [path for path in listed if not Conflicts.GENERATED.match(path)]
+            regen = [path for path in listed if Conflicts.generated(path)]
+            hand = [path for path in listed if not Conflicts.generated(path)]
             if hand:
                 self.refuse(change, base, {path: listed[path] for path in hand})
             # A merge commit has several parents; the choice does not matter, since the generated

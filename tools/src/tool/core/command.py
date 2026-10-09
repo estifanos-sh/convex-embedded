@@ -27,8 +27,6 @@ class Command:
     # Options that take every word after them up to the next option (`--only a b`), as
     # argparse's `nargs="+"` did; Typer repeats the option once per value.
     greedy: ClassVar[tuple[str, ...]] = ()
-    # Whether a run that went well ends with a passed line; a query (`tool budget`) is its answer.
-    verdict: ClassVar[bool] = True
 
     def __init__(
         self,

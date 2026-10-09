@@ -4,7 +4,6 @@ from typing import TYPE_CHECKING, ClassVar, override
 
 from rich.console import Console
 
-from tool.core.board import Board
 from tool.core.screen import Screen
 from tool.core.table import Table
 from tool.core.task import Task
@@ -97,14 +96,12 @@ class Feed(Screen):
             self.send(Event("live", live=self.snapshot()))
 
     def snapshot(self) -> tuple[Table, ...]:
-        """Return what the live region holds: the validate board, and each running task."""
+        """Return what the live region holds: each running task."""
         with self.lock:
             shown = list(self.shown)
         views = []
         for item in shown:
-            if isinstance(item, Board):
-                views.append(item.table())
-            elif isinstance(item, Task):
+            if isinstance(item, Task):
                 mark = (Glyph.WAIT, "wait") if item.waiting else (Screen.frame(), "run")
                 row = (
                     mark,

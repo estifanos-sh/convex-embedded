@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 class Commands:
     """The `tool` command line: Typer over each command's typed `run`.
 
-    A command's module is imported only when it runs or a help page lists it, so `tool budget`
+    A command's module is imported only when it runs or a help page lists it, so `tool dev status`
     never loads the build, bench or contract machinery.
     """
 
@@ -48,7 +48,6 @@ class Commands:
             "check": "tool.commands.check:Check",
             "validate": "tool.commands.validate:Validate",
             "bench": "tool.commands.bench:Bench",
-            "budget": "tool.commands.budget:Status",
             "stack": "tool.commands.stack:Stack",
             "land": "tool.commands.land:Land",
             "dev": "tool.commands.dev:Dev",

@@ -16,7 +16,6 @@ from tool.tui.catalog import Catalog
 from tool.tui.editor import Editor
 from tool.tui.gauge import Gauge
 from tool.tui.job import Job
-from tool.tui.machine import Machine
 from tool.tui.menu import Menu
 from tool.tui.notes import Notes
 from tool.tui.run import Run
@@ -53,12 +52,9 @@ class Tool(App):
     BINDINGS: ClassVar = [
         Binding("q", "quit", "quit"),
         Binding("r", "runs", "runs"),
-        Binding("b", "budget", "budget"),
         Binding("u", "notes", "notes"),
         Binding("t", "theme", "theme"),
     ]
-    # Seconds between readings of the machine budget.
-    POLL: ClassVar[float] = 2.0
 
     def __init__(self) -> None:
         super().__init__()
@@ -84,13 +80,12 @@ class Tool(App):
         self.push_screen(Menu(self.catalog))
         self.set_interval(1 / Glyph.RATE, self.watch_jobs)
         self.poll()
-        self.set_interval(self.POLL, self.poll)
 
     @work(thread=True, exclusive=True, group="gauge")
     def poll(self) -> None:
-        """Read the machine budget off the event loop, then redraw what shows it."""
+        """Read the checkout's change off the event loop, then redraw what shows it."""
         try:
-            gauge = Gauge.open(self.gauge)
+            gauge = Gauge.open()
         except OSError:
             return
         self.call_from_thread(self.read, gauge)
@@ -99,8 +94,6 @@ class Tool(App):
         self.gauge = gauge
         for banner in self.screen.query(Banner):
             banner.show(gauge, self.look)
-        if isinstance(self.screen, Machine):
-            self.screen.show(gauge, self.look)
 
     def on_banner_ready(self) -> None:
         self.read(self.gauge)
@@ -136,9 +129,6 @@ class Tool(App):
 
     def action_runs(self) -> None:
         self.push_screen(Runs(self.jobs))
-
-    def action_budget(self) -> None:
-        self.push_screen(Machine())
 
     def action_notes(self) -> None:
         self.push_screen(Notes(self.notes))

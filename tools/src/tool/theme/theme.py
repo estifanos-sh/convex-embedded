@@ -14,8 +14,8 @@ if TYPE_CHECKING:
 class Theme:
     """One palette and everything derived from it.
 
-    That is the Rich styles of the command line, the TUI's Textual theme, and the gradients that
-    bars and headers are drawn along.
+    That is the Rich styles of the command line, the TUI's Textual theme, and the gradient that
+    headers are drawn along.
     """
 
     palette: Palette
@@ -74,7 +74,6 @@ class Theme:
             "best": f"bold {p.ok}",
             "fail": f"bold {p.fail}",
             "hit": p.teal,
-            "skip": p.muted,
             "wait": p.warn,
             "run": p.violet,
             "warn": p.warn,
@@ -100,11 +99,6 @@ class Theme:
     def accent(self) -> Gradient:
         """The gradient headers and progress run along: violet into pink."""
         return Gradient((self.palette.violet, self.palette.pink))
-
-    @property
-    def cool(self) -> Gradient:
-        """The gradient charts run along: teal into violet."""
-        return Gradient((self.palette.teal, self.palette.violet))
 
     @property
     def textual(self) -> Textual:

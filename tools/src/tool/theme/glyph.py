@@ -8,7 +8,6 @@ class Glyph:
     OK: ClassVar[str] = "✓"
     FAIL: ClassVar[str] = "✕"
     WAIT: ClassVar[str] = "⧗"
-    HIT: ClassVar[str] = "○"
     QUEUED: ClassVar[str] = "·"
     HELD: ClassVar[str] = "●"
     FREE: ClassVar[str] = "○"
@@ -20,9 +19,6 @@ class Glyph:
     # A folded failure's repeat count and the words its repeats differ in.
     TIMES: ClassVar[str] = "\N{MULTIPLICATION SIGN}"
     ELIDED: ClassVar[str] = "…"
-    # Fill of a cell by eighths, emptiest first: index `n` covers n/8 of the cell.
-    EIGHTHS: ClassVar[str] = " ▏▎▍▌▋▊▉█"
-    LEVELS: ClassVar[str] = "▁▂▃▄▅▆▇█"
     # Frames per second of a spinner.
     RATE: ClassVar[int] = 12
 

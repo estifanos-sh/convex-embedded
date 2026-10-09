@@ -1,8 +1,8 @@
 """The lease on the shared dev deployment.
 
 A deploy rotates the wire contract under everything running against it, so a deploy and a wipe
-hold one `flock` (`dev.lock` in the budget directory) for as long as they run; the kernel drops it
-when its holder exits, crashes or is killed.
+hold one `flock` (`~/.cache/convex-embedded/dev.lock`, shared by every checkout) for as long as
+they run; the kernel drops it when its holder exits, crashes or is killed.
 """
 
 import contextlib
@@ -14,8 +14,8 @@ import time
 from typing import TYPE_CHECKING, ClassVar
 import zipfile
 
-from tool.core.budget import COMMAND, Budget, Holder
 from tool.core.error import RefusalError
+from tool.core.holder import COMMAND, Holder
 from tool.core.lock import Lock
 from tool.core.screen import Screen
 
@@ -39,7 +39,9 @@ class Deployments:
 
     @classmethod
     def open(cls, env: Mapping[str, str]) -> Deployments:
-        return cls(Budget.open(env).directory / "dev.lock")
+        cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "convex-embedded"
+        cache.mkdir(parents=True, exist_ok=True)
+        return cls(cache / "dev.lock")
 
     def held(self, shell: Shell) -> bool:
         return shell.env.get(LEASED) == str(self.path)
@@ -50,7 +52,6 @@ class Deployments:
         if self.held(shell):
             yield shell
             return
-        Budget.open(shell.env).ordered(shell.env, f"take the dev lease for {what}")
         lock = Lock.open(self.path, block=False)
         if lock is None:
             with shell.waiting(f"dev: {what} waits for {self.describe(shell)}"):
@@ -59,7 +60,7 @@ class Deployments:
             lock.write(
                 {
                     "pid": os.getpid(),
-                    "lane": shell.env.get("CONVEX_EMBEDDED_BUDGET_LANE") or shell.cwd.name,
+                    "lane": shell.cwd.name,
                     "command": shell.env.get(COMMAND) or " ".join(sys.argv[1:]),
                     "what": what,
                     "since": time.time(),
@@ -105,7 +106,7 @@ class Deployments:
         if fields is None:
             return None
         owners = Lock.owners(shell, [self.path]).get(self.path.name, [])
-        return Holder.decode(0, fields).verified(owners)
+        return Holder.decode(fields).verified(owners)
 
     def describe(self, shell: Shell) -> str:
         holder = self.holder(shell)

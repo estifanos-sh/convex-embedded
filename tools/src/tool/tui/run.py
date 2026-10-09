@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 class Run(Frame):
-    """One job as it runs: its lines, its live tasks or validate board, and how long it has run.
+    """One job as it runs: its lines, its live tasks, and how long it has run.
 
     The live region is the flow's last lines, under what the job has printed, so the running step
     reads as where the log is now. The flow follows its end until it is scrolled up. Esc goes back

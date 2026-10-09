@@ -1,5 +1,6 @@
-import re
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
+
+from tool.commands.generate import Generate
 
 if TYPE_CHECKING:
     from tool.core.shell import Shell
@@ -9,13 +10,10 @@ if TYPE_CHECKING:
 class Conflicts:
     """The conflicted files of the working-copy commit, and the generated ones among them."""
 
-    # Files a generator writes; a conflict in one is resolved by regenerating it, never by hand.
-    GENERATED: ClassVar[re.Pattern[str]] = re.compile(
-        r"^(crates/storage/src/contract\.rs|crates/mobile/src/dispatch\.rs"
-        r"|packages/embedded/src/(contract/generated|expo/contract|storage/contract"
-        r"|browser/coordinator/contract)\.ts|packages/embedded/src/component/_generated/.*"
-        r"|Cargo\.lock|pnpm-lock\.yaml)$",
-    )
+    @staticmethod
+    def generated(path: str) -> bool:
+        """Whether a conflict in `path` is resolved by regenerating it, never by hand."""
+        return Generate.writes(path)
 
     def __init__(self, workspace: Workspace, shell: Shell) -> None:
         self.workspace = workspace

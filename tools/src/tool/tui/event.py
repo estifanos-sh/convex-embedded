@@ -13,7 +13,7 @@ class Event:
 
     `cells` carries a line, a status line's mark, label, note and time, or a block's title then its
     lines; `table` a table; `live` what the command's live region holds now (a task as a one-row
-    table, the validate board whole); `code` the exit status.
+    table); `code` the exit status.
     """
 
     kind: Kind

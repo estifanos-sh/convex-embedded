@@ -71,10 +71,3 @@ class ConflictError(RefusalError):
     def __init__(self, *, lane: str, action: str, reason: str, fix: str) -> None:
         super().__init__(action=action, reason=reason, fix=fix)
         self.lane = lane
-
-
-class OutcomeError(ToolError):
-    """The problems a finished step's outcome reported, one per line."""
-
-    def __init__(self, *, problems: tuple[str, ...]) -> None:
-        super().__init__("\n".join(problems), tuple(("problem", problem) for problem in problems))

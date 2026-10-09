@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 
 class Place(Protocol):
-    """Where a task shows instead of a line of its own: a validate board's row, a group."""
+    """Where a task shows instead of a line of its own: a group."""
 
     def doing(self, task: Task, /) -> None: ...
 
@@ -19,7 +19,7 @@ class Place(Protocol):
 class Task:
     """One piece of work shown while it runs: a spinner, its label, a note and the time so far.
 
-    On a validate board it is its step's row's note instead, and leaves no line of its own.
+    In a group it is the group's note instead, and leaves no line of its own.
     """
 
     def __init__(
@@ -27,22 +27,22 @@ class Task:
         screen: Screen,
         label: str,
         *,
-        row: Place | None = None,
+        place: Place | None = None,
         waiting: bool = False,
     ) -> None:
         self.screen = screen
         self.label = label
-        self.row = row
-        # A wait on another process (a lock, a slot) rather than work of its own.
+        self.place = place
+        # A wait on another process (a lock) rather than work of its own.
         self.waiting = waiting
         self.note = ""
         self.started = time.monotonic()
         self.finished = False
         self.ok = False
-        if row is None:
+        if place is None:
             screen.show(self)
         else:
-            row.doing(self)
+            place.doing(self)
 
     @property
     def seconds(self) -> float:
@@ -69,8 +69,8 @@ class Task:
             return
         self.finished = True
         self.ok = ok
-        if self.row is not None:
-            self.row.done(self)
+        if self.place is not None:
+            self.place.done(self)
             return
         self.screen.hide(self)
         # Off a terminal only a failure is worth a line: a caller reading stderr (a script, a

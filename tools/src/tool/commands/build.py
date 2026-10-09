@@ -1,4 +1,3 @@
-from contextlib import nullcontext
 from enum import StrEnum
 import hashlib
 import json
@@ -14,9 +13,7 @@ import uuid
 import typer
 
 from tool.contract.contract import Contract
-from tool.core.budget import Budget
 from tool.core.command import Command
-from tool.core.dist import Dist
 from tool.core.error import FailureError, InvalidError, MissingError
 from tool.core.flags import Flags
 from tool.mobile.artifacts import Artifacts
@@ -153,27 +150,25 @@ class Build(Command):
 
     def ts(self) -> None:
         """Build the package's JavaScript and declarations into `dist` (`build:ts`, cached)."""
-        with Dist.open(self.workspace).write(self.shell, "build:ts") as writing:
-            writing.run(self.workspace.vp, "run", "build:ts", cwd=self.workspace.package)
+        self.shell.run(self.workspace.vp, "run", "build:ts", cwd=self.workspace.package)
 
     def native(self) -> Path:
         """Build the Node addon and copy it into `dist/native/<target>`."""
         profile = "release-native"
         target_dir = self.workspace.target_dir
         log = self.log("native")
-        with Budget.open(self.shell.env).jobserver.acquire(self.shell, "native build") as built:
-            built.logged(log).run(
-                "cargo",
-                "rustc",
-                "-p",
-                "node",
-                *self.LIBRARY,
-                "cdylib",
-                "--profile",
-                profile,
-                "--locked",
-                env={"CARGO_TARGET_DIR": str(target_dir)},
-            )
+        self.shell.logged(log).run(
+            "cargo",
+            "rustc",
+            "-p",
+            "node",
+            *self.LIBRARY,
+            "cdylib",
+            "--profile",
+            profile,
+            "--locked",
+            env={"CARGO_TARGET_DIR": str(target_dir)},
+        )
         manifest = self.workspace.root / "Cargo.toml"
         Flags(log, "node", "node").verify(Flags.profile(manifest, profile, self.shell.env))
         source = target_dir / profile / self.LIBRARIES.get(sys.platform, "libnode.so")
@@ -186,11 +181,10 @@ class Build(Command):
             self.workspace.package / "dist/native" / self.target() / "convex-embedded.node"
         )
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with Dist.open(self.workspace).write(self.shell, "native build"):
-            # macOS caches a code signature per file, so an addon rewritten in place is killed
-            # (SIGKILL) when it loads; the new build goes to a fresh inode.
-            destination.unlink(missing_ok=True)
-            shutil.copyfile(source, destination)
+        # macOS caches a code signature per file, so an addon rewritten in place is killed
+        # (SIGKILL) when it loads; the new build goes to a fresh inode.
+        destination.unlink(missing_ok=True)
+        shutil.copyfile(source, destination)
         probe = (
             self.workspace.scratch
             / f"convex-embedded-native-probe-{os.getpid()}-{uuid.uuid4()}.node"
@@ -227,72 +221,60 @@ class Build(Command):
         # One target directory and log per profile, so the shipped and names builds run at once.
         target_dir = self.workspace.target_dir / profile
         log = self.log(f"wasm-{profile}")
-        # The names build writes outside `dist`, so it takes no lock the bench waits on.
-        with (
-            (
-                nullcontext(self.shell)
-                if names
-                else Dist.open(self.workspace).write(self.shell, "wasm build")
-            ) as writing,
-            Budget.open(writing.env).jobserver.acquire(writing, "wasm build") as built,
-        ):
-            built.logged(log).run(
-                "cargo",
-                "rustc",
-                "-p",
-                "node",
-                *self.LIBRARY,
-                "cdylib",
-                "--profile",
-                profile,
-                "--target",
-                "wasm32-wasip1-threads",
-                "--locked",
-                env={
-                    "CARGO_TARGET_DIR": str(target_dir),
-                    "RUSTC": rustc,
-                    # Rebuilds std size-optimized (collapses ~50 monomorphized sort instantiations);
-                    # panic_abort must be listed or the build fails with a duplicate lang item.
-                    "CARGO_UNSTABLE_BUILD_STD": "std,panic_abort",
-                    "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
-                },
-            )
-            manifest = self.workspace.root / "Cargo.toml"
-            Flags(log, "node", "node").verify(
-                Flags.profile(manifest, profile, built.env),
-                std="optimize_for_size",
-            )
-            built_module = target_dir / f"wasm32-wasip1-threads/{profile}/node.wasm"
-            if not built_module.exists():
-                raise FailureError(what="WASM build", detail=f"produced no {built_module}")
-            output.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(built_module, artifact)
-            # Still under the `dist` lock: wasm-opt rewrites the module in place.
-            self.optimize(artifact, names=names)
-            pages = Wasm(artifact.read_bytes()).memory()
-            # The files the store keeps beside its storage path, which the worker opens before it
-            # instantiates the module: the engine's pool of manifest, logs and segments.
-            files = ["", *(f"-{at}" for at in range(1, self.POOL))]
-            (output / "memory.json").write_text(
-                json.dumps({"initialMemoryPages": pages, "files": files}, separators=(",", ":"))
-                + "\n",
-            )
+        self.shell.logged(log).run(
+            "cargo",
+            "rustc",
+            "-p",
+            "node",
+            *self.LIBRARY,
+            "cdylib",
+            "--profile",
+            profile,
+            "--target",
+            "wasm32-wasip1-threads",
+            "--locked",
+            env={
+                "CARGO_TARGET_DIR": str(target_dir),
+                "RUSTC": rustc,
+                # Rebuilds std size-optimized (collapses ~50 monomorphized sort instantiations);
+                # panic_abort must be listed or the build fails with a duplicate lang item.
+                "CARGO_UNSTABLE_BUILD_STD": "std,panic_abort",
+                "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
+            },
+        )
+        manifest = self.workspace.root / "Cargo.toml"
+        Flags(log, "node", "node").verify(
+            Flags.profile(manifest, profile, self.shell.env),
+            std="optimize_for_size",
+        )
+        built_module = target_dir / f"wasm32-wasip1-threads/{profile}/node.wasm"
+        if not built_module.exists():
+            raise FailureError(what="WASM build", detail=f"produced no {built_module}")
+        output.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(built_module, artifact)
+        self.optimize(artifact, names=names)
+        pages = Wasm(artifact.read_bytes()).memory()
+        # The files the store keeps beside its storage path, which the worker opens before it
+        # instantiates the module: the engine's pool of manifest, logs and segments.
+        files = ["", *(f"-{at}" for at in range(1, self.POOL))]
+        (output / "memory.json").write_text(
+            json.dumps({"initialMemoryPages": pages, "files": files}, separators=(",", ":")) + "\n",
+        )
         self.shell.say(f"Built WASM artifact: {artifact}")
         return artifact
 
     def lsm(self) -> Path:
         """Build the log-structured engine's WASM module the browser bench loads."""
-        with Budget.open(self.shell.env).jobserver.acquire(self.shell, "lsm build") as built:
-            built.run(
-                "cargo",
-                "build",
-                "-p",
-                "lsm",
-                "--release",
-                "--target",
-                "wasm32-unknown-unknown",
-                env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
-            )
+        self.shell.run(
+            "cargo",
+            "build",
+            "-p",
+            "lsm",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
+        )
         output = self.workspace.package / "dist/lsm"
         output.mkdir(parents=True, exist_ok=True)
         artifact = output / "lsm.wasm"
@@ -363,18 +345,15 @@ class Build(Command):
             if dry_run:
                 self.output.result(f"+ uv run tool build mobile {target}")
                 return
-        with Budget.open(shell.env).jobserver.acquire(shell, f"build mobile {target}") as built:
-            Artifacts(self.workspace, built).run(target)
+        Artifacts(self.workspace, shell).run(target)
 
     def package(self) -> None:
         """Build everything `npm pack` ships: checked contracts, the TS build, every artifact."""
         [contract] = Contract.open(self.workspace, self.shell)
         contract.check(self.workspace)
-        with Dist.open(self.workspace).write(self.shell, "vp pack") as writing:
-            writing.run(self.workspace.vp, "pack", cwd=self.workspace.package)
+        self.shell.run(self.workspace.vp, "pack", cwd=self.workspace.package)
         self.wasm()
         self.native()
-        with Budget.open(self.shell.env).jobserver.acquire(self.shell, "mobile build") as built:
-            artifacts = Artifacts(self.workspace, built)
-            artifacts.ios()
-            artifacts.android()
+        artifacts = Artifacts(self.workspace, self.shell)
+        artifacts.ios()
+        artifacts.android()

@@ -5,9 +5,7 @@ from typing import TYPE_CHECKING, Annotated, ClassVar
 import typer
 
 from tool.commands.build import Build
-from tool.core.budget import Budget
 from tool.core.command import Command
-from tool.core.dist import Dist
 from tool.core.error import MissingError
 from tool.mobile.jdk import Jdk
 
@@ -156,22 +154,11 @@ class Demo(Command):
     def export(self) -> None:
         """Bundle the Expo demo for iOS and Android into `demos/expo/dist/<platform>`.
 
-        Metro reads the package's `dist`, so a rebuild waits for it, and its workers take a slot.
+        Metro reads the package's `dist`, so it is built first.
         """
         self.package()
-        with (
-            Dist.open(self.workspace).read(self.shell, "expo export") as held,
-            Budget.open(held.env).acquire(held, "expo export") as reading,
-        ):
-            for platform in self.PLATFORMS:
-                output = f"dist/{platform}"
-                Demo(self.workspace, reading, self.output).expo(
-                    "export",
-                    "--platform",
-                    platform,
-                    "--output-dir",
-                    output,
-                )
+        for platform in self.PLATFORMS:
+            self.expo("export", "--platform", platform, "--output-dir", f"dist/{platform}")
 
     def expo(self, *args: str, tty: bool = False, env: Env | None = None) -> None:
         self.shell.run(

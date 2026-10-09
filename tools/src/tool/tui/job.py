@@ -25,7 +25,7 @@ class Job:
 
     Its own process is its own process group, so cancelling it is what ^C at a terminal is: SIGINT
     to the command and every tool it started, which `Session` turns into exit 130 after its locks
-    and slots are released. Its descriptors 0-2 point at a log, never the TUI's terminal, so a
+    are released. Its descriptors 0-2 point at a log, never the TUI's terminal, so a
     tool that writes to its inherited stdout cannot tear the screen.
     """
 
