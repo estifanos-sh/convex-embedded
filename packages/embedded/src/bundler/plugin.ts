@@ -91,8 +91,11 @@ export class Plugin implements Bundler {
       !importer.startsWith("\0") &&
       (id.startsWith(".") || path.isAbsolute(id))
     ) {
+      const base = path.normalize(
+        path.isAbsolute(id) ? id : path.resolve(path.dirname(importer.replace(/\?.*$/s, "")), id),
+      );
       return this.use((bundle) => {
-        const file = localImport(id, importer, bundle);
+        const file = bundle.localImports.get(base);
         return file === undefined ? null : `\0${Virtual.facade.encode(file)}`;
       });
     }
@@ -134,18 +137,4 @@ export class Plugin implements Bundler {
     const { convexDir, localDirs, schemaPath } = this.project;
     return directory === convexDir || localDirs.includes(directory) ? schemaPath : null;
   }
-}
-
-/** The device-only module a relative or absolute import from an application file names. */
-function localImport(id: string, importer: string, bundle: Bundle): string | undefined {
-  const base = path.normalize(
-    path.isAbsolute(id) ? id : path.resolve(path.dirname(importer.replace(/\?.*$/s, "")), id),
-  );
-  for (const { file } of Object.values(bundle.localModules)) {
-    if (file === base) return file;
-    const extension = path.extname(file);
-    if (extension !== "" && file.slice(0, -extension.length) === base) return file;
-    if (path.dirname(file) === base && path.basename(file, extension) === "index") return file;
-  }
-  return undefined;
 }

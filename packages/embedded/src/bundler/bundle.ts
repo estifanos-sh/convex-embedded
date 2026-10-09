@@ -70,6 +70,11 @@ export class Bundle {
   readonly localModules: Record<string, { file: string }>;
   /** Canonical function registrations included in the device artifact. */
   readonly manifest: EmbeddedFunctionManifest;
+  /**
+   * The file of each device-only module, under every path an import may name it by: the file
+   * itself, the file without its extension, and an index file's directory.
+   */
+  readonly localImports: ReadonlyMap<string, string>;
   /** Named exports that the generated immutable facade replaces for each local module. */
   readonly localExports: Record<string, string[]>;
   /** Hash of the current schema source bytes. */
@@ -97,6 +102,15 @@ export class Bundle {
     this.schemaSourceHash = hashBytes(graph.source(project.schemaPath).source);
     this.manifestHash = hashJson(this.manifest);
     this.files = new Set([project.schemaPath, ...graph.files]);
+    const localImports = new Map<string, string>();
+    for (const { file } of Object.values(this.localModules)) {
+      const extension = path.extname(file);
+      const names = [file];
+      if (extension !== "") names.push(file.slice(0, -extension.length));
+      if (path.basename(file, extension) === "index") names.push(path.dirname(file));
+      for (const name of names) if (!localImports.has(name)) localImports.set(name, file);
+    }
+    this.localImports = localImports;
     this.localExports = {};
     for (const moduleId of Object.keys(this.localModules).sort()) {
       const module = this.localModules[moduleId];
