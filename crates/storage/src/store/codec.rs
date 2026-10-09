@@ -332,51 +332,6 @@ pub(crate) fn merge_effect_id_for_intent(
     ))
 }
 
-pub(super) fn merge_hydration_effects(
-    checkpoint: Option<&crate::types::MergeCheckpoint>,
-    effects: Vec<crate::types::MergeEffectRecord>,
-) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
-    let checkpoint_cursor = checkpoint.and_then(|value| value.through_cursor.as_deref());
-    let mut applied = Vec::new();
-    let mut pending = Vec::new();
-    for effect in effects {
-        match effect.status {
-            crate::types::MergeEffectStatus::Applied => {
-                let cursor = effect.append_cursor.as_deref().ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "applied merge effect has no append cursor".to_owned(),
-                    )
-                })?;
-                if checkpoint_cursor.is_none_or(|checkpoint| cursor > checkpoint) {
-                    applied.push(effect);
-                }
-            }
-            crate::types::MergeEffectStatus::Pending
-            | crate::types::MergeEffectStatus::Accepted => {
-                if effect.append_cursor.is_some() {
-                    return Err(StorageError::Unsatisfiable(
-                        "pending merge effect has an append cursor".to_owned(),
-                    ));
-                }
-                pending.push(effect);
-            }
-            crate::types::MergeEffectStatus::Rejected => {
-                if effect.append_cursor.is_some() {
-                    return Err(StorageError::Unsatisfiable(
-                        "rejected merge effect has an append cursor".to_owned(),
-                    ));
-                }
-            }
-        }
-    }
-    applied.sort_by(|left, right| left.append_cursor.cmp(&right.append_cursor));
-    pending.sort_by(|left, right| {
-        (left.created_time, &left.effect_id).cmp(&(right.created_time, &right.effect_id))
-    });
-    applied.extend(pending);
-    Ok(applied)
-}
-
 pub(super) fn merge_hydrated_field_key(
     manifest: &crate::types::MergeFieldManifest,
 ) -> crate::field::HydratedFieldKey {

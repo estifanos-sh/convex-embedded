@@ -1,11 +1,8 @@
 use super::{
-    merge_hydrated_field_key, merge_hydration_effects, millis, wall_ms, FieldAt, MergeField,
-    MergeOp, StorageError, Txn, MERGE_MATERIALIZED_CURSOR_KEY,
+    merge_hydrated_field_key, millis, wall_ms, FieldAt, MergeField, MergeOp, StorageError, Txn,
+    MERGE_MATERIALIZED_CURSOR_KEY,
 };
 use crate::keyspace::merge::Place;
-
-/// The effects one read of a field's history takes while it is hydrated.
-const HYDRATE_PAGE: usize = 1_024;
 
 /// Whether a checkpoint folded through `incoming` covers strictly more than one folded through
 /// `existing`; a checkpoint without a cursor never advances.
@@ -377,23 +374,6 @@ impl Txn<'_> {
 
     /// Every effect the field holds, read a page at a time: each read is bounded, and the field's
     /// history is read once whatever its length.
-    pub(super) fn merge_effects_for_manifest(
-        &self,
-        manifest: &crate::types::MergeFieldManifest,
-    ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
-        let at = manifest.at();
-        let mut effects = Vec::new();
-        let mut after = None;
-        loop {
-            let page = self.merge_effect_page_read(&at, after.as_ref(), HYDRATE_PAGE)?;
-            effects.extend(page.entries);
-            if page.is_done {
-                return Ok(effects);
-            }
-            after = page.cursor;
-        }
-    }
-
     pub(super) fn merge_repository_hydrate(
         &self,
         manifest: &crate::types::MergeFieldManifest,
@@ -401,19 +381,27 @@ impl Txn<'_> {
         #[cfg(feature = "testkit")]
         super::projection::HYDRATIONS.with(|count| count.set(count.get() + 1));
         let checkpoint = self.merge_manifest_checkpoint(manifest)?;
-        let effects = self.merge_effects_for_manifest(manifest)?;
-        let bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len())
-            + effects
-                .iter()
-                .map(|effect| effect.payload.len())
-                .sum::<usize>();
-        let effects = merge_hydration_effects(checkpoint.as_ref(), effects)?;
-        let doc = crate::field::hydrate_field(
+        let mut doc = crate::field::hydrate_field(
             manifest,
             self.merge_lineage_key(&manifest.at())?,
             checkpoint.as_ref(),
-            &effects,
         )?;
+        let mut bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len());
+        let after = checkpoint
+            .as_ref()
+            .and_then(|value| value.through_cursor.as_deref());
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.effects_replay(
+                Place::new(&identity, &manifest.at()),
+                after,
+                &mut |payload| {
+                    bytes += payload.len();
+                    doc.admit_hydrated(manifest.kind, payload)
+                },
+            )
+        })?;
+        drop(identity);
         self.merge_projection_adopt(manifest, &doc)?;
         Ok((doc, bytes))
     }

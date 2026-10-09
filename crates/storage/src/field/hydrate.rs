@@ -11,13 +11,12 @@ use crate::error::StorageError;
 use crate::field::state::{actor_id_bytes, empty_shaped, MergeField, SEED_ACTOR};
 use crate::field::MergeAuthorPlan;
 use crate::types::{
-    MergeCheckpoint, MergeEffectRecord, MergeFieldKind, MergeFieldManifest, MergeOperation,
-    MergeRepositoryIntentKind,
+    MergeCheckpoint, MergeFieldKind, MergeFieldManifest, MergeOperation, MergeRepositoryIntentKind,
 };
 use merge::{checkpoint::Checkpoint, protocol::CanonicalValue, AuthoredOperation};
 
-/// Rebuild a field from its checkpoint and the effects after it, in the order
-/// `merge_hydration_effects` gives them: applied effects by append cursor, then pending ones.
+/// A field standing on its checkpoint, before the effects past it are replayed with
+/// [`MergeField::admit_hydrated`]: applied effects by append cursor, then unplaced ones.
 ///
 /// Every byte here is one this store checked when it first held it, its kind against the field's
 /// as it was read, so nothing is digested or checked again: hydration costs the history it replays.
@@ -25,7 +24,6 @@ pub(crate) fn hydrate_field(
     manifest: &MergeFieldManifest,
     lineage: [u8; 32],
     checkpoint: Option<&MergeCheckpoint>,
-    effects: &[MergeEffectRecord],
 ) -> Result<MergeField, StorageError> {
     let mut field = MergeField::default().scoped(lineage);
     if let Some(checkpoint) = checkpoint {
@@ -35,9 +33,6 @@ pub(crate) fn hydrate_field(
         if !checkpoint.learned.is_empty() {
             field.learn_encoded(manifest.kind, &checkpoint.learned)?;
         }
-    }
-    for effect in effects {
-        field.admit_hydrated(manifest.kind, &effect.payload)?;
     }
     Ok(field)
 }

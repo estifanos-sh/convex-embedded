@@ -4,10 +4,11 @@
 //! - checkpoint: `[MergeCheckpoint]…` → its kind, hash, cursor and bytes;
 //! - effects: `[MergeEffects]…[created time][effect id]` → the effect, in append order,
 //!   and `[MergeEffectsById]…[effect id]` → its created time, so an effect is found by id;
-//!   `[MergeEffectsPending]…[created time][effect id]` → empty, for each pending effect, so
-//!   the pending ones are found without reading the settled history.
+//!   `[MergeEffectsUnplaced]…[created time][effect id]` → empty, for each pending or accepted
+//!   effect, and `[MergeEffectsApplied]…[append cursor][created time][effect id]` → empty, for
+//!   each applied one, so a hydration reads only what its checkpoint does not cover.
 
-use super::key::Key;
+use super::key::{Fields, Key};
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -18,7 +19,10 @@ use crate::types::{
     MergeFieldManifest,
 };
 
-type Pending<'v> = dyn FnMut(&str, &[u8]) -> Result<bool, StorageError> + 'v;
+type Payload<'v> = dyn FnMut(&str, &[u8]) -> Result<bool, StorageError> + 'v;
+/// Each indexed effect's id, status and payload.
+type Effect<'v> = dyn FnMut(&str, &str, &[u8]) -> Result<bool, StorageError> + 'v;
+type Indexed<'v> = dyn FnMut(&mut Fields<'_>) -> Result<bool, StorageError> + 'v;
 
 /// Where a field's records sit: its identity, table, row and field.
 #[derive(Clone, Copy)]
@@ -172,18 +176,23 @@ fn effect_decode(
     })
 }
 
-/// The effect's status field, without decoding the rest of it.
-fn effect_pending(bytes: &[u8]) -> Result<Option<&[u8]>, StorageError> {
+/// The effect's status and payload, without decoding the rest of it.
+fn effect_payload(bytes: &[u8]) -> Result<(&str, &[u8]), StorageError> {
     let mut values = Values::new(bytes);
     values.opt_text()?;
     values.text_ref()?;
     values.text_ref()?;
     values.opt_text()?;
-    if values.text_ref()? != MergeEffectStatus::Pending.as_wire() {
-        return Ok(None);
-    }
+    let status = values.text_ref()?;
     values.opt_text()?;
-    values.bytes().map(Some)
+    Ok((status, values.bytes()?))
+}
+
+const fn unplaced(status: MergeEffectStatus) -> bool {
+    matches!(
+        status,
+        MergeEffectStatus::Pending | MergeEffectStatus::Accepted
+    )
 }
 
 #[cold]
@@ -391,10 +400,41 @@ impl Keys<'_> {
             .text(effect_id)
     }
 
-    fn effect_pending_key(&self, place: Place<'_>, created_time: i64, effect_id: &str) -> Key {
-        self.field_key(Table::MergeEffectsPending, place)
+    fn effect_unplaced_key(&self, place: Place<'_>, created_time: i64, effect_id: &str) -> Key {
+        self.field_key(Table::MergeEffectsUnplaced, place)
             .int(created_time)
             .text(effect_id)
+    }
+
+    fn effect_applied_key(
+        &self,
+        place: Place<'_>,
+        cursor: &str,
+        created_time: i64,
+        effect_id: &str,
+    ) -> Key {
+        self.field_key(Table::MergeEffectsApplied, place)
+            .text(cursor)
+            .int(created_time)
+            .text(effect_id)
+    }
+
+    /// Files `effect` under the index its status names, or takes it out of it.
+    fn effect_index(&mut self, place: Place<'_>, effect: &MergeEffectRecord, held: bool) {
+        let key = if unplaced(effect.status) {
+            self.effect_unplaced_key(place, effect.created_time, &effect.effect_id)
+        } else if let (MergeEffectStatus::Applied, Some(cursor)) =
+            (effect.status, effect.append_cursor.as_deref())
+        {
+            self.effect_applied_key(place, cursor, effect.created_time, &effect.effect_id)
+        } else {
+            return;
+        };
+        if held {
+            self.write(key.into_bytes(), Vec::new());
+        } else {
+            self.delete(key.into_bytes());
+        }
     }
 
     fn effect_time(
@@ -432,12 +472,7 @@ impl Keys<'_> {
             .effect_key(place, effect.created_time, &effect.effect_id)
             .into_bytes();
         self.write(key, effect_encode(effect)?);
-        if effect.status == MergeEffectStatus::Pending {
-            let pending = self
-                .effect_pending_key(place, effect.created_time, &effect.effect_id)
-                .into_bytes();
-            self.write(pending, Vec::new());
-        }
+        self.effect_index(place, effect, true);
         Ok(())
     }
 
@@ -457,10 +492,10 @@ impl Keys<'_> {
         if !from.contains(&effect.status) {
             return Ok(false);
         }
-        let pending = (
-            effect.status == MergeEffectStatus::Pending,
-            status == MergeEffectStatus::Pending,
-        );
+        let both = unplaced(effect.status) && unplaced(status);
+        if !both {
+            self.effect_index(place, &effect, false);
+        }
         effect.status = status;
         if let Some(cursor) = cursor {
             effect.append_cursor = Some(cursor.to_owned());
@@ -469,15 +504,8 @@ impl Keys<'_> {
             .effect_key(place, effect.created_time, effect_id)
             .into_bytes();
         self.write(key, effect_encode(&effect)?);
-        if pending.0 != pending.1 {
-            let key = self
-                .effect_pending_key(place, effect.created_time, effect_id)
-                .into_bytes();
-            if pending.1 {
-                self.write(key, Vec::new());
-            } else {
-                self.delete(key);
-            }
+        if !both {
+            self.effect_index(place, &effect, true);
         }
         Ok(true)
     }
@@ -526,49 +554,109 @@ impl Keys<'_> {
     pub(crate) fn effects_pending(
         &mut self,
         place: Place<'_>,
-        visit: &mut Pending<'_>,
+        visit: &mut Payload<'_>,
     ) -> Result<(), StorageError> {
+        let index = self.field_key(Table::MergeEffectsUnplaced, place);
+        self.effects_indexed(
+            place,
+            &index,
+            None,
+            &mut |_| Ok(true),
+            &mut |id, status, payload| {
+                if status == MergeEffectStatus::Pending.as_wire() {
+                    visit(id, payload)
+                } else {
+                    Ok(true)
+                }
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// The payload of each effect a hydration replays over a checkpoint folded through `after`:
+    /// the applied ones past it in append-cursor order, then the pending and accepted ones in
+    /// append order.
+    pub(crate) fn effects_replay(
+        &mut self,
+        place: Place<'_>,
+        after: Option<&str>,
+        visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let applied = self.field_key(Table::MergeEffectsApplied, place);
+        let start = after.map(|cursor| applied.clone().text(cursor).into_bytes());
+        self.effects_indexed(
+            place,
+            &applied,
+            start,
+            &mut |fields| Ok(after != Some(fields.text()?.as_str())),
+            &mut |_, _, payload| visit(payload).map(|()| true),
+        )?;
+        let unplaced = self.field_key(Table::MergeEffectsUnplaced, place);
+        self.effects_indexed(
+            place,
+            &unplaced,
+            None,
+            &mut |_| Ok(true),
+            &mut |_, _, payload| visit(payload).map(|()| true),
+        )
+        .map(|_| ())
+    }
+
+    /// Hands each effect `index` names past `after`, with its status and payload, to `visit`
+    /// until it answers `false`; `admit` reads an entry's fields up to the effect's own key and
+    /// answers whether to visit it. Answers whether every entry was visited.
+    fn effects_indexed(
+        &mut self,
+        place: Place<'_>,
+        index: &Key,
+        mut after: Option<Vec<u8>>,
+        admit: &mut Indexed<'_>,
+        visit: &mut Effect<'_>,
+    ) -> Result<bool, StorageError> {
         const BATCH: usize = 64;
-        let index = self.field_key(Table::MergeEffectsPending, place);
         let effects = self.field_key(Table::MergeEffects, place);
-        let mut after: Option<Vec<u8>> = None;
         let mut outcome = Ok(true);
         loop {
             let mut batch = Vec::with_capacity(BATCH);
             self.range(
-                &index,
+                index,
                 after.as_deref(),
                 lsm::Order::Asc,
                 BATCH,
                 &mut |mut fields, _| {
-                    let rest = fields.rest().to_vec();
+                    let entry = fields.rest().to_vec();
+                    if !admit(&mut fields)? {
+                        batch.push((entry, None));
+                        return Ok(true);
+                    }
+                    let own = fields.rest().to_vec();
                     fields.int()?;
-                    batch.push((rest, fields.text()?));
+                    batch.push((entry, Some((own, fields.text()?))));
                     Ok(true)
                 },
             )?;
-            for (rest, effect_id) in &batch {
+            for (_, effect) in &batch {
+                let Some((own, effect_id)) = effect else {
+                    continue;
+                };
                 let mut key = effects.as_bytes().to_vec();
-                key.extend_from_slice(rest);
+                key.extend_from_slice(own);
                 let held = self.read_with(&key, &mut |value| {
-                    outcome = match effect_pending(value) {
-                        Ok(Some(payload)) => visit(effect_id, payload),
-                        Ok(None) => Err(invalid("pending merge effect status")),
-                        Err(error) => Err(error),
-                    };
+                    outcome = effect_payload(value)
+                        .and_then(|(status, payload)| visit(effect_id, status, payload));
                 })?;
                 if !held {
-                    return Err(invalid("pending merge effect"));
+                    return Err(invalid("indexed merge effect"));
                 }
                 if !matches!(outcome, Ok(true)) {
-                    return outcome.map(|_| ());
+                    return outcome;
                 }
             }
             let Some((last, _)) = batch.last() else {
-                return Ok(());
+                return Ok(true);
             };
             if batch.len() < BATCH {
-                return Ok(());
+                return Ok(true);
             }
             let mut resume = index.as_bytes().to_vec();
             resume.extend_from_slice(last);
@@ -628,7 +716,8 @@ impl Keys<'_> {
             Table::MergeCheckpoint,
             Table::MergeEffects,
             Table::MergeEffectsById,
-            Table::MergeEffectsPending,
+            Table::MergeEffectsUnplaced,
+            Table::MergeEffectsApplied,
         ] {
             let prefix = self.field_key(table, place);
             self.clear(&prefix);
