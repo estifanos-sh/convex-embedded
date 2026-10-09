@@ -2,8 +2,9 @@ from dataclasses import dataclass
 import re
 from typing import TYPE_CHECKING, ClassVar
 
+from tool.contract.binding import Binding
+
 if TYPE_CHECKING:
-    from tool.contract.binding import Binding
     from tool.contract.expression import Expression
     from tool.contract.operation import Operation
     from tool.contract.shape import Fields, Shape
@@ -273,13 +274,22 @@ class Rust:
             return ""
         return f"\n    {self.DRAWN}    pub fn draw(tc: &hegel::TestCase) -> Self {{\n{body}    }}\n"
 
-    def commands(self) -> str:
-        """Return the plan's codec: `crates/storage/src/field/commands.rs`."""
+    def record(self) -> str:
+        """Return a declared record's codec module: its types, each read and written."""
         shapes = "\n".join(self.shape(shape) for shape in self.binding.shapes)
+        scalars = {
+            name
+            for fields in self.binding.members
+            for _, expression in fields
+            for name in Binding.scalars(expression)
+        }
+        names = ", ".join(
+            ["Reader", "Refusal", *(["Value"] if "value" in scalars else []), "Writer"],
+        )
         return (
             f"{self.HEADER}"
-            '#![expect(clippy::too_many_lines, reason = "one arm per declared command")]\n\n'
-            f"use value::{{Reader, Refusal, Writer}};\n\n{shapes}"
+            '#![allow(clippy::too_many_lines, reason = "one arm per declared variant")]\n\n'
+            f"use value::{{{names}}};\n\n{shapes}"
         )
 
     def shape(self, shape: Shape) -> str:

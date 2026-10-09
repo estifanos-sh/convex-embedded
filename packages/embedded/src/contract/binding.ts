@@ -149,7 +149,7 @@ export const BINDING_DECLARATION = {
         mutationResult: "value?",
         mutationIsFresh: "flag",
         mutationResultCommitTs: "flag",
-        pushEnvelope: "json?",
+        pushEnvelope: "bytes?",
         pushEnvelopeNowMs: "i64?",
         pushAfterImagesCommitTs: "flag",
       },

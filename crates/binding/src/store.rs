@@ -371,7 +371,7 @@ struct Commit {
     mutation_name: Option<String>,
     mutation_args: Option<Value>,
     mutation_result: Option<Value>,
-    push: Option<(String, i64)>,
+    push: Option<(Vec<u8>, i64)>,
     fresh: bool,
     include_changes: bool,
 }
@@ -380,14 +380,14 @@ impl TryFrom<Commit> for storage::CommitOptions {
     type Error = Failure;
 
     fn try_from(commit: Commit) -> Result<Self, Failure> {
-        let (push_json, push_now_ms) = commit.push.unzip();
+        let (push, push_now_ms) = commit.push.unzip();
         Self::decode(
             commit.source.map(crate::Source::text),
             commit.mutation_id,
             commit.mutation_name,
             commit.mutation_args.as_ref().map(json::text),
             commit.mutation_result.as_ref().map(json::text),
-            push_json,
+            push,
             push_now_ms,
             commit.fresh,
             commit.include_changes,

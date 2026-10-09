@@ -55,6 +55,7 @@
     "packages/embedded/src/contract/declaration.ts",
     "packages/embedded/src/contract/binding.ts",
     "packages/embedded/src/contract/plan.ts",
+    "packages/embedded/src/contract/push.ts",
     "packages/embedded/tests/browser/demo.setup.ts",
     "packages/embedded/tests/testkit/coverage.setup.ts",
     "packages/embedded/tests/browser/artifact.ts",

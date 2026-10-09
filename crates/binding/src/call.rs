@@ -1028,7 +1028,7 @@ pub struct CommitOptions {
     pub mutation_result: Option<Value>,
     pub mutation_is_fresh: bool,
     pub mutation_result_commit_ts: bool,
-    pub push_envelope: Option<String>,
+    pub push_envelope: Option<Vec<u8>>,
     pub push_envelope_now_ms: Option<i64>,
     pub push_after_images_commit_ts: bool,
 }
@@ -1055,7 +1055,7 @@ impl CommitOptions {
         out.bool(self.mutation_is_fresh);
         out.bool(self.mutation_result_commit_ts);
         out.option(self.push_envelope.as_ref(), &mut |out, v0| {
-            out.str(v0);
+            out.bytes(v0);
         });
         out.option(self.push_envelope_now_ms.as_ref(), &mut |out, v0| {
             out.i64(*v0);
@@ -1074,7 +1074,7 @@ impl CommitOptions {
             mutation_result: input.option(&mut |input| Value::read(input))?,
             mutation_is_fresh: input.bool()?,
             mutation_result_commit_ts: input.bool()?,
-            push_envelope: input.option(&mut |input| input.str())?,
+            push_envelope: input.option(&mut |input| input.bytes())?,
             push_envelope_now_ms: input.option(&mut |input| input.i64())?,
             push_after_images_commit_ts: input.bool()?,
         })
@@ -1098,7 +1098,7 @@ impl CommitOptions {
             mutation_result_commit_ts: tc.draw(gs::booleans()),
             push_envelope: tc
                 .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
+                .then(|| tc.draw(gs::binary().max_size(12))),
             push_envelope_now_ms: tc
                 .draw(gs::booleans())
                 .then(|| tc.draw(gs::integers::<i64>())),

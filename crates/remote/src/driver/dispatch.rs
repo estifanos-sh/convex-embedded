@@ -340,8 +340,8 @@ impl PushLane {
                 .remote()
                 .envelope()
                 .list(REPLAY_INFLIGHT_LIMIT)?
-                .iter()
-                .map(|json| PushEnvelope::decode(json))
+                .into_iter()
+                .map(PushEnvelope::decode)
                 .collect::<RemoteResult<Vec<_>>>()
         })?;
         for (queued, (mutation_id, commit_seq)) in queued.iter().zip(&hosted) {
@@ -664,8 +664,9 @@ pub fn queued_envelope(store: &EmbeddedStore) -> RemoteResult<Option<PushEnvelop
         .remote()
         .envelope()
         .list(1)?
-        .first()
-        .map(|json| PushEnvelope::decode(json))
+        .into_iter()
+        .next()
+        .map(PushEnvelope::decode)
         .transpose()
 }
 

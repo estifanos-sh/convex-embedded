@@ -5,6 +5,7 @@ mod doc;
 mod migration;
 mod mutation;
 pub(crate) mod origin;
+pub mod push;
 mod remote;
 mod rev;
 mod schedule;

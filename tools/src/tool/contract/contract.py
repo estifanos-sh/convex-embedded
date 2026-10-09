@@ -99,10 +99,9 @@ class Contract:
 
     @staticmethod
     def format(workspace: Workspace, shell: Shell, declaration: Declaration) -> dict[str, str]:
-        sources = {
-            "crates/binding/src/call.rs": Rust(declaration.binding).source(),
-            "crates/storage/src/field/commands.rs": Rust(declaration.plan, drawn=False).commands(),
-        }
+        sources = {"crates/binding/src/call.rs": Rust(declaration.binding).source()}
+        for name, (record, _) in declaration.records.items():
+            sources[Declaration.RECORDS[name][0]] = Rust(record, drawn=False).record()
         with workspace.temporary("embedded-binding-") as out:
             paths = {name: Path(out) / Path(name).name for name in sources}
             for name, path in paths.items():
@@ -123,7 +122,9 @@ class Contract:
             case "wire":
                 declared: object = {key: data[key] for key in ("surface", "checkpoint", "plan")}
             case "mobile" | "storage":
-                declared = {"binding": data["binding"], "plan": data["plan"]}
+                declared = {"binding": data["binding"]} | {
+                    name: data[name] for name in Declaration.RECORDS
+                }
             case _:
                 declared = {}
         # A generated identity is part of the compiled surface it guards (a public constant, a
@@ -168,9 +169,10 @@ class Contract:
         return {
             **{root / path: text for path, text in rust.items()},
             root / "packages/embedded/src/storage/call.ts": typescript.source(),
-            root / "packages/embedded/src/merge/commands.ts": TypeScript(declaration.plan).commands(
-                declaration.root,
-            ),
+            **{
+                root / Declaration.RECORDS[name][1]: TypeScript(record).record(record_root)
+                for name, (record, record_root) in declaration.records.items()
+            },
             root / "packages/embedded/tests/testkit/binding.ts": typescript.testkit(),
             root / "packages/embedded/src/contract/generated.ts": (
                 f"{header}export const CURRENT_WIRE_CONTRACT_ID = {wire} as const;\n"

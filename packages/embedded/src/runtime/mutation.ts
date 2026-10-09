@@ -8,8 +8,8 @@ import {
   storageError,
 } from "../lib/error";
 import type { GenericDataModel, UserIdentity } from "convex/server";
-import { convexToJson } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+import { encodePush } from "../storage/push";
 import { record, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import type { CommitOptions, ScheduledFunctionKind, ScheduledJob } from "../storage/types";
@@ -373,7 +373,7 @@ export class Mutations {
       const recordedResult =
         recorded === undefined ? undefined : { ...recorded, result: Value.check(validated) };
       phase("result_encode_ms");
-      let pushEnvelopeJson: string | undefined;
+      let pushRecord: Uint8Array | undefined;
       let pushEnvelopeNowMs: number | undefined;
       if (pushCall !== undefined && reads !== undefined) {
         const mutationId = options.mutationId;
@@ -382,30 +382,28 @@ export class Mutations {
         }
         // The origin log keys the envelope by whole milliseconds; the clock reads a fractional HLC.
         pushEnvelopeNowMs = Math.floor(pushEnvelopeTimeHlc ?? store.clock.read());
-        pushEnvelopeJson = JSON.stringify({
-          clientRuntime: {
+        pushRecord = encodePush({
+          mutationId,
+          replayId: "",
+          logicalFingerprint: "",
+          commitSeq: 0,
+          runtime: {
             schemaHash: core.schema.hash ?? "local",
             moduleGraphHash: core.moduleGraphHash,
             contractId: CURRENT_WIRE_CONTRACT_ID,
           },
-          mutationId,
-          commitSeq: 0,
-          localInserts: (batchInfo.rootBatch.freshIds ?? []).map((fresh) => fresh.id),
-          localSchedules: scheduledJobs,
-          idPaths: fn.idPaths(checked),
           functionName: pushCall.fn,
-          args: Value.json(checked),
-          inserts: (batchInfo.rootBatch.freshIds ?? []).map((fresh, ordinal) => ({
-            mutationId,
-            ordinal,
+          args: Value.check(checked),
+          idPaths: fn.idPaths(checked),
+          mutationTime: pushEnvelopeNowMs,
+          randomSeed: pushCall.rngSeed,
+          localSchedules: scheduledJobs,
+          inserts: (batchInfo.rootBatch.freshIds ?? []).map((fresh) => ({
             table: fresh.table,
             localId: fresh.id,
           })),
           reads: reads.witnesses(),
-          mutationTime: pushEnvelopeNowMs,
-          randomSeed: pushCall.rngSeed,
-          schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
-          uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
+          uploads: generatedUploadUrls.length,
           afterImages: afterImages(
             batchInfo.rootBatch,
             core.scope.schema,
@@ -413,18 +411,21 @@ export class Mutations {
           ),
           merge: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
-            ...checkpoint,
+            operation: checkpoint.operation,
+            table: checkpoint.table,
+            rowId: checkpoint.rowId,
             ...(checkpoint.revision === undefined
               ? {}
-              : { revision: convexToJson(Value.check(checkpoint.revision)) }),
+              : { revision: Value.check(checkpoint.revision) }),
+            idPaths: checkpoint.idPaths ?? [],
           })),
         });
       }
       const push =
-        pushEnvelopeJson === undefined || pushEnvelopeNowMs === undefined
+        pushRecord === undefined || pushEnvelopeNowMs === undefined
           ? undefined
           : {
-              json: pushEnvelopeJson,
+              record: pushRecord,
               nowMs: pushEnvelopeNowMs,
               ...(afterImagesHaveCommitTs ? { afterImagesCommitTs: true as const } : {}),
             };
@@ -474,7 +475,7 @@ export class Mutations {
       const resolvedResult =
         commit.commitTs === undefined ? validated : Value.resolve(validated, commit.commitTs);
       phase("commit_ms");
-      if (pushEnvelopeJson !== undefined) wake.remote();
+      if (pushRecord !== undefined) wake.remote();
       if (batchInfo.change) watch.invalidate(batchInfo.change);
       phase("notify_ms");
       for (const apply of pendingEffects) await apply().catch(() => undefined);

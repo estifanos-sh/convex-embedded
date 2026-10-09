@@ -1,3 +1,4 @@
+import { decodePush, encodePush } from "../../src/storage/push";
 import { commitTsPlaceholder } from "../../src/lib/commit";
 import { Value } from "../../src/runtime/value";
 import { Folded, type HeldScope } from "../testkit/scope";
@@ -746,16 +747,16 @@ class FakeStorage implements RuntimeStorage {
         "push" in options &&
         options.push?.afterImagesCommitTs === true
       ) {
-        const envelope = fields(JSON.parse(options.push.json));
-        for (const image of rows(envelope.afterImages).map(fields)) {
-          if (image.content === "value") image.value = resolveJsonCommitTs(image.value, commitTs);
-        }
-        options.push.json = JSON.stringify(envelope);
+        const push = decodePush(options.push.record);
+        for (const image of push.afterImages)
+          if (image.content === "value")
+            image.value = Value.check(Value.resolve(image.value, commitTs));
+        options.push.record = encodePush(push);
       }
     }
     if (options?.source === "local" && "push" in options && options.push !== undefined) {
       // The real store rewrites `merge` with the effects this commit produced; mirror that here.
-      const envelope = fields(JSON.parse(options.push.json));
+      const envelope: Record<string, unknown> = { ...decodePush(options.push.record) };
       envelope.merge = (batch.mergeOps ?? []).map((op) => ({
         table: op.table,
         rowId: op.id,
@@ -815,18 +816,6 @@ class FakeStorage implements RuntimeStorage {
       ...(commitTs === undefined ? {} : { commitTs }),
     });
   }
-}
-
-function resolveJsonCommitTs(value: unknown, timestamp: bigint): unknown {
-  if (Array.isArray(value)) return value.map((item) => resolveJsonCommitTs(item, timestamp));
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value);
-    if (entries.length === 1 && at(value, "$commitTs") === null) return convexToJson(timestamp);
-    return Object.fromEntries(
-      entries.map(([key, item]) => [key, resolveJsonCommitTs(item, timestamp)]),
-    );
-  }
-  return value;
 }
 
 /**
@@ -918,7 +907,7 @@ describe("runtime", () => {
       {
         afterImages: [
           {
-            value: { meta: { stamp: convexToJson(1n) } },
+            value: { meta: { stamp: 1n } },
           },
         ],
       },

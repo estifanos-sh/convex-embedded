@@ -267,8 +267,9 @@ impl PushLane {
                 .remote()
                 .envelope()
                 .list(1)?
-                .first()
-                .map(|json| PushEnvelope::decode(json))
+                .into_iter()
+                .next()
+                .map(PushEnvelope::decode)
                 .transpose()?
                 .filter(|queued| {
                     queued.mutation_id == mutation_id && queued.commit_seq == commit_seq

@@ -77,9 +77,8 @@ fn local_commit_writes_its_push_envelope_atomically() {
             &options,
         )
         .unwrap();
-    let envelope: serde_json::Value =
-        serde_json::from_str(&store.remote().envelope().list(1).unwrap().remove(0)).unwrap();
-    assert_eq!(envelope["commitSeq"], committed.commit_seq);
+    let queued = store.remote().envelope().list(1).unwrap().remove(0);
+    assert_eq!(queued.push.commit_seq, committed.commit_seq);
     assert!(store.doc().read("issues", "first").unwrap().is_some());
 
     let rejected = store.doc().commit(
@@ -92,7 +91,7 @@ fn local_commit_writes_its_push_envelope_atomically() {
             },
             "null",
             false,
-            Some((r#"{"mutationId":"mutation-2"}"#.into(), 6)),
+            Some((r#"{"mutationId":"mutation-other"}"#.into(), 6)),
         ),
     );
     assert!(rejected.is_err());

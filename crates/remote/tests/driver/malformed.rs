@@ -51,7 +51,7 @@ fn complete(
     envelope: &str,
     result: &FunctionResult,
 ) -> bool {
-    let decoded = PushEnvelope::decode(envelope).unwrap();
+    let decoded = PushEnvelope::spelled(envelope).unwrap();
     let mutation_id = decoded.mutation_id.clone();
     let settled = driver.pushes.complete(
         &driver.session,
@@ -67,7 +67,7 @@ fn complete(
         .list(8)
         .unwrap()
         .iter()
-        .any(|queued| PushEnvelope::decode(queued).unwrap().mutation_id == mutation_id);
+        .any(|queued| queued.push.mutation_id == mutation_id);
     match settled {
         Ok(_) => {
             assert!(!queued, "a settled envelope leaves the queue");
@@ -228,7 +228,7 @@ fn a_push_that_can_never_be_answered_fails_unless_its_window_is_discarded() {
             senders.push(send);
             driver.pushes.inflight.push_back(InflightPush {
                 request_id: 0,
-                envelope: PushEnvelope::decode(&text).unwrap().into(),
+                envelope: PushEnvelope::spelled(&text).unwrap().into(),
                 result,
                 answered: None,
                 sent_at: 0,

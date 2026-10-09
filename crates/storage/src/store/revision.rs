@@ -1,10 +1,12 @@
 use super::{
     hex, origin_key, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
     Digest, DocWrite, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, Sha256,
-    StorageError, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
+    StorageError, Txn, WriteBatch,
 };
+use crate::data::Fields;
+use crate::push::{Image, Push};
 use crate::types::{Bound, ColValue};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 
 /// The component's revisions table as the device store holds it; `revisions(table)` reads it.
 pub(super) const REVISIONS: &str = "__e_revisions";
@@ -31,21 +33,15 @@ impl Txn<'_> {
         let Ok(def) = self.store().def(REVISIONS) else {
             return Ok(None);
         };
-        let envelope = self
-            .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
-            .and_then(|row| row.envelope)
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
-            })?;
-        let envelope = serde_json::from_str::<Value>(&envelope)
-            .map_err(|error| super::json_decode(&error.to_string()))?;
+        let push = self.queued_push(mutation_id)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
+        })?;
         let mut doc_writes = Vec::with_capacity(retained.len());
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
-            let row =
-                Self::rev_listing(&envelope, revision, rev_id, mutation_id, "rejected", now_ms);
+            let row = Self::rev_listing(&push, revision, rev_id, mutation_id, "rejected");
             let id = self.rev_local_id(rev_id)?;
-            doc_writes.push(DocWrite::decode(&def, &id, &row.to_string(), now_ms)?);
+            doc_writes.push(DocWrite::listed(&def, &id, row, now_ms)?);
         }
         self.commit(
             &WriteBatch {
@@ -223,63 +219,60 @@ impl Txn<'_> {
 
     #[inline(never)]
     fn rev_listing(
-        envelope: &Value,
+        push: &Push,
         revision: &crate::types::RetainedRevision,
         rev_id: &str,
         mutation_id: &str,
         origin: &str,
-        now_ms: i64,
-    ) -> Value {
+    ) -> Fields {
         let (table, local_id) = (revision.table.as_str(), revision.local_document_id.as_str());
-        let addresses = |entry: &&Value| {
-            entry.get("table").and_then(Value::as_str) == Some(table)
-                && entry.get("rowId").and_then(Value::as_str) == Some(local_id)
-        };
-        let list = |key: &str| {
-            envelope
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-        };
-        let mut row = Map::new();
-        row.insert("revId".to_owned(), rev_id.into());
-        row.insert("groupId".to_owned(), mutation_id.into());
-        row.insert("table".to_owned(), table.into());
-        row.insert("rowId".to_owned(), local_id.into());
-        row.insert("origin".to_owned(), origin.into());
-        row.insert("status".to_owned(), "retained".into());
-        row.insert(
-            "fingerprint".to_owned(),
-            revision.archived_rev_id.clone().into(),
-        );
+        let text = |text: &str| value::Value::String(text.to_owned());
+        let mut row = Fields::new();
+        row.insert("revId".to_owned(), text(rev_id));
+        row.insert("groupId".to_owned(), text(mutation_id));
+        row.insert("table".to_owned(), text(table));
+        row.insert("rowId".to_owned(), text(local_id));
+        row.insert("origin".to_owned(), text(origin));
+        row.insert("status".to_owned(), text("retained"));
+        row.insert("fingerprint".to_owned(), text(&revision.archived_rev_id));
         // The deployment dates its copy by when the device ran the write; so does this one.
-        let created = envelope.get("mutationTime").and_then(Value::as_f64);
         row.insert(
             "createdAt".to_owned(),
-            json!(created.unwrap_or_else(|| crate::clock::float(now_ms))),
+            value::Value::Float64(push.mutation_time),
         );
-        let image = list("afterImages").find(addresses);
-        let deleted = image
-            .and_then(|image| image.get("content"))
-            .and_then(Value::as_str)
-            == Some("deleted");
-        row.insert("deleted".to_owned(), deleted.into());
-        if let Some(value) = image.and_then(|image| image.get("value")) {
-            if !deleted {
-                // The write's collaborative values ride beside its plain ones; the revision holds
-                // both, and a restore writes them again.
-                let mut value = value.clone();
-                if let (Some(fields), Some(Value::Object(collaborative))) = (
-                    value.as_object_mut(),
-                    image.and_then(|image| image.get("collaborative")),
-                ) {
-                    fields.extend(collaborative.clone());
-                }
-                row.insert("value".to_owned(), value);
+        let image = push.after_images.iter().find(|image| {
+            let (Image::Value {
+                table: named,
+                row_id,
+                ..
             }
+            | Image::Deleted {
+                table: named,
+                row_id,
+            }) = image;
+            named == table && row_id == local_id
+        });
+        row.insert(
+            "deleted".to_owned(),
+            value::Value::Boolean(matches!(image, Some(Image::Deleted { .. }))),
+        );
+        if let Some(Image::Value {
+            value,
+            collaborative,
+            ..
+        }) = image
+        {
+            // The write's collaborative values ride beside its plain ones; the revision holds
+            // both, and a restore writes them again.
+            let mut value = value.clone();
+            if let (value::Value::Object(fields), Some(value::Value::Object(collaborative))) =
+                (&mut value, collaborative)
+            {
+                fields.extend(collaborative.clone());
+            }
+            row.insert("value".to_owned(), value);
         }
-        Value::Object(row)
+        row
     }
 
     pub(super) fn rev_checkpoint_write(

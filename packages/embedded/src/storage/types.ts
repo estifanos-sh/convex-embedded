@@ -118,7 +118,8 @@ type CommitTimestampOption = {
 };
 
 type CommitPush = {
-  json: string;
+  /** The queued push, encoded as `PUSH_DECLARATION` declares it. */
+  record: Uint8Array;
   nowMs: number;
   afterImagesCommitTs?: true;
 };

@@ -595,7 +595,7 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
                 trace: Arc::new(Mutex::new(TransportTrace::default())),
             },
         );
-        let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
+        let mut queued = PushEnvelope::spelled(&replay_envelope_json("edit", 1)).unwrap();
         queued
             .id_allocations
             .push("issues|11111111111111111111111111111111".to_owned());

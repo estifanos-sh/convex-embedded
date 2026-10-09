@@ -14,6 +14,7 @@ import {
 import { BINDING_DECLARATION } from "../../src/contract/binding";
 import { WIRE_DECLARATION } from "../../src/contract/declaration";
 import { PLAN_DECLARATION } from "../../src/contract/plan";
+import { PUSH_DECLARATION } from "../../src/contract/push";
 import { runtimeRequestValidator } from "../../src/server/replay";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../../src/expo/contract";
 import { defineEmbeddedSchema } from "../../src/schema";
@@ -27,6 +28,7 @@ const declared = JSON.stringify({
   ...WIRE_DECLARATION,
   binding: BINDING_DECLARATION,
   plan: PLAN_DECLARATION,
+  push: PUSH_DECLARATION,
 });
 
 type Contract = "wire" | "storage" | "mobile" | "browser";

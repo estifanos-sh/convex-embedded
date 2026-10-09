@@ -56,8 +56,8 @@ pub enum Origin {
         error: Option<String>,
         commit_seq: Option<i64>,
     },
-    /// A queued push, kept as the sync message the deployment is sent.
-    PushEnvelope(String),
+    /// A queued push, kept as its binary record.
+    PushEnvelope(Vec<u8>),
     Schedule(ScheduledJob),
     Upload(PendingUpload),
     /// A stored file, its bytes kept apart under their digest. A deleted file's record stays while
@@ -116,7 +116,7 @@ impl Origin {
         let record = Record::default();
         match self {
             Self::Identity(state) => return state.encode(),
-            Self::PushEnvelope(envelope) => record.text(envelope),
+            Self::PushEnvelope(envelope) => record.bytes(envelope),
             Self::Mutation {
                 call,
                 status,
@@ -212,7 +212,7 @@ impl Origin {
         let mut values = Values::new(bytes);
         let origin = match OriginKind::decode(kind)? {
             OriginKind::Identity => return IdentityState::decode(bytes).map(Self::Identity),
-            OriginKind::PushEnvelope => Self::PushEnvelope(values.text()?),
+            OriginKind::PushEnvelope => Self::PushEnvelope(values.bytes()?.to_vec()),
             OriginKind::Mutation => Self::Mutation {
                 call: MutationCall {
                     mutation_id: values.text()?,

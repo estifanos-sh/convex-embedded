@@ -24,7 +24,7 @@ use crate::types::{RemoteHeldPage, RemotePageAttempt};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Watermark {
     pub(crate) commit_seq: i64,
-    pub(crate) envelope: Option<String>,
+    pub(crate) envelope: Option<Vec<u8>>,
     pub(crate) updated_time: i64,
 }
 
@@ -32,7 +32,7 @@ impl Watermark {
     fn encode(&self) -> Vec<u8> {
         Record::default()
             .int(self.commit_seq)
-            .opt_text(self.envelope.as_deref())
+            .opt_bytes(self.envelope.as_deref())
             .int(self.updated_time)
             .into_bytes()
     }
@@ -41,7 +41,7 @@ impl Watermark {
         let mut values = Values::new(bytes);
         Ok(Self {
             commit_seq: values.int()?,
-            envelope: values.opt_text()?,
+            envelope: values.opt_bytes()?.map(<[u8]>::to_vec),
             updated_time: values.int()?,
         })
     }
@@ -146,7 +146,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         limit: usize,
-    ) -> Result<Vec<String>, StorageError> {
+    ) -> Result<Vec<Vec<u8>>, StorageError> {
         let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
         let mut entries = Vec::new();
         self.range(

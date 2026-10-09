@@ -134,7 +134,7 @@ export interface CommitOptions {
   mutationResult?: ConvexValue;
   mutationIsFresh?: boolean;
   mutationResultCommitTs?: boolean;
-  pushEnvelope?: string;
+  pushEnvelope?: Uint8Array;
   pushEnvelopeNowMs?: number;
   pushAfterImagesCommitTs?: boolean;
 }
@@ -1136,7 +1136,7 @@ function writeCommitOptions(out: Writer, value: CommitOptions): void {
   if (value.pushEnvelope === undefined || value.pushEnvelope === null) out.byte(0);
   else {
     out.byte(1);
-    out.str(value.pushEnvelope);
+    out.bytes(value.pushEnvelope);
   }
   if (value.pushEnvelopeNowMs === undefined || value.pushEnvelopeNowMs === null) out.byte(0);
   else {
@@ -1155,7 +1155,7 @@ function readCommitOptions(input: Reader): CommitOptions {
   const $mutationResult = input.bool() ? input.value() : undefined;
   const $mutationIsFresh = input.bool();
   const $mutationResultCommitTs = input.bool();
-  const $pushEnvelope = input.bool() ? input.str() : undefined;
+  const $pushEnvelope = input.bool() ? input.bytes() : undefined;
   const $pushEnvelopeNowMs = input.bool() ? input.i64() : undefined;
   const $pushAfterImagesCommitTs = input.bool();
   const result: CommitOptions = {};

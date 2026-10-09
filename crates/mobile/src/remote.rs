@@ -381,10 +381,7 @@ mod tests {
             .read(|store| Ok(store.remote().envelope().list(1)?))
             .expect("rotated replay envelope should be readable");
         assert_eq!(envelope.len(), 1);
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&envelope[0]).unwrap()["replayId"],
-            "attempt-2"
-        );
+        assert_eq!(envelope[0].push.replay_id, "attempt-2");
 
         drop(remote);
         thread.join().expect("storage thread should stop");

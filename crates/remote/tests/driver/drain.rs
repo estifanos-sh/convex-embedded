@@ -59,7 +59,7 @@ fn window(shape: &Shape, args: &[String]) -> Work {
         send.send(applied_push_result(id)).unwrap();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
-            envelope: Arc::new(PushEnvelope::decode(json).unwrap()),
+            envelope: Arc::new(PushEnvelope::spelled(json).unwrap()),
             result,
             answered: None,
             sent_at: 0,

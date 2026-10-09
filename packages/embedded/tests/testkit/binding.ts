@@ -402,7 +402,7 @@ export function drawCommitOptions(tc: TestCase): CommitOptions {
   const $mutationResult = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
   const $mutationIsFresh = tc.draw(gs.booleans());
   const $mutationResultCommitTs = tc.draw(gs.booleans());
-  const $pushEnvelope = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
+  const $pushEnvelope = tc.draw(gs.booleans()) ? Uint8Array.from(tc.draw(BYTES)) : undefined;
   const $pushEnvelopeNowMs = tc.draw(gs.booleans()) ? tc.draw(SAFE) : undefined;
   const $pushAfterImagesCommitTs = tc.draw(gs.booleans());
   const result: CommitOptions = {};

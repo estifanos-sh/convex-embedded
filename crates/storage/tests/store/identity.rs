@@ -41,7 +41,7 @@ fn identity_switch_preserves_and_isolates_each_partition() {
     assert!(store.doc().read("issues", id).unwrap().is_none());
     assert_eq!(
         store.remote().envelope().list(1).unwrap(),
-        Vec::<String>::new()
+        Vec::<storage::QueuedPush>::new()
     );
     store
         .doc()
@@ -65,7 +65,9 @@ fn identity_switch_preserves_and_isolates_each_partition() {
         .list(1)
         .unwrap()
         .remove(0)
-        .contains("\"a\""));
+        .push
+        .function_name
+        .eq("a"));
 
     store.identity().write("identity:b", None).unwrap();
     assert!(store
@@ -81,7 +83,9 @@ fn identity_switch_preserves_and_isolates_each_partition() {
         .list(1)
         .unwrap()
         .remove(0)
-        .contains("\"b\""));
+        .push
+        .function_name
+        .eq("b"));
 }
 
 fn envelope_options(mutation_id: &str, partition: &str, now_ms: i64) -> CommitOptions {
@@ -95,7 +99,7 @@ fn envelope_options(mutation_id: &str, partition: &str, now_ms: i64) -> CommitOp
         false,
         Some((
             format!(
-                r#"{{"mutationId":"{mutation_id}","commitSeq":0,"merge":[],"partition":"{partition}"}}"#
+                r#"{{"mutationId":"{mutation_id}","commitSeq":0,"merge":[],"functionName":"{partition}"}}"#
             ),
             now_ms,
         )),

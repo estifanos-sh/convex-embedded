@@ -74,7 +74,7 @@ fn an_authoritative_row_the_device_holds_none_of_is_left_to_row_sync() {
     let store = test_store("remote-authoritative-unheld.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let driver = test_driver(store, TraceTransport { trace });
-    let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
+    let mut queued = PushEnvelope::spelled(&replay_envelope_json("edit", 1)).unwrap();
     queued.after_images.push(remote::push::RevisionCandidate {
         table: "issues".to_owned(),
         row_id: "issues|11111111111111111111111111111111".to_owned(),

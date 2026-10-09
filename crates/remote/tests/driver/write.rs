@@ -491,7 +491,7 @@ fn a_reopened_driver_replays_offline_writes_only_after_the_uncertain_page_is_rew
 
             assert_eq!(
                 reopened.remote().envelope().list(1).unwrap(),
-                Vec::<String>::new()
+                Vec::<storage::QueuedPush>::new()
             );
             let mutation_ids = device
                 .model()
@@ -564,7 +564,7 @@ fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lane() {
         let mut driver = test_driver(Arc::clone(&store), transport);
         driver.session.connected = true;
 
-        let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
+        let staged = PushEnvelope::spelled(&replay_envelope_json("edit", 1)).unwrap();
         let (edit_send, edit_result) = oneshot::channel();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
@@ -618,7 +618,7 @@ fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_push_lane
         let mut driver = test_driver(Arc::clone(&store), transport);
         driver.session.connected = true;
 
-        let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
+        let staged = PushEnvelope::spelled(&replay_envelope_json("edit", 1)).unwrap();
         let (edit_send, edit_result) = oneshot::channel();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
@@ -685,7 +685,7 @@ fn every_rebase_of_an_envelope_waits_and_it_lands_once_the_deployment_applies_it
             let mut driver = test_driver(Arc::clone(&store), transport);
             driver.session.connected = true;
             for attempt in 0..=rebases {
-                let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
+                let staged = PushEnvelope::spelled(&replay_envelope_json("edit", 1)).unwrap();
                 let (send, result) = oneshot::channel();
                 driver.pushes.inflight.push_back(InflightPush {
                     request_id: 0,
@@ -742,7 +742,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
     let transport = TraceTransport { trace };
     let mut driver = test_driver(test_store("remote-write-replay.db"), transport);
     let (_result_sender, result) = oneshot::channel();
-    let envelope = PushEnvelope::decode(&replay_envelope_json("inflight", 1)).unwrap();
+    let envelope = PushEnvelope::spelled(&replay_envelope_json("inflight", 1)).unwrap();
     driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Arc::new(envelope),

@@ -1,14 +1,17 @@
+use crate::data::Data;
 use crate::keyspace::documents::{Doc, Stored};
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::memberships::Range;
+use crate::push::Image;
 use crate::store::{
-    json_decode, json_i64, json_optional_i64, json_str, json_value, millis,
-    origin_disposition_decode, origin_hash, Arc, Digest, DocWrite, FieldAt, FileMetadata,
-    FxHashSet, MigrationStep, MutationCall, OriginCursor, OriginRecord, RowChangeOp, RowHead,
-    RowKey, Sha256, StorageError, StoreSchema, TableDef, TablePlacement, Txn, IDENTITY_STATE_META,
-    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
+    json_decode, millis, origin_disposition_decode, origin_hash, push_decode, Arc, Digest,
+    DocWrite, FieldAt, FileMetadata, FxHashSet, MigrationStep, MutationCall, OriginCursor,
+    OriginRecord, RowChangeOp, RowHead, RowKey, Sha256, StorageError, StoreSchema, TableDef,
+    TablePlacement, Txn, IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::{MutationStatus, Origin, RemoteMember};
+use value::Value;
 
 /// A page of a source generation's device documents: its table, identity, rows, and the codec
 /// the generation wrote them under.
@@ -373,89 +376,74 @@ impl Txn<'_> {
     fn materialize_push_envelope(
         &self,
         record: &OriginRecord,
-        envelope: &str,
+        envelope: &[u8],
     ) -> Result<(), StorageError> {
-        let value: serde_json::Value =
-            serde_json::from_str(envelope).map_err(|error| json_decode(&error.to_string()))?;
-        let value = &value;
-        let commit_seq = json_i64(value, "commitSeq")?;
+        let push = push_decode(envelope)?;
+        let commit_seq = push.commit_seq;
         self.commit_seq_note(commit_seq);
-        let mutation_id = json_str(value, "mutationId")?;
-        let mutation_time = value
-            .get("mutationTime")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0);
-        let local_inserts = value
-            .get("localInserts")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
+        let local_inserts = push
+            .inserts
+            .iter()
+            .map(|insert| insert.local_id.as_str())
             .collect::<FxHashSet<_>>();
-        for after_image in value
-            .get("afterImages")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let table_name = json_str(after_image, "table")?;
-            let document_id = json_str(after_image, "rowId")?;
+        for after_image in &push.after_images {
+            let (Image::Value {
+                table: table_name,
+                row_id: document_id,
+                ..
+            }
+            | Image::Deleted {
+                table: table_name,
+                row_id: document_id,
+            }) = after_image;
             let Some(table) = self.store().tables.lock().get(table_name).cloned() else {
                 continue;
             };
             if table.def.placement != TablePlacement::Replicated {
                 continue;
             }
-            let content = json_str(after_image, "content")?;
-            let op = match content {
-                "value" => {
-                    let data = json_value(after_image, "value")?;
-                    let object = data
-                        .as_object()
-                        .ok_or_else(|| json_decode("push after-image value"))?;
-                    let Ok(cols) = crate::field::extract_cols(&table.def, object) else {
+            let op = match after_image {
+                Image::Value {
+                    value,
+                    creation_time,
+                    ..
+                } => {
+                    let Value::Object(fields) = value else {
+                        return Err(json_decode("push after-image value"));
+                    };
+                    let Ok(cols) = Data::cols(&table.def, fields) else {
                         continue;
                     };
                     let doc_write = DocWrite {
-                        table: table_name.to_owned(),
-                        id: document_id.to_owned(),
-                        data: crate::json::decode(data.clone())?,
+                        table: table_name.clone(),
+                        id: document_id.clone(),
+                        data: value.clone(),
                         cols,
-                        creation_time: after_image
-                            .get("creationTime")
-                            .and_then(serde_json::Value::as_f64)
-                            .unwrap_or(0.0),
+                        creation_time: *creation_time,
                     };
                     self.doc_write(&doc_write, &table, false)?;
                     RowChangeOp::Write
                 }
-                "deleted" => RowChangeOp::Delete,
-                other => {
-                    return Err(StorageError::Decode {
-                        expected: "push after-image content",
-                        index: 0,
-                        got: other.to_owned(),
-                    });
-                }
+                Image::Deleted { .. } => RowChangeOp::Delete,
             };
             self.write_dirty_head(
                 &RowKey {
-                    table: table_name.to_owned(),
-                    document_id: document_id.to_owned(),
+                    table: table_name.clone(),
+                    document_id: document_id.clone(),
                 },
                 op,
                 commit_seq,
-                millis(mutation_time),
-                mutation_time,
-                local_inserts.contains(document_id),
+                millis(push.mutation_time),
+                push.mutation_time,
+                local_inserts.contains(document_id.as_str()),
             )?;
         }
         self.watermark_write_for_identity(
             &record.identity_key,
-            &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
+            &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{}", push.mutation_id),
             commit_seq,
             Some(envelope),
-            json_optional_i64(value, "nowMs")?.unwrap_or(0),
+            0,
         )
     }
 

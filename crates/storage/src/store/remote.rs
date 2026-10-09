@@ -1,6 +1,5 @@
 use super::{
-    hex, json_array_values, json_array_values_mut, json_decode, json_str,
-    merge_effect_reference_encode, origin_key, result_disclosed_rows, result_paths_encode,
+    hex, origin_key, push_decode, push_encode, result_disclosed_rows, result_paths_encode,
     ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult,
     CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping,
     IdMappingContent, Ident, MutationStatus, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
@@ -11,12 +10,13 @@ use super::{
 use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
-use crate::types::{FieldKey, RowKey};
+use crate::push::{Image, Push};
+use crate::types::{FieldKey, QueuedPush, RowKey};
 use std::sync::Arc;
+use value::Value;
 
 use crate::types::Sha256Hex;
 use crate::types::{HeldRow, RecordOrder};
-use base64::Engine as _;
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
 /// its previous version disclosed and this one no longer does, and its key.
@@ -634,78 +634,32 @@ impl Txn<'_> {
         let Some(push) = options.push() else {
             return Ok(());
         };
-        let envelope_json = push.json.as_str();
-        let now_ms = push.now_ms;
         let mutation_id = push.mutation_id.as_str();
-        let mut envelope: serde_json::Value =
-            serde_json::from_str(envelope_json).map_err(|error| StorageError::Decode {
-                expected: "push envelope JSON",
-                index: 0,
-                got: error.to_string(),
-            })?;
-        let object = envelope
-            .as_object_mut()
-            .ok_or_else(|| StorageError::Decode {
-                expected: "push envelope object",
-                index: 0,
-                got: envelope_json.chars().take(32).collect(),
-            })?;
-        if object.get("mutationId").and_then(serde_json::Value::as_str) != Some(mutation_id) {
+        let mut record = push.record.clone();
+        if record.mutation_id != mutation_id {
             return Err(StorageError::Unsatisfiable(
                 "push envelope mutation id does not match commit".to_owned(),
             ));
         }
-        object.insert(
-            "commitSeq".to_owned(),
-            serde_json::Value::from(result.commit_seq),
-        );
-        if !object.get("merge").is_some_and(serde_json::Value::is_array) {
-            return Err(StorageError::Decode {
-                expected: "push envelope merge array",
-                index: 0,
-                got: "missing merge".to_owned(),
-            });
-        }
-        object.insert(
-            "merge".to_owned(),
-            self.merge_effect_references(&result.merge_ops)?,
-        );
+        record.commit_seq = result.commit_seq;
+        record.merge = self.merge_effect_references(&result.merge_ops)?;
         // The first replay of a mutation is its own, and the logical fingerprint is the hash of the
-        // envelope as queued, before any replay id: a later replay rotates the one and keeps the
-        // other.
-        let encode = |value: &serde_json::Value| {
-            serde_json::to_vec(value).map_err(|error| StorageError::Decode {
-                expected: "encoded push envelope",
-                index: 0,
-                got: error.to_string(),
-            })
-        };
-        let logical = hex(&Sha256::digest(encode(&envelope)?));
-        if let Some(object) = envelope.as_object_mut() {
-            object.insert(
-                "replayId".to_owned(),
-                serde_json::Value::String(mutation_id.to_owned()),
-            );
-            object.insert(
-                "logicalFingerprint".to_owned(),
-                serde_json::Value::String(logical),
-            );
-        }
-        let envelope_json =
-            String::from_utf8(encode(&envelope)?).map_err(|error| StorageError::Decode {
-                expected: "encoded push envelope",
-                index: 0,
-                got: error.to_string(),
-            })?;
+        // record as queued, before it names any replay: a later replay rotates the one and keeps
+        // the other.
+        record.replay_id.clear();
+        record.logical_fingerprint.clear();
+        record.logical_fingerprint = hex(&Sha256::digest(push_encode(&record)));
+        mutation_id.clone_into(&mut record.replay_id);
+        let encoded = push_encode(&record);
         self.watermark_write(
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
             result.commit_seq,
-            Some(&envelope_json),
-            now_ms,
+            Some(&encoded),
+            push.now_ms,
         )?;
         self.origin_record_put(
             mutation_id.as_bytes(),
-            &crate::types::Origin::PushEnvelope(envelope_json),
+            &crate::types::Origin::PushEnvelope(encoded),
         )
     }
 
@@ -714,7 +668,7 @@ impl Txn<'_> {
     fn merge_effect_references(
         &self,
         ops: &[crate::types::MergeWireOp],
-    ) -> Result<serde_json::Value, StorageError> {
+    ) -> Result<Vec<crate::push::Effect>, StorageError> {
         let mut references = Vec::with_capacity(ops.len());
         for op in ops {
             if self
@@ -723,40 +677,44 @@ impl Txn<'_> {
             {
                 return Err(unmanifested_effect());
             }
-            references.push(op.clone());
+            references.push(crate::push::Effect {
+                table: op.table.clone(),
+                row_id: op.row_id.clone(),
+                field: op.field.clone(),
+                effect_id: op.effect_id.clone(),
+            });
         }
-        Ok(merge_effect_reference_encode(&references))
+        Ok(references)
     }
 
-    pub(super) fn hydrate_push_envelope(
-        &self,
-        envelope_json: &str,
-    ) -> Result<String, StorageError> {
-        let mut envelope =
-            serde_json::from_str::<serde_json::Value>(envelope_json).map_err(|error| {
-                StorageError::Decode {
-                    expected: "queued push envelope JSON",
-                    index: 0,
-                    got: error.to_string(),
-                }
-            })?;
-        for effect in json_array_values_mut(&mut envelope, "merge")? {
-            let effect = effect.as_object_mut().ok_or_else(|| StorageError::Decode {
-                expected: "queued push merge effect",
-                index: 0,
-                got: "non-object effect".to_owned(),
-            })?;
-            let payload = self.merge_effect_payload_read(effect)?;
-            effect.insert(
-                "payload".to_owned(),
-                serde_json::json!({ "$bytes": base64::engine::general_purpose::STANDARD.encode(payload) }),
-            );
-        }
-        serde_json::to_string(&envelope).map_err(|error| StorageError::Decode {
-            expected: "hydrated push envelope JSON",
-            index: 0,
-            got: error.to_string(),
-        })
+    /// The push `mutation_id` queued, as the store holds it.
+    pub(super) fn queued_push(&self, mutation_id: &str) -> Result<Option<Push>, StorageError> {
+        self.watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
+            .and_then(|row| row.envelope)
+            .map(|bytes| push_decode(&bytes))
+            .transpose()
+    }
+
+    /// A queued push with the bytes and record of each merge effect it references.
+    pub(super) fn hydrate_push_envelope(&self, bytes: &[u8]) -> Result<QueuedPush, StorageError> {
+        let push = push_decode(bytes)?;
+        let effects = push
+            .merge
+            .iter()
+            .map(|effect| {
+                self.merge_effect_row_read(
+                    &FieldAt::new(&effect.table, &effect.row_id, &effect.field),
+                    &effect.effect_id,
+                )?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable(format!(
+                        "queued merge effect id is absent from the effect repository: {}.{}:{}",
+                        effect.table, effect.field, effect.row_id
+                    ))
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(QueuedPush { push, effects })
     }
 
     pub(super) fn remote_settlement_write(
@@ -914,23 +872,15 @@ impl Txn<'_> {
             return Ok(Vec::new());
         }
         let only = refused.iter().map(String::as_str).collect::<FxHashSet<_>>();
-        let payload = self
-            .watermark_read(&format!(
-                "{REMOTE_PUSH_ENVELOPE_PREFIX}{}",
-                settlement.mutation_id
-            ))?
-            .and_then(|row| row.envelope)
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
-            })?;
-        let envelope = serde_json::from_str::<serde_json::Value>(&payload)
-            .map_err(|error| json_decode(&error.to_string()))?;
+        let push = self.queued_push(&settlement.mutation_id)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
+        })?;
         let mut rows = Vec::new();
-        for reference in json_array_values(&envelope, "merge")? {
-            if !only.contains(json_str(reference, "effectId")?) {
+        for reference in &push.merge {
+            if !only.contains(reference.effect_id.as_str()) {
                 continue;
             }
-            let row = (json_str(reference, "table")?, json_str(reference, "rowId")?);
+            let row = (reference.table.as_str(), reference.row_id.as_str());
             if !rows.contains(&row) {
                 rows.push(row);
             }
@@ -993,19 +943,15 @@ impl Txn<'_> {
         commit_seq: i64,
     ) -> Result<(), StorageError> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
-        let envelope = self
-            .watermark_read(&push_watermark)?
-            .and_then(|row| row.envelope);
         if !merge.is_empty() {
-            let envelope = envelope.as_deref().ok_or_else(|| {
+            let push = self.queued_push(op_id)?.ok_or_else(|| {
                 StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
             })?;
-            let envelope: serde_json::Value =
-                serde_json::from_str(envelope).map_err(|error| json_decode(&error.to_string()))?;
-            let referenced: FxHashSet<&str> = json_array_values(&envelope, "merge")?
+            let referenced: FxHashSet<&str> = push
+                .merge
                 .iter()
-                .map(|reference| json_str(reference, "effectId"))
-                .collect::<Result<_, _>>()?;
+                .map(|reference| reference.effect_id.as_str())
+                .collect();
             for write in merge {
                 if !referenced.contains(write.effect_id.as_str()) {
                     return Err(StorageError::Unsatisfiable(
@@ -1174,34 +1120,32 @@ impl Txn<'_> {
         local_id: &str,
         now_ms: i64,
     ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
-        let payload = self
-            .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
-            .and_then(|row| row.envelope)
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
-            })?;
-        let envelope = serde_json::from_str::<serde_json::Value>(&payload)
-            .map_err(|error| json_decode(&error.to_string()))?;
-        let Some(image) = envelope
-            .get("afterImages")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|image| {
-                image.get("table").and_then(serde_json::Value::as_str) == Some(table)
-                    && image.get("rowId").and_then(serde_json::Value::as_str) == Some(local_id)
-            })
-        else {
+        let push = self.queued_push(mutation_id)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
+        })?;
+        let Some(image) = push.after_images.into_iter().find(|image| {
+            let (Image::Value {
+                table: named,
+                row_id,
+                ..
+            }
+            | Image::Deleted {
+                table: named,
+                row_id,
+            }) = image;
+            named == table && row_id == local_id
+        }) else {
             return Ok(None);
         };
-        let row = match image.get("value") {
-            Some(serde_json::Value::Object(fields)) => {
-                let mut fields = fields.clone();
-                fields.insert("_id".to_owned(), local_id.into());
-                if let Some(created) = image.get("creationTime") {
-                    fields.insert("_creationTime".to_owned(), created.clone());
-                }
-                Some(serde_json::Value::Object(fields).to_string())
+        let row = match image {
+            Image::Value {
+                value: Value::Object(mut fields),
+                creation_time,
+                ..
+            } => {
+                fields.insert("_id".to_owned(), Value::String(local_id.to_owned()));
+                fields.insert("_creationTime".to_owned(), Value::Float64(creation_time));
+                Some(crate::json::text(&Value::Object(fields)))
             }
             _ => None,
         };
@@ -1240,29 +1184,18 @@ impl Txn<'_> {
         mutation_id: &str,
         only: Option<&FxHashSet<&str>>,
     ) -> Result<(), StorageError> {
-        let payload = self
-            .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
-            .and_then(|row| row.envelope)
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
-            })?;
-        let envelope = serde_json::from_str::<serde_json::Value>(&payload)
-            .map_err(|error| json_decode(&error.to_string()))?;
+        let push = self.queued_push(mutation_id)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
+        })?;
         let mut changed = FxHashSet::default();
-        for reference in envelope
-            .get("merge")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let table = json_str(reference, "table")?;
-            let row_id = json_str(reference, "rowId")?;
-            let field = json_str(reference, "field")?;
-            let effect_id = json_str(reference, "effectId")?;
+        for reference in &push.merge {
+            let table = reference.table.as_str();
+            let row_id = reference.row_id.as_str();
+            let field = reference.field.as_str();
+            let effect_id = reference.effect_id.as_str();
             if only.is_some_and(|only| !only.contains(effect_id)) {
                 continue;
             }
-            let hash = json_str(reference, "hash")?;
             if self
                 .merge_manifest_read(&FieldAt::new(table, row_id, field))?
                 .is_none()
@@ -1276,11 +1209,6 @@ impl Txn<'_> {
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("rejected merge effect is missing".to_owned())
                 })?;
-            if effect.hash != hash {
-                return Err(StorageError::Unsatisfiable(
-                    "rejected merge effect hash does not match its queued reference".to_owned(),
-                ));
-            }
             self.merge_reject_descendants(&FieldAt::new(table, row_id, field), &effect.payload)?;
             changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
             match effect.status {
@@ -2368,7 +2296,7 @@ impl Txn<'_> {
         &self,
         watermark: &str,
         commit_seq: i64,
-        envelope: Option<&str>,
+        envelope: Option<&[u8]>,
         updated_time: i64,
     ) -> Result<(), StorageError> {
         self.watermark_write_for_identity(
@@ -2386,12 +2314,12 @@ impl Txn<'_> {
         identity: &str,
         watermark: &str,
         commit_seq: i64,
-        envelope: Option<&str>,
+        envelope: Option<&[u8]>,
         updated_time: i64,
     ) -> Result<(), StorageError> {
         let row = Watermark {
             commit_seq,
-            envelope: envelope.map(str::to_owned),
+            envelope: envelope.map(<[u8]>::to_vec),
             updated_time,
         };
         self.driver

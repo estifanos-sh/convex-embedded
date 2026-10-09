@@ -139,9 +139,8 @@ impl Member<'_> {
 }
 
 impl Envelope<'_> {
-    pub fn list(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.store
-            .read(|txn| txn.push_envelopes(num_items, Txn::hydrate_push_envelope))
+    pub fn list(&self, num_items: usize) -> Result<Vec<crate::types::QueuedPush>, StorageError> {
+        self.store.read(|txn| txn.push_envelopes(num_items))
     }
 }
 
@@ -181,12 +180,11 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.page_attempt_read(&identity, subscription))
     }
 
-    /// The oldest `num_items` queued push envelopes, each passed through `read` as stored.
+    /// The oldest `num_items` queued pushes, each with the merge effects it references.
     fn push_envelopes(
         &self,
         num_items: usize,
-        read: impl Fn(&Self, &str) -> Result<String, StorageError>,
-    ) -> Result<Vec<String>, StorageError> {
+    ) -> Result<Vec<crate::types::QueuedPush>, StorageError> {
         if num_items == 0 {
             return Ok(Vec::new());
         }
@@ -194,7 +192,7 @@ impl Txn<'_> {
         self.driver
             .keys(&mut |keys| keys.remote_envelopes(&identity, num_items))?
             .into_iter()
-            .map(|envelope| read(self, &envelope))
+            .map(|envelope| self.hydrate_push_envelope(&envelope))
             .collect()
     }
 }
@@ -229,49 +227,24 @@ impl Replay<'_> {
                 "push replay commit sequence {expected_commit_seq} does not match queued sequence {commit_seq}"
             )));
         }
-        let envelope_json = stored
-            .and_then(|row| row.envelope)
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "push envelope {mutation_id} has no replay payload"
-                ))
-            })?;
-        let mut envelope: serde_json::Value =
-            serde_json::from_str(&envelope_json).map_err(|error| StorageError::Decode {
-                expected: "push envelope JSON",
-                index: 0,
-                got: error.to_string(),
-            })?;
-        let object = envelope
-            .as_object_mut()
-            .ok_or_else(|| StorageError::Decode {
-                expected: "push envelope object",
-                index: 0,
-                got: "non-object".to_owned(),
-            })?;
-        if object.get("mutationId").and_then(serde_json::Value::as_str) != Some(mutation_id) {
+        let envelope = stored.and_then(|row| row.envelope).ok_or_else(|| {
+            StorageError::Unsatisfiable(format!(
+                "push envelope {mutation_id} has no replay payload"
+            ))
+        })?;
+        let mut push = super::super::push_decode(&envelope)?;
+        if push.mutation_id != mutation_id {
             return Err(StorageError::Unsatisfiable(
                 "rotated replay does not match its logical mutation id".to_owned(),
             ));
         }
-        let current_replay_id = object
-            .get("replayId")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(mutation_id);
-        if current_replay_id != expected_replay_id {
+        if push.replay_id != expected_replay_id {
             return Err(StorageError::Unsatisfiable(format!(
                 "push replay id changed from expected {expected_replay_id}"
             )));
         }
-        object.insert(
-            "replayId".to_owned(),
-            serde_json::Value::String(replay_id.to_owned()),
-        );
-        let encoded = serde_json::to_string(&envelope).map_err(|error| StorageError::Decode {
-            expected: "encoded push envelope",
-            index: 0,
-            got: error.to_string(),
-        })?;
+        replay_id.clone_into(&mut push.replay_id);
+        let encoded = super::super::push_encode(&push);
         txn.atomic(|| {
             txn.watermark_write(&watermark, commit_seq, Some(&encoded), now_ms)?;
             txn.origin_record_put(

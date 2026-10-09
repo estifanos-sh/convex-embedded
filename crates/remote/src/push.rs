@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::Value as JsonValue;
-use storage::MergeFieldKind;
+use storage::push::Image;
+use storage::{MergeEffectRecord, MergeFieldKind, QueuedPush};
 
 use crate::{
     codec::{self, Bytes, Seq},
@@ -70,21 +71,6 @@ pub struct RuntimeWireIdentity {
     pub contract_id: String,
 }
 
-impl RuntimeWireIdentity {
-    pub(crate) fn decode(value: JsonValue) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(
-            value,
-            "client runtime",
-            &["schemaHash", "moduleGraphHash", "contractId"],
-        )?;
-        Ok(Self {
-            schema_hash: fields.string("schemaHash")?,
-            module_graph_hash: fields.string("moduleGraphHash")?,
-            contract_id: fields.string("contractId")?,
-        })
-    }
-}
-
 /// One durable local mutation and its deterministic replay envelope, as the store queues it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushEnvelope {
@@ -139,88 +125,88 @@ struct Wire<'a> {
 }
 
 impl PushEnvelope {
-    /// The queued envelope as the store holds it: the store names its replay id and logical
-    /// fingerprint when it queues it.
-    pub fn decode(json: &str) -> RemoteResult<Self> {
-        let envelope = Self::fields(Fields::parse(json, "push envelope")?)?;
-        if envelope.replay_id.is_empty() || envelope.logical_fingerprint.is_empty() {
+    /// The replay a queued push sends: the record as the store queued it, with the bytes of each
+    /// merge effect it references. Its values become the push endpoint's Convex JSON here.
+    pub fn decode(queued: QueuedPush) -> RemoteResult<Self> {
+        let QueuedPush { push, effects } = queued;
+        if push.replay_id.is_empty() || push.logical_fingerprint.is_empty() {
             return Err(RemoteError::protocol(
                 "push envelope names no replay id or logical fingerprint",
             ));
         }
-        if envelope
-            .merge
-            .iter()
-            .any(|effect| codec::sha256_hex(&effect.payload) != effect.hash)
+        if push.merge.len() != effects.len()
+            || push.merge.iter().zip(&effects).any(|(reference, effect)| {
+                reference.effect_id != effect.effect_id
+                    || codec::sha256_hex(&effect.payload) != effect.hash
+            })
         {
             return Err(RemoteError::protocol(
                 "merge effect payload hash does not match its causal bytes",
             ));
         }
-        Ok(envelope)
-    }
-
-    fn fields(value: JsonValue) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(
-            value,
-            "push envelope",
-            &[
-                "mutationId",
-                "replayId",
-                "logicalFingerprint",
-                "commitSeq",
-                "clientRuntime",
-                "functionName",
-                "args",
-                "idPaths",
-                "mutationTime",
-                "randomSeed",
-                "localInserts",
-                "localSchedules",
-                "inserts",
-                "reads",
-                "schedules",
-                "uploads",
-                "afterImages",
-                "merge",
-                "revisionCheckpoints",
-            ],
-        )?;
+        let mutation_id = push.mutation_id;
+        let uploads = usize::try_from(push.uploads)
+            .map_err(|_| RemoteError::protocol("push names more uploads than it can hold"))?;
         Ok(Self {
-            mutation_id: fields.string("mutationId")?,
-            replay_id: fields.string("replayId")?,
-            logical_fingerprint: fields.string("logicalFingerprint")?,
-            commit_seq: fields.i64("commitSeq")?,
-            runtime: RuntimeWireIdentity::decode(fields.required("clientRuntime")?)?,
-            function: fields.string("functionName")?,
-            args: fields.present("args").unwrap_or(JsonValue::Null),
-            id_paths: fields.strings("idPaths")?,
-            mutation_time_hlc: fields.f64("mutationTime")?,
-            rng_seed: fields.string("randomSeed")?,
-            id_allocations: fields.strings("localInserts")?,
-            local_schedule_ids: fields.strings("localSchedules")?,
-            inserts: each(fields.array("inserts")?, InsertRef::decode)?,
-            read_set: each(fields.array("reads")?, MergeRead::decode)?,
-            schedules: each(fields.array("schedules")?, |value| {
-                let mut fields = Fields::exact(value, "schedule", &["mutationId", "ordinal"])?;
-                Ok(ScheduleRef {
-                    mutation_id: fields.string("mutationId")?,
-                    ordinal: fields.usize("ordinal")?,
+            schedules: (0..push.local_schedules.len())
+                .map(|ordinal| ScheduleRef {
+                    mutation_id: mutation_id.clone(),
+                    ordinal,
                 })
-            })?,
-            uploads: each(fields.array("uploads")?, |value| {
-                let mut fields = Fields::exact(value, "upload", &["mutationId", "ordinal"])?;
-                Ok(UploadRef {
-                    mutation_id: fields.string("mutationId")?,
-                    ordinal: fields.usize("ordinal")?,
+                .collect(),
+            uploads: (0..uploads)
+                .map(|ordinal| UploadRef {
+                    mutation_id: mutation_id.clone(),
+                    ordinal,
                 })
-            })?,
-            after_images: each(fields.array("afterImages")?, RevisionCandidate::decode)?,
-            merge: each(fields.array("merge")?, MergeEffect::decode)?,
-            revision_checkpoints: each(
-                fields.array("revisionCheckpoints")?,
-                RevisionCheckpoint::decode,
-            )?,
+                .collect(),
+            id_allocations: push
+                .inserts
+                .iter()
+                .map(|insert| insert.local_id.clone())
+                .collect(),
+            inserts: push
+                .inserts
+                .into_iter()
+                .enumerate()
+                .map(|(ordinal, insert)| InsertRef {
+                    mutation_id: mutation_id.clone(),
+                    ordinal,
+                    table: insert.table,
+                    local_id: Some(insert.local_id),
+                })
+                .collect(),
+            read_set: push.reads.into_iter().map(MergeRead::decode).collect(),
+            after_images: push
+                .after_images
+                .into_iter()
+                .map(RevisionCandidate::decode)
+                .collect::<RemoteResult<_>>()?,
+            merge: effects
+                .into_iter()
+                .map(MergeEffect::decode)
+                .collect::<RemoteResult<_>>()?,
+            revision_checkpoints: push
+                .revision_checkpoints
+                .into_iter()
+                .enumerate()
+                .map(RevisionCheckpoint::decode)
+                .collect(),
+            mutation_id,
+            replay_id: push.replay_id,
+            logical_fingerprint: push.logical_fingerprint,
+            commit_seq: push.commit_seq,
+            runtime: RuntimeWireIdentity {
+                schema_hash: push.runtime.schema_hash,
+                module_graph_hash: push.runtime.module_graph_hash,
+                contract_id: push.runtime.contract_id,
+            },
+            function: push.function_name,
+            args: storage::json::encode(&push.args),
+            id_paths: push.id_paths,
+            mutation_time_hlc: push.mutation_time,
+            rng_seed: push.random_seed,
+            local_schedule_ids: push.local_schedules,
         })
     }
 
@@ -276,22 +262,6 @@ pub struct InsertRef {
     pub local_id: Option<String>,
 }
 
-impl InsertRef {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(
-            value,
-            "insert",
-            &["mutationId", "ordinal", "table", "localId"],
-        )?;
-        Ok(Self {
-            mutation_id: fields.string("mutationId")?,
-            ordinal: fields.usize("ordinal")?,
-            table: fields.string("table")?,
-            local_id: fields.optional_string("localId")?,
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRef {
@@ -320,19 +290,20 @@ pub struct MergeRead {
 }
 
 impl MergeRead {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(value, "merge read", &["table", "rowId", "merge"])?;
-        Ok(Self {
-            table: fields.string("table")?,
-            id: fields.string("rowId")?,
-            merge: each(fields.array("merge")?, |value| {
-                let mut fields = Fields::exact(value, "merge read witness", &["field", "cursor"])?;
-                Ok(MergeReadWitness {
-                    field: fields.string("field")?,
-                    cursor: fields.present_string("cursor")?,
+    /// A read the store queued, as its replay witnesses it.
+    fn decode(read: storage::push::Read) -> Self {
+        Self {
+            table: read.table,
+            id: read.row_id,
+            merge: read
+                .merge
+                .into_iter()
+                .map(|witness| MergeReadWitness {
+                    field: witness.field,
+                    cursor: witness.cursor,
                 })
-            })?,
-        })
+                .collect(),
+        }
     }
 }
 
@@ -365,18 +336,23 @@ pub struct MergeEffect {
 }
 
 impl MergeEffect {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
-        let mut fields = Fields::open(value, "merge effect")?;
+    /// A merge effect the store authored, as its push carries it.
+    fn decode(effect: MergeEffectRecord) -> RemoteResult<Self> {
+        let (Some(actor_id), Some(intent)) = (effect.actor_id, effect.intent) else {
+            return Err(RemoteError::protocol(
+                "a queued merge effect names no author or intent",
+            ));
+        };
         Ok(Self {
-            effect_id: fields.string("effectId")?,
-            actor_id: fields.hex("actorId", 32, true)?,
-            table: fields.string("table")?,
-            row_id: fields.string("rowId")?,
-            field: fields.string("field")?,
-            kind: fields.kind("kind")?,
-            payload: fields.bytes("payload")?,
-            hash: fields.hex("hash", 64, false)?,
-            intent: fields.required("intent")?,
+            effect_id: effect.effect_id,
+            actor_id,
+            table: effect.table,
+            row_id: effect.row_id,
+            field: effect.field,
+            kind: effect.kind,
+            payload: effect.payload,
+            hash: effect.hash,
+            intent,
         })
     }
 }
@@ -424,50 +400,34 @@ pub enum RevisionContent {
 impl RevisionCandidate {
     /// The after-image as the store queues it; the creation time it records is checked and
     /// never sent.
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
-        let content = value
-            .get("content")
-            .and_then(JsonValue::as_str)
-            .unwrap_or_default();
-        if content == "deleted" {
-            let mut fields = Fields::exact(value, "after-image", &["content", "table", "rowId"])?;
-            return Ok(Self {
-                table: fields.string("table")?,
-                row_id: fields.string("rowId")?,
+    fn decode(image: Image) -> RemoteResult<Self> {
+        Ok(match image {
+            Image::Deleted { table, row_id } => Self {
+                table,
+                row_id,
                 content: RevisionContent::Deleted,
                 collaborative: None,
-            });
-        }
-        if content != "value" {
-            return Err(RemoteError::protocol(
-                "after-image names an unknown content",
-            ));
-        }
-        let mut fields = Fields::exact(
-            value,
-            "after-image",
-            &[
-                "content",
-                "table",
-                "rowId",
-                "value",
-                "collaborative",
-                "creationTime",
-            ],
-        )?;
-        let candidate = Self {
-            table: fields.string("table")?,
-            row_id: fields.string("rowId")?,
-            content: RevisionContent::Value(fields.required("value")?),
-            collaborative: fields.optional("collaborative"),
-        };
-        let creation_time = fields.f64("creationTime")?;
-        if !(creation_time.is_finite() && creation_time >= 0.0) {
-            return Err(RemoteError::protocol(
-                "creationTime must be a finite nonnegative number",
-            ));
-        }
-        Ok(candidate)
+            },
+            Image::Value {
+                table,
+                row_id,
+                value,
+                collaborative,
+                creation_time,
+            } => {
+                if !(creation_time.is_finite() && creation_time >= 0.0) {
+                    return Err(RemoteError::protocol(
+                        "creationTime must be a finite nonnegative number",
+                    ));
+                }
+                Self {
+                    table,
+                    row_id,
+                    content: RevisionContent::Value(storage::json::encode(&value)),
+                    collaborative: collaborative.as_ref().map(storage::json::encode),
+                }
+            }
+        })
     }
 }
 
@@ -506,27 +466,16 @@ pub struct RevisionCheckpoint {
 }
 
 impl RevisionCheckpoint {
-    fn decode(value: JsonValue) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(
-            value,
-            "revision checkpoint",
-            &[
-                "ordinal",
-                "operation",
-                "table",
-                "rowId",
-                "revision",
-                "idPaths",
-            ],
-        )?;
-        Ok(Self {
-            ordinal: fields.usize("ordinal")?,
-            operation: fields.string("operation")?,
-            table: fields.string("table")?,
-            row_id: fields.string("rowId")?,
-            revision: fields.optional("revision"),
-            id_paths: fields.optional_strings("idPaths")?,
-        })
+    /// The `ordinal`th checkpoint the store queued, its revision as Convex JSON.
+    fn decode((ordinal, checkpoint): (usize, storage::push::Checkpoint)) -> Self {
+        Self {
+            ordinal,
+            operation: checkpoint.operation,
+            table: checkpoint.table,
+            row_id: checkpoint.row_id,
+            revision: checkpoint.revision.as_ref().map(storage::json::encode),
+            id_paths: checkpoint.id_paths,
+        }
     }
 }
 

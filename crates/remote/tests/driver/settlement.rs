@@ -497,7 +497,7 @@ impl History {
                     Some(call.name),
                     Some(call.args),
                     Some("null".to_owned()),
-                    Some(replay_envelope_json(&mutation_id, 0)),
+                    Some(storage::testkit::record(&replay_envelope_json(&mutation_id, 0)).unwrap()),
                     Some(1),
                     true,
                     false,
@@ -510,8 +510,8 @@ impl History {
             .envelope()
             .list(64)
             .unwrap()
-            .iter()
-            .map(|json| PushEnvelope::decode(json).unwrap())
+            .into_iter()
+            .map(|queued| PushEnvelope::decode(queued).unwrap())
             .find(|envelope| envelope.mutation_id == mutation_id)
             .unwrap();
         assert_eq!(queued.merge.len(), 1, "one splice authors one group");

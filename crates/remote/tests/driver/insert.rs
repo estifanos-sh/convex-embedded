@@ -42,7 +42,7 @@ fn commit(store: &storage::EmbeddedStore, locals: &[String], envelope: &serde_js
                 Some("documents:write".to_owned()),
                 Some("{}".to_owned()),
                 Some("null".to_owned()),
-                Some(envelope.to_string()),
+                Some(storage::testkit::record(&envelope.to_string()).unwrap()),
                 Some(1),
                 true,
                 false,
@@ -76,8 +76,8 @@ fn an_applied_settlement_binds_the_inserts_the_run_made_and_drops_the_rest() {
             .envelope()
             .list(8)
             .unwrap()
-            .iter()
-            .map(|json| PushEnvelope::decode(json).unwrap())
+            .into_iter()
+            .map(|queued| PushEnvelope::decode(queued).unwrap())
             .find(|queued| queued.mutation_id == "insert")
             .unwrap();
         let mut driver = test_driver(
@@ -114,7 +114,7 @@ fn an_applied_settlement_binds_the_inserts_the_run_made_and_drops_the_rest() {
                 None,
             )
             .unwrap();
-        assert_eq!(store.remote().envelope().list(8).unwrap(), Vec::<String>::new());
+        assert_eq!(store.remote().envelope().list(8).unwrap(), Vec::<storage::QueuedPush>::new());
         for (ordinal, id) in locals.iter().enumerate() {
             let held = store.doc().read("t", id).unwrap();
             let mapping = store.id().read("t", id).unwrap();

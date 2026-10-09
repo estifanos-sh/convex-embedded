@@ -506,6 +506,27 @@ impl DocWrite {
         Ok(crate::json::text(&value::Value::Object(fields)))
     }
 
+    /// A row's fields as a local document write, keeping its creation time when they carry one.
+    pub(crate) fn listed(
+        table: &TableDef,
+        local_id: &str,
+        mut fields: crate::data::Fields,
+        now_ms: i64,
+    ) -> Result<Self, StorageError> {
+        let creation_time = match fields.remove("_creationTime") {
+            Some(value::Value::Float64(time)) => time,
+            _ => crate::clock::float(now_ms),
+        };
+        fields.remove("_id");
+        Ok(Self {
+            cols: crate::data::Data::cols(table, &fields)?,
+            creation_time,
+            data: value::Value::Object(fields),
+            id: local_id.to_owned(),
+            table: table.name.clone(),
+        })
+    }
+
     /// A server projection row as a local document write, keeping its creation time when the
     /// projection carries one.
     pub(crate) fn decode(

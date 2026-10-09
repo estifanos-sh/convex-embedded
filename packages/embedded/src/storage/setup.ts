@@ -4,6 +4,7 @@ import { EmbeddedError, errorMessage, storageError } from "../lib/error";
 import { record } from "../lib/record";
 import { validateJson } from "../runtime/validate";
 import type { StoreBinding } from "./binding";
+import { decodePush, type Push } from "./push";
 import type { StoreSchema, StoredDoc, TableDef } from "./types";
 
 export interface StoreSetupCandidate {
@@ -173,16 +174,16 @@ export class Setup<R> {
         (entry.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
       )
         continue;
-      const [text] = originTexts(entry.payload, 1, "push envelope");
-      const envelope = record(JSON.parse(text ?? "")) ?? {};
-      const commitSeq = envelope.commitSeq;
-      if (typeof commitSeq !== "number" || !Number.isSafeInteger(commitSeq)) {
+      const [bytes] = originBytes(entry.payload, 1, "push envelope");
+      const push = decodePush(bytes ?? new Uint8Array());
+      const commitSeq = push.commitSeq;
+      if (!Number.isSafeInteger(commitSeq)) {
         throw new EmbeddedError(
           "EMBEDDED_STORAGE",
           "Queued mutation has no valid durable commit sequence.",
         );
       }
-      if (!compatible(envelope, tables)) {
+      if (!compatible(push, tables)) {
         thresholds.set(
           entry.identityKey,
           Math.min(thresholds.get(entry.identityKey) ?? commitSeq, commitSeq),
@@ -258,15 +259,14 @@ function originPage(json: string): OriginPageJson {
 }
 
 /**
- * The texts an origin record's payload holds, in the store's record codec: each a LEB128 length
+ * The byte strings an origin record's payload holds, in the store's record codec: each a LEB128 length
  * and its UTF-8 bytes, exactly `count` of them and nothing after.
  */
-function originTexts(payload: string, count: number, what: string): string[] {
+function originBytes(payload: string, count: number, what: string): Uint8Array[] {
   const bytes = decodeBase64(payload);
-  const decoder = new TextDecoder("utf-8", { fatal: true });
   const malformed = () =>
     new EmbeddedError("EMBEDDED_STORAGE", `storage ${what} origin is not a record`);
-  const texts: string[] = [];
+  const texts: Uint8Array[] = [];
   let at = 0;
   while (texts.length < count) {
     let length = 0;
@@ -278,46 +278,31 @@ function originTexts(payload: string, count: number, what: string): string[] {
       if ((byte & 0x80) === 0) break;
     }
     if (at + length > bytes.length) throw malformed();
-    try {
-      texts.push(decoder.decode(bytes.subarray(at, at + length)));
-    } catch {
-      throw malformed();
-    }
+    texts.push(bytes.subarray(at, at + length));
     at += length;
   }
   if (at !== bytes.length) throw malformed();
   return texts;
 }
 
-function compatible(
-  envelope: Record<string, unknown>,
-  tables: ReadonlyMap<string, TableDef>,
-): boolean {
-  const replicated = (value: unknown): TableDef | undefined => {
-    const table = typeof value === "string" ? tables.get(value) : undefined;
+function compatible(push: Push, tables: ReadonlyMap<string, TableDef>): boolean {
+  const replicated = (name: string): TableDef | undefined => {
+    const table = tables.get(name);
     return table?.placement === "replicated" ? table : undefined;
   };
-  for (const candidate of arrayObjects(envelope.afterImages)) {
+  for (const candidate of push.afterImages) {
     const table = replicated(candidate.table);
     if (table === undefined) return false;
-    if (candidate.content === "value") {
-      if (!("value" in candidate)) return false;
-      if (table.document === undefined) continue;
-      try {
-        validateJson(candidate.value, wireDocumentValidator(table, table.document), table.name);
-      } catch {
-        return false;
-      }
-    } else if (candidate.content !== "deleted") {
+    if (candidate.content === "deleted" || table.document === undefined) continue;
+    try {
+      validateJson(candidate.value, wireDocumentValidator(table, table.document), table.name);
+    } catch {
       return false;
     }
   }
-  for (const key of ["merge", "revisionCheckpoints", "inserts", "reads"]) {
-    for (const entry of arrayObjects(envelope[key])) {
-      if (replicated(entry.table) === undefined) return false;
-    }
-  }
-  return true;
+  return [...push.merge, ...push.revisionCheckpoints, ...push.inserts, ...push.reads].every(
+    (entry) => replicated(entry.table) !== undefined,
+  );
 }
 
 /** The document validator with every collaborative field optional: the wire omits them. */
@@ -341,12 +326,6 @@ function optionalValidatorPath(
       ? { ...child, optional: true }
       : { ...child, fieldType: optionalValidatorPath(child.fieldType, tail) };
   return { ...validator, value: { ...validator.value, [head]: made } };
-}
-
-function arrayObjects(value: unknown): Array<Record<string, unknown>> {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) return [{}];
-  return value.map((entry) => record(entry) ?? {});
 }
 
 function decodeBase64(value: string): Uint8Array {

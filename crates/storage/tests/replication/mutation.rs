@@ -249,13 +249,15 @@ fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
     assert_eq!(result["first"]["$integer"], encoded);
     assert_eq!(result["second"]["$integer"], encoded);
 
-    let envelope: serde_json::Value =
-        serde_json::from_str(&store.remote().envelope().list(1).unwrap().remove(0)).unwrap();
-    assert_eq!(
-        envelope["afterImages"][0]["value"]["stamp"]["$integer"],
-        encoded
-    );
-    assert_eq!(envelope["logical"]["$commitTs"], serde_json::Value::Null);
+    let queued = store.remote().envelope().list(1).unwrap().remove(0);
+    let Some(storage::push::Image::Value {
+        value: storage::Value::Object(fields),
+        ..
+    }) = queued.push.after_images.first()
+    else {
+        panic!("the push queues the stamped row's after-image");
+    };
+    assert_eq!(fields.get("stamp"), Some(&storage::Value::Int64(timestamp)));
 }
 
 /// A settlement for a row a later local commit already edited records the deployment's row as the

@@ -306,11 +306,10 @@ pub(super) mod lineage;
 mod migration;
 
 use codec::{
-    decode_base64_field, json_array_values, json_array_values_mut, json_decode, json_i64,
-    json_map_str, json_optional_i64, json_str, json_value, merge_effect_id_for_intent,
-    merge_effect_reference_encode, merge_hydrated_field_key, merge_repository_intent_json,
-    merge_wire_op, origin_cursor_json, origin_disposition_decode, origin_hash, origin_key,
-    origin_payload_references, origin_record_check, resolve_pending_commit_ts,
+    decode_base64_field, json_decode, json_i64, json_str, merge_effect_id_for_intent,
+    merge_hydrated_field_key, merge_repository_intent_json, merge_wire_op, origin_cursor_json,
+    origin_disposition_decode, origin_hash, origin_key, origin_payload_references,
+    origin_record_check, push_decode, push_encode, resolve_pending_commit_ts,
 };
 use writer_state::MergeWriterState;
 

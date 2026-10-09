@@ -1,3 +1,4 @@
+import { decodePush, type Push } from "../../src/storage/push";
 import { copyFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
@@ -128,14 +129,14 @@ async function open(file: string) {
   const store = await openNativeStore(nativeModule().Store, file);
   await store.setup(layout);
   const commits: Array<{ mergeOps: AuthoredEffect[] }> = [];
-  const pushes: Array<Record<string, unknown>> = [];
+  const pushes: Push[] = [];
   const seen = new Set<string>();
   const committing = store.commit.bind(store);
   store.commit = async (batch, options) => {
     const result = await committing(batch, options);
     commits.push({ mergeOps: authored(store, batch, seen) });
     if (options?.source === "local" && options.mutation === "push")
-      pushes.push(JSON.parse(options.push.json));
+      pushes.push(decodePush(options.push.record));
     return result;
   };
   const runner = new LocalRunner({ docs, rev }, store, layout);
@@ -366,11 +367,9 @@ describe("a refused write is kept on its device and restored as a new write", ()
         const [push] = target.pushes;
         if (push === undefined) throw new Error("the restore queues its replay");
         // The push names the local id the value holds, which dispatch maps to its hosted one.
-        expect(
-          (push.revisionCheckpoints as Array<{ idPaths?: string[] }>).map(
-            (checkpoint) => checkpoint.idPaths,
-          ),
-        ).toEqual([keepsValue ? ["/value/link"] : []]);
+        expect(push.revisionCheckpoints.map((checkpoint) => checkpoint.idPaths)).toEqual([
+          keepsValue ? ["/value/link"] : [],
+        ]);
       } finally {
         await refused.store.close();
         await target.store.close();

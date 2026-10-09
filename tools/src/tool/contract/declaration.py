@@ -39,6 +39,16 @@ class Declaration:
         "uploadReturns",
     )
     MAX_SAFE_INTEGER: ClassVar[int] = 2**53 - 1
+    # Each declared record codec: where its Rust and its TypeScript are generated.
+    RECORDS: ClassVar[Mapping[str, tuple[str, str]]] = MappingProxyType(
+        {
+            "plan": (
+                "crates/storage/src/field/commands.rs",
+                "packages/embedded/src/merge/commands.ts",
+            ),
+            "push": ("crates/storage/src/types/push.rs", "packages/embedded/src/storage/push.ts"),
+        },
+    )
 
     data: Json
 
@@ -58,7 +68,7 @@ class Declaration:
                 and cls.bounds(data["checkpoint"])
                 and cls.requests(data["requests"])
                 and Binding.decode(data["binding"]) is not None
-                and cls.commands(data["plan"]) is not None
+                and all(cls.codec(data[name]) is not None for name in cls.RECORDS)
             )
         except KeyError, TypeError, AttributeError, json.JSONDecodeError:
             return None
@@ -106,23 +116,23 @@ class Declaration:
         return requests["owner"] == "server"
 
     @staticmethod
-    def commands(plan: Json) -> Binding | None:
-        """Return the plan's types as a binding with no operations, its root among them."""
-        binding = Binding.decode({"types": plan["types"], "operations": {}, "host": {}})
-        if binding is None or plan["root"] not in {shape.name for shape in binding.shapes}:
+    def codec(record: Json) -> Binding | None:
+        """Return a record's types as a binding with no operations, its root among them."""
+        binding = Binding.decode({"types": record["types"], "operations": {}, "host": {}})
+        if binding is None or record["root"] not in {shape.name for shape in binding.shapes}:
             return None
         return binding
 
     @property
-    def plan(self) -> Binding:
-        plan = self.commands(self.data["plan"])
-        if plan is None:
-            raise InvalidError(what=str(self.PATH), expected="a valid plan declaration")
-        return plan
-
-    @property
-    def root(self) -> str:
-        return str(self.data["plan"]["root"])
+    def records(self) -> dict[str, tuple[Binding, str]]:
+        """Return each declared record's types and its root, by name."""
+        records = {}
+        for name in self.RECORDS:
+            binding = self.codec(self.data[name])
+            if binding is None:
+                raise InvalidError(what=str(self.PATH), expected=f"a valid {name} declaration")
+            records[name] = (binding, str(self.data[name]["root"]))
+        return records
 
     @property
     def binding(self) -> Binding:

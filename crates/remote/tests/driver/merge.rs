@@ -278,9 +278,9 @@ fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
         "the dispatched witness names what the local manifest has integrated, and an unmanifested field keeps its authored witness"
     );
         let queued = store.remote().envelope().list(1).unwrap();
-        let queued: serde_json::Value = serde_json::from_str(&queued[0]).unwrap();
         assert_eq!(
-            queued["reads"][0]["merge"][0]["cursor"], "cursor-7",
+            queued[0].push.reads[0].merge[0].cursor.as_deref(),
+            Some("cursor-7"),
             "the durable envelope keeps the authored witness"
         );
     });
@@ -343,8 +343,15 @@ fn an_envelope_with_an_unknown_contract_is_preserved_and_not_sent() {
         ));
         assert_eq!(sent_mutation_frames(&trace), 0);
         assert_eq!(
-            store.remote().envelope().list(1).unwrap(),
-            vec![queued.to_string()]
+            store
+                .remote()
+                .envelope()
+                .list(1)
+                .unwrap()
+                .into_iter()
+                .map(|queued| queued.push)
+                .collect::<Vec<_>>(),
+            vec![storage::testkit::push(&queued.to_string()).unwrap().push]
         );
     });
 }
@@ -418,7 +425,8 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
 
         let mut driver = test_driver(Arc::clone(&store), transport);
 
-        let staged = PushEnvelope::decode(&store.remote().envelope().list(1).unwrap()[0]).unwrap();
+        let staged =
+            PushEnvelope::decode(store.remote().envelope().list(1).unwrap().remove(0)).unwrap();
         let (edit_send, edit_result) = oneshot::channel();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
@@ -663,7 +671,7 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
 
         assert_eq!(
             store.remote().envelope().list(10).unwrap(),
-            Vec::<String>::new()
+            Vec::<storage::QueuedPush>::new()
         );
         assert_eq!(
             store

@@ -69,12 +69,7 @@ impl Mutation<'_> {
                             "push envelope {mutation_id} has no payload"
                         ))
                     })?;
-                    let replay_id = serde_json::from_str::<serde_json::Value>(
-                        &txn.hydrate_push_envelope(&stored)?,
-                    )
-                    .ok()
-                    .and_then(|value| value.get("replayId")?.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| mutation_id.to_owned());
+                    let replay_id = super::super::push_decode(&stored)?.replay_id;
                     Ok::<_, StorageError>((commit_seq, replay_id))
                 })
                 .transpose()?;

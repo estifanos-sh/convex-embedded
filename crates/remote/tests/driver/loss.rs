@@ -184,7 +184,12 @@ impl World {
                     Some("documents:write".to_owned()),
                     Some("{}".to_owned()),
                     Some("null".to_owned()),
-                    Some(envelope(&mutation_id, &self.locals[row], &fields).to_string()),
+                    Some(
+                        storage::testkit::record(
+                            &envelope(&mutation_id, &self.locals[row], &fields).to_string(),
+                        )
+                        .unwrap(),
+                    ),
                     Some(1),
                     true,
                     false,
@@ -227,8 +232,8 @@ impl World {
             .envelope()
             .list(64)
             .unwrap()
-            .iter()
-            .map(|json| PushEnvelope::decode(json).unwrap())
+            .into_iter()
+            .map(|queued| PushEnvelope::decode(queued).unwrap())
             .find(|envelope| envelope.mutation_id == mutation_id)
             .unwrap();
         let [effect] = queued.merge.as_slice() else {
@@ -257,7 +262,7 @@ impl World {
         let Some(front) = self.store.remote().envelope().list(1).unwrap().pop() else {
             return false;
         };
-        let envelope = PushEnvelope::decode(&front).unwrap();
+        let envelope = PushEnvelope::decode(front).unwrap();
         let Some(written) = self
             .written
             .iter()

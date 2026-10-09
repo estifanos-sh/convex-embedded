@@ -222,48 +222,206 @@ pub fn envelope_write(
 ) -> Result<(), StorageError> {
     // Queued as a commit queues one: naming its first replay and its logical fingerprint unless the
     // envelope already does.
-    let mut envelope: serde_json::Value =
-        serde_json::from_str(envelope_json).map_err(|error| StorageError::Decode {
-            expected: "push envelope JSON",
-            index: 0,
-            got: error.to_string(),
-        })?;
-    if let Some(object) = envelope.as_object_mut() {
-        if !object.contains_key("logicalFingerprint") {
-            let logical = crate::store::Sha256::digest(envelope_json.as_bytes());
-            object.insert(
-                "logicalFingerprint".to_owned(),
-                serde_json::Value::String(merge::bytes::hex(&logical)),
-            );
-        }
-        if !object.contains_key("replayId") {
-            let mutation_id = object
-                .get("mutationId")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(op_id)
-                .to_owned();
-            object.insert(
-                "replayId".to_owned(),
-                serde_json::Value::String(mutation_id),
-            );
-        }
+    let mut queued = push(envelope_json)?.push;
+    if queued.logical_fingerprint.is_empty() {
+        queued.logical_fingerprint = merge::bytes::hex(&crate::store::Sha256::digest(
+            crate::store::push_encode(&queued),
+        ));
     }
-    let queued = envelope.to_string();
-    let envelope_json = queued.as_str();
+    if queued.replay_id.is_empty() {
+        queued.replay_id.clone_from(&queued.mutation_id);
+    }
+    let encoded = crate::store::push_encode(&queued);
     store.read(|txn| {
         txn.atomic(|| {
             txn.commit_seq_note(ordinal);
             txn.watermark_write(
                 &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}"),
                 ordinal,
-                Some(envelope_json),
+                Some(&encoded),
                 now_ms,
             )?;
             txn.origin_record_put(
                 op_id.as_bytes(),
-                &crate::types::Origin::PushEnvelope(envelope_json.to_owned()),
+                &crate::types::Origin::PushEnvelope(encoded.clone()),
             )
         })
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn unspelled(what: &str) -> StorageError {
+    StorageError::Decode {
+        expected: "a push spelled as its JSON",
+        index: 0,
+        got: what.to_owned(),
+    }
+}
+
+/// The queued push record `json` spells, as a commit carries it.
+pub fn record(json: &str) -> Result<Vec<u8>, StorageError> {
+    Ok(crate::store::push_encode(&push(json)?.push))
+}
+
+/// A queued push spelled as the JSON tests write one: the record, and the merge effects it names
+/// with their bytes where the spelling carries them.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one reading per field of the push the spelling names"
+)]
+pub fn push(json: &str) -> Result<crate::types::QueuedPush, StorageError> {
+    use crate::push::{Checkpoint, Effect, Image, Insert, Push, Read, Runtime, Witness};
+    use base64::Engine as _;
+    use serde_json::Value as Json;
+    let value: Json = serde_json::from_str(json).map_err(|error| unspelled(&error.to_string()))?;
+    let text = |value: &Json, name: &str| {
+        value
+            .get(name)
+            .and_then(Json::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| unspelled(name))
+    };
+    let optional =
+        |value: &Json, name: &str| value.get(name).and_then(Json::as_str).map(str::to_owned);
+    let list = |value: &Json, name: &str| -> Vec<Json> {
+        value
+            .get(name)
+            .and_then(Json::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let texts = |value: &Json, name: &str| -> Vec<String> {
+        list(value, name)
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect()
+    };
+    let number = |value: &Json, name: &str| value.get(name).and_then(Json::as_f64).unwrap_or(0.0);
+    let convex = |value: Option<&Json>| value.cloned().map(crate::json::decode_pending).transpose();
+    let runtime = value.get("clientRuntime").cloned().unwrap_or(Json::Null);
+    let local_inserts = texts(&value, "localInserts");
+    let inserts = list(&value, "inserts")
+        .iter()
+        .enumerate()
+        .map(|(ordinal, insert)| {
+            Ok(Insert {
+                table: text(insert, "table")?,
+                local_id: optional(insert, "localId")
+                    .or_else(|| local_inserts.get(ordinal).cloned())
+                    .unwrap_or_default(),
+            })
+        })
+        .collect::<Result<_, StorageError>>()?;
+    let reads = list(&value, "reads")
+        .iter()
+        .map(|read| {
+            Ok(Read {
+                table: text(read, "table")?,
+                row_id: text(read, "rowId")?,
+                merge: list(read, "merge")
+                    .iter()
+                    .map(|witness| {
+                        Ok(Witness {
+                            field: text(witness, "field")?,
+                            cursor: optional(witness, "cursor"),
+                        })
+                    })
+                    .collect::<Result<_, StorageError>>()?,
+            })
+        })
+        .collect::<Result<_, StorageError>>()?;
+    let after_images = list(&value, "afterImages")
+        .iter()
+        .map(|image| {
+            Ok(
+                if optional(image, "content").as_deref() == Some("deleted") {
+                    Image::Deleted {
+                        table: text(image, "table")?,
+                        row_id: text(image, "rowId")?,
+                    }
+                } else {
+                    Image::Value {
+                        table: text(image, "table")?,
+                        row_id: text(image, "rowId")?,
+                        value: convex(image.get("value"))?.unwrap_or(value::Value::Null),
+                        collaborative: convex(image.get("collaborative"))?,
+                        creation_time: number(image, "creationTime"),
+                    }
+                },
+            )
+        })
+        .collect::<Result<_, StorageError>>()?;
+    let revision_checkpoints = list(&value, "revisionCheckpoints")
+        .iter()
+        .map(|checkpoint| {
+            Ok(Checkpoint {
+                operation: text(checkpoint, "operation")?,
+                table: text(checkpoint, "table")?,
+                row_id: text(checkpoint, "rowId")?,
+                revision: convex(checkpoint.get("revision"))?,
+                id_paths: texts(checkpoint, "idPaths"),
+            })
+        })
+        .collect::<Result<_, StorageError>>()?;
+    let mut merge = Vec::new();
+    let mut effects = Vec::new();
+    for effect in list(&value, "merge") {
+        merge.push(Effect {
+            table: text(&effect, "table")?,
+            row_id: text(&effect, "rowId")?,
+            field: text(&effect, "field")?,
+            effect_id: text(&effect, "effectId")?,
+        });
+        let Some(payload) = effect.get("payload") else {
+            continue;
+        };
+        let payload = payload
+            .get("$bytes")
+            .and_then(Json::as_str)
+            .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok())
+            .ok_or_else(|| unspelled("payload"))?;
+        effects.push(crate::types::MergeEffectRecord {
+            effect_id: text(&effect, "effectId")?,
+            actor_id: optional(&effect, "actorId"),
+            table: text(&effect, "table")?,
+            row_id: text(&effect, "rowId")?,
+            field: text(&effect, "field")?,
+            kind: crate::types::MergeFieldKind::decode(&text(&effect, "kind")?)
+                .ok_or_else(|| unspelled("kind"))?,
+            payload,
+            hash: text(&effect, "hash")?,
+            intent: effect.get("intent").cloned(),
+            status: crate::types::MergeEffectStatus::Pending,
+            append_cursor: None,
+            created_time: 0,
+        });
+    }
+    Ok(crate::types::QueuedPush {
+        push: Push {
+            mutation_id: text(&value, "mutationId")?,
+            replay_id: optional(&value, "replayId").unwrap_or_default(),
+            logical_fingerprint: optional(&value, "logicalFingerprint").unwrap_or_default(),
+            commit_seq: value.get("commitSeq").and_then(Json::as_i64).unwrap_or(0),
+            runtime: Runtime {
+                schema_hash: optional(&runtime, "schemaHash").unwrap_or_default(),
+                module_graph_hash: optional(&runtime, "moduleGraphHash").unwrap_or_default(),
+                contract_id: optional(&runtime, "contractId").unwrap_or_default(),
+            },
+            function_name: optional(&value, "functionName").unwrap_or_default(),
+            args: convex(value.get("args"))?.unwrap_or(value::Value::Null),
+            id_paths: texts(&value, "idPaths"),
+            mutation_time: number(&value, "mutationTime"),
+            random_seed: optional(&value, "randomSeed").unwrap_or_default(),
+            local_schedules: texts(&value, "localSchedules"),
+            inserts,
+            reads,
+            uploads: u32::try_from(list(&value, "uploads").len()).unwrap_or(u32::MAX),
+            after_images,
+            merge,
+            revision_checkpoints,
+        },
+        effects,
     })
 }
 

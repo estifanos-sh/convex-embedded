@@ -12,7 +12,7 @@ doctest = false
 
 [features]
 # The wire boundary the cross-language envelope property drives; enabled only by test builds.
-testkit = []
+testkit = ["storage/testkit"]
 
 [dependencies]
 base64 = { workspace = true }

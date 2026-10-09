@@ -43,50 +43,16 @@ pub(super) fn resolve_pending_commit_ts(
     }
     if let Some(push) = &mut options.push {
         if push.after_images_commit_ts {
-            push.json = resolve_push_after_images_commit_ts(&push.json, timestamp)?;
+            for image in &mut push.record.after_images {
+                if let crate::push::Image::Value { value, .. } = image {
+                    crate::data::Data::resolve_commit_ts(value, timestamp);
+                }
+            }
             push.after_images_commit_ts = false;
         }
     }
     options.commit_ts = false;
     Ok(())
-}
-
-fn resolve_push_after_images_commit_ts(data: &str, timestamp: i64) -> Result<String, StorageError> {
-    let mut envelope =
-        serde_json::from_str::<serde_json::Value>(data).map_err(|error| StorageError::Decode {
-            expected: "push envelope JSON",
-            index: 0,
-            got: error.to_string(),
-        })?;
-    let after_images = envelope
-        .as_object_mut()
-        .and_then(|fields| fields.get_mut("afterImages"))
-        .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| {
-            StorageError::Unsatisfiable(
-                "commit timestamp push flag requires an afterImages array".to_owned(),
-            )
-        })?;
-    for image in after_images {
-        let Some(fields) = image.as_object_mut() else {
-            return Err(StorageError::Unsatisfiable(
-                "push after-image must be an object".to_owned(),
-            ));
-        };
-        if fields.get("content").and_then(serde_json::Value::as_str) == Some("value") {
-            let value = fields.get_mut("value").ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "value push after-image is missing its value".to_owned(),
-                )
-            })?;
-            resolve_pending_commit_ts_value(value, timestamp)?;
-        }
-    }
-    serde_json::to_string(&envelope).map_err(|error| StorageError::Decode {
-        expected: "encoded push envelope",
-        index: 0,
-        got: error.to_string(),
-    })
 }
 
 fn resolve_pending_commit_ts_json(data: &str, timestamp: i64) -> Result<String, StorageError> {
@@ -392,43 +358,6 @@ pub(super) fn json_value<'a>(
     value.get(field).ok_or_else(|| json_decode(field))
 }
 
-pub(super) fn json_array_values<'a>(
-    value: &'a serde_json::Value,
-    field: &str,
-) -> Result<&'a [serde_json::Value], StorageError> {
-    match value.get(field) {
-        None => Ok(&[]),
-        Some(value) => value
-            .as_array()
-            .map(Vec::as_slice)
-            .ok_or_else(|| json_decode(field)),
-    }
-}
-
-pub(super) fn json_array_values_mut<'a>(
-    value: &'a mut serde_json::Value,
-    field: &str,
-) -> Result<&'a mut [serde_json::Value], StorageError> {
-    match value.get_mut(field) {
-        None => Ok(&mut []),
-        Some(value) => value
-            .as_array_mut()
-            .map(Vec::as_mut_slice)
-            .ok_or_else(|| json_decode(field)),
-    }
-}
-
-pub(super) fn json_map_str<'a>(
-    fields: &'a serde_json::Map<String, serde_json::Value>,
-    field: &str,
-    expected: &str,
-) -> Result<&'a str, StorageError> {
-    fields
-        .get(field)
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| json_decode(expected))
-}
-
 pub(super) fn json_str<'a>(
     value: &'a serde_json::Value,
     field: &str,
@@ -444,38 +373,7 @@ pub(super) fn json_i64(value: &serde_json::Value, field: &str) -> Result<i64, St
         .ok_or_else(|| json_decode(field))
 }
 
-pub(super) fn json_optional_i64(
-    value: &serde_json::Value,
-    field: &str,
-) -> Result<Option<i64>, StorageError> {
-    match value.get(field) {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => value.as_i64().map(Some).ok_or_else(|| json_decode(field)),
-    }
-}
-
 /// The queued references to a commit's effects.
-pub(super) fn merge_effect_reference_encode(
-    ops: &[crate::types::MergeWireOp],
-) -> serde_json::Value {
-    serde_json::Value::Array(
-        ops.iter()
-            .map(|op| {
-                serde_json::json!({
-                    "effectId": op.effect_id,
-                    "actorId": op.actor_id,
-                    "table": op.table,
-                    "rowId": op.row_id,
-                    "field": op.field,
-                    "kind": op.kind.as_wire(),
-                    "hash": op.hash,
-                    "intent": op.intent,
-                })
-            })
-            .collect(),
-    )
-}
-
 pub(super) fn decode_base64_field(
     value: &serde_json::Value,
     field: &str,
@@ -499,4 +397,19 @@ pub(super) fn origin_cursor_json(
             serde_json::json!(base64::engine::general_purpose::STANDARD.encode(&cursor.record_key)),
         ),
     ])
+}
+
+/// A queued push record's bytes.
+pub(super) fn push_encode(push: &crate::push::Push) -> Vec<u8> {
+    let mut out = value::Writer::new();
+    push.encode(&mut out);
+    out.finish()
+}
+
+/// The queued push record `bytes` hold.
+pub(super) fn push_decode(bytes: &[u8]) -> Result<crate::push::Push, StorageError> {
+    let mut input = value::Reader::new(bytes);
+    crate::push::Push::decode(&mut input)
+        .and_then(|push| input.finish().map(|()| push))
+        .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))
 }

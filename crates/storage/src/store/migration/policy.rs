@@ -1,8 +1,8 @@
 use crate::keyspace::record::{Record, Values};
+use crate::push::{Image, Push};
 use crate::store::{
-    json_array_values, json_decode, json_i64, origin_hash, origin_key, OriginCursor, OriginKind,
-    OriginRecord, StorageError, Txn, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED,
+    json_decode, origin_hash, origin_key, push_decode, OriginCursor, OriginKind, OriginRecord,
+    StorageError, Txn, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 use crate::types::{Origin, OriginDisposition};
 
@@ -260,7 +260,7 @@ impl Txn<'_> {
             else {
                 continue;
             };
-            if json_i64(&envelope_decode(record)?, "commitSeq")? >= threshold {
+            if envelope_decode(record)?.commit_seq >= threshold {
                 return self.queue_policy_association_record_write(generation, record, 0);
             }
         }
@@ -274,7 +274,7 @@ impl Txn<'_> {
         record: &OriginRecord,
         offset: usize,
     ) -> Result<bool, StorageError> {
-        let value = envelope_decode(record)?;
+        let push = envelope_decode(record)?;
         let origin = OriginCursor {
             identity_key: record.identity_key.clone(),
             kind: record.kind,
@@ -291,27 +291,29 @@ impl Txn<'_> {
                 ordinal = ordinal.saturating_add(1);
                 Ok(())
             };
-            for entry in json_array_values(&value, "localSchedules")? {
-                let id = entry
-                    .as_str()
-                    .ok_or_else(|| json_decode("localSchedules"))?;
+            for id in &push.local_schedules {
                 write(&[b"schedule", id.as_bytes()])?;
             }
-            for entry in json_array_values(&value, "localInserts")? {
-                let id = entry.as_str().ok_or_else(|| json_decode("localInserts"))?;
-                write(&[b"local", id.as_bytes()])?;
+            for insert in &push.inserts {
+                write(&[b"local", insert.local_id.as_bytes()])?;
             }
-            for field in ["afterImages", "merge", "revisionCheckpoints"] {
-                for item in json_array_values(&value, field)? {
-                    if let (Some(table), Some(id)) = (
-                        item.get("table").and_then(serde_json::Value::as_str),
-                        item.get("rowId").and_then(serde_json::Value::as_str),
-                    ) {
-                        write(&[b"row", table.as_bytes(), id.as_bytes()])?;
-                        if id.starts_with("local:") {
-                            write(&[b"local", id.as_bytes()])?;
-                        }
-                    }
+            let images = push.after_images.iter().map(|image| match image {
+                Image::Value { table, row_id, .. } | Image::Deleted { table, row_id } => {
+                    (table, row_id)
+                }
+            });
+            let effects = push
+                .merge
+                .iter()
+                .map(|effect| (&effect.table, &effect.row_id));
+            let checkpoints = push
+                .revision_checkpoints
+                .iter()
+                .map(|checkpoint| (&checkpoint.table, &checkpoint.row_id));
+            for (table, id) in images.chain(effects).chain(checkpoints) {
+                write(&[b"row", table.as_bytes(), id.as_bytes()])?;
+                if id.starts_with("local:") {
+                    write(&[b"local", id.as_bytes()])?;
                 }
             }
             if offset > ordinal {
@@ -355,7 +357,7 @@ impl Txn<'_> {
                 };
                 let selected = match Origin::decode(record.kind, &record.payload)? {
                     Origin::PushEnvelope(envelope) => {
-                        json_i64(&envelope_json(&envelope)?, "commitSeq")? >= threshold
+                        push_decode(&envelope)?.commit_seq >= threshold
                     }
                     Origin::MergeEffect { commit_seq } => commit_seq >= threshold,
                     Origin::Schedule(job) => self.queue_policy_marker_has(
@@ -447,14 +449,10 @@ fn threshold_decode(record: &OriginRecord) -> Result<i64, StorageError> {
     }
 }
 
-fn envelope_json(envelope: &str) -> Result<serde_json::Value, StorageError> {
-    serde_json::from_str(envelope).map_err(|error| json_decode(&error.to_string()))
-}
-
-/// The queued push a record holds, as the sync message it is.
-fn envelope_decode(record: &OriginRecord) -> Result<serde_json::Value, StorageError> {
+/// The queued push a record holds.
+fn envelope_decode(record: &OriginRecord) -> Result<Push, StorageError> {
     match Origin::decode(record.kind, &record.payload)? {
-        Origin::PushEnvelope(envelope) => envelope_json(&envelope),
+        Origin::PushEnvelope(envelope) => push_decode(&envelope),
         _ => Err(json_decode("push envelope")),
     }
 }

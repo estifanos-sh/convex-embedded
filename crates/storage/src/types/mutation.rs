@@ -20,6 +20,13 @@ pub struct MergeWireOp {
     pub intent: JsonValue,
 }
 
+/// A queued push, and the record of each merge effect it references, in its order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueuedPush {
+    pub push: super::push::Push,
+    pub effects: Vec<MergeEffectRecord>,
+}
+
 /// Immutable local causal-log entry. Its `payload` is owned only by the effect repository; field
 /// manifests, origins, and queued envelopes retain this entry's identity and metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,12 +298,12 @@ pub(crate) enum CommitChanges {
     Omit,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommitPush {
     pub(crate) mutation_id: String,
-    pub(crate) json: String,
+    pub(crate) record: super::push::Push,
     pub(crate) now_ms: i64,
-    /// Resolve markers only under `afterImages[].value`, preserving the logical replay envelope.
+    /// Resolve markers only in each after-image's value, preserving the logical replay record.
     pub after_images_commit_ts: bool,
 }
 
@@ -315,7 +322,7 @@ pub(crate) enum CommitMutation {
 }
 
 /// Exact private metadata attached to a commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommitOptions {
     pub(crate) source: CommitSource,
     pub(crate) mutation: CommitMutation,
@@ -353,7 +360,7 @@ impl CommitOptions {
         mutation_name: Option<String>,
         mutation_args: Option<String>,
         mutation_result: Option<String>,
-        push_json: Option<String>,
+        push: Option<Vec<u8>>,
         push_now_ms: Option<i64>,
         mutation_is_fresh: bool,
         include_changes: bool,
@@ -364,14 +371,19 @@ impl CommitOptions {
             "device" => CommitSource::Device,
             _ => return None,
         };
-        let push = match (push_json, push_now_ms, mutation_id.as_ref()) {
+        let push = match (push, push_now_ms, mutation_id.as_ref()) {
             (None, None, _) => None,
-            (Some(json), Some(now_ms), Some(mutation_id)) => Some(CommitPush {
-                mutation_id: mutation_id.clone(),
-                json,
-                now_ms,
-                after_images_commit_ts: false,
-            }),
+            (Some(bytes), Some(now_ms), Some(mutation_id)) => {
+                let mut input = value::Reader::new(&bytes);
+                let record = super::push::Push::decode(&mut input).ok()?;
+                input.finish().ok()?;
+                Some(CommitPush {
+                    mutation_id: mutation_id.clone(),
+                    record,
+                    now_ms,
+                    after_images_commit_ts: false,
+                })
+            }
             _ => return None,
         };
         let mutation = match (

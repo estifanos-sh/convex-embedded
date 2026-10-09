@@ -163,7 +163,7 @@ fn origin(tc: &TestCase) -> Origin {
             error: opt_text(tc),
             commit_seq: tc.draw(gs::booleans()).then(|| int(tc)),
         },
-        2 => Origin::PushEnvelope(text(tc)),
+        2 => Origin::PushEnvelope(text(tc).into_bytes()),
         3 => Origin::Schedule(schedule(tc)),
         4 => Origin::Upload(upload(tc)),
         5 => Origin::Blob {

@@ -105,7 +105,7 @@ fn child(dir: &Path, edge: Edge) -> ! {
         }
         std::fs::write(
             dir.join("envelope"),
-            store.remote().envelope().list(1).unwrap().concat(),
+            format!("{:?}", store.remote().envelope().list(1).unwrap()),
         )
         .unwrap();
         match edge {
@@ -209,7 +209,7 @@ fn every_lifecycle_edge_survives_a_kill_with_its_acknowledged_disposition() {
         let queued = store.remote().envelope().list(8).unwrap();
         match &disposition {
             Disposition::Queued { .. } => assert_eq!(
-                queued.concat(),
+                format!("{queued:?}"),
                 read("envelope").unwrap(),
                 "{edge:?}: the replayed envelope is byte-identical to the acknowledged one",
             ),
@@ -486,7 +486,7 @@ fn merge_child(dir: &Path, edge: MergeEdge) -> ! {
     std::fs::write(dir.join("value"), value(&store)).unwrap();
     std::fs::write(
         dir.join("envelope"),
-        store.remote().envelope().list(8).unwrap().concat(),
+        format!("{:?}", store.remote().envelope().list(8).unwrap()),
     )
     .unwrap();
     std::process::abort();
@@ -547,7 +547,7 @@ fn a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writ
             }
         }
         assert_eq!(
-            store.remote().envelope().list(8).unwrap().concat(),
+            format!("{:?}", store.remote().envelope().list(8).unwrap()),
             read("envelope"),
             "{edge:?}: the queued envelope is byte-identical",
         );

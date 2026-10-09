@@ -29,8 +29,8 @@ class Emitted:
     def testkit(self) -> str:
         return "export const testkit = 1;\n"
 
-    def commands(self, _root: str) -> str:
-        return "export const commands = 1;\n"
+    def record(self, _root: str) -> str:
+        return "export const record = 1;\n"
 
 
 def declared(bounds: tuple[int, int, int]) -> Declaration:
@@ -79,8 +79,7 @@ def test_staging_applies_the_declaration_before_any_identity_is_derived(
     (root / COMPONENT).write_text(f'contractId: "{Contract.PENDING}"\n')
     monkeypatch.setattr(module, "TypeScript", Emitted)
     monkeypatch.setattr(Declaration, "binding", property(lambda _: None))
-    monkeypatch.setattr(Declaration, "plan", property(lambda _: None))
-    monkeypatch.setattr(Declaration, "root", property(lambda _: "Commands"))
+    monkeypatch.setattr(Declaration, "records", property(lambda _: {}))
     monkeypatch.setattr(Contract, "format", staticmethod(lambda *_: RUST))
     monkeypatch.setattr(Shell, "run", lambda *_, **__: None)
     workspace = Workspace(root)

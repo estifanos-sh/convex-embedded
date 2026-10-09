@@ -414,8 +414,8 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
     storage::testkit::envelope_write(&store, "second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
-    let first = PushEnvelope::decode(&replay_envelope_json("first", 1)).unwrap();
-    let second = PushEnvelope::decode(&replay_envelope_json("second", 2)).unwrap();
+    let first = PushEnvelope::spelled(&replay_envelope_json("first", 1)).unwrap();
+    let second = PushEnvelope::spelled(&replay_envelope_json("second", 2)).unwrap();
     let (first_send, first_result) = oneshot::channel();
     let (second_send, second_result) = oneshot::channel();
     driver.pushes.inflight.extend([
@@ -445,7 +445,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
     let queued = store.remote().envelope().list(2).unwrap();
     assert_eq!(queued.len(), 2);
     assert_eq!(
-        PushEnvelope::decode(&queued[0]).unwrap().mutation_id,
+        PushEnvelope::decode(queued[0].clone()).unwrap().mutation_id,
         "first"
     );
     first_send.send(applied_push_result("first")).unwrap();
@@ -468,7 +468,7 @@ fn an_inadmissible_settlement_reaches_the_host_once_with_its_typed_refusal() {
     let store = test_store("remote-terminal-settlement-inadmissible.db");
     storage::testkit::envelope_write(&store, "refused", 1, &replay_envelope_json("refused", 1), 1)
         .unwrap();
-    let envelope = PushEnvelope::decode(&replay_envelope_json("refused", 1)).unwrap();
+    let envelope = PushEnvelope::spelled(&replay_envelope_json("refused", 1)).unwrap();
     let mut driver = test_driver(Arc::clone(&store), TraceTransport { trace });
     let refused = FunctionResult::Value(Value::Object(BTreeMap::from([
         ("mutationId".to_owned(), Value::String("refused".to_owned())),
@@ -517,7 +517,7 @@ fn an_inadmissible_settlement_reaches_the_host_once_with_its_typed_refusal() {
     assert_eq!(host["settlements"][0]["refusal"], "limitExceeded");
     assert_eq!(
         store.remote().envelope().list(1).unwrap(),
-        Vec::<String>::new()
+        Vec::<storage::QueuedPush>::new()
     );
 }
 
@@ -544,7 +544,7 @@ fn changed_durable_prefix_drains_then_replays_without_deleting_local_work() {
 
         // `second` models the window sent before a same-sequence insertion changed the
         // durable prefix to `first, second`.
-        let second = PushEnvelope::decode(&replay_envelope_json("second", 2)).unwrap();
+        let second = PushEnvelope::spelled(&replay_envelope_json("second", 2)).unwrap();
         let (second_send, second_result) = oneshot::channel();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
@@ -601,7 +601,7 @@ fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
         let mut driver = test_driver(Arc::clone(&store), transport);
         driver.session.connected = true;
 
-        let second = PushEnvelope::decode(&replay_envelope_json("second", 2)).unwrap();
+        let second = PushEnvelope::spelled(&replay_envelope_json("second", 2)).unwrap();
         let (second_send, second_result) = oneshot::channel::<FunctionResult>();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
@@ -641,7 +641,7 @@ fn pull_command_rescans_durable_pushes_after_an_idle_turn() {
         driver.dispatch().await.unwrap();
         assert_eq!(
             store.remote().envelope().list(1).unwrap(),
-            Vec::<String>::new()
+            Vec::<storage::QueuedPush>::new()
         );
 
         storage::testkit::envelope_write(

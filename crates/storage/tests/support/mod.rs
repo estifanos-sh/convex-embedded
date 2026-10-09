@@ -377,7 +377,12 @@ pub(crate) fn terminal_options(
     fresh: bool,
     push: Option<(String, i64)>,
 ) -> CommitOptions {
-    let (json, now_ms) = push.map_or((None, None), |(json, now_ms)| (Some(json), Some(now_ms)));
+    let (json, now_ms) = push.map_or((None, None), |(json, now_ms)| {
+        (
+            Some(storage::testkit::record(&json).expect("a spelled push")),
+            Some(now_ms),
+        )
+    });
     CommitOptions::decode(
         None,
         Some(call.mutation_id),

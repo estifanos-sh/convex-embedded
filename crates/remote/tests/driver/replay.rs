@@ -11,8 +11,8 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
 
-    let edit = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
-    let suffix = PushEnvelope::decode(&replay_envelope_json("suffix", 2)).unwrap();
+    let edit = PushEnvelope::spelled(&replay_envelope_json("edit", 1)).unwrap();
+    let suffix = PushEnvelope::spelled(&replay_envelope_json("suffix", 2)).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
     let (suffix_send, suffix_result) = oneshot::channel();
     driver.pushes.inflight.extend([
@@ -54,7 +54,7 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
 
     let durable = store.remote().envelope().list(10).unwrap();
     assert_eq!(durable.len(), 2);
-    let front = PushEnvelope::decode(&durable[0]).unwrap();
+    let front = PushEnvelope::decode(durable[0].clone()).unwrap();
     assert_eq!(front.mutation_id, "edit");
     assert_eq!(front.commit_seq, 1);
 }
@@ -80,11 +80,11 @@ fn a_rejection_drains_the_invalidated_inflight_window_before_dispatching_again()
         let mut driver = test_driver(Arc::clone(&store), transport);
         driver.session.connected = true;
 
-        let first = PushEnvelope::decode(&replay_envelope_json("first", 1)).unwrap();
+        let first = PushEnvelope::spelled(&replay_envelope_json("first", 1)).unwrap();
         // This suffix models the already-sent merge request whose speculative base depended on
         // the front mutation. Its durable form remains authoritative and is intentionally not
         // rewritten while the original response is still in flight.
-        let suffix = PushEnvelope::decode(&merge_envelope_json("suffix", 2, 1)).unwrap();
+        let suffix = PushEnvelope::spelled(&merge_envelope_json("suffix", 2, 1)).unwrap();
         let (first_send, first_result) = oneshot::channel();
         let (suffix_send, suffix_result) = oneshot::channel();
         driver.pushes.inflight.extend([
@@ -157,9 +157,9 @@ fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suf
             2,
         )
         .unwrap();
-        let front = PushEnvelope::decode(&front_json).unwrap();
+        let front = PushEnvelope::spelled(&front_json).unwrap();
         let logical_fingerprint = front.logical_fingerprint.clone();
-        let suffix = PushEnvelope::decode(&replay_envelope_json("suffix", 2)).unwrap();
+        let suffix = PushEnvelope::spelled(&replay_envelope_json("suffix", 2)).unwrap();
         let mut driver = test_driver(Arc::clone(&store), transport);
         let (front_send, front_result) = oneshot::channel();
         let (suffix_send, suffix_result) = oneshot::channel();
@@ -191,7 +191,7 @@ fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suf
 
         let durable = store.remote().envelope().list(10).unwrap();
         assert_eq!(durable.len(), 2);
-        let rotated_front = PushEnvelope::decode(&durable[0]).unwrap();
+        let rotated_front = PushEnvelope::decode(durable[0].clone()).unwrap();
         assert_eq!(rotated_front.mutation_id, "edit");
         assert_ne!(rotated_front.replay_id, "edit");
         assert!(rotated_front.replay_id.starts_with("replay:"));
@@ -222,7 +222,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     let store = test_store("remote-applied-replay-reuse.db");
     let envelope_json = replay_envelope_json("edit", 1);
     storage::testkit::envelope_write(&store, "edit", 1, &envelope_json, 1).unwrap();
-    let envelope = PushEnvelope::decode(&envelope_json).unwrap();
+    let envelope = PushEnvelope::spelled(&envelope_json).unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     let (send, result) = oneshot::channel();
     driver.pushes.inflight.push_back(InflightPush {
@@ -240,5 +240,8 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
         Err(RemoteError::Protocol(message)) if message.contains("Mutation ID was reused")
     ));
     let durable = store.remote().envelope().list(1).unwrap();
-    assert_eq!(PushEnvelope::decode(&durable[0]).unwrap().replay_id, "edit");
+    assert_eq!(
+        PushEnvelope::decode(durable[0].clone()).unwrap().replay_id,
+        "edit"
+    );
 }

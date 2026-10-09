@@ -1,47 +1,7 @@
-use super::{json_decode, json_map_str, FieldAt, StorageError, Txn, READ_CAP};
+use super::{FieldAt, StorageError, Txn, READ_CAP};
 use crate::keyspace::merge::Place;
 
 impl Txn<'_> {
-    pub(super) fn merge_effect_payload_read(
-        &self,
-        effect: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Vec<u8>, StorageError> {
-        if effect.contains_key("payload") {
-            return Err(StorageError::Unsatisfiable(
-                "queued push merge effect retained causal bytes".to_owned(),
-            ));
-        }
-        let table = json_map_str(effect, "table", "table")?;
-        let row_id = json_map_str(effect, "rowId", "rowId")?;
-        let field = json_map_str(effect, "field", "field")?;
-        let effect_id = json_map_str(effect, "effectId", "effectId")?;
-        let hash = json_map_str(effect, "hash", "hash")?;
-        let actor_id = json_map_str(effect, "actorId", "actorId")?;
-        let kind = crate::types::MergeFieldKind::decode(json_map_str(effect, "kind", "kind")?)
-            .ok_or_else(|| json_decode("kind"))?;
-        let intent = effect.get("intent").ok_or_else(|| json_decode("intent"))?;
-        let record = self
-            .merge_effect_row_read(&FieldAt::new(table, row_id, field), effect_id)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "queued merge effect id is absent from the effect repository: {table}.{field}:{row_id}"
-                ))
-            })?;
-        if record.table != table
-            || record.row_id != row_id
-            || record.field != field
-            || record.kind != kind
-            || record.hash != hash
-            || record.actor_id.as_deref() != Some(actor_id)
-            || record.intent.as_ref() != Some(intent)
-        {
-            return Err(StorageError::Unsatisfiable(format!(
-                "queued merge effect reference does not match its causal entry: {table}.{field}:{row_id}"
-            )));
-        }
-        Ok(record.payload)
-    }
-
     pub(super) fn merge_effect_append(
         &self,
         effect: &crate::types::MergeEffectRecord,

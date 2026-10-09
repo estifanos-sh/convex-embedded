@@ -32,6 +32,7 @@ pub use merge::Refusal;
 #[doc(hidden)]
 pub use store::testkit;
 pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, MergeWriter, StoreJob};
+pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,
     CommitResult, CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug, Disposition, DocAnswer,
@@ -41,7 +42,7 @@ pub use types::{
     MergeFieldManifest, MergeOp, MergeOperation, MergeRemoteWrite, MergeRepositoryIntent,
     MergeRepositoryIntentKind, MergeSeed, MergeWireOp, MigrationCandidate, MigrationStep,
     MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginPage, Page,
-    PendingUpload, ReadSpec, Rejection, RemoteHeldPage, RemoteIdMapping, RemoteMember,
+    PendingUpload, QueuedPush, ReadSpec, Rejection, RemoteHeldPage, RemoteIdMapping, RemoteMember,
     RemoteMergeChange, RemoteMergeCheckpoint, RemoteMergeEffect, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,

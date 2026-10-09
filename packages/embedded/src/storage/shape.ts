@@ -293,7 +293,7 @@ export function encodeOptions(
   if (options.commitTs === true || batchHasCommitTs) encoded.commitTs = true;
   if (options.mutationResultCommitTs === true) encoded.mutationResultCommitTs = true;
   if (push !== undefined) {
-    encoded.pushEnvelope = push.json;
+    encoded.pushEnvelope = push.record;
     encoded.pushEnvelopeNowMs = push.nowMs;
     if (push.afterImagesCommitTs === true) encoded.pushAfterImagesCommitTs = true;
   }

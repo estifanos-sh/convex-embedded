@@ -14,6 +14,16 @@ use crate::{
 
 pub const PUSH_REASON_MAX: usize = crate::push::PUSH_REASON_MAX;
 
+impl PushEnvelope {
+    /// The replay a push spelled as its JSON sends, its merge effects carrying their bytes.
+    pub fn spelled(json: &str) -> crate::RemoteResult<Self> {
+        Self::decode(
+            storage::testkit::push(json)
+                .map_err(|error| crate::RemoteError::protocol(&error.to_string()))?,
+        )
+    }
+}
+
 /// The standalone consumed-progress report a replica sends when no push carries the sequence.
 pub fn progress(
     replica: &ReplicaId,
@@ -40,7 +50,12 @@ fn integer(input: &JsonValue, name: &str) -> Result<i64, String> {
 }
 
 fn runtime(input: &JsonValue) -> Result<RuntimeWireIdentity, String> {
-    RuntimeWireIdentity::decode(field(input, "runtime")?.clone()).map_err(|error| error.to_string())
+    let runtime = field(input, "runtime")?;
+    Ok(RuntimeWireIdentity {
+        schema_hash: text(runtime, "schemaHash")?.to_owned(),
+        module_graph_hash: text(runtime, "moduleGraphHash")?.to_owned(),
+        contract_id: text(runtime, "contractId")?.to_owned(),
+    })
 }
 
 fn replica(input: &JsonValue) -> Result<ReplicaId, String> {
@@ -143,10 +158,12 @@ fn request(kind: &str, input: &JsonValue) -> Result<JsonValue, String> {
                 .map_err(error)?,
         ),
         "mutation" => args(
-            PushEnvelope::decode(text(input, "envelope")?)
-                .map_err(error)?
-                .args(&replica(input)?, integer(input, "consumedSeq")?)
-                .map_err(error)?,
+            PushEnvelope::decode(
+                storage::testkit::push(text(input, "envelope")?).map_err(|e| e.to_string())?,
+            )
+            .map_err(error)?
+            .args(&replica(input)?, integer(input, "consumedSeq")?)
+            .map_err(error)?,
         ),
         "upload" => args(
             upload::args(

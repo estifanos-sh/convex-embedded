@@ -1,23 +1,15 @@
-import { Value } from "./value";
+import type { Value as ConvexValue } from "convex/values";
+
 import { omitFields } from "../lib/hash";
+import { Value } from "./value";
+import type { Image } from "../storage/push";
 import type { TableDef, WriteBatch } from "../storage/types";
 import type { BaseVersion, ReadTracker } from "./query";
 
-function wireAfterImage(table: TableDef | undefined, data: Record<string, unknown>): unknown {
+function wireAfterImage(table: TableDef | undefined, data: Record<string, unknown>): ConvexValue {
   const omitted = (table?.mergeFields ?? []).map(({ field }) => field);
-  return Value.json(omitted.length === 0 ? data : omitFields(data, omitted));
+  return Value.check(omitted.length === 0 ? data : omitFields(data, omitted));
 }
-
-type AfterImage =
-  | {
-      content: "value";
-      table: string;
-      rowId: string;
-      value: unknown;
-      collaborative?: Record<string, unknown>;
-      creationTime: number;
-    }
-  | { content: "deleted"; table: string; rowId: string };
 
 /**
  * Each row the batch writes as the write left it: its plain fields, and apart from them the
@@ -27,15 +19,15 @@ export function afterImages(
   batch: WriteBatch,
   tables: ReadonlyMap<string, TableDef>,
   written: Iterable<{ table: string; id: string; field: string; value: unknown }> = [],
-): AfterImage[] {
+): Image[] {
   const key = (table: string, id: string) => `${table}\u0000${id}`;
-  const collaborative = new Map<string, Record<string, unknown>>();
+  const collaborative = new Map<string, Record<string, ConvexValue>>();
   for (const { table, id, field, value } of written) {
     const fields = collaborative.get(key(table, id)) ?? {};
-    fields[field] = Value.json(value);
+    fields[field] = Value.check(value);
     collaborative.set(key(table, id), fields);
   }
-  const candidates = new Map<string, AfterImage>();
+  const candidates = new Map<string, Image>();
   for (const docWrite of batch.docWrites) {
     const fields = collaborative.get(key(docWrite.table, docWrite.id));
     candidates.set(key(docWrite.table, docWrite.id), {

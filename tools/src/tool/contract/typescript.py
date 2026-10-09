@@ -3,8 +3,9 @@ import json
 import re
 from typing import TYPE_CHECKING, ClassVar
 
+from tool.contract.binding import Binding
+
 if TYPE_CHECKING:
-    from tool.contract.binding import Binding
     from tool.contract.expression import Expression
     from tool.contract.operation import Operation
     from tool.contract.shape import Fields, Shape
@@ -524,11 +525,17 @@ function drawValue(tc: TestCase, depth: number): ConvexValue {
             + self.names()
         )
 
-    def commands(self, root: str) -> str:
-        """Return the plan's codec, `src/merge/commands.ts`: its `root` encoded and decoded."""
+    def record(self, root: str) -> str:
+        """Return a declared record's codec module: its types, and its `root` read and written."""
         shapes = self.binding.shapes
+        valued = any(
+            "value" in Binding.scalars(expression)
+            for fields in self.binding.members
+            for _, expression in fields
+        )
+        values = 'import type { Value as ConvexValue } from "convex/values";\n\n' if valued else ""
         return (
-            f"{self.HEADER}"
+            f"{self.HEADER}{values}"
             'import { Reader } from "../lib/reader";\nimport { Writer } from "../lib/writer";\n\n'
             + "".join(self.declare(shape) for shape in shapes)
             + "\n"
