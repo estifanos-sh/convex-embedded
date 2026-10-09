@@ -197,7 +197,7 @@ fn response(kind: &str, input: &JsonValue) -> Result<(), String> {
                 .iter()
                 .filter_map(JsonValue::as_str)
                 .collect();
-            driver::session::parse_identity_response(field(input, "json")?, &ids)
+            driver::session::parse_identity_response(&value(input)?, &ids)
                 .map(|_| ())
                 .map_err(error)?;
         }

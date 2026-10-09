@@ -42,6 +42,7 @@ import type {
   TableDef,
   Schema,
   IdentityState,
+  RemoteIdentity,
   MigrationCandidate,
   MigrationStep,
   DispositionWrite,
@@ -640,8 +641,16 @@ export function drawSchema(tc: TestCase): Schema {
 }
 export function drawIdentityState(tc: TestCase): IdentityState {
   const $identityKey = tc.draw(TEXT);
-  const $identity = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
+  const $identity = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
   const result: IdentityState = { identityKey: $identityKey };
+  if ($identity !== undefined) result.identity = $identity;
+  return result;
+}
+export function drawRemoteIdentity(tc: TestCase): RemoteIdentity {
+  const $identity = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
+  const $identityKey = tc.draw(TEXT);
+  const $contractId = tc.draw(TEXT);
+  const result: RemoteIdentity = { identityKey: $identityKey, contractId: $contractId };
   if ($identity !== undefined) result.identity = $identity;
   return result;
 }
@@ -1389,6 +1398,7 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   TableDef: drawTableDef,
   Schema: drawSchema,
   IdentityState: drawIdentityState,
+  RemoteIdentity: drawRemoteIdentity,
   MigrationCandidate: drawMigrationCandidate,
   MigrationStep: drawMigrationStep,
   DispositionWrite: drawDispositionWrite,
@@ -1454,7 +1464,7 @@ export const OPERATIONS: {
   clear: () => [],
   "clock.read": () => [],
   "identity.read": () => [],
-  "identity.write": (tc) => [tc.draw(TEXT), tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined],
+  "identity.write": (tc) => [tc.draw(TEXT), tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined],
   "migration.prepare": (tc) => [drawSchema(tc)],
   "migration.copy": (tc) => [tc.draw(SAFE)],
   "migration.bind": (tc) => [drawSchema(tc), tc.draw(SAFE)],

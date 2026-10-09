@@ -198,7 +198,7 @@ impl Txn<'_> {
             })?;
         let identity_key = if let Some(IdentityState {
             identity_key: namespace,
-            identity_json: Some(json),
+            identity: Some(identity),
         }) = state
         {
             if namespace != self.identity_key.read() {
@@ -206,12 +206,9 @@ impl Txn<'_> {
                     "identity provenance partition mismatch".into(),
                 ));
             }
-            let identity: serde_json::Value = serde_json::from_str(&json).map_err(|error| {
-                StorageError::IncompatibleStore(format!("invalid identity provenance: {error}"))
-            })?;
             let token = identity
                 .get("tokenIdentifier")
-                .and_then(serde_json::Value::as_str)
+                .and_then(value::Value::as_str)
                 .ok_or_else(|| {
                     StorageError::IncompatibleStore(
                         "authenticated identity provenance has no tokenIdentifier".into(),

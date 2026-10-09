@@ -123,7 +123,7 @@ impl EmbeddedStore {
                 })?;
                 store
                     .identity()
-                    .write(&state.identity_key, state.identity_json.as_deref())?;
+                    .write(&state.identity_key, state.identity.as_ref())?;
             }
         }
         Ok(store)

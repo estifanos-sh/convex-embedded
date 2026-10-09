@@ -185,9 +185,11 @@ impl binding::Remote for Web {
         async move { Ok(handle??.pull_ready(local_progress).await?.into()) }
     }
 
-    fn remote_identity(&self) -> impl Future<Output = Result<String, Failure>> + Send {
+    fn remote_identity(
+        &self,
+    ) -> impl Future<Output = Result<binding::RemoteIdentity, Failure>> + Send {
         let handle = self.resident().map(|remote| remote.handle());
-        async move { Ok(handle??.identity().await?) }
+        async move { Ok(handle??.identity().await?.into()) }
     }
 
     fn remote_scope_write(

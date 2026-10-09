@@ -152,7 +152,7 @@ fn origin(tc: &TestCase) -> Origin {
     match tc.draw(gs::integers::<u8>().max_value(12)) {
         0 => Origin::Identity(IdentityState {
             identity_key: text(tc),
-            identity_json: opt_text(tc),
+            identity: opt_text(tc).map(storage::Value::String),
         }),
         1 => Origin::Mutation {
             call: MutationCall {

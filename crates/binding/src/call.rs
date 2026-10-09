@@ -1868,21 +1868,21 @@ impl Schema {
 #[derive(Clone, Debug, PartialEq)]
 pub struct IdentityState {
     pub identity_key: String,
-    pub identity: Option<String>,
+    pub identity: Option<Value>,
 }
 
 impl IdentityState {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.identity_key);
         out.option(self.identity.as_ref(), &mut |out, v0| {
-            out.str(v0);
+            Value::write(v0, out);
         });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             identity_key: input.str()?,
-            identity: input.option(&mut |input| input.str())?,
+            identity: input.option(&mut |input| Value::read(input))?,
         })
     }
 
@@ -1890,9 +1890,41 @@ impl IdentityState {
     pub fn draw(tc: &hegel::TestCase) -> Self {
         Self {
             identity_key: tc.draw(gs::text().max_size(12)),
-            identity: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
+            identity: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteIdentity {
+    pub identity: Option<Value>,
+    pub identity_key: String,
+    pub contract_id: String,
+}
+
+impl RemoteIdentity {
+    pub fn encode(&self, out: &mut Writer) {
+        out.option(self.identity.as_ref(), &mut |out, v0| {
+            Value::write(v0, out);
+        });
+        out.str(&self.identity_key);
+        out.str(&self.contract_id);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            identity: input.option(&mut |input| Value::read(input))?,
+            identity_key: input.str()?,
+            contract_id: input.str()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            identity: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
+            identity_key: tc.draw(gs::text().max_size(12)),
+            contract_id: tc.draw(gs::text().max_size(12)),
         }
     }
 }
@@ -4409,8 +4441,7 @@ pub trait Handler {
     fn clear(&self) -> Result<(), Failure>;
     fn clock_read(&self) -> Result<f64, Failure>;
     fn identity_read(&self) -> Result<IdentityState, Failure>;
-    fn identity_write(&self, identity_key: String, identity: Option<String>)
-        -> Result<(), Failure>;
+    fn identity_write(&self, identity_key: String, identity: Option<Value>) -> Result<(), Failure>;
     fn migration_prepare(&self, schema: Schema) -> Result<MigrationCandidate, Failure>;
     fn migration_copy(&self, generation: i64) -> Result<MigrationStep, Failure>;
     fn migration_bind(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
@@ -4650,7 +4681,7 @@ fn answer_identity_write<H: Handler>(
     input: &mut Reader<'_>,
 ) -> Result<Vec<u8>, Refusal> {
     let identity_key = input.str()?;
-    let identity = input.option(&mut |input| input.str())?;
+    let identity = input.option(&mut |input| Value::read(input))?;
     input.finish()?;
     Ok(Reply::done(handler.identity_write(identity_key, identity)))
 }
@@ -5534,7 +5565,7 @@ pub trait Remote {
         &self,
         local_progress: bool,
     ) -> impl Future<Output = Result<Tick, Failure>> + Send;
-    fn remote_identity(&self) -> impl Future<Output = Result<String, Failure>> + Send;
+    fn remote_identity(&self) -> impl Future<Output = Result<RemoteIdentity, Failure>> + Send;
     fn remote_scope_write(&self, scope: Scope) -> impl Future<Output = Result<(), Failure>> + Send;
     fn remote_next(&self) -> impl Future<Output = Result<Vec<HostRequest>, Failure>> + Send;
     fn remote_answer(
@@ -5641,12 +5672,12 @@ fn reply_remote_pull(result: Result<Tick, Failure>) -> Vec<u8> {
     }
 }
 
-fn reply_remote_identity(result: Result<String, Failure>) -> Vec<u8> {
+fn reply_remote_identity(result: Result<RemoteIdentity, Failure>) -> Vec<u8> {
     match result {
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
-            out.str(&value);
+            value.encode(out);
             reply.finish()
         }
         Err(failure) => Reply::failed(failure),
@@ -5841,7 +5872,7 @@ mod calls {
         AuthorRequest, CommitOptions, CountSpec, DispositionWrite, DocReadRequest, FieldRef,
         FileStore, IdMapping, MaintenanceWake, MergeOp, MergeRead, MutationCall, OriginCursor,
         QueuePolicy, ReadSpec, Reader, Refusal, RemoteCall, RemoteOptions, ResultEntry,
-        ScheduledJob, Schema, Scope, SearchSpec, Tick, Upload, WriteBatch, Writer,
+        ScheduledJob, Schema, Scope, SearchSpec, Tick, Upload, Value, WriteBatch, Writer,
     };
 
     #[cfg(feature = "testkit")]
@@ -5859,7 +5890,7 @@ mod calls {
         IdentityRead,
         IdentityWrite {
             identity_key: String,
-            identity: Option<String>,
+            identity: Option<Value>,
         },
         MigrationPrepare {
             schema: Schema,
@@ -6060,7 +6091,7 @@ mod calls {
                     out.u64(5);
                     out.str(identity_key);
                     out.option(identity.as_ref(), &mut |out, v0| {
-                        out.str(v0);
+                        Value::write(v0, out);
                     });
                 }
                 Self::MigrationPrepare { schema } => {
@@ -6332,7 +6363,7 @@ mod calls {
                 4 => Self::IdentityRead,
                 5 => Self::IdentityWrite {
                     identity_key: input.str()?,
-                    identity: input.option(&mut |input| input.str())?,
+                    identity: input.option(&mut |input| Value::read(input))?,
                 },
                 6 => Self::MigrationPrepare {
                     schema: Schema::decode(input)?,
@@ -6515,9 +6546,7 @@ mod calls {
                 4 => Self::IdentityRead,
                 5 => Self::IdentityWrite {
                     identity_key: tc.draw(gs::text().max_size(12)),
-                    identity: tc
-                        .draw(gs::booleans())
-                        .then(|| tc.draw(gs::text().max_size(12))),
+                    identity: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
                 },
                 6 => Self::MigrationPrepare {
                     schema: Schema::draw(tc),
@@ -6984,6 +7013,7 @@ macro_rules! types {
             TableDef,
             Schema,
             IdentityState,
+            RemoteIdentity,
             MigrationCandidate,
             MigrationStep,
             DispositionWrite,

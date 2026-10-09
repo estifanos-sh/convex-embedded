@@ -1,45 +1,45 @@
 use super::*;
 
+fn answer(json: serde_json::Value) -> storage::Value {
+    storage::json::decode(json).unwrap()
+}
+
 #[test]
 fn identity_response_preserves_authenticated_provenance_and_refuses_invalid_snapshots() {
     let token_identifier = "https://issuer.example|user:alpha";
     let raw_key = "ab".repeat(32);
     let snapshot = serde_json::json!({"tokenIdentifier": token_identifier, "subject": "alpha", "issuer": "https://issuer.example"});
-    let accepted = parse_identity_response(&serde_json::json!({"identity": snapshot, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID}), &[storage::CURRENT_WIRE_CONTRACT_ID]).unwrap();
+    let accepted = parse_identity_response(&answer(serde_json::json!({"identity": snapshot, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID})), &[storage::CURRENT_WIRE_CONTRACT_ID]).unwrap();
     assert_eq!(accepted.identity_key, "existing-namespace");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(accepted.identity_json.as_deref().unwrap())
-            .unwrap(),
-        snapshot
-    );
+    assert_eq!(accepted.identity, Some(answer(snapshot)));
     for identity in [
         serde_json::json!({"identityKey": raw_key}),
         serde_json::json!({"tokenIdentifier": 1}),
         serde_json::json!([]),
     ] {
-        assert!(parse_identity_response(&serde_json::json!({"identity": identity, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID}), &[storage::CURRENT_WIRE_CONTRACT_ID]).is_err());
+        assert!(parse_identity_response(&answer(serde_json::json!({"identity": identity, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID})), &[storage::CURRENT_WIRE_CONTRACT_ID]).is_err());
     }
 }
 
 #[test]
 fn identity_response_accepts_only_the_current_contract() {
     let authenticated = parse_identity_response(
-        &serde_json::json!({
+        &answer(serde_json::json!({
             "identity": null,
             "identityKey": "deadbeef",
             "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
-        }),
+        })),
         &[storage::CURRENT_WIRE_CONTRACT_ID],
     )
     .unwrap();
     assert_eq!(authenticated.identity_key, "deadbeef");
-    assert_eq!(authenticated.identity_json, None);
+    assert_eq!(authenticated.identity, None);
 
     let unauthenticated = parse_identity_response(
-        &serde_json::json!({
+        &answer(serde_json::json!({
             "identity": null,
             "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
-        }),
+        })),
         &[storage::CURRENT_WIRE_CONTRACT_ID],
     )
     .unwrap();
@@ -47,7 +47,7 @@ fn identity_response_accepts_only_the_current_contract() {
         unauthenticated.identity_key,
         remote::config::EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY
     );
-    assert_eq!(unauthenticated.identity_json, None);
+    assert_eq!(unauthenticated.identity, None);
 
     for response in [
         serde_json::json!({
@@ -61,7 +61,7 @@ fn identity_response_accepts_only_the_current_contract() {
         }),
     ] {
         assert!(matches!(
-            parse_identity_response(&response, &[storage::CURRENT_WIRE_CONTRACT_ID]),
+            parse_identity_response(&answer(response), &[storage::CURRENT_WIRE_CONTRACT_ID]),
             Err(RemoteError::DeploymentMismatch(_))
         ));
     }

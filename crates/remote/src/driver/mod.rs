@@ -58,6 +58,7 @@ use dispatch::PushLane;
 use exit::ExitSender;
 pub use exit::{RemoteEnd, RemoteExit};
 use rows::RowsLane;
+pub use session::AcceptedIdentity;
 use session::Session;
 use subscription::PullLane;
 use uploads::Uploads;
@@ -164,7 +165,7 @@ pub(crate) enum RemoteCommand {
         response: oneshot::Sender<RemoteResult<()>>,
     },
     Identity {
-        response: oneshot::Sender<RemoteResult<String>>,
+        response: oneshot::Sender<RemoteResult<session::AcceptedIdentity>>,
     },
     Close {
         response: oneshot::Sender<RemoteResult<()>>,
@@ -201,7 +202,7 @@ impl RemoteHandle {
         .await
     }
 
-    pub async fn identity(&self) -> RemoteResult<String> {
+    pub async fn identity(&self) -> RemoteResult<session::AcceptedIdentity> {
         self.request(|response| RemoteCommand::Identity { response })
             .await
     }
@@ -1235,7 +1236,7 @@ impl RemoteDriver {
                 response.send(Ok(())).ok();
             }
             RemoteCommand::Identity { response } => {
-                let identity: rows::Step<'_, String> =
+                let identity: rows::Step<'_, session::AcceptedIdentity> =
                     Box::pin(self.session.identity(&mut self.pushes));
                 response.send(identity.await).ok();
             }

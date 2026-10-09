@@ -81,7 +81,7 @@ impl Resident {
         self.handle.pull_once().await
     }
 
-    pub async fn identity(&self) -> RemoteResult<String> {
+    pub async fn identity(&self) -> RemoteResult<remote::AcceptedIdentity> {
         self.handle.identity().await
     }
 

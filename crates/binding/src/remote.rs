@@ -8,8 +8,8 @@ use remote::{
 };
 
 use crate::{
-    ChangedRow, Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Scope, Settlement,
-    Subscription, Tick,
+    ChangedRow, Failure, Pending, QueryRefusal, RemoteIdentity, RemoteOptions, Reroot, Scope,
+    Settlement, Subscription, Tick,
 };
 
 impl From<RemoteError> for Failure {
@@ -43,6 +43,16 @@ impl TryFrom<RemoteOptions> for RemoteConfig {
             operation_timeout: millis(options.operation_timeout_ms, timing.operation_timeout),
         };
         Ok(config)
+    }
+}
+
+impl From<remote::AcceptedIdentity> for RemoteIdentity {
+    fn from(accepted: remote::AcceptedIdentity) -> Self {
+        Self {
+            identity: accepted.identity,
+            identity_key: accepted.identity_key,
+            contract_id: accepted.contract_id,
+        }
     }
 }
 

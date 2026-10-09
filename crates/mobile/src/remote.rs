@@ -180,8 +180,8 @@ impl RemoteHost {
         Ok(block_on(self.resident.pull())?.into())
     }
 
-    pub(crate) fn identity(&self) -> Result<String, Failure> {
-        Ok(block_on(self.resident.identity())?)
+    pub(crate) fn identity(&self) -> Result<binding::RemoteIdentity, Failure> {
+        Ok(block_on(self.resident.identity())?.into())
     }
 
     pub(crate) fn scope_write(&self, scope: binding::Scope) -> Result<(), Failure> {

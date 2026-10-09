@@ -17,12 +17,12 @@ use super::{
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
 
-/// The identity a store partition is bound to: its key and the Convex identity JSON it was
+/// The identity a store partition is bound to: its key and the Convex user identity it was
 /// authenticated with, held as the deployment sent it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct IdentityState {
     pub identity_key: String,
-    pub identity_json: Option<String>,
+    pub identity: Option<value::Value>,
 }
 
 impl IdentityState {
@@ -30,7 +30,7 @@ impl IdentityState {
     pub fn encode(&self) -> Vec<u8> {
         Record::default()
             .text(&self.identity_key)
-            .opt_text(self.identity_json.as_deref())
+            .opt_value(self.identity.as_ref())
             .into_bytes()
     }
 
@@ -38,7 +38,7 @@ impl IdentityState {
         let mut values = Values::new(bytes);
         let state = Self {
             identity_key: values.text()?,
-            identity_json: values.opt_text()?,
+            identity: values.opt_value()?,
         };
         values.end()?;
         Ok(state)

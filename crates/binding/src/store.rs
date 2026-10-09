@@ -825,12 +825,8 @@ impl Handler for EmbeddedStore {
         })
     }
 
-    fn identity_write(
-        &self,
-        identity_key: String,
-        identity: Option<String>,
-    ) -> Result<(), Failure> {
-        Ok(self.identity().write(&identity_key, identity.as_deref())?)
+    fn identity_write(&self, identity_key: String, identity: Option<Value>) -> Result<(), Failure> {
+        Ok(self.identity().write(&identity_key, identity.as_ref())?)
     }
 
     fn migration_prepare(&self, schema: Schema) -> Result<MigrationCandidate, Failure> {

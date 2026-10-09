@@ -15,7 +15,7 @@ import {
   decodeDoc,
   decodeDocAnswers,
   decodeRow,
-  decodeJson,
+  decodeIdentity,
   decodeMapping,
   decodePage,
   decodeSearchPage,
@@ -137,7 +137,7 @@ export class NativeStore implements StoreBinding {
         const state = await identity.read();
         return {
           identityKey: state.identityKey,
-          identity: state.identity === undefined ? null : decodeJson(state.identity),
+          identity: decodeIdentity(state.identity),
         };
       },
       write: async (identityKey) => identity.write(identityKey),
@@ -287,7 +287,10 @@ export class NativeStore implements StoreBinding {
         this.socket = undefined;
       },
       pull: async (localProgress) => decodeTick(await remote.pull(localProgress)),
-      identity: async () => decodeJson(await remote.identity()),
+      identity: async () => {
+        const accepted = await remote.identity();
+        return { ...accepted, identity: decodeIdentity(accepted.identity) };
+      },
       scope: { write: async (scope) => remote.scopeWrite(encodeScope(scope)) },
     };
     this.leader = { fence: native.fence() };

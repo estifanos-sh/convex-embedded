@@ -136,9 +136,11 @@ impl binding::Remote for Lane {
         async move { Ok(remote?.pull().await?.into()) }
     }
 
-    fn remote_identity(&self) -> impl Future<Output = Result<String, Failure>> + Send {
+    fn remote_identity(
+        &self,
+    ) -> impl Future<Output = Result<binding::RemoteIdentity, Failure>> + Send {
         let remote = self.resident();
-        async move { Ok(remote?.identity().await?) }
+        async move { Ok(remote?.identity().await?.into()) }
     }
 
     fn remote_scope_write(

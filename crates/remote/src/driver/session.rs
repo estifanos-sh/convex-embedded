@@ -22,18 +22,20 @@ use crate::{
     ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
 
+/// What `embedded:identity` answered: the wire contract it accepted, the partition key it names
+/// (the unauthenticated one when it names none), and the user identity it holds, if any.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedIdentity {
-    pub identity_json: Option<String>,
+    pub identity: Option<Value>,
     pub identity_key: String,
-    pub json: String,
     pub contract_id: String,
 }
 
 pub fn parse_identity_response(
-    json: &serde_json::Value,
+    answer: &Value,
     expected_contract_ids: &[&str],
 ) -> RemoteResult<AcceptedIdentity> {
-    let received = json.get("contractId").and_then(serde_json::Value::as_str);
+    let received = answer.get("contractId").and_then(Value::as_str);
     let accepted_contract = received
         .filter(|received| expected_contract_ids.contains(received))
         .map(str::to_owned);
@@ -43,37 +45,32 @@ pub fn parse_identity_response(
             "embedded:identity contract mismatch: expected one of {expected_contract_ids:?}, received {received}"
         )));
     };
-    let identity_key = json
+    let identity_key = answer
         .get("identityKey")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map_or_else(
             || EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY.to_owned(),
             str::to_owned,
         );
-    let identity = json
+    let identity = match answer
         .get("identity")
-        .ok_or_else(|| RemoteError::protocol("embedded:identity result missing identity"))?;
-    let identity_json = if identity.is_null() {
-        None
-    } else {
-        identity
-            .get("tokenIdentifier")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                RemoteError::protocol("embedded:identity snapshot has invalid tokenIdentifier")
-            })?;
-        Some(serde_json::to_string(identity).map_err(|error| {
-            RemoteError::Protocol(format!("embedded:identity snapshot was not JSON: {error}"))
-        })?)
+        .ok_or_else(|| RemoteError::protocol("embedded:identity result missing identity"))?
+    {
+        Value::Null => None,
+        identity => {
+            identity
+                .get("tokenIdentifier")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    RemoteError::protocol("embedded:identity snapshot has invalid tokenIdentifier")
+                })?;
+            Some(identity.clone())
+        }
     };
-    let json = serde_json::to_string(&json).map_err(|error| {
-        RemoteError::Protocol(format!("embedded:identity result was not JSON: {error}"))
-    })?;
     Ok(AcceptedIdentity {
-        identity_json,
+        identity,
         identity_key,
-        json,
         contract_id,
     })
 }
@@ -244,7 +241,7 @@ impl Session {
         }
     }
 
-    pub async fn identity(&mut self, pushes: &mut PushLane) -> RemoteResult<String> {
+    pub async fn identity(&mut self, pushes: &mut PushLane) -> RemoteResult<AcceptedIdentity> {
         self.refresh_auth().await?;
         let (result, _) = self
             .query(
@@ -256,14 +253,16 @@ impl Session {
         let FunctionResult::Value(value) = result else {
             return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
         };
-        let accepted =
-            parse_identity_response(&crate::sync::json(&value), &[CURRENT_WIRE_CONTRACT_ID])?;
-        self.config.runtime.contract_id = accepted.contract_id;
-        let key = accepted.identity_key;
-        let json = accepted.identity_json;
+        let accepted = parse_identity_response(&value, &[CURRENT_WIRE_CONTRACT_ID])?;
+        self.config
+            .runtime
+            .contract_id
+            .clone_from(&accepted.contract_id);
+        let key = accepted.identity_key.clone();
+        let identity = accepted.identity.clone();
         self.store
-            .write(move |store| Ok(store.identity().write(&key, json.as_deref())?))?;
-        Ok(accepted.json)
+            .write(move |store| Ok(store.identity().write(&key, identity.as_ref())?))?;
+        Ok(accepted)
     }
 
     /// One mutation round trip, boxed so each lane that sends one shares one compiled body.

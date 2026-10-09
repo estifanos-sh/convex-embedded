@@ -1,3 +1,4 @@
+import type { UserIdentity } from "convex/server";
 import type { Value as ConvexValue } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, storageError } from "../lib/error";
@@ -106,6 +107,22 @@ function fieldsOf(value: ConvexValue, what: string): Record<string, unknown> {
 /** JSON the artifact wrote from its own typed value; the binding contract pins its shape. */
 export function decodeJson<T>(text: string): T {
   return JSON.parse(text);
+}
+
+/** The Convex user identity a store or deployment holds, `null` for none. */
+export function decodeIdentity(value: ConvexValue | undefined): UserIdentity | null {
+  if (value === undefined || value === null) return null;
+  const fields = RuntimeValue.convexJson(value);
+  if (fields === null || typeof fields !== "object" || Array.isArray(fields))
+    throw new EmbeddedInvariantError("a stored identity is not an object");
+  const { tokenIdentifier, subject, issuer } = fields;
+  if (
+    typeof tokenIdentifier !== "string" ||
+    typeof subject !== "string" ||
+    typeof issuer !== "string"
+  )
+    throw new EmbeddedInvariantError("a stored identity names no token, subject or issuer");
+  return { ...fields, tokenIdentifier, subject, issuer };
 }
 
 /** A stored document, or `undefined` for none: a document is never `null`, so `null` is none. */

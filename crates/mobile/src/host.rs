@@ -35,7 +35,9 @@ impl binding::Remote for StoreHost {
         std::future::ready(self.remote().and_then(|remote| remote.pull()))
     }
 
-    fn remote_identity(&self) -> impl Future<Output = Result<String, Failure>> + Send {
+    fn remote_identity(
+        &self,
+    ) -> impl Future<Output = Result<binding::RemoteIdentity, Failure>> + Send {
         std::future::ready(self.remote().and_then(|remote| remote.identity()))
     }
 

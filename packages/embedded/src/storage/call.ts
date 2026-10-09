@@ -208,7 +208,12 @@ export interface Schema {
 }
 export interface IdentityState {
   identityKey: string;
-  identity?: string;
+  identity?: ConvexValue;
+}
+export interface RemoteIdentity {
+  identity?: ConvexValue;
+  identityKey: string;
+  contractId: string;
 }
 export interface MigrationCandidate {
   activeGeneration: number;
@@ -1642,16 +1647,33 @@ function readSchema(input: Reader): Schema {
 }
 function writeIdentityState(out: Writer, value: IdentityState): void {
   out.str(value.identityKey);
-  if (value.identity === undefined || value.identity === null) out.byte(0);
+  if (value.identity === undefined) out.byte(0);
   else {
     out.byte(1);
-    out.str(value.identity);
+    out.value(value.identity);
   }
 }
 function readIdentityState(input: Reader): IdentityState {
   const $identityKey = input.str();
-  const $identity = input.bool() ? input.str() : undefined;
+  const $identity = input.bool() ? input.value() : undefined;
   const result: IdentityState = { identityKey: $identityKey };
+  if ($identity !== undefined) result.identity = $identity;
+  return result;
+}
+function writeRemoteIdentity(out: Writer, value: RemoteIdentity): void {
+  if (value.identity === undefined) out.byte(0);
+  else {
+    out.byte(1);
+    out.value(value.identity);
+  }
+  out.str(value.identityKey);
+  out.str(value.contractId);
+}
+function readRemoteIdentity(input: Reader): RemoteIdentity {
+  const $identity = input.bool() ? input.value() : undefined;
+  const $identityKey = input.str();
+  const $contractId = input.str();
+  const result: RemoteIdentity = { identityKey: $identityKey, contractId: $contractId };
   if ($identity !== undefined) result.identity = $identity;
   return result;
 }
@@ -3088,13 +3110,13 @@ function requestClockRead(out: Writer): void {
 function requestIdentityRead(out: Writer): void {
   out.u32(4);
 }
-function requestIdentityWrite(out: Writer, identityKey: string, identity?: string): void {
+function requestIdentityWrite(out: Writer, identityKey: string, identity?: ConvexValue): void {
   out.u32(5);
   out.str(identityKey);
-  if (identity === undefined || identity === null) out.byte(0);
+  if (identity === undefined) out.byte(0);
   else {
     out.byte(1);
-    out.str(identity);
+    out.value(identity);
   }
 }
 function requestMigrationPrepare(out: Writer, schema: Schema): void {
@@ -3448,7 +3470,7 @@ class ClockCalls implements NativeClock {
 
 export interface NativeIdentity {
   read(): Promise<IdentityState>;
-  write(identityKey: string, identity?: string): Promise<void>;
+  write(identityKey: string, identity?: ConvexValue): Promise<void>;
 }
 
 class IdentityCalls implements NativeIdentity {
@@ -3460,7 +3482,7 @@ class IdentityCalls implements NativeIdentity {
       readIdentityState(input),
     );
   }
-  async write(identityKey: string, identity?: string): Promise<void> {
+  async write(identityKey: string, identity?: ConvexValue): Promise<void> {
     const out = new Writer();
     requestIdentityWrite(out, identityKey, identity);
     return Reader.reply(await this.transport.call(out.finish()), () => undefined);
@@ -3956,7 +3978,7 @@ export interface NativeRemote {
   start(options: RemoteOptions): Promise<void>;
   close(): Promise<void>;
   pull(localProgress: boolean): Promise<Tick>;
-  identity(): Promise<string>;
+  identity(): Promise<RemoteIdentity>;
   scopeWrite(scope: Scope): Promise<void>;
   next(): Promise<HostRequest[]>;
   answer(id: number, reply: Uint8Array): Promise<void>;
@@ -3982,10 +4004,12 @@ class RemoteCalls implements NativeRemote {
     requestRemotePull(out, localProgress);
     return Reader.reply(await this.transport.call(out.finish()), (input) => readTick(input));
   }
-  async identity(): Promise<string> {
+  async identity(): Promise<RemoteIdentity> {
     const out = new Writer();
     requestRemoteIdentity(out);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => input.str());
+    return Reader.reply(await this.transport.call(out.finish()), (input) =>
+      readRemoteIdentity(input),
+    );
   }
   async scopeWrite(scope: Scope): Promise<void> {
     const out = new Writer();
@@ -4253,6 +4277,7 @@ export interface Types {
   TableDef: TableDef;
   Schema: Schema;
   IdentityState: IdentityState;
+  RemoteIdentity: RemoteIdentity;
   MigrationCandidate: MigrationCandidate;
   MigrationStep: MigrationStep;
   DispositionWrite: DispositionWrite;
@@ -4315,7 +4340,7 @@ export interface Operations {
   clear: [];
   "clock.read": [];
   "identity.read": [];
-  "identity.write": [identityKey: string, identity?: string];
+  "identity.write": [identityKey: string, identity?: ConvexValue];
   "migration.prepare": [schema: Schema];
   "migration.copy": [generation: number];
   "migration.bind": [schema: Schema, generation: number];
@@ -4429,6 +4454,7 @@ const CODECS: Codecs = {
   TableDef: [writeTableDef, readTableDef],
   Schema: [writeSchema, readSchema],
   IdentityState: [writeIdentityState, readIdentityState],
+  RemoteIdentity: [writeRemoteIdentity, readRemoteIdentity],
   MigrationCandidate: [writeMigrationCandidate, readMigrationCandidate],
   MigrationStep: [writeMigrationStep, readMigrationStep],
   DispositionWrite: [writeDispositionWrite, readDispositionWrite],

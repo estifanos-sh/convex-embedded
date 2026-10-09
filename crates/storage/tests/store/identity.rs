@@ -122,17 +122,17 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
         );
         store.identity().write("unauthenticated", None).unwrap();
         assert!(store.doc().read("issues", pending_id).unwrap().is_some());
-        let accepted = r#"{"issuer":"issuer","subject":"user","tokenIdentifier":"issuer|user"}"#;
+        let accepted = storage::json::parse(
+            r#"{"issuer":"issuer","subject":"user","tokenIdentifier":"issuer|user"}"#,
+        )
+        .unwrap();
         store
             .identity()
-            .write("accepted:unauthenticated", Some(accepted))
+            .write("accepted:unauthenticated", Some(&accepted))
             .unwrap();
         assert_eq!(
             store.identity().read().unwrap(),
-            (
-                "accepted:unauthenticated".to_owned(),
-                Some(accepted.to_owned())
-            )
+            ("accepted:unauthenticated".to_owned(), Some(accepted))
         );
         commit(
             &store,

@@ -218,7 +218,8 @@ export const BINDING_DECLARATION = {
       },
     },
     Schema: { fields: { hash: "str", tables: "TableDef[]" } },
-    IdentityState: { fields: { identityKey: "str", identity: "json?" } },
+    IdentityState: { fields: { identityKey: "str", identity: "value?" } },
+    RemoteIdentity: { fields: { identity: "value?", identityKey: "str", contractId: "str" } },
     MigrationCandidate: {
       fields: {
         activeGeneration: "i64",
@@ -482,7 +483,7 @@ export const BINDING_DECLARATION = {
     clear: {},
     "clock.read": { mode: "sync", returns: "f64" },
     "identity.read": { returns: "IdentityState" },
-    "identity.write": { args: { identityKey: "str", identity: "json?" } },
+    "identity.write": { args: { identityKey: "str", identity: "value?" } },
     "migration.prepare": { args: { schema: "Schema" }, returns: "MigrationCandidate" },
     "migration.copy": { args: { generation: "i64" }, returns: "MigrationStep" },
     "migration.bind": { args: { schema: "Schema", generation: "i64" } },
@@ -547,7 +548,7 @@ export const BINDING_DECLARATION = {
     "remote.start": { mode: "remote", args: { options: "RemoteOptions" } },
     "remote.close": { mode: "remote" },
     "remote.pull": { mode: "remote", args: { localProgress: "bool" }, returns: "Tick" },
-    "remote.identity": { mode: "remote", returns: "json" },
+    "remote.identity": { mode: "remote", returns: "RemoteIdentity" },
     "remote.scopeWrite": { mode: "remote", args: { scope: "Scope" } },
     "remote.next": { mode: "remote", returns: "HostRequest[]" },
     "remote.answer": { mode: "remote", args: { id: "u32", reply: "bytes" } },

@@ -497,8 +497,16 @@ class Rust:
     def imports(self) -> str:
         """Return what the testkit's call enums name from the generated module."""
         operations = (*self.binding.operations, *self.binding.host)
-        names = sorted({name for op in operations for _, e in op.args for name in e.names})
-        return ", ".join([*names, "RemoteCall", "Reader", "Refusal", "Writer"])
+        names = {name for op in operations for _, e in op.args for name in e.names}
+        if any(self.innermost(e).name == "value" for op in operations for _, e in op.args):
+            names.add("Value")
+        return ", ".join([*sorted(names), "RemoteCall", "Reader", "Refusal", "Writer"])
+
+    @staticmethod
+    def innermost(expression: Expression) -> Expression:
+        while expression.inner is not None:
+            expression = expression.inner
+        return expression
 
     @staticmethod
     def copied(expression: Expression) -> bool:

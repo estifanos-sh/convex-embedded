@@ -8,7 +8,7 @@ use crate::types::IdentityState;
 scoped! { Identity }
 
 impl Identity<'_> {
-    pub fn read(&self) -> Result<(String, Option<String>), StorageError> {
+    pub fn read(&self) -> Result<(String, Option<value::Value>), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
             let state = txn
@@ -21,8 +21,8 @@ impl Identity<'_> {
                     })
                 })
                 .transpose()?;
-            let identity_json = match state {
-                Some(state) if state.identity_key == identity_key => state.identity_json,
+            let identity = match state {
+                Some(state) if state.identity_key == identity_key => state.identity,
                 Some(_) => {
                     return Err(StorageError::IncompatibleStore(
                         "the cached identity key does not match the active partition".to_owned(),
@@ -30,19 +30,19 @@ impl Identity<'_> {
                 }
                 None => None,
             };
-            Ok((identity_key, identity_json))
+            Ok((identity_key, identity))
         })
     }
 
     pub fn write(
         &self,
         identity_key: &str,
-        identity_json: Option<&str>,
+        identity: Option<&value::Value>,
     ) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let state = IdentityState {
                 identity_key: identity_key.to_owned(),
-                identity_json: identity_json.map(str::to_owned),
+                identity: identity.cloned(),
             }
             .encode();
             let has_origin = txn.store().layout()? == Layout::Bootstrapped;

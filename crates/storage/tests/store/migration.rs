@@ -109,7 +109,10 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     store.setup(&active).unwrap();
     store
         .identity()
-        .write("identity:offline", Some(r#"{"subject":"offline"}"#))
+        .write(
+            "identity:offline",
+            Some(&storage::json::parse(r#"{"subject":"offline"}"#).unwrap()),
+        )
         .unwrap();
     let local_id = "issues|11111111111111111111111111111111";
     let server_id = "j575pnjjhzf95ze91djp5v26b188xreb";
