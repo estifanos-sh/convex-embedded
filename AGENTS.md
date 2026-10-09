@@ -986,11 +986,11 @@ materializes the history that cut folded: the same table, active containers only
 delivery order or fold cadence. It holds one entry per slot a group can change: a cell,
 a map key, or a set member holds its live contributions (none a retraction or a later contribution
 to the slot saw); a count its sum; a container create and every sequence, text and tree operation
-its own entry, and a mark one in its text's scope (`["mark", text, mark]`) with its author's
+its own entry, and a mark one in its text's scope (`mark` text mark) with its author's
 context root and its window frozen as its author held the text. An entry keeps the operation's wire bytes and
 height, and a read replays the entries through the one `State`, never a second fold. An
-operation's bytes past `INLINE` hex characters are kept in pieces beside its entry
-(`["bytes", operation, index]`), so an entry stays small however many contributions a slot holds
+operation's bytes past `INLINE` bytes are kept in pieces beside its entry, scoped under the
+operation (`piece` operation index), so an entry stays small however many contributions a slot holds
 or however large one is, and a contribution its slot drops takes its pieces with it. An ordering operation naming an item its container's order does not
 hold, which admitted history never carries, is an `EMBEDDED_INVARIANT` rather than a wrong index.
 
@@ -1003,9 +1003,9 @@ each child's digest, items, rendered items and lowest priority. The values entry
 operation that places an item keeps the leaf it was placed in, its home, written once (and an
 insert's, its element's winning placement once a move or retraction touches it). A split moves
 the items past its start to the page it starts: each keeps its leaf in a spot entry scoped under
-its home (`["s", container/home, item]`), and its page names its home beside it, so a split
+its home (`spot` container home item), and its page names its home beside it, so a split
 writes the spots of the items it moves, which share the homes they were placed in, and never
-reads or rewrites their own entries. Each container's top page is an `o` entry, so the values root names the
+reads or rewrites their own entries. Each container's top page is a `top` entry, so the values root names the
 order.
 
 A text run keeps the text of its rendered scalars and, for each retracted offset, the
@@ -1034,8 +1034,11 @@ hosted `locate` the scalar at an index from it, and a hosted value read reads th
 holding what renders, with whatever groups a replay's cut adds applied on top in memory; neither
 reads the field's history.
 
-A key naming a slot of one scope (a JSON array of three or more whose first two are strings, as
-`["map", container, key]` and `["set", container, member]`) takes its position's first `SCOPE`
+Every key and entry of the arena is bytes (`Key`, `component/merge/key.ts`): a key is its tag
+byte and its parts, ids as their bytes, and an entry is written by the arena's `Packer`, an
+operation as its wire bytes; JSON is written only where Convex reads it. A key naming a slot of
+one scope (`map` container key, `set` container member) holds its scope as a prefix whose length
+its tag decides, and takes its position's first `SCOPE`
 (two strides of) bits from its scope's hash, so a container's keys and members share one subtree
 that `Tree.scan` reads alone. A sequence item carries its element's value when its JSON fits
 `INLINE` bytes: an insert its own, a move its element's while it renders it. The hosted value
@@ -1043,7 +1046,7 @@ read of every other root kind is the arena's `View`: the values index and order 
 names, with whatever groups a replay's cut adds applied in memory, walked from the root through what renders — a map or
 set its scope, a cell or count its entry, a sequence or text the rendered items of its order —
 so it costs what renders and a logarithmic factor. A tree keeps each operation in its
-container's scope (`["tree", container, operation]`), and the view lays the tree out from that
+container's scope (`tree` container operation), and the view lays the tree out from that
 scope alone by the cycle law `State` applies, so it costs the container's operations, never the
 field's history. A field the arena cannot render is an `EMBEDDED_INVARIANT`, never a rebuild.
 

@@ -1,13 +1,13 @@
 import { ByteReader } from "../../merge/bytes";
 import { groupAt, hex } from "../../merge/identity";
 import { Refusal } from "../../merge/refusal";
-import { ACTOR_HEX, SEGMENT } from "./packer";
+import { ACTOR_HEX } from "./packer";
 import type { Finding } from "./tree";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /**
- * An arena page as {@link Packer} wrote it, read back strictly: bytes it cannot read, or bytes
+ * An arena page or entry as {@link Packer} wrote it, read back strictly: bytes it cannot read, or bytes
  * left over, are the finding `malformed` names.
  */
 export class Unpacker {
@@ -47,6 +47,11 @@ export class Unpacker {
     return this.#read(() => this.#reader.take(length));
   }
 
+  /** Bytes as {@link Packer.framed} wrote them. */
+  framed(): Uint8Array {
+    return this.raw(this.count());
+  }
+
   text(): string {
     return this.#read(() => decoder.decode(this.#reader.take(this.#reader.vu32())));
   }
@@ -72,34 +77,6 @@ export class Unpacker {
   /** A scalar id. */
   scalar(): string {
     return this.operation() + this.#part();
-  }
-
-  /** A text as {@link Packer.spelled} wrote it. */
-  spelled(): string {
-    let text = "";
-    for (let length = this.count(); length > 0; length -= 1) {
-      const segment = this.byte();
-      switch (segment) {
-        case SEGMENT.text:
-          text += this.text();
-          break;
-        case SEGMENT.group:
-          text += this.group();
-          break;
-        case SEGMENT.operation:
-          text += this.operation();
-          break;
-        case SEGMENT.scalar:
-          text += this.scalar();
-          break;
-        case SEGMENT.bytes:
-          text += hex(this.raw(this.count()));
-          break;
-        default:
-          throw this.malformed();
-      }
-    }
-    return text;
   }
 
   /** Every byte was read. */

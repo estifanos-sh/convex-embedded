@@ -1,20 +1,13 @@
 import { vu32, vu64 } from "../../merge/bytes";
-import {
-  decodeOperationText,
-  decodeScalarText,
-  operationGroup,
-  operationOrdinal,
-  ROOT,
-} from "../../merge/frame";
-import { compareBytes, unhex } from "../../merge/identity";
+import { decodeOperationText, operationGroup, operationOrdinal } from "../../merge/frame";
+import { compareBytes } from "../../merge/identity";
 import { Held } from "./held";
-import { Window } from "./marks";
+import { Key, TAG } from "./key";
 import { Order } from "./order";
 import { Finding, Tree, type TreeRead } from "./tree";
 
 /** The leading byte of an image: `crates/merge/src/image.rs` `IMAGE_TAG`. */
 const IMAGE_TAG = 0x03;
-const utf8 = new TextEncoder();
 
 /** A placed group as a witness resolves it: its writer, counter, height, and the context it stood on. */
 export interface Fact {
@@ -66,21 +59,6 @@ export class Image {
     return bytes;
   }
 
-  static #bound(anchor: string | null, inclusive: boolean): Uint8Array[] {
-    if (anchor === null) return [Uint8Array.of(0x00)];
-    const scalar = decodeScalarText(anchor);
-    if (scalar === undefined) throw new Finding(`arena mark anchor ${anchor} is malformed`);
-    return [Uint8Array.of(inclusive ? 0x02 : 0x01), scalar];
-  }
-
-  static #window(encoded: string | undefined): Uint8Array[] {
-    if (encoded === undefined) return [Uint8Array.of(0x00)];
-    const window = Window.decode(encoded);
-    if (window.kind === "skip") return [Uint8Array.of(0x01)];
-    if (window.kind === "named") return [Uint8Array.of(0x02)];
-    return [Uint8Array.of(0x03), ...Image.#bound(...window.start), ...Image.#bound(...window.end)];
-  }
-
   static #facts(facts: readonly Fact[]): Uint8Array[] {
     return [
       vu32(facts.length),
@@ -129,25 +107,22 @@ export class Image {
     const pieces = new Map(entries);
     const groups = new Map<
       string,
-      { id: Uint8Array; height: bigint; kept: [number, Uint8Array, Uint8Array[]][] }
+      { id: Uint8Array; height: bigint; kept: [number, Uint8Array, Uint8Array][] }
     >();
     const counts: Uint8Array[] = [];
     let counted = 0;
     for (const [key, payload] of entries) {
-      const slot: unknown = JSON.parse(key);
-      const [tag, container]: unknown[] = Array.isArray(slot) ? slot : [];
-      if (tag === "count" && typeof container === "string") {
-        if (!/^-?(0|[1-9][0-9]*)$/.test(payload)) throw new Finding("arena count is malformed");
+      const tag = Key.tag(key);
+      if (tag === TAG.count) {
+        const container = Key.container(key);
         counted += 1;
         counts.push(
-          ...(container === ROOT
-            ? [Uint8Array.of(0x00)]
-            : [Uint8Array.of(0x01), Image.operation(container)]),
-          ...Image.#framed(utf8.encode(payload)),
+          ...(container === null ? [Uint8Array.of(0x00)] : [Uint8Array.of(0x01), container]),
+          ...Image.#framed(payload),
         );
         continue;
       }
-      if (tag === "bytes" || (typeof tag === "string" && Order.tags.has(tag))) continue;
+      if (tag === TAG.piece || Order.tags.has(tag)) continue;
       for (const kept of Held.decode(payload)) {
         const held = await kept.whole(async (piece) => pieces.get(piece));
         const group = operationGroup(held.id);
@@ -159,7 +134,12 @@ export class Image {
         if (entry.height !== held.height) {
           throw new Finding(`arena group ${group} holds two heights`);
         }
-        entry.kept.push([operationOrdinal(held.id), unhex(held.bytes), Image.#window(held.window)]);
+        // The image spells an absent window `0`, and a frozen one as the arena keeps it.
+        entry.kept.push([
+          operationOrdinal(held.id),
+          held.bytes,
+          held.window ?? Uint8Array.of(0x00),
+        ]);
       }
     }
     const ordered = [...groups.values()].toSorted(
@@ -179,7 +159,7 @@ export class Image {
     for (const { id, height, kept } of ordered) {
       out.push(id, vu64(height), vu32(kept.length));
       for (const [ordinal, operation, window] of kept.toSorted(([left], [right]) => left - right))
-        out.push(vu32(ordinal), ...Image.#framed(operation), ...window);
+        out.push(vu32(ordinal), ...Image.#framed(operation), window);
     }
     out.push(vu32(counted));
     for (const part of counts) out.push(part);

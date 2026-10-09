@@ -1,5 +1,7 @@
 import { sha256Digest } from "../../lib/sha";
+import { vu32 } from "../../merge/bytes";
 import { hex, unhex } from "../../merge/identity";
+import { Key } from "./key";
 import { Packer } from "./packer";
 import { Unpacker } from "./unpacker";
 
@@ -49,7 +51,10 @@ export type TreeRead = (
   ranges: readonly (readonly [string, string])[],
 ) => Promise<ReadonlyMap<string, ArrayBuffer>>;
 
-export type Changes = ReadonlyMap<string, (held: string | undefined) => string | undefined>;
+/** A tree's entries: each key, a {@link Key} byte string, and its payload. */
+export type Entries = Map<string, Uint8Array>;
+
+export type Changes = ReadonlyMap<string, (held: Uint8Array | undefined) => Uint8Array | undefined>;
 
 /** An arena that disagrees with the history it names; never thrown past the fold that finds it. */
 export class Finding extends Error {}
@@ -67,24 +72,8 @@ const digestOf = (bytes: Uint8Array): string => {
  */
 const SCOPE = 2 * STRIDE;
 
-const hashed = (text: string): string =>
-  Array.from(sha256Digest(encoder.encode(text)), (byte) => byte.toString(2).padStart(8, "0")).join(
-    "",
-  );
-
-/**
- * A key's scope: its first two elements, when the key is a JSON array of at least three whose
- * first two are strings (`["map", container, key]`); none for any other key.
- */
-const scopeOf = (key: string): string | undefined => {
-  if (!key.startsWith("[")) return undefined;
-  const parsed: unknown = JSON.parse(key);
-  if (!Array.isArray(parsed) || parsed.length < 3) return undefined;
-  const [tag, name]: unknown[] = parsed;
-  return typeof tag === "string" && typeof name === "string"
-    ? JSON.stringify([tag, name])
-    : undefined;
-};
+const hashed = (key: string): string =>
+  Array.from(sha256Digest(Key.bytes(key)), (byte) => byte.toString(2).padStart(8, "0")).join("");
 
 /**
  * A key's position bits, a leaf's position being a prefix of every key it holds: its hash, led by
@@ -94,14 +83,16 @@ const scopeOf = (key: string): string | undefined => {
 const bits = (key: string, paths: Map<string, string>): string => {
   const held = paths.get(key);
   if (held !== undefined) return held;
-  const scope = scopeOf(key);
+  const scope = Key.scopeOf(key);
   const own = hashed(key);
   const path = scope === undefined ? own : hashed(scope).slice(0, SCOPE) + own.slice(SCOPE);
   paths.set(key, path);
   return path;
 };
 
-const sizeOf = (key: string, payload: string): number => Packer.size(key) + Packer.size(payload);
+/** The bytes an entry takes on its leaf: its key and payload, each framed. */
+const sizeOf = (key: string, payload: Uint8Array): number =>
+  vu32(key.length).length + key.length + vu32(payload.length).length + payload.length;
 
 const fits = (count: number, size: number): boolean =>
   count <= 1 || (count <= LEAF_ENTRIES && size <= LEAF_BYTES);
@@ -237,25 +228,26 @@ export class Tree {
   /**
    * A leaf's entries, checked against the digest the node entry naming it gives: a digest chained
    * to the root names exactly the bytes the update that placed those keys wrote. A leaf page is
-   * its entries in key order, each its key and payload spelled with the page's actors.
+   * its entries in key order, each its key's bytes and its payload, framed.
    */
-  static leaf(bytes: ArrayBuffer | undefined, named: Named): Map<string, string> {
+  static leaf(bytes: ArrayBuffer | undefined, named: Named): Entries {
     if (bytes === undefined) throw new Finding(`arena leaf ${named.position} is missing`);
     const view = new Uint8Array(bytes);
     if (digestOf(view) !== named.digest) {
       throw new Finding(`arena leaf ${named.position} is corrupt`);
     }
     const page = new Unpacker(view, () => new Finding("arena leaf is malformed"));
-    const entries = new Map<string, string>();
+    const entries: Entries = new Map();
     for (let length = page.count(); length > 0; length -= 1)
-      entries.set(page.spelled(), page.spelled());
+      entries.set(Key.of(page.framed()), page.framed());
     page.end();
     return entries;
   }
 
-  static #made(position: string, entries: ReadonlyMap<string, string>) {
+  static #made(position: string, entries: ReadonlyMap<string, Uint8Array>) {
     const page = new Packer().count(entries.size);
-    for (const [key, payload] of [...entries].toSorted(byKey)) page.spelled(key).spelled(payload);
+    for (const [key, payload] of [...entries].toSorted(byKey))
+      page.framed(Key.bytes(key)).framed(payload);
     const { bytes } = page;
     let size = 0;
     for (const [key, payload] of entries) size += sizeOf(key, payload);
@@ -354,7 +346,7 @@ export class Tree {
       }
     };
     index();
-    const loaded = new Map<string, Map<string, string>>();
+    const loaded = new Map<string, Entries>();
     const fetch = async (positions: Iterable<string>) => {
       const missing = new Set(
         [...positions].filter((position) => named.has(position) && !loaded.has(position)),
@@ -407,8 +399,8 @@ export class Tree {
       ...named,
       ...opaque,
     ]);
-    const contents = new Map<string, Map<string, string>>();
-    const place = (position: string, entries: Map<string, string>) => {
+    const contents = new Map<string, Entries>();
+    const place = (position: string, entries: Entries) => {
       if (entries.size === 0) return;
       let size = 0;
       for (const [key, payload] of entries) size += sizeOf(key, payload);
@@ -417,7 +409,7 @@ export class Tree {
         next.set(position, { count: entries.size, size });
         return;
       }
-      const halves = [new Map<string, string>(), new Map<string, string>()] as const;
+      const halves = [new Map<string, Uint8Array>(), new Map<string, Uint8Array>()] as const;
       for (const [key, payload] of entries) {
         halves[bits(key, paths)[position.length] === "0" ? 0 : 1].set(key, payload);
       }
@@ -484,7 +476,7 @@ export class Tree {
       }
       const under = [...next.keys()].filter((position) => position.startsWith(top));
       await fetch(under.filter((position) => !contents.has(position)));
-      const merged = new Map<string, string>();
+      const merged: Entries = new Map();
       for (const position of under) {
         for (const [key, payload] of contents.get(position) ?? loaded.get(position) ?? []) {
           merged.set(key, payload);
@@ -552,12 +544,12 @@ export class Tree {
   }
 
   /**
-   * Every entry of `scope` (a scoped key's first two elements, `["map", container]`) the tree
-   * `root` holds, in key order. The scope's keys share its prefix, so this reads the nodes on the
+   * Every entry of `scope` (a scoped key's scope, {@link Key.scope}) the tree `root` holds, in key
+   * order. The scope's keys share its prefix, so this reads the nodes on the
    * path to it one at a time, then every node and leaf beneath it in one range each, and never
    * the rest of the tree; each page is checked against the node naming it.
    */
-  static async scan(root: string, scope: string, read: TreeRead): Promise<[string, string][]> {
+  static async scan(root: string, scope: string, read: TreeRead): Promise<[string, Uint8Array][]> {
     if (root === EMPTY) return [];
     const prefix = hashed(scope).slice(0, SCOPE);
     const near = (position: string) => position.startsWith(prefix) || prefix.startsWith(position);
@@ -588,10 +580,10 @@ export class Tree {
       ranges.push([prefix, `${prefix}2`]);
     }
     const pages = ranges.length === 0 ? new Map<string, ArrayBuffer>() : await read(ranges);
-    const out: [string, string][] = [];
+    const out: [string, Uint8Array][] = [];
     for (const named of leaves) {
       for (const [key, payload] of Tree.leaf(pages.get(named.position), named)) {
-        if (scopeOf(key) === scope) out.push([key, payload]);
+        if (Key.scopeOf(key) === scope) out.push([key, payload]);
       }
     }
     return out.toSorted(byKey);
@@ -603,7 +595,7 @@ export class Tree {
    * subtree's totals; every leaf sits where the tree's shape puts it — none past its bounds, and
    * none whose parent's whole subtree fits one leaf — and every page the tree holds is named.
    */
-  static async entries(root: string, read: TreeRead): Promise<[string, string][]> {
+  static async entries(root: string, read: TreeRead): Promise<[string, Uint8Array][]> {
     const pages = new Map(await read([["", "~"]]));
     if (root === EMPTY) {
       if (pages.size > 0) throw new Finding("an empty arena tree holds pages");
@@ -647,7 +639,7 @@ export class Tree {
         subtrees.set(prefix, totals);
       }
     }
-    const out: [string, string][] = [];
+    const out: [string, Uint8Array][] = [];
     for (const held of leaves) {
       named.add(held.position);
       if (!fits(held.count, held.size)) {

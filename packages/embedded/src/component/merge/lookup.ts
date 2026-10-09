@@ -1,4 +1,4 @@
-import { Tree, LEAF_BYTES, NODE, RANGES, type Named, type TreeRead } from "./tree";
+import { Tree, LEAF_BYTES, NODE, RANGES, type Entries, type Named, type TreeRead } from "./tree";
 
 /**
  * Point reads of one arena tree: each key loads the directory node of every stride on its path
@@ -8,7 +8,7 @@ import { Tree, LEAF_BYTES, NODE, RANGES, type Named, type TreeRead } from "./tre
  */
 export class Lookup {
   readonly #nodes = new Map<string, Named[]>();
-  readonly #leaves = new Map<string, Map<string, string>>();
+  readonly #leaves = new Map<string, Entries>();
   readonly #paths = new Map<string, string>();
   readonly #pages = new Map<string, ArrayBuffer>();
 
@@ -104,7 +104,8 @@ export class Lookup {
     return pages;
   }
 
-  async get(key: string): Promise<string | undefined> {
+  /** The payload `key` (a `Key`) holds. */
+  async get(key: string): Promise<Uint8Array | undefined> {
     if (this.root === Tree.empty) return undefined;
     const path = Tree.bits(key, this.#paths);
     let prefix = "";

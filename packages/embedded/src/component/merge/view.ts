@@ -8,12 +8,15 @@ import type { Doc, QueryCtx } from "../server";
 import { Arena } from "./arena";
 import { Fields, type Tail } from "./field";
 import { Held } from "./held";
+import { Key, TAG } from "./key";
 import { Lookup } from "./lookup";
 import { type Placed, Window } from "./marks";
 import { Order, Unindexable } from "./order";
 import { Finding, Tree, type TreeRead } from "./tree";
 import { Paths } from "../../merge/clock";
 import { Nodes } from "./nodes";
+
+const decoder = new TextDecoder();
 
 /** A tree's pages with `written` over them and `removed` gone: what a fold would leave. */
 const overlay =
@@ -262,7 +265,7 @@ export class View {
    * in `owner`'s group, as admission holds every publication to.
    */
   async #created(owner: string, reference: string): Promise<ContainerKind> {
-    const payload = await this.values.get(JSON.stringify(["operation", reference]));
+    const payload = await this.values.get(Key.operation(reference));
     const [held] = payload === undefined ? [] : await this.#decode(payload);
     const create = held === undefined ? undefined : operationOf(held);
     if (create?.type !== "containerCreate" || placeOf(owner).group !== placeOf(reference).group) {
@@ -272,20 +275,21 @@ export class View {
   }
 
   /** The live contributions each key of `container`'s `tag` scope holds, in key order. */
-  async #scope(tag: "map" | "set", container: string): Promise<[string, Held[]][]> {
-    const scope = await Tree.scan(this.root, JSON.stringify([tag, container]), this.read);
+  async #scope(
+    tag: typeof TAG.map | typeof TAG.set,
+    container: string,
+  ): Promise<[string, Held[]][]> {
+    const scope = await Tree.scan(this.root, Key.scope(tag, container), this.read);
     return await Promise.all(
-      scope.map(async ([key, payload]): Promise<[string, Held[]]> => {
-        const slot: unknown = JSON.parse(key);
-        const name: unknown = Array.isArray(slot) ? slot[2] : undefined;
-        if (typeof name !== "string") throw new Finding(`arena slot ${key} is malformed`);
-        return [name, await this.#decode(payload)];
-      }),
+      scope.map(async ([key, payload]): Promise<[string, Held[]]> => [
+        tag === TAG.map ? Key.name(key) : key,
+        await this.#decode(payload),
+      ]),
     );
   }
 
   /** The operations a values entry holds, each with its bytes whole. */
-  async #decode(payload: string): Promise<Held[]> {
+  async #decode(payload: Uint8Array): Promise<Held[]> {
     return await Promise.all(
       Held.decode(payload).map((held) => held.whole((key) => this.values.get(key))),
     );
@@ -311,20 +315,21 @@ export class View {
   }> {
     switch (kind) {
       case "cell": {
-        const payload = await this.values.get(JSON.stringify(["cell", container]));
+        const payload = await this.values.get(Key.cell(container));
         const best = payload === undefined ? undefined : View.#best(await this.#decode(payload));
         if (best === undefined) return { observation: { kind, assigned: false }, owners: [] };
         const value = valueOf(best);
         return { observation: { kind, assigned: true, value }, owners: [[best.id, value]] };
       }
       case "count": {
-        const payload = await this.values.get(JSON.stringify(["count", container]));
-        return { observation: { kind, value: payload ?? "0" }, owners: [] };
+        const payload = await this.values.get(Key.count(container));
+        const value = payload === undefined ? "0" : decoder.decode(payload);
+        return { observation: { kind, value }, owners: [] };
       }
       case "map": {
         const owners: [string, MergeScalar][] = [];
         const entries: { key: string; value: MergeScalar }[] = [];
-        for (const [key, held] of await this.#scope("map", container)) {
+        for (const [key, held] of await this.#scope(TAG.map, container)) {
           const best = View.#best(held);
           if (best === undefined) continue;
           const value = valueOf(best);
@@ -337,7 +342,7 @@ export class View {
       case "set": {
         const owners: [string, MergeScalar][] = [];
         const members = new Map<string, MergeScalar>();
-        for (const [, held] of await this.#scope("set", container)) {
+        for (const [, held] of await this.#scope(TAG.set, container)) {
           for (const each of held) {
             const value = valueOf(each);
             owners.push([each.id, value]);
@@ -361,9 +366,7 @@ export class View {
         )) {
           placed.push([element, placement]);
           const payload =
-            value === undefined
-              ? await this.values.get(JSON.stringify(["operation", element]))
-              : undefined;
+            value === undefined ? await this.values.get(Key.operation(element)) : undefined;
           const [held] = payload === undefined ? [] : await this.#decode(payload);
           const rendered = value ?? (held === undefined ? undefined : valueOf(held));
           if (rendered === undefined) throw new Finding(`sequence element ${element} is missing`);
@@ -377,7 +380,7 @@ export class View {
         const rendered = await this.order.marked(container, 0, length);
         const marks = new Map<string, Placed>();
         for (const id of new Set(rendered.flatMap((each) => each.marks))) {
-          const payload = await this.values.get(JSON.stringify(["mark", container, id]));
+          const payload = await this.values.get(Key.mark(container, id));
           const [held] = payload === undefined ? [] : await this.#decode(payload);
           const operation = held === undefined ? undefined : operationOf(held);
           if (
@@ -407,7 +410,7 @@ export class View {
         };
       }
       case "tree": {
-        const scope = await Tree.scan(this.root, JSON.stringify(["tree", container]), this.read);
+        const scope = await Tree.scan(this.root, Key.scope(TAG.tree, container), this.read);
         const operations = (
           await Promise.all(scope.map(async ([, payload]) => await this.#decode(payload)))
         )

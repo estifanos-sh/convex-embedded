@@ -29,6 +29,7 @@ import type * as merge_field from "../merge/field.js";
 import type * as merge_held from "../merge/held.js";
 import type * as merge_history from "../merge/history.js";
 import type * as merge_image from "../merge/image.js";
+import type * as merge_key from "../merge/key.js";
 import type * as merge_live from "../merge/live.js";
 import type * as merge_lookup from "../merge/lookup.js";
 import type * as merge_marks from "../merge/marks.js";
@@ -85,6 +86,7 @@ const fullApi: ApiFromModules<{
   "merge/held": typeof merge_held;
   "merge/history": typeof merge_history;
   "merge/image": typeof merge_image;
+  "merge/key": typeof merge_key;
   "merge/live": typeof merge_live;
   "merge/lookup": typeof merge_lookup;
   "merge/marks": typeof merge_marks;

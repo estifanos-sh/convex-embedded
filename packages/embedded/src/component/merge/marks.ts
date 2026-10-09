@@ -2,7 +2,10 @@ import type { MergeScalar, Priority } from "../../merge/model";
 import { comparePriority, compareText } from "../../merge/priority";
 import type { Order, Unit } from "./order";
 import { Finding } from "./tree";
-import { scalarInsertion } from "../../merge/frame.js";
+import { decodeScalarText, encodeScalarText, scalarInsertion } from "../../merge/frame.js";
+import { ByteReader } from "../../merge/bytes";
+import { concat } from "../../merge/identity";
+import { Refusal } from "../../merge/refusal";
 
 /** One end of a window: an anchor scalar it holds or stops beside, or the text's edge (`null`). */
 type Bound = readonly [anchor: string | null, inclusive: boolean];
@@ -24,6 +27,9 @@ export interface Rendered {
   readonly key: string;
   readonly value: MergeScalar;
 }
+
+/** Bytes of a scalar id. */
+const SCALAR = 28;
 
 /** A scalar as the insertion that wrote it. */
 const insertionOf = scalarInsertion;
@@ -49,31 +55,47 @@ export class Window {
   static readonly skip = new Window("skip");
   static readonly named = new Window("named");
 
-  encode(): string {
-    if (this.kind !== "span") return JSON.stringify([this.kind]);
-    const [from, fromHeld] = this.start;
-    const [to, toHeld] = this.end;
-    return JSON.stringify([this.kind, from, fromHeld ? 1 : 0, to, toHeld ? 1 : 0]);
+  /**
+   * The window as bytes, as a state image carries it (`crates/merge/src/image.rs`): `1` skip, `2`
+   * named, or `3` and its two ends, each `0` for the text's edge or `1` (beside) or `2` (holding)
+   * and its scalar's bytes.
+   */
+  encode(): Uint8Array {
+    if (this.kind === "skip") return Uint8Array.of(0x01);
+    if (this.kind === "named") return Uint8Array.of(0x02);
+    return concat(Uint8Array.of(0x03), Window.#bound(this.start), Window.#bound(this.end));
   }
 
-  static decode(this: void, text: string): Window {
-    const parsed: unknown = JSON.parse(text);
-    const [kind, from, fromHeld, to, toHeld, ...rest]: unknown[] = Array.isArray(parsed)
-      ? parsed
-      : [];
-    if (kind === "skip" && from === undefined) return Window.skip;
-    if (kind === "named" && from === undefined) return Window.named;
-    if (
-      kind !== "span" ||
-      (from !== null && typeof from !== "string") ||
-      (to !== null && typeof to !== "string") ||
-      (fromHeld !== 0 && fromHeld !== 1) ||
-      (toHeld !== 0 && toHeld !== 1) ||
-      rest.length > 0
-    ) {
-      throw new Finding("arena mark window is malformed");
+  static #bound(this: void, [anchor, inclusive]: Bound): Uint8Array {
+    if (anchor === null) return Uint8Array.of(0x00);
+    const scalar = decodeScalarText(anchor);
+    if (scalar === undefined) throw new Finding(`arena mark anchor ${anchor} is malformed`);
+    return concat(Uint8Array.of(inclusive ? 0x02 : 0x01), scalar);
+  }
+
+  static decode(this: void, bytes: Uint8Array): Window {
+    const reader = new ByteReader(bytes);
+    const bound = (): Bound => {
+      const end = reader.byte();
+      if (end === 0x00) return [null, false];
+      if (end !== 0x01 && end !== 0x02) throw new Finding("arena mark window is malformed");
+      return [encodeScalarText(reader.take(SCALAR)), end === 0x02];
+    };
+    try {
+      const kind = reader.byte();
+      const window =
+        kind === 0x01
+          ? Window.skip
+          : kind === 0x02
+            ? Window.named
+            : kind === 0x03
+              ? new Window("span", bound(), bound())
+              : undefined;
+      if (window !== undefined && reader.rest.length === 0) return window;
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
     }
-    return new Window("span", [from, fromHeld === 1], [to, toHeld === 1]);
+    throw new Finding("arena mark window is malformed");
   }
 
   /**

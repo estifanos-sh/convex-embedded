@@ -28,11 +28,6 @@ export const CONTAINER_KINDS = ["cell", "count", "set", "map", "sequence", "text
 
 export type ContainerKind = (typeof CONTAINER_KINDS)[number];
 
-/** The container kind a value names, or `undefined`. */
-export function containerKind(value: unknown): ContainerKind | undefined {
-  return CONTAINER_KINDS.find((kind) => kind === value);
-}
-
 export type OperationType = (typeof OPERATION_TYPES)[number];
 
 export const OPERATION_TYPES = [

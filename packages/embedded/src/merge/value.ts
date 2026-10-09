@@ -253,10 +253,13 @@ const UINT64_MASK = (1n << 64n) - 1n;
  * compares the values and are equal exactly when the values are. `crates/merge/src/protocol.rs`
  * `CanonicalValue::key` writes the same bytes.
  */
-export const valueKey = (value: MergeValue): string => {
+export const valueKey = (value: MergeValue): string => hex(valueKeyBytes(value));
+
+/** {@link valueKey}'s bytes. */
+export const valueKeyBytes = (value: MergeValue): Uint8Array => {
   const out: number[] = [];
   writeKey(value, out);
-  return hex(Uint8Array.from(out));
+  return Uint8Array.from(out);
 };
 
 const writeKey = (value: MergeValue, out: number[]): void => {

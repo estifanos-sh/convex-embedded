@@ -6,10 +6,10 @@ import { Nodes } from "./nodes";
 import { hex, unhex } from "../../merge/identity";
 import type { Operation } from "../../merge/model";
 import { encodeAuthored } from "../../merge/operation";
-import { scalarKey } from "../../merge/state";
 import { Frame, Update } from "../../merge/frame";
 import { Finding, Tree, type TreeRead, type TreeUpdate } from "./tree";
 import { Held } from "./held";
+import { Key, TAG } from "./key";
 import { Lookup } from "./lookup";
 import { Window } from "./marks";
 import { Order, Unindexable } from "./order";
@@ -67,9 +67,22 @@ export interface ArenaPage {
 
 /** A slot's payload on one side of a slice, and how to read the pieces its contributions keep. */
 interface Slotted {
-  readonly payload: string | undefined;
-  readonly read: (key: string) => Promise<string | undefined>;
+  readonly payload: Uint8Array | undefined;
+  readonly read: (key: string) => Promise<Uint8Array | undefined>;
 }
+
+/** A slot whose change moves its container's tally: a map key, a cell, a set member or a count. */
+interface Slot {
+  readonly kind: "cell" | "map" | "set" | "count";
+  readonly container: string;
+  /** A map key's name. */
+  readonly name?: string;
+}
+
+type Apply = (held: Uint8Array | undefined) => Uint8Array | undefined;
+
+const utf8 = new TextEncoder();
+const decoder = new TextDecoder();
 
 /** A fold's arena: the root it publishes and the pages it writes. */
 export interface ArenaFold {
@@ -364,7 +377,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     before = 0,
     counting = false,
   ): Promise<ArenaValues> {
-    const steps = new Map<string, ((held: string | undefined) => string | undefined)[]>();
+    const steps = new Map<string, Apply[]>();
+    const slots = new Map<string, Slot>();
     const deltas = new Map<string, Tally>();
     const tally = (container: string, keys: number, items: number, bytes: number) => {
       const held = deltas.get(container) ?? { keys: 0, items: 0, bytes: 0 };
@@ -385,11 +399,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
     >();
     const wanted = new Set<string>();
-    const step = (
-      slot: readonly string[],
-      apply: (held: string | undefined) => string | undefined,
-    ) => {
-      const key = JSON.stringify(slot);
+    const step = (key: string, apply: Apply, slot?: Slot) => {
+      if (slot !== undefined) slots.set(key, slot);
       const held = steps.get(key);
       if (held === undefined) steps.set(key, [apply]);
       else held.push(apply);
@@ -413,52 +424,61 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         const authored = frame.operations[ordinal];
         if (authored === undefined)
           throw hostedError("EMBEDDED_INVARIANT", "A frame reads an operation it does not carry.");
-        const { inline: bytes, pieces } = Held.pieces(operation.id, hex(encodeAuthored(authored)));
+        const { inline, count, pieces } = Held.pieces(operation.id, encodeAuthored(authored));
         for (const [key, piece] of pieces) steps.set(key, [() => piece]);
-        const held = new Held(height, operation.id, bytes);
+        const held = new Held(height, operation.id, inline, count);
         // What this operation's author saw: its group's earlier operations and its context.
         const knows = (id: string) => {
           const { group: owner, actor, counter, ordinal: at } = identity(id);
           return (owner === group.id && at < ordinal) || (seen.get(actor) ?? -1n) >= counter;
         };
         const saw = (other: Held) => knows(other.id);
-        const live = (keep: boolean) => (payload: string | undefined) => {
+        const live = (keep: boolean) => (payload: Uint8Array | undefined) => {
           const next = (payload === undefined ? [] : Held.decode(payload)).filter(
             (other) => !saw(other),
           );
           if (keep) next.push(held);
           return next.length === 0 ? undefined : Held.encode(next);
         };
-        const own = (entry: Held) => (payload: string | undefined) => {
+        const own = (entry: Held) => (payload: Uint8Array | undefined) => {
           if (payload !== undefined) throw new Finding(`arena already holds ${operation.id}`);
           return Held.encode([entry]);
         };
         switch (operation.type) {
           case "cellAssign":
-            step(["cell", operation.containerId], live(true));
+            step(Key.cell(operation.containerId), live(true), {
+              kind: "cell",
+              container: operation.containerId,
+            });
             break;
           case "mapAssign":
           case "mapRetract":
             step(
-              ["map", operation.containerId, operation.key],
+              Key.map(operation.containerId, operation.key),
               live(operation.type === "mapAssign"),
+              { kind: "map", container: operation.containerId, name: operation.key },
             );
             break;
           case "setAdd":
           case "setRetract":
             step(
-              ["set", operation.containerId, scalarKey(operation.value)],
+              Key.set(operation.containerId, operation.value),
               live(operation.type === "setAdd"),
+              {
+                kind: "set",
+                container: operation.containerId,
+              },
             );
             break;
           case "countAdd":
-            step(["count", operation.containerId], (payload) => {
-              if (payload !== undefined && !/^-?(0|[1-9][0-9]*)$/.test(payload)) {
-                throw new Finding("arena count is malformed");
-              }
-              const sum = BigInt(payload ?? "0") + BigInt(operation.delta);
-              return sum === 0n ? undefined : `${sum}`;
-            });
+            step(
+              Key.count(operation.containerId),
+              (payload) => {
+                const sum = Arena.count(payload) + BigInt(operation.delta);
+                return sum === 0n ? undefined : utf8.encode(`${sum}`);
+              },
+              { kind: "count", container: operation.containerId },
+            );
             break;
           case "treeInsert":
           case "treeMove":
@@ -466,18 +486,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             // A tree is held to every node it was ever given: a bound, measured past it.
             if (operation.type === "treeInsert")
               tally(operation.containerId, 0, 1, Measure.node(operation.value));
-            step(["tree", operation.containerId, operation.id], own(held));
+            step(Key.tree(operation.containerId, operation.id), own(held));
             break;
           case "textMarkAssign":
           case "textMarkRetract":
-            marks.set(operation.id, {
-              operation,
-              held: new Held(height, operation.id, bytes),
-              knows,
-            });
+            marks.set(operation.id, { operation, held, knows });
             break;
           default:
-            step(["operation", operation.id], own(held));
+            step(Key.operation(operation.id), own(held));
         }
         if (Order.ordering(operation) && "containerId" in operation)
           ordered.set(
@@ -488,7 +504,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     }
     const lookup = new Lookup(root, read.values);
     await lookup.load([
-      ...[...steps.keys()].filter((slot) => !slot.startsWith('["bytes"')),
+      ...[...steps.keys()].filter((key) => Key.tag(key) !== TAG.piece),
       ...placed.flatMap(({ frame }) => frame.group.operations.flatMap(Order.reads)),
     ]);
     const order = new Order(lookup, read.order);
@@ -520,8 +536,15 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             mark.operation.scalarIds,
           );
           const { held } = mark;
-          const frozen = new Held(held.height, held.id, held.bytes, undefined, window.encode());
-          step(["mark", mark.operation.containerId, mark.operation.id], (payload) => {
+          const frozen = new Held(
+            held.height,
+            held.id,
+            held.bytes,
+            held.pieces,
+            undefined,
+            window.encode(),
+          );
+          step(Key.mark(mark.operation.containerId, mark.operation.id), (payload) => {
             if (payload !== undefined)
               throw new Finding(`arena already holds ${mark.operation.id}`);
             return Held.encode([frozen]);
@@ -541,7 +564,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
     const { pages, entries, places } = await order.flush();
     for (const [id, place] of places) {
-      step(["operation", id], (payload) => {
+      step(Key.operation(id), (payload) => {
         if (payload === undefined) throw new Finding(`arena holds no ${id} to place`);
         return Held.encode(
           Held.decode(payload).map((held) => (held.id === id ? held.at(place) : held)),
@@ -550,14 +573,19 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     }
     // Each slot is read and changed here, so a contribution a slot drops takes the pieces its
     // bytes are kept in with it.
-    const changes = new Map<string, (held: string | undefined) => string | undefined>();
-    const tallied: [string, string | undefined, string | undefined][] = [];
-    for (const [slot, applied] of steps) {
-      const before = slot.startsWith('["bytes"') ? undefined : await lookup.get(slot);
-      const after = applied.reduce<string | undefined>((current, apply) => apply(current), before);
-      changes.set(slot, () => after);
-      if (counting) tallied.push([slot, before, after]);
-      if (before === undefined || slot.startsWith('["count"')) continue;
+    const changes = new Map<string, Apply>();
+    const tallied: [Slot, Uint8Array | undefined, Uint8Array | undefined][] = [];
+    for (const [key, applied] of steps) {
+      const tag = Key.tag(key);
+      const before = tag === TAG.piece ? undefined : await lookup.get(key);
+      const after = applied.reduce<Uint8Array | undefined>(
+        (current, apply) => apply(current),
+        before,
+      );
+      changes.set(key, () => after);
+      const slot = slots.get(key);
+      if (counting && slot !== undefined) tallied.push([slot, before, after]);
+      if (before === undefined || tag === TAG.count) continue;
       const kept = new Set(after === undefined ? [] : Held.decode(after).map(({ id }) => id));
       for (const dropped of Held.decode(before)) {
         if (kept.has(dropped.id)) continue;
@@ -584,20 +612,25 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     };
   }
 
+  /** A count's sum, as its entry spells it in decimal, as the image carries it. */
+  static count(this: void, payload: Uint8Array | undefined): bigint {
+    if (payload === undefined) return 0n;
+    const digits = decoder.decode(payload);
+    if (!/^-?(0|[1-9][0-9]*)$/.test(digits)) throw new Finding("arena count is malformed");
+    return BigInt(digits);
+  }
+
   /**
    * What a slot's change from `before` to `after` moves its container's tally by: a map key's
    * presence and its rendered entry, a cell's rendered value, a set member's presence, a count's
    * digits. A slot renders its highest-priority live contribution, read whole with `read`.
    */
   static async #tally(
-    slot: string,
+    { kind, container, name }: Slot,
     was: Slotted,
     is: Slotted,
     tally: (container: string, keys: number, items: number, bytes: number) => void,
   ): Promise<void> {
-    const parsed: unknown = JSON.parse(slot);
-    const [kind, container, key]: unknown[] = Array.isArray(parsed) ? parsed : [];
-    if (typeof container !== "string") return;
     const live = ({ payload }: Slotted) => (payload === undefined ? 0 : 1);
     const rendered = async ({ payload, read }: Slotted) => {
       if (payload === undefined) return undefined;
@@ -617,8 +650,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         const bytes = (held: typeof from) =>
           held?.value === undefined
             ? 0
-            : typeof key === "string"
-              ? Measure.entry(key, held.value)
+            : name !== undefined
+              ? Measure.entry(name, held.value)
               : Measure.scalar(held.value);
         tally(container, kind === "map" ? live(is) - live(was) : 0, 0, bytes(to) - bytes(from));
         return;
@@ -636,12 +669,10 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         return;
       }
       case "count": {
-        const digits = ({ payload }: Slotted) => (payload ?? "0").length;
+        const digits = ({ payload }: Slotted) => payload?.length ?? 1;
         tally(container, 0, 0, digits(is) - digits(was));
         return;
       }
-      default:
-        return;
     }
   }
 

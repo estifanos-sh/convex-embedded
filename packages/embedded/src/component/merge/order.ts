@@ -1,10 +1,13 @@
-import { record } from "../../lib/record";
 import { sha256Digest } from "../../lib/sha";
-import { hex } from "../../merge/identity";
+import { hex, IdentityError } from "../../merge/identity";
 import type { MergeScalar, Operation, Priority } from "../../merge/model";
-import { containerKind } from "../../merge/operation";
+import { ByteReader } from "../../merge/bytes";
+import { Refusal } from "../../merge/refusal";
+import { currency } from "../../merge/state";
+import { decodeValue, encodeValue } from "../../merge/value";
 import { comparePriority } from "../../merge/priority";
 import { Held } from "./held";
+import { Key, TAG } from "./key";
 import type { Lookup } from "./lookup";
 import { Finding, Tree, type TreeRead } from "./tree";
 import { Window } from "./marks";
@@ -12,6 +15,7 @@ import { Measure } from "./measure";
 import {
   decodeScalarText,
   operationGroup,
+  scalar,
   operationOrdinal,
   scalarInsertion,
   scalarOffset,
@@ -38,14 +42,21 @@ const NAME = 6;
  */
 const CHUNK = 256;
 /**
- * JSON bytes of an element's value past which its items do not carry it: a leaf holds about
- * `2 ** FANOUT` items, so this bounds a leaf's bytes, and a larger value is read from its insert's
- * values entry instead.
+ * JSON bytes of an element's value (`Measure.scalar`) past which its items do not carry it: a leaf
+ * holds about `2 ** FANOUT` items, so this bounds a leaf's bytes, and a larger value is read from
+ * its insert's values entry instead.
  */
 const INLINE = 512;
 /** Hex characters of an operation's id and a scalar's id. */
 const OPERATION_HEX = 52;
 const SCALAR_HEX = 56;
+/** The sides a mark is bounded at an anchor by: starting beside it, at it, or ending through it. */
+const SIDES = ["s", "a", "e"] as const;
+type Side = (typeof SIDES)[number];
+/** What an element's entry holds, as its flags spell it. */
+const INSERTED = 1;
+const RETRACTED = 2;
+const PLACED = 4;
 /** What a leaf item carries past its id and height, as the flags its page spells it with. */
 const RUN = 1;
 const VALUE = 2;
@@ -61,7 +72,7 @@ const ELEMENT = 128;
 const MARKED = 256;
 const SIZE = 512;
 const HOMED = 1024;
-/** Its value is not a string, and is kept as JSON. */
+/** Its value is not a string, and is kept in the merge value codec. */
 const SHAPED = 2048;
 const FLAGS = 4095;
 
@@ -160,6 +171,11 @@ interface Spot {
   readonly element?: Element;
 }
 
+/** What an operation's entry keeps of its place: a placement's spot, or a text insertion's runs. */
+type Place =
+  | { readonly kind: "home"; readonly home: string; readonly element?: Element }
+  | { readonly kind: "runs"; readonly length: number; readonly starts: [number, string][] };
+
 /** Where an item this order placed or moved now sits, and the home its spot is scoped under. */
 interface Moved {
   readonly container: string;
@@ -185,8 +201,8 @@ export class Unindexable extends Error {}
  */
 export interface OrderUpdate {
   readonly pages: ReadonlyMap<string, Uint8Array>;
-  readonly entries: ReadonlyMap<string, string | undefined>;
-  readonly places: ReadonlyMap<string, string>;
+  readonly entries: ReadonlyMap<string, Uint8Array | undefined>;
+  readonly places: ReadonlyMap<string, Uint8Array>;
 }
 
 const priorityOf = ([height, op]: Stamp): Priority => {
@@ -308,7 +324,7 @@ const runItem = (
  */
 export class Order {
   /** The values-index tags whose entries are the order's, never an operation's. */
-  static readonly tags: ReadonlySet<string> = new Set(["e", "o", "b", "s"]);
+  static readonly tags: ReadonlySet<number> = new Set([TAG.top, TAG.element, TAG.bound, TAG.spot]);
 
   /** Whether `operation` changes a container's order. */
   static ordering(this: void, operation: Operation): boolean {
@@ -330,43 +346,40 @@ export class Order {
    * entry.
    */
   static reads(this: void, operation: Operation): string[] {
-    const place = (id: string) => JSON.stringify(["operation", id]);
+    const place = (id: string) => Key.operation(id);
     switch (operation.type) {
       case "sequenceInsert":
       case "sequenceMove":
         return [
-          Order.#key("o", operation.containerId),
+          Key.top(operation.containerId),
           ...(operation.afterPositionId === null ? [] : [place(operation.afterPositionId)]),
           ...(operation.type === "sequenceMove"
-            ? [
-                place(operation.elementId),
-                Order.#key("e", operation.containerId, operation.elementId),
-              ]
+            ? [place(operation.elementId), Key.element(operation.containerId, operation.elementId)]
             : []),
         ];
       case "sequenceRetract":
         return [
-          Order.#key("o", operation.containerId),
+          Key.top(operation.containerId),
           place(operation.elementId),
-          Order.#key("e", operation.containerId, operation.elementId),
+          Key.element(operation.containerId, operation.elementId),
         ];
       case "textInsert":
         return [
-          Order.#key("o", operation.containerId),
+          Key.top(operation.containerId),
           ...(operation.afterScalarId === null
             ? []
             : [place(scalarOf(operation.afterScalarId).op)]),
         ];
       case "textRetract":
         return [
-          Order.#key("o", operation.containerId),
+          Key.top(operation.containerId),
           ...operation.scalarIds.map((scalar) => place(scalarOf(scalar).op)),
         ];
       case "textMarkAssign":
       case "textMarkRetract":
         return [
-          Order.#key("o", operation.containerId),
-          JSON.stringify(["mark", operation.containerId, operation.id]),
+          Key.top(operation.containerId),
+          Key.mark(operation.containerId, operation.id),
           ...operation.scalarIds.map((scalar) => place(scalarOf(scalar).op)),
         ];
       default:
@@ -376,8 +389,8 @@ export class Order {
 
   readonly #pages = new Map<string, Page>();
   readonly #dirty = new Set<Page>();
-  readonly #entries = new Map<string, string | undefined>();
-  readonly #places = new Map<string, string>();
+  readonly #entries = new Map<string, Uint8Array | undefined>();
+  readonly #places = new Map<string, Uint8Array>();
   /**
    * The leaf each item this order placed or moved sits in, by item. A spot is written back only
    * when the order is flushed, so a judgment that walks a tail never reads the spots a split
@@ -401,10 +414,6 @@ export class Order {
 
   static #position(container: string, level: number, key: string) {
     return `${container}/${level}/${key}`;
-  }
-
-  static #key(...parts: string[]) {
-    return JSON.stringify(parts);
   }
 
   /** An item's level, and the key of every page it starts: a prefix of its hash. */
@@ -466,9 +475,13 @@ export class Order {
     return `${groupAt(groupActor(group), groupCounter(group) + 1n)}0000`;
   }
 
-  /** A page's key as a page spells it: `START` as one byte, any other as its hash bytes. */
+  /**
+   * A page's key as a page or entry spells it: `START` as one byte, any other as its hash bytes,
+   * and a run's home not placed yet (`""`, which a fold fills in before it flushes) as `3`.
+   */
   static #packKey(page: Packer, key: string): void {
     if (key === START) page.byte(0);
+    else if (key === "") page.byte(3);
     else if (key.length === 2 * NAME && /^[0-9a-f]+$/.test(key)) page.byte(1).raw(unhex(key));
     else throw new Finding(`order key ${key} is malformed`);
   }
@@ -476,7 +489,16 @@ export class Order {
   static #unpackKey(page: Unpacker, malformed: () => Finding, tag = page.byte()): string {
     if (tag === 0) return START;
     if (tag === 1) return hex(page.raw(NAME));
+    if (tag === 3) return "";
     throw malformed();
+  }
+
+  /** An entry the order keeps in the values index, read by `read`; `malformed` names it. */
+  static #entry<T>(bytes: Uint8Array, malformed: () => Finding, read: (entry: Unpacker) => T): T {
+    const entry = new Unpacker(bytes, malformed);
+    const value = read(entry);
+    entry.end();
+    return value;
   }
 
   /**
@@ -523,8 +545,8 @@ export class Order {
         if ((flags & LEVEL) === 0) body.counter(rise < 0n ? -2n * rise - 1n : 2n * rise);
         if (run === undefined) {
           if (item.element !== undefined) id(item.element);
-          if (item.value !== undefined)
-            body.text(item.value.type === "string" ? item.value.value : JSON.stringify(item.value));
+          if (item.value?.type === "string") body.text(item.value.value);
+          else if (item.value !== undefined) body.framed(encodeValue(currency(item.value)));
           if (item.size !== undefined) body.count(item.size);
         } else {
           body.count(run.end - run.start);
@@ -558,73 +580,21 @@ export class Order {
     return body.bytes;
   }
 
-  /** A value as an item carries it, or `undefined` for anything else. */
-  static #decodeScalar(value: unknown): MergeScalar | undefined {
-    const held = record(value);
-    if (held === undefined) return undefined;
-    const text = (name: string) => {
-      const field = held[name];
-      return typeof field === "string" ? field : undefined;
-    };
-    switch (held["type"]) {
-      case "null":
-        return { type: "null" };
-      case "boolean": {
-        const flag = held["value"];
-        return typeof flag === "boolean" ? { type: "boolean", value: flag } : undefined;
-      }
-      case "string": {
-        const at = text("value");
-        return at === undefined ? undefined : { type: "string", value: at };
-      }
-      case "integer": {
-        const at = text("value");
-        return at === undefined ? undefined : { type: "integer", value: at };
-      }
-      case "float": {
-        const bits = text("bits");
-        return bits === undefined ? undefined : { type: "float", bits };
-      }
-      case "bytes": {
-        const base64 = text("base64");
-        return base64 === undefined ? undefined : { type: "bytes", base64 };
-      }
-      case "container": {
-        const containerId = text("containerId");
-        const kind = containerKind(held["kind"]);
-        return containerId === undefined || kind === undefined
-          ? undefined
-          : { type: "container", containerId, kind };
-      }
-      case "array": {
-        const items: unknown = held["items"];
-        if (!Array.isArray(items)) return undefined;
-        const decoded = items.map((item: unknown) => Order.#decodeScalar(item));
-        const kept = decoded.flatMap((item) => (item === undefined ? [] : [item]));
-        return kept.length === decoded.length ? { type: "array", items: kept } : undefined;
-      }
-      case "object": {
-        const entries: unknown = held["entries"];
-        if (!Array.isArray(entries)) return undefined;
-        const decoded = entries.map((entry: unknown) => {
-          const pair = record(entry);
-          const key = pair?.["key"];
-          const scalar = Order.#decodeScalar(pair?.["value"]);
-          return typeof key !== "string" || scalar === undefined
-            ? undefined
-            : { key, value: scalar };
-        });
-        const kept = decoded.flatMap((entry) => (entry === undefined ? [] : [entry]));
-        return kept.length === decoded.length ? { type: "object", entries: kept } : undefined;
-      }
-      default:
-        return undefined;
+  /** A value an item carries in the merge value codec, as its page keeps a value not a string. */
+  static #value(bytes: Uint8Array, malformed: () => Finding): MergeScalar {
+    try {
+      const reader = new ByteReader(bytes);
+      const value = decodeValue(reader);
+      if (reader.rest.length === 0) return scalar(value);
+    } catch (error) {
+      if (!(error instanceof Refusal || error instanceof IdentityError)) throw error;
     }
+    throw malformed();
   }
 
   /** `value` when an item carries it: within `INLINE` bytes. */
   static #inline(value: MergeScalar): MergeScalar | undefined {
-    return encoder.encode(JSON.stringify(value)).length <= INLINE ? value : undefined;
+    return Measure.scalar(value) <= INLINE ? value : undefined;
   }
 
   static #decode(container: string, level: number, key: string, bytes: ArrayBuffer): Page {
@@ -696,14 +666,8 @@ export class Order {
           const element = (flags & ELEMENT) === 0 ? undefined : op();
           let value: MergeScalar | undefined;
           if ((flags & SHAPED) !== 0) {
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(read.text());
-            } catch {
-              throw malformed();
-            }
-            value = Order.#decodeScalar(parsed);
-            if (value === undefined || value.type === "string") throw malformed();
+            value = Order.#value(read.framed(), malformed);
+            if (value.type === "string") throw malformed();
           } else if ((flags & VALUE) !== 0) value = { type: "string", value: read.text() };
           const size = (flags & SIZE) === 0 ? undefined : read.count();
           if (value !== undefined && size !== undefined) throw malformed();
@@ -750,7 +714,7 @@ export class Order {
     return page;
   }
 
-  async #place(key: string): Promise<string | undefined> {
+  async #place(key: string): Promise<Uint8Array | undefined> {
     if (this.#entries.has(key)) return this.#entries.get(key);
     return await this.values.get(key);
   }
@@ -758,20 +722,17 @@ export class Order {
   async #top(container: string): Promise<Top | null> {
     const held = this.#tops.get(container);
     if (held !== undefined) return held;
-    const payload = await this.#place(Order.#key("o", container));
+    const payload = await this.#place(Key.top(container));
     let top: Top | null = null;
     if (payload !== undefined) {
-      const parsed: unknown = JSON.parse(payload);
-      const [level, digest, marked, ...rest]: unknown[] = Array.isArray(parsed) ? parsed : [];
-      if (
-        typeof level !== "number" ||
-        typeof digest !== "string" ||
-        (marked !== undefined && marked !== 1) ||
-        rest.length > 0
-      ) {
-        throw new Finding(`order top of ${container} is malformed`);
-      }
-      top = { level, stored: digest, ...(marked === 1 ? { marked: true } : {}) };
+      const malformed = () => new Finding(`order top of ${container} is malformed`);
+      top = Order.#entry(payload, malformed, (entry): Top => {
+        const level = entry.count();
+        const stored = hex(entry.raw(32));
+        const marked = entry.byte();
+        if (marked > 1) throw malformed();
+        return { level, stored, ...(marked === 1 ? { marked: true } : {}) };
+      });
     }
     this.#tops.set(container, top);
     return top;
@@ -924,10 +885,10 @@ export class Order {
   }
 
   /** The place the operation `id` holds: this fold's, else what its values entry keeps. */
-  async #placeOf(id: string): Promise<string | undefined> {
+  async #placeOf(id: string): Promise<Uint8Array | undefined> {
     const held = this.#places.get(id);
     if (held !== undefined || this.#fresh.has(id)) return held;
-    const payload = await this.values.get(JSON.stringify(["operation", id]));
+    const payload = await this.values.get(Key.operation(id));
     return payload === undefined ? undefined : Held.place(payload, id);
   }
 
@@ -940,17 +901,41 @@ export class Order {
     const moved = this.#moved.get(id);
     if (moved !== undefined) return moved.leaf;
     if ((await this.#found(container, home, id)) !== undefined) return home;
-    const spot = await this.#place(Order.#spotKey(container, home, id));
+    const spot = await this.#place(Key.spot(container, home, id));
     if (spot === undefined) throw new Finding(`order item ${id} left ${home} without a spot`);
-    return spot;
+    const malformed = () => new Finding(`order spot of ${id} is malformed`);
+    return Order.#entry(spot, malformed, (entry) => Order.#unpackKey(entry, malformed));
   }
 
   /**
-   * An item's spot entry, scoped under its home: the items one split moves out of a leaf share
-   * the homes they were placed in, so their spots share those scopes' leaves.
+   * A place as its operation's entry keeps it: a placement's home (`0`), with its element's
+   * placements once a move or retraction touches it (`1`), or a text insertion's runs (`2`).
    */
-  static #spotKey(this: void, container: string, home: string, id: string): string {
-    return Order.#key("s", `${container}/${home}`, id);
+  static #placed(this: void, place: Uint8Array, id: string): Place {
+    const malformed = () => new Finding(`order place of ${id} is malformed`);
+    return Order.#entry(place, malformed, (entry): Place => {
+      const kind = entry.byte();
+      if (kind === 2) {
+        const length = entry.count();
+        const starts = Array.from({ length: entry.count() }, (): [number, string] => [
+          entry.count(),
+          Order.#unpackKey(entry, malformed),
+        ]);
+        return { kind: "runs", length, starts };
+      }
+      if (kind > 1) throw malformed();
+      const home = Order.#unpackKey(entry, malformed);
+      if (kind === 0) return { kind: "home", home };
+      const best = entry.operation();
+      const height = `${entry.counter()}`;
+      const retracted = entry.byte();
+      if (retracted > 1) throw malformed();
+      return {
+        kind: "home",
+        home,
+        element: { best, height, inserted: true, retracted: retracted === 1 },
+      };
+    });
   }
 
   /** The spot a placement's operation keeps; `undefined` for any other operation. */
@@ -959,32 +944,27 @@ export class Order {
     const moved = this.#moved.get(id);
     if (place === undefined)
       return moved === undefined ? undefined : { home: moved.home, leaf: moved.leaf };
-    if (!place.startsWith("["))
-      return { home: place, leaf: await this.#leafOf(container, id, place) };
-    const parsed: unknown = JSON.parse(place);
-    const [home, best, height, retracted, ...rest]: unknown[] = Array.isArray(parsed) ? parsed : [];
-    if (
-      typeof home !== "string" ||
-      typeof best !== "string" ||
-      typeof height !== "string" ||
-      rest.length > 0
-    ) {
-      return undefined;
-    }
+    const placed = Order.#placed(place, id);
+    if (placed.kind === "runs") return undefined;
     return {
-      home,
-      leaf: await this.#leafOf(container, id, home),
-      element: { best, height, inserted: true, retracted: retracted === 1 },
+      home: placed.home,
+      leaf: await this.#leafOf(container, id, placed.home),
+      ...(placed.element === undefined ? {} : { element: placed.element }),
     };
   }
 
   #setSpot(id: string, { home, element }: Omit<Spot, "leaf">) {
-    this.#places.set(
-      id,
-      element === undefined
-        ? home
-        : JSON.stringify([home, element.best, element.height, element.retracted ? 1 : 0]),
-    );
+    const place = new Packer().byte(element === undefined ? 0 : 1);
+    Order.#packKey(place, home);
+    if (element !== undefined) {
+      if (element.best === null || element.height === null)
+        throw new Finding(`order element of ${id} has no placement`);
+      place
+        .id(element.best)
+        .counter(BigInt(element.height))
+        .byte(element.retracted ? 1 : 0);
+    }
+    this.#places.set(id, place.bytes);
   }
 
   /** The placement `id` of `container`, if the order holds it. */
@@ -1004,25 +984,16 @@ export class Order {
   async #runs(op: string): Promise<{ length: number; starts: [number, string][] } | undefined> {
     const payload = await this.#placeOf(op);
     if (payload === undefined) return undefined;
-    const parsed: unknown = JSON.parse(payload);
-    const [length, ...rest]: unknown[] = Array.isArray(parsed) ? parsed : [];
-    const starts: [number, string][] = [];
-    for (let at = 0; at + 1 < rest.length; at += 2) {
-      const [start, home] = [rest[at], rest[at + 1]];
-      if (typeof start !== "number" || typeof home !== "string") {
-        throw new Finding(`order runs of ${op} are malformed`);
-      }
-      starts.push([start, home]);
-    }
-    if (typeof length !== "number") throw new Finding(`order runs of ${op} are malformed`);
-    return { length, starts };
+    const placed = Order.#placed(payload, op);
+    if (placed.kind !== "runs") throw new Finding(`order runs of ${op} are malformed`);
+    return { length: placed.length, starts: placed.starts };
   }
 
   #setRuns(op: string, length: number, starts: readonly [number, string][]) {
-    this.#places.set(
-      op,
-      JSON.stringify([length, ...starts.toSorted(([left], [right]) => left - right).flat()]),
-    );
+    const place = new Packer().byte(2).count(length).count(starts.length);
+    for (const [start, home] of starts.toSorted(([left], [right]) => left - right))
+      Order.#packKey(place.count(start), home);
+    this.#places.set(op, place.bytes);
   }
 
   /**
@@ -1272,27 +1243,22 @@ export class Order {
    * The marks of `container` bounded at `anchor`, each with how: starting beside it (`s`) or at it
    * (`a`), or ending through it (`e`).
    */
-  async #bounds(container: string, anchor: string): Promise<[string, string][]> {
+  async #bounds(container: string, anchor: string): Promise<[string, Side][]> {
     if ((await this.#top(container))?.marked !== true) return [];
-    const payload = await this.#place(Order.#key("b", container, anchor));
+    const payload = await this.#place(Key.bound(container, anchor));
     if (payload === undefined) return [];
-    const parsed: unknown = JSON.parse(payload);
-    if (!Array.isArray(parsed)) throw new Finding(`order bounds of ${anchor} are malformed`);
-    return parsed.map((entry: unknown): [string, string] => {
-      const [mark, side]: unknown[] = Array.isArray(entry) ? entry : [];
-      if (typeof mark !== "string" || (side !== "s" && side !== "a" && side !== "e")) {
-        throw new Finding(`order bounds of ${anchor} are malformed`);
-      }
-      return [mark, side];
-    });
+    const malformed = () => new Finding(`order bounds of ${anchor} are malformed`);
+    return Order.#entry(payload, malformed, (entry) =>
+      Array.from({ length: entry.count() }, (): [string, Side] => {
+        const mark = entry.operation();
+        const side = SIDES[entry.byte()];
+        if (side === undefined) throw malformed();
+        return [mark, side];
+      }),
+    );
   }
 
-  async #bound(
-    container: string,
-    anchor: string,
-    mark: string,
-    side: "s" | "a" | "e",
-  ): Promise<void> {
+  async #bound(container: string, anchor: string, mark: string, side: Side): Promise<void> {
     const top = await this.#top(container);
     if (top?.marked !== true) {
       // The top records that a mark is bounded here, so it is written however little else moved.
@@ -1302,14 +1268,13 @@ export class Order {
     }
     const held = await this.#bounds(container, anchor);
     if (held.some(([each, at]) => each === mark && at === side)) return;
-    this.#entries.set(
-      Order.#key("b", container, anchor),
-      JSON.stringify(
-        [...held, [mark, side]].toSorted(([left, a], [right, b]) =>
-          left === right ? (a < b ? -1 : 1) : left < right ? -1 : 1,
-        ),
-      ),
+    const bounds: [string, Side][] = [...held, [mark, side]];
+    bounds.sort(([left, a], [right, b]) =>
+      left === right ? (a < b ? -1 : 1) : left < right ? -1 : 1,
     );
+    const entry = new Packer().count(bounds.length);
+    for (const [each, at] of bounds) entry.id(each).byte(SIDES.indexOf(at));
+    this.#entries.set(Key.bound(container, anchor), entry.bytes);
   }
 
   /**
@@ -1433,7 +1398,7 @@ export class Order {
   async #window(container: string, mark: string): Promise<Window> {
     const placed = this.#windows.get(mark);
     if (placed !== undefined) return placed;
-    const payload = await this.values.get(JSON.stringify(["mark", container, mark]));
+    const payload = await this.values.get(Key.mark(container, mark));
     const held = payload === undefined ? undefined : Held.decode(payload)[0];
     if (held?.window === undefined) throw new Finding(`order mark ${mark} is not held`);
     return Window.decode(held.window);
@@ -1704,18 +1669,21 @@ export class Order {
       const spot = await this.#spot(container, id);
       return spot?.element ?? { best: id, height: insert.height, inserted: true, retracted: false };
     }
-    const payload = await this.#place(Order.#key("e", container, id));
+    const payload = await this.#place(Key.element(container, id));
     if (payload === undefined)
       return { best: null, height: null, inserted: false, retracted: false };
-    const parsed: unknown = JSON.parse(payload);
-    const [best, height, inserted, retracted]: unknown[] = Array.isArray(parsed) ? parsed : [];
-    if (
-      (best !== null && typeof best !== "string") ||
-      (height !== null && typeof height !== "string")
-    ) {
-      throw new Finding(`order element ${id} is malformed`);
-    }
-    return { best, height, inserted: inserted === 1, retracted: retracted === 1 };
+    const malformed = () => new Finding(`order element ${id} is malformed`);
+    return Order.#entry(payload, malformed, (entry): Element => {
+      const flags = entry.byte();
+      if (flags > (INSERTED | RETRACTED | PLACED)) throw malformed();
+      const placed = (flags & PLACED) !== 0;
+      return {
+        best: placed ? entry.operation() : null,
+        height: placed ? `${entry.counter()}` : null,
+        inserted: (flags & INSERTED) !== 0,
+        retracted: (flags & RETRACTED) !== 0,
+      };
+    });
   }
 
   async #setElement(container: string, id: string, element: Element) {
@@ -1728,15 +1696,15 @@ export class Order {
       this.#setSpot(id, { home: spot.home, ...(implicit ? {} : { element }) });
       return;
     }
-    this.#entries.set(
-      Order.#key("e", container, id),
-      JSON.stringify([
-        element.best,
-        element.height,
-        element.inserted ? 1 : 0,
-        element.retracted ? 1 : 0,
-      ]),
+    const { best, height } = element;
+    const placed = best !== null && height !== null;
+    const entry = new Packer().byte(
+      (element.inserted ? INSERTED : 0) |
+        (element.retracted ? RETRACTED : 0) |
+        (placed ? PLACED : 0),
     );
+    if (placed) entry.id(best).counter(BigInt(height));
+    this.#entries.set(Key.element(container, id), entry.bytes);
   }
 
   /** Render a placement exactly while it wins its element, the element is inserted and live. */
@@ -1929,8 +1897,11 @@ export class Order {
     // An item a split moved keeps its leaf in a spot under its home, and its own entry is never
     // read; an item this order placed keeps its home in its own entry.
     for (const [id, { container, leaf, home, away }] of this.#moved) {
-      if (home !== leaf || away)
-        this.#entries.set(Order.#spotKey(container, home, id), home === leaf ? undefined : leaf);
+      if (home !== leaf || away) {
+        const spot = new Packer();
+        Order.#packKey(spot, leaf);
+        this.#entries.set(Key.spot(container, home, id), home === leaf ? undefined : spot.bytes);
+      }
       if (!this.#created.has(id)) continue;
       if (decodeScalarText(id) === undefined) {
         const spot = await this.#spot(container, id);
@@ -1949,7 +1920,7 @@ export class Order {
       }
     }
     const pages = new Map<string, Uint8Array>();
-    const tops = new Map<string, string>();
+    const tops = new Map<string, Uint8Array>();
     for (const page of [...this.#dirty]) {
       for (
         let at = await this.#parent(page);
@@ -1969,7 +1940,10 @@ export class Order {
         const marked = (await this.#top(page.container))?.marked === true;
         tops.set(
           page.container,
-          JSON.stringify(marked ? [page.level, digest, 1] : [page.level, digest]),
+          new Packer()
+            .count(page.level)
+            .raw(unhex(digest))
+            .byte(marked ? 1 : 0).bytes,
         );
         continue;
       }
@@ -1978,7 +1952,7 @@ export class Order {
       if (found === undefined || child === undefined) continue;
       child.digest = digest;
     }
-    for (const [container, top] of tops) this.#entries.set(Order.#key("o", container), top);
+    for (const [container, top] of tops) this.#entries.set(Key.top(container), top);
     return { pages, entries: this.#entries, places: this.#places };
   }
 }

@@ -25,7 +25,7 @@ import type {
   Scenario,
 } from "./model.js";
 import { decodeOperationText, operationOrdinal, scalarText } from "./frame.js";
-import { type MergeValue, valueKey } from "./value.js";
+import { type MergeValue, valueKey, valueKeyBytes } from "./value.js";
 import { unbase64 } from "../lib/base64";
 import { Context } from "./clock.js";
 import { hex } from "./identity.js";
@@ -138,8 +138,11 @@ const byContainer = (operations: readonly Located[]): Map<string, Located[]> => 
  */
 export const scalarKey = (value: MergeScalar): string => valueKey(currency(value));
 
+/** {@link scalarKey}'s bytes. */
+export const scalarKeyBytes = (value: MergeScalar): Uint8Array => valueKeyBytes(currency(value));
+
 /** The value currency a scalar spells. */
-const currency = (value: MergeScalar): MergeValue => {
+export const currency = (value: MergeScalar): MergeValue => {
   switch (value.type) {
     case "null":
       return { kind: "null" };
