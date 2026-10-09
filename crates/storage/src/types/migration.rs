@@ -28,6 +28,21 @@ pub(crate) enum OriginKind {
 }
 
 impl OriginKind {
+    pub(crate) const ALL: [Self; 12] = [
+        Self::Identity,
+        Self::Mutation,
+        Self::PushEnvelope,
+        Self::Schedule,
+        Self::Upload,
+        Self::Blob,
+        Self::MergeEffect,
+        Self::IdMapping,
+        Self::CandidatePolicy,
+        Self::RemoteProjection,
+        Self::RemoteMembership,
+        Self::RemoteResult,
+    ];
+
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
         match value {
             1 => Ok(Self::Identity),
@@ -245,23 +260,10 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
 }
 
 fn origin_writer_manifest() -> Vec<String> {
-    [
-        OriginKind::Identity,
-        OriginKind::Mutation,
-        OriginKind::PushEnvelope,
-        OriginKind::Schedule,
-        OriginKind::Upload,
-        OriginKind::Blob,
-        OriginKind::MergeEffect,
-        OriginKind::IdMapping,
-        OriginKind::CandidatePolicy,
-        OriginKind::RemoteProjection,
-        OriginKind::RemoteMembership,
-        OriginKind::RemoteResult,
-    ]
-    .into_iter()
-    .map(|kind| format!("{}={}", kind as i64, origin_structural_encoding(kind)))
-    .collect()
+    OriginKind::ALL
+        .into_iter()
+        .map(|kind| format!("{}={}", kind as i64, origin_structural_encoding(kind)))
+        .collect()
 }
 
 /// The digest of a layout manifest's entries, written in the record codec.

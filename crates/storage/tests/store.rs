@@ -19,6 +19,8 @@ mod identity;
 mod json;
 #[path = "store/key.rs"]
 mod key;
+#[path = "store/layout.rs"]
+mod layout;
 #[path = "store/migration.rs"]
 mod migration;
 #[path = "store/origin.rs"]

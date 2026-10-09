@@ -79,7 +79,7 @@ pub(crate) enum Table {
 
 impl Table {
     #[cfg(feature = "testkit")]
-    const FROZEN: [Self; 4] = [
+    pub(crate) const FROZEN: [Self; 4] = [
         Self::Bootstrap,
         Self::Origin,
         Self::OriginPayload,
@@ -87,7 +87,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    const GENERATION: [Self; 46] = [
+    pub(crate) const GENERATION: [Self; 46] = [
         Self::Meta,
         Self::Commits,
         Self::CommitsByMutation,
@@ -141,6 +141,7 @@ impl Table {
         let mut layout = vec![
             "key=ordered-fields".to_owned(),
             "record=zigzag-varint-length-prefixed".to_owned(),
+            format!("records={:016x}", super::record::PINNED),
         ];
         layout.extend(
             tables

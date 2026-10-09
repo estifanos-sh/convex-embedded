@@ -15,7 +15,7 @@ pub(super) struct InsertProvenance {
 }
 
 impl InsertProvenance {
-    fn encode(&self) -> Vec<u8> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         Record::default()
             .bytes(&self.identity_key)
             .text(&self.mutation_id)

@@ -1222,8 +1222,11 @@ in its own surface (a public constant, a literal type) is masked, so the derivat
 point. A unit test pins the declaration's validator digests to the exported Convex validators, and the
 generated Rust dispatch and `MobileOperation` hold both sides of the mobile bridge to the declared
 operations. A store's physical layout is not a contract: the store derives its layout identity at
-runtime from the DDL it creates (`StoreContract`) and refuses a store written under another as
-`incompatible`: `EMBEDDED_STORE_INCOMPATIBLE`, with the store preserved until the application resets
+runtime from the DDL it creates and the bytes its record codecs write (`StoreContract`): one
+record of every kind, written from fixed values by the product's own writers, is pinned by
+`crates/storage/tests/store/layout.rs`, whose snapshot the identity digests at compile time, so a
+codec change moves the identity once its snapshot is accepted. It refuses a store written under
+another as `incompatible`: `EMBEDDED_STORE_INCOMPATIBLE`, with the store preserved until the application resets
 it. Writes the old store never sent cannot be offered across a layout change.
 
 Do not add compatibility aliases, numeric identity forms, hand-maintained protocol versions, or
