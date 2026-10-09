@@ -1,3 +1,6 @@
+# Hand-offs, notes and patches (AGENTS.md: never in the tracked tree)
+/.rifts/
+
 # Logs
 logs
 *.log
