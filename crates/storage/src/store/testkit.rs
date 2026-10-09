@@ -43,7 +43,8 @@ pub fn actors(seed: Option<u64>) {
 /// The canonical paths whose next store job panics, each armed once.
 static FAULTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// Makes the next job of the store open at `path` panic inside its run, as an engine bug would.
+/// Makes the next job or close of the store open at `path` panic inside its run, as an engine bug
+/// would.
 pub fn panic(path: &str) {
     FAULTS
         .lock()

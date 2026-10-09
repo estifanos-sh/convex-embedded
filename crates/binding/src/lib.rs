@@ -69,6 +69,28 @@ pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Vec<u8> {
     }
 }
 
+/// Closes the store a native host's store thread serves, as its last job: every job queued
+/// before it runs first, the thread ends with `jobs`, and the answer is the close's own, a
+/// close that panicked answering `EMBEDDED_INVARIANT` like any store job.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn close(
+    jobs: std::sync::mpsc::Sender<storage::StoreJob>,
+    thread: std::thread::JoinHandle<()>,
+) -> Result<(), storage::StorageError> {
+    let (closed, answer) = std::sync::mpsc::sync_channel(1);
+    jobs.send(Box::new(move |store: &storage::EmbeddedStore| {
+        closed.send(store.close()).ok();
+    }))
+    .ok();
+    drop(jobs);
+    thread.join().ok();
+    answer.try_recv().unwrap_or_else(|_| {
+        Err(storage::StorageError::Invariant(
+            "the storage thread ended before the store closed".to_owned(),
+        ))
+    })
+}
+
 /// A reply's first byte.
 const OK: u8 = 0;
 const FAILED: u8 = 1;

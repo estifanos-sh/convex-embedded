@@ -167,36 +167,8 @@ fn close_lane(lane: &Lane) -> napi::Result<()> {
     let Some(inner) = lane.lock().take() else {
         return remote_result;
     };
-    let Inner {
-        store,
-        jobs,
-        thread,
-        remote: _,
-        host: _,
-    } = inner;
-    let (closed, close_result) = std::sync::mpsc::channel();
-    let sent = jobs
-        .send(Box::new(move |store: &EmbeddedStore| {
-            closed.send(store.close()).ok();
-        }))
-        .is_ok();
-    drop(jobs);
-    if let Some(thread) = thread {
-        thread
-            .join()
-            .map_err(|_| napi::Error::from_reason("storage thread panicked"))?;
-    }
-    if !sent {
-        return Err(napi::Error::from_reason(
-            "storage thread stopped before close",
-        ));
-    }
-    if let Ok(result) = close_result.try_recv() {
-        result.map_err(crate::lane::storage_error)?;
-    } else {
-        store.close().map_err(crate::lane::storage_error)?;
-    }
-    drop(store);
+    let Inner { jobs, thread, .. } = inner;
+    binding::close(jobs, thread).map_err(crate::lane::storage_error)?;
     remote_result
 }
 
@@ -230,6 +202,6 @@ fn open_inner(
         jobs: jobs_tx,
         remote: None,
         host: None,
-        thread: Some(thread),
+        thread,
     })
 }

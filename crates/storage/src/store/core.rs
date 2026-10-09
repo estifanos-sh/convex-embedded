@@ -134,7 +134,8 @@ impl EmbeddedStore {
     /// this returns, and a failure of either is the error. Idempotent and terminal for the handle.
     /// An instance a failed durable sync ended closes without durable work and answers
     /// [`StorageError::Ended`] on this and every later close; either way the file lease is released,
-    /// so the same path reopens without waiting for this handle to drop.
+    /// so the same path reopens without waiting for this handle to drop. A close that panics ends
+    /// the instance as a panicking [`Self::job`] does, answering [`StorageError::Invariant`].
     pub fn close(&self) -> Result<(), StorageError> {
         let txn = self.lock();
         if self.closed.swap(true, Ordering::AcqRel) {
@@ -144,7 +145,12 @@ impl EmbeddedStore {
                 Ok(())
             };
         }
-        let closed = txn.driver.close(!self.path_key.starts_with(":memory:"));
+        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(feature = "testkit")]
+            super::testkit::fault(&self.path_key);
+            txn.driver.close(!self.path_key.starts_with(":memory:"))
+        }))
+        .unwrap_or_else(|panic| Err(self.panicked(&*panic)));
         #[cfg(not(target_arch = "wasm32"))]
         drop(self.owner_lease.lock().take());
         closed

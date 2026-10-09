@@ -1,6 +1,7 @@
 //! A panic inside a store job on the mobile storage thread settles the call that panicked as
 //! `EMBEDDED_INVARIANT`, every later call on that store, its close included, as
-//! `EMBEDDED_STORE_ENDED`, and the same path reopens onto what was durable before it.
+//! `EMBEDDED_STORE_ENDED`, and the same path reopens onto what was durable before it. A close
+//! that panics answers `EMBEDDED_INVARIANT` itself, never success.
 
 use binding::{Failure, StoreCall};
 use hegel::{generators as gs, Hegel, TestCase};
@@ -106,6 +107,46 @@ fn a_panicking_store_job_ends_the_instance_and_the_path_reopens() {
                 })
                 .expect("doc.read after reopen");
             assert!(found.is_some(), "row {index} committed before the panic");
+        }
+        reopened.close();
+    })
+    .settings(settings())
+    .run();
+}
+
+#[test]
+fn a_panicking_close_answers_the_invariant_and_the_path_reopens() {
+    Hegel::new(|tc: TestCase| {
+        let path = storage::testkit::Scratch::path("mobile-close-panic.db");
+        let store = Store::open(&path);
+        store
+            .done(&StoreCall::Setup {
+                schema: schema('0', vec![issues()]),
+            })
+            .expect("setup");
+        let committed = tc.draw(gs::integers::<usize>().max_value(3));
+        for index in 0..committed {
+            assert_eq!(code(answered(&store, &call(0, index))), "ok");
+        }
+        store
+            .done(&StoreCall::WalFenceWrite)
+            .expect("wal.fence.write");
+
+        storage::testkit::panic(&path.to_string_lossy());
+        let closed = store.closed().expect_err("a close that panicked fails");
+        assert!(
+            closed.contains("EMBEDDED_INVARIANT") && closed.contains("a store job panicked"),
+            "{closed}"
+        );
+
+        let reopened = Store::open(&path);
+        reopened
+            .done(&StoreCall::Setup {
+                schema: schema('0', vec![issues()]),
+            })
+            .expect("setup after reopen");
+        for index in 0..committed {
+            assert_eq!(code(answered(&reopened, &call(1, index))), "ok");
         }
         reopened.close();
     })

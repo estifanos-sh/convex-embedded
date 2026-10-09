@@ -25,7 +25,7 @@ pub(crate) struct Inner {
     pub(crate) jobs: std::sync::mpsc::Sender<Job>,
     pub(crate) remote: Option<Resident>,
     pub(crate) host: Option<Host>,
-    pub(crate) thread: Option<std::thread::JoinHandle<()>>,
+    pub(crate) thread: std::thread::JoinHandle<()>,
 }
 
 /// One open store's lane, shared by the store and the remote client it runs.
