@@ -720,7 +720,7 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Drops the field's checkpoint and every effect it holds.
+    /// Drops the field's checkpoint, every effect it holds and its text projection.
     pub(crate) fn history_clear(&mut self, place: Place<'_>) {
         for table in [
             Table::MergeCheckpoint,
@@ -730,6 +730,8 @@ impl Keys<'_> {
             Table::MergeEffectsUnplaced,
             Table::MergeEffectsApplied,
             Table::MergeRendered,
+            Table::ProjectionRoots,
+            Table::ProjectionPages,
         ] {
             let prefix = self.field_key(table, place);
             self.clear(&prefix);
