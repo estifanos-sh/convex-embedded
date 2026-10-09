@@ -401,11 +401,7 @@ const widest = (pushes: readonly Cost[]) =>
     {},
   );
 
-/**
- * The limits certification pushes 16k entries, which takes minutes; the development loop
- * (`tool validate --dev`, `EMBEDDED_CERTIFY=0`) runs the same checks at a tenth of that.
- */
-const ENTRIES = process.env.EMBEDDED_CERTIFY === "0" ? 1_600 : 16_000;
+const ENTRIES = 16_000;
 
 /**
  * Register one kind's limits certification: at `ENTRIES` entries every push, its group applied to
