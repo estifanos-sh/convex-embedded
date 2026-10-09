@@ -47,12 +47,12 @@ jobs:
     steps:
       # The gate runs this workflow revision's `tool`; the source it resolves is checked out after.
       - name: Checkout the workflow revision
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: 0.12.18
 
@@ -73,7 +73,7 @@ jobs:
 
       - name: Checkout requested package source
         if: steps.gate.outputs.enabled == 'true'
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -100,37 +100,37 @@ jobs:
 
     steps:
       - name: Checkout exact source
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ needs.gate.outputs.sha }}
 
-      - name: Install pinned Rust toolchain
-        uses: ./.github/actions/rust
-
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: 0.12.18
 
+      - name: Install the pinned Rust toolchain
+        run: uv run tool setup --rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: embedded-qualification
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
         with:
           node-version: 24.18.0
           cache: true
           run-install: |
             args: ['--frozen-lockfile']
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: embedded-qualification
-          key: ${{ hashFiles('rust-toolchain.toml') }}
-          cache-on-failure: true
-
       - name: Download exact JavaScript and WASM artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embedded-dist
           path: packages/embedded/dist
@@ -147,29 +147,29 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ needs.gate.outputs.sha }}
 
-      - name: Install pinned Rust toolchain
-        uses: ./.github/actions/rust
+      - name: Setup uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: 0.12.18
+
+      - name: Install the pinned Rust toolchain
+        run: uv run tool setup --rust
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: embedded-wasm
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
 
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: 0.12.18
-
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
         with:
           node-version: 24.18.0
           cache: true
@@ -185,7 +185,7 @@ jobs:
         run: uv run tool build wasm
 
       - name: Upload JavaScript and WASM
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: embedded-dist
           path: packages/embedded/dist
@@ -194,12 +194,14 @@ jobs:
 
   node:
     name: Node ${{ matrix.target }}
-    needs: [gate, javascript]
+    needs: gate
     if: needs.gate.outputs.enabled == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # One native runner per target `tool release platforms` packs, named as it names them; the
+      # addon lands in dist/native/<target> for the host it was built on.
       matrix:
         include:
           - runner: blacksmith-8vcpu-ubuntu-2404
@@ -213,29 +215,29 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ needs.gate.outputs.sha }}
 
-      - name: Install pinned Rust toolchain
-        uses: ./.github/actions/rust
+      - name: Setup uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: 0.12.18
+
+      - name: Install the pinned Rust toolchain
+        run: uv run tool setup --rust
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: embedded-node-${{ matrix.target }}
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
 
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: 0.12.18
-
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
         with:
           node-version: 24.18.0
           cache: true
@@ -251,7 +253,7 @@ jobs:
       # apply to the Windows native target only.
       - name: Enter the MSVC developer environment
         if: matrix.target == 'win32-x64'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
 
@@ -263,7 +265,7 @@ jobs:
         run: uv run tool build native
 
       - name: Upload Node addon
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: embedded-node-${{ matrix.target }}
           path: packages/embedded/dist/native
@@ -279,41 +281,39 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.gate.outputs.sha }}
 
-      - name: Install pinned Rust toolchain
-        uses: ./.github/actions/rust
+      - name: Setup uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: 0.12.18
+
+      - name: Install the pinned Rust toolchain
+        run: uv run tool setup --rust
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: embedded-apple
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
 
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: 0.12.18
-
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
         with:
           node-version: 24.18.0
           cache: true
           run-install: |
             args: ['--frozen-lockfile']
 
-      - name: Build every Apple slice through the Expo hook
-        env:
-          EAS_BUILD_PLATFORM: ios
-        run: uv run tool build mobile eas
+      - name: Build every Apple slice
+        run: uv run tool build mobile ios --prepare
 
       - name: Upload Apple XCFramework
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: embedded-apple
           path: packages/embedded/native/apple
@@ -330,47 +330,45 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.gate.outputs.sha }}
 
-      - name: Install pinned Rust toolchain
-        uses: ./.github/actions/rust
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: embedded-android
-          key: ${{ hashFiles('rust-toolchain.toml') }}
-          cache-on-failure: true
-
       - name: Setup Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
           distribution: temurin
           java-version: 17
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: 0.12.18
 
+      - name: Install the pinned Rust toolchain
+        run: uv run tool setup --rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: embedded-android
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
         with:
           node-version: 24.18.0
           cache: true
           run-install: |
             args: ['--frozen-lockfile']
 
-      - name: Build every Android ABI through the Expo hook
-        env:
-          EAS_BUILD_PLATFORM: android
-        run: uv run tool build mobile eas
+      - name: Build every Android ABI
+        run: uv run tool build mobile android --prepare
 
       - name: Upload Android libraries
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: embedded-android
           path: packages/embedded/native/android
@@ -389,19 +387,19 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ needs.gate.outputs.sha }}
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: 0.12.18
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
         with:
           node-version: 24.18.0
           cache: true
@@ -416,26 +414,26 @@ jobs:
         run: uv run tool release source "$MODE" --expect "$EXPECTED_SHA"
 
       - name: Download JavaScript and WASM
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embedded-dist
           path: packages/embedded/dist
 
       - name: Download Node addons
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: embedded-node-*
           path: packages/embedded/dist/native
           merge-multiple: true
 
       - name: Download Apple XCFramework
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embedded-apple
           path: packages/embedded/native/apple
 
       - name: Download Android libraries
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embedded-android
           path: packages/embedded/native/android
@@ -464,7 +462,7 @@ jobs:
         run: uv run tool release digest artifacts/convex-embedded.tgz
 
       - name: Upload assembled package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: embedded-package
           path: artifacts
@@ -486,13 +484,13 @@ jobs:
 
     steps:
       - name: Checkout exact validated source
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ needs.gate.outputs.sha }}
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: 0.12.18
 
@@ -520,18 +518,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.assemble.outputs.sha }}
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: 0.12.18
 
       - name: Download assembled package
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embedded-package
           path: artifacts
@@ -545,7 +543,7 @@ jobs:
 
       - name: Update pull request preview comment
         if: github.event_name == 'pull_request'
-        uses: actions/github-script@v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PREVIEW_TAG: ${{ steps.preview.outputs.tag }}
           PREVIEW_REPOSITORY: ${{ github.repository }}
@@ -604,26 +602,26 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ needs.release-tag.outputs.sha }}
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: 0.12.18
 
       - name: Setup Node trusted publishing
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.18.0
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
       - name: Download assembled package
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embedded-package
           path: artifacts
@@ -682,7 +680,7 @@ jobs:
         run: npm dist-tag add "${{ steps.release.outputs.package }}@${{ steps.release.outputs.version }}" preview
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@c12583777ecdfd3be55c69cf75464299dc01057e # v3
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           generate_release_notes: true
           prerelease: ${{ needs.gate.outputs.mode == 'prerelease' }}

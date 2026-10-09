@@ -65,7 +65,7 @@ runs every gate at once, and `tool lane` prints it as a lane's next step.
 
 Tool: `tool setup`
 
-`uv run tool setup` writes `.env.local`, installs the Playwright browsers the bench drives and records the deployment URL; `--link` provisions a Convex dev deployment; `--mobile` reports the iOS and Android toolchain; `--browsers <chromium|webkit>...` installs only those browsers with their system dependencies, as a CI runner needs
+`uv run tool setup` writes `.env.local`, installs the Playwright browsers the bench drives and records the deployment URL; `--link` provisions a Convex dev deployment; `--mobile` reports the iOS and Android toolchain; `--browsers <chromium|webkit>...` installs only those browsers with their system dependencies, as a CI runner needs; `--rust` installs only the toolchain `rust-toolchain.toml` pins, with its components and targets (`rustup toolchain install`), which every CI job that runs cargo takes instead of a toolchain action that would pin its own
 
 ### Format
 

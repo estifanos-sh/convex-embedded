@@ -79,8 +79,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned Rust toolchain
-        uses: ./.github/actions/rust
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
+      - name: Install the pinned Rust toolchain
+        run: uv run tool setup --rust
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -89,11 +94,6 @@ jobs:
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: 0.12.18
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
@@ -147,8 +147,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned Rust toolchain
-        uses: ./.github/actions/rust
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
+      - name: Install the pinned Rust toolchain
+        run: uv run tool setup --rust
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -157,11 +162,6 @@ jobs:
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: 0.12.18
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
@@ -183,7 +183,7 @@ jobs:
           retention-days: 1
 
   # Per-push this job is a compile check, not a release build: it builds the single device Apple
-  # slice. Release Native builds the full triple set.
+  # slice. The Package workflow (publish.yml) builds the full triple set.
   mobile-apple:
     name: iOS
     runs-on: blacksmith-6vcpu-macos-15
@@ -201,8 +201,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned Rust toolchain
-        uses: ./.github/actions/rust
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
+      - name: Install the pinned Rust toolchain
+        run: uv run tool setup --rust
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -211,14 +219,6 @@ jobs:
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: 0.12.18
 
       - name: Node setup
         uses: actions/setup-node@v6
@@ -242,7 +242,7 @@ jobs:
           retention-days: 7
 
   # Per-push this job is a compile check, not a release build: it builds the single shipping ABI.
-  # Release Native builds the full ABI set.
+  # The Package workflow (publish.yml) builds the full ABI set.
   mobile-android:
     name: Android
     runs-on: blacksmith-16vcpu-ubuntu-2404
@@ -264,17 +264,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned Rust toolchain
-        uses: ./.github/actions/rust
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: android
-          key: ${{ hashFiles('rust-toolchain.toml') }}
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       # Expo 54 and AGP require JDK 17.
       - name: Java setup
         uses: actions/setup-java@v5
@@ -289,6 +278,17 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           version: 0.12.18
+
+      - name: Install the pinned Rust toolchain
+        run: uv run tool setup --rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Node setup
         uses: actions/setup-node@v6

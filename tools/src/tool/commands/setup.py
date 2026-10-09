@@ -29,6 +29,7 @@ class Setup(Command):
         ("tool setup --link", "provision a dev deployment"),
         ("tool setup --mobile", "also report the mobile toolchain"),
         ("tool setup --browsers chromium webkit", "a CI runner's browsers"),
+        ("tool setup --rust", "a CI runner's pinned Rust toolchain"),
     )
     NEXT: ClassVar[tuple[tuple[str, str], ...]] = (
         ("uv run tool demo dev", "the browser demo"),
@@ -57,7 +58,21 @@ class Setup(Command):
                 show_default=False,
             ),
         ] = None,
+        rust: Annotated[
+            bool,
+            typer.Option(
+                "--rust",
+                help=(
+                    "Only install the Rust toolchain rust-toolchain.toml pins, with its components "
+                    "and targets, as a CI runner needs, and prepare nothing else."
+                ),
+            ),
+        ] = False,
     ) -> None:
+        if rust:
+            # With no toolchain named, rustup (1.28 on) installs the one rust-toolchain.toml pins.
+            self.shell.run("rustup", "toolchain", "install")
+            return
         if browsers:
             self.shell.run(
                 self.workspace.vp,
