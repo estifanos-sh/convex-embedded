@@ -252,6 +252,9 @@ pub struct RowsLane {
     /// The same pages by `function \0 row id` of their last item, for a later page named by the
     /// row its local cursor stands after.
     lasts: BTreeSet<(String, String)>,
+    /// Each held page by `table \0 row id` of every row its result holds, so a re-read finds the
+    /// pages holding a row without walking every page's rows.
+    holding: BTreeSet<(String, String)>,
     /// The manifest each entry's page last went stale on: a restart that meets it again moved
     /// nothing, so the entry is held instead.
     stale: BTreeMap<String, Vec<pull::PullMerge>>,
@@ -333,6 +336,18 @@ impl RowsLane {
         format!("{scope}\u{0}{position}")
     }
 
+    fn row(table: &str, row_id: &str) -> String {
+        format!("{table}\u{0}{row_id}")
+    }
+
+    /// The `holding` keys of the rows `held`'s result holds.
+    fn holds(held: &HeldPage) -> impl Iterator<Item = String> + '_ {
+        held.result
+            .iter()
+            .flat_map(|result| &result.rows)
+            .map(|row| Self::row(&row.table, &row.row_id))
+    }
+
     fn hold(&mut self, page_id: &str, page: HeldPage) {
         if let Some(held) = self.pages.remove(page_id) {
             self.unmark(page_id, &held);
@@ -346,6 +361,8 @@ impl RowsLane {
         }
         self.entries
             .insert(Self::entry(&page.scope, &page.position), page_id.to_owned());
+        self.holding
+            .extend(Self::holds(&page).map(|row| (row, page_id.to_owned())));
         if page.result.is_none() {
             self.pendings
                 .insert((page.function.clone(), page_id.to_owned()));
@@ -505,6 +522,9 @@ impl RowsLane {
     fn unmark(&mut self, page_id: &str, held: &HeldPage) {
         self.entries
             .remove(&Self::entry(&held.scope, &held.position));
+        for row in Self::holds(held) {
+            self.holding.remove(&(row, page_id.to_owned()));
+        }
         if held.result.is_none() {
             self.pendings
                 .remove(&(held.function.clone(), page_id.to_owned()));
@@ -906,21 +926,14 @@ impl RowsLane {
     /// watch may not have answered the effect that moved the field yet, and a re-read issued now
     /// does.
     pub fn reread(&mut self, rows: &[(String, String)]) {
-        let rows = rows
-            .iter()
-            .map(|(table, id)| (table.as_str(), id.as_str()))
-            .collect::<BTreeSet<_>>();
-        for (page_id, held) in &self.pages {
-            let holds = held.result.as_ref().is_some_and(|result| {
-                result
-                    .rows
-                    .iter()
-                    .any(|row| rows.contains(&(row.table.as_str(), row.row_id.as_str())))
-            });
-            if holds {
-                self.backlog.push_front(page_id.clone());
-                self.rereads.insert(page_id.clone());
-            }
+        let mut pages = BTreeSet::new();
+        for (table, id) in rows {
+            let row = Self::row(table, id);
+            pages.extend(Self::marked(&self.holding, &row).cloned());
+        }
+        for page_id in pages {
+            self.backlog.push_front(page_id.clone());
+            self.rereads.insert(page_id);
         }
     }
 
@@ -973,6 +986,7 @@ impl RowsLane {
         self.entries.clear();
         self.ends.clear();
         self.lasts.clear();
+        self.holding.clear();
         self.pendings.clear();
         self.landed.clear();
         self.orphans.clear();
