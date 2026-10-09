@@ -2,6 +2,7 @@ use std::fmt;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use num_bigint::BigInt;
+#[cfg(feature = "testkit")]
 use serde::{Deserialize, Serialize};
 
 use crate::{OperationId, ScalarId};
@@ -51,8 +52,9 @@ impl Address {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "testkit", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub enum ContainerKind {
     Cell,
     Count,
@@ -94,15 +96,20 @@ impl ContainerKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "testkit", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub enum MarkBoundaryAffinity {
     Fixed,
     Expand,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "testkit", derive(Serialize, Deserialize))]
+#[cfg_attr(
+    feature = "testkit",
+    serde(rename_all = "camelCase", deny_unknown_fields)
+)]
 pub struct TextMarkAffinity {
     pub start: MarkBoundaryAffinity,
     pub end: MarkBoundaryAffinity,

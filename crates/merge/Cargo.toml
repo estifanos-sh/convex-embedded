@@ -10,14 +10,14 @@ workspace = true
 
 [features]
 # Work counters for cost gates in this crate's own integration tests.
-testkit = ["dep:visibility"]
+testkit = ["dep:visibility", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 base64 = { workspace = true }
 imbl = { workspace = true }
 num-bigint = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true }
 visibility = { workspace = true, optional = true }
 

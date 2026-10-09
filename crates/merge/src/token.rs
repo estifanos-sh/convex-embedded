@@ -1,4 +1,5 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+#[cfg(feature = "testkit")]
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -9,8 +10,9 @@ const MAX_POSITION_TOKEN_BYTES: usize = 160;
 const GROUP_TOKEN_MAGIC: &[u8; 4] = b"CCGI";
 const GROUP_TOKEN_BYTES: usize = 60;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "testkit", derive(Deserialize, Serialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub enum IdentityKind {
     Operation,
     Container,
