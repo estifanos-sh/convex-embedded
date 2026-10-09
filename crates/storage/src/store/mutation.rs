@@ -16,8 +16,9 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    pub(super) fn clear_absent_mutation(&self, mutation_id: &str) {
-        self.absent_mutations.lock().remove(mutation_id);
+    /// Forgets an accepted call; answers whether one was held.
+    pub(super) fn clear_absent_mutation(&self, mutation_id: &str) -> bool {
+        self.absent_mutations.lock().remove(mutation_id).is_some()
     }
 
     pub(super) fn take_absent_mutation_call(
@@ -31,15 +32,6 @@ impl EmbeddedStore {
         if absent_call.name != terminal_call.name || absent_call.args != terminal_call.args {
             return None;
         }
-        let call = absent.remove(mutation_id)?;
-        Some((call.name, call.args))
-    }
-
-    pub(super) fn take_absent_mutation_call_for_fail(
-        &self,
-        mutation_id: &str,
-    ) -> Option<(String, value::Value)> {
-        let mut absent = self.absent_mutations.lock();
         let call = absent.remove(mutation_id)?;
         Some((call.name, call.args))
     }
@@ -70,27 +62,12 @@ impl Txn<'_> {
             }))
     }
 
-    pub(super) fn ensure_mutation_call_matches(
-        &self,
-        call: &MutationCall,
-    ) -> Result<(), StorageError> {
+    /// Drops the row of a mutation the deployment applied: nothing answers a same-id retry with
+    /// it once its settlement landed, so a retry runs as a new mutation, which the deployment
+    /// answers with the settlement it holds under the same replay id.
+    pub(super) fn mutation_delete(&self, mutation_id: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        let existing = self
-            .driver
-            .keys(&mut |keys| keys.mutation_call_read(&identity, &call.mutation_id))?;
-        let Some((existing_name, existing_args)) = existing else {
-            return Err(StorageError::Decode {
-                expected: "mutation call",
-                index: 0,
-                got: "missing row".to_owned(),
-            });
-        };
-        if existing_name == call.name && existing_args == call.args {
-            return Ok(());
-        }
-        Err(StorageError::Unsatisfiable(format!(
-            "mutation id {} was reused with a different call",
-            call.mutation_id
-        )))
+        self.driver
+            .keys(&mut |keys| keys.mutation_delete(&identity, mutation_id))
     }
 }

@@ -1,14 +1,12 @@
 //! The ledger tables, each keyed by identity first:
 //!
 //! - meta: `[identity][key]` → the value's text;
-//! - commits: `[identity][commit sequence]` → source, mutation id, changed tables, with
-//!   `CommitsByMutation` `[identity][mutation id][commit sequence]` keeping a mutation id to one
-//!   commit;
-//! - mutations: `[identity][mutation id]` → name, args, status, result, error, commit sequence,
-//!   with `MutationsBySeq` `[identity][commit sequence][mutation id]` for each that holds one;
+//! - mutations: `[identity][mutation id]` → status, call (name and args), result, error, commit
+//!   sequence. A row holds its call and result only while it can still commit or settle; a
+//!   rejected or failed row keeps only the verdict a same-id retry answers, and an applied
+//!   settlement deletes the row;
 //! - blobs: `[identity][key]` → the bytes.
 
-use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -17,8 +15,8 @@ use crate::types::{MutationRecord, MutationStatus};
 
 /// One mutation row.
 pub(crate) struct MutationRow<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) args: &'a value::Value,
+    /// The name and args, held while the mutation is accepted or committed and unsettled.
+    pub(crate) call: Option<(&'a str, &'a value::Value)>,
     pub(crate) status: MutationStatus,
     pub(crate) result: Option<&'a value::Value>,
     pub(crate) error: Option<&'a str>,
@@ -42,8 +40,7 @@ pub(crate) enum Seq {
 
 /// A stored mutation row, decoded.
 struct Stored {
-    name: String,
-    args: value::Value,
+    call: Option<(String, value::Value)>,
     status: MutationStatus,
     result: Option<value::Value>,
     error: Option<String>,
@@ -69,9 +66,9 @@ fn held(what: &str) -> StorageError {
 impl MutationRow<'_> {
     fn encode(&self) -> Vec<u8> {
         Record::default()
-            .text(self.name)
-            .value(self.args)
             .text(self.status.as_str())
+            .opt_text(self.call.map(|(name, _)| name))
+            .opt_value(self.call.map(|(_, args)| args))
             .opt_value(self.result)
             .opt_text(self.error)
             .opt_int(self.commit_seq)
@@ -82,29 +79,16 @@ impl MutationRow<'_> {
 impl Stored {
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
-        let name = values.text()?;
-        let args = values.value()?;
         let status = values.text_ref()?;
         let status = MutationStatus::decode(status).ok_or_else(|| status_corrupt(status))?;
+        let call = values.opt_text()?.zip(values.opt_value()?);
         Ok(Self {
-            name,
-            args,
+            call,
             status,
             result: values.opt_value()?,
             error: values.opt_text()?,
             commit_seq: values.opt_int()?,
         })
-    }
-
-    fn row(&self) -> MutationRow<'_> {
-        MutationRow {
-            name: &self.name,
-            args: &self.args,
-            status: self.status,
-            result: self.result.as_ref(),
-            error: self.error.as_deref(),
-            commit_seq: self.commit_seq,
-        }
     }
 }
 
@@ -126,62 +110,8 @@ impl Keys<'_> {
         self.write(key, value.to_vec());
     }
 
-    /// Records a commit; a mutation id another commit already holds is refused.
-    pub(crate) fn commit_write(
-        &mut self,
-        identity: &str,
-        commit_seq: i64,
-        source: &str,
-        mutation_id: Option<&str>,
-        changed_tables: &str,
-    ) -> Result<(), StorageError> {
-        let key = self.key(Table::Commits, &[identity]).int(commit_seq);
-        if self.read(key.as_bytes())?.is_some() {
-            return Err(held("__embedded_commits.commit_seq"));
-        }
-        if let Some(mutation_id) = mutation_id {
-            let index = self
-                .table(Table::CommitsByMutation)
-                .text(identity)
-                .text(mutation_id);
-            let mut taken = false;
-            self.range(&index, None, lsm::Order::Asc, 1, &mut |_, _| {
-                taken = true;
-                Ok(false)
-            })?;
-            if taken {
-                return Err(held("__embedded_commits.mutation_id"));
-            }
-            self.write(index.int(commit_seq).into_bytes(), Vec::new());
-        }
-        let record = Record::default()
-            .text(source)
-            .opt_text(mutation_id)
-            .text(changed_tables)
-            .into_bytes();
-        self.write(key.into_bytes(), record);
-        Ok(())
-    }
-
-    /// The highest commit sequence the commits table holds for `identity`.
-    pub(crate) fn commits_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.key(Table::Commits, &[identity]);
-        let mut high = 0;
-        self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
-            high = fields.int()?;
-            Ok(false)
-        })?;
-        Ok(high)
-    }
-
-    fn mutation_key(&self, identity: &str, mutation_id: &str) -> Key {
+    fn mutation_key(&self, identity: &str, mutation_id: &str) -> Vec<u8> {
         self.key(Table::Mutations, &[identity, mutation_id])
-    }
-
-    fn mutation_seq_key(&self, identity: &str, commit_seq: i64, mutation_id: &str) -> Vec<u8> {
-        self.key(Table::MutationsBySeq, &[identity])
-            .int(commit_seq)
-            .text(mutation_id)
             .into_bytes()
     }
 
@@ -190,7 +120,7 @@ impl Keys<'_> {
         identity: &str,
         mutation_id: &str,
     ) -> Result<Option<Stored>, StorageError> {
-        self.read(self.mutation_key(identity, mutation_id).as_bytes())?
+        self.read(&self.mutation_key(identity, mutation_id))?
             .map(|bytes| Stored::decode(&bytes))
             .transpose()
     }
@@ -211,7 +141,7 @@ impl Keys<'_> {
             }))
     }
 
-    /// The name and args a mutation was recorded with.
+    /// The name and args a mutation was recorded with, while its row holds them.
     pub(crate) fn mutation_call_read(
         &mut self,
         identity: &str,
@@ -219,7 +149,7 @@ impl Keys<'_> {
     ) -> Result<Option<(String, value::Value)>, StorageError> {
         Ok(self
             .mutation_stored(identity, mutation_id)?
-            .map(|stored| (stored.name, stored.args)))
+            .and_then(|stored| stored.call))
     }
 
     /// Records a new mutation; one the identity already holds is refused.
@@ -230,14 +160,10 @@ impl Keys<'_> {
         row: &MutationRow<'_>,
     ) -> Result<(), StorageError> {
         let key = self.mutation_key(identity, mutation_id);
-        if self.read(key.as_bytes())?.is_some() {
+        if self.read(&key)?.is_some() {
             return Err(held("__embedded_mutations.mutation_id"));
         }
-        if let Some(seq) = row.commit_seq {
-            let index = self.mutation_seq_key(identity, seq, mutation_id);
-            self.write(index, Vec::new());
-        }
-        self.write(key.into_bytes(), row.encode());
+        self.write(key, row.encode());
         Ok(())
     }
 
@@ -255,7 +181,16 @@ impl Keys<'_> {
         if !from(stored.status) {
             return Ok(false);
         }
+        let holds_call = matches!(
+            outcome.status,
+            MutationStatus::Accepted | MutationStatus::Committed
+        );
         let row = MutationRow {
+            call: stored
+                .call
+                .as_ref()
+                .filter(|_| holds_call)
+                .map(|(name, args)| (name.as_str(), args)),
             status: outcome.status,
             result: outcome.result,
             error: outcome.error,
@@ -263,32 +198,23 @@ impl Keys<'_> {
                 Seq::Keep => stored.commit_seq,
                 Seq::Write(seq) => seq,
             },
-            ..stored.row()
         };
-        if row.commit_seq != stored.commit_seq {
-            if let Some(seq) = stored.commit_seq {
-                let index = self.mutation_seq_key(identity, seq, mutation_id);
-                self.delete(index);
-            }
-            if let Some(seq) = row.commit_seq {
-                let index = self.mutation_seq_key(identity, seq, mutation_id);
-                self.write(index, Vec::new());
-            }
-        }
         let key = self.mutation_key(identity, mutation_id);
-        self.write(key.into_bytes(), row.encode());
+        self.write(key, row.encode());
         Ok(true)
     }
 
-    /// The highest commit sequence a mutation of `identity` holds.
-    pub(crate) fn mutations_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.key(Table::MutationsBySeq, &[identity]);
-        let mut high = 0;
-        self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
-            high = fields.int()?;
-            Ok(false)
-        })?;
-        Ok(high)
+    /// Deletes a mutation's row, if it holds one.
+    pub(crate) fn mutation_delete(
+        &mut self,
+        identity: &str,
+        mutation_id: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.mutation_key(identity, mutation_id);
+        if self.read(&key)?.is_some() {
+            self.delete(key);
+        }
+        Ok(())
     }
 
     fn blob_key(&self, identity: &str, key: &str) -> Vec<u8> {

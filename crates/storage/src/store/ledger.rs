@@ -1,6 +1,4 @@
-use super::{
-    CommitOptions, CommitResult, CommitSource, MutationStatus, RowChange, StorageError, Txn,
-};
+use super::{CommitOptions, CommitResult, MutationStatus, RowChange, StorageError, Txn};
 use crate::keyspace::ledger::{MutationRow, Outcome, Seq};
 use crate::types::RowKey;
 
@@ -38,25 +36,6 @@ impl Txn<'_> {
                 }
             }
         }
-        // A local or device commit is recorded by its commit-sequence high mark alone.
-        let write_commit_row = options.source == CommitSource::Remote;
-        if write_commit_row {
-            let source = match options.source {
-                CommitSource::Remote => "remote",
-                CommitSource::Device => "device",
-                CommitSource::Local => "local",
-            };
-            let identity = self.identity_key.read();
-            self.driver.keys(&mut |keys| {
-                keys.commit_write(
-                    &identity,
-                    commit_seq,
-                    source,
-                    options.mutation_id(),
-                    &changed_tables.join("\n"),
-                )
-            })?;
-        }
         if let Some(mutation_id) = options.mutation_id() {
             if commit_existing_mutation {
                 let identity = self.identity_key.read();
@@ -90,8 +69,7 @@ impl Txn<'_> {
                         &identity,
                         mutation_id,
                         &MutationRow {
-                            name: &name,
-                            args: &args,
+                            call: Some((&name, &args)),
                             status: MutationStatus::Committed,
                             result: options.mutation_result(),
                             error: None,

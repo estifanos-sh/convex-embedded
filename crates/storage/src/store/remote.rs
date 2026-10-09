@@ -740,18 +740,21 @@ impl Txn<'_> {
                 merge,
                 refused,
                 ..
-            } => self.remote_push_apply(
-                settlement,
-                commit_seq,
-                &Applied {
-                    ids,
-                    dropped,
-                    schedules,
-                    projections,
-                    merge,
-                    refused,
-                },
-            )?,
+            } => {
+                self.mutation_delete(&settlement.mutation_id)?;
+                self.remote_push_apply(
+                    settlement,
+                    commit_seq,
+                    &Applied {
+                        ids,
+                        dropped,
+                        schedules,
+                        projections,
+                        merge,
+                        refused,
+                    },
+                )?
+            }
             RemoteSettlementOutcome::Rejected {
                 rejection,
                 schedules,

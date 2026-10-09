@@ -722,10 +722,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             };
             keys.meta_write(IDENTITY, "schema_manifest", &schema.encode());
         }
-        Table::Commits => {
-            keys.commit_write(IDENTITY, 7, "local", Some("mutation"), TABLE)?;
-            keys.commit_write(IDENTITY, 8, "local", None, TABLE)?;
-        }
         Table::Mutations => {
             let rows = statuses()
                 .map(|status| (status, true))
@@ -736,8 +732,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     IDENTITY,
                     &format!("mutation:{n}"),
                     &MutationRow {
-                        name: "issues:create",
-                        args: &result,
+                        call: full.then_some(("issues:create", &result)),
                         status,
                         result: full.then_some(&result),
                         error: full.then_some("error"),
@@ -978,9 +973,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::FileHolders => keys.file_holder_write(IDENTITY, "subscription", "hosted"),
-        Table::CommitsByMutation
-        | Table::FileHoldersByFile
-        | Table::MutationsBySeq
+        Table::FileHoldersByFile
         | Table::DirtyHeadsBySeq
         | Table::MergeEffectsById
         | Table::MergeEffectsApplied

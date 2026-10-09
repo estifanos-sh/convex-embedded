@@ -12,19 +12,22 @@ converged replica is not evidence of zero loss.
 
 A mutation, and the field groups its push envelope carries, move through one lifecycle.
 `storage::Disposition` (`crates/storage/src/types/mutation.rs`) decodes that lifecycle from the
-durable rows. `store.mutation().disposition(id)` reads it after any restart.
+durable rows after any restart.
 
-| State       | Durable facts                                                 | Meaning after restart                                                                                             |
-| ----------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `Absent`    | no mutation record, no push envelope                          | Either never acknowledged (acceptance is memory-only) or reclaimed after the deployment reported progress past it |
-| `Failed`    | record `failed` with its error                                | The handler failed. Nothing it wrote committed. The id can never commit.                                          |
-| `Queued`    | record `committed` and push envelope at the same `commit_seq` | Committed locally, not yet settled. The driver replays the same envelope bytes under `replay_id`.                 |
-| `Committed` | record `committed`, no envelope                               | Committed locally and no longer queued: applied by the deployment, or never replicated.                           |
-| `Rejected`  | record `rejected` with its closed code                        | Committed locally, then settled without being applied. A same-id retry fails with that code.                      |
+| State       | Durable facts                                                 | Meaning after restart                                                                                       |
+| ----------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `Absent`    | no mutation record, no push envelope                          | Either never acknowledged (acceptance is memory-only) or applied: the applied settlement deleted the record |
+| `Failed`    | record `failed` with its error                                | The handler failed. Nothing it wrote committed. The id can never commit.                                    |
+| `Queued`    | record `committed` and push envelope at the same `commit_seq` | Committed locally, not yet settled. The driver replays the same envelope bytes under `replay_id`.           |
+| `Committed` | record `committed`, no envelope                               | Committed locally and never replicated.                                                                     |
+| `Rejected`  | record `rejected` with its closed code                        | Committed locally, then settled without being applied. A same-id retry fails with that code.                |
 
 The edges are: accept (memory only), commit (one transaction holds the rows, the record, the field
-groups, and the envelope), replay rotation, applied settlement, rejecting settlement, failure, and
-reclamation. A rejecting settlement records its closed code (`EMBEDDED_REJECTED`
+groups, and the envelope), replay rotation, applied settlement, rejecting settlement, and failure.
+An applied settlement deletes the record in its own transaction: a same-id retry after it runs as
+a new mutation, whose push the deployment answers with the settlement it holds under the same
+replay id. A failed or rejected record keeps only its verdict, with no call or result, since a
+same-id retry may come at any later point. A rejecting settlement records its closed code (`EMBEDDED_REJECTED`
 or `EMBEDDED_INADMISSIBLE`; never application text) in the
 same transaction that re-roots the lost rows and marks the field groups `Rejected`. A same-id retry
 then fails with an `EmbeddedError` (`MutationRejectedError`) whose `code` is that code. If an envelope disagrees with its record, the read fails `EMBEDDED_STORAGE` instead of
@@ -149,10 +152,9 @@ claimed for a document's map and text alone.
 - A kill after accept and before commit leaves `Absent`. The same id then commits once.
 - A kill after commit leaves `Queued`, with the row present and the envelope byte-identical.
 - A kill after replay rotation leaves `Queued` under the rotated `replay_id`.
-- A kill after an applied settlement leaves `Committed` with nothing to replay.
+- A kill after an applied settlement leaves `Absent` with nothing to replay.
 - A kill after a rejecting settlement leaves `Rejected`. A same-id retry answers the rejection and never commits.
 - A kill after failure leaves `Failed`, and the id never commits.
-- Reclamation never passes the newest commit or a dirty row. After reclamation the id is `Absent` and the row stays.
 - The replica identity persists before any write is acknowledged.
 - A commit sequence is never reissued across reopen.
 - A page receipt commits atomically with its effects. A reopened driver resolves an attempt before it pulls.

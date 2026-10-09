@@ -742,9 +742,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             Ok(keys
-                .commits_seq_high(&identity)?
-                .max(keys.mutations_seq_high(&identity)?)
-                .max(keys.remote_seq_high(&identity)?)
+                .remote_seq_high(&identity)?
                 .max(keys.dirty_seq_high(&identity)?))
         })
     }

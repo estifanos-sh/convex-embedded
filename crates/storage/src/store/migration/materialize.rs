@@ -526,8 +526,7 @@ impl Txn<'_> {
         commit_seq: Option<i64>,
     ) -> Result<(), StorageError> {
         let mut row = MutationRow {
-            name: &call.name,
-            args: &call.args,
+            call: Some((&call.name, &call.args)),
             status: MutationStatus::Accepted,
             result: None,
             error: None,
@@ -543,6 +542,7 @@ impl Txn<'_> {
                 row.commit_seq = Some(commit_seq);
             }
             MutationStatus::Failed => {
+                row.call = None;
                 row.status = MutationStatus::Failed;
                 row.error = error;
             }

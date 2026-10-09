@@ -29,8 +29,6 @@ pub(crate) enum Table {
     OriginPayload = 2,
     OriginReachable = 3,
     Meta = 10,
-    Commits = 11,
-    CommitsByMutation = 12,
     Mutations = 13,
     Blobs = 14,
     Revs = 15,
@@ -61,7 +59,6 @@ pub(crate) enum Table {
     RemoteEnvelopes = 45,
     UploadsByCreated = 46,
     Counts = 48,
-    MutationsBySeq = 49,
     RemoteHeldPages = 50,
     MergeEffectsUnplaced = 51,
     ResultsByMember = 52,
@@ -86,10 +83,8 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 46] = [
+    pub(crate) const GENERATION: [Self; 43] = [
         Self::Meta,
-        Self::Commits,
-        Self::CommitsByMutation,
         Self::Mutations,
         Self::Blobs,
         Self::Revs,
@@ -120,7 +115,6 @@ impl Table {
         Self::RemoteEnvelopes,
         Self::UploadsByCreated,
         Self::Counts,
-        Self::MutationsBySeq,
         Self::RemoteHeldPages,
         Self::MergeEffectsUnplaced,
         Self::ResultsByMember,

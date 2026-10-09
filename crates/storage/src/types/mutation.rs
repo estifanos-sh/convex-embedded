@@ -554,28 +554,31 @@ impl MutationStatus {
 /// fault-class contract of `docs/content/features/guarantees/+page.md`:
 ///
 /// ```text
-///   call ──accept──▶ (memory only) ──commit──▶ Queued ──apply──▶ Committed ──reclaim──▶ Absent
+///   call ──accept──▶ (memory only) ──commit──▶ Queued ──apply──▶ Absent
 ///                         │                    │ (replayed under replay_id)
-///                         └──fail──▶ Failed    └──reject──▶ Rejected ──reclaim──▶ Absent
+///                         └──fail──▶ Failed    └──reject──▶ Rejected
 ///   local-only commit, no push envelope ──────────────────────▶ Committed
 /// ```
 ///
 /// Acceptance is not durable: a crash before commit leaves `Absent`, and the caller was never
 /// acknowledged. Commit writes rows, the mutation record, field groups, and the push envelope in
-/// one transaction, so no crash leaves a partial `Queued`. A rejecting settlement records its
-/// closed code on the mutation in the same transaction that re-roots its rows and marks its
-/// field groups `Rejected`.
+/// one transaction, so no crash leaves a partial `Queued`. An applied settlement deletes the
+/// record in its own transaction. A rejecting settlement rewrites the record as its closed code
+/// alone, dropping the call and result, in the same transaction that re-roots its rows and marks
+/// its field groups `Rejected`; a failure keeps only its error. Those verdicts stay, since a
+/// same-id retry may come at any later point and must answer them.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Disposition {
-    /// No durable trace: never acknowledged here, or reclaimed after the deployment reported
-    /// progress past it.
+    /// No durable trace: never acknowledged here, or applied by the deployment, whose settlement
+    /// deleted the record. A same-id retry runs as a new mutation, and its push is answered with
+    /// the settlement the deployment holds under the same replay id.
     Absent,
     /// The handler failed locally; nothing it wrote committed.
     Failed { error: String },
     /// Committed locally with its push envelope queued. The deployment has not settled it; after
     /// a restart the driver replays the same bytes under `replay_id`.
     Queued { commit_seq: i64, replay_id: String },
-    /// Committed locally and no longer queued: applied by the deployment, or never replicated.
+    /// Committed locally and never replicated.
     Committed {
         commit_seq: i64,
         result: Option<value::Value>,
