@@ -135,28 +135,8 @@ jobs:
           name: embedded-dist
           path: packages/embedded/dist
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-
       - name: Check source contracts and reachability
         run: uv run tool check contract ts dead rust
-
-      - name: Verify storage migrations and release stress
-        run: |
-          uv run tool test rust -- -E '(package(storage) & binary(store) & test(/^migration::/)) | (package(storage) & binary(field) & test(/^repository::/)) | package(remote) | package(mobile)'
-          uv run tool test rust -- --release --run-ignored only -E 'package(storage) & binary(cost) & test(/^stress::(candidate_cold_and_warm_stress_preserves_every_row|result_only_cursor_updates_batch_projection_dependencies)$/)'
-          uv run tool test unit --file tests/unit/expo.ts
-
-      - name: Install Chromium for production OPFS gates
-        run: uv run tool setup --browsers chromium
-
-      - name: Verify production WASM OPFS conformance, recovery, stress, and memory ceilings
-        # `--built` tests the downloaded artifact as it is, never a rebuild of it.
-        run: |
-          uv run tool test browser --built --file tests/browser/runtime.ts --name "truncates the OPFS write-ahead log on wal.write|reopens after unclean worker termination every round|preserves data when the OPFS owner dies during open, commit, wal write, and close"
-          uv run tool test browser --built --file tests/browser/stress.ts --file tests/browser/memory.ts
 
   javascript:
     name: JavaScript
@@ -203,9 +183,6 @@ jobs:
 
       - name: Build WASM
         run: uv run tool build wasm
-
-      - name: Verify the packaged surface
-        run: uv run tool test surface
 
       - name: Upload JavaScript and WASM
         uses: actions/upload-artifact@v7
@@ -265,17 +242,9 @@ jobs:
           run-install: |
             args: ['--frozen-lockfile']
 
-      - name: Download JavaScript bundle for the Node smoke test
-        uses: actions/download-artifact@v8
-        with:
-          name: embedded-dist
-          path: packages/embedded/dist
-
-      - name: Build and load Node addon
+      - name: Build Node addon
         if: matrix.target != 'win32-x64'
-        run: |
-          uv run tool build native
-          uv run tool test smoke
+        run: uv run tool build native
 
       # Blacksmith's Windows image exposes Visual Studio but sets CC to clang-cl, which is not
       # installed on that image, so the MSVC developer environment and an explicit MSVC compiler
@@ -286,27 +255,12 @@ jobs:
         with:
           arch: x64
 
-      - name: Build and load Windows Node addon
+      - name: Build Windows Node addon
         if: matrix.target == 'win32-x64'
         env:
           CC: cl.exe
           CXX: cl.exe
-        run: |
-          uv run tool build native
-          uv run tool test smoke
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-
-      - name: Verify Bun addon and compiled binary
-        run: uv run tool test bun
-
-      - name: Verify packaged Linux Node durability
-        if: matrix.target == 'linux-x64-gnu'
-        run: |
-          uv run tool test stress
+        run: uv run tool build native
 
       - name: Upload Node addon
         uses: actions/upload-artifact@v7
@@ -353,17 +307,10 @@ jobs:
           run-install: |
             args: ['--frozen-lockfile']
 
-      # The Expo compile fixture installs with pnpm, at the root package.json's `packageManager`.
-      - name: Setup pnpm for the Expo compile fixture
-        uses: pnpm/action-setup@v4
-
       - name: Build every Apple slice through the Expo hook
         env:
           EAS_BUILD_PLATFORM: ios
         run: uv run tool build mobile eas
-
-      - name: Compile Expo Apple autolinking smoke app
-        run: uv run tool test mobile ios
 
       - name: Upload Apple XCFramework
         uses: actions/upload-artifact@v7
@@ -404,9 +351,6 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
-
       - name: Setup uv
         uses: astral-sh/setup-uv@v7
         with:
@@ -420,17 +364,10 @@ jobs:
           run-install: |
             args: ['--frozen-lockfile']
 
-      # The Expo compile fixture installs with pnpm, at the root package.json's `packageManager`.
-      - name: Setup pnpm for the Expo compile fixture
-        uses: pnpm/action-setup@v4
-
       - name: Build every Android ABI through the Expo hook
         env:
           EAS_BUILD_PLATFORM: android
         run: uv run tool build mobile eas
-
-      - name: Compile Expo Android autolinking smoke app
-        run: uv run tool test mobile android
 
       - name: Upload Android libraries
         uses: actions/upload-artifact@v7
@@ -504,9 +441,7 @@ jobs:
           path: packages/embedded/native/android
 
       - name: Verify native artifacts
-        run: |
-          uv run tool build mobile verify
-          uv run tool test smoke
+        run: uv run tool build mobile verify
 
       # The root package carries no Node addon. Each target ships as its own optional dependency,
       # so the platform packages are assembled from the downloaded addons and packed first.

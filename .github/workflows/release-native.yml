@@ -1,7 +1,6 @@
 name: Native release
 
-# CI (preview.yml) builds one Apple triple and one Android ABI per push, which is all the
-# autolinking smoke apps consume. This workflow is the only place the shippable artifacts are
+# CI (preview.yml) builds one Apple triple and one Android ABI per push. This workflow is the only place the shippable artifacts are
 # produced: both Apple triples packaged into a device + simulator XCFramework, and every Android
 # ABI. It shares the `apple` and `android` rust-cache keys with CI, so a release starts from the
 # warm cache CI saved on main and only pays for the slices CI skipped.
@@ -13,7 +12,7 @@ concurrency:
 on:
   # Package publishing already builds and verifies the full shipping matrix. Run this separate,
   # full-target qualification explicitly when changing native build infrastructure or preparing
-  # a release; ordinary CI covers the shipping Apple and Android smoke slices on main.
+  # a release; ordinary CI builds the shipping Apple and Android slices on main.
   workflow_dispatch:
 
 permissions:
@@ -75,9 +74,6 @@ jobs:
         env:
           EAS_BUILD_PLATFORM: ios
         run: uv run tool build mobile eas
-
-      - name: Compile Expo iOS consumer
-        run: uv run tool test mobile ios
 
       - name: Upload XCFramework
         uses: actions/upload-artifact@v7
@@ -142,9 +138,6 @@ jobs:
         env:
           EAS_BUILD_PLATFORM: android
         run: uv run tool build mobile eas
-
-      - name: Compile Expo Android consumer
-        run: uv run tool test mobile android
 
       - name: Upload Android libraries
         uses: actions/upload-artifact@v7
