@@ -292,20 +292,33 @@ impl Window {
             new_from = at + 1;
             old_from = old_at + 1;
         }
-        // Whether kept chunk `at` holds a character that is not alphanumeric, read a block at a
-        // time up to the first: a kept chunk may be the whole text between two regrouped stretches.
-        let separated = |at: usize| {
-            let (from, to) = (starts[at], starts[at + 1]);
-            (from..to).step_by(64).any(|block| {
-                scalars(block, (to - block).min(64))
-                    .iter()
-                    .any(|scalar| !scalar.value.is_alphanumeric())
-            })
+        // Whether the kept chunks `gap` part two runs' words, read a block at a time up to the
+        // first character that is not alphanumeric: a kept gap may be the whole text between two
+        // regrouped stretches. Past a term's bytes of letters it parts them too, since a token
+        // that long is dropped from the index (`RemoveLongFilter`, `keyspace::search`), so no
+        // word the index holds spans the gap.
+        let separated = |gap: std::ops::Range<usize>| {
+            let mut bytes = 0;
+            for at in gap {
+                let (from, to) = (starts[at], starts[at + 1]);
+                for block in (from..to).step_by(64) {
+                    for scalar in scalars(block, (to - block).min(64)) {
+                        if !scalar.value.is_alphanumeric() {
+                            return true;
+                        }
+                        bytes += scalar.value.len_utf8();
+                        if bytes >= TERM_BYTES {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
         };
         let mut merged: Vec<(usize, usize, usize, usize)> = Vec::new();
         for run in runs {
             match merged.last_mut() {
-                Some(last) if (last.1..run.0).all(|at| !separated(at)) => {
+                Some(last) if !separated(last.1..run.0) => {
                     last.1 = run.1;
                     last.3 = run.3;
                 }

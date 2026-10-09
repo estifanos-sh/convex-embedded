@@ -435,6 +435,31 @@ fn an_edit_at_two_places_in_one_word_is_indexed_at_the_cost_of_the_edit_as_it_sc
     .run();
 }
 
+/// An edit either side of a long word reads the text at its places, never the word between them:
+/// past a term's bytes of letters no token spanning the word is indexed, so the scalars the update
+/// and its indexing read stay level however long the word grows.
+#[test]
+fn an_edit_either_side_of_a_long_word_reads_none_of_it_as_it_scales() {
+    let scaling = Scaling::new(&[Dimension::constant("word", 1, 1)]).slack("scalars", 512);
+    Hegel::new(|tc: TestCase| {
+        let first = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+        scaling.check(&tc, &mut |shape| {
+            let store = texts("search_long", "start ");
+            for piece in 0..10 * shape.count("word") {
+                splice_work(&store, "body", 6 + piece * PIECE, 0, &"a".repeat(PIECE));
+            }
+            let end = 6 + 10 * shape.count("word") * PIECE;
+            splice_work(&store, "body", end, 0, " end");
+            let before = storage::testkit::TEXT_SCALARS.with(std::cell::Cell::get);
+            inserts_work(&store, "body", &[(first, "x"), (end + 3, "y")]);
+            let scalars = storage::testkit::TEXT_SCALARS.with(std::cell::Cell::get) - before;
+            Work::new().with("scalars", u64::try_from(scalars).expect("scalars"))
+        });
+    })
+    .settings(support::settings(1))
+    .run();
+}
+
 /// Appends `count` words to `field` of the row `t`, each its own insertion, a group of up to 256
 /// at a time: a text of many short runs, which the projection chunks finely.
 fn words(store: &EmbeddedStore, field: &str, count: usize) {
