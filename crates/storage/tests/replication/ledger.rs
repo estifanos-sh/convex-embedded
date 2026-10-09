@@ -57,7 +57,7 @@ fn ledger_delete_uses_the_public_consumer_watermark() {
 // The durable commit-sequence mark. `EmbeddedStore` persists its high-water mark instead of
 // recovering it with the four-way `MAX(commit_seq)` union, because the `embedded_mutations` term
 // takes the aggregate of a payload column — that table's key is `(identity_key, mutation_id)`, so
-// no index leads with `commit_seq` (see `tests/explain.rs`) and the aggregate walked every mutation
+// no index leads with `commit_seq` and the aggregate walked every mutation
 // in the partition on every open. These pin the properties that make the persisted value safe.
 //
 // The direction matters and is not symmetric with the creation-time floor's: an understated mark

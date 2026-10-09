@@ -3,7 +3,7 @@
 
 // The durable creation-time watermark. `EmbeddedStore` persists its high-water mark instead of
 // recovering it with `MAX(creation_time_ms)` per doc table, because no doc index leads with that
-// column (see `tests/explain.rs`) so the aggregate walked the whole `identity_key` partition on
+// column, so the aggregate walked the whole `identity_key` partition on
 // every open. These pin the properties that make the persisted value safe to trust.
 
 use crate::support;

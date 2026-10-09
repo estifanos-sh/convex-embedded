@@ -84,7 +84,7 @@ async function certify(storageId: string, acked: Ack, label: string): Promise<Ve
   return verdict;
 }
 
-/** The crash workloads, by the names the native sweep (`crates/storage/tests/durability/crash.rs`) runs. */
+/** The crash workloads the sweep cuts. */
 const workloads = {
   fence: { commits: 16, every: 3, shape: "plain" },
   vacuum: { commits: 18, every: 2, shape: "vacuum" },

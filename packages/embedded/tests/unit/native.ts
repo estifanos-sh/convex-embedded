@@ -12,7 +12,7 @@ import { SEED_ACTOR, compareBytes, hex, unhex } from "../../src/merge/identity";
  * The reserved seed actor, spelled here rather than imported.
  *
  * A test that took the constant from the module under test would agree with it however it changed;
- * these bytes are the ones `crates/storage/src/merge/state.rs` writes.
+ * these bytes are the ones `crates/storage/src/field/state.rs` writes.
  */
 const SEED = unhex(SEED_ACTOR);
 const ACTOR = "aabbccddeeff00112233445566778899";
@@ -32,7 +32,7 @@ const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
  * Derived through the production `contextRoot`, never read back from the component: the client
  * authors this value and the component checks it, so a fixture that took it from the verifier
  * would agree with the verifier however wrong both were. `CLIENT_FIRST` / `CLIENT_SECOND` at the
- * foot of this file pin the derivation against bytes `crates/storage/src/merge/state.rs` wrote.
+ * foot of this file pin the derivation against bytes `crates/storage/src/field/state.rs` wrote.
  */
 const authorContextRoot = (context: readonly ClockEntry[]): Uint8Array =>
   unhex(ClockTrie.of(context).root(new Uint8Array(32)).slice(3));
@@ -402,7 +402,7 @@ describe("native merge updates of several frames", () => {
   });
 });
 
-// Recorded from MergeField::author in crates/storage/src/merge/state.rs; regenerating these
+// Recorded from MergeField::author in crates/storage/src/field/state.rs; regenerating these
 // through the TypeScript encoder would lose the independent compatibility check.
 const CLIENT_FIRST =
   "000000680000000000000000000000000000000900000000000000000f73b9b088fcbe1ab5a2a0eb70ac3806f2def10198cdfebb78402218b7330e55000000000000000000000000000000000000000000000000000000000000000000010a000004626173650000";
@@ -485,7 +485,7 @@ describe("native merge nested containers", () => {
   };
 
   /**
-   * The same bytes `crates/storage/src/merge/project.rs` reads through the Rust field.
+   * The same bytes `crates/storage/src/field/project.rs` reads through the Rust field.
    *
    * Spelled here rather than only encoded, because the two readers agreeing is the point: the
    * component reaches this value through `src/merge`, the runtime lane reaches it through the

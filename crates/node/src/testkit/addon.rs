@@ -38,18 +38,6 @@ impl Heap {
     }
 }
 
-/// Draw every later merge actor in this process from `seed` (a decimal `u64`), or at random again
-/// when it is absent; see `storage::testkit::actors`.
-#[napi(js_name = "testkitActors")]
-pub fn testkit_actors(seed: Option<String>) -> napi::Result<()> {
-    let seed = seed
-        .map(|seed| seed.parse::<u64>())
-        .transpose()
-        .map_err(|_| napi::Error::from_reason("an actor seed is a decimal u64"))?;
-    storage::testkit::actors(seed);
-    Ok(())
-}
-
 /// Makes the next job of the store open at `path` panic inside its run; see
 /// `storage::testkit::panic`.
 #[napi(js_name = "testkitPanic")]

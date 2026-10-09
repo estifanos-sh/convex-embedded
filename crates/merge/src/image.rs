@@ -8,7 +8,7 @@
 //! and those contexts' tries as the deployment files them (a summary per root, a body per branch).
 //! What the field dropped (a contribution a later one or a retraction saw, a retraction whose
 //! coverage is settled) is not carried, so an image costs what the field holds and its writers,
-//! never its history. `packages/embedded/tests/testkit/merge/image.ts` writes it.
+//! never its history. `packages/embedded/src/component/merge/image.ts` writes it.
 //!
 //! `0x03 ‖ lineage 32 ‖ clock ‖ contexts ‖ nodes ‖ groups ‖ counts ‖ learned`, each
 //! list a minimal LEB128 count of its items:

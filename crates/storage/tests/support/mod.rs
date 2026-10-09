@@ -20,9 +20,6 @@ pub(crate) fn settings(cases: u64) -> hegel::Settings {
     testkit::settings(cases)
 }
 
-/// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
-pub(crate) const DOMINATING_CLOCK: f64 = 4.0e15;
-
 /// `issues` with a `by_status` index, plus a column-less `t`.
 pub(crate) fn schema() -> StoreSchema {
     StoreSchema {
@@ -57,29 +54,6 @@ pub(crate) fn schema() -> StoreSchema {
     }
 }
 
-/// A single `flags` table with a boolean `active` column/index.
-pub(crate) fn bool_schema() -> StoreSchema {
-    StoreSchema {
-        hash: "1".repeat(64),
-        tables: vec![TableDef {
-            search_indexes: Vec::new(),
-            name: "flags".into(),
-            placement: TablePlacement::Replicated,
-            columns: vec![ColumnDef {
-                name: "active".into(),
-                field: None,
-            }],
-            merge_fields: vec![],
-            document: None,
-            indexes: vec![IndexDef {
-                name: "by_active".into(),
-                fields: vec!["active".into()],
-                columns: None,
-            }],
-        }],
-    }
-}
-
 /// A `users` table whose index columns are aliased to Convex field paths.
 pub(crate) fn alias_schema() -> StoreSchema {
     StoreSchema {
@@ -111,32 +85,6 @@ pub(crate) fn alias_schema() -> StoreSchema {
                     columns: Some(vec!["id".into()]),
                 },
             ],
-        }],
-    }
-}
-
-/// A two-column `issues` table used by the SQL-shape tests.
-pub(crate) fn sql_table() -> TableDef {
-    TableDef {
-        search_indexes: Vec::new(),
-        name: "issues".to_owned(),
-        placement: TablePlacement::Replicated,
-        columns: vec![
-            ColumnDef {
-                field: None,
-                name: "status".to_owned(),
-            },
-            ColumnDef {
-                field: None,
-                name: "rank".to_owned(),
-            },
-        ],
-        merge_fields: vec![],
-        document: None,
-        indexes: vec![IndexDef {
-            columns: None,
-            fields: vec!["status".to_owned(), "rank".to_owned()],
-            name: "by_status_rank".to_owned(),
         }],
     }
 }
@@ -223,17 +171,6 @@ pub(crate) fn issue(store: &EmbeddedStore, id: &str, title: &str, status: &str) 
         id: id.into(),
         data: storage::testkit::data(&format!(r#"{{"title":"{title}"}}"#)),
         cols: vec![("status".into(), ColValue::Text(status.into()))],
-        creation_time: store.clock().read().unwrap(),
-    }
-}
-
-/// A `flags` `doc_write` with the given boolean column value.
-pub(crate) fn flag(store: &EmbeddedStore, id: &str, active: ColValue) -> DocWrite {
-    DocWrite {
-        table: "flags".into(),
-        id: id.into(),
-        data: storage::testkit::data(r#"{"active":true}"#),
-        cols: vec![("active".into(), active)],
         creation_time: store.clock().read().unwrap(),
     }
 }

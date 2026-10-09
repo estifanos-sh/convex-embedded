@@ -497,7 +497,6 @@ dependencies = [
  "futures-util",
  "hegeltest",
  "jni",
- "mobile",
  "remote",
  "serde_json",
  "storage",

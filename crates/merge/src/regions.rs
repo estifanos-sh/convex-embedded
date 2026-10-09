@@ -22,7 +22,7 @@ use crate::{
 /// Visible scalars a region's base run writes before its sentinel.
 pub const REGION_BASE: usize = 384;
 /// Scalars a region inserts and retracts under its base: history no read may visit.
-pub const REGION_HIDDEN: usize = 768;
+pub(crate) const REGION_HIDDEN: usize = 768;
 const KEYS: [&str; 3] = ["bold", "link", "note"];
 /// The writer every region's structure comes from, and one that lags it by a group.
 const ACTORS: [[u8; 16]; 2] = [[0xaa; 16], [0x99; 16]];

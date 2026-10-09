@@ -10,7 +10,6 @@ const browserDemoRoot = fileURLToPath(new URL("../../../../demos/browser/vite", 
 const unitProject = {
   test: {
     environment: "node",
-    exclude: ["tests/unit/**/*.fixture.ts"],
     include: ["tests/unit/**/*.ts"],
     name: "unit",
     sequence: shuffledSequence,
@@ -22,7 +21,6 @@ const demoUnitProject = {
   root: browserDemoRoot,
   test: {
     environment: "node",
-    exclude: ["tests/**/*.fixture.ts", "tests/testkit/**"],
     include: ["tests/**/*.ts"],
     name: "demo-unit",
     sequence: shuffledSequence,

@@ -57,7 +57,6 @@ export const browserProject = {
       "tests/browser/devtools.ts",
       "tests/browser/durability.ts",
       "tests/browser/memory.ts",
-      "tests/browser/field-author.ts",
       "tests/browser/protocol.ts",
       "tests/browser/reset.ts",
       "tests/browser/runtime.ts",

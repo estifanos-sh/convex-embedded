@@ -136,7 +136,6 @@ function listed(distinct: number, repeat: number, stride: number): number {
  * A projection records each inert reference once in work linear in the references it meets: drawn
  * references, each met one to four times in a permuted order, cost comparisons and lookups that
  * grow no faster than the references, and the listing is each one once, first met first.
- * `crates/storage/tests/cost/inert.rs` holds the Rust projection to the same bound.
  */
 test("listing a projection's inert references grows no faster than them as it scales", async () => {
   const scaling = new Scaling(

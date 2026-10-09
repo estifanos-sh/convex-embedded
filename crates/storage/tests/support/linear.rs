@@ -8,7 +8,6 @@ use storage::{
 
 use super::device_options;
 
-pub(crate) const ISSUES: usize = 10_000;
 pub(crate) const BATCH: usize = 500;
 pub(crate) const TEAMS: u32 = 10;
 pub(crate) const USERS: u32 = 100;
