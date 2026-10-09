@@ -614,10 +614,11 @@ impl Txn<'_> {
             ));
         }
         let at = FieldAt::new(&change.table, local_id, &change.field);
-        for (effect, frames) in change.effects.iter().zip(groups) {
-            for (_, group) in frames {
-                self.merge_actor_bind(&at, &merge::bytes::hex(&group.id.actor()))?;
-            }
+        self.merge_actors_bind(
+            &at,
+            groups.iter().flatten().map(|(_, group)| group.id.actor()),
+        )?;
+        for effect in &change.effects {
             let already_applied =
                 self.merge_remote_effect_write(change, local_id, effect, now_ms)?;
             admit.push(!already_applied);

@@ -105,38 +105,31 @@ impl Txn<'_> {
         )
     }
 
-    /// Bind a received group's actor to the field it lands in, or refuse it as `foreignField` when
-    /// this store already bound the actor to another field, durably or by a reservation this
-    /// session holds. An actor writes one field, so the first field a store sees it in is its
-    /// field for every later ingest.
-    pub(super) fn merge_actor_bind(
+    /// Bind each received group's actor to the field it lands in, or refuse it as `foreignField`
+    /// when this store already bound the actor to another field. An actor writes one field, so
+    /// the first field a store sees it in is its field for every later ingest. A reservation is
+    /// bound durably by the first group it authors, and an actor that authored none names no
+    /// group, so the durable bindings alone decide.
+    pub(super) fn merge_actors_bind(
         &self,
         at: &FieldAt<'_>,
-        actor_id: &str,
+        actors: impl Iterator<Item = [u8; 16]>,
     ) -> Result<(), StorageError> {
-        let actor = crate::field::actor_id_bytes(actor_id);
         let identity_key = self.identity_key.read();
         let key = MergeWriterState::key(&identity_key, at);
-        if actor.is_some_and(|actor| {
-            self.store()
-                .merge_writer_reserved
-                .lock()
-                .iter()
-                .any(|(bound, state)| bound != &key && state.actor == actor)
-        }) {
-            return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
-        }
-        let Some(actor) = actor else {
-            return Ok(());
-        };
-        let binding = MergeWriterState::binding(&identity_key, &actor);
-        match self.bootstrap_read(&binding)? {
-            Some(bound) if bound != key.as_bytes() => {
-                Err(StorageError::Inadmissible(merge::Refusal::ForeignField))
+        let bindings = MergeWriterState::bindings(&identity_key);
+        drop(identity_key);
+        for actor in actors {
+            let binding = format!("{bindings}{}", hex(&actor));
+            match self.bootstrap_read(&binding)? {
+                Some(bound) if bound != key.as_bytes() => {
+                    return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
+                }
+                Some(_) => {}
+                None => self.write_bootstrap(&binding, key.as_bytes())?,
             }
-            Some(_) => Ok(()),
-            None => self.write_bootstrap(&binding, key.as_bytes()),
         }
+        Ok(())
     }
 
     pub(super) fn merge_writer_reserve_field(
