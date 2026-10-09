@@ -54,13 +54,21 @@ Tool: `tool main` over `tool validate` and `tool bisect`
 
 Tool: `tool lane` over jj
 
-`uv run tool lane <name> [--base <rev>]` adds a jj workspace starting from `--base`, the local `main` by default (never the integration checkout's `@`, which a landing moves), at `~/dev/.rifts/convex-embedded/w-<name>` (or `$CONVEX_EMBEDDED_LANES`), copies every `.env.local`, runs `pnpm install --offline`, builds `dist` through the cached `build:ts` task (about 2 s cold; `vp check` resolves the package through it, and the lane's tracked generated files already match), and names its change `rift: <name>`, so `validate --changed` passes on a fresh lane without `tool generate`; it records the commit it started on as the bookmark `base/<name>`, which jj carries through every rewrite of that commit and `tool stack` deletes once the lane lands
+`uv run tool lane <name> [--base <rev>]` adds a jj workspace starting from `--base`, the local `main` by default (never the integration checkout's `@`, which a landing moves), at `~/dev/.rifts/convex-embedded/w-<name>` (or `$CONVEX_EMBEDDED_LANES`), copies every `.env.local`, runs `pnpm install --offline`, builds `dist` through the cached `build:ts` task (about 2 s cold; `vp check` resolves the package through it, and the lane's tracked generated files already match), and names its change `rift: <name>`, so a fresh lane passes its checks without `tool generate`; it records the commit it started on as the bookmark `base/<name>`, which jj carries through every rewrite of that commit and `tool stack` deletes once the lane lands
 
 ### Definition of done for a lane
 
-Tool: `tool validate --changed`
+Tool: the static gates, then cross-model review
 
-`uv run tool validate --changed` runs the contract check, rustfmt, `vp check`, the shape rules (as a landing does), clippy (both feature sets, test targets included), the `dead` gate when the change touches `packages/`, `demos/` or `tools/`, the Rust tests the change affects, the node vitest lanes it can break (`Vitest.affected`, `tools/src/tool/suite/vitest.py`: `unit`, `storage`, `runtime`, `server`, `surface`, `demo-unit`; any other package path selects every node lane) on the native build (`surface` on the WASM build too), and the Expo export when the change reaches what Metro bundles, in one report; a lane is done when it passes. Mutation scoring (`tool mutants`, Rust and `--ts`) is run by hand on lines whose tests are in doubt, never as a step of a lane's definition of done (principle 8). The hosted, browser and counted lanes run against main's head (`tool main`)
+A lane runs no tests. Before it sets its bookmark it passes, for what it touched: clippy with
+`-D warnings` on the crates it changed; `vp check`; `uv run tool check shape`; `vp exec fallow
+dead-code --unused-files --unused-exports --unused-types --boundary-violations --fail-on-issues`;
+`uv run ruff format tools`, `uv run ruff check --fix tools` and `uv run ty check tools` when it
+changed `tools/`; `cargo fmt` and `vp fmt` from the root; and `uv run tool generate`. Quality
+comes from cross-model code review, and a lane lands through the queue by `tool land`, which runs
+the same static gates (`Validate.landing`). `uv run tool validate --changed` still runs the gates
+with the Rust tests and vitest lanes the change affects, by hand; mutation scoring (`tool mutants`,
+Rust and `--ts`) is run only when asked.
 
 ### Setup
 
@@ -234,22 +242,17 @@ is a jj commit that jj snapshots on every command, and changes are first-class, 
 are parallel changes that jj rebases and merges against their real common ancestor. Never
 integrate with hand-written merge scripts or file copies.
 
-- Before creating rifts: `jj commit -m "base: <what>"` in the main checkout, so every rift starts
-  from the same commit.
-- First command in a new rift: `jj new -m "rift: <name>"`. The rift copies the parent's `@`, so
-  without its own change the two sides share a change id and merge as divergent.
-- Finish in the rift: `uv run tool validate --changed` passes, then `jj describe -m "<what changed>"` and `jj bookmark set rift/<name> -r @`.
-- Integrate from the main checkout: `jj git remote add <name> <rift path>` once, then
-  `jj git fetch --remote <name> --branch 'rift/*'` and `jj new @ 'rift/<name>@<name>'` to merge (or
-  `jj rebase -r 'rift/<name>@<name>' -d @`). jj merges three-way against the real common ancestor
-  and records conflicts in the commit; resolve with `jj resolve`. Drop the remote after
-  (`jj git remote remove <name>`).
+- Start a lane with `uv run tool lane <name>` (see "Lane workspace"): a jj workspace of the one
+  repo on its own `rift: <name>` change.
+- Finish in the lane: its checks pass ("Definition of done for a lane"), then
+  `jj describe -m "<what changed>"` and `jj bookmark set rift/<name> -r @`.
+- Integrate with `uv run tool land <name>...` from the integration workspace ("Landing"), which
+  stacks the lanes onto `main` (`tool stack`) and regenerates generated-file conflicts; resolve a
+  hand-written conflict in the lane with a rebase onto `main`.
 - Inspect with `jj log`, `jj diff -r <change>`, `jj evolog`; undo any step with `jj op undo`.
-- Parallel lanes are jj workspaces of the one repo: `jj workspace add --name <lane> <path> -r <base>`,
-  then copy the untracked `.env.local` files and `pnpm install --offline`. A workspace whose change
-  others build on keeps a fresh empty change on top (`jj new`) before running anything that rewrites
-  tracked files (`uv run tool generate`, `convex dev --once`), so the rewrite never amends a shared
-  ancestor and strands the other workspaces as stale or divergent.
+- A workspace whose change others build on keeps a fresh empty change on top (`jj new`) before
+  running anything that rewrites tracked files (`uv run tool generate`, `convex dev --once`), so
+  the rewrite never amends a shared ancestor and strands the other workspaces as stale or divergent.
 - Only the integration workspace deploys to the shared dev and fixture deployments. A lane that
   deploys rotates the contract under every other lane's hosted tests.
 - Nothing is pushed unless asked.
