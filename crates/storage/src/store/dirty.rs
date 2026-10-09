@@ -227,15 +227,8 @@ impl Txn<'_> {
                 }
             }
             let value = manifest
-                .map(|manifest| {
-                    self.merge_repository_value_for_manifest(
-                        manifest,
-                        field.kind,
-                        field.shape.as_ref(),
-                    )
-                })
+                .map(|manifest| self.merge_rendered_read(manifest, field.kind))
                 .transpose()?
-                .flatten()
                 .map(|value| match reader {
                     Reader::Caller => crate::field::Bounds::checked(value),
                     Reader::Store => Ok(value),

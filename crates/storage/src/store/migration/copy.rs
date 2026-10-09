@@ -65,11 +65,12 @@ fn candidate_merge_manifest_cursor(
     }
 }
 
-fn candidate_merge_kind_assert(
-    target: &StoreSchema,
+/// The field `target` declares for `manifest`, refusing one declared under another kind.
+fn candidate_merge_declared<'t>(
+    target: &'t StoreSchema,
     manifest: &crate::types::MergeFieldManifest,
     generation: i64,
-) -> Result<(), StorageError> {
+) -> Result<Option<&'t crate::types::MergeFieldDef>, StorageError> {
     let Some(declared) = target
         .tables
         .iter()
@@ -81,10 +82,10 @@ fn candidate_merge_kind_assert(
                 .find(|field| field.field == manifest.field)
         })
     else {
-        return Ok(());
+        return Ok(None);
     };
     if declared.kind == manifest.kind {
-        return Ok(());
+        return Ok(Some(declared));
     }
     Err(StorageError::IncompatibleStore(format!(
         "{}.{} on row {} holds {} merge state and generation {generation} declares it {}; a merge \
@@ -214,35 +215,11 @@ impl Txn<'_> {
                     records: page.len(),
                 })
             }
-            "manifests" => {
-                let page = self.candidate_merge_manifests_read(&cursor)?;
-                let Some(last) = page.last() else {
-                    return self.candidate_merge_copy_phase_advance("effects");
-                };
-                let next = candidate_merge_manifest_cursor(last);
-                self.driver.generation_write(candidate_generation);
-                let written = (|| {
-                    let target = self.stored_schema_manifest()?.ok_or_else(|| {
-                        StorageError::IncompatibleStore(
-                            "the candidate generation has no stored schema manifest; the active store was preserved"
-                                .to_owned(),
-                        )
-                    })?;
-                    self.atomic(|| {
-                        for manifest in &page {
-                            candidate_merge_kind_assert(&target, manifest, candidate_generation)?;
-                            self.merge_manifest_write(manifest)?;
-                        }
-                        self.candidate_merge_copy_cursor_write(&next, "manifests")
-                    })
-                })();
-                self.driver.generation_write(source_generation);
-                written?;
-                Ok(MigrationStep {
-                    done: false,
-                    records: page.len(),
-                })
-            }
+            "manifests" => self.candidate_merge_manifests_copy(
+                &cursor,
+                source_generation,
+                candidate_generation,
+            ),
             "effects" => {
                 let page = self.candidate_merge_effects_read(&cursor)?;
                 let Some(last) = page.last() else {
@@ -268,6 +245,57 @@ impl Txn<'_> {
             }
             _ => unreachable!("candidate merge copy phase was validated"),
         }
+    }
+
+    /// Copies a page of manifests into the candidate, each with the value its field renders as the
+    /// candidate declares it, rendered here in the source, where the field's history is.
+    fn candidate_merge_manifests_copy(
+        &self,
+        cursor: &CandidateMergeCursor,
+        source_generation: i64,
+        candidate_generation: i64,
+    ) -> Result<MigrationStep, StorageError> {
+        let page = self.candidate_merge_manifests_read(cursor)?;
+        let Some(last) = page.last() else {
+            return self.candidate_merge_copy_phase_advance("effects");
+        };
+        let next = candidate_merge_manifest_cursor(last);
+        self.driver.generation_write(candidate_generation);
+        let target = self.stored_schema_manifest();
+        self.driver.generation_write(source_generation);
+        let target = target?.ok_or_else(|| {
+            StorageError::IncompatibleStore(
+                "the candidate generation has no stored schema manifest; the active store was preserved"
+                    .to_owned(),
+            )
+        })?;
+        let rendered = page
+            .iter()
+            .map(|manifest| {
+                candidate_merge_declared(&target, manifest, candidate_generation)?
+                    .map(|field| {
+                        let (doc, _) = self.merge_repository_hydrate(manifest)?;
+                        crate::field::merge_doc_value(&doc, manifest.kind, field.shape.as_ref())
+                    })
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        self.driver.generation_write(candidate_generation);
+        let written = self.atomic(|| {
+            for (manifest, value) in page.iter().zip(&rendered) {
+                self.merge_manifest_write(manifest)?;
+                if let Some(value) = value {
+                    self.merge_rendered_value_write(manifest, value)?;
+                }
+            }
+            self.candidate_merge_copy_cursor_write(&next, "manifests")
+        });
+        self.driver.generation_write(source_generation);
+        written?;
+        Ok(MigrationStep {
+            done: false,
+            records: page.len(),
+        })
     }
 
     fn candidate_merge_copy_phase_advance(

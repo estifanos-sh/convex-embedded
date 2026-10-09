@@ -152,21 +152,20 @@ impl Txn<'_> {
                 &FieldAt::new(&value.table, &value.row_id, &value.field),
                 &intent,
             );
-            let effect = self
-                .merge_repository_intent_apply(
-                    &crate::types::MergeRepositoryIntent {
-                        effect_id,
-                        actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
-                        table: value.table,
-                        row_id: value.row_id,
-                        field: value.field,
-                        kind: value.kind,
-                        intent,
-                        created_time: commit_seq,
-                    },
-                    None,
-                )?
-                .0;
+            let (effect, manifest, doc, _) = self.merge_repository_intent_apply(
+                &crate::types::MergeRepositoryIntent {
+                    effect_id,
+                    actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
+                    table: value.table,
+                    row_id: value.row_id,
+                    field: value.field,
+                    kind: value.kind,
+                    intent,
+                    created_time: commit_seq,
+                },
+                None,
+            )?;
+            self.merge_rendered_write(&manifest, &doc)?;
             if let Some(effect) = effect {
                 out.push(merge_wire_op(effect)?);
             }

@@ -778,6 +778,7 @@ impl Txn<'_> {
         if searched {
             self.search_text(manifest, &doc, changed.as_deref())?;
         }
+        self.merge_rendered_write(manifest, &doc)?;
         let key = super::merge_hydrated_field_key(manifest);
         self.store().hydrated_field_staged.lock().push(key.clone());
         self.store()

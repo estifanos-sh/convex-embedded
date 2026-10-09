@@ -454,7 +454,13 @@ pub fn manifest_write(
     manifest: &MergeFieldManifest,
 ) -> Result<(), StorageError> {
     store.read(|txn| {
-        if txn.atomic(|| txn.merge_manifest_write(manifest))? {
+        let wrote = txn.atomic(|| {
+            let wrote = txn.merge_manifest_write(manifest)?;
+            let (doc, _) = txn.merge_repository_hydrate(manifest)?;
+            txn.merge_rendered_write(manifest, &doc)?;
+            Ok(wrote)
+        })?;
+        if wrote {
             txn.store().hydrated_field_cache.lock().clear();
         }
         Ok(())
@@ -471,8 +477,11 @@ pub fn intent_apply(
             MergeRepositoryIntentKind::Initializer { .. } => None,
             _ => Some(txn.atomic(|| txn.merge_writer_reserve_field(&request.at(), request.kind))?),
         };
-        let (effect, manifest, doc, bytes) =
-            txn.atomic(|| txn.merge_repository_intent_apply(request, reservation.as_ref()))?;
+        let (effect, manifest, doc, bytes) = txn.atomic(|| {
+            let applied = txn.merge_repository_intent_apply(request, reservation.as_ref())?;
+            txn.merge_rendered_write(&applied.1, &applied.2)?;
+            Ok(applied)
+        })?;
         txn.store().hydrated_field_cache.lock().insert(
             merge_hydrated_field_key(&manifest),
             doc,

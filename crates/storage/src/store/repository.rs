@@ -373,6 +373,7 @@ impl Txn<'_> {
                 held: true,
             };
             self.merge_manifest_write(&manifest)?;
+            self.merge_rendered_write(&manifest, &MergeField::default())?;
             Ok(manifest)
         }
     }
@@ -418,8 +419,9 @@ impl Txn<'_> {
 
     /// The field as this store holds it at `manifest`'s version, pending effects included: the
     /// cached hydration when one exists, one hydration otherwise. Hydrating is linear in the
-    /// field's history, so the paths that run on every page and every settlement read it here
-    /// and hand their result back to the cache instead of hydrating again.
+    /// field's history, so the paths that author into or read through the engine read it here
+    /// and hand their result back to the cache instead of hydrating again; a row read reads the
+    /// field's rendered copy instead.
     ///
     /// The cached field carries its materialized engine: a fork clones the engine with the
     /// groups, so the paths that author or observe against the fork start from the current
@@ -482,20 +484,72 @@ impl Txn<'_> {
         Ok(pending)
     }
 
-    pub(super) fn merge_repository_value_for_manifest(
+    /// Writes the value `doc` renders at `manifest`'s version as the field's rendered copy, in the
+    /// transaction that moves the field there, so a row read never hydrates the field. Every
+    /// change to what a field renders moves its version, so a copy at the version stands.
+    pub(super) fn merge_rendered_write(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+        doc: &MergeField,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let stood = self
+            .driver
+            .keys(&mut |keys| keys.rendered_version(Place::new(&identity, &manifest.at())))?;
+        drop(identity);
+        if stood == Some(manifest.version) {
+            return Ok(());
+        }
+        let table = self.store().def(&manifest.table)?;
+        let Some(field) = table
+            .merge_fields
+            .iter()
+            .find(|field| field.field == manifest.field)
+        else {
+            return Ok(());
+        };
+        let value = crate::field::merge_doc_value(doc, manifest.kind, field.shape.as_ref())?;
+        self.merge_rendered_value_write(manifest, &value)
+    }
+
+    pub(super) fn merge_rendered_value_write(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+        value: &value::Value,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.rendered_write(
+                Place::new(&identity, &manifest.at()),
+                manifest.version,
+                value,
+            );
+            Ok(())
+        })
+    }
+
+    /// The field's rendered copy at `manifest`'s version: every version is written with its copy,
+    /// so one at another version is a broken store.
+    pub(super) fn merge_rendered_read(
         &self,
         manifest: &crate::types::MergeFieldManifest,
         kind: crate::types::MergeFieldKind,
-        shape: Option<&value::Value>,
-    ) -> Result<Option<value::Value>, StorageError> {
+    ) -> Result<value::Value, StorageError> {
         if manifest.kind != kind {
             return Err(StorageError::Unsatisfiable(
                 "merge field kind does not match its manifest".to_owned(),
             ));
         }
-        self.merge_field_current_read(manifest, |doc| {
-            crate::field::merge_doc_value(doc, kind, shape)
-        })
-        .map(Some)
+        let identity = self.identity_key.read();
+        let rendered = self
+            .driver
+            .keys(&mut |keys| keys.rendered_read(Place::new(&identity, &manifest.at())))?;
+        match rendered {
+            Some((version, value)) if version == manifest.version => Ok(value),
+            _ => Err(StorageError::Unsatisfiable(format!(
+                "{}.{} of {} has no rendered value at its version",
+                manifest.table, manifest.field, manifest.row_id
+            ))),
+        }
     }
 }

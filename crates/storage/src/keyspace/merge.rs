@@ -1,6 +1,8 @@
 //! A merge field's repository, each record under `[identity][table][row][field]…`:
 //!
 //! - manifest: `[MergeManifest]…` → the field's kind, version, accepted cursor and checkpoint;
+//! - rendered: `[MergeRendered]…` → the manifest version and the value the field renders at it,
+//!   written with every version, so a row read reads the value and never the field's history;
 //! - checkpoint: `[MergeCheckpoint]…` → its kind, hash, cursor and bytes;
 //! - learned: `[MergeLearned]…` → what the field learned beside the image its checkpoint holds,
 //!   apart from the checkpoint so a pull that learns more never rewrites the image;
@@ -266,6 +268,37 @@ impl Keys<'_> {
             },
         )?;
         Ok(out)
+    }
+
+    /// The field's value as it renders at a manifest version, and that version.
+    pub(crate) fn rendered_read(
+        &mut self,
+        place: Place<'_>,
+    ) -> Result<Option<(i64, value::Value)>, StorageError> {
+        let key = self.field_key(Table::MergeRendered, place);
+        self.read(key.as_bytes())?
+            .map(|bytes| {
+                let mut values = Values::new(&bytes);
+                Ok((values.int()?, values.value()?))
+            })
+            .transpose()
+    }
+
+    /// The manifest version the field's rendered copy stands at, its value left undecoded.
+    pub(crate) fn rendered_version(
+        &mut self,
+        place: Place<'_>,
+    ) -> Result<Option<i64>, StorageError> {
+        let key = self.field_key(Table::MergeRendered, place);
+        self.read(key.as_bytes())?
+            .map(|bytes| Values::new(&bytes).int())
+            .transpose()
+    }
+
+    pub(crate) fn rendered_write(&mut self, place: Place<'_>, version: i64, value: &value::Value) {
+        let key = self.field_key(Table::MergeRendered, place).into_bytes();
+        let record = Record::default().int(version).value(value);
+        self.write(key, record.into_bytes());
     }
 
     pub(crate) fn manifest_delete(&mut self, place: Place<'_>) {
@@ -696,6 +729,7 @@ impl Keys<'_> {
             Table::MergeEffectsById,
             Table::MergeEffectsUnplaced,
             Table::MergeEffectsApplied,
+            Table::MergeRendered,
         ] {
             let prefix = self.field_key(table, place);
             self.clear(&prefix);
