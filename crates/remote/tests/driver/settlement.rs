@@ -5,9 +5,6 @@
 //! restored from an older copy with `EMBEDDED_REPLAY_RECLAIMED` below its reclaimed sequence. It
 //! speaks the page protocol only as far as a replica with no scope does: it collects the pages of
 //! a replica the device left.
-//!
-//! The lane pass is derandomized; `HEGEL_SOAK` draws from `HEGEL_SEED` with `HEGEL_CASES` cases
-//! and keeps failures in `HEGEL_DB`.
 
 use std::env;
 use std::fmt::Write as _;
@@ -634,22 +631,10 @@ fn settings(cases: u64) -> hegel::Settings {
         hegel::HealthCheck::TestCasesTooLarge,
         hegel::HealthCheck::LargeInitialTestCase,
     ]);
-    if env::var_os("HEGEL_SOAK").is_some() {
-        settings
-            .test_cases(setting("HEGEL_CASES", 10_000))
-            .seed(
-                env::var("HEGEL_SEED")
-                    .ok()
-                    .and_then(|seed| seed.parse().ok()),
-            )
-            .derandomize(false)
-            .database(env::var("HEGEL_DB").ok())
-    } else {
-        settings
-            .test_cases(setting("HEGEL_CASES", cases))
-            .derandomize(true)
-            .database(None)
-    }
+    settings
+        .test_cases(setting("HEGEL_CASES", cases))
+        .derandomize(true)
+        .database(None)
 }
 
 fn draw_history(tc: &hegel::TestCase) -> History {

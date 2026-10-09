@@ -17,7 +17,6 @@ from tool.suite.bun import Bun
 from tool.suite.expo import Expo
 from tool.suite.hosted import Hosted
 from tool.suite.rust import Rust
-from tool.suite.soak import Soak
 from tool.suite.vitest import Vitest
 
 if TYPE_CHECKING:
@@ -64,7 +63,6 @@ class Test(Command):
         ("tool test rust -- -p merge", "`--` hands the rest to nextest"),
         ("tool test mobile ios", "compile the Expo app for iOS"),
         ("tool test browser --built", "test the dist a CI job downloaded"),
-        ("tool test remote --soak 7 --latency 60", "the model machine's long pass"),
     )
     DEFAULT = (Lane.UNIT, Lane.DEMO_UNIT, Lane.STORAGE, Lane.RUNTIME, Lane.SERVER, Lane.SURFACE)
     # Long-running suites that report failures but hold no evidence rule; every other vitest lane
@@ -152,50 +150,6 @@ class Test(Command):
                 rich_help_panel="Browser and Node lanes",
             ),
         ] = False,
-        soak: Annotated[
-            int | None,
-            typer.Option(
-                metavar="SEED",
-                help=(
-                    "Run the remote model machine's long pass (tests/remote/model.ts) at this "
-                    "Hegel seed, and show the steps it drew per kind."
-                ),
-                rich_help_panel="Remote model soak",
-                show_default=False,
-            ),
-        ] = None,
-        cases: Annotated[
-            int,
-            typer.Option(help="Cases the soak draws.", rich_help_panel="Remote model soak"),
-        ] = 15,
-        steps: Annotated[
-            int,
-            typer.Option(help="Most steps a soak case draws.", rich_help_panel="Remote model soak"),
-        ] = 40,
-        latency: Annotated[
-            int | None,
-            typer.Option(
-                help="Milliseconds on every device's link, instead of drawn.",
-                rich_help_panel="Remote model soak",
-                show_default=False,
-            ),
-        ] = None,
-        devices: Annotated[
-            int | None,
-            typer.Option(
-                help="Devices in every case, instead of drawn.",
-                rich_help_panel="Remote model soak",
-                show_default=False,
-            ),
-        ] = None,
-        pages: Annotated[
-            int | None,
-            typer.Option(
-                help="How many times `page` and `more` weigh against every other step.",
-                rich_help_panel="Remote model soak",
-                show_default=False,
-            ),
-        ] = None,
         require_deployment: Annotated[
             bool,
             typer.Option(
@@ -239,8 +193,7 @@ class Test(Command):
                 Build(self.workspace, self.shell, self.output).wasm()
                 return self.lane(lane, filters=filters)
             case lane:
-                drawn = None if soak is None else Soak(soak, cases, steps, latency, devices, pages)
-                return self.lane(lane, filters=filters, soak=drawn)
+                return self.lane(lane, filters=filters)
 
     def compiled(
         self,
@@ -301,30 +254,13 @@ class Test(Command):
         *,
         filters: tuple[str, ...] = (),
         wipe: bool = True,
-        soak: Soak | None = None,
     ) -> Outcome:
         """Run one vitest lane and judge it by its report; a hosted one under the dev lease."""
-        if soak is not None:
-            return self.soaked(name, filters, soak)
         if name in self.DEPLOYED:
             with Deployments.open(self.shell.env).hold(self.shell, f"test {name}") as leased:
                 test = Test(self.workspace, leased, self.output)
                 return test.vitest(name, filters=filters, wipe=wipe)
         return self.vitest(name, filters=filters, wipe=wipe)
-
-    def soaked(self, name: str, filters: tuple[str, ...], soak: Soak) -> Outcome:
-        """Run the remote model machine's long pass and show the steps it drew per kind."""
-        if name != Lane.REMOTE:
-            raise InvalidError(what="--soak", expected="with the remote lane", received=name)
-        tally = self.workspace.scratch / "soak" / f"model-{soak.seed}.json"
-        tally.parent.mkdir(exist_ok=True)
-        tally.unlink(missing_ok=True)
-        shell = self.shell.with_env(soak.env(tally))
-        outcome = Test(self.workspace, shell, self.output).lane(name, filters=filters or ("model",))
-        drawn = Soak.drawn(tally)
-        if drawn is not None:
-            self.output.table(drawn)
-        return outcome
 
     def vitest(self, name: str, *, filters: tuple[str, ...] = (), wipe: bool = True) -> Outcome:
         if name == Lane.DEMO:

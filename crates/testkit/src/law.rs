@@ -9,9 +9,7 @@ fn setting(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
-/// Hegel settings for a law: derandomized at `cases` in the lane; `HEGEL_SOAK` (set by
-/// `tool laws --long`) draws from `HEGEL_SEED` with `HEGEL_CASES` cases and keeps failures in
-/// `HEGEL_DB`.
+/// Hegel settings for a law: derandomized at `cases`, or at `HEGEL_CASES` when it is set.
 #[must_use]
 pub fn settings(cases: u64) -> Settings {
     let settings = Settings::new().suppress_health_check([
@@ -20,17 +18,6 @@ pub fn settings(cases: u64) -> Settings {
         HealthCheck::TestCasesTooLarge,
         HealthCheck::LargeInitialTestCase,
     ]);
-    if env::var_os("HEGEL_SOAK").is_some() {
-        return settings
-            .test_cases(setting("HEGEL_CASES", 10_000))
-            .seed(
-                env::var("HEGEL_SEED")
-                    .ok()
-                    .and_then(|seed| seed.parse().ok()),
-            )
-            .derandomize(false)
-            .database(env::var("HEGEL_DB").ok());
-    }
     let settings = settings
         .test_cases(setting("HEGEL_CASES", cases))
         .derandomize(true)

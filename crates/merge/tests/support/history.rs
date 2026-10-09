@@ -4,9 +4,6 @@
 )]
 //! Drawn histories for the merge laws: steps drawn as a collection, authored once through
 //! `merge::testkit::History`, and the Hegel settings every law shares.
-//!
-//! The lane pass is derandomized; `HEGEL_SOAK` (set by `tool parity --soak`) draws from
-//! `HEGEL_SEED` with `HEGEL_CASES` cases and keeps failures in `HEGEL_DB`.
 
 use std::env;
 

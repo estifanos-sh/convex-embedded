@@ -5,9 +5,6 @@
 //! Drawn engine histories for the laws: commits of writes, deletes and range deletions, fences,
 //! checkpoints, bounded steps, ingests and reopens, over drawn options and files, with the model
 //! each law states its reads against.
-//!
-//! The lane pass is derandomized; `HEGEL_SOAK` (set by `tool laws --long`) draws from
-//! `HEGEL_SEED` with `HEGEL_CASES` cases and keeps failures in `HEGEL_DB`.
 
 pub(crate) mod clock;
 pub(crate) mod meter;

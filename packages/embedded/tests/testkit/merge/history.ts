@@ -10,9 +10,6 @@ import { nativeModule } from "../native";
  * Drawn merge histories for the parity properties: steps drawn as a collection with one sort key
  * each, authored once in Rust by `testkitMergeAuthor` (the interpreter the Rust laws draw from),
  * and delivered in the drawn order.
- *
- * The lane pass is derandomized; `HEGEL_SOAK` (set by `tool parity --soak`) draws from
- * `HEGEL_SEED` with `HEGEL_CASES` cases and keeps failures in `HEGEL_DB`.
  */
 
 export const KINDS = ["doc", "doc", "doc", "text", "count", "set"] as const;
@@ -20,21 +17,15 @@ export type Kind = (typeof KINDS)[number];
 
 type Author = (kind: string, steps: string) => (string | null)[];
 
-const SOAK = process.env["HEGEL_SOAK"] !== undefined;
 const GROUPS = Number(process.env["HEGEL_GROUPS"] ?? 12);
 
 const byte = () => gs.integers({ minValue: 0, maxValue: 255 });
 
 export function settings(cases: number): Partial<hegel.Settings> {
-  const seed = process.env["HEGEL_SEED"];
-  const database = process.env["HEGEL_DB"];
   return {
-    testCases: Number(process.env["HEGEL_CASES"] ?? (SOAK ? 10_000 : cases)),
-    ...(SOAK
-      ? { derandomize: false, ...(seed === undefined ? {} : { seed: Number(seed) }) }
-      : { derandomize: true }),
-    database:
-      SOAK && database !== undefined ? hegel.Database.fromPath(database) : hegel.Database.disabled,
+    testCases: Number(process.env["HEGEL_CASES"] ?? cases),
+    derandomize: true,
+    database: hegel.Database.disabled,
     suppressHealthCheck: Object.values(hegel.HealthCheck),
   };
 }

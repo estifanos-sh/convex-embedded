@@ -90,7 +90,7 @@ Tool: ast-grep (`sgconfig.yml`, `.ast-grep/rules/`)
 
 Tool: vitest via vp, run by `tool test`
 
-`uv run tool test <lane>`: a vitest project (`unit`, `demo-unit`, `storage`, `runtime`, `server`, `surface`, `cost`, `remote`, `demo`, `soak`, `gauntlet`, `wal-fence`), `browser`, `bun`, `smoke`, `stress`, `mobile <ios|android>`, `expo` (the Expo demo's node tests over the built addon), or `rust` (below); no lane runs the default ones. `--built` runs the browser lane over `dist` as it is (a CI job's downloaded artifact), and `--require-deployment` fails before running when no deployment URL is configured, so a missing CI secret never passes as skipped hosted tests. `--soak <seed>` runs the remote lane as the model machine's long pass (`tests/remote/model.ts`) at that Hegel seed: `--cases` cases (15) of up to `--steps` steps (40), so a failing case shrinks, with `--latency`, `--devices` and `--pages` (the weight of `page` and `more`) fixed when given and drawn otherwise, and it prints the steps drawn per kind; the default pass is unchanged. A lane fails when its JSON report (kept at `target/tool/vitest/<project>.json`) is missing or shows a failure, a skip, or no test at all; its counts come from that report, never from a hand-kept number. A test run holds the checkout's built package shared (`target/tool/dist.lock`) and `tool generate`, `tool build` and `vp pack` hold it exclusively, so a rebuild waits for running lanes and never swaps `dist/` under one
+`uv run tool test <lane>`: a vitest project (`unit`, `demo-unit`, `storage`, `runtime`, `server`, `surface`, `cost`, `remote`, `demo`, `soak`, `gauntlet`, `wal-fence`), `browser`, `bun`, `smoke`, `stress`, `mobile <ios|android>`, `expo` (the Expo demo's node tests over the built addon), or `rust` (below); no lane runs the default ones. `--built` runs the browser lane over `dist` as it is (a CI job's downloaded artifact), and `--require-deployment` fails before running when no deployment URL is configured, so a missing CI secret never passes as skipped hosted tests. A lane fails when its JSON report (kept at `target/tool/vitest/<project>.json`) is missing or shows a failure, a skip, or no test at all; its counts come from that report, never from a hand-kept number. A test run holds the checkout's built package shared (`target/tool/dist.lock`) and `tool generate`, `tool build` and `vp pack` hold it exclusively, so a rebuild waits for running lanes and never swaps `dist/` under one
 
 ### Rust tests
 
@@ -186,9 +186,9 @@ Tool: insta
 
 ### Engine parity and merge laws (Hegel)
 
-Tool: `tool laws`; `tool laws --long`
+Tool: `tool laws`
 
-histories are drawn as step lists, authored once in Rust by `merge::testkit::History` (`testkitMergeAuthor` from TypeScript), and read by both engines, which must agree on value, verdicts and refusal codes. Every scaling gate in both languages runs beside them (see Cost gates). The lane pass is derandomized; `--long` runs parallel workers on distinct seeds (`HEGEL_SOAK`, `HEGEL_SEED`, `HEGEL_CASES`, `HEGEL_DB`), each with a Rust and a TypeScript worker for the laws and another pair for the scaling gates at `--scaling-cases` (50). A divergence is an engine bug, reported with its shrunk history; no fixture is added for it, and a scaling gate a soak breaks is a quadratic, fixed red-first
+histories are drawn as step lists, authored once in Rust by `merge::testkit::History` (`testkitMergeAuthor` from TypeScript), and read by both engines, which must agree on value, verdicts and refusal codes. Every scaling gate in both languages runs beside them (see Cost gates). Every pass is derandomized (`HEGEL_CASES` overrides a law's case count). A divergence is an engine bug, reported with its shrunk history; no fixture is added for it, and a scaling gate a draw breaks is a quadratic, fixed red-first
 
 ### Fuzzing (codec and admission)
 

@@ -6,10 +6,6 @@
 //! accepted once applied, and rejected with its bytes otherwise. An applied write leaves its row
 //! as the deployment's run left it, other writers' fields included, unless a later write of the
 //! device still stands on it: no optimistic write outlives its settlement.
-//!
-//! The lane pass is derandomized; `HEGEL_SOAK` draws from `HEGEL_SEED` with `HEGEL_CASES` cases.
-
-use std::env;
 
 use hegel::generators as gs;
 use remote::RemoteMutationOutcome;
@@ -415,29 +411,14 @@ fn envelope(
 }
 
 fn settings() -> hegel::Settings {
-    let setting = |name: &str, default: u64| {
-        env::var(name)
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(default)
-    };
-    let settings = hegel::Settings::new().suppress_health_check([
-        hegel::HealthCheck::FilterTooMuch,
-        hegel::HealthCheck::TooSlow,
-        hegel::HealthCheck::TestCasesTooLarge,
-    ]);
-    if env::var_os("HEGEL_SOAK").is_some() {
-        settings
-            .test_cases(setting("HEGEL_CASES", 10_000))
-            .seed(
-                env::var("HEGEL_SEED")
-                    .ok()
-                    .and_then(|seed| seed.parse().ok()),
-            )
-            .derandomize(false)
-    } else {
-        settings.test_cases(200).derandomize(true)
-    }
+    hegel::Settings::new()
+        .suppress_health_check([
+            hegel::HealthCheck::FilterTooMuch,
+            hegel::HealthCheck::TooSlow,
+            hegel::HealthCheck::TestCasesTooLarge,
+        ])
+        .test_cases(200)
+        .derandomize(true)
 }
 
 #[test]

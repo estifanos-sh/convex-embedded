@@ -44,14 +44,13 @@ def test_the_lane_pass_runs_every_law_and_every_scaling_law_in_both_languages(
 ) -> None:
     laws, shell = _laws(tmp_path)
     laws.lane()
-    assert [argv for argv, _ in shell.calls] == [argv for _, argv, _, _ in laws.properties()]
+    assert shell.calls == list(laws.properties())
     assert [cwd for _, cwd in shell.calls] == [
         tmp_path,
         tmp_path / "packages/embedded",
         tmp_path,
         tmp_path / "packages/embedded",
     ]
-    assert [scales for *_, scales in laws.properties()] == [False, False, True, True]
 
 
 def test_the_scaling_filters_select_tests_named_as_every_scaling_law_is(tmp_path: Path) -> None:

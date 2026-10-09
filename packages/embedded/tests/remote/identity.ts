@@ -25,7 +25,7 @@ const remoteUrl = fixtureRemoteUrl();
 // Each case drives a device over a hosted deployment, so the lane pass draws few of them.
 const settings = {
   testCases: Number(process.env["HEGEL_CASES"] ?? 4),
-  derandomize: process.env["HEGEL_SOAK"] === undefined,
+  derandomize: true,
   database: hegel.Database.disabled,
   suppressHealthCheck: Object.values(hegel.HealthCheck),
 };
