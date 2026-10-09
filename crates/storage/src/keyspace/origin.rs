@@ -291,26 +291,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// How many records of `kind` the log holds, in every generation.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn origin_count(&mut self, kind: i64) -> Result<usize, StorageError> {
-        let table = self.table(Table::Origin);
-        let mut count = 0;
-        self.range(
-            &table,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                fields.int()?;
-                fields.text()?;
-                count += usize::from(fields.int()? == kind);
-                Ok(true)
-            },
-        )?;
-        Ok(count)
-    }
-
     pub(crate) fn origin_payload_write(&mut self, hash: &[u8], bytes: &[u8]) {
         let key = self.table(Table::OriginPayload).bytes(hash).into_bytes();
         self.write(key, bytes.to_vec());

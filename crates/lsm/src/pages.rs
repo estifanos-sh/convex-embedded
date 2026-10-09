@@ -48,11 +48,6 @@ impl<T> Pages<T> {
     pub(crate) fn get(&self, at: usize) -> Option<&T> {
         self.pages.get(at / Self::PER)?.get(at % Self::PER)
     }
-
-    #[cfg(feature = "testkit")]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
-        self.pages.iter().flatten()
-    }
 }
 
 impl<T> Index<usize> for Pages<T> {

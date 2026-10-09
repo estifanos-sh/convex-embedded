@@ -86,53 +86,6 @@ impl Field<'_> {
     }
 }
 
-#[cfg(feature = "testkit")]
-impl Author<'_> {
-    /// Drafts the group `plan` authors on the field without committing it.
-    pub fn execute(
-        &self,
-        request: crate::field::MergeFieldAuthorRequest,
-        mut plan: crate::field::MergeAuthorPlan,
-    ) -> Result<crate::field::MergeAuthorExecution, StorageError> {
-        let receipt = plan.result.take();
-        self.store.read(|txn| {
-            let field = txn.store().merge_author_field(request)?;
-            let (result, group_id, update) = txn.atomic(|| {
-                // Nothing is authored into a row this store deleted, and no writer counter is
-                // reserved for the attempt.
-                if txn.merge_row_deleted(&field.at())? {
-                    return Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive));
-                }
-                let scope = txn.merge_lineage_ensure(&field.at())?;
-                let reservation = txn.merge_writer_reserve_field(&field.at(), field.kind)?;
-                let kind = field.kind;
-                let held = txn.merge_manifest_read(&field.at())?;
-                let inner = txn.merge_field_author_open_reserved(&field, &reservation)?;
-                let mut draft = crate::field::MergeFieldDraft::new(scope, inner);
-                let result = crate::field::receipt(&draft.execute_plan(plan)?, receipt)?;
-                let (scope, inner) = draft.into_parts();
-                let authored = inner.author.finish().map_err(StorageError::from)?;
-                if let Some(manifest) = &held {
-                    txn.merge_field_current_read(manifest, |doc| {
-                        doc.authorable_frame(kind, authored.frame())
-                    })?;
-                }
-                txn.merge_member_check(&field.at(), authored.frame())?;
-                Ok((
-                    result,
-                    crate::field::group_token(scope, &authored.group_id)?,
-                    authored.frame().to_vec(),
-                ))
-            })?;
-            Ok(crate::field::MergeAuthorExecution {
-                group_id,
-                result,
-                update,
-            })
-        })
-    }
-}
-
 /// Who authors a mutation's next group on one field, and the scope its identities name.
 pub struct MergeWriter {
     pub group: Vec<u8>,

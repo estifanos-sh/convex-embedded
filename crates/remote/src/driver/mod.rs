@@ -20,29 +20,6 @@ use crate::{
     ChangedRow, RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 
-#[cfg(feature = "testkit")]
-pub mod backlog;
-#[cfg(feature = "testkit")]
-pub mod dispatch;
-#[cfg(feature = "testkit")]
-pub mod downloads;
-#[cfg(feature = "testkit")]
-pub mod exit;
-#[cfg(feature = "testkit")]
-pub mod history;
-#[cfg(feature = "testkit")]
-pub mod rows;
-#[cfg(feature = "testkit")]
-pub mod scope;
-#[cfg(feature = "testkit")]
-pub mod session;
-#[cfg(feature = "testkit")]
-pub mod subscription;
-#[cfg(feature = "testkit")]
-pub mod uploads;
-#[cfg(feature = "testkit")]
-pub mod verdict;
-seam! {
 mod backlog;
 mod dispatch;
 mod downloads;
@@ -54,9 +31,6 @@ pub(crate) mod session;
 mod subscription;
 mod uploads;
 mod verdict;
-}
-#[cfg(feature = "testkit")]
-pub mod testkit;
 
 use dispatch::PushLane;
 use downloads::Downloads;
@@ -154,7 +128,6 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
     )
 }
 
-seam! {
 pub(crate) enum RemoteCommand {
     /// Only a native host's pull sends this: a browser host drives the actor frame by frame with
     /// `PullReady` and never awaits a convergence pull.
@@ -177,9 +150,7 @@ pub(crate) enum RemoteCommand {
         response: oneshot::Sender<RemoteResult<()>>,
     },
 }
-}
 
-seam! {
 /// Host end of a resident actor.
 ///
 /// Every operation is a command the running driver serializes against its own socket work, so a
@@ -188,7 +159,6 @@ seam! {
 pub struct RemoteHandle {
     commands: Sender<RemoteCommand>,
     exit: RemoteEnd,
-}
 }
 
 impl RemoteHandle {
@@ -262,7 +232,6 @@ impl RemoteHandle {
     }
 }
 
-seam! {
 /// Whether a drive loop may start the next queued remote write once the active one completes.
 ///
 /// Scoped lexically rather than remembered on the driver: the restore cannot be skipped, and
@@ -276,7 +245,6 @@ pub enum WriteAdmission {
     /// queued remote-write backlog drains first and the replay starves behind it.
     ActiveOnly,
 }
-}
 
 enum ActorEvent {
     Command(Option<RemoteCommand>),
@@ -284,7 +252,10 @@ enum ActorEvent {
     Transport(RemoteResult<TransportEvent>),
 }
 
-seam! {
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent lifecycle flags of one actor"
+)]
 pub struct RemoteDriver {
     /// The command stream [`Self::run`] consumes; [`Self::handle`] feeds it.
     commands: Receiver<RemoteCommand>,
@@ -318,7 +289,6 @@ pub struct RemoteDriver {
     /// Set once this store instance could not report a commit's outcome. Its reads may reflect a
     /// commit that never reached disk, so nothing derived from them, progress included, is sent.
     indeterminate: bool,
-}
 }
 
 impl RemoteDriver {
@@ -837,12 +807,6 @@ impl RemoteDriver {
         self.handle.clone()
     }
 
-    /// A native test standing in for a wasm actor, whose panics trap instead of unwinding.
-    #[cfg(feature = "testkit")]
-    pub fn trapping(&mut self) {
-        self.exit.trapping();
-    }
-
     #[must_use]
     pub fn end(&self) -> RemoteEnd {
         self.handle.exit.clone()
@@ -856,7 +820,7 @@ impl RemoteDriver {
     where
         F: Fn(RemoteTick),
     {
-        #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+        #[cfg(target_arch = "wasm32")]
         if self.exit.traps() {
             self.exit.watch_panics();
         }
@@ -1007,8 +971,6 @@ impl RemoteDriver {
         &mut self,
         applied: Result<storage::RemotePageWriteResult, storage::StorageError>,
     ) -> RemoteResult<RemoteTick> {
-        #[cfg(feature = "testkit")]
-        self.session.trace("remote_write");
         let subscription = self
             .subscriptions
             .writes

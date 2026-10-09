@@ -1,7 +1,5 @@
 //! The Convex sync session: connecting, authenticating, receiving, and one-shot queries and mutations.
 
-#[cfg(feature = "testkit")]
-use std::sync::{Arc, Mutex};
 use std::{collections::HashMap, time::Duration};
 
 use futures_channel::oneshot;
@@ -31,7 +29,7 @@ pub struct AcceptedIdentity {
     pub contract_id: String,
 }
 
-pub fn parse_identity_response(
+pub(crate) fn parse_identity_response(
     answer: &Value,
     expected_contract_ids: &[&str],
 ) -> RemoteResult<AcceptedIdentity> {
@@ -76,14 +74,14 @@ pub fn parse_identity_response(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lifecycle {
+pub(crate) enum Lifecycle {
     Open,
     Closing,
 }
 
 /// The hosted session: the sync client, the socket it speaks over, and the local store its
 /// traffic settles into.
-pub struct Session {
+pub(crate) struct Session {
     pub base: SyncClient,
     pub transport: Box<dyn RemoteTransport + Send>,
     pub store: Box<dyn RemoteStore + Send>,
@@ -113,13 +111,11 @@ pub struct Session {
     /// Work an earlier turn completed but had no tick to report it on, held until the next tick
     /// leaves the driver. See [`Session::carry_tick`].
     pub carried_tick: RemoteTick,
-    #[cfg(feature = "testkit")]
-    pub actor_trace: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl Session {
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         config: RemoteConfig,
         store: Box<dyn RemoteStore + Send>,
         transport: Box<dyn RemoteTransport + Send>,
@@ -141,25 +137,15 @@ impl Session {
             results_ts: None,
             mutation_ts: HashMap::new(),
             carried_tick: RemoteTick::default(),
-            #[cfg(feature = "testkit")]
-            actor_trace: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    #[cfg(feature = "testkit")]
-    pub fn trace(&self, step: &'static str) {
-        self.actor_trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(step);
-    }
-
-    pub fn replica(&self) -> RemoteResult<ReplicaId> {
+    pub(crate) fn replica(&self) -> RemoteResult<ReplicaId> {
         ReplicaId::decode(self.store.read(|store| Ok(store.replica().id()?))?)
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
-    pub fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
+    pub(crate) fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
         tick.store_jobs += self.store.jobs().count.saturating_sub(before);
     }
 
@@ -170,11 +156,11 @@ impl Session {
     /// settlement is durable before either of them returns, and its tick is the only carrier for
     /// the mutation settlements, changed tables, retained revisions, and counters it produced.
     /// Dropping it loses them permanently: nothing re-derives a settlement that already committed.
-    pub fn carry_tick(&mut self, tick: RemoteTick) {
+    pub(crate) fn carry_tick(&mut self, tick: RemoteTick) {
         self.carried_tick.merge(tick);
     }
 
-    pub fn ensure_before(&self, deadline: u64, operation: &'static str) -> RemoteResult<()> {
+    pub(crate) fn ensure_before(&self, deadline: u64, operation: &'static str) -> RemoteResult<()> {
         if self.clock.monotonic_ms() >= deadline {
             Err(RemoteError::Timeout(operation))
         } else {
@@ -183,18 +169,18 @@ impl Session {
     }
 
     #[must_use]
-    pub fn deadline_after(&self, duration: Duration) -> u64 {
+    pub(crate) fn deadline_after(&self, duration: Duration) -> u64 {
         let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         self.clock.monotonic_ms().saturating_add(millis)
     }
 
     #[must_use]
-    pub fn operation_deadline(&self) -> u64 {
+    pub(crate) fn operation_deadline(&self) -> u64 {
         self.deadline_after(self.config.timing.operation_timeout)
     }
 
     /// One query round trip, boxed so each lane that reads one shares one compiled body.
-    pub fn query<'a>(
+    pub(crate) fn query<'a>(
         &'a mut self,
         pushes: &'a mut PushLane,
         path: RemoteFunction,
@@ -241,7 +227,10 @@ impl Session {
         }
     }
 
-    pub async fn identity(&mut self, pushes: &mut PushLane) -> RemoteResult<AcceptedIdentity> {
+    pub(crate) async fn identity(
+        &mut self,
+        pushes: &mut PushLane,
+    ) -> RemoteResult<AcceptedIdentity> {
         self.refresh_auth().await?;
         let (result, _) = self
             .query(
@@ -266,7 +255,7 @@ impl Session {
     }
 
     /// One mutation round trip, boxed so each lane that sends one shares one compiled body.
-    pub fn mutation<'a>(
+    pub(crate) fn mutation<'a>(
         &'a mut self,
         pushes: &'a mut PushLane,
         path: RemoteFunction,
@@ -280,7 +269,7 @@ impl Session {
 
     /// One mutation round trip with the commit timestamp its response named, in milliseconds:
     /// the snapshot a mutation that reads answered from.
-    pub fn mutation_at<'a>(
+    pub(crate) fn mutation_at<'a>(
         &'a mut self,
         pushes: &'a mut PushLane,
         path: RemoteFunction,
@@ -340,7 +329,7 @@ impl Session {
         }
     }
 
-    pub async fn ensure_connected(&mut self) -> RemoteResult<usize> {
+    pub(crate) async fn ensure_connected(&mut self) -> RemoteResult<usize> {
         if !self.auth_configured && self.lifecycle == Lifecycle::Open {
             self.refresh_auth().await?;
         }
@@ -415,7 +404,7 @@ impl Session {
         Ok(())
     }
 
-    pub async fn flush_outbound(&mut self) -> RemoteResult<usize> {
+    pub(crate) async fn flush_outbound(&mut self) -> RemoteResult<usize> {
         let mut sent = 0;
         while let Some(message) = self.base.pop_next_message() {
             if let Err(e) = self.transport.send(message).await {
@@ -427,7 +416,7 @@ impl Session {
         Ok(sent)
     }
 
-    pub async fn receive_once_before(
+    pub(crate) async fn receive_once_before(
         &mut self,
         pushes: &mut PushLane,
         deadline: u64,
@@ -455,7 +444,7 @@ impl Session {
     }
 
     /// One bounded receive, with whatever push verdict it delivered settled before it returns.
-    pub async fn receive_once(
+    pub(crate) async fn receive_once(
         &mut self,
         pushes: &mut PushLane,
         timeout: Duration,
@@ -467,7 +456,7 @@ impl Session {
         Ok(tick)
     }
 
-    pub async fn receive_event(
+    pub(crate) async fn receive_event(
         &mut self,
         event: RemoteResult<TransportEvent>,
     ) -> RemoteResult<RemoteTick> {
@@ -496,17 +485,8 @@ impl Session {
                     }
                     _ => {}
                 }
-                #[cfg(feature = "testkit")]
-                let trace_step = match &message {
-                    ServerMessage::MutationResponse { .. } => "mutation_response",
-                    ServerMessage::Transition { .. } => "transition",
-                    _ => "ingress",
-                };
                 match self.base.receive_message(message) {
-                    Ok(()) => {
-                        #[cfg(feature = "testkit")]
-                        self.trace(trace_step);
-                    }
+                    Ok(()) => {}
                     Err(reason) => self.reconnect_into(&mut tick, reason).await?,
                 }
             }
@@ -527,7 +507,7 @@ impl Session {
         Ok(())
     }
 
-    pub async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {
+    pub(crate) async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {
         self.connected = false;
         self.last_close_reason = reason;
         self.reconnect_at = self
@@ -543,7 +523,7 @@ impl Session {
 
     /// Pump the socket until the subscription holds a result, which ends the subscription; what
     /// arrived meanwhile rides on the returned tick, or is carried when the wait fails.
-    pub async fn wait_for_query_result(
+    pub(crate) async fn wait_for_query_result(
         &mut self,
         pushes: &mut PushLane,
         subscriber_id: SubscriberId,
@@ -564,7 +544,7 @@ impl Session {
         }
     }
 
-    pub async fn wait_once_for_query(
+    pub(crate) async fn wait_once_for_query(
         &mut self,
         pushes: &mut PushLane,
         deadline: u64,
@@ -575,7 +555,7 @@ impl Session {
 }
 
 #[must_use]
-pub fn function_result_error(function_name: &str, result: &FunctionResult) -> RemoteError {
+pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult) -> RemoteError {
     match result {
         FunctionResult::Value(_) => RemoteError::Protocol(format!(
             "{function_name} failed: expected Convex application error but received value"

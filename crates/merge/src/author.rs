@@ -19,26 +19,6 @@ use crate::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, Sc
 /// The scalars one retract or mark may cover: the same bound as one insert may write.
 const MAX_REFERENCED_SCALARS: usize = 65_536;
 
-#[cfg(feature = "testkit")]
-thread_local! {
-    static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Order entries an author has examined on this thread: the work the scale gate bounds.
-#[cfg(feature = "testkit")]
-pub fn visited() -> usize {
-    VISITED.with(std::cell::Cell::get)
-}
-
-#[cfg_attr(
-    not(feature = "testkit"),
-    expect(unused_variables, reason = "counted only under testkit")
-)]
-pub(crate) fn visit(entries: usize) {
-    #[cfg(feature = "testkit")]
-    VISITED.with(|visited| visited.set(visited.get() + entries));
-}
-
 pub type RawPosition = [u8; 26];
 pub type RawScalar = [u8; 28];
 /// A container's operation bytes; `None` is the root.
@@ -1036,7 +1016,6 @@ fn node_from_raw(raw: &RawPosition) -> Result<NodeId, EncodeError> {
         .map_err(|_| EncodeError::InvalidReference)
 }
 
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 #[must_use]
 fn scalar_bytes(scalar: &ScalarId) -> [u8; 28] {
     *EncodedScalarId::from_scalar_id(scalar).as_bytes()

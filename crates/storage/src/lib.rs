@@ -28,9 +28,6 @@ pub use field::{
 };
 pub use merge::protocol::ContainerKind;
 pub use merge::Refusal;
-#[cfg(feature = "testkit")]
-#[doc(hidden)]
-pub use store::testkit;
 pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, MergeWriter, StoreJob};
 pub use types::push;
 pub use types::{

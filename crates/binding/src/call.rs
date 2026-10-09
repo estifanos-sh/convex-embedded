@@ -2,11 +2,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-use hegel::generators as gs;
-
-#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-use crate::testkit::count;
 use crate::{Failure, HostPort, Mode, Reader, Refusal, Reply, Value, Writer};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,15 +24,6 @@ impl FieldRef {
             row_id: input.str()?,
             field: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            row_id: tc.draw(gs::text().max_size(12)),
-            field: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -102,27 +88,6 @@ impl Scalar {
             _ => Self::CommitTs,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(6)) {
-            0 => Self::Null,
-            1 => Self::Undefined,
-            2 => Self::Text {
-                value: tc.draw(gs::text().max_size(12)),
-            },
-            3 => Self::Real {
-                value: tc.draw(gs::floats::<f64>()),
-            },
-            4 => Self::Int {
-                value: tc.draw(gs::integers::<i64>()),
-            },
-            5 => Self::Bool {
-                value: tc.draw(gs::booleans()),
-            },
-            _ => Self::CommitTs,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,14 +107,6 @@ impl Column {
             name: input.str()?,
             value: Scalar::decode(input)?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            name: tc.draw(gs::text().max_size(12)),
-            value: Scalar::draw(tc),
-        }
     }
 }
 
@@ -205,21 +162,6 @@ impl Bound {
             },
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(1)) {
-            0 => Self::Eq {
-                value: Scalar::draw(tc),
-            },
-            _ => Self::Range {
-                lower: tc.draw(gs::booleans()).then(|| Scalar::draw(tc)),
-                lower_inclusive: tc.draw(gs::booleans()),
-                upper: tc.draw(gs::booleans()).then(|| Scalar::draw(tc)),
-                upper_inclusive: tc.draw(gs::booleans()),
-            },
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,14 +191,6 @@ impl Order {
         match self {
             Self::Asc => "asc",
             Self::Desc => "desc",
-        }
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(1)) {
-            0 => Self::Asc,
-            _ => Self::Desc,
         }
     }
 }
@@ -316,34 +250,6 @@ impl ReadSpec {
             merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            index: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            bounds: tc
-                .draw(gs::booleans())
-                .then(|| (0..tc.draw(count())).map(|_| Bound::draw(tc)).collect()),
-            order: Order::draw(tc),
-            page_size: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<u32>())),
-            cursor: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            resume_after_key: tc
-                .draw(gs::booleans())
-                .then(|| (0..tc.draw(count())).map(|_| Scalar::draw(tc)).collect()),
-            merge: tc.draw(gs::booleans()).then(|| {
-                (0..tc.draw(count()))
-                    .map(|_| tc.draw(gs::text().max_size(12)))
-                    .collect()
-            }),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -372,19 +278,6 @@ impl CountSpec {
             index: input.option(&mut |input| input.str())?,
             bounds: input.option(&mut |input| input.list(&mut |input| Bound::decode(input)))?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            index: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            bounds: tc
-                .draw(gs::booleans())
-                .then(|| (0..tc.draw(count())).map(|_| Bound::draw(tc)).collect()),
-        }
     }
 }
 
@@ -415,17 +308,6 @@ impl SearchSpec {
             overlay: Value::read(input)?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            index: tc.draw(gs::text().max_size(12)),
-            query: tc.draw(gs::text().max_size(12)),
-            limit: tc.draw(gs::integers::<u32>()),
-            overlay: Value::draw(tc, 2),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -445,14 +327,6 @@ impl RowRef {
             table: input.str()?,
             id: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            id: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -487,18 +361,6 @@ impl DocWrite {
             creation_time: input.f64()?,
             pending_commit_ts: input.bool()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            id: tc.draw(gs::text().max_size(12)),
-            data: Value::draw(tc, 2),
-            cols: (0..tc.draw(count())).map(|_| Column::draw(tc)).collect(),
-            creation_time: tc.draw(gs::floats::<f64>()),
-            pending_commit_ts: tc.draw(gs::booleans()),
-        }
     }
 }
 
@@ -539,16 +401,6 @@ impl MergeFieldKind {
             Self::Set => "set",
         }
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(3)) {
-            0 => Self::Text,
-            1 => Self::Count,
-            2 => Self::Doc,
-            _ => Self::Set,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -581,18 +433,6 @@ impl MergeOp {
             group: input.bytes()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            id: tc.draw(gs::text().max_size(12)),
-            field: tc.draw(gs::text().max_size(12)),
-            seed: Value::draw(tc, 2),
-            plan: tc.draw(gs::binary().max_size(12)),
-            group: tc.draw(gs::binary().max_size(12)),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -618,16 +458,6 @@ impl MergeSeed {
             field: input.str()?,
             plan: input.bytes()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            id: tc.draw(gs::text().max_size(12)),
-            field: tc.draw(gs::text().max_size(12)),
-            plan: tc.draw(gs::binary().max_size(12)),
-        }
     }
 }
 
@@ -664,15 +494,6 @@ impl IdState {
             Self::Deleted => "deleted",
         }
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(2)) {
-            0 => Self::Local,
-            1 => Self::Mapped,
-            _ => Self::Deleted,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -707,20 +528,6 @@ impl IdMapping {
             updated_time: input.i64()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            local_id: tc.draw(gs::text().max_size(12)),
-            convex_id: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            state: IdState::draw(tc),
-            created_time: tc.draw(gs::integers::<i64>()),
-            updated_time: tc.draw(gs::integers::<i64>()),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -750,14 +557,6 @@ impl FunctionKind {
         match self {
             Self::Mutation => "mutation",
             Self::Action => "action",
-        }
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(1)) {
-            0 => Self::Mutation,
-            _ => Self::Action,
         }
     }
 }
@@ -803,17 +602,6 @@ impl ScheduledState {
             Self::Failed => "failed",
         }
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(4)) {
-            0 => Self::Pending,
-            1 => Self::Running,
-            2 => Self::Complete,
-            3 => Self::Canceled,
-            _ => Self::Failed,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -851,20 +639,6 @@ impl ScheduledJob {
             created_time: input.i64()?,
             updated_time: input.i64()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            job_id: tc.draw(gs::text().max_size(12)),
-            kind: FunctionKind::draw(tc),
-            name: tc.draw(gs::text().max_size(12)),
-            args: Value::draw(tc, 2),
-            due_time: tc.draw(gs::integers::<i64>()),
-            state: ScheduledState::draw(tc),
-            created_time: tc.draw(gs::integers::<i64>()),
-            updated_time: tc.draw(gs::integers::<i64>()),
-        }
     }
 }
 
@@ -930,26 +704,6 @@ impl WriteBatch {
             cancels: input.list(&mut |input| JobCompletion::decode(input))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            doc_writes: (0..tc.draw(count())).map(|_| DocWrite::draw(tc)).collect(),
-            deletes: (0..tc.draw(count())).map(|_| RowRef::draw(tc)).collect(),
-            merge_ops: (0..tc.draw(count())).map(|_| MergeOp::draw(tc)).collect(),
-            merge_seeds: (0..tc.draw(count())).map(|_| MergeSeed::draw(tc)).collect(),
-            fresh_ids: (0..tc.draw(count())).map(|_| RowRef::draw(tc)).collect(),
-            data_only_ids: (0..tc.draw(count())).map(|_| RowRef::draw(tc)).collect(),
-            id_mappings: (0..tc.draw(count())).map(|_| IdMapping::draw(tc)).collect(),
-            schedules: (0..tc.draw(count()))
-                .map(|_| ScheduledJob::draw(tc))
-                .collect(),
-            completes: tc.draw(gs::booleans()).then(|| JobCompletion::draw(tc)),
-            cancels: (0..tc.draw(count()))
-                .map(|_| JobCompletion::draw(tc))
-                .collect(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -969,14 +723,6 @@ impl JobCompletion {
             job_id: input.str()?,
             now_ms: input.i64()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            job_id: tc.draw(gs::text().max_size(12)),
-            now_ms: tc.draw(gs::integers::<i64>()),
-        }
     }
 }
 
@@ -1011,15 +757,6 @@ impl Source {
             Self::Local => "local",
             Self::Remote => "remote",
             Self::Device => "device",
-        }
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(2)) {
-            0 => Self::Local,
-            1 => Self::Remote,
-            _ => Self::Device,
         }
     }
 }
@@ -1087,32 +824,6 @@ impl CommitOptions {
             push_after_images_commit_ts: input.bool()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            commit_ts: tc.draw(gs::booleans()),
-            include_changes: tc.draw(gs::booleans()),
-            source: tc.draw(gs::booleans()).then(|| Source::draw(tc)),
-            mutation_id: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            mutation_name: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            mutation_args: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-            mutation_result: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-            mutation_is_fresh: tc.draw(gs::booleans()),
-            mutation_result_commit_ts: tc.draw(gs::booleans()),
-            push_envelope: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::binary().max_size(12))),
-            push_envelope_now_ms: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<i64>())),
-            push_after_images_commit_ts: tc.draw(gs::booleans()),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1144,14 +855,6 @@ impl ChangeOp {
             Self::Delete => "delete",
         }
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(1)) {
-            0 => Self::Write,
-            _ => Self::Delete,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1179,16 +882,6 @@ impl RowChange {
             id: input.str()?,
             row: input.option(&mut |input| Value::read(input))?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            op: ChangeOp::draw(tc),
-            table: tc.draw(gs::text().max_size(12)),
-            id: tc.draw(gs::text().max_size(12)),
-            row: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-        }
     }
 }
 
@@ -1225,21 +918,6 @@ impl CommitResult {
             commit_ts: input.option(&mut |input| input.i64())?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            changed_tables: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-            changes: (0..tc.draw(count())).map(|_| RowChange::draw(tc)).collect(),
-            commit_seq: tc.draw(gs::integers::<i64>()),
-            maintenance: tc.draw(gs::integers::<u32>()),
-            commit_ts: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<i64>())),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1272,27 +950,6 @@ impl Page {
             versions: input.map(&mut |input| input.i64())?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            shape: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-            rows: tc.draw(gs::binary().max_size(12)),
-            cursor: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            versions: (0..tc.draw(count()))
-                .map(|_| {
-                    (
-                        tc.draw(gs::text().max_size(12)),
-                        tc.draw(gs::integers::<i64>()),
-                    )
-                })
-                .collect(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1314,16 +971,6 @@ impl Row {
             shape: input.list(&mut |input| input.str())?,
             row: input.bytes()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            shape: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-            row: tc.draw(gs::binary().max_size(12)),
-        }
     }
 }
 
@@ -1357,21 +1004,6 @@ impl SearchPage {
             more: input.bool()?,
             capped: input.bool()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            page: Page::draw(tc),
-            ids: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-            scores: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::floats::<f64>()))
-                .collect(),
-            more: tc.draw(gs::booleans()),
-            capped: tc.draw(gs::booleans()),
-        }
     }
 }
 
@@ -1432,28 +1064,6 @@ impl DocReadRequest {
             },
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(2)) {
-            0 => Self::Doc {
-                table: tc.draw(gs::text().max_size(12)),
-                id: tc.draw(gs::text().max_size(12)),
-                merge: tc.draw(gs::booleans()).then(|| {
-                    (0..tc.draw(count()))
-                        .map(|_| tc.draw(gs::text().max_size(12)))
-                        .collect()
-                }),
-            },
-            1 => Self::Page {
-                spec: ReadSpec::draw(tc),
-            },
-            _ => Self::Version {
-                table: tc.draw(gs::text().max_size(12)),
-                id: tc.draw(gs::text().max_size(12)),
-            },
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1506,26 +1116,6 @@ impl DocReadAnswer {
             },
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(3)) {
-            0 => Self::Doc {
-                doc: tc.draw(gs::booleans()).then(|| Row::draw(tc)),
-            },
-            1 => Self::Page {
-                page: Page::draw(tc),
-            },
-            2 => Self::Version {
-                version: tc
-                    .draw(gs::booleans())
-                    .then(|| tc.draw(gs::integers::<i64>())),
-            },
-            _ => Self::Error {
-                error: tc.draw(gs::text().max_size(12)),
-            },
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1547,16 +1137,6 @@ impl ColumnDef {
             name: input.str()?,
             field: input.option(&mut |input| input.str())?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            name: tc.draw(gs::text().max_size(12)),
-            field: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-        }
     }
 }
 
@@ -1587,21 +1167,6 @@ impl IndexDef {
             columns: input.option(&mut |input| input.list(&mut |input| input.str()))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            name: tc.draw(gs::text().max_size(12)),
-            fields: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-            columns: tc.draw(gs::booleans()).then(|| {
-                (0..tc.draw(count()))
-                    .map(|_| tc.draw(gs::text().max_size(12)))
-                    .collect()
-            }),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1631,14 +1196,6 @@ impl Placement {
         match self {
             Self::Replicated => "replicated",
             Self::Device => "device",
-        }
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(1)) {
-            0 => Self::Replicated,
-            _ => Self::Device,
         }
     }
 }
@@ -1738,32 +1295,6 @@ impl MergeFieldDef {
             },
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(3)) {
-            0 => Self::Text {
-                field: tc.draw(gs::text().max_size(12)),
-                optional: tc.draw(gs::booleans()),
-                shape: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-            },
-            1 => Self::Count {
-                field: tc.draw(gs::text().max_size(12)),
-                optional: tc.draw(gs::booleans()),
-            },
-            2 => Self::Doc {
-                field: tc.draw(gs::text().max_size(12)),
-                optional: tc.draw(gs::booleans()),
-                projection: Value::draw(tc, 2),
-                shape: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-            },
-            _ => Self::Set {
-                field: tc.draw(gs::text().max_size(12)),
-                optional: tc.draw(gs::booleans()),
-                member: Value::draw(tc, 2),
-            },
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1814,27 +1345,6 @@ impl TableDef {
             search_indexes: input.option(&mut |input| input.list(&mut |input| input.str()))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            name: tc.draw(gs::text().max_size(12)),
-            placement: Placement::draw(tc),
-            columns: (0..tc.draw(count())).map(|_| ColumnDef::draw(tc)).collect(),
-            merge_fields: tc.draw(gs::booleans()).then(|| {
-                (0..tc.draw(count()))
-                    .map(|_| MergeFieldDef::draw(tc))
-                    .collect()
-            }),
-            document: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-            indexes: (0..tc.draw(count())).map(|_| IndexDef::draw(tc)).collect(),
-            search_indexes: tc.draw(gs::booleans()).then(|| {
-                (0..tc.draw(count()))
-                    .map(|_| tc.draw(gs::text().max_size(12)))
-                    .collect()
-            }),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1857,14 +1367,6 @@ impl Schema {
             tables: input.list(&mut |input| TableDef::decode(input))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            hash: tc.draw(gs::text().max_size(12)),
-            tables: (0..tc.draw(count())).map(|_| TableDef::draw(tc)).collect(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1886,14 +1388,6 @@ impl IdentityState {
             identity_key: input.str()?,
             identity: input.option(&mut |input| Value::read(input))?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            identity_key: tc.draw(gs::text().max_size(12)),
-            identity: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-        }
     }
 }
 
@@ -1919,15 +1413,6 @@ impl RemoteIdentity {
             identity_key: input.str()?,
             contract_id: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            identity: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-            identity_key: tc.draw(gs::text().max_size(12)),
-            contract_id: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -1965,22 +1450,6 @@ impl MigrationCandidate {
             resumed: input.bool()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            active_generation: tc.draw(gs::integers::<i64>()),
-            candidate_generation: tc.draw(gs::integers::<i64>()),
-            cleanup_generation: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<i64>())),
-            deleted_generations: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::integers::<i64>()))
-                .collect(),
-            required: tc.draw(gs::booleans()),
-            resumed: tc.draw(gs::booleans()),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2000,14 +1469,6 @@ impl MigrationStep {
             done: input.bool()?,
             records: input.i64()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            done: tc.draw(gs::booleans()),
-            records: tc.draw(gs::integers::<i64>()),
-        }
     }
 }
 
@@ -2044,19 +1505,6 @@ impl DispositionWrite {
             discard: input.bool()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            generation: tc.draw(gs::integers::<i64>()),
-            identity_key: tc.draw(gs::text().max_size(12)),
-            kind: tc.draw(gs::integers::<i64>()),
-            record_key: tc.draw(gs::binary().max_size(12)),
-            migration_id: tc.draw(gs::text().max_size(12)),
-            reason: tc.draw(gs::text().max_size(12)),
-            discard: tc.draw(gs::booleans()),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2079,15 +1527,6 @@ impl OriginCursor {
             kind: input.i64()?,
             record_key: input.bytes()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            identity_key: tc.draw(gs::text().max_size(12)),
-            kind: tc.draw(gs::integers::<i64>()),
-            record_key: tc.draw(gs::binary().max_size(12)),
-        }
     }
 }
 
@@ -2121,18 +1560,6 @@ impl OriginRecord {
             payload_hash: input.bytes()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            identity_key: tc.draw(gs::text().max_size(12)),
-            kind: tc.draw(gs::integers::<i64>()),
-            record_key: tc.draw(gs::binary().max_size(12)),
-            flags: tc.draw(gs::integers::<i64>()),
-            payload: tc.draw(gs::binary().max_size(12)),
-            payload_hash: tc.draw(gs::binary().max_size(12)),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2157,16 +1584,6 @@ impl OriginPage {
             cursor: input.option(&mut |input| OriginCursor::decode(input))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            records: (0..tc.draw(count()))
-                .map(|_| OriginRecord::draw(tc))
-                .collect(),
-            cursor: tc.draw(gs::booleans()).then(|| OriginCursor::draw(tc)),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2186,14 +1603,6 @@ impl QueueThreshold {
             identity_key: input.str()?,
             commit_seq: input.i64()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            identity_key: tc.draw(gs::text().max_size(12)),
-            commit_seq: tc.draw(gs::integers::<i64>()),
-        }
     }
 }
 
@@ -2222,17 +1631,6 @@ impl QueuePolicy {
             thresholds: input.list(&mut |input| QueueThreshold::decode(input))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            collect_complete: tc.draw(gs::booleans()),
-            cursor: tc.draw(gs::booleans()).then(|| OriginCursor::draw(tc)),
-            thresholds: (0..tc.draw(count()))
-                .map(|_| QueueThreshold::draw(tc))
-                .collect(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2258,15 +1656,6 @@ impl QueuePolicyState {
             cursor: input.option(&mut |input| OriginCursor::decode(input))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            done: tc.draw(gs::booleans()),
-            state: tc.draw(gs::text().max_size(12)),
-            cursor: tc.draw(gs::booleans()).then(|| OriginCursor::draw(tc)),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2289,15 +1678,6 @@ impl MutationCall {
             mutation_id: input.str()?,
             name: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            args: Value::draw(tc, 2),
-            mutation_id: tc.draw(gs::text().max_size(12)),
-            name: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -2338,16 +1718,6 @@ impl MutationStatus {
             Self::Rejected => "rejected",
         }
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(3)) {
-            0 => Self::Accepted,
-            1 => Self::Committed,
-            2 => Self::Failed,
-            _ => Self::Rejected,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2383,21 +1753,6 @@ impl MutationRecord {
             status: MutationStatus::decode(input)?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            commit_seq: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<i64>())),
-            error: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            mutation_id: tc.draw(gs::text().max_size(12)),
-            result: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-            status: MutationStatus::draw(tc),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2419,16 +1774,6 @@ impl Checkpoint {
             hash: input.str()?,
             through_cursor: input.option(&mut |input| input.str())?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            hash: tc.draw(gs::text().max_size(12)),
-            through_cursor: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-        }
     }
 }
 
@@ -2472,22 +1817,6 @@ impl Manifest {
             held: input.bool()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            row_id: tc.draw(gs::text().max_size(12)),
-            field: tc.draw(gs::text().max_size(12)),
-            kind: MergeFieldKind::draw(tc),
-            version: tc.draw(gs::integers::<i64>()),
-            accepted_cursor: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            checkpoint: tc.draw(gs::booleans()).then(|| Checkpoint::draw(tc)),
-            held: tc.draw(gs::booleans()),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2507,14 +1836,6 @@ impl Token {
             bytes: input.bytes()?,
             key: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            bytes: tc.draw(gs::binary().max_size(12)),
-            key: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -2567,19 +1888,6 @@ impl ContainerKind {
             Self::Tree => "tree",
         }
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(6)) {
-            0 => Self::Cell,
-            1 => Self::Count,
-            2 => Self::Set,
-            3 => Self::Map,
-            4 => Self::Sequence,
-            5 => Self::Text,
-            _ => Self::Tree,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2599,14 +1907,6 @@ impl MergeRef {
             id: Token::decode(input)?,
             kind: ContainerKind::decode(input)?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            id: Token::draw(tc),
-            kind: ContainerKind::draw(tc),
-        }
     }
 }
 
@@ -2629,16 +1929,6 @@ impl MergePagination {
             num_items: input.u32()?,
             cursor: input.option(&mut |input| input.str())?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            num_items: tc.draw(gs::integers::<u32>()),
-            cursor: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-        }
     }
 }
 
@@ -2754,35 +2044,6 @@ impl MergeRead {
             },
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(4)) {
-            0 => Self::List {
-                kind: ContainerKind::draw(tc),
-                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
-                pagination: MergePagination::draw(tc),
-            },
-            1 => Self::TreeList {
-                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
-                parent_node_id: tc.draw(gs::booleans()).then(|| Token::draw(tc)),
-                pagination: MergePagination::draw(tc),
-            },
-            2 => Self::Locate {
-                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
-                index: tc.draw(gs::text().max_size(12)),
-            },
-            3 => Self::Carried {
-                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
-                index: tc.draw(gs::text().max_size(12)),
-            },
-            _ => Self::InertList {
-                kind: ContainerKind::draw(tc),
-                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
-                pagination: MergePagination::draw(tc),
-            },
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2872,42 +2133,6 @@ impl MergeValue {
             },
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(8)) {
-            0 => Self::Null,
-            1 => Self::Boolean {
-                value: tc.draw(gs::booleans()),
-            },
-            2 => Self::String {
-                value: tc.draw(gs::text().max_size(12)),
-            },
-            3 => Self::Integer {
-                value: tc.draw(gs::text().max_size(12)),
-            },
-            4 => Self::Float {
-                bits: tc.draw(gs::text().max_size(12)),
-            },
-            5 => Self::Bytes {
-                base64: tc.draw(gs::text().max_size(12)),
-            },
-            6 => Self::Container {
-                id: Token::draw(tc),
-                kind: ContainerKind::draw(tc),
-            },
-            7 => Self::Array {
-                items: (0..tc.draw(count()))
-                    .map(|_| MergeValue::draw(tc))
-                    .collect(),
-            },
-            _ => Self::Object {
-                entries: (0..tc.draw(count()))
-                    .map(|_| MergeEntry::draw(tc))
-                    .collect(),
-            },
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2927,14 +2152,6 @@ impl MergeEntry {
             key: input.str()?,
             value: MergeValue::decode(input)?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            key: tc.draw(gs::text().max_size(12)),
-            value: MergeValue::draw(tc),
-        }
     }
 }
 
@@ -2959,15 +2176,6 @@ impl MapEntry {
             value: MergeValue::decode(input)?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            key: tc.draw(gs::text().max_size(12)),
-            operation_id: Token::draw(tc),
-            value: MergeValue::draw(tc),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2990,15 +2198,6 @@ impl SequenceEntry {
             position_id: Token::decode(input)?,
             value: MergeValue::decode(input)?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            id: Token::draw(tc),
-            position_id: Token::draw(tc),
-            value: MergeValue::draw(tc),
-        }
     }
 }
 
@@ -3028,16 +2227,6 @@ impl TreeEntry {
             value: MergeValue::decode(input)?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            id: Token::draw(tc),
-            parent_node_id: tc.draw(gs::booleans()).then(|| Token::draw(tc)),
-            position_id: Token::draw(tc),
-            value: MergeValue::draw(tc),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3064,16 +2253,6 @@ impl ScalarId {
             scalar_offset: input.u32()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            bytes: tc.draw(gs::binary().max_size(12)),
-            key: tc.draw(gs::text().max_size(12)),
-            operation_id: Token::draw(tc),
-            scalar_offset: tc.draw(gs::integers::<u32>()),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3094,14 +2273,6 @@ impl TextScalar {
             value: input.str()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            id: ScalarId::draw(tc),
-            value: tc.draw(gs::text().max_size(12)),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3121,14 +2292,6 @@ impl InertEntry {
             operation_id: Token::decode(input)?,
             reason: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            operation_id: Token::draw(tc),
-            reason: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -3268,47 +2431,6 @@ impl ReadAnswer {
             },
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(6)) {
-            0 => Self::Map {
-                page: (0..tc.draw(count())).map(|_| MapEntry::draw(tc)).collect(),
-                is_done: tc.draw(gs::booleans()),
-                continue_cursor: tc.draw(gs::text().max_size(12)),
-            },
-            1 => Self::Sequence {
-                page: (0..tc.draw(count()))
-                    .map(|_| SequenceEntry::draw(tc))
-                    .collect(),
-                is_done: tc.draw(gs::booleans()),
-                continue_cursor: tc.draw(gs::text().max_size(12)),
-            },
-            2 => Self::Tree {
-                page: (0..tc.draw(count())).map(|_| TreeEntry::draw(tc)).collect(),
-                is_done: tc.draw(gs::booleans()),
-                continue_cursor: tc.draw(gs::text().max_size(12)),
-            },
-            3 => Self::Scalar {
-                scalar: tc.draw(gs::booleans()).then(|| TextScalar::draw(tc)),
-            },
-            4 => Self::Keys {
-                keys: (0..tc.draw(count()))
-                    .map(|_| tc.draw(gs::text().max_size(12)))
-                    .collect(),
-            },
-            5 => Self::Inert {
-                page: (0..tc.draw(count()))
-                    .map(|_| InertEntry::draw(tc))
-                    .collect(),
-                is_done: tc.draw(gs::booleans()),
-                continue_cursor: tc.draw(gs::text().max_size(12)),
-            },
-            _ => Self::Error {
-                error: tc.draw(gs::text().max_size(12)),
-            },
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3335,16 +2457,6 @@ impl AuthorRequest {
             kind: MergeFieldKind::decode(input)?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            row_id: tc.draw(gs::text().max_size(12)),
-            field: tc.draw(gs::text().max_size(12)),
-            kind: MergeFieldKind::draw(tc),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3365,14 +2477,6 @@ impl FieldWriter {
             lineage: input.bytes()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            group: tc.draw(gs::binary().max_size(12)),
-            lineage: tc.draw(gs::binary().max_size(12)),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3392,14 +2496,6 @@ impl LedgerDelete {
             commits_deleted: input.i64()?,
             mutations_deleted: input.i64()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            commits_deleted: tc.draw(gs::integers::<i64>()),
-            mutations_deleted: tc.draw(gs::integers::<i64>()),
-        }
     }
 }
 
@@ -3432,14 +2528,6 @@ impl MaintenanceWake {
             Self::Idle => "idle",
         }
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(1)) {
-            0 => Self::Commit,
-            _ => Self::Idle,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3462,15 +2550,6 @@ impl MaintenanceStep {
             remaining: input.u32()?,
             next: input.u32()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            frames: tc.draw(gs::integers::<u32>()),
-            remaining: tc.draw(gs::integers::<u32>()),
-            next: tc.draw(gs::integers::<u32>()),
-        }
     }
 }
 
@@ -3495,15 +2574,6 @@ impl ResultRow {
             row_id: input.str()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            path: tc.draw(gs::text().max_size(12)),
-            table: tc.draw(gs::text().max_size(12)),
-            row_id: tc.draw(gs::text().max_size(12)),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3523,14 +2593,6 @@ impl ResultMember {
             table: input.str()?,
             row_id: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            row_id: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -3564,19 +2626,6 @@ impl ResultEntry {
             members: input.list(&mut |input| ResultMember::decode(input))?,
             skeleton_hash: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            key: tc.draw(gs::text().max_size(12)),
-            skeleton: Value::draw(tc, 2),
-            rows: (0..tc.draw(count())).map(|_| ResultRow::draw(tc)).collect(),
-            members: (0..tc.draw(count()))
-                .map(|_| ResultMember::draw(tc))
-                .collect(),
-            skeleton_hash: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -3617,23 +2666,6 @@ impl FileMetadata {
             updated_time: input.i64()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            storage_id: tc.draw(gs::text().max_size(12)),
-            sha256: tc.draw(gs::text().max_size(12)),
-            size: tc.draw(gs::integers::<i64>()),
-            content_type: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            source: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            created_time: tc.draw(gs::integers::<i64>()),
-            updated_time: tc.draw(gs::integers::<i64>()),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3653,14 +2685,6 @@ impl FileStore {
             bytes: input.bytes()?,
             metadata: FileMetadata::decode(input)?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            bytes: tc.draw(gs::binary().max_size(12)),
-            metadata: FileMetadata::draw(tc),
-        }
     }
 }
 
@@ -3691,14 +2715,6 @@ impl UploadState {
         match self {
             Self::Pending => "pending",
             Self::Claimed => "claimed",
-        }
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(1)) {
-            0 => Self::Pending,
-            _ => Self::Claimed,
         }
     }
 }
@@ -3737,21 +2753,6 @@ impl PendingUpload {
             created_time: input.i64()?,
             updated_time: input.i64()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            local_storage_id: tc.draw(gs::text().max_size(12)),
-            sha256: tc.draw(gs::text().max_size(12)),
-            size: tc.draw(gs::integers::<i64>()),
-            content_type: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            state: UploadState::draw(tc),
-            created_time: tc.draw(gs::integers::<i64>()),
-            updated_time: tc.draw(gs::integers::<i64>()),
-        }
     }
 }
 
@@ -3797,26 +2798,6 @@ impl RemoteOptions {
             auth: input.bool()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            url: tc.draw(gs::text().max_size(12)),
-            convex_client_header: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            schema_hash: tc.draw(gs::text().max_size(12)),
-            module_graph_hash: tc.draw(gs::text().max_size(12)),
-            contract_id: tc.draw(gs::text().max_size(12)),
-            receive_timeout_ms: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<u32>())),
-            operation_timeout_ms: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<u32>())),
-            auth: tc.draw(gs::booleans()),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3839,15 +2820,6 @@ impl Reroot {
             id: input.str()?,
             rev_id: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            id: tc.draw(gs::text().max_size(12)),
-            rev_id: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -3874,17 +2846,6 @@ impl ChangedRow {
             fields: input.list(&mut |input| input.str())?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            table: tc.draw(gs::text().max_size(12)),
-            id: tc.draw(gs::text().max_size(12)),
-            fields: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3904,14 +2865,6 @@ impl Cursor {
             path: input.str()?,
             boundary: Value::read(input)?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            path: tc.draw(gs::text().max_size(12)),
-            boundary: Value::draw(tc, 2),
-        }
     }
 }
 
@@ -3946,17 +2899,6 @@ impl Subscription {
             end: input.option(&mut |input| Value::read(input))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            r#fn: tc.draw(gs::text().max_size(12)),
-            args: Value::draw(tc, 2),
-            result_cache_key: tc.draw(gs::text().max_size(12)),
-            cursor: tc.draw(gs::booleans()).then(|| Cursor::draw(tc)),
-            end: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3981,18 +2923,6 @@ impl Scope {
             release: input.list(&mut |input| Subscription::decode(input))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            hold: (0..tc.draw(count()))
-                .map(|_| Subscription::draw(tc))
-                .collect(),
-            release: (0..tc.draw(count()))
-                .map(|_| Subscription::draw(tc))
-                .collect(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -4015,16 +2945,6 @@ impl QueryRefusal {
             message: input.option(&mut |input| input.str())?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            result_cache_key: tc.draw(gs::text().max_size(12)),
-            message: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -4046,16 +2966,6 @@ impl Cause {
             code: input.option(&mut |input| input.str())?,
             message: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            code: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            message: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -4086,14 +2996,6 @@ impl Outcome {
         match self {
             Self::Applied => "applied",
             Self::Rejected => "rejected",
-        }
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(1)) {
-            0 => Self::Applied,
-            _ => Self::Rejected,
         }
     }
 }
@@ -4142,24 +3044,6 @@ impl Settlement {
             hosted_ms: input.f64()?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            mutation_id: tc.draw(gs::text().max_size(12)),
-            function_name: tc.draw(gs::text().max_size(12)),
-            outcome: Outcome::draw(tc),
-            code: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            refusal: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            cause: tc.draw(gs::booleans()).then(|| Cause::draw(tc)),
-            retained_revisions: (0..tc.draw(count())).map(|_| Reroot::draw(tc)).collect(),
-            hosted_ms: tc.draw(gs::floats::<f64>()),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -4191,18 +3075,6 @@ impl Pending {
             settlements: input.u32()?,
             uploads: input.u32()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            inflight: tc.draw(gs::integers::<u32>()),
-            mutations: tc.draw(gs::integers::<u32>()),
-            refused: tc.draw(gs::integers::<u32>()),
-            scope: tc.draw(gs::integers::<u32>()),
-            settlements: tc.draw(gs::integers::<u32>()),
-            uploads: tc.draw(gs::integers::<u32>()),
-        }
     }
 }
 
@@ -4335,57 +3207,6 @@ impl Tick {
             pending: input.option(&mut |input| Pending::decode(input))?,
         })
     }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            connected: tc.draw(gs::booleans()).then(|| tc.draw(gs::booleans())),
-            changed_rows: (0..tc.draw(count()))
-                .map(|_| ChangedRow::draw(tc))
-                .collect(),
-            rows_applied: tc.draw(gs::integers::<u32>()),
-            pull_attempted: tc.draw(gs::integers::<u32>()),
-            pull_changes_applied: tc.draw(gs::integers::<u32>()),
-            pull_snapshots: tc.draw(gs::integers::<u32>()),
-            pull_diagnostics: tc.draw(gs::integers::<u32>()),
-            push_accepted: tc.draw(gs::integers::<u32>()),
-            push_attempted: tc.draw(gs::integers::<u32>()),
-            push_rebases: tc.draw(gs::integers::<u32>()),
-            push_failed: tc.draw(gs::integers::<u32>()),
-            pushed: tc.draw(gs::integers::<u32>()),
-            received: tc.draw(gs::integers::<u32>()),
-            reconnected: tc.draw(gs::booleans()),
-            sent: tc.draw(gs::integers::<u32>()),
-            retained_revisions: (0..tc.draw(count())).map(|_| Reroot::draw(tc)).collect(),
-            settlements: (0..tc.draw(count()))
-                .map(|_| Settlement::draw(tc))
-                .collect(),
-            store_jobs: tc.draw(gs::integers::<u32>()),
-            store_writes: tc.draw(gs::integers::<u32>()),
-            store_wait_ms: tc.draw(gs::floats::<f64>()),
-            turn_ms: tc.draw(gs::floats::<f64>()),
-            push_hosted_ms_max: tc.draw(gs::floats::<f64>()),
-            receive_ms: tc.draw(gs::floats::<f64>()),
-            settle_ms: tc.draw(gs::floats::<f64>()),
-            dispatch_ms: tc.draw(gs::floats::<f64>()),
-            plan_ms: tc.draw(gs::floats::<f64>()),
-            page_write_ms: tc.draw(gs::floats::<f64>()),
-            hosted_wait_ms: tc.draw(gs::floats::<f64>()),
-            pull_error: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            push_error: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            changed_results: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-            refusals: (0..tc.draw(count()))
-                .map(|_| QueryRefusal::draw(tc))
-                .collect(),
-            pending: tc.draw(gs::booleans()).then(|| Pending::draw(tc)),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -4407,16 +3228,6 @@ impl HostRequest {
             id: input.option(&mut |input| input.u32())?,
             call: input.bytes()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            id: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::integers::<u32>())),
-            call: tc.draw(gs::binary().max_size(12)),
-        }
     }
 }
 
@@ -4451,20 +3262,6 @@ impl Upload {
             size: input.i64()?,
             upload_url: input.str()?,
         })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            bytes: tc.draw(gs::binary().max_size(12)),
-            content_type: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
-            local_storage_id: tc.draw(gs::text().max_size(12)),
-            sha256: tc.draw(gs::text().max_size(12)),
-            size: tc.draw(gs::integers::<i64>()),
-            upload_url: tc.draw(gs::text().max_size(12)),
-        }
     }
 }
 
@@ -5898,1237 +4695,3 @@ fn host_download(url: &str) -> Vec<u8> {
 fn read_download(reply: &[u8]) -> Result<Vec<u8>, Failure> {
     Reply::decode(reply, &mut |input| input.bytes())
 }
-
-#[cfg(feature = "testkit")]
-mod calls {
-    #![expect(clippy::too_many_lines, reason = "one arm per declared operation")]
-    #![expect(
-        clippy::large_enum_variant,
-        reason = "a drawn call holds its arguments inline, as its call does"
-    )]
-
-    #[cfg(not(target_arch = "wasm32"))]
-    use super::{count, gs};
-    use super::{
-        AuthorRequest, CommitOptions, CountSpec, DispositionWrite, DocReadRequest, FieldRef,
-        FileStore, IdMapping, MaintenanceWake, MergeOp, MergeRead, MutationCall, OriginCursor,
-        QueuePolicy, ReadSpec, Reader, Refusal, RemoteCall, RemoteOptions, ScheduledJob, Schema,
-        Scope, SearchSpec, Tick, Upload, Value, WriteBatch, Writer,
-    };
-
-    #[cfg(feature = "testkit")]
-    #[derive(Clone, Debug, PartialEq)]
-    pub enum StoreCall {
-        Setup {
-            schema: Schema,
-        },
-        Commit {
-            batch: WriteBatch,
-            options: CommitOptions,
-        },
-        Clear,
-        ClockRead,
-        IdentityRead,
-        IdentityWrite {
-            identity_key: String,
-            identity: Option<Value>,
-        },
-        MigrationPrepare {
-            schema: Schema,
-        },
-        MigrationCopy {
-            generation: i64,
-        },
-        MigrationBind {
-            schema: Schema,
-            generation: i64,
-        },
-        MigrationMaterialize {
-            generation: i64,
-        },
-        MigrationUnbind,
-        MigrationFinalize {
-            schema: Schema,
-            generation: i64,
-        },
-        MigrationCutover {
-            schema: Schema,
-            generation: i64,
-        },
-        MigrationDelete {
-            generation: i64,
-        },
-        MigrationPolicyRead {
-            generation: i64,
-        },
-        MigrationPolicyWrite {
-            generation: i64,
-            policy: QueuePolicy,
-        },
-        MigrationDispositionWrite {
-            write: DispositionWrite,
-        },
-        OriginPageRead {
-            generation: i64,
-            cursor: Option<OriginCursor>,
-            page_size: u32,
-        },
-        MutationCacheRead {
-            call: MutationCall,
-        },
-        MutationCacheWrite {
-            call: MutationCall,
-        },
-        MutationFail {
-            mutation_id: String,
-            error: String,
-        },
-        DocRead {
-            table: String,
-            id: String,
-            merge: Option<Vec<String>>,
-        },
-        DocVersionRead {
-            table: String,
-            id: String,
-        },
-        DocPageRead {
-            spec: ReadSpec,
-        },
-        DocCountRead {
-            spec: CountSpec,
-        },
-        DocSearchRead {
-            spec: SearchSpec,
-        },
-        DocReadBatch {
-            requests: Vec<DocReadRequest>,
-        },
-        DocBaseRead {
-            table: String,
-            id: String,
-        },
-        MergeManifestRead {
-            field: FieldRef,
-        },
-        MergeValueRead {
-            field: FieldRef,
-            ops: Vec<MergeOp>,
-        },
-        MergeFieldHas {
-            field: FieldRef,
-        },
-        MergeFieldReadBatch {
-            field: FieldRef,
-            requests: Vec<MergeRead>,
-        },
-        MergeFieldWriter {
-            request: AuthorRequest,
-        },
-        LedgerDelete {
-            up_to_seq: i64,
-        },
-        WalFenceWrite,
-        MaintenanceWake {
-            reason: MaintenanceWake,
-        },
-        MaintenanceStep {
-            frames: u32,
-        },
-        MaintenanceDue,
-        BlobRead {
-            key: String,
-        },
-        ResultRead {
-            key: String,
-        },
-        ResultDelete {
-            key: String,
-        },
-        IdWrite {
-            mapping: IdMapping,
-        },
-        IdRead {
-            table: String,
-            local_id: String,
-        },
-        IdHostedRead {
-            table: String,
-            convex_id: String,
-        },
-        IdList {
-            table: String,
-            after: Option<String>,
-            limit: u32,
-        },
-        FileWrite {
-            input: FileStore,
-        },
-        FileRead {
-            storage_id: String,
-        },
-        FileDelete {
-            storage_id: String,
-        },
-        UploadList {
-            after: Option<String>,
-            limit: u32,
-        },
-        ScheduleWrite {
-            job: ScheduledJob,
-        },
-        ScheduleList {
-            after: Option<String>,
-            limit: u32,
-        },
-        ScheduleWakeRead {
-            local: bool,
-        },
-        ScheduleLeaseWrite {
-            now_ms: i64,
-            local: bool,
-        },
-        ScheduleComplete {
-            job_id: String,
-            now_ms: i64,
-        },
-        ScheduleFail {
-            job_id: String,
-            now_ms: i64,
-        },
-        ScheduleCancel {
-            job_id: String,
-            now_ms: i64,
-            local: bool,
-        },
-        FenceWrite,
-    }
-
-    #[cfg(feature = "testkit")]
-    impl StoreCall {
-        pub fn encode(&self, out: &mut Writer) {
-            match self {
-                Self::Setup { schema } => {
-                    out.u64(0);
-                    schema.encode(out);
-                }
-                Self::Commit { batch, options } => {
-                    out.u64(1);
-                    batch.encode(out);
-                    options.encode(out);
-                }
-                Self::Clear => {
-                    out.u64(2);
-                }
-                Self::ClockRead => {
-                    out.u64(3);
-                }
-                Self::IdentityRead => {
-                    out.u64(4);
-                }
-                Self::IdentityWrite {
-                    identity_key,
-                    identity,
-                } => {
-                    out.u64(5);
-                    out.str(identity_key);
-                    out.option(identity.as_ref(), &mut |out, v0| {
-                        Value::write(v0, out);
-                    });
-                }
-                Self::MigrationPrepare { schema } => {
-                    out.u64(6);
-                    schema.encode(out);
-                }
-                Self::MigrationCopy { generation } => {
-                    out.u64(7);
-                    out.i64(*generation);
-                }
-                Self::MigrationBind { schema, generation } => {
-                    out.u64(8);
-                    schema.encode(out);
-                    out.i64(*generation);
-                }
-                Self::MigrationMaterialize { generation } => {
-                    out.u64(9);
-                    out.i64(*generation);
-                }
-                Self::MigrationUnbind => {
-                    out.u64(10);
-                }
-                Self::MigrationFinalize { schema, generation } => {
-                    out.u64(11);
-                    schema.encode(out);
-                    out.i64(*generation);
-                }
-                Self::MigrationCutover { schema, generation } => {
-                    out.u64(12);
-                    schema.encode(out);
-                    out.i64(*generation);
-                }
-                Self::MigrationDelete { generation } => {
-                    out.u64(13);
-                    out.i64(*generation);
-                }
-                Self::MigrationPolicyRead { generation } => {
-                    out.u64(14);
-                    out.i64(*generation);
-                }
-                Self::MigrationPolicyWrite { generation, policy } => {
-                    out.u64(15);
-                    out.i64(*generation);
-                    policy.encode(out);
-                }
-                Self::MigrationDispositionWrite { write } => {
-                    out.u64(16);
-                    write.encode(out);
-                }
-                Self::OriginPageRead {
-                    generation,
-                    cursor,
-                    page_size,
-                } => {
-                    out.u64(17);
-                    out.i64(*generation);
-                    out.option(cursor.as_ref(), &mut |out, v0| {
-                        v0.encode(out);
-                    });
-                    out.u32(*page_size);
-                }
-                Self::MutationCacheRead { call } => {
-                    out.u64(18);
-                    call.encode(out);
-                }
-                Self::MutationCacheWrite { call } => {
-                    out.u64(19);
-                    call.encode(out);
-                }
-                Self::MutationFail { mutation_id, error } => {
-                    out.u64(20);
-                    out.str(mutation_id);
-                    out.str(error);
-                }
-                Self::DocRead { table, id, merge } => {
-                    out.u64(21);
-                    out.str(table);
-                    out.str(id);
-                    out.option(merge.as_ref(), &mut |out, v0| {
-                        out.list(v0, &mut |out, v1| {
-                            out.str(v1);
-                        });
-                    });
-                }
-                Self::DocVersionRead { table, id } => {
-                    out.u64(22);
-                    out.str(table);
-                    out.str(id);
-                }
-                Self::DocPageRead { spec } => {
-                    out.u64(23);
-                    spec.encode(out);
-                }
-                Self::DocCountRead { spec } => {
-                    out.u64(24);
-                    spec.encode(out);
-                }
-                Self::DocSearchRead { spec } => {
-                    out.u64(25);
-                    spec.encode(out);
-                }
-                Self::DocReadBatch { requests } => {
-                    out.u64(26);
-                    out.list(requests, &mut |out, v0| {
-                        v0.encode(out);
-                    });
-                }
-                Self::DocBaseRead { table, id } => {
-                    out.u64(27);
-                    out.str(table);
-                    out.str(id);
-                }
-                Self::MergeManifestRead { field } => {
-                    out.u64(28);
-                    field.encode(out);
-                }
-                Self::MergeValueRead { field, ops } => {
-                    out.u64(29);
-                    field.encode(out);
-                    out.list(ops, &mut |out, v0| {
-                        v0.encode(out);
-                    });
-                }
-                Self::MergeFieldHas { field } => {
-                    out.u64(30);
-                    field.encode(out);
-                }
-                Self::MergeFieldReadBatch { field, requests } => {
-                    out.u64(31);
-                    field.encode(out);
-                    out.list(requests, &mut |out, v0| {
-                        v0.encode(out);
-                    });
-                }
-                Self::MergeFieldWriter { request } => {
-                    out.u64(32);
-                    request.encode(out);
-                }
-                Self::LedgerDelete { up_to_seq } => {
-                    out.u64(33);
-                    out.i64(*up_to_seq);
-                }
-                Self::WalFenceWrite => {
-                    out.u64(34);
-                }
-                Self::MaintenanceWake { reason } => {
-                    out.u64(35);
-                    reason.encode(out);
-                }
-                Self::MaintenanceStep { frames } => {
-                    out.u64(36);
-                    out.u32(*frames);
-                }
-                Self::MaintenanceDue => {
-                    out.u64(37);
-                }
-                Self::BlobRead { key } => {
-                    out.u64(38);
-                    out.str(key);
-                }
-                Self::ResultRead { key } => {
-                    out.u64(39);
-                    out.str(key);
-                }
-                Self::ResultDelete { key } => {
-                    out.u64(40);
-                    out.str(key);
-                }
-                Self::IdWrite { mapping } => {
-                    out.u64(41);
-                    mapping.encode(out);
-                }
-                Self::IdRead { table, local_id } => {
-                    out.u64(42);
-                    out.str(table);
-                    out.str(local_id);
-                }
-                Self::IdHostedRead { table, convex_id } => {
-                    out.u64(43);
-                    out.str(table);
-                    out.str(convex_id);
-                }
-                Self::IdList {
-                    table,
-                    after,
-                    limit,
-                } => {
-                    out.u64(44);
-                    out.str(table);
-                    out.option(after.as_ref(), &mut |out, v0| {
-                        out.str(v0);
-                    });
-                    out.u32(*limit);
-                }
-                Self::FileWrite { input } => {
-                    out.u64(45);
-                    input.encode(out);
-                }
-                Self::FileRead { storage_id } => {
-                    out.u64(46);
-                    out.str(storage_id);
-                }
-                Self::FileDelete { storage_id } => {
-                    out.u64(47);
-                    out.str(storage_id);
-                }
-                Self::UploadList { after, limit } => {
-                    out.u64(48);
-                    out.option(after.as_ref(), &mut |out, v0| {
-                        out.str(v0);
-                    });
-                    out.u32(*limit);
-                }
-                Self::ScheduleWrite { job } => {
-                    out.u64(49);
-                    job.encode(out);
-                }
-                Self::ScheduleList { after, limit } => {
-                    out.u64(50);
-                    out.option(after.as_ref(), &mut |out, v0| {
-                        out.str(v0);
-                    });
-                    out.u32(*limit);
-                }
-                Self::ScheduleWakeRead { local } => {
-                    out.u64(51);
-                    out.bool(*local);
-                }
-                Self::ScheduleLeaseWrite { now_ms, local } => {
-                    out.u64(52);
-                    out.i64(*now_ms);
-                    out.bool(*local);
-                }
-                Self::ScheduleComplete { job_id, now_ms } => {
-                    out.u64(53);
-                    out.str(job_id);
-                    out.i64(*now_ms);
-                }
-                Self::ScheduleFail { job_id, now_ms } => {
-                    out.u64(54);
-                    out.str(job_id);
-                    out.i64(*now_ms);
-                }
-                Self::ScheduleCancel {
-                    job_id,
-                    now_ms,
-                    local,
-                } => {
-                    out.u64(55);
-                    out.str(job_id);
-                    out.i64(*now_ms);
-                    out.bool(*local);
-                }
-                Self::FenceWrite => {
-                    out.u64(56);
-                }
-            }
-        }
-
-        /// The call `op` numbers, its arguments read from `input`.
-        pub fn read(op: u64, input: &mut Reader<'_>) -> Result<Option<Self>, Refusal> {
-            Ok(Some(match op {
-                0 => Self::Setup {
-                    schema: Schema::decode(input)?,
-                },
-                1 => Self::Commit {
-                    batch: WriteBatch::decode(input)?,
-                    options: CommitOptions::decode(input)?,
-                },
-                2 => Self::Clear,
-                3 => Self::ClockRead,
-                4 => Self::IdentityRead,
-                5 => Self::IdentityWrite {
-                    identity_key: input.str()?,
-                    identity: input.option(&mut |input| Value::read(input))?,
-                },
-                6 => Self::MigrationPrepare {
-                    schema: Schema::decode(input)?,
-                },
-                7 => Self::MigrationCopy {
-                    generation: input.i64()?,
-                },
-                8 => Self::MigrationBind {
-                    schema: Schema::decode(input)?,
-                    generation: input.i64()?,
-                },
-                9 => Self::MigrationMaterialize {
-                    generation: input.i64()?,
-                },
-                10 => Self::MigrationUnbind,
-                11 => Self::MigrationFinalize {
-                    schema: Schema::decode(input)?,
-                    generation: input.i64()?,
-                },
-                12 => Self::MigrationCutover {
-                    schema: Schema::decode(input)?,
-                    generation: input.i64()?,
-                },
-                13 => Self::MigrationDelete {
-                    generation: input.i64()?,
-                },
-                14 => Self::MigrationPolicyRead {
-                    generation: input.i64()?,
-                },
-                15 => Self::MigrationPolicyWrite {
-                    generation: input.i64()?,
-                    policy: QueuePolicy::decode(input)?,
-                },
-                16 => Self::MigrationDispositionWrite {
-                    write: DispositionWrite::decode(input)?,
-                },
-                17 => Self::OriginPageRead {
-                    generation: input.i64()?,
-                    cursor: input.option(&mut |input| OriginCursor::decode(input))?,
-                    page_size: input.u32()?,
-                },
-                18 => Self::MutationCacheRead {
-                    call: MutationCall::decode(input)?,
-                },
-                19 => Self::MutationCacheWrite {
-                    call: MutationCall::decode(input)?,
-                },
-                20 => Self::MutationFail {
-                    mutation_id: input.str()?,
-                    error: input.str()?,
-                },
-                21 => Self::DocRead {
-                    table: input.str()?,
-                    id: input.str()?,
-                    merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
-                },
-                22 => Self::DocVersionRead {
-                    table: input.str()?,
-                    id: input.str()?,
-                },
-                23 => Self::DocPageRead {
-                    spec: ReadSpec::decode(input)?,
-                },
-                24 => Self::DocCountRead {
-                    spec: CountSpec::decode(input)?,
-                },
-                25 => Self::DocSearchRead {
-                    spec: SearchSpec::decode(input)?,
-                },
-                26 => Self::DocReadBatch {
-                    requests: input.list(&mut |input| DocReadRequest::decode(input))?,
-                },
-                27 => Self::DocBaseRead {
-                    table: input.str()?,
-                    id: input.str()?,
-                },
-                28 => Self::MergeManifestRead {
-                    field: FieldRef::decode(input)?,
-                },
-                29 => Self::MergeValueRead {
-                    field: FieldRef::decode(input)?,
-                    ops: input.list(&mut |input| MergeOp::decode(input))?,
-                },
-                30 => Self::MergeFieldHas {
-                    field: FieldRef::decode(input)?,
-                },
-                31 => Self::MergeFieldReadBatch {
-                    field: FieldRef::decode(input)?,
-                    requests: input.list(&mut |input| MergeRead::decode(input))?,
-                },
-                32 => Self::MergeFieldWriter {
-                    request: AuthorRequest::decode(input)?,
-                },
-                33 => Self::LedgerDelete {
-                    up_to_seq: input.i64()?,
-                },
-                34 => Self::WalFenceWrite,
-                35 => Self::MaintenanceWake {
-                    reason: MaintenanceWake::decode(input)?,
-                },
-                36 => Self::MaintenanceStep {
-                    frames: input.u32()?,
-                },
-                37 => Self::MaintenanceDue,
-                38 => Self::BlobRead { key: input.str()? },
-                39 => Self::ResultRead { key: input.str()? },
-                40 => Self::ResultDelete { key: input.str()? },
-                41 => Self::IdWrite {
-                    mapping: IdMapping::decode(input)?,
-                },
-                42 => Self::IdRead {
-                    table: input.str()?,
-                    local_id: input.str()?,
-                },
-                43 => Self::IdHostedRead {
-                    table: input.str()?,
-                    convex_id: input.str()?,
-                },
-                44 => Self::IdList {
-                    table: input.str()?,
-                    after: input.option(&mut |input| input.str())?,
-                    limit: input.u32()?,
-                },
-                45 => Self::FileWrite {
-                    input: FileStore::decode(input)?,
-                },
-                46 => Self::FileRead {
-                    storage_id: input.str()?,
-                },
-                47 => Self::FileDelete {
-                    storage_id: input.str()?,
-                },
-                48 => Self::UploadList {
-                    after: input.option(&mut |input| input.str())?,
-                    limit: input.u32()?,
-                },
-                49 => Self::ScheduleWrite {
-                    job: ScheduledJob::decode(input)?,
-                },
-                50 => Self::ScheduleList {
-                    after: input.option(&mut |input| input.str())?,
-                    limit: input.u32()?,
-                },
-                51 => Self::ScheduleWakeRead {
-                    local: input.bool()?,
-                },
-                52 => Self::ScheduleLeaseWrite {
-                    now_ms: input.i64()?,
-                    local: input.bool()?,
-                },
-                53 => Self::ScheduleComplete {
-                    job_id: input.str()?,
-                    now_ms: input.i64()?,
-                },
-                54 => Self::ScheduleFail {
-                    job_id: input.str()?,
-                    now_ms: input.i64()?,
-                },
-                55 => Self::ScheduleCancel {
-                    job_id: input.str()?,
-                    now_ms: input.i64()?,
-                    local: input.bool()?,
-                },
-                56 => Self::FenceWrite,
-                _ => return Ok(None),
-            }))
-        }
-
-        #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-        pub fn draw(tc: &hegel::TestCase) -> Self {
-            match tc.draw(gs::integers::<u64>().max_value(56)) {
-                0 => Self::Setup {
-                    schema: Schema::draw(tc),
-                },
-                1 => Self::Commit {
-                    batch: WriteBatch::draw(tc),
-                    options: CommitOptions::draw(tc),
-                },
-                2 => Self::Clear,
-                3 => Self::ClockRead,
-                4 => Self::IdentityRead,
-                5 => Self::IdentityWrite {
-                    identity_key: tc.draw(gs::text().max_size(12)),
-                    identity: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
-                },
-                6 => Self::MigrationPrepare {
-                    schema: Schema::draw(tc),
-                },
-                7 => Self::MigrationCopy {
-                    generation: tc.draw(gs::integers::<i64>()),
-                },
-                8 => Self::MigrationBind {
-                    schema: Schema::draw(tc),
-                    generation: tc.draw(gs::integers::<i64>()),
-                },
-                9 => Self::MigrationMaterialize {
-                    generation: tc.draw(gs::integers::<i64>()),
-                },
-                10 => Self::MigrationUnbind,
-                11 => Self::MigrationFinalize {
-                    schema: Schema::draw(tc),
-                    generation: tc.draw(gs::integers::<i64>()),
-                },
-                12 => Self::MigrationCutover {
-                    schema: Schema::draw(tc),
-                    generation: tc.draw(gs::integers::<i64>()),
-                },
-                13 => Self::MigrationDelete {
-                    generation: tc.draw(gs::integers::<i64>()),
-                },
-                14 => Self::MigrationPolicyRead {
-                    generation: tc.draw(gs::integers::<i64>()),
-                },
-                15 => Self::MigrationPolicyWrite {
-                    generation: tc.draw(gs::integers::<i64>()),
-                    policy: QueuePolicy::draw(tc),
-                },
-                16 => Self::MigrationDispositionWrite {
-                    write: DispositionWrite::draw(tc),
-                },
-                17 => Self::OriginPageRead {
-                    generation: tc.draw(gs::integers::<i64>()),
-                    cursor: tc.draw(gs::booleans()).then(|| OriginCursor::draw(tc)),
-                    page_size: tc.draw(gs::integers::<u32>()),
-                },
-                18 => Self::MutationCacheRead {
-                    call: MutationCall::draw(tc),
-                },
-                19 => Self::MutationCacheWrite {
-                    call: MutationCall::draw(tc),
-                },
-                20 => Self::MutationFail {
-                    mutation_id: tc.draw(gs::text().max_size(12)),
-                    error: tc.draw(gs::text().max_size(12)),
-                },
-                21 => Self::DocRead {
-                    table: tc.draw(gs::text().max_size(12)),
-                    id: tc.draw(gs::text().max_size(12)),
-                    merge: tc.draw(gs::booleans()).then(|| {
-                        (0..tc.draw(count()))
-                            .map(|_| tc.draw(gs::text().max_size(12)))
-                            .collect()
-                    }),
-                },
-                22 => Self::DocVersionRead {
-                    table: tc.draw(gs::text().max_size(12)),
-                    id: tc.draw(gs::text().max_size(12)),
-                },
-                23 => Self::DocPageRead {
-                    spec: ReadSpec::draw(tc),
-                },
-                24 => Self::DocCountRead {
-                    spec: CountSpec::draw(tc),
-                },
-                25 => Self::DocSearchRead {
-                    spec: SearchSpec::draw(tc),
-                },
-                26 => Self::DocReadBatch {
-                    requests: (0..tc.draw(count()))
-                        .map(|_| DocReadRequest::draw(tc))
-                        .collect(),
-                },
-                27 => Self::DocBaseRead {
-                    table: tc.draw(gs::text().max_size(12)),
-                    id: tc.draw(gs::text().max_size(12)),
-                },
-                28 => Self::MergeManifestRead {
-                    field: FieldRef::draw(tc),
-                },
-                29 => Self::MergeValueRead {
-                    field: FieldRef::draw(tc),
-                    ops: (0..tc.draw(count())).map(|_| MergeOp::draw(tc)).collect(),
-                },
-                30 => Self::MergeFieldHas {
-                    field: FieldRef::draw(tc),
-                },
-                31 => Self::MergeFieldReadBatch {
-                    field: FieldRef::draw(tc),
-                    requests: (0..tc.draw(count())).map(|_| MergeRead::draw(tc)).collect(),
-                },
-                32 => Self::MergeFieldWriter {
-                    request: AuthorRequest::draw(tc),
-                },
-                33 => Self::LedgerDelete {
-                    up_to_seq: tc.draw(gs::integers::<i64>()),
-                },
-                34 => Self::WalFenceWrite,
-                35 => Self::MaintenanceWake {
-                    reason: MaintenanceWake::draw(tc),
-                },
-                36 => Self::MaintenanceStep {
-                    frames: tc.draw(gs::integers::<u32>()),
-                },
-                37 => Self::MaintenanceDue,
-                38 => Self::BlobRead {
-                    key: tc.draw(gs::text().max_size(12)),
-                },
-                39 => Self::ResultRead {
-                    key: tc.draw(gs::text().max_size(12)),
-                },
-                40 => Self::ResultDelete {
-                    key: tc.draw(gs::text().max_size(12)),
-                },
-                41 => Self::IdWrite {
-                    mapping: IdMapping::draw(tc),
-                },
-                42 => Self::IdRead {
-                    table: tc.draw(gs::text().max_size(12)),
-                    local_id: tc.draw(gs::text().max_size(12)),
-                },
-                43 => Self::IdHostedRead {
-                    table: tc.draw(gs::text().max_size(12)),
-                    convex_id: tc.draw(gs::text().max_size(12)),
-                },
-                44 => Self::IdList {
-                    table: tc.draw(gs::text().max_size(12)),
-                    after: tc
-                        .draw(gs::booleans())
-                        .then(|| tc.draw(gs::text().max_size(12))),
-                    limit: tc.draw(gs::integers::<u32>()),
-                },
-                45 => Self::FileWrite {
-                    input: FileStore::draw(tc),
-                },
-                46 => Self::FileRead {
-                    storage_id: tc.draw(gs::text().max_size(12)),
-                },
-                47 => Self::FileDelete {
-                    storage_id: tc.draw(gs::text().max_size(12)),
-                },
-                48 => Self::UploadList {
-                    after: tc
-                        .draw(gs::booleans())
-                        .then(|| tc.draw(gs::text().max_size(12))),
-                    limit: tc.draw(gs::integers::<u32>()),
-                },
-                49 => Self::ScheduleWrite {
-                    job: ScheduledJob::draw(tc),
-                },
-                50 => Self::ScheduleList {
-                    after: tc
-                        .draw(gs::booleans())
-                        .then(|| tc.draw(gs::text().max_size(12))),
-                    limit: tc.draw(gs::integers::<u32>()),
-                },
-                51 => Self::ScheduleWakeRead {
-                    local: tc.draw(gs::booleans()),
-                },
-                52 => Self::ScheduleLeaseWrite {
-                    now_ms: tc.draw(gs::integers::<i64>()),
-                    local: tc.draw(gs::booleans()),
-                },
-                53 => Self::ScheduleComplete {
-                    job_id: tc.draw(gs::text().max_size(12)),
-                    now_ms: tc.draw(gs::integers::<i64>()),
-                },
-                54 => Self::ScheduleFail {
-                    job_id: tc.draw(gs::text().max_size(12)),
-                    now_ms: tc.draw(gs::integers::<i64>()),
-                },
-                55 => Self::ScheduleCancel {
-                    job_id: tc.draw(gs::text().max_size(12)),
-                    now_ms: tc.draw(gs::integers::<i64>()),
-                    local: tc.draw(gs::booleans()),
-                },
-                _ => Self::FenceWrite,
-            }
-        }
-    }
-
-    #[cfg(feature = "testkit")]
-    impl RemoteCall {
-        pub fn encode(&self, out: &mut Writer) {
-            match self {
-                Self::RemoteStart { options } => {
-                    out.u64(57);
-                    options.encode(out);
-                }
-                Self::RemoteClose => {
-                    out.u64(58);
-                }
-                Self::RemotePull { local_progress } => {
-                    out.u64(59);
-                    out.bool(*local_progress);
-                }
-                Self::RemoteIdentity => {
-                    out.u64(60);
-                }
-                Self::RemoteScopeWrite { scope } => {
-                    out.u64(61);
-                    scope.encode(out);
-                }
-                Self::RemoteNext => {
-                    out.u64(62);
-                }
-                Self::RemoteAnswer { id, reply } => {
-                    out.u64(63);
-                    out.u32(*id);
-                    out.bytes(reply);
-                }
-                Self::RemoteFrame { message } => {
-                    out.u64(64);
-                    out.str(message);
-                }
-                Self::RemoteClosed { reason } => {
-                    out.u64(65);
-                    out.str(reason);
-                }
-                Self::RemoteWake => {
-                    out.u64(66);
-                }
-            }
-        }
-
-        /// The call `op` numbers, its arguments read from `input`.
-        pub fn read(op: u64, input: &mut Reader<'_>) -> Result<Option<Self>, Refusal> {
-            Ok(Some(match op {
-                57 => Self::RemoteStart {
-                    options: RemoteOptions::decode(input)?,
-                },
-                58 => Self::RemoteClose,
-                59 => Self::RemotePull {
-                    local_progress: input.bool()?,
-                },
-                60 => Self::RemoteIdentity,
-                61 => Self::RemoteScopeWrite {
-                    scope: Scope::decode(input)?,
-                },
-                62 => Self::RemoteNext,
-                63 => Self::RemoteAnswer {
-                    id: input.u32()?,
-                    reply: input.bytes()?,
-                },
-                64 => Self::RemoteFrame {
-                    message: input.str()?,
-                },
-                65 => Self::RemoteClosed {
-                    reason: input.str()?,
-                },
-                66 => Self::RemoteWake,
-                _ => return Ok(None),
-            }))
-        }
-
-        #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-        pub fn draw(tc: &hegel::TestCase) -> Self {
-            match tc.draw(gs::integers::<u64>().max_value(9)) {
-                0 => Self::RemoteStart {
-                    options: RemoteOptions::draw(tc),
-                },
-                1 => Self::RemoteClose,
-                2 => Self::RemotePull {
-                    local_progress: tc.draw(gs::booleans()),
-                },
-                3 => Self::RemoteIdentity,
-                4 => Self::RemoteScopeWrite {
-                    scope: Scope::draw(tc),
-                },
-                5 => Self::RemoteNext,
-                6 => Self::RemoteAnswer {
-                    id: tc.draw(gs::integers::<u32>()),
-                    reply: tc.draw(gs::binary().max_size(12)),
-                },
-                7 => Self::RemoteFrame {
-                    message: tc.draw(gs::text().max_size(12)),
-                },
-                8 => Self::RemoteClosed {
-                    reason: tc.draw(gs::text().max_size(12)),
-                },
-                _ => Self::RemoteWake,
-            }
-        }
-    }
-
-    #[cfg(feature = "testkit")]
-    #[derive(Clone, Debug, PartialEq)]
-    pub enum HostCall {
-        Auth {
-            force_refresh_token: bool,
-        },
-        Notify {
-            tick: Tick,
-        },
-        Connect {
-            url: String,
-            convex_client_header: String,
-        },
-        Send {
-            message: String,
-        },
-        Sleep {
-            timeout_ms: u32,
-        },
-        ArmWake {
-            delay_ms: u32,
-        },
-        Close,
-        Upload {
-            upload: Upload,
-        },
-        Download {
-            url: String,
-        },
-    }
-
-    #[cfg(feature = "testkit")]
-    impl HostCall {
-        pub fn encode(&self, out: &mut Writer) {
-            match self {
-                Self::Auth {
-                    force_refresh_token,
-                } => {
-                    out.u64(0);
-                    out.bool(*force_refresh_token);
-                }
-                Self::Notify { tick } => {
-                    out.u64(1);
-                    tick.encode(out);
-                }
-                Self::Connect {
-                    url,
-                    convex_client_header,
-                } => {
-                    out.u64(2);
-                    out.str(url);
-                    out.str(convex_client_header);
-                }
-                Self::Send { message } => {
-                    out.u64(3);
-                    out.str(message);
-                }
-                Self::Sleep { timeout_ms } => {
-                    out.u64(4);
-                    out.u32(*timeout_ms);
-                }
-                Self::ArmWake { delay_ms } => {
-                    out.u64(5);
-                    out.u32(*delay_ms);
-                }
-                Self::Close => {
-                    out.u64(6);
-                }
-                Self::Upload { upload } => {
-                    out.u64(7);
-                    upload.encode(out);
-                }
-                Self::Download { url } => {
-                    out.u64(8);
-                    out.str(url);
-                }
-            }
-        }
-
-        /// The call `op` numbers, its arguments read from `input`.
-        pub fn read(op: u64, input: &mut Reader<'_>) -> Result<Option<Self>, Refusal> {
-            Ok(Some(match op {
-                0 => Self::Auth {
-                    force_refresh_token: input.bool()?,
-                },
-                1 => Self::Notify {
-                    tick: Tick::decode(input)?,
-                },
-                2 => Self::Connect {
-                    url: input.str()?,
-                    convex_client_header: input.str()?,
-                },
-                3 => Self::Send {
-                    message: input.str()?,
-                },
-                4 => Self::Sleep {
-                    timeout_ms: input.u32()?,
-                },
-                5 => Self::ArmWake {
-                    delay_ms: input.u32()?,
-                },
-                6 => Self::Close,
-                7 => Self::Upload {
-                    upload: Upload::decode(input)?,
-                },
-                8 => Self::Download { url: input.str()? },
-                _ => return Ok(None),
-            }))
-        }
-
-        #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-        pub fn draw(tc: &hegel::TestCase) -> Self {
-            match tc.draw(gs::integers::<u64>().max_value(8)) {
-                0 => Self::Auth {
-                    force_refresh_token: tc.draw(gs::booleans()),
-                },
-                1 => Self::Notify {
-                    tick: Tick::draw(tc),
-                },
-                2 => Self::Connect {
-                    url: tc.draw(gs::text().max_size(12)),
-                    convex_client_header: tc.draw(gs::text().max_size(12)),
-                },
-                3 => Self::Send {
-                    message: tc.draw(gs::text().max_size(12)),
-                },
-                4 => Self::Sleep {
-                    timeout_ms: tc.draw(gs::integers::<u32>()),
-                },
-                5 => Self::ArmWake {
-                    delay_ms: tc.draw(gs::integers::<u32>()),
-                },
-                6 => Self::Close,
-                7 => Self::Upload {
-                    upload: Upload::draw(tc),
-                },
-                _ => Self::Download {
-                    url: tc.draw(gs::text().max_size(12)),
-                },
-            }
-        }
-    }
-}
-
-#[cfg(feature = "testkit")]
-pub use calls::{HostCall, StoreCall};
-
-#[cfg(feature = "testkit")]
-macro_rules! types {
-    ($visit:ident) => {
-        $visit!(
-            FieldRef,
-            Scalar,
-            Column,
-            Bound,
-            Order,
-            ReadSpec,
-            CountSpec,
-            SearchSpec,
-            RowRef,
-            DocWrite,
-            MergeFieldKind,
-            MergeOp,
-            MergeSeed,
-            IdState,
-            IdMapping,
-            FunctionKind,
-            ScheduledState,
-            ScheduledJob,
-            WriteBatch,
-            JobCompletion,
-            Source,
-            CommitOptions,
-            ChangeOp,
-            RowChange,
-            CommitResult,
-            Page,
-            Row,
-            SearchPage,
-            DocReadRequest,
-            DocReadAnswer,
-            ColumnDef,
-            IndexDef,
-            Placement,
-            MergeFieldDef,
-            TableDef,
-            Schema,
-            IdentityState,
-            RemoteIdentity,
-            MigrationCandidate,
-            MigrationStep,
-            DispositionWrite,
-            OriginCursor,
-            OriginRecord,
-            OriginPage,
-            QueueThreshold,
-            QueuePolicy,
-            QueuePolicyState,
-            MutationCall,
-            MutationStatus,
-            MutationRecord,
-            Checkpoint,
-            Manifest,
-            Token,
-            ContainerKind,
-            MergeRef,
-            MergePagination,
-            MergeRead,
-            MergeValue,
-            MergeEntry,
-            MapEntry,
-            SequenceEntry,
-            TreeEntry,
-            ScalarId,
-            TextScalar,
-            InertEntry,
-            ReadAnswer,
-            AuthorRequest,
-            FieldWriter,
-            LedgerDelete,
-            MaintenanceWake,
-            MaintenanceStep,
-            ResultRow,
-            ResultMember,
-            ResultEntry,
-            FileMetadata,
-            FileStore,
-            UploadState,
-            PendingUpload,
-            RemoteOptions,
-            Reroot,
-            ChangedRow,
-            Cursor,
-            Subscription,
-            Scope,
-            QueryRefusal,
-            Cause,
-            Outcome,
-            Settlement,
-            Pending,
-            Tick,
-            HostRequest,
-            Upload
-        );
-    };
-}
-
-#[cfg(feature = "testkit")]
-pub(crate) use types;

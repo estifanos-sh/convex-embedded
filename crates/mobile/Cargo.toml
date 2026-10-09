@@ -22,9 +22,3 @@ thiserror = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true }
-
-[dev-dependencies]
-binding = { workspace = true, features = ["testkit"] }
-hegeltest = { workspace = true }
-serde_json = { workspace = true }
-storage = { workspace = true, features = ["testkit"] }

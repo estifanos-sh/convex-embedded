@@ -23,8 +23,6 @@ impl Iterator for VisibleKeys<'_> {
         if offset < segment.last {
             self.current = Some((segment, offset + 1));
         }
-        #[cfg(any(test, feature = "testkit"))]
-        self.state.work().visit(1);
         Some(ScalarKey {
             insert: segment.insert,
             offset,

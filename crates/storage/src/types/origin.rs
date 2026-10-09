@@ -1,14 +1,6 @@
 //! The payload of each originated record, in the store's record codec: one fixed column order per
 //! kind. A migration reads them back to rebuild a generation, so a decoder refuses anything but the
 //! exact bytes its encoder writes.
-#![cfg_attr(
-    not(feature = "testkit"),
-    expect(
-        unreachable_pub,
-        reason = "reached from tests/ through the testkit feature"
-    )
-)]
-
 use super::{
     FileMetadata, IdMapping, IdMappingContent, MutationCall, MutationStatus, OriginKind,
     PendingUpload, RemoteMember, ResultEntry, RowHead, ScheduledFunctionKind, ScheduledJob,
@@ -20,21 +12,21 @@ use crate::keyspace::record::{Record, Values};
 /// The identity a store partition is bound to: its key and the Convex user identity it was
 /// authenticated with, held as the deployment sent it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct IdentityState {
+pub(crate) struct IdentityState {
     pub identity_key: String,
     pub identity: Option<value::Value>,
 }
 
 impl IdentityState {
     #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         Record::default()
             .text(&self.identity_key)
             .opt_value(self.identity.as_ref())
             .into_bytes()
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let state = Self {
             identity_key: values.text()?,
@@ -47,7 +39,7 @@ impl IdentityState {
 
 /// One originated record's payload, by kind.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Origin {
+pub(crate) enum Origin {
     Identity(IdentityState),
     Mutation {
         call: MutationCall,
@@ -112,7 +104,7 @@ impl Origin {
     }
 
     #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let record = Record::default();
         match self {
             Self::Identity(state) => return state.encode(),
@@ -199,7 +191,7 @@ impl Origin {
     }
 
     /// The payload a record of `kind` holds.
-    pub fn decode(kind: i64, bytes: &[u8]) -> Result<Self, StorageError> {
+    pub(crate) fn decode(kind: i64, bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let origin = match OriginKind::decode(kind)? {
             OriginKind::Identity => return IdentityState::decode(bytes).map(Self::Identity),
@@ -323,7 +315,7 @@ impl Origin {
 
     /// The payload digests this record keeps apart and must outlive it.
     #[must_use]
-    pub fn references(&self) -> Option<&[u8]> {
+    pub(crate) fn references(&self) -> Option<&[u8]> {
         match self {
             Self::Blob { bytes_hash, .. } => Some(bytes_hash),
             _ => None,
@@ -334,7 +326,7 @@ impl Origin {
 /// Why a migration set one originated record aside. A quarantined record keeps the payload it
 /// held, checked by its digest; a discarded one keeps only the digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OriginDisposition {
+pub(crate) struct OriginDisposition {
     pub migration_id: String,
     pub reason: String,
     pub prior_payload: Option<Vec<u8>>,
@@ -343,7 +335,7 @@ pub struct OriginDisposition {
 
 impl OriginDisposition {
     #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         Record::default()
             .text(&self.migration_id)
             .text(&self.reason)
@@ -352,7 +344,7 @@ impl OriginDisposition {
             .into_bytes()
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let disposition = Self {
             migration_id: values.text()?,

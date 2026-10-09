@@ -32,10 +32,6 @@ impl Iterator for MarkedScalars<'_> {
         let state = self.keys.state;
         self.sweep.advance(state, self.rank);
         self.rank += 1;
-        #[cfg(any(test, feature = "testkit"))]
-        state
-            .work()
-            .schedule(std::mem::take(&mut self.sweep.examined));
         let derive = self.winners.as_ref().is_none_or(|held| {
             held.insert != key.insert || held.generation != self.sweep.generation
         });

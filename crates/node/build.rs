@@ -2,17 +2,8 @@ fn main() {
     // The browser artifact exports its own calls; only the N-API addon links N-API.
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
         reactor();
-        return;
-    }
-    napi_build::setup();
-    // The tests link the rlib, whose napi registrations reference the N-API C ABI that only a
-    // Node process provides. No test calls into it, so the test binaries leave it unresolved.
-    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos" | "ios") => println!("cargo:rustc-link-arg-tests=-Wl,-undefined,dynamic_lookup"),
-        Ok("linux" | "android") => {
-            println!("cargo:rustc-link-arg-tests=-Wl,--unresolved-symbols=ignore-all");
-        }
-        _ => {}
+    } else {
+        napi_build::setup();
     }
 }
 

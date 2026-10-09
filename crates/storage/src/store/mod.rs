@@ -44,8 +44,6 @@ mod ledger;
 mod mutation;
 mod origin;
 pub(crate) mod projection;
-#[cfg(feature = "testkit")]
-mod records;
 mod references;
 mod reject;
 mod remote;
@@ -54,8 +52,6 @@ mod result;
 mod revision;
 mod schedule;
 mod search;
-#[cfg(feature = "testkit")]
-pub mod testkit;
 mod txn;
 mod upload;
 pub(crate) mod views;

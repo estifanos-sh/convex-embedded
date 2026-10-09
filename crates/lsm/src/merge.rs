@@ -1,6 +1,5 @@
 use std::cmp::Ordering;
 
-use crate::cache::Cache;
 use crate::frame::{Item, Source};
 use crate::range::Ranges;
 use crate::Error;
@@ -22,7 +21,6 @@ pub(crate) struct Merge<'a> {
     /// Each source's range deletions, which hide what later sources hold.
     shadows: Vec<&'a Ranges>,
     descending: bool,
-    cache: &'a Cache,
 }
 
 impl<'a> Merge<'a> {
@@ -30,7 +28,6 @@ impl<'a> Merge<'a> {
         sources: Vec<Source<'a>>,
         shadows: Vec<&'a Ranges>,
         descending: bool,
-        cache: &'a Cache,
     ) -> Self {
         let count = sources.len();
         Self {
@@ -41,14 +38,12 @@ impl<'a> Merge<'a> {
             taken: None,
             shadows,
             descending,
-            cache,
         }
     }
 
     /// Whether source `a`'s head comes before source `b`'s: the nearer key in the merge's
     /// direction, and for one key the earlier source.
     fn before(&self, a: usize, b: usize) -> bool {
-        self.cache.compared();
         let key = |index: usize| self.heads[index].as_ref().map_or(&[][..], Item::key);
         match key(a).cmp(key(b)) {
             Ordering::Equal => a < b,
@@ -133,7 +128,6 @@ impl<'a> Merge<'a> {
                 if !same {
                     break;
                 }
-                self.cache.compared();
                 self.pop();
                 self.advance(next)?;
             }

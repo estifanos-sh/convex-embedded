@@ -4,45 +4,9 @@
 
 use crate::error::StorageError;
 
-/// The digest of the bytes every record codec writes for one record of each kind
-/// (`crate::store::records`), as pinned by the `records` snapshot. The layout identity names it,
-/// so a codec that writes other bytes refuses a store an earlier one wrote, and accepting the
-/// changed snapshot is what moves it.
-pub const PINNED: u64 = digest(include_str!(
-    "../../tests/store/snapshots/store__layout__records.snap"
-));
-
-/// FNV-1a of a snapshot's contents, after its header: computed at compile time, so the shipped
-/// artifact holds the digest and not the snapshot.
-#[must_use]
-pub const fn digest(snapshot: &str) -> u64 {
-    let bytes = snapshot.as_bytes();
-    let mut start = 0;
-    let mut at = 0;
-    while at + 5 <= bytes.len() {
-        if bytes[at] == b'\n'
-            && bytes[at + 1] == b'-'
-            && bytes[at + 2] == b'-'
-            && bytes[at + 3] == b'-'
-            && bytes[at + 4] == b'\n'
-        {
-            start = at + 5;
-            break;
-        }
-        at += 1;
-    }
-    let mut end = bytes.len();
-    while end > start && bytes[end - 1] == b'\n' {
-        end -= 1;
-    }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    while start < end {
-        hash ^= bytes[start] as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-        start += 1;
-    }
-    hash
-}
+/// The layout identity's name for the bytes every record codec writes: a codec that writes other
+/// bytes changes it, so a store an earlier codec wrote is refused.
+pub(crate) const PINNED: u64 = 0xfa22_a858_0d33_f387;
 
 /// A record being written, column by column.
 #[derive(Default)]

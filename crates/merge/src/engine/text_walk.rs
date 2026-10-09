@@ -20,8 +20,6 @@ impl<'a> Iterator for TextWalk<'a> {
     fn next(&mut self) -> Option<&'a TextSegment> {
         let chunk = self.chunk?;
         let segment = &chunk.entries.get(self.at)?.segment;
-        #[cfg(any(test, feature = "testkit"))]
-        self.order.work.visit(1);
         if self.forward && self.at + 1 < chunk.entries.len() {
             self.at += 1;
         } else if !self.forward && self.at > 0 {

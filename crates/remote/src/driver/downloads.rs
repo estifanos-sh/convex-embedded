@@ -9,7 +9,7 @@ use crate::{codec, download::RemoteDownloader, ChangedRow, RemoteResult, RemoteT
 
 /// The download lane: the host's read of each waiting file's bytes, checked against what the
 /// deployment answered for it before the store installs them.
-pub struct Downloads {
+pub(super) struct Downloads {
     downloader: Box<dyn RemoteDownloader + Send>,
     /// The download a turn took last, so one whose transfer keeps failing never stands in front
     /// of those after it: the next turn starts past it, and wraps around.
@@ -22,7 +22,7 @@ pub struct Downloads {
 
 impl Downloads {
     #[must_use]
-    pub fn new(downloader: Box<dyn RemoteDownloader + Send>) -> Self {
+    pub(super) fn new(downloader: Box<dyn RemoteDownloader + Send>) -> Self {
         Self {
             downloader,
             after: None,
@@ -35,7 +35,7 @@ impl Downloads {
     /// bytes other than the file's, leaves its download waiting for a later turn: the host is
     /// asked to wake the actor for the next at once after a turn that installed one, and after a
     /// turn that installed none once its backoff falls due.
-    pub async fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+    pub(super) async fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let now = session.clock.monotonic_ms();
         if self.due.is_some_and(|due| now < due) {

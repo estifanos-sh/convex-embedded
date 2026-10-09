@@ -82,25 +82,11 @@ impl PageStore for StoredPages<'_, '_> {
         if let Some(page) = self.fresh.and_then(|fresh| fresh.get(digest)) {
             return Ok(Some(page.clone()));
         }
-        #[cfg(feature = "testkit")]
-        PAGE_READS.with(|reads| reads.set(reads.get() + 1));
         let identity = self.txn.identity_key.read();
         self.txn
             .driver
             .keys(&mut |keys| keys.projection_page_read(self.place(&identity), digest))
     }
-}
-
-#[cfg(feature = "testkit")]
-thread_local! {
-    /// Projection pages read from the table, so cost gates count pages rather than time.
-    pub static PAGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Fields hydrated from their history.
-    pub static HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Text scalars a projection write read from the engine, for its pages and its search changes.
-    pub static TEXT_SCALARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Projection pages built by writes.
-    pub static PAGE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 type StoredRoot = (i64, String, String);
@@ -210,8 +196,6 @@ impl Txn<'_> {
                     .flatten()
                     .take(count)
                     .collect::<Vec<_>>();
-                #[cfg(feature = "testkit")]
-                TEXT_SCALARS.with(|scalars| scalars.set(scalars.get() + read.len()));
                 read
             };
             match (
@@ -241,8 +225,6 @@ impl Txn<'_> {
                 ),
             }
         })?;
-        #[cfg(feature = "testkit")]
-        PAGE_WRITES.with(|count| count.set(count.get() + pages.len()));
         self.merge_projection_release(&store, &located.released, full)?;
         let root = root.encode();
         let identity = self.identity_key.read();

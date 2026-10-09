@@ -27,8 +27,6 @@ impl Engine {
     /// A group waits on the groups its witness names; once every one is applied its root either
     /// resolves or names a context no replica can hold, and the latter is refused.
     fn schedule(&mut self, id: GroupId) {
-        #[cfg(any(test, feature = "testkit"))]
-        self.examined.set(self.examined.get() + 1);
         let Some(group) = self.withheld.get(&id) else {
             return;
         };

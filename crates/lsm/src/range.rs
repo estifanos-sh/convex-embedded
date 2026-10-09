@@ -122,20 +122,6 @@ impl<V: Clone> Layer<V> {
     pub(crate) fn is_empty(&self) -> bool {
         self.points.is_empty() && self.ranges.is_empty()
     }
-
-    /// The bytes the layer's keys and ranges hold, with `value` bytes for each value.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn bytes(&self, value: impl Fn(&V) -> usize) -> usize {
-        self.points
-            .iter()
-            .map(|(key, held)| key.len() + held.as_ref().map_or(0, &value))
-            .sum::<usize>()
-            + self
-                .ranges
-                .iter()
-                .map(|(lower, upper)| lower.len() + upper.len())
-                .sum::<usize>()
-    }
 }
 
 impl Layer {

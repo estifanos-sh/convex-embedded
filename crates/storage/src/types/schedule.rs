@@ -1,6 +1,3 @@
-#[cfg(feature = "testkit")]
-use serde::{de, Deserialize, Deserializer};
-
 /// A scheduled local runtime job.
 ///
 /// A running job names the store instance that leased it: no later lease takes it while that
@@ -31,48 +28,9 @@ impl ScheduledJob {
     }
 }
 
-#[cfg(feature = "testkit")]
-impl<'de> Deserialize<'de> for ScheduledJob {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[cfg_attr(feature = "testkit", derive(Deserialize))]
-        #[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
-        struct Wire {
-            job_id: String,
-            kind: String,
-            name: String,
-            args: serde_json::Value,
-            due_time: i64,
-            state: String,
-            created_time: i64,
-            updated_time: i64,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        let state = ScheduledState::decode(&wire.state)
-            .ok_or_else(|| de::Error::custom(format!("invalid schedule state {}", wire.state)))?;
-        let kind = ScheduledFunctionKind::decode(&wire.kind)
-            .ok_or_else(|| de::Error::custom(format!("invalid schedule kind {}", wire.kind)))?;
-        Ok(ScheduledJob {
-            job_id: wire.job_id,
-            kind,
-            name: wire.name,
-            args: crate::json::decode_pending(wire.args).map_err(de::Error::custom)?,
-            due_time: wire.due_time,
-            state,
-            created_time: wire.created_time,
-            updated_time: wire.updated_time,
-        })
-    }
-}
-
 /// The scheduled job a commit completes: the job whose mutation the commit's batch is, completed
 /// at `now_ms` in the same transaction, so a crash leaves the job either unrun or complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "testkit", derive(Deserialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct JobCompletion {
     pub job_id: String,
     pub now_ms: i64,

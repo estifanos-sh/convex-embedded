@@ -19,7 +19,7 @@
 //! check walks only the subtrees the two tries do not share. Changes authored on one clock share
 //! one cut, which is checked once. `packages/embedded/src/merge/clock.ts` is the same law.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 
 use imbl::OrdMap;
 
@@ -31,7 +31,6 @@ use crate::witness::{Base, Change, Witness};
 
 /// What a recognized root resolves to.
 #[derive(Clone)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct Context {
     /// The author had applied exactly what this engine has applied.
     pub prefix_closed: bool,
@@ -46,7 +45,6 @@ pub(super) struct Context {
 
 /// Why a witness does not resolve to the root its frame carries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) enum Unresolved {
     /// The witness spells a change its base already holds: one context, two spellings.
     NonCanonical,
@@ -58,7 +56,6 @@ pub(super) enum Unresolved {
 }
 
 #[derive(Clone)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct ContextClock {
     leaves: OrdMap<[u8; 16], ActorClockLeaf>,
     /// The height every applied group was placed at, by actor and counter.
@@ -69,15 +66,12 @@ pub(super) struct ContextClock {
     /// Each distinct authored context by its root, held as a trie that shares every leaf and path
     /// it did not change with the base it was rebuilt from.
     contexts: HashMap<[u8; 32], ClockTree>,
-    work: Cell<Work>,
     /// The trie over `leaves` as of the last root, and the leaves applied since, folded in when a
     /// root is next asked for.
     tree: RefCell<(ClockTree, Vec<ActorClockLeaf>)>,
     /// The trie root over `leaves`, derived when first asked for: a clock that only ever applies
     /// never needs one.
     root: OnceCell<ClockRoot>,
-    /// How many roots this clock has digested: the work a cost gate counts.
-    digests: Cell<usize>,
     /// Each actor's counter at the cut an installed image placed: every group of that actor
     /// through it is placed, whether or not this clock knows its height and cut.
     installed: OrdMap<[u8; 16], u64>,
@@ -98,17 +92,14 @@ impl Default for ContextClock {
 
 impl ContextClock {
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn new() -> Self {
         Self {
             leaves: OrdMap::new(),
             heights: HashMap::default(),
             cuts: HashMap::default(),
             contexts: HashMap::default(),
-            work: Cell::new(Work::default()),
             tree: RefCell::new((ClockTree::default(), Vec::new())),
             root: OnceCell::new(),
-            digests: Cell::new(0),
             installed: OrdMap::new(),
         }
     }
@@ -198,23 +189,15 @@ impl ContextClock {
     }
 
     /// The context root binds the field: the same leaves digest differently for another lineage.
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    pub(super) const fn scope(&self, lineage: &[u8; 32]) -> CausalScope {
+    pub(super) const fn scope(lineage: &[u8; 32]) -> CausalScope {
         CausalScope {
             lineage_key: *lineage,
         }
     }
 
     fn current_root(&self, lineage: &[u8; 32]) -> [u8; 32] {
-        let clock = *self.root.get_or_init(|| {
-            self.digests.set(self.digests.get() + 1);
-            self.current_tree().root()
-        });
-        context_digest(&self.scope(lineage), &clock)
-    }
-
-    pub(super) fn digests(&self) -> usize {
-        self.digests.get()
+        let clock = *self.root.get_or_init(|| self.current_tree().root());
+        context_digest(&Self::scope(lineage), &clock)
     }
 
     /// The leaf of the placed group `actor:counter`.
@@ -255,7 +238,6 @@ impl ContextClock {
     ///
     /// A resolved context is interned by its root. A root already interned is checked by
     /// comparing tries, which shares what they share, and hashes nothing.
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn resolve(
         &mut self,
         lineage: &[u8; 32],
@@ -263,8 +245,6 @@ impl ContextClock {
         witness: &Witness,
         verify: bool,
     ) -> Result<Context, Unresolved> {
-        let mut work = self.work.get();
-        work.checks += 1;
         let base = match witness.base {
             Base::Empty => ClockTree::default(),
             Base::Group(_) => {
@@ -307,9 +287,7 @@ impl ContextClock {
                 .contexts
                 .get(cut)
                 .ok_or_else(|| self.missing(head.actor, head.through_counter))?;
-            work.heads += 1;
-            if !held.within(&tree, &mut work.leaves) {
-                self.work.set(work);
+            if !held.within(&tree) {
                 return Err(Unresolved::Mismatch);
             }
         }
@@ -317,10 +295,8 @@ impl ContextClock {
         // and equal to it exactly when their sizes and counter totals agree.
         let current = self.current_tree();
         let prefix_closed = tree.len() == current.len() && tree.total() == current.total();
-        self.work.set(work);
         if let Some(interned) = self.contexts.get(root) {
-            let mut compared = 0;
-            if !interned.same(&tree, &mut compared) {
+            if !interned.same(&tree) {
                 return Err(Unresolved::Mismatch);
             }
             tree = interned.clone();
@@ -329,8 +305,7 @@ impl ContextClock {
                 let derived = if prefix_closed {
                     self.current_root(lineage)
                 } else {
-                    self.digests.set(self.digests.get() + 1);
-                    context_digest(&self.scope(lineage), &tree.root())
+                    context_digest(&Self::scope(lineage), &tree.root())
                 };
                 if derived != *root {
                     return Err(Unresolved::Mismatch);
@@ -390,19 +365,8 @@ impl ContextClock {
         })
     }
 
-    /// The closure work spent so far, and the cut leaves stored.
-    #[cfg(feature = "testkit")]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    pub(super) fn work(&self) -> Work {
-        Work {
-            stored: self.contexts.values().map(ClockTree::len).sum(),
-            ..self.work.get()
-        }
-    }
-
     /// Fold one applied group, authored against the context `root` names, into the clock. A rooted
     /// group's context was interned when it resolved.
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn apply(&mut self, actor: [u8; 16], counter: u64, height: u64, root: [u8; 32]) {
         self.cuts.insert((actor, counter), Some(root));
         self.heights.insert((actor, counter), height);
@@ -418,17 +382,6 @@ impl ContextClock {
         }
         self.root = OnceCell::new();
     }
-}
-
-/// Closure work: contexts resolved, distinct head cuts checked, and trie nodes those checks
-/// compared; `stored` is the cut leaves the clock holds.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
-pub(super) struct Work {
-    pub checks: usize,
-    pub heads: usize,
-    pub leaves: usize,
-    pub stored: usize,
 }
 
 /// The root a group authored against an empty clock commits to: what a field's first group, and

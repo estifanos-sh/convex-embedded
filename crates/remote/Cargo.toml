@@ -10,27 +10,12 @@ workspace = true
 [lib]
 doctest = false
 
-[features]
-# The wire boundary the cross-language envelope property drives; enabled only by test builds.
-testkit = ["storage/testkit", "dep:serde", "dep:serde_json"]
-
 [dependencies]
 base64 = { workspace = true }
 futures-channel = { workspace = true }
 futures-util = { workspace = true }
-serde = { workspace = true, features = ["derive"], optional = true }
-serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 value = { workspace = true }
-
-[dev-dependencies]
-hegeltest = { workspace = true }
-lsm = { workspace = true }
-merge = { workspace = true }
-# The crate's own tests reach the driver's lanes through its testkit seams.
-remote = { path = ".", features = ["testkit"] }
-storage = { workspace = true, features = ["testkit"] }
-testkit = { workspace = true, features = ["law"] }

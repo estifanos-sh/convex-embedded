@@ -29,7 +29,7 @@ use crate::{
 const PAGE_ENDPOINT: &str = "embedded:page";
 
 /// A lane step's future, boxed where it leaves the lane so no caller's state machine inlines it.
-pub type Step<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + Send + 'a>>;
+pub(crate) type Step<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + Send + 'a>>;
 /// The page answers held pages' watches gave, and the stamp of the result each came from, by
 /// page.
 type Answers = (Vec<(PageAnswer, HeldPage)>, Vec<(String, u64)>);
@@ -39,7 +39,7 @@ type Merges<'a> = Pin<
 >;
 const PAGE_KEY: &str = "page:";
 /// The replay fence a page write lost to a crash holds, keyed apart from every page.
-pub const FENCE: &str = PAGE_KEY;
+pub(crate) const FENCE: &str = PAGE_KEY;
 /// The write that clears an orphaned entry's retained result, keyed apart from every page.
 const ORPHAN_KEY: &str = "orphan:";
 /// One segment of a page's position among its entry's pages.
@@ -57,7 +57,7 @@ struct PageWatch {
 
 /// The query a held page runs, as the replica opened it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct HeldPage {
+pub(crate) struct HeldPage {
     pub function: String,
     pub args: Value,
     /// The scope entry it was opened for.
@@ -75,7 +75,7 @@ pub struct HeldPage {
 impl HeldPage {
     /// Whether the scope entry opened it, rather than a split of the page it opened.
     #[must_use]
-    pub fn primary(&self) -> bool {
+    pub(crate) fn primary(&self) -> bool {
         self.position.is_empty()
     }
 
@@ -145,7 +145,7 @@ enum Start {
 
 /// The replica's one inbox subscription.
 #[derive(Debug, Default)]
-pub enum InboxState {
+pub(crate) enum InboxState {
     #[default]
     Closed,
     Open {
@@ -224,7 +224,7 @@ enum Mark {
     clippy::struct_excessive_bools,
     reason = "independent lifecycle facts: restored, scoped, and what a turn owes"
 )]
-pub struct RowsLane {
+pub(crate) struct RowsLane {
     pub pages: BTreeMap<String, HeldPage>,
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
     entries: BTreeMap<String, String>,
@@ -313,30 +313,19 @@ pub struct RowsLane {
     pins: BTreeMap<String, String>,
     /// Entries whose pin moved, or whose restored pages are not yet checked against it.
     repinning: BTreeSet<String>,
-    /// Scope entries and pages the lane has visited, for the gate that a turn costs what it
-    /// touches.
-    #[cfg(feature = "testkit")]
-    pub visits: std::sync::atomic::AtomicU64,
 }
 
 impl RowsLane {
     /// The store subscription a page's rows are held under.
     #[must_use]
-    pub fn key(page_id: &str) -> String {
+    pub(crate) fn key(page_id: &str) -> String {
         format!("{PAGE_KEY}{page_id}")
     }
 
     /// The page a store subscription holds, when it holds one.
     #[must_use]
-    pub fn page_id(key: &str) -> Option<&str> {
+    pub(crate) fn page_id(key: &str) -> Option<&str> {
         key.strip_prefix(PAGE_KEY)
-    }
-
-    /// Counts one scope entry or page visited.
-    pub fn visit(&self) {
-        #[cfg(feature = "testkit")]
-        self.visits
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn entry(scope: &str, position: &str) -> String {
@@ -466,10 +455,14 @@ impl RowsLane {
     /// Takes up a scope write: entries it released close their pages, and entries it held open
     /// theirs or reopen them at a moved pin. An entry no scope of this session named, restored at
     /// open, is not one that left. Costs the entries the write names, never the scope held.
-    pub fn rescope(&mut self, released: &BTreeSet<String>, held: &BTreeSet<String>, scope: &Scope) {
+    pub(crate) fn rescope(
+        &mut self,
+        released: &BTreeSet<String>,
+        held: &BTreeSet<String>,
+        scope: &Scope,
+    ) {
         self.scoped = true;
         for key in released {
-            self.visit();
             let standing = self.standings.remove(key);
             self.count(standing, None);
             self.opening.remove(key);
@@ -492,7 +485,6 @@ impl RowsLane {
             let Some(subscription) = scope.get(key) else {
                 continue;
             };
-            self.visit();
             self.subscribed.insert(key.clone());
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(key.clone());
@@ -658,7 +650,7 @@ impl RowsLane {
 
     /// Takes up the pages the store holds, once, and deletes the rows of any subscription that
     /// is no page it knows: a write that landed without its record.
-    pub fn restore(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
+    pub(crate) fn restore(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
         if self.restored {
             return Ok(());
         }
@@ -740,7 +732,7 @@ impl RowsLane {
 
     /// Drops a page whose rows the store may not hold as the deployment believes it does: its
     /// rows leave, the deployment forgets it, and its scope entry opens a fresh one.
-    pub fn discard(
+    pub(crate) fn discard(
         &mut self,
         session: &Session,
         pulls: &mut PullLane,
@@ -755,7 +747,7 @@ impl RowsLane {
     /// answered, so the page is dropped and its entry reads its pages whole again, every row
     /// carried; an entry whose page the store refuses again after that read is held back, its
     /// refusal reported once, and opened again later, ever less often, until it lands.
-    pub fn refuse(
+    pub(crate) fn refuse(
         &mut self,
         session: &Session,
         pulls: &mut PullLane,
@@ -815,7 +807,7 @@ impl RowsLane {
 
     /// When the next refused page or failed entry is asked again, if any is.
     #[must_use]
-    pub fn next_retry(&self) -> Option<u64> {
+    pub(crate) fn next_retry(&self) -> Option<u64> {
         self.due.first().map(|(at, _)| *at)
     }
 
@@ -848,7 +840,7 @@ impl RowsLane {
     }
 
     /// A page write committed.
-    pub fn landed(&mut self, key: &str, read_at: Option<f64>) {
+    pub(crate) fn landed(&mut self, key: &str, read_at: Option<f64>) {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
@@ -874,7 +866,7 @@ impl RowsLane {
 
     /// A page write the store took nothing of: its answer was read before a delete this replica
     /// has settled since, so the page is read again.
-    pub fn stale(&mut self, key: &str) {
+    pub(crate) fn stale(&mut self, key: &str) {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
@@ -885,13 +877,13 @@ impl RowsLane {
 
     /// Scope entries still waiting on their first page, and those held back.
     #[must_use]
-    pub fn pending(&self) -> (usize, usize) {
+    pub(crate) fn pending(&self) -> (usize, usize) {
         (self.waiting, self.refused)
     }
 
     /// Whether the inbox or a watch holds a result, or a listed page, this lane has not taken up.
     #[must_use]
-    pub fn unobserved(&self, session: &Session) -> bool {
+    pub(crate) fn unobserved(&self, session: &Session) -> bool {
         let InboxState::Open {
             subscriber_id,
             observed,
@@ -921,7 +913,7 @@ impl RowsLane {
             })
     }
 
-    pub fn clear(&mut self, session: &mut Session) {
+    pub(crate) fn clear(&mut self, session: &mut Session) {
         if let InboxState::Open { subscriber_id, .. } = std::mem::take(&mut self.inbox) {
             session.base.unsubscribe(subscriber_id);
         }
@@ -939,7 +931,7 @@ impl RowsLane {
     /// Re-reads, after a rebase verdict, each held page whose result holds one of `rows`: its
     /// watch may not have answered the effect that moved the field yet, and a re-read issued now
     /// does.
-    pub fn reread(&mut self, rows: &[(String, String)]) {
+    pub(crate) fn reread(&mut self, rows: &[(String, String)]) {
         let mut pages = BTreeSet::new();
         for (table, id) in rows {
             let row = Self::row(table, id);
@@ -954,7 +946,7 @@ impl RowsLane {
     /// The deployment time every held page has answered at or after, or `None` while one has not
     /// answered since it was opened or restored: `latest` when no page is held.
     #[must_use]
-    pub fn answered_through(&self, latest: f64) -> Option<f64> {
+    pub(crate) fn answered_through(&self, latest: f64) -> Option<f64> {
         if self.pages.is_empty() {
             return Some(latest);
         }
@@ -970,7 +962,7 @@ impl RowsLane {
     /// with nothing opening, closing, pending or to be read again: what the device holds is then
     /// every held query's answer at the latest results.
     #[must_use]
-    pub fn quiet(&self, session: &Session) -> bool {
+    pub(crate) fn quiet(&self, session: &Session) -> bool {
         self.scoped
             && self.waiting == 0
             && self.opening.is_empty()
@@ -986,7 +978,7 @@ impl RowsLane {
 
     /// Whether a re-read a rebased replay waits on has yet to land.
     #[must_use]
-    pub fn rereading(&self) -> bool {
+    pub(crate) fn rereading(&self) -> bool {
         !self.rereads.is_empty()
     }
 
@@ -1087,7 +1079,7 @@ impl RowsLane {
 
     /// Brings the held pages in line with the scope: pages whose entry left are closed, entries
     /// without a page open one, and the inbox is taken up.
-    pub fn sync<'a>(
+    pub(crate) fn sync<'a>(
         &'a mut self,
         session: &'a mut Session,
         pushes: &'a mut PushLane,
@@ -1155,7 +1147,6 @@ impl RowsLane {
     /// land, as a rebase's do, so no row leaves the device while its query reopens.
     fn repin(&mut self, pulls: &PullLane) {
         for key in std::mem::take(&mut self.repinning) {
-            self.visit();
             let Some(subscription) = pulls.scope.get(&key) else {
                 continue;
             };
@@ -1234,7 +1225,6 @@ impl RowsLane {
             let mut tick = RemoteTick::default();
             let mut pages = pages.into_iter();
             while let Some(page_id) = pages.next() {
-                self.visit();
                 match self.close(session, pushes, pulls, &page_id).await {
                     Ok(closed) => tick.merge(closed),
                     Err(error) => {
@@ -1488,7 +1478,6 @@ impl RowsLane {
     /// ever listed to open: marking an entry failed takes it off the list, and nothing lists an
     /// invalid one.
     fn openable(&self, pulls: &PullLane, key: &str) -> Option<RemoteSubscription> {
-        self.visit();
         let subscription = pulls.scope.get(key)?;
         self.entry_pages(key)
             .next()
@@ -1686,7 +1675,7 @@ impl RowsLane {
     /// Takes up the next batch the inbox lists, one at a time: a batch is re-run only once every
     /// page write the lane staged has landed, so no answer is ever written over one still queued.
     /// A rebase it meets opens the scope's pages again in the same turn.
-    pub fn advance<'a>(
+    pub(crate) fn advance<'a>(
         &'a mut self,
         session: &'a mut Session,
         pushes: &'a mut PushLane,
@@ -1762,7 +1751,6 @@ impl RowsLane {
             let Some(page_id) = self.backlog.pop_front() else {
                 break;
             };
-            self.visit();
             if self.pages.contains_key(&page_id) {
                 batch.push(page_id);
             } else {

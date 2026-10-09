@@ -44,10 +44,6 @@ impl MergeWriterState {
     }
 
     fn draw() -> [u8; 16] {
-        #[cfg(feature = "testkit")]
-        if let Some(actor) = super::testkit::actor() {
-            return actor;
-        }
         *uuid::Uuid::new_v4().as_bytes()
     }
 

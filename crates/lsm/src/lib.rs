@@ -8,7 +8,7 @@
 
 #![feature(optimize_attribute, vec_push_within_capacity)]
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod cache;
 mod checksum;
@@ -33,8 +33,6 @@ mod segment;
 mod wasm;
 
 pub use engine::{Batch, Engine, Options, Order, Row, Step, Transaction};
-#[cfg(feature = "testkit")]
-pub use engine::{Memory, Stored};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsIo;

@@ -16,17 +16,17 @@ use crate::{
 };
 
 /// The upload lane: the host's blob transfer behind the `embedded:upload` lease protocol.
-pub struct Uploads {
+pub(super) struct Uploads {
     uploader: Box<dyn RemoteUploader + Send>,
 }
 
 impl Uploads {
     #[must_use]
-    pub fn new(uploader: Box<dyn RemoteUploader + Send>) -> Self {
+    pub(super) fn new(uploader: Box<dyn RemoteUploader + Send>) -> Self {
         Self { uploader }
     }
 
-    pub async fn drain(
+    pub(super) async fn drain(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,

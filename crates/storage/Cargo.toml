@@ -10,16 +10,11 @@ workspace = true
 [lib]
 doctest = false
 
-[features]
-# Seeding hooks for the binding crates' tests; enabled only by their dev-dependencies.
-testkit = ["lsm/testkit", "merge/testkit", "dep:serde"]
-
 [dependencies]
 base64 = { workspace = true }
 imbl = { workspace = true }
-lsm = { path = "../lsm" }
+lsm = { workspace = true }
 merge = { workspace = true }
-serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
@@ -33,16 +28,4 @@ uuid = { workspace = true, features = ["v4"] }
 # wasm32-unknown-unknown build of this crate keeps a backend.
 getrandom04 = { workspace = true, features = ["wasm_js"] }
 uuid = { workspace = true, features = ["rng-getrandom"] }
-
-[dev-dependencies]
-hegeltest = { workspace = true }
-# Test-only: the merge engine's work counters, for cost gates in this crate's own tests, and the
-# drawn histories its laws read.
-merge = { workspace = true, features = ["testkit"] }
-testkit = { workspace = true, features = ["law"] }
-# Drawn values, for the Convex JSON codec's laws.
-value = { workspace = true, features = ["testkit"] }
-# The crate's own tests take their store paths from its testkit.
-storage = { path = ".", features = ["testkit"] }
-insta = { workspace = true }
 

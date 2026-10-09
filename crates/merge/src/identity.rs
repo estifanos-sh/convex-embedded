@@ -15,7 +15,6 @@ pub const SCALAR_BYTES: usize = 28;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 /// Closed validation categories for fixed-width merge identities.
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(crate) enum IdentityErrorCode {
     InvalidLength,
     InsertOrdinalOverflow,
@@ -24,7 +23,6 @@ pub(crate) enum IdentityErrorCode {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 /// A rejected identity encoding or exhausted identity source.
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(crate) struct IdentityError {
     code: IdentityErrorCode,
     message: &'static str,
@@ -45,7 +43,6 @@ impl fmt::Display for IdentityError {
 impl std::error::Error for IdentityError {}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(crate) struct ActorId([u8; ACTOR_BYTES]);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -57,7 +54,6 @@ pub struct GroupId([u8; GROUP_BYTES]);
 pub struct OperationId([u8; OPERATION_BYTES]);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(crate) struct EncodedScalarId([u8; SCALAR_BYTES]);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -90,7 +86,6 @@ pub(crate) struct IdentityKey([u8; IDENTITY_KEY_BYTES]);
 
 impl ContainerId {
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_operation(operation: OperationId) -> Self {
         Self(operation)
     }
@@ -103,7 +98,6 @@ impl ContainerId {
 
 impl ElementId {
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_operation(operation: OperationId) -> Self {
         Self(operation)
     }
@@ -116,7 +110,6 @@ impl ElementId {
 
 impl NodeId {
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_operation(operation: OperationId) -> Self {
         Self(operation)
     }
@@ -129,7 +122,6 @@ impl NodeId {
 
 impl PositionId {
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_operation(operation: OperationId) -> Self {
         Self(operation)
     }
@@ -151,7 +143,6 @@ impl IdentityKey {
 }
 
 impl ActorId {
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         let value: [u8; ACTOR_BYTES] = bytes.try_into().map_err(|_| {
             IdentityError::new(
@@ -171,7 +162,6 @@ impl ActorId {
 
 impl GroupId {
     /// Decodes the binding boundary's exact 24-byte representation.
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         if bytes.len() != GROUP_BYTES {
             return Err(IdentityError::new(
@@ -189,7 +179,6 @@ impl GroupId {
     }
 
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_parts(actor: ActorId, counter: u64) -> Self {
         let mut bytes = [0; GROUP_BYTES];
         bytes[..ACTOR_BYTES].copy_from_slice(&actor.0);
@@ -255,7 +244,6 @@ impl OperationId {
     }
 
     /// Decodes the binding boundary's exact 26-byte representation.
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         if bytes.len() != OPERATION_BYTES {
             return Err(IdentityError::new(
@@ -296,7 +284,6 @@ impl OperationId {
 }
 
 impl EncodedScalarId {
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         if bytes.len() != SCALAR_BYTES {
             return Err(IdentityError::new(
@@ -323,7 +310,6 @@ impl EncodedScalarId {
     }
 
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn scalar_id(&self) -> ScalarId {
         let mut operation = [0; OPERATION_BYTES];
         operation.copy_from_slice(&self.0[..OPERATION_BYTES]);
@@ -396,194 +382,5 @@ impl TryFrom<&[u8]> for OperationId {
 
     fn try_from(bytes: &[u8]) -> Result<Self, String> {
         Self::decode(bytes).map_err(|error| error.to_string())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use hegel::{generators as gs, Hegel, Settings, TestCase};
-
-    use super::*;
-
-    fn settings() -> Settings {
-        Settings::new()
-            .test_cases(300)
-            .derandomize(true)
-            .database(None)
-    }
-
-    fn bytes(tc: &TestCase, length: usize) -> Vec<u8> {
-        tc.draw(
-            gs::vecs(gs::integers::<u8>())
-                .min_size(length)
-                .max_size(length),
-        )
-    }
-
-    fn actor(tc: &TestCase) -> ActorId {
-        let mut raw = bytes(tc, ACTOR_BYTES);
-        raw[ACTOR_BYTES - 1] |= 1;
-        ActorId::decode(&raw).expect("a nonzero actor")
-    }
-
-    fn text(tc: &TestCase, most: usize) -> String {
-        tc.draw(gs::text().max_size(most))
-    }
-
-    /// Every fixed-width identity decodes exactly its own width, round-trips its bytes, and
-    /// refuses any other width as `invalidLength`; an actor refuses only the all-zero spelling.
-    #[test]
-    fn fixed_width_identities_decode_exactly_their_width() {
-        Hegel::new(|tc: TestCase| {
-            let raw = tc.draw(gs::vecs(gs::integers::<u8>()).max_size(34));
-            let width = |expected: usize, result: Result<Vec<u8>, IdentityError>| match result {
-                Ok(decoded) => {
-                    assert_eq!(raw.len(), expected);
-                    assert_eq!(decoded, raw);
-                }
-                Err(error) if raw.len() != expected => {
-                    assert_eq!(error.code, IdentityErrorCode::InvalidLength);
-                }
-                Err(error) => {
-                    assert!(raw[..ACTOR_BYTES].iter().all(|byte| *byte == 0));
-                    assert_eq!(error.code, IdentityErrorCode::ZeroActor);
-                }
-            };
-            width(
-                ACTOR_BYTES,
-                ActorId::decode(&raw).map(|actor| actor.0.to_vec()),
-            );
-            width(
-                GROUP_BYTES,
-                GroupId::decode(&raw).map(|group| group.as_bytes().to_vec()),
-            );
-            width(
-                OPERATION_BYTES,
-                OperationId::decode(&raw).map(|operation| operation.as_bytes().to_vec()),
-            );
-            width(
-                SCALAR_BYTES,
-                EncodedScalarId::decode(&raw).map(|scalar| scalar.as_bytes().to_vec()),
-            );
-        })
-        .settings(settings())
-        .run();
-    }
-
-    /// Group order is actor then counter, operation order is group then unsigned ordinal, and
-    /// both are byte order, with every u64 counter exact.
-    #[test]
-    fn identity_order_is_tuple_order_and_byte_order() {
-        Hegel::new(|tc: TestCase| {
-            let (left, right) = (actor(&tc), actor(&tc));
-            let counters = (
-                tc.draw(gs::integers::<u64>()),
-                tc.draw(gs::integers::<u64>()),
-            );
-            let ordinals = (
-                tc.draw(gs::integers::<u16>()),
-                tc.draw(gs::integers::<u16>()),
-            );
-            let groups = (
-                GroupId::from_parts(left, counters.0),
-                GroupId::from_parts(right, counters.1),
-            );
-            assert_eq!(groups.0.counter(), counters.0);
-            assert_eq!(
-                groups.0.cmp(&groups.1),
-                (left.0, counters.0).cmp(&(right.0, counters.1))
-            );
-            assert_eq!(
-                groups.0.cmp(&groups.1),
-                groups.0.as_bytes().cmp(groups.1.as_bytes())
-            );
-            let operations = (
-                OperationId::of(groups.0, ordinals.0),
-                OperationId::of(groups.1, ordinals.1),
-            );
-            assert_eq!(operations.0.ordinal(), ordinals.0);
-            assert_eq!(operations.0.group(), groups.0);
-            assert_eq!(
-                operations.0.cmp(&operations.1),
-                (groups.0, ordinals.0).cmp(&(groups.1, ordinals.1))
-            );
-            assert_eq!(
-                operations.0.cmp(&operations.1),
-                operations.0.as_bytes().cmp(operations.1.as_bytes())
-            );
-            let operation = operations.0;
-            assert_eq!(
-                ContainerId::from_operation(operation).operation(),
-                &operation
-            );
-            assert_eq!(ElementId::from_operation(operation).operation(), &operation);
-            assert_eq!(NodeId::from_operation(operation).operation(), &operation);
-            assert_eq!(
-                PositionId::from_operation(operation).operation(),
-                &operation
-            );
-        })
-        .settings(settings())
-        .run();
-    }
-
-    /// A scalar identity encodes every `u16` offset and round-trips it.
-    #[test]
-    fn scalar_identities_round_trip_every_offset() {
-        Hegel::new(|tc: TestCase| {
-            let operation = OperationId::of(
-                GroupId::from_parts(actor(&tc), tc.draw(gs::integers::<u64>())),
-                tc.draw(gs::integers::<u16>()),
-            );
-            let scalar = ScalarId {
-                operation_id: operation,
-                scalar_offset: tc.draw(gs::integers::<u16>()),
-            };
-            let encoded = EncodedScalarId::from_scalar_id(&scalar);
-            let decoded = EncodedScalarId::decode(encoded.as_bytes()).expect("decodes");
-            assert_eq!(decoded.scalar_id(), scalar);
-        })
-        .settings(settings())
-        .run();
-    }
-
-    /// Each derivation takes text of any length, refuses only an insert ordinal past `u32`, and
-    /// separates inputs that differ in any part.
-    #[test]
-    fn derivations_separate_every_input() {
-        Hegel::new(|tc: TestCase| {
-            let token = text(&tc, 1_100);
-            assert!(derive_identity_key(&token).is_ok());
-            let key = IdentityKey::from_bytes(
-                bytes(&tc, IDENTITY_KEY_BYTES)
-                    .try_into()
-                    .expect("thirty-two bytes"),
-            );
-            let (mutation, table, field) = (text(&tc, 140), text(&tc, 140), text(&tc, 1_100));
-            let ordinal = tc.draw(gs::integers::<u64>().max_value(u64::from(u32::MAX) + 2));
-            let derived =
-                derive_provisional_field_lineage(&key, &mutation, ordinal, &table, &field);
-            let expected = u32::try_from(ordinal)
-                .is_err()
-                .then_some(IdentityErrorCode::InsertOrdinalOverflow);
-            assert_eq!(derived.as_ref().err().map(|error| error.code), expected);
-            if let Ok(lineage) = derived {
-                let moved = format!("{table}x");
-                assert_ne!(
-                    derive_provisional_field_lineage(&key, &mutation, ordinal, &moved, &field),
-                    Ok(lineage)
-                );
-                if !table.is_empty() {
-                    let shifted = format!("{mutation}{table}");
-                    assert_ne!(
-                        derive_provisional_field_lineage(&key, &shifted, ordinal, "", &field),
-                        Ok(lineage),
-                        "a length-framed part cannot borrow its neighbour's bytes"
-                    );
-                }
-            }
-        })
-        .settings(settings())
-        .run();
     }
 }

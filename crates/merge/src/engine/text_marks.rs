@@ -17,9 +17,6 @@ pub(super) struct MarkSweep<'a> {
     /// The least rank an open window closes at.
     closes: usize,
     pub(super) generation: usize,
-    /// Tree nodes and windows visited since the last read of this counter.
-    #[cfg(any(test, feature = "testkit"))]
-    pub(super) examined: usize,
 }
 
 impl<'a> MarkSweep<'a> {
@@ -28,7 +25,7 @@ impl<'a> MarkSweep<'a> {
         let at = state
             .scalar_key(rank)
             .map_or(Point::Last, |key| Point::At(key, 0));
-        let (covering, visited) = state.mark_tree().covering(&at, state.order());
+        let covering = state.mark_tree().covering(&at, state.order());
         let active = covering
             .into_iter()
             .filter_map(|(mark, end)| {
@@ -46,21 +43,13 @@ impl<'a> MarkSweep<'a> {
                 .unwrap_or(usize::MAX),
             active,
             generation: 0,
-            #[cfg(any(test, feature = "testkit"))]
-            examined: visited,
         };
-        #[cfg(not(any(test, feature = "testkit")))]
-        let _ = visited;
         sweep.next = sweep.upcoming(state);
         sweep
     }
 
     fn upcoming(&mut self, state: &TextState) -> Option<(usize, &'a Priority, &'a Point)> {
         for (mark, start, end) in self.upcoming.by_ref() {
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                self.examined += 1;
-            }
             if let Some(opens) = state.below(start) {
                 return Some((opens, mark, end));
             }
@@ -84,10 +73,6 @@ impl<'a> MarkSweep<'a> {
         if self.closes <= rank {
             let open = self.active.len();
             self.active.retain(|(closes, _)| *closes > rank);
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                self.examined += open;
-            }
             if self.active.len() != open {
                 self.generation += 1;
             }

@@ -8,25 +8,8 @@ description = "Opinionated merge primitives optimized for Convex"
 [lints]
 workspace = true
 
-[features]
-# Work counters for cost gates in this crate's own integration tests.
-testkit = ["dep:visibility", "dep:serde", "dep:serde_json"]
-
 [dependencies]
 base64 = { workspace = true }
 imbl = { workspace = true }
 num-bigint = { workspace = true }
-serde = { workspace = true, features = ["derive"], optional = true }
-serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true }
-visibility = { workspace = true, optional = true }
-
-[dev-dependencies]
-merge = { path = ".", features = ["testkit"] }
-testkit = { workspace = true, features = ["law"] }
-hegeltest = { workspace = true }
-
-
-[[example]]
-name = "drawn"
-required-features = ["testkit"]

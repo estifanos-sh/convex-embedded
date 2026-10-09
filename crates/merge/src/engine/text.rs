@@ -7,8 +7,6 @@ use std::{
 use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
 
 use crate::hash::{PersistentMap, PersistentSet};
-#[cfg(feature = "testkit")]
-use serde_json::{json, Value};
 
 use crate::protocol::TextMarkAffinity;
 use crate::{OperationId, ScalarId};
@@ -198,7 +196,6 @@ type Children = PersistentOrdMap<Priority, OperationId>;
 type AnchoredChildren = PersistentOrdMap<u16, Children>;
 
 #[derive(Clone, Default)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct TextState {
     inserts: PersistentMap<OperationId, TextInsert>,
     root_children: Children,
@@ -326,9 +323,6 @@ impl TextState {
             &self.visible_inserts,
             &self.retracted,
         );
-        #[cfg(any(test, feature = "testkit"))]
-        self.work().schedule(moved);
-        #[cfg(not(any(test, feature = "testkit")))]
         let _ = moved;
     }
 
@@ -549,8 +543,6 @@ impl TextState {
     /// Whether the author held this scalar: the state as it is when the author saw all of it, or
     /// else inserted in its view and not retracted in it.
     fn held(&self, key: &ScalarKey, author: Option<Author<'_>>) -> bool {
-        #[cfg(test)]
-        self.work().visit(1);
         match author {
             None => self.shown(key),
             Some(author) => {
@@ -710,25 +702,6 @@ impl TextState {
         })
     }
 
-    #[cfg(feature = "testkit")]
-    pub(super) fn observe(&self) -> Value {
-        let scalars = self.scalars();
-        let text: String = scalars.iter().map(|scalar| scalar.value).collect();
-        let ids = scalars
-            .iter()
-            .map(|scalar| scalar.scalar_id.to_string())
-            .collect::<Vec<_>>();
-        let marks = scalars
-            .iter()
-            .flat_map(|scalar| {
-                scalar.marks.iter().map(|mark| {
-                    json!({ "item": scalar.scalar_id.to_string(), "key": mark.key, "value": mark.value.observe() })
-                })
-            })
-            .collect::<Vec<_>>();
-        json!({ "kind": "text", "text": text, "scalars": ids, "marks": marks })
-    }
-
     pub(super) fn scalars(&self) -> Arc<[MaterializedTextScalar]> {
         Arc::clone(
             self.rendered
@@ -743,9 +716,6 @@ impl TextState {
         let mut out = String::with_capacity(self.length());
         let mut position = self.order.position(0);
         while let Some(segment) = self.order.next(&mut position) {
-            #[cfg(any(test, feature = "testkit"))]
-            self.work()
-                .visit(usize::from(segment.last - segment.first) + 1);
             let insert = &self.inserts[&segment.insert];
             out.push_str(&insert.characters.run(
                 &insert.source,
@@ -766,7 +736,6 @@ impl TextState {
     }
 
     /// The visible scalars from rank `start` onward, with their marks.
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn marked(&self, start: usize) -> MarkedScalars<'_> {
         MarkedScalars {
             keys: self.keys(start),
@@ -788,17 +757,6 @@ impl TextState {
     /// The visible scalar at `index`, found by rank.
     pub(super) fn scalar_key(&self, index: usize) -> Option<ScalarKey> {
         self.order.scalar(index)
-    }
-
-    #[cfg(feature = "testkit")]
-    pub fn examined(&self) -> &std::sync::atomic::AtomicUsize {
-        &self.order.order.examined
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    pub(super) fn work(&self) -> &super::text_work::TextWork {
-        &self.order.work
     }
 
     pub(super) fn mark_tree(&self) -> &MarkTree {
@@ -839,8 +797,6 @@ impl TextState {
         key: &ScalarKey,
         covering: impl Iterator<Item = &'s Priority>,
     ) -> Winners<'a> {
-        #[cfg(any(test, feature = "testkit"))]
-        let covering = covering.inspect(|_| self.work().predicate(1));
         self.marks
             .covering(&self.inserts[&key.insert].source, covering)
     }
@@ -856,8 +812,6 @@ impl TextState {
         named.peek()?;
         let mut winners = winners.clone();
         for mark in named {
-            #[cfg(any(test, feature = "testkit"))]
-            self.work().predicate(1);
             MarkIndex::offer(&mut winners, mark);
         }
         Some(MarkIndex::render(&winners))
@@ -882,7 +836,6 @@ impl TextState {
         }
     }
 
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn length(&self) -> usize {
         self.order.length()
     }

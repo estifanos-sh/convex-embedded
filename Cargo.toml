@@ -6,7 +6,6 @@ members = [
   "crates/remote",
   "crates/node",
   "crates/mobile",
-  "crates/testkit",
   "crates/lsm",
   "crates/binding",
   "crates/value",
@@ -56,9 +55,7 @@ value = { path = "crates/value" }
 futures-channel = "0.3"
 futures-util = "0.3"
 getrandom04 = { version = "0.4", package = "getrandom" }
-hegeltest = "0.48.1"
 imbl = "7"
-insta = "1.48.0"
 jni = { version = "0.22", default-features = false }
 lsm = { path = "crates/lsm" }
 merge = { path = "crates/merge" }
@@ -68,31 +65,21 @@ napi-derive = "3"
 num-bigint = "0.5"
 remote = { path = "crates/remote" }
 rustc-hash = "2"
-serde = "1"
 # Objects keep their keys in the order they were written: a row's fields reach the application in
 # the order the deployment sent them, followed by `_id` and `_creationTime`.
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 storage = { path = "crates/storage" }
-testkit = { path = "crates/testkit" }
 thiserror = "2"
 uuid = "1.26"
-visibility = "0.1"
 
 [profile.release]
 lto = false
 codegen-units = 1
 strip = "symbols"
 
-# Digest checks run on every frame a test builds, and an unoptimized SHA-256 made the debug scale
-# tests spend most of their time hashing. Optimizing the one dependency keeps the test profile's
-# checks and debug assertions everywhere else.
-[profile.dev.package.sha2]
-opt-level = 3
-
 # The shipped native addon and mobile libraries: one LTO unit across every crate, so dead code
-# across crate boundaries goes and hot calls into lsm and merge inline. `release` stays the
-# profile the cost gates and benches build, where a fat link would cost minutes a run.
+# across crate boundaries goes and hot calls into lsm and merge inline.
 [profile.release-native]
 inherits = "release"
 lto = "fat"
@@ -108,16 +95,6 @@ opt-level = "z"
 inherits = "release-wasm"
 strip = "none"
 
-# The browser module the tests load, with the testkit hooks. It is never shipped, so it skips
-# the whole-program link the shipped module pays for its size.
-[profile.release-wasm-testkit]
-inherits = "release-wasm"
-lto = false
-codegen-units = 16
-opt-level = 2
-
-# Tests run on the dev profile. The merge and storage suites are compute-bound property and
-# counted-cost tests, so optimized code runs them about 3x faster for less build time than it saves.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"

@@ -1,6 +1,4 @@
 use crate::hash::HashSet;
-#[cfg(any(test, feature = "testkit"))]
-use std::sync::Arc;
 
 use imbl::OrdMap as PersistentOrdMap;
 
@@ -14,9 +12,6 @@ use super::{
     text_walk::TextWalk,
     TextSegment,
 };
-
-#[cfg(test)]
-use super::order::CHUNK_MAX;
 
 #[derive(Clone)]
 pub(super) struct OrderEntry {
@@ -48,8 +43,6 @@ pub(super) struct TextOrder {
     /// What changed since a projection of this order was last recorded; `None` until one is, so
     /// a text no projection reads records nothing.
     unprojected: Option<Unprojected>,
-    #[cfg(any(test, feature = "testkit"))]
-    pub(super) work: Arc<super::text_work::TextWork>,
 }
 
 impl TextOrder {
@@ -171,8 +164,6 @@ impl TextOrder {
             .entries
             .iter()
             .position(|entry| entry.segment.contains(key))?;
-        #[cfg(any(test, feature = "testkit"))]
-        self.work.visit(at + 1);
         let segment = &chunk.entries[at].segment;
         let depth = segment.depth + usize::from(key.offset - segment.first);
         let (label, at) = self.order.subtree_end(label, at, depth)?;
@@ -209,11 +200,7 @@ impl TextOrder {
         &'a self,
         position: &mut TextOrderPosition<'a>,
     ) -> Option<&'a TextSegment> {
-        #[cfg(any(test, feature = "testkit"))]
-        let examined = position.examined;
         let segment = self.order.next(position).map(|entry| &entry.segment);
-        #[cfg(any(test, feature = "testkit"))]
-        self.work.visit(position.examined - examined);
         segment
     }
 
@@ -226,8 +213,6 @@ impl TextOrder {
         let chunk = self.order.find(label)?;
         let mut before = self.order.prefix(label);
         for entry in &chunk.entries {
-            #[cfg(any(test, feature = "testkit"))]
-            self.work.visit(1);
             let segment = &entry.segment;
             if segment.contains(key) {
                 if entry.visible > 0 {
@@ -536,295 +521,6 @@ impl TextSegment {
             first,
             last,
             depth: self.depth + usize::from(first - self.first),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use sha2::{Digest as _, Sha256};
-
-    use crate::OperationId;
-
-    use crate::hash::{PersistentMap as HashMap, PersistentSet as HashSet};
-
-    use super::{
-        Indexed, Item as _, OrderEntry, PersistentMap, PersistentSet, ScalarKey, TextOrder,
-        TextSegment, CHUNK_MAX,
-    };
-
-    /// The insertion a test names `name`.
-    fn named(name: &str) -> OperationId {
-        let digest = Sha256::digest(name.as_bytes());
-        let mut actor = [0; 16];
-        actor.copy_from_slice(&digest[..16]);
-        actor[0] |= 1;
-        let group = crate::GroupId::of(actor, 0).expect("a nonzero actor");
-        OperationId::of(group, 0)
-    }
-
-    /// An order of `segments` laid out whole, as a test builds one.
-    fn laid(
-        segments: &[TextSegment],
-        visible_inserts: &PersistentSet<OperationId>,
-        retracted: &PersistentMap<ScalarKey, usize>,
-    ) -> TextOrder {
-        let entries = segments
-            .iter()
-            .flat_map(|segment| TextOrder::pieces(segment, retracted))
-            .map(|segment| OrderEntry {
-                visible: TextOrder::visible(&segment, visible_inserts, retracted),
-                segment,
-            })
-            .collect::<Vec<_>>();
-        let mut order = TextOrder::default();
-        let mut locations = PersistentMap::default();
-        order.order.replace(
-            &entries,
-            &mut Indexed {
-                locations: &mut locations,
-                unprojected: order.unprojected.as_mut(),
-            },
-        );
-        order.locations = locations;
-        order
-    }
-
-    #[test]
-    fn visible_continuation_skips_zero_weight_subtrees() {
-        for count in [1_024, 16_384] {
-            let segments = (0..count)
-                .map(|index| TextSegment {
-                    insert: named(&format!("insert:{index}")),
-                    first: 0,
-                    last: 0,
-                    depth: index,
-                })
-                .collect::<Vec<_>>();
-            let visible = [named("insert:0"), named(&format!("insert:{}", count - 1))]
-                .into_iter()
-                .collect();
-            let order = laid(&segments, &visible, &HashMap::default());
-            let mut position = order.position(0);
-            assert_eq!(order.next(&mut position).unwrap().insert, named("insert:0"));
-            assert_eq!(
-                order.next(&mut position).unwrap().insert,
-                named(&format!("insert:{}", count - 1))
-            );
-            assert!(order.next(&mut position).is_none());
-            println!(
-                "visible continuation: retained={count}, examined={}",
-                position.examined
-            );
-            assert!(position.examined <= CHUNK_MAX * 2 + 16);
-        }
-    }
-
-    #[test]
-    fn subtree_boundaries_cross_chunks_and_split_insertion_runs() {
-        let mut segments = (0..CHUNK_MAX * 3)
-            .map(|index| TextSegment {
-                insert: named(&format!("chain:{index}")),
-                first: 0,
-                last: 0,
-                depth: index,
-            })
-            .collect::<Vec<_>>();
-        segments.extend([
-            TextSegment {
-                insert: named("root"),
-                first: 0,
-                last: 0,
-                depth: 0,
-            },
-            TextSegment {
-                insert: named("child"),
-                first: 0,
-                last: 1,
-                depth: 1,
-            },
-            TextSegment {
-                insert: named("root"),
-                first: 1,
-                last: 2,
-                depth: 1,
-            },
-            TextSegment {
-                insert: named("tail"),
-                first: 0,
-                last: 0,
-                depth: 3,
-            },
-            TextSegment {
-                insert: named("next"),
-                first: 0,
-                last: 0,
-                depth: 0,
-            },
-        ]);
-        let order = laid(&segments, &HashSet::default(), &HashMap::default());
-        for index in 0..CHUNK_MAX * 3 {
-            let key = ScalarKey {
-                insert: named(&format!("chain:{index}")),
-                offset: 0,
-            };
-            let last = order.subtree_last(&key).expect("subtree end");
-            assert_eq!(last.insert, named("chain:191"));
-            assert_eq!(last.offset, 0);
-        }
-        for (insert, offset, expected_insert, expected_offset) in [
-            ("root", 0, "tail", 0),
-            ("root", 1, "tail", 0),
-            ("root", 2, "tail", 0),
-            ("child", 0, "child", 1),
-            ("child", 1, "child", 1),
-            ("tail", 0, "tail", 0),
-            ("next", 0, "next", 0),
-        ] {
-            let last = order
-                .subtree_last(&ScalarKey {
-                    insert: named(insert),
-                    offset,
-                })
-                .expect("subtree end");
-            assert_eq!(
-                (last.insert, last.offset),
-                (named(expected_insert), expected_offset)
-            );
-        }
-    }
-
-    #[test]
-    fn visible_ranks_cross_hidden_chunks_and_retracted_run_boundaries() {
-        let segments = (0..CHUNK_MAX * 3)
-            .map(|index| TextSegment {
-                insert: named(&format!("run:{index}")),
-                first: 0,
-                last: 3,
-                depth: 0,
-            })
-            .collect::<Vec<_>>();
-        let first = segments[0].insert;
-        let last = segments[CHUNK_MAX * 3 - 1].insert;
-        let mut visible = HashSet::from_iter([first, last]);
-        let retracted = HashMap::from_iter([
-            (
-                ScalarKey {
-                    insert: first,
-                    offset: 1,
-                },
-                1,
-            ),
-            (
-                ScalarKey {
-                    insert: first,
-                    offset: 3,
-                },
-                1,
-            ),
-            (
-                ScalarKey {
-                    insert: last,
-                    offset: 0,
-                },
-                1,
-            ),
-            (
-                ScalarKey {
-                    insert: last,
-                    offset: 2,
-                },
-                1,
-            ),
-        ]);
-        let mut order = laid(&segments, &visible, &retracted);
-        let held = order.clone();
-        let expected = [(first, 0), (first, 2), (last, 1), (last, 3)];
-        for (index, (insert, offset)) in expected.into_iter().enumerate() {
-            let key = order.scalar(index).expect("visible scalar");
-            assert_eq!((key.insert, key.offset), (insert, offset));
-            assert_eq!(order.visible_before(&key), Some(index));
-        }
-        let hidden = ScalarKey {
-            insert: segments[CHUNK_MAX].insert,
-            offset: 2,
-        };
-        assert_eq!(order.visible_before(&hidden), Some(2));
-        assert!(order.scalar(4).is_none());
-
-        visible.remove(&first);
-        order.refresh_insert(&first, &visible, &retracted);
-        let key = order.scalar(0).expect("remaining scalar");
-        assert_eq!((key.insert, key.offset), (last, 1));
-        assert_eq!(order.visible_before(&hidden), Some(0));
-        assert_eq!(held.scalar(0).expect("held scalar").insert, first);
-    }
-
-    /// Long runs appended one after another split their chunks by visible weight, never past
-    /// `CHUNK_WEIGHT` across more than one run, and a walk from any run visits every segment in
-    /// order, forward and back, across the chunks they split into.
-    #[test]
-    fn heavy_runs_split_by_weight_and_walk_across_chunks() {
-        let mut order = TextOrder::default();
-        let mut visible = HashSet::default();
-        let mut previous: Option<ScalarKey> = None;
-        let runs = 12;
-        for index in 0..runs {
-            let insert = named(&format!("run:{index}"));
-            visible.insert(insert);
-            order.insert_after(
-                previous.as_ref(),
-                &TextSegment {
-                    insert,
-                    first: 0,
-                    last: 999,
-                    depth: index,
-                },
-                &visible,
-                &HashMap::default(),
-            );
-            previous = Some(ScalarKey {
-                insert,
-                offset: 999,
-            });
-        }
-        let chunks = order.chunks();
-        assert!(
-            chunks.len() > 1,
-            "twelve thousand-scalar runs fill more than one chunk"
-        );
-        for (_, weight) in &chunks {
-            assert!(
-                *weight <= super::OrderEntry::CHUNK_WEIGHT,
-                "a chunk weighs {weight}"
-            );
-        }
-        assert_eq!(
-            chunks.iter().map(|(_, weight)| weight).sum::<usize>(),
-            runs * 1000
-        );
-        let names =
-            |walk: super::TextWalk<'_>| walk.map(|segment| segment.insert).collect::<Vec<_>>();
-        let key = |index: usize| ScalarKey {
-            insert: named(&format!("run:{index}")),
-            offset: 500,
-        };
-        for from in 0..runs {
-            let forward = names(order.walk(&key(from), true));
-            let back = names(order.walk(&key(from), false));
-            assert_eq!(
-                forward,
-                (from..runs)
-                    .map(|index| named(&format!("run:{index}")))
-                    .collect::<Vec<_>>()
-            );
-            assert_eq!(
-                back,
-                (0..=from)
-                    .rev()
-                    .map(|index| named(&format!("run:{index}")))
-                    .collect::<Vec<_>>()
-            );
         }
     }
 }

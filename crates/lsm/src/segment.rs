@@ -174,8 +174,6 @@ impl Builder {
         let Some(number) = self.index.len().checked_sub(1) else {
             return Ok(());
         };
-        #[cfg(feature = "testkit")]
-        cache.decoded();
         let block = Arc::new(Block::parse(self.last_block.clone(), 0)?);
         cache.warm(self.id, number, &block);
         Ok(())
@@ -758,36 +756,6 @@ impl Segment {
         })
     }
 
-    /// Adds where this segment's bytes go to `into`, reading every block.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn stored(&self, into: &mut crate::engine::Stored) -> Result<(), Error> {
-        let table = &self.table;
-        let size = self.file.size()?;
-        into.count += 1;
-        into.segments += size;
-        into.filter += table.filter.bytes() as u64;
-        into.footer += FOOTER as u64;
-        let mut blocks = 0u64;
-        for place in table.index.iter() {
-            let mut bytes = vec![0; place.size as usize];
-            self.file.read(place.at, &mut bytes)?;
-            blocks += u64::from(place.size);
-            into.blocks += 1;
-            let block = Block::decode(bytes)?;
-            for at in 0..block.len() {
-                into.entries += 1;
-                into.keys += block.key(at).len() as u64;
-                into.values += block.value(at).map_or(0, |value| value.len() as u64);
-            }
-            // A block stored whole keeps its header before its entries.
-            let whole = block.bytes.len() == place.size as usize;
-            into.decoded += (block.bytes.len() - if whole { 9 } else { 0 }) as u64;
-        }
-        into.block_bytes += blocks;
-        into.table += size - blocks - FOOTER as u64;
-        Ok(())
-    }
-
     /// Keys deleted in this segment and anything older; its own entries are newer than them.
     /// Whether reads keep hitting a cached block of this segment holding keys from `first` to
     /// `last`. Looks at no more than `HOT` blocks, so a check costs a search of the block index.
@@ -799,18 +767,6 @@ impl Segment {
 
     pub(crate) fn ranges(&self) -> &Ranges {
         &self.table.ranges
-    }
-
-    /// The bytes the segment's block index and filter hold in memory.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn index_bytes(&self) -> usize {
-        let table = &self.table;
-        table
-            .index
-            .iter()
-            .map(|place| place.first.len() + place.last.len() + std::mem::size_of::<Place>())
-            .sum::<usize>()
-            + table.filter.bytes()
     }
 
     /// Hands what the segment holds for `key`, whose filter hash is `hash`, to `visit`, borrowed
@@ -908,17 +864,11 @@ impl Segment {
             let bytes = buffer
                 .get(from..from + place.size as usize)
                 .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
-            let block = self.decode(bytes.to_vec())?;
+            let block = Block::decode(bytes.to_vec()).map(Arc::new)?;
             self.cache.write(self.id, at, &block, false);
             first.get_or_insert(block);
         }
         first.ok_or_else(|| Error::corrupt("segment", "an empty read"))
-    }
-
-    fn decode(&self, bytes: Vec<u8>) -> Result<Arc<Block>, Error> {
-        #[cfg(feature = "testkit")]
-        self.cache.decoded();
-        Block::decode(bytes).map(Arc::new)
     }
 
     fn block(&self, table: &Table, number: usize) -> Result<Arc<Block>, Error> {
@@ -928,7 +878,7 @@ impl Segment {
         let place = &table.index[number];
         let mut bytes = vec![0; place.size as usize];
         self.file.read(place.at, &mut bytes)?;
-        let block = self.decode(bytes)?;
+        let block = Block::decode(bytes).map(Arc::new)?;
         self.cache.write(self.id, number, &block, false);
         Ok(block)
     }
@@ -941,7 +891,6 @@ impl Segment {
         descending: bool,
     ) -> Source<'a> {
         let table = &self.table;
-        self.cache.seeked();
         let Some((first, last)) = table.overlapping(lower, upper) else {
             return Box::new(std::iter::empty());
         };
@@ -1024,7 +973,7 @@ impl Blocks<'_> {
             .buffer
             .get(from..from + place.size as usize)
             .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
-        let block = segment.decode(bytes.to_vec())?;
+        let block = Block::decode(bytes.to_vec()).map(Arc::new)?;
         segment
             .cache
             .write(segment.id, number, &block, self.read >= CACHED);

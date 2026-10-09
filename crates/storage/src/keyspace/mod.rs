@@ -46,8 +46,6 @@ pub(crate) struct Keys<'t> {
     txn: &'t mut lsm::Transaction,
     names: &'t mut names::Names,
     pub(crate) generation: i64,
-    /// Engine keys read and written: the work a cost gate counts.
-    pub(crate) work: u64,
 }
 
 impl<'t> Keys<'t> {
@@ -60,12 +58,10 @@ impl<'t> Keys<'t> {
             txn,
             names,
             generation,
-            work: 0,
         }
     }
 
     pub(crate) fn read(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
-        self.work += 1;
         self.txn.read(key).map_err(engine)
     }
 
@@ -76,34 +72,29 @@ impl<'t> Keys<'t> {
         key: &[u8],
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, StorageError> {
-        self.work += 1;
         self.txn.read_with(key, visit).map_err(engine)
     }
 
     /// Hands the value each of `keys` holds to `visit` with its position among them. Keys in
-    /// ascending order share the engine's seeks, and the work counted is the seeks it made.
+    /// ascending order share the engine's seeks.
     pub(crate) fn read_many(
         &mut self,
         keys: &[&[u8]],
         visit: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<(), StorageError> {
-        let seeks = self.txn.read_many(keys, visit).map_err(engine)?;
-        self.work += seeks as u64;
+        self.txn.read_many(keys, visit).map_err(engine)?;
         Ok(())
     }
 
     pub(crate) fn write(&mut self, key: Vec<u8>, value: Vec<u8>) {
-        self.work += 1;
         self.txn.write(key, value);
     }
 
     pub(crate) fn delete(&mut self, key: Vec<u8>) {
-        self.work += 1;
         self.txn.delete(key);
     }
 
     pub(crate) fn delete_range(&mut self, lower: Vec<u8>, upper: Vec<u8>) {
-        self.work += 1;
         self.txn.delete_range(lower, upper);
     }
 
@@ -124,7 +115,6 @@ impl<'t> Keys<'t> {
                 visit(key, value);
             })
             .map_err(engine)?;
-        self.work += visited + 1;
         Ok(())
     }
 
@@ -136,7 +126,6 @@ impl<'t> Keys<'t> {
         limit: usize,
     ) -> Result<Vec<lsm::Row>, StorageError> {
         let rows = self.txn.scan(lower, upper, order, limit).map_err(engine)?;
-        self.work += rows.len() as u64 + 1;
         Ok(rows)
     }
 }

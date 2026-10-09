@@ -9,36 +9,29 @@ use super::RemoteSubscription;
 /// lookup re-encodes an entry, and counted by result key, so whether any entry still reads a
 /// retained result is a lookup, never a walk of the scope.
 #[derive(Default)]
-pub struct Scope {
+pub(crate) struct Scope {
     entries: BTreeMap<String, RemoteSubscription>,
     readers: BTreeMap<String, usize>,
 }
 
 impl Scope {
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<&RemoteSubscription> {
+    pub(crate) fn get(&self, key: &str) -> Option<&RemoteSubscription> {
         self.entries.get(key)
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-
-    /// The entry first in key order.
-    #[cfg(feature = "testkit")]
-    #[must_use]
-    pub fn first(&self) -> Option<(&String, &RemoteSubscription)> {
-        self.entries.first_key_value()
     }
 
     /// Whether an entry reads the retained result `key`.
     #[must_use]
-    pub fn reads(&self, key: &str) -> bool {
+    pub(crate) fn reads(&self, key: &str) -> bool {
         self.readers.contains_key(key)
     }
 
-    pub fn insert(&mut self, key: String, subscription: RemoteSubscription) {
+    pub(crate) fn insert(&mut self, key: String, subscription: RemoteSubscription) {
         *self
             .readers
             .entry(subscription.result_cache_key.clone())
@@ -48,7 +41,7 @@ impl Scope {
         }
     }
 
-    pub fn remove(&mut self, key: &str) {
+    pub(crate) fn remove(&mut self, key: &str) {
         if let Some(before) = self.entries.remove(key) {
             self.unread(&before.result_cache_key);
         }
@@ -61,16 +54,5 @@ impl Scope {
                 self.readers.remove(key);
             }
         }
-    }
-}
-
-#[cfg(feature = "testkit")]
-impl FromIterator<(String, RemoteSubscription)> for Scope {
-    fn from_iter<I: IntoIterator<Item = (String, RemoteSubscription)>>(entries: I) -> Self {
-        let mut scope = Self::default();
-        for (key, subscription) in entries {
-            scope.insert(key, subscription);
-        }
-        scope
     }
 }

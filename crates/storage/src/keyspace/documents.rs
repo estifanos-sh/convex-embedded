@@ -944,7 +944,7 @@ impl Documents<'_, '_> {
         id: &str,
         changed: &[(String, String)],
     ) -> Result<(), StorageError> {
-        self.counted(&mut |documents| documents.search_edit_run(field, id, changed))
+        self.search_edit_run(field, id, changed)
     }
 
     fn search_edit_run(
@@ -1001,21 +1001,7 @@ impl Documents<'_, '_> {
         id: &str,
         text: &str,
     ) -> Result<(), StorageError> {
-        self.counted(&mut |documents| documents.search_text_run(field, id, text))
-    }
-
-    /// Runs `work`, counting the engine keys it spent for the edit-indexing cost gate.
-    fn counted(
-        &mut self,
-        work: &mut dyn FnMut(&mut Self) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
-        #[cfg(feature = "testkit")]
-        let before = self.keys.work;
-        let done = work(self);
-        #[cfg(feature = "testkit")]
-        super::search::TEXT_INDEX_WORK
-            .with(|count| count.set(count.get() + (self.keys.work - before)));
-        done
+        self.search_text_run(field, id, text)
     }
 
     fn search_text_run(&mut self, field: &str, id: &str, text: &str) -> Result<(), StorageError> {

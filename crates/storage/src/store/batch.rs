@@ -35,11 +35,6 @@ impl<'a> BatchRows<'a> {
         }
     }
 
-    /// Rows the sets hold: the work building them cost.
-    pub(super) fn len(&self) -> usize {
-        self.fresh.len() + self.data_only.len() + self.seeded.len()
-    }
-
     pub(super) fn fresh(&self, table: &str, id: &str) -> bool {
         self.fresh.contains(&(table, id))
     }

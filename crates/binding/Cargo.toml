@@ -10,26 +10,9 @@ workspace = true
 [lib]
 doctest = false
 
-[features]
-# Drawn values of every declared type, for the codec's laws and the cross-language parity.
-testkit = ["dep:hegeltest", "value/testkit", "storage/testkit"]
-
 [dependencies]
 futures-channel = { workspace = true }
 futures-util = { workspace = true }
 remote = { workspace = true }
 storage = { workspace = true }
 value = { workspace = true }
-
-# Hegel does not build for wasm; the testkit WASM artifact echoes values but draws none.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-hegeltest = { workspace = true, optional = true }
-
-[dev-dependencies]
-binding = { path = ".", features = ["testkit"] }
-hegeltest = { workspace = true }
-# The resident's test drives the actor over the in-process store.
-remote = { workspace = true, features = ["testkit"] }
-storage = { workspace = true, features = ["testkit"] }
-testkit = { workspace = true }
-uuid = { workspace = true }

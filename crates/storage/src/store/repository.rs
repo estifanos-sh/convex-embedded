@@ -384,8 +384,6 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
-        #[cfg(feature = "testkit")]
-        super::projection::HYDRATIONS.with(|count| count.set(count.get() + 1));
         let checkpoint = self.merge_manifest_checkpoint(manifest)?;
         let learned = match checkpoint {
             Some(_) => self.merge_learned_read(&manifest.at())?,

@@ -41,12 +41,6 @@ pub trait RemoteStore {
 
     /// Queue the job; the future resolves once it has run.
     fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()>;
-
-    /// The in-process store behind the port, for tests that inspect it directly.
-    #[cfg(feature = "testkit")]
-    fn embedded(&self) -> Option<std::sync::Arc<EmbeddedStore>> {
-        None
-    }
 }
 
 fn terminated() -> StorageError {
@@ -157,50 +151,6 @@ impl dyn RemoteStore + Send {
     {
         let queued = self.queue_erased(erase(work));
         Box::pin(async move { result(queued.await?) })
-    }
-}
-
-/// The in-process adapter tests drive the actor with: a job runs on the caller's thread, a queued
-/// job on a thread of its own once its future is first polled.
-#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-pub struct NativeStore {
-    pub(crate) embedded: std::sync::Arc<EmbeddedStore>,
-}
-
-#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-impl NativeStore {
-    #[must_use]
-    pub fn new(embedded: std::sync::Arc<EmbeddedStore>) -> Self {
-        Self { embedded }
-    }
-}
-
-#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-impl RemoteStore for NativeStore {
-    fn jobs(&self) -> StoreJobs {
-        StoreJobs::default()
-    }
-
-    fn run(&self, job: StoreJob) -> Result<(), StorageError> {
-        (job.run)(&self.embedded);
-        Ok(())
-    }
-
-    fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()> {
-        let store = std::sync::Arc::clone(&self.embedded);
-        Box::pin(async move {
-            let (done, ran) = futures_channel::oneshot::channel();
-            std::thread::spawn(move || {
-                (job.run)(&store);
-                done.send(()).ok();
-            });
-            ran.await.map_err(|_| terminated())
-        })
-    }
-
-    #[cfg(feature = "testkit")]
-    fn embedded(&self) -> Option<std::sync::Arc<EmbeddedStore>> {
-        Some(std::sync::Arc::clone(&self.embedded))
     }
 }
 

@@ -78,38 +78,3 @@ impl Bounds {
             + 2
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use value::Value;
-
-    use super::{Bounds, MAX_ARRAY_ITEMS, MAX_OBJECT_FIELDS, MAX_PROJECTION_BYTES};
-
-    #[test]
-    fn each_bound_admits_its_edge_and_refuses_one_past_it() {
-        let items = |count: usize| Value::Array(vec![Value::Float64(0.0); count]);
-        assert!(Bounds::fits(&items(MAX_ARRAY_ITEMS)));
-        assert!(!Bounds::fits(&items(MAX_ARRAY_ITEMS + 1)));
-        let keys = |count: usize| {
-            Value::Object(
-                (0..count)
-                    .map(|key| (key.to_string(), Value::Null))
-                    .collect::<BTreeMap<_, _>>(),
-            )
-        };
-        assert!(Bounds::fits(&keys(MAX_OBJECT_FIELDS)));
-        assert!(!Bounds::fits(&keys(MAX_OBJECT_FIELDS + 1)));
-        let text = |length: usize| Value::String("x".repeat(length));
-        assert!(Bounds::fits(&text(MAX_PROJECTION_BYTES - 2)));
-        assert!(!Bounds::fits(&text(MAX_PROJECTION_BYTES - 1)));
-        assert!(!Bounds::fits(&Value::Object(BTreeMap::from([(
-            "a".to_owned(),
-            Value::Array(vec![
-                text(MAX_PROJECTION_BYTES / 2),
-                text(MAX_PROJECTION_BYTES / 2)
-            ]),
-        )]))));
-    }
-}

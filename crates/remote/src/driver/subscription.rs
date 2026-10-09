@@ -18,7 +18,7 @@ use crate::{
     RemoteTick,
 };
 
-pub struct PendingRemoteWrite {
+pub(crate) struct PendingRemoteWrite {
     pub pull_changes: usize,
     /// The deployment time the page it writes was read at, when it writes an answered page.
     pub read_at: Option<f64>,
@@ -26,7 +26,7 @@ pub struct PendingRemoteWrite {
     pub write: RemoteWrite,
 }
 
-pub enum RemoteWrite {
+pub(crate) enum RemoteWrite {
     Held(Box<HeldWrite>),
     /// A retained result written with no page behind it: rows it no longer names leave the store
     /// unless a page or another retained result still names them.
@@ -37,7 +37,7 @@ pub enum RemoteWrite {
 }
 
 /// A row-sync page's write, and the record a restarted replica knows the page by.
-pub struct HeldWrite {
+pub(crate) struct HeldWrite {
     pub page: storage::RemotePageWrite,
     pub receipt: storage::RemotePageReceipt,
     pub record: storage::RemoteHeldPage,
@@ -45,7 +45,7 @@ pub struct HeldWrite {
 
 /// A page write the store is applying. The page itself went into the future; what stays is what
 /// its completion settles on the driver.
-pub struct ActiveRemoteWrite {
+pub(crate) struct ActiveRemoteWrite {
     pub future: RemoteStoreFuture<storage::RemotePageWriteResult>,
     pub pull_changes: usize,
     pub read_at: Option<f64>,
@@ -56,7 +56,7 @@ pub struct ActiveRemoteWrite {
 
 /// The page writes a turn owes the store: at most one active, the rest queued per subscription.
 #[derive(Default)]
-pub struct WriteQueue {
+pub(crate) struct WriteQueue {
     pub active: Option<ActiveRemoteWrite>,
     /// Monotonic start of the active page write, for the tick's `page_write_ms`.
     pub started_at: u64,
@@ -69,7 +69,7 @@ impl WriteQueue {
     /// resolves as applied only when the page holds this receipt. Nothing reads what a receipt
     /// spells, so it names the write and hashes none of its content.
     #[must_use]
-    pub fn receipt() -> storage::RemotePageReceipt {
+    pub(crate) fn receipt() -> storage::RemotePageReceipt {
         storage::RemotePageReceipt {
             page_id: codec::sha256_hex(uuid::Uuid::new_v4().as_bytes()),
         }
@@ -77,7 +77,7 @@ impl WriteQueue {
 
     /// Stages `pending` behind every write already queued, its own earlier one included, so writes
     /// staged in turn are applied in that order.
-    pub fn stage_last(&mut self, pending: PendingRemoteWrite) {
+    pub(crate) fn stage_last(&mut self, pending: PendingRemoteWrite) {
         if self.pending.contains_key(&pending.subscription) {
             self.order.retain(|queued| *queued != pending.subscription);
         }
@@ -88,7 +88,7 @@ impl WriteQueue {
     /// Whether a write under a key starting with `prefix` is queued or being applied: one ordered
     /// lookup, however many writes are queued.
     #[must_use]
-    pub fn holds(&self, prefix: &str) -> bool {
+    pub(crate) fn holds(&self, prefix: &str) -> bool {
         self.active
             .as_ref()
             .is_some_and(|active| active.subscription.starts_with(prefix))
@@ -113,20 +113,20 @@ impl WriteQueue {
 }
 
 #[derive(Default)]
-pub struct PullLane {
+pub(crate) struct PullLane {
     pub scope: Scope,
     pub writes: WriteQueue,
     pub history: History,
 }
 
 impl PullLane {
-    pub fn clear(&mut self, session: &mut Session) {
+    pub(crate) fn clear(&mut self, session: &mut Session) {
         self.history.retire_window(session);
     }
 
     /// The store write a pulled page becomes under `subscription`, and how many rows it changes.
     /// Its result, when it carries one, is retained under `descriptor`'s result key.
-    pub fn prepare_page(
+    pub(crate) fn prepare_page(
         session: &Session,
         page: pull::PullPage,
         merge: Vec<PreparedMerge>,
@@ -222,7 +222,7 @@ impl PullLane {
         }
     }
 
-    pub fn start_next_write(
+    pub(crate) fn start_next_write(
         &mut self,
         session: &Session,
         pushes: &PushLane,
@@ -270,7 +270,7 @@ impl PullLane {
         });
     }
 
-    pub fn complete_write(
+    pub(crate) fn complete_write(
         &mut self,
         pushes: &mut PushLane,
         apply: Result<storage::RemotePageWriteResult, storage::StorageError>,

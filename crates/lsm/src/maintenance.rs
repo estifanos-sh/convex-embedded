@@ -133,22 +133,6 @@ impl<'e> Maintenance<'e> {
         self.engine.step_locked(&mut state, budget)
     }
 
-    /// Steps until nothing is left to fold or merge, folding the log however small: the store an
-    /// idle host's steps reach once its log is worth folding, for a test that needs it now.
-    #[cfg(feature = "testkit")]
-    pub fn drain(&self) -> Result<(), Error> {
-        loop {
-            let budget = match self.wake(Wake::Idle)? {
-                Next::Step { budget } => budget,
-                Next::None => 1,
-            };
-            let step = self.step(budget)?;
-            if step.work == 0 && step.remaining == 0 {
-                return Ok(());
-            }
-        }
-    }
-
     /// Captures the log's end as the close target and makes every commit to it durable; later
     /// commits answer `Closing`, and steps drain the fold to the target. Answers the target.
     pub fn close(&self) -> Result<(u64, u64), Error> {

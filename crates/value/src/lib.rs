@@ -2,12 +2,10 @@
 //! the Convex [`Value`] every document, row, argument and result crosses a boundary as.
 
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod reader;
 mod shape;
-#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-pub mod testkit;
 mod value;
 mod writer;
 

@@ -14,14 +14,5 @@ doctest = false
 # The browser bench loads the engine as its own WASM module.
 crate-type = ["rlib", "cdylib"]
 
-[features]
-# The decoded-block counter the crate's own and the store's cost gates read.
-testkit = []
-
 [dependencies]
 thiserror = { workspace = true }
-
-[dev-dependencies]
-hegeltest = { workspace = true }
-lsm = { path = ".", features = ["testkit"] }
-testkit = { workspace = true, features = ["law"] }

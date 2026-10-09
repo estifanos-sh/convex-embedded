@@ -1,12 +1,4 @@
 //! One canonical value in the store's record codec, as a text page keeps a mark's.
-#![cfg_attr(
-    not(feature = "testkit"),
-    expect(
-        unreachable_pub,
-        reason = "reached from tests/ through the testkit feature"
-    )
-)]
-
 use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry};
 
 use crate::error::StorageError;
@@ -27,15 +19,15 @@ fn corrupt(what: &'static str) -> StorageError {
 }
 
 /// The codec of one canonical value on its own, as a text page keeps a mark's.
-pub struct Canonical;
+pub(crate) struct Canonical;
 
 impl Canonical {
     #[must_use]
-    pub fn encode(value: &CanonicalValue) -> Vec<u8> {
+    pub(crate) fn encode(value: &CanonicalValue) -> Vec<u8> {
         self::value(Record::default(), value).into_bytes()
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<CanonicalValue, StorageError> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<CanonicalValue, StorageError> {
         let mut values = Values::new(bytes);
         let value = read_value(&mut values, 0)?;
         values.end()?;

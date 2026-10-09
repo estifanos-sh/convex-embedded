@@ -72,7 +72,7 @@ impl PushLane {
     /// count conflicts, and drain the settled envelope from the durable queue by `op_id`. LWW is
     /// demoted to pull-adoption order (e1 §8) — the server verdict is authoritative here, and the
     /// pull response delivers the authoritative rows the client converges on.
-    pub fn complete(
+    pub(crate) fn complete(
         &mut self,
         session: &Session,
         envelope: Arc<PushEnvelope>,
@@ -191,7 +191,7 @@ impl PushLane {
     /// retained, and the replica takes a fresh id so the rest of the queue, and every later
     /// commit, is pushed under sequences the deployment has never consumed. Retrying under the
     /// old id could only be refused again.
-    pub fn reclaim(
+    pub(crate) fn reclaim(
         session: &Session,
         consumed_seq: i64,
         hosted_ms: u64,
@@ -251,7 +251,7 @@ impl PushLane {
     /// untrusted application text never enters the settlement wire shape. It rides only on this
     /// tick, bounded by [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot
     /// distinguish the several conditions that reach here.
-    pub fn reject(
+    pub(crate) fn reject(
         session: &Session,
         envelope: &PushEnvelope,
         code: crate::push::RejectionCode,
@@ -337,7 +337,7 @@ fn queued_front(
 
 /// The rows an applied or rejected settlement names, each bound to the local row it replaces.
 /// A row the deployment's run wrote that this device holds no row of is left to row sync.
-pub fn authoritative_projections(
+pub(super) fn authoritative_projections(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
     response: &crate::push::PushResponse,
@@ -753,7 +753,7 @@ fn validate_upload_settlement(
 }
 
 #[must_use]
-pub fn rejected_write_targets(envelope: &PushEnvelope) -> BTreeSet<(&str, &str)> {
+pub(super) fn rejected_write_targets(envelope: &PushEnvelope) -> BTreeSet<(&str, &str)> {
     envelope
         .after_images
         .iter()

@@ -9,8 +9,6 @@ use merge::token::{
     IdentityKind, IdentityTokenValue, PositionAffinity, PositionContainer, PositionKind,
     PositionTokenValue, TokenRefusal,
 };
-#[cfg(feature = "testkit")]
-use serde::{Deserialize, Serialize};
 use value::Reader;
 
 use super::commands::{
@@ -22,24 +20,9 @@ use crate::store::MergeGroupDraft;
 use crate::{MergeFieldKind, StorageError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(feature = "testkit", derive(Serialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct MergeToken {
-    #[cfg_attr(feature = "testkit", serde(with = "token_bytes"))]
     pub bytes: Vec<u8>,
     pub key: String,
-}
-
-#[cfg(feature = "testkit")]
-/// Identity bytes on the wire as base64 text: a page of a document names thousands of
-/// identities, and an array of numbers costs three characters a byte and a number parse each.
-pub(crate) mod token_bytes {
-    use base64::Engine as _;
-    use serde::Serializer;
-
-    pub(crate) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
-    }
 }
 
 impl MergeToken {
@@ -93,11 +76,6 @@ impl MergeToken {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "testkit", derive(Deserialize))]
-#[cfg_attr(
-    feature = "testkit",
-    serde(rename_all = "camelCase", deny_unknown_fields)
-)]
 pub struct MergeFieldAuthorRequest {
     pub table: String,
     pub row_id: String,
@@ -113,8 +91,6 @@ const MAX_RUN_SCALARS: usize = 65_536;
 #[derive(Debug)]
 pub struct MergeAuthorPlan {
     commands: Vec<Command>,
-    #[cfg(feature = "testkit")]
-    pub(crate) result: Option<super::spelling::Projection>,
 }
 
 impl MergeAuthorPlan {
@@ -128,28 +104,18 @@ impl MergeAuthorPlan {
         }
         Ok(Self {
             commands: plan.commands,
-            #[cfg(feature = "testkit")]
-            result: None,
         })
     }
 }
 
 pub(crate) enum MergeAuthorSlot {
     Container(MergeCreatedContainer),
-    Operation(
-        #[cfg_attr(
-            not(feature = "testkit"),
-            expect(dead_code, reason = "only a test's receipt reads it")
-        )]
-        MergeToken,
-    ),
+    Operation(#[expect(dead_code, reason = "only a test's receipt reads it")] MergeToken),
     Text(MergeTextInsertion),
     Placement(MergePlacement),
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "testkit", derive(Serialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub(crate) struct MergeScalarSelector {
     pub(crate) operation_id: MergeToken,
     pub(crate) scalar_offset: u16,
@@ -169,10 +135,7 @@ pub(crate) struct MergePlacement {
 
 #[derive(Clone, Debug)]
 pub(crate) struct MergeTextInsertion {
-    #[cfg_attr(
-        not(feature = "testkit"),
-        expect(dead_code, reason = "only a test's receipt reads it")
-    )]
+    #[expect(dead_code, reason = "only a test's receipt reads it")]
     pub(crate) operation_id: MergeToken,
     pub(crate) scalars: Vec<MergeScalarSelector>,
 }
@@ -1152,21 +1115,6 @@ impl MergeFieldDraft {
             position_id: self.token(IdentityKind::Position, operation)?,
         })
     }
-}
-
-#[cfg(feature = "testkit")]
-pub(crate) fn group_token(
-    scope: CausalScope,
-    group: &merge::GroupId,
-) -> Result<MergeToken, StorageError> {
-    let bytes = merge::token::GroupTokenValue::new(scope.lineage_key, group)
-        .encode()
-        .map_err(author_error)?
-        .to_vec();
-    Ok(MergeToken {
-        key: merge::token::GroupTokenValue::key(&bytes),
-        bytes,
-    })
 }
 
 pub(crate) fn identity_token(

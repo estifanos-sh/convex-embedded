@@ -1387,18 +1387,5 @@ fn read_answer(answer: storage::MergeReadAnswer) -> ReadAnswer {
             }),
         },
         storage::MergeReadAnswer::Keys(keys) => ReadAnswer::Keys { keys },
-        #[cfg(feature = "testkit")]
-        storage::MergeReadAnswer::Inert(page) => ReadAnswer::Inert {
-            page: page
-                .page
-                .into_iter()
-                .map(|entry| crate::InertEntry {
-                    operation_id: token_of(entry.operation_id),
-                    reason: entry.reason.name().to_owned(),
-                })
-                .collect(),
-            is_done: page.is_done,
-            continue_cursor: page.continue_cursor,
-        },
     }
 }

@@ -145,8 +145,6 @@ impl EmbeddedStore {
             };
         }
         let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            #[cfg(feature = "testkit")]
-            super::testkit::fault(&self.path_key);
             txn.driver.close(!self.path_key.starts_with(":memory:"))
         }))
         .unwrap_or_else(|panic| Err(self.panicked(&*panic)));
@@ -166,8 +164,6 @@ impl EmbeddedStore {
             return Err(StorageError::Ended);
         }
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            #[cfg(feature = "testkit")]
-            super::testkit::fault(&self.path_key);
             work(self);
         }))
         .map_err(|panic| self.panicked(&*panic))
@@ -332,8 +328,6 @@ impl Txn<'_> {
     pub(super) fn stored_schema_manifest(&self) -> Result<Option<StoreSchema>, StorageError> {
         self.read_meta(SCHEMA_MANIFEST_KEY)?
             .map(|manifest| {
-                #[cfg(feature = "testkit")]
-                crate::types::MANIFEST_PARSES.with(|parses| parses.set(parses.get() + 1));
                 StoreSchema::read(&manifest).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "the stored schema manifest is corrupt: {error}; the existing store was preserved"

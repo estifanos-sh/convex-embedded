@@ -11,12 +11,6 @@ use crate::segment::Block;
 pub(crate) struct Cache {
     budget: usize,
     state: Mutex<Held>,
-    #[cfg(feature = "testkit")]
-    decoded: std::sync::atomic::AtomicUsize,
-    #[cfg(feature = "testkit")]
-    compared: std::sync::atomic::AtomicUsize,
-    #[cfg(feature = "testkit")]
-    seeks: std::sync::atomic::AtomicUsize,
 }
 
 struct Entry {
@@ -56,57 +50,7 @@ impl Cache {
         Self {
             budget,
             state: Mutex::default(),
-            #[cfg(feature = "testkit")]
-            decoded: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(feature = "testkit")]
-            compared: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(feature = "testkit")]
-            seeks: std::sync::atomic::AtomicUsize::new(0),
         }
-    }
-
-    /// Counts a block decoded from its bytes, cached or not.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn decoded(&self) {
-        self.decoded
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Counts one comparison of two keys a merge made to order its sources.
-    #[cfg_attr(
-        not(feature = "testkit"),
-        expect(clippy::unused_self, reason = "a testkit counter")
-    )]
-    pub(crate) fn compared(&self) {
-        #[cfg(feature = "testkit")]
-        self.compared
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Counts one search of a segment's block index for where a range starts.
-    #[cfg_attr(
-        not(feature = "testkit"),
-        expect(clippy::unused_self, reason = "a testkit counter")
-    )]
-    pub(crate) fn seeked(&self) {
-        #[cfg(feature = "testkit")]
-        self.seeks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Comparisons and block index searches since the engine opened.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn work(&self) -> (usize, usize) {
-        (
-            self.compared.load(std::sync::atomic::Ordering::Relaxed),
-            self.seeks.load(std::sync::atomic::Ordering::Relaxed),
-        )
-    }
-
-    /// Blocks decoded since the engine opened.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn blocks(&self) -> usize {
-        self.decoded.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn read(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
@@ -170,14 +114,6 @@ impl Cache {
                 held.bytes -= dropped.block.size();
             }
         }
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(crate) fn bytes(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .bytes
     }
 
     /// Drops every block of a segment the engine no longer keeps.

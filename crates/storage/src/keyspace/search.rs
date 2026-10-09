@@ -19,12 +19,6 @@ use super::Keys;
 use crate::data::Data;
 use crate::error::StorageError;
 
-#[cfg(feature = "testkit")]
-thread_local! {
-    /// Engine keys spent indexing collaborative texts' edits, so a cost gate counts them alone.
-    pub static TEXT_INDEX_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 const POSTINGS: u8 = 0;
 const TERMS: u8 = 1;
 const TOTALS: u8 = 2;

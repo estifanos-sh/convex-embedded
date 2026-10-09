@@ -20,10 +20,6 @@ pub mod hashing;
 mod identity;
 pub mod image;
 pub mod protocol;
-#[cfg(feature = "testkit")]
-mod regions;
-#[cfg(feature = "testkit")]
-pub mod testkit;
 pub mod token;
 mod update;
 mod wire;

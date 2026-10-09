@@ -16,34 +16,12 @@ binding = { workspace = true }
 futures-channel = { workspace = true }
 futures-util = { workspace = true }
 remote = { workspace = true }
-serde_json = { workspace = true, optional = true }
-merge = { workspace = true, optional = true }
 storage = { workspace = true }
-testkit = { workspace = true, optional = true }
 
 # Node and Bun load the addon through N-API; the browser calls the module's own exports.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 napi = { workspace = true, features = ["napi6"] }
 napi-derive = { workspace = true }
 
-[features]
-# Test-only exports: the equivalence harness, and the counting allocator with its `Heap.read`
-# export for the memory gates' artifact.
-testkit = [
-  "binding/testkit",
-  "storage/testkit",
-  "dep:merge",
-  "dep:serde_json",
-  "merge/testkit",
-  "dep:testkit",
-  "remote/testkit",
-]
-
 [build-dependencies]
 napi-build = { workspace = true }
-
-[dev-dependencies]
-hegeltest = { workspace = true }
-# The crate's own tests reach its converters through its testkit.
-node = { path = ".", features = ["testkit"] }
-storage = { workspace = true, features = ["testkit"] }

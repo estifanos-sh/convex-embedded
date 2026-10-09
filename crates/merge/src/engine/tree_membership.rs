@@ -24,7 +24,6 @@ use super::{after_of, CycleForest, MaterializedTreeEntry, OpRef, Operation, Prio
 use crate::OperationId;
 
 #[derive(Default, Clone)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(in crate::engine) struct Membership {
     /// Every node named so far, by id, as an index into `records`.
     pub(super) nodes: HashMap<OperationId, usize>,
@@ -46,22 +45,6 @@ pub(in crate::engine) struct Membership {
     /// Nodes every candidate of which the cycle law refused, unretracted: they render at the top,
     /// after the walked roots, in id order.
     pub(super) fallback: Fallback,
-    /// Cycle-law work, so gates count it.
-    #[cfg(any(test, feature = "testkit"))]
-    pub cycles: CycleWork,
-}
-
-/// What the cycle law cost: cycle searches started, chain steps walked, placements demoted, and
-/// reruns with the nodes they covered.
-#[cfg(any(test, feature = "testkit"))]
-#[derive(Default, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
-pub(super) struct CycleWork {
-    pub searches: usize,
-    pub steps: usize,
-    pub demotions: usize,
-    pub reruns: usize,
-    pub rerun_nodes: usize,
 }
 
 /// One gap's placements, highest priority first, each with the node it places.
@@ -450,10 +433,6 @@ impl Membership {
     fn unblocks(&mut self, node: usize) -> bool {
         let mut cursor = node;
         while let Parent::Node(above) = self.records[cursor].parent {
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                self.cycles.steps += 1;
-            }
             if self.records[above].insert.is_none() {
                 return false;
             }
@@ -493,10 +472,6 @@ impl Membership {
     fn below(&mut self, target: usize, node: usize, stop: usize) -> bool {
         let mut cursor = target;
         loop {
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                self.cycles.steps += 1;
-            }
             if cursor == node {
                 return true;
             }
@@ -525,10 +500,6 @@ impl Membership {
         };
         self.records[node].insert.as_ref()?;
         while let Parent::Node(above) = self.records[node].parent {
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                self.cycles.steps += 1;
-            }
             if self.records[above].insert.is_none() {
                 break;
             }
@@ -557,10 +528,6 @@ impl Membership {
                         .selected
                         .clone()
                         .expect("a node on a cycle is placed");
-                    #[cfg(any(test, feature = "testkit"))]
-                    {
-                        self.cycles.demotions += 1;
-                    }
                     self.adopt(loser, None);
                     self.adopt(node, Some(priority));
                     node = loser;
@@ -598,10 +565,6 @@ impl Membership {
             if self.records[target].insert.is_none() {
                 return Some((priority, None));
             }
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                self.cycles.searches += 1;
-            }
             let Some(path) = self.path(target, node) else {
                 return Some((priority, None));
             };
@@ -619,12 +582,7 @@ impl Membership {
                 {
                     return Some((priority, Some(lowest)));
                 }
-                _ => {
-                    #[cfg(any(test, feature = "testkit"))]
-                    {
-                        self.cycles.demotions += 1;
-                    }
-                }
+                _ => {}
             }
         }
         None
@@ -635,10 +593,6 @@ impl Membership {
         let mut path = Vec::new();
         let mut cursor = from;
         loop {
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                self.cycles.steps += 1;
-            }
             if cursor == node {
                 return Some(path);
             }
@@ -659,11 +613,6 @@ impl Membership {
             .collect();
         loop {
             let nodes = self.trees(&roots);
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                self.cycles.reruns += 1;
-                self.cycles.rerun_nodes += nodes.len();
-            }
             let index: HashMap<usize, usize> = nodes
                 .iter()
                 .enumerate()
@@ -682,7 +631,6 @@ impl Membership {
             let mut forest = CycleForest::new(nodes.len());
             let mut selection = HashMap::<usize, Priority>::default();
             let mut joined = BTreeSet::new();
-            let mut visits = 0;
             for (priority, node, parent) in edges {
                 if selection.contains_key(&node) {
                     continue;
@@ -691,7 +639,7 @@ impl Membership {
                     if self.records[target].insert.is_some() {
                         match index.get(&target) {
                             Some(target) => {
-                                if !forest.connect(index[&node], *target, &mut visits) {
+                                if !forest.connect(index[&node], *target) {
                                     continue;
                                 }
                             }
@@ -1024,16 +972,5 @@ impl Membership {
             Parent::Unplaced => true,
             Parent::Node(node) => !self.records[node].rendered,
         }
-    }
-}
-
-#[cfg(feature = "testkit")]
-impl Membership {
-    pub fn unreachable_count(&self) -> usize {
-        self.unreachable.len()
-    }
-
-    pub fn fallback_length(&self) -> usize {
-        self.fallback.order.length()
     }
 }

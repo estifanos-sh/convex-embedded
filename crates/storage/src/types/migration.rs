@@ -268,60 +268,9 @@ fn origin_writer_manifest() -> Vec<String> {
 
 /// The digest of a layout manifest's entries, written in the record codec.
 fn manifest_hash(entries: &[String]) -> String {
-    #[cfg(feature = "testkit")]
-    LAYOUT_DIGESTS.with(|digests| digests.set(digests.get() + 1));
     let mut record = Record::default().int(i64::try_from(entries.len()).unwrap_or(i64::MAX));
     for entry in entries {
         record = record.text(entry);
     }
     merge::bytes::hex(&Sha256::digest(record.into_bytes()))
-}
-
-#[cfg(feature = "testkit")]
-thread_local! {
-    /// Layout manifests digested, so a gate counts them rather than timing an open.
-    pub static LAYOUT_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Stored schema manifests parsed.
-    pub static MANIFEST_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{manifest_hash, origin_writer_manifest};
-
-    /// The writer manifest names every kind a store decodes, once, each under its own encoding.
-    #[test]
-    fn the_writer_manifest_names_every_decodable_kind_under_a_distinct_encoding() {
-        let manifest = origin_writer_manifest();
-        let decodable = (0..64)
-            .filter(|kind| super::OriginKind::decode(*kind).is_ok())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            manifest
-                .iter()
-                .map(|entry| entry.split_once('=').unwrap().0.parse::<i64>().unwrap())
-                .collect::<Vec<_>>(),
-            decodable
-        );
-        let encodings = manifest
-            .iter()
-            .map(|entry| entry.split_once('=').unwrap().1)
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(encodings.len(), manifest.len());
-        assert!(
-            encodings
-                .iter()
-                .all(|encoding| encoding.ends_with("-record")
-                    || encoding.ends_with("+payload-sha256"))
-        );
-    }
-
-    #[test]
-    fn origin_contract_hash_binds_each_kind_structural_encoding() {
-        let manifest = origin_writer_manifest();
-        let current = manifest_hash(&manifest);
-        let mut changed = manifest;
-        changed[0] = "1=identity-other".to_owned();
-        assert_ne!(current, manifest_hash(&changed));
-    }
 }

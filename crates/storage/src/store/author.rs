@@ -293,40 +293,6 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    #[cfg(feature = "testkit")]
-    pub(super) fn merge_field_author_open_reserved(
-        &self,
-        field: &MergeAuthorField,
-        reservation: &MergeWriterReservation,
-    ) -> Result<super::MergeGroupDraft, StorageError> {
-        let manifest = self.merge_manifest_read(&field.at())?.ok_or_else(|| {
-            StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
-        })?;
-        require_held(&manifest)?;
-        let actor = reservation.actor;
-        let (source, lineage, (context_root, witness)) =
-            self.merge_field_current_read(&manifest, |doc| {
-                Ok((
-                    doc.author_source(),
-                    doc.lineage(),
-                    doc.author_context(field.kind, &actor)?,
-                ))
-            })?;
-        let author = merge::Author::new(
-            merge::GroupHeader {
-                lineage,
-                actor,
-                counter: reservation.counter,
-                context_root,
-                witness,
-            },
-            field.kind.root(),
-            source,
-        )
-        .map_err(StorageError::from)?;
-        Ok(super::MergeGroupDraft::unbound(author))
-    }
-
     /// A set field's members are held to the member validator its schema declares, on every
     /// path an update reaches the field by.
     pub(super) fn merge_member_check(

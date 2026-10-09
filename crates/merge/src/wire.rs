@@ -462,33 +462,8 @@ pub fn canonical_bytes(bytes: &[u8]) -> Result<&[u8], WireError> {
     Ok(&bytes[4..witness])
 }
 
-#[cfg(feature = "testkit")]
-thread_local! {
-    static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Group frames decoded on this thread: the decoding work a cost gate counts.
-#[cfg(feature = "testkit")]
-#[must_use]
-pub fn decodes() -> usize {
-    DECODES.with(std::cell::Cell::get)
-}
-
-/// One value spelled as a frame spells it, and nothing after it.
-#[cfg(feature = "testkit")]
-pub fn decode_value(bytes: &[u8]) -> Result<CanonicalValue, WireError> {
-    let mut reader = Reader::new(bytes);
-    let value = read_value(&mut reader, 0)?;
-    if !reader.rest().is_empty() {
-        return Err(WireError::TrailingBytes);
-    }
-    Ok(value)
-}
-
 /// The group, and where its witness starts.
 fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
-    #[cfg(feature = "testkit")]
-    DECODES.with(|decodes| decodes.set(decodes.get() + 1));
     if bytes.len() < PRELUDE_BYTES {
         return Err(WireError::Truncated);
     }
@@ -538,20 +513,6 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
         },
         witness_at,
     ))
-}
-
-/// Each operation of `frame`, spelled as the frame spells it: what a state image keeps of a group.
-#[cfg(feature = "testkit")]
-pub(crate) fn frame_operations(frame: &[u8]) -> Result<Vec<&[u8]>, WireError> {
-    let (group, witness) = decode_frame(frame)?;
-    let mut reader = Reader::new(&frame[PRELUDE_BYTES..witness]);
-    let mut operations = Vec::with_capacity(group.operations.len());
-    for operation in &group.operations {
-        let start = reader.rest();
-        read_operation(&mut reader, operation.id())?;
-        operations.push(&start[..start.len() - reader.rest().len()]);
-    }
-    Ok(operations)
 }
 
 /// The operation at `ordinal` of the group `id`.

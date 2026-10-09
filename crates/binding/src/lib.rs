@@ -7,7 +7,7 @@
 //! addons, the browser's WASM exports, and the mobile bridge.
 
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod call;
 mod lane;
@@ -15,8 +15,6 @@ mod remote;
 #[cfg(not(target_arch = "wasm32"))]
 mod resident;
 mod store;
-#[cfg(feature = "testkit")]
-mod testkit;
 mod transport;
 
 use std::future::Future;
@@ -25,10 +23,6 @@ pub use call::*;
 pub use lane::LaneStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub use resident::Resident;
-#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-pub use testkit::draw;
-#[cfg(feature = "testkit")]
-pub use testkit::{echo, Call, TYPES};
 pub use transport::{Downloader, Transport, Uploader};
 pub use value::{Reader, Refusal, Shape, Value, Writer};
 

@@ -69,17 +69,15 @@ impl MarkTree {
         self.root = Self::join(Self::join(below, Some(node), order), above, order);
     }
 
-    /// Every window covering `at`, with its end, and how many nodes the search visited.
+    /// Every window covering `at`, with its end.
     pub(super) fn covering<'a>(
         &'a self,
         at: &Point,
         order: &TextOrder,
-    ) -> (Vec<(&'a Priority, &'a Point)>, usize) {
+    ) -> Vec<(&'a Priority, &'a Point)> {
         let mut found = Vec::new();
-        let mut visited = 0;
         let mut pending: Vec<&Node> = self.root.as_deref().into_iter().collect();
         while let Some(node) = pending.pop() {
-            visited += 1;
             if node.reach.cmp(at, order) == Ordering::Less {
                 continue;
             }
@@ -92,14 +90,13 @@ impl MarkTree {
             }
             pending.extend(node.right.as_deref());
         }
-        (found, visited)
+        found
     }
 
     /// Every window covering `at` that ends past it: those a scalar inserted just after `at`
     /// lies inside.
     pub(super) fn past<'a>(&'a self, at: &Point, order: &TextOrder) -> Vec<&'a Priority> {
         self.covering(at, order)
-            .0
             .into_iter()
             .filter(|(_, end)| end.cmp(at, order) == Ordering::Greater)
             .map(|(mark, _)| mark)

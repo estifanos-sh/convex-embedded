@@ -379,7 +379,6 @@ pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
 }
 
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordOrder {
     Adopt,
     Known,

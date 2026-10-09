@@ -16,10 +16,6 @@ const TABLES: u8 = 0x13;
 /// whether to go on.
 pub(crate) type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<bool, StorageError> + 'v;
 
-/// One entry as a test reads it: its label, key and value.
-#[cfg(feature = "testkit")]
-pub(crate) type Entry = (String, Vec<u8>, Vec<u8>);
-
 /// Entries a range reads from the engine at once.
 const BATCH: usize = 64;
 
@@ -78,14 +74,6 @@ pub(crate) enum Table {
 }
 
 impl Table {
-    #[cfg(feature = "testkit")]
-    pub(crate) const FROZEN: [Self; 4] = [
-        Self::Bootstrap,
-        Self::Origin,
-        Self::OriginPayload,
-        Self::OriginReachable,
-    ];
-
     /// Every table a generation holds.
     pub(crate) const GENERATION: [Self; 46] = [
         Self::Meta,
@@ -186,17 +174,6 @@ impl Keys<'_> {
         Ok(held)
     }
 
-    /// How many entries lie under `prefix`.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn count(&mut self, prefix: &Key) -> Result<usize, StorageError> {
-        let mut count = 0;
-        self.range(prefix, None, lsm::Order::Asc, usize::MAX, &mut |_, _| {
-            count += 1;
-            Ok(true)
-        })?;
-        Ok(count)
-    }
-
     pub(crate) fn table_at(table: Table, generation: i64) -> Key {
         let generation = if table.frozen() { 0 } else { generation };
         Key::new(TABLES)
@@ -287,37 +264,5 @@ impl Keys<'_> {
     /// Deletes every table of every generation.
     pub(crate) fn tables_drop_all(&mut self) {
         self.delete_range(vec![TABLES], vec![TABLES + 1]);
-    }
-
-    /// Every entry the engine holds, labelled by keyspace, or by table under [`TABLES`].
-    #[cfg(feature = "testkit")]
-    pub(crate) fn entries(&mut self) -> Result<Vec<Entry>, StorageError> {
-        let mut out = Vec::new();
-        self.range(
-            &Key::default(),
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |fields, value| {
-                let key = fields.rest().to_vec();
-                let label = match key.first() {
-                    Some(&TABLES) => {
-                        let mut fields = Fields::new(&key, 1);
-                        fields.ordinal()?;
-                        let tag = fields.tag()?;
-                        Table::FROZEN
-                            .iter()
-                            .chain(&Table::GENERATION)
-                            .find(|table| **table as u8 == tag)
-                            .map_or_else(|| format!("table {tag}"), |table| format!("{table:?}"))
-                    }
-                    Some(space) => format!("space {space:#x}"),
-                    None => "empty".to_owned(),
-                };
-                out.push((label, key, value.to_vec()));
-                Ok(true)
-            },
-        )?;
-        Ok(out)
     }
 }

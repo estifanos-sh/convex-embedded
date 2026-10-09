@@ -733,7 +733,6 @@ impl Txn<'_> {
             FxHashMap::default()
         };
         let rows = BatchRows::new(batch);
-        self.driver.note(rows.len() as u64);
         let initial_merge = if options.is_local() {
             self.initial_merge_values(batch, &rows)?
         } else {

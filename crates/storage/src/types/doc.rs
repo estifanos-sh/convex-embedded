@@ -1,6 +1,4 @@
 use rustc_hash::FxHashSet;
-#[cfg(feature = "testkit")]
-use serde::{de, Deserialize, Deserializer, Serialize};
 
 use super::CommitOptions;
 use crate::StorageError;
@@ -100,216 +98,74 @@ impl ColValue {
     }
 }
 
-#[cfg(feature = "testkit")]
-/// The wire form of a tagged scalar. At most one of `text`/`real`/`int`/`bool`/`commitTs` may be
-/// set; `undef` marks a Convex `undefined`; all absent is `null`. `crates/node` resolves the
-/// identical shape out of the napi object in `to_value`, so a change here is a change there.
-#[cfg_attr(feature = "testkit", derive(Deserialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
-struct WireScalar {
-    text: Option<String>,
-    #[cfg_attr(feature = "testkit", serde(default, deserialize_with = "decode_real"))]
-    real: Option<f64>,
-    int: Option<String>,
-    #[cfg_attr(feature = "testkit", serde(rename = "bool"))]
-    boolean: Option<bool>,
-    undef: Option<bool>,
-    commit_ts: Option<bool>,
-}
-
-#[cfg(feature = "testkit")]
-impl WireScalar {
-    fn into_value(self) -> Result<ColValue, String> {
-        let count = usize::from(self.text.is_some())
-            + usize::from(self.real.is_some())
-            + usize::from(self.int.is_some())
-            + usize::from(self.boolean.is_some())
-            + usize::from(self.commit_ts.is_some());
-        if count > 1 || (count == 1 && self.undef == Some(true)) {
-            return Err("multiple scalar value tags set".to_owned());
-        }
-        match (
-            self.text,
-            self.real,
-            self.int,
-            self.boolean,
-            self.undef,
-            self.commit_ts,
-        ) {
-            (_, _, _, _, Some(true), _) => Ok(ColValue::Undefined),
-            (Some(value), None, None, None, _, None) => Ok(ColValue::Text(value)),
-            (None, Some(value), None, _, _, None) => Ok(ColValue::Real(value)),
-            (None, None, Some(value), None, _, None) => value
-                .parse()
-                .map(ColValue::Integer)
-                .map_err(|error| format!("invalid i64 value: {error}")),
-            (None, None, None, Some(value), _, None) => Ok(ColValue::Bool(value)),
-            (None, None, None, None, _, Some(true)) => Ok(ColValue::PendingCommitTs),
-            (None, None, None, None, _, None) => Ok(ColValue::Null),
-            (None, None, None, None, _, Some(false)) => {
-                Err("commitTs marker must be true".to_owned())
-            }
-            _ => Err("invalid scalar tags".to_owned()),
-        }
-    }
-}
-
-#[cfg(feature = "testkit")]
-/// JSON text carries no NaN, no ±Infinity, and no −0, so a transport that spells its payload as
-/// JSON escapes such a double as `{"$float":"<16 hex>"}`. napi hands `crates/node` a real `f64`
-/// and escapes nothing; both paths land on the same [`ColValue::Real`].
-fn decode_real<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    #[cfg_attr(feature = "testkit", derive(Deserialize))]
-    #[cfg_attr(feature = "testkit", serde(untagged))]
-    enum WireReal {
-        Number(f64),
-        Bits {
-            #[cfg_attr(feature = "testkit", serde(rename = "$float"))]
-            bits: String,
-        },
-    }
-
-    match Option::<WireReal>::deserialize(deserializer)? {
-        None => Ok(None),
-        Some(WireReal::Number(value)) => Ok(Some(value)),
-        Some(WireReal::Bits { bits }) => {
-            if bits.len() != 16 || !bits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err(de::Error::custom(
-                    "float marker must contain 16 hexadecimal digits",
-                ));
-            }
-            u64::from_str_radix(&bits, 16)
-                .map(f64::from_bits)
-                .map(Some)
-                .map_err(de::Error::custom)
-        }
-    }
-}
-
-#[cfg(feature = "testkit")]
-impl<'de> Deserialize<'de> for ColValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        WireScalar::deserialize(deserializer)?
-            .into_value()
-            .map_err(de::Error::custom)
-    }
-}
-
-#[cfg(feature = "testkit")]
-fn null_value() -> ColValue {
-    ColValue::Null
-}
-
 /// A user-declared, extracted index column. Mirrors the TS `ColumnDef`. Index columns store the
 /// order-preserving key from [`ColValue::encode_key`] as bytes, so they carry no type —
 /// any value type sorts correctly.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "testkit", derive(Deserialize, Serialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct ColumnDef {
     pub name: String,
-    #[cfg_attr(
-        feature = "testkit",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
     pub field: Option<String>,
 }
 
 /// A secondary index over one or more extracted columns. Mirrors the TS `IndexDef`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "testkit", derive(Deserialize, Serialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct IndexDef {
     pub name: String,
     pub fields: Vec<String>,
-    #[cfg_attr(
-        feature = "testkit",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
     pub columns: Option<Vec<String>>,
 }
 
 /// A table: its document store plus extracted columns and indexes. Mirrors the TS `TableDef`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "testkit", derive(Deserialize, Serialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct TableDef {
     pub name: String,
     pub placement: TablePlacement,
     pub columns: Vec<ColumnDef>,
-    #[cfg_attr(feature = "testkit", serde(default))]
     pub merge_fields: Vec<MergeFieldDef>,
     /// The table's document validator, as the `ValidatorJSON` the application declared. The store
     /// never reads it, but it is part of the schema the candidate reports back, and a table the
     /// target no longer declares has no other copy of its validator to fall back on.
-    #[cfg_attr(feature = "testkit", serde(skip))]
     pub document: Option<value::Value>,
     pub indexes: Vec<IndexDef>,
     /// Full-text indexes, each an [`IndexDef`] whose first field is the string field it tokenizes
     /// and whose other fields an equality filter may name.
-    #[cfg_attr(
-        feature = "testkit",
-        serde(default, skip_serializing_if = "Vec::is_empty")
-    )]
     pub search_indexes: Vec<IndexDef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "testkit", derive(Deserialize, Serialize))]
 pub enum TablePlacement {
-    #[cfg_attr(feature = "testkit", serde(rename = "replicated"))]
     Replicated,
-    #[cfg_attr(feature = "testkit", serde(rename = "device"))]
     Device,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "testkit", derive(Deserialize, Serialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct MergeFieldDef {
     pub field: String,
     pub kind: MergeFieldKind,
     /// Whether the schema declares the field `v.optional(…)`. Only a required field materializes
     /// its kind's empty value when no causal state exists; an optional one stays absent so an
     /// application can still tell "never initialized" from "initialized and empty".
-    #[cfg_attr(feature = "testkit", serde(default))]
     pub optional: bool,
     /// A `doc` field's projection validator, carried for the same reason as
     /// [`TableDef::document`].
-    #[cfg_attr(feature = "testkit", serde(skip))]
     pub projection: Option<value::Value>,
     /// A `doc` field's nested kinds, key by key, as `e.doc` reads them off its projection: where
     /// a nested text reads rich.
-    #[cfg_attr(feature = "testkit", serde(skip))]
     pub shape: Option<value::Value>,
     /// A `set` field's member validator, carried for the same reason as [`TableDef::document`].
-    #[cfg_attr(feature = "testkit", serde(skip))]
     pub member: Option<value::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "testkit", derive(Deserialize, Serialize))]
 pub enum MergeFieldKind {
-    #[cfg_attr(feature = "testkit", serde(rename = "count"))]
     Count,
-    #[cfg_attr(feature = "testkit", serde(rename = "set"))]
     Set,
-    #[cfg_attr(feature = "testkit", serde(rename = "doc"))]
     Doc,
-    #[cfg_attr(feature = "testkit", serde(rename = "text"))]
     Text,
 }
 
 /// The full schema handed to `setup`. Mirrors the TS `StoreSchema`.
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(feature = "testkit", derive(Deserialize, Serialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct StoreSchema {
     /// Canonical SHA-256 over the complete application schema, including validators.
     pub hash: String,
@@ -440,7 +296,6 @@ pub struct DocWrite {
 
 /// A delete by id. Mirrors the TS `DeleteIn`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "testkit", derive(Deserialize))]
 pub struct DeleteIn {
     pub table: String,
     pub id: String,
@@ -672,10 +527,8 @@ impl IdMapping {
 
 /// Row identity for one projected Doc document.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "testkit", derive(Deserialize))]
 pub struct RowKey {
     pub table: String,
-    #[cfg_attr(feature = "testkit", serde(rename = "id"))]
     pub document_id: String,
 }
 
@@ -704,43 +557,23 @@ pub struct DirtyHeadDebug {
 
 /// A per-column bound for a scan/count. Mirrors the TS `Bound` union.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "testkit", derive(Deserialize))]
-#[cfg_attr(feature = "testkit", serde(tag = "kind"))]
 pub enum Bound {
-    #[cfg_attr(feature = "testkit", serde(rename = "eq"))]
     Eq {
-        #[cfg_attr(feature = "testkit", serde(default = "null_value"))]
         value: ColValue,
     },
-    #[cfg_attr(feature = "testkit", serde(rename = "range", rename_all = "camelCase"))]
     Range {
         lower: Option<ColValue>,
-        #[cfg_attr(feature = "testkit", serde(default, deserialize_with = "decode_flag"))]
         lower_inclusive: bool,
         upper: Option<ColValue>,
-        #[cfg_attr(feature = "testkit", serde(default, deserialize_with = "decode_flag"))]
         upper_inclusive: bool,
     },
 }
 
-#[cfg(feature = "testkit")]
-/// An optional wire boolean. A JavaScript optional reaches the payload as an omitted member or as
-/// `null` depending on how it was encoded, and both mean `false` to the store.
-fn decode_flag<'de, D>(deserializer: D) -> Result<bool, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
-}
-
 /// Scan ordering. Mirrors the TS `"asc" | "desc"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "testkit", derive(Deserialize, Serialize))]
 pub enum Order {
     #[default]
-    #[cfg_attr(feature = "testkit", serde(rename = "asc"))]
     Asc,
-    #[cfg_attr(feature = "testkit", serde(rename = "desc"))]
     Desc,
 }
 
@@ -755,8 +588,6 @@ pub enum Order {
 /// the visited prefix; a row whose key columns are patched mid-pagination may be seen twice or
 /// skipped, matching Convex pagination semantics.
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(feature = "testkit", derive(Deserialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct ReadSpec {
     pub table: String,
     pub index: Option<String>,
@@ -881,8 +712,6 @@ pub struct SearchPage {
 
 /// A count request. Mirrors the TS `CountSpec`.
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(feature = "testkit", derive(Deserialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct CountSpec {
     pub table: String,
     pub index: Option<String>,

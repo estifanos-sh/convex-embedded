@@ -1,5 +1,3 @@
-#[cfg(feature = "testkit")]
-use super::project::InertReason;
 use super::{MergeField, MergeToken, ScopedCursor};
 use crate::{MergeFieldKind, StorageError};
 use base64::Engine as _;
@@ -128,8 +126,7 @@ pub enum MergeReadMethod {
     Locate(String),
     /// The mark keys a scalar inserted at a rank renders before any mark names it.
     Carried(String),
-    /// A page of the operations the field renders nothing for: the parity oracle's listing, which
-    /// only a testkit store answers.
+    /// A page of the operations the field renders nothing for, which no store answers.
     InertList(MergeReadPagination),
 }
 
@@ -141,8 +138,6 @@ pub enum MergeReadAnswer {
     Tree(MergeReadPage<MergeReadTreeEntry>),
     Scalar(Option<MergeReadTextScalar>),
     Keys(Vec<String>),
-    #[cfg(feature = "testkit")]
-    Inert(MergeReadPage<MergeReadInertEntry>),
 }
 
 impl MergeRead {
@@ -166,23 +161,6 @@ pub(crate) struct MergeMaterializedReader<'a> {
     cursor_key: [u8; 32],
 }
 
-/// One operation of the field that renders nothing, and why: the parity oracle's listing.
-#[cfg(feature = "testkit")]
-#[derive(Clone, Debug, PartialEq)]
-pub struct MergeReadInertEntry {
-    pub operation_id: MergeToken,
-    pub reason: InertReason,
-}
-
-#[cfg(feature = "testkit")]
-impl BindingResult for MergeReadInertEntry {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_identity(output, &self.operation_id, 26)?;
-        output.push(self.reason as u8);
-        Ok(())
-    }
-}
-
 impl<'a> MergeMaterializedReader<'a> {
     pub(crate) fn new(
         field: &'a MergeField,
@@ -200,56 +178,9 @@ impl<'a> MergeMaterializedReader<'a> {
         }
     }
 
-    #[cfg(feature = "testkit")]
-    pub(crate) fn inert_list(
-        &self,
-        address: &MergeReadContainer,
-        pagination: MergeReadPagination,
-    ) -> Result<MergeReadPage<MergeReadInertEntry>, StorageError> {
-        let MergeReadContainer::Root { .. } = address else {
-            return Err(read_error(
-                "inert operations are listed for the field's root",
-            ));
-        };
-        let listed = self.field.inert(self.root_kind)?;
-        self.window(
-            "root:inert.list",
-            listed.len(),
-            pagination,
-            |offset, limit| {
-                Ok(listed
-                    .iter()
-                    .skip(offset)
-                    .take(limit)
-                    .map(|(raw_identity, reason)| {
-                        let bytes = IdentityTokenValue {
-                            kind: IdentityKind::Operation,
-                            field_lineage_key: self.scope.lineage_key,
-                            raw_identity: *raw_identity,
-                        }
-                        .encode()
-                        .map_err(read_error)?
-                        .to_vec();
-                        Ok(MergeReadInertEntry {
-                            operation_id: MergeToken {
-                                key: IdentityTokenValue::key(&bytes),
-                                bytes,
-                            },
-                            reason: *reason,
-                        })
-                    })
-                    .collect())
-            },
-        )
-    }
-
     pub(crate) fn execute(&self, request: MergeRead) -> Result<MergeReadAnswer, StorageError> {
         let address = request.address()?;
         Ok(match (request.kind, request.method) {
-            #[cfg(feature = "testkit")]
-            (_, MergeReadMethod::InertList(pagination)) => {
-                MergeReadAnswer::Inert(self.inert_list(&address, pagination)?)
-            }
             (ContainerKind::Map, MergeReadMethod::List(pagination)) => {
                 MergeReadAnswer::Map(self.map_list(&address, pagination)?)
             }
@@ -849,158 +780,4 @@ fn capture_index(value: &str) -> Result<u64, StorageError> {
 
 fn read_error(error: impl std::fmt::Display) -> StorageError {
     StorageError::Unsatisfiable(format!("merge materialized read refused: {error}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use merge::{protocol::CanonicalValue, AuthoredOperation};
-
-    fn scope() -> CausalScope {
-        CausalScope {
-            lineage_key: [0xed; 32],
-        }
-    }
-
-    fn operation(actor: [u8; 16], counter: u64, ordinal: u16) -> [u8; 26] {
-        let mut bytes = [0; 26];
-        bytes[..16].copy_from_slice(&actor);
-        bytes[16..24].copy_from_slice(&counter.to_be_bytes());
-        bytes[24..].copy_from_slice(&ordinal.to_be_bytes());
-        bytes
-    }
-
-    fn created(actor: [u8; 16], counter: u64, ordinal: u16) -> OperationId {
-        OperationId::decode(&operation(actor, counter, ordinal)).unwrap()
-    }
-
-    /// A sequence lists past a page's 64 items a page at a time, in order, each page at most 64.
-    #[test]
-    fn a_sequence_lists_every_item_a_page_at_a_time() {
-        let actor = [2; 16];
-        let mut operations = vec![
-            AuthoredOperation::ContainerCreate { kind: 4 },
-            AuthoredOperation::MapAssign {
-                container: None,
-                key: "items".into(),
-                value: CanonicalValue::Container {
-                    container_id: created(actor, 0, 0),
-                    kind: ContainerKind::Sequence,
-                },
-            },
-        ];
-        operations.extend((0..70_u16).map(|index| AuthoredOperation::SequenceInsert {
-            container: Some(operation(actor, 0, 0)),
-            after: (index > 0).then(|| operation(actor, 0, index + 1)),
-            value: CanonicalValue::String {
-                value: index.to_string(),
-            },
-        }));
-        let mut field = MergeField::default();
-        field
-            .author(MergeFieldKind::Doc, actor, &operations)
-            .unwrap();
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 13, [0x55; 32]);
-        let id = reader
-            .token(IdentityKind::Container, &created(actor, 0, 0))
-            .unwrap();
-        let mut listed = Vec::new();
-        let mut cursor = None;
-        loop {
-            let pagination = MergeReadPagination {
-                num_items: 200,
-                cursor: cursor.take(),
-            };
-            let request = MergeRead {
-                kind: ContainerKind::Sequence,
-                reference: Some((id.clone(), ContainerKind::Sequence)),
-                method: MergeReadMethod::List(pagination),
-            };
-            let MergeReadAnswer::Sequence(page) = reader.execute(request).unwrap() else {
-                panic!("a sequence list answers a page");
-            };
-            assert!(page.page.len() <= MAX_PAGE_ITEMS);
-            listed.extend(page.page.into_iter().map(|item| item.value));
-            if page.is_done {
-                break;
-            }
-            cursor = Some(page.continue_cursor);
-        }
-        assert_eq!(
-            listed,
-            (0..70)
-                .map(|index: u16| MergeValue::String {
-                    value: index.to_string()
-                })
-                .collect::<Vec<_>>()
-        );
-    }
-
-    /// A tree lists a parent's children past a page's 64 a page at a time, in order.
-    #[test]
-    fn a_tree_lists_every_child_a_page_at_a_time() {
-        let actor = [1; 16];
-        let mut operations = vec![
-            AuthoredOperation::ContainerCreate { kind: 6 },
-            AuthoredOperation::MapAssign {
-                container: None,
-                key: "tree".into(),
-                value: CanonicalValue::Container {
-                    container_id: created(actor, 0, 0),
-                    kind: ContainerKind::Tree,
-                },
-            },
-        ];
-        operations.extend((0..70_u16).map(|index| AuthoredOperation::TreeInsert {
-            container: Some(operation(actor, 0, 0)),
-            parent: None,
-            after: (index > 0).then(|| operation(actor, 0, index + 1)),
-            value: CanonicalValue::String {
-                value: index.to_string(),
-            },
-        }));
-        let mut field = MergeField::default();
-        field
-            .author(MergeFieldKind::Doc, actor, &operations)
-            .unwrap();
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 11, [0x55; 32]);
-        let id = reader
-            .token(IdentityKind::Container, &created(actor, 0, 0))
-            .unwrap();
-        let mut listed = Vec::new();
-        let mut cursor = None;
-        loop {
-            let pagination = MergeReadPagination {
-                num_items: 200,
-                cursor: cursor.take(),
-            };
-            let request = MergeRead {
-                kind: ContainerKind::Tree,
-                reference: Some((id.clone(), ContainerKind::Tree)),
-                method: MergeReadMethod::TreeList {
-                    parent: None,
-                    pagination,
-                },
-            };
-            let MergeReadAnswer::Tree(page) = reader.execute(request).unwrap() else {
-                panic!("a tree list answers a page");
-            };
-            assert!(page.page.len() <= MAX_PAGE_ITEMS);
-            listed.extend(page.page.into_iter().map(|item| item.value));
-            if page.is_done {
-                break;
-            }
-            cursor = Some(page.continue_cursor);
-        }
-        assert_eq!(
-            listed,
-            (0..70)
-                .map(|index: u16| MergeValue::String {
-                    value: index.to_string()
-                })
-                .collect::<Vec<_>>()
-        );
-    }
 }

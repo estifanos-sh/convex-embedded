@@ -2,7 +2,7 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
-#[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+#[cfg(target_arch = "wasm32")]
 use std::{panic::PanicHookInfo, sync::Weak};
 
 use futures_util::future::select;
@@ -40,7 +40,7 @@ impl RemoteExit {
         Self::panic(payload, None)
     }
 
-    #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+    #[cfg(target_arch = "wasm32")]
     fn trapped(info: &PanicHookInfo<'_>) -> Self {
         Self::panic(
             info.payload(),
@@ -96,17 +96,17 @@ impl Cell {
 }
 
 /// The actor's end of its exit cell.
-pub struct ExitSender {
+pub(super) struct ExitSender {
     cell: Arc<Cell>,
     /// Whether a panic halts the actor's thread where it is raised, as wasm's abort does, rather
     /// than unwinding out of its run loop.
-    #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+    #[cfg(target_arch = "wasm32")]
     traps: bool,
 }
 
 impl ExitSender {
     #[must_use]
-    pub fn new() -> (Self, RemoteEnd) {
+    pub(super) fn new() -> (Self, RemoteEnd) {
         let cell = Arc::new(Cell {
             state: Mutex::new(CellState {
                 ended: None,
@@ -116,25 +116,19 @@ impl ExitSender {
         });
         let exit = Self {
             cell: Arc::clone(&cell),
-            #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+            #[cfg(target_arch = "wasm32")]
             traps: cfg!(target_arch = "wasm32"),
         };
         (exit, RemoteEnd(cell))
     }
 
-    /// A native test standing in for a wasm actor, whose panics trap instead of unwinding.
-    #[cfg(feature = "testkit")]
-    pub fn trapping(&mut self) {
-        self.traps = true;
-    }
-
-    #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+    #[cfg(target_arch = "wasm32")]
     #[must_use]
     pub const fn traps(&self) -> bool {
         self.traps
     }
 
-    pub fn write(&self, ended: Result<(), RemoteExit>) {
+    pub(super) fn write(&self, ended: Result<(), RemoteExit>) {
         self.cell.write(Some(ended), true);
     }
 
@@ -148,7 +142,7 @@ impl ExitSender {
     /// escapes. The hook is process-wide, so it chains to the previous one and acts only on this
     /// thread; a `ThreadId` is never reused, and the weak cell lets a finished actor's layer do
     /// nothing.
-    #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+    #[cfg(target_arch = "wasm32")]
     pub fn watch_panics(&self) {
         let thread = std::thread::current().id();
         let exit: Weak<Cell> = Arc::downgrade(&self.cell);

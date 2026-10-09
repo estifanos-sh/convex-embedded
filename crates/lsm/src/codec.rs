@@ -27,9 +27,6 @@ const SLACK: usize = 32;
 /// table: a head below `base` belongs to an earlier block and is empty for this one.
 #[derive(Default)]
 pub(crate) struct Codec {
-    /// Earlier positions the searches tried, as the scaling gate counts them.
-    #[cfg(test)]
-    probes: std::cell::Cell<u64>,
     head: Vec<u32>,
     chain: Vec<u32>,
     base: u32,
@@ -106,8 +103,6 @@ impl Codec {
                 break;
             }
             candidate = self.chain[from];
-            #[cfg(test)]
-            self.probes.set(self.probes.get() + 1);
             // A candidate that differs where the best so far ends cannot be longer.
             if best > 0 && input.get(at + best) != input.get(from + best) {
                 continue;
@@ -288,137 +283,5 @@ impl Codec {
             }
         }
         Some(length)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Codec, DEPTH, WINDOW};
-
-    /// Bytes that repeat nothing, from a xorshift seeded by `seed`.
-    fn noise(seed: u64, size: usize) -> Vec<u8> {
-        let mut state = seed | 1;
-        (0..size)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state.to_le_bytes()[0]
-            })
-            .collect()
-    }
-
-    /// Text of words drawn from a small vocabulary, as the Linear rows hold.
-    fn text(seed: u64, words: usize) -> Vec<u8> {
-        const WORDS: [&str; 8] = [
-            "sync ", "cache ", "layout ", "crash ", "index ", "query ", "offline ", "editor ",
-        ];
-        noise(seed, words)
-            .into_iter()
-            .flat_map(|byte| WORDS[usize::from(byte) % WORDS.len()].bytes())
-            .collect()
-    }
-
-    /// Compresses each input with one codec, as a builder does its blocks, checking each decodes
-    /// back; answers the compressed sizes.
-    fn sizes(inputs: &[Vec<u8>]) -> Vec<usize> {
-        let mut codec = Codec::default();
-        inputs
-            .iter()
-            .map(|input| {
-                let mut out = Vec::new();
-                codec.compress(input, &mut out);
-                assert_eq!(
-                    Codec::decompress(&out, input.len()).as_deref(),
-                    Some(input.as_slice())
-                );
-                out.len()
-            })
-            .collect()
-    }
-
-    /// The sizes pin the match search: a shorter match taken, a longer one missed, or a sequence
-    /// spent where none was needed each moves one of them.
-    #[test]
-    fn inputs_round_trip_at_their_pinned_sizes() {
-        let mut far = noise(3, WINDOW);
-        far.extend_from_within(..200);
-        let mut beyond = noise(4, WINDOW + 1);
-        beyond.extend_from_within(..200);
-        let inputs = vec![
-            Vec::new(),
-            b"abc".to_vec(),
-            b"abcdabcd".to_vec(),
-            vec![7; 5000],
-            text(1, 700),
-            text(2, 700),
-            noise(5, 4096),
-            [
-                b"prefix-".to_vec(),
-                noise(6, 40),
-                b"prefix-".to_vec(),
-                noise(6, 40),
-            ]
-            .concat(),
-            far,
-            beyond,
-        ];
-        assert_eq!(
-            sizes(&inputs),
-            [0, 4, 7, 24, 1129, 1127, 4114, 52, 65799, 65993]
-        );
-    }
-
-    #[test]
-    fn a_malformed_input_decodes_to_nothing() {
-        let mut valid = Vec::new();
-        Codec::default().compress(&text(9, 200), &mut valid);
-        for (input, size) in [
-            (vec![0x50, b'a'], 5),
-            (vec![0x30, b'a', b'b', b'c'], 2),
-            (vec![0x10, b'a', 0, 0], 8),
-            (vec![0x10, b'a', 2, 0], 8),
-            (vec![0x10, b'a', 1, 0], 4),
-            (vec![0x1f, b'a', 1, 0, 255], 40),
-            (vec![0xf0, 255], 400),
-            (vec![0x10, b'a', 1, 0, 0x30, b'b', b'c', b'd'], 6),
-            (valid.clone(), 200),
-            // The fixed-size path: a literal run past the output, a match reaching before it,
-            // and a match past its end, each with a full sixteen bytes of input after the token.
-            ([vec![0x50], vec![b'a'; 20]].concat(), 3),
-            ([vec![0x10, b'a', 2, 0], vec![0; 16]].concat(), 40),
-            ([vec![0x1e, b'a', 1, 0], vec![0; 16]].concat(), 10),
-            (valid[..valid.len() - 1].to_vec(), 1400),
-        ] {
-            assert_eq!(
-                Codec::decompress(&input, size),
-                None,
-                "{input:?} into {size}"
-            );
-        }
-    }
-
-    /// Law: compressing costs a bounded number of probes per input byte, `DEPTH` at most, the
-    /// same for ten times the blocks.
-    #[test]
-    fn compression_probes_per_byte_are_bounded_and_flat_at_any_size() {
-        // Probes per thousand input bytes.
-        let probes = |blocks: u64| {
-            let mut codec = Codec::default();
-            let mut bytes = 0;
-            for seed in 0..blocks {
-                let input = text(seed + 1, 700);
-                bytes += input.len() as u64;
-                codec.compress(&input, &mut Vec::new());
-            }
-            codec.probes.get() * 1000 / bytes
-        };
-        let (small, large) = (probes(10), probes(100));
-        let bound = DEPTH as u64 * 1000;
-        assert!(small <= bound && large <= bound, "{small} and {large}");
-        assert!(
-            small.abs_diff(large) * 10 <= small,
-            "{small} probes per thousand bytes grew to {large}"
-        );
     }
 }

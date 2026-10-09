@@ -11,19 +11,18 @@ impl CycleForest {
         }
     }
 
-    fn root(&mut self, mut node: usize, visits: &mut usize) -> usize {
+    fn root(&mut self, mut node: usize) -> usize {
         while self.parent[node] != node {
-            *visits += 1;
             self.parent[node] = self.parent[self.parent[node]];
             node = self.parent[node];
         }
         node
     }
 
-    pub(super) fn connect(&mut self, node: usize, parent: usize, visits: &mut usize) -> bool {
+    pub(super) fn connect(&mut self, node: usize, parent: usize) -> bool {
         // Each component has one node without a selected parent, and the caller connects only it.
-        let mut left = self.root(node, visits);
-        let mut right = self.root(parent, visits);
+        let mut left = self.root(node);
+        let mut right = self.root(parent);
         if left == right {
             return false;
         }

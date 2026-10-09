@@ -595,15 +595,7 @@ pub struct DeleteResult {
 
 /// The lowercase hex SHA-256 of a merge payload or checkpoint, as its record names it.
 pub(crate) fn payload_digest(bytes: &[u8]) -> String {
-    #[cfg(feature = "testkit")]
-    PAYLOAD_DIGESTS.with(|digests| digests.set(digests.get() + 1));
     merge::bytes::hex(&Sha256::digest(bytes))
-}
-
-#[cfg(feature = "testkit")]
-thread_local! {
-    /// Merge payloads and checkpoints digested on this thread.
-    pub static PAYLOAD_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A lowercase hex SHA-256 digest as the wire carries it.

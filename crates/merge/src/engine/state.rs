@@ -8,8 +8,6 @@ use crate::hash::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 
 use num_bigint::BigInt;
-#[cfg(feature = "testkit")]
-use serde_json::{json, Value};
 
 use super::{MaterializedMapEntry, OpRef, Operation, Priority};
 use crate::OperationId;
@@ -66,16 +64,6 @@ impl CellState {
             _ => None,
         })
     }
-
-    #[cfg(feature = "testkit")]
-    pub(super) fn observe(&self) -> Value {
-        match self.winner().map(OpRef::operation) {
-            Some(Operation::CellAssign { value, .. }) => {
-                json!({ "kind": "cell", "assigned": true, "value": value.observe() })
-            }
-            _ => json!({ "kind": "cell", "assigned": false }),
-        }
-    }
 }
 
 /// An exact signed sum. Taking a contribution back subtracts it; nothing is replayed.
@@ -104,11 +92,6 @@ impl CountState {
 
     pub(super) fn observed(&self) -> super::Observed {
         super::Observed::Count(self.sum.to_string())
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(super) fn observe(&self) -> Value {
-        json!({ "kind": "count", "value": self.sum.to_string() })
     }
 
     pub(super) fn value(&self) -> String {
@@ -259,11 +242,6 @@ impl SetState {
 
     pub(super) fn observed(&self) -> super::Observed {
         super::Observed::Set(self.values())
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(super) fn observe(&self) -> Value {
-        json!({ "kind": "set", "values": self.values().iter().map(super::CanonicalValue::observe).collect::<Vec<_>>() })
     }
 
     pub(super) fn values(&self) -> Vec<super::CanonicalValue> {
@@ -477,24 +455,6 @@ impl MapState {
                 })
                 .collect(),
         )
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(super) fn observe(&self) -> Value {
-        let entries: Vec<_> = self
-            .keys
-            .iter()
-            .filter_map(|(key, entry)| {
-                let (_, op) = entry.live.last_key_value()?;
-                match op.operation() {
-                    Operation::MapAssign { value, .. } => {
-                        Some(json!({ "key": key, "value": value.observe() }))
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
-        json!({ "kind": "map", "entries": entries })
     }
 
     /// The count of rendered keys and the `limit` entries from `offset`, cloning only those.

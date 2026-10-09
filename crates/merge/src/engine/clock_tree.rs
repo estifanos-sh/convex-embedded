@@ -184,12 +184,7 @@ fn sole(mut node: &Arc<Node>) -> Option<ActorClockLeaf> {
 }
 
 /// Whether every leaf under `small` is held under `large` through at least its counter.
-fn within(
-    small: Option<&Arc<Node>>,
-    large: Option<&Arc<Node>>,
-    depth: usize,
-    visited: &mut usize,
-) -> bool {
+fn within(small: Option<&Arc<Node>>, large: Option<&Arc<Node>>, depth: usize) -> bool {
     let Some(small) = small else {
         return true;
     };
@@ -199,7 +194,6 @@ fn within(
     if known_equal(small, large) {
         return true;
     }
-    *visited += 1;
     match (small.as_ref(), large.as_ref()) {
         (Node::Branch { count, .. }, Node::Single { .. }) if *count > 1 => false,
         (
@@ -210,8 +204,8 @@ fn within(
             },
             Node::Branch { left, right, .. },
         ) => {
-            within(small_left.as_ref(), left.as_ref(), depth + 1, visited)
-                && within(small_right.as_ref(), right.as_ref(), depth + 1, visited)
+            within(small_left.as_ref(), left.as_ref(), depth + 1)
+                && within(small_right.as_ref(), right.as_ref(), depth + 1)
         }
         _ => sole(small).is_some_and(|leaf| {
             find(Some(large), &leaf.actor, depth)
@@ -221,14 +215,13 @@ fn within(
 }
 
 /// Whether two nodes hold the same leaves.
-fn same(left: Option<&Arc<Node>>, right: Option<&Arc<Node>>, visited: &mut usize) -> bool {
+fn same(left: Option<&Arc<Node>>, right: Option<&Arc<Node>>) -> bool {
     match (left, right) {
         (None, None) => true,
         (Some(left), Some(right)) => {
             if known_equal(left, right) {
                 return true;
             }
-            *visited += 1;
             if left.count() != right.count() || left.maximum() != right.maximum() {
                 return false;
             }
@@ -240,7 +233,7 @@ fn same(left: Option<&Arc<Node>>, right: Option<&Arc<Node>>, visited: &mut usize
                     Node::Branch {
                         left: c, right: d, ..
                     },
-                ) => same(a.as_ref(), c.as_ref(), visited) && same(b.as_ref(), d.as_ref(), visited),
+                ) => same(a.as_ref(), c.as_ref()) && same(b.as_ref(), d.as_ref()),
                 _ => sole(left) == sole(right),
             }
         }
@@ -291,19 +284,16 @@ fn changes(
 
 /// One version of the trie.
 #[derive(Clone, Default)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct ClockTree(Option<Arc<Node>>);
 
 impl ClockTree {
     /// This trie with `leaf` set for its actor, replacing any leaf that actor held.
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn with(&self, leaf: &ActorClockLeaf) -> Self {
         Self(Some(with(self.0.as_ref(), leaf, 0)))
     }
 
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn root(&self) -> ClockRoot {
         ClockRoot {
             hash: digest(self.0.as_ref(), 0),
@@ -313,7 +303,6 @@ impl ClockTree {
 
     /// The leaf `actor` holds here.
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn get(&self, actor: &[u8; 16]) -> Option<&ActorClockLeaf> {
         let mut node = self.0.as_ref()?;
         let mut depth = 0;
@@ -334,14 +323,6 @@ impl ClockTree {
     }
 
     #[must_use]
-    #[cfg_attr(
-        feature = "testkit",
-        expect(
-            clippy::len_without_is_empty,
-            reason = "public only to tests/ through the testkit feature"
-        )
-    )]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn len(&self) -> usize {
         self.0.as_ref().map_or(0, |node| node.count())
     }
@@ -381,15 +362,15 @@ impl ClockTree {
         }
     }
 
-    /// Whether every leaf here is held by `other` through at least its counter, counting the
-    /// nodes compared; subtrees the two share are skipped.
-    pub(super) fn within(&self, other: &Self, visited: &mut usize) -> bool {
-        within(self.0.as_ref(), other.0.as_ref(), 0, visited)
+    /// Whether every leaf here is held by `other` through at least its counter; subtrees the two
+    /// share are skipped.
+    pub(super) fn within(&self, other: &Self) -> bool {
+        within(self.0.as_ref(), other.0.as_ref(), 0)
     }
 
-    /// Whether this trie holds exactly the leaves `other` does, counting the nodes compared.
-    pub(super) fn same(&self, other: &Self, visited: &mut usize) -> bool {
-        same(self.0.as_ref(), other.0.as_ref(), visited)
+    /// Whether this trie holds exactly the leaves `other` does.
+    pub(super) fn same(&self, other: &Self) -> bool {
+        same(self.0.as_ref(), other.0.as_ref())
     }
 
     /// The leaves here that `base` does not hold as they are, ascending by actor; `None` when
@@ -400,7 +381,6 @@ impl ClockTree {
     }
 
     /// Every leaf, ascending by actor.
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn leaves(&self) -> impl Iterator<Item = &ActorClockLeaf> {
         let mut stack: Vec<&Arc<Node>> = self.0.iter().collect();
         std::iter::from_fn(move || loop {
@@ -421,8 +401,6 @@ impl ClockTree {
 pub(super) struct Stored<'a> {
     bodies: crate::hash::HashMap<[u8; 32], &'a [u8]>,
     opened: crate::hash::HashMap<([u8; 32], usize), Arc<Node>>,
-    /// Stored nodes opened: the work an install spends on the clock.
-    pub(super) visits: usize,
 }
 
 impl<'a> Stored<'a> {
@@ -531,7 +509,6 @@ fn open(node: &Summary, depth: usize, stored: &mut Stored<'_>) -> Option<Arc<Nod
             branch(None, child)
         }
     } else {
-        stored.visits += 1;
         let body = *stored.bodies.get(&hash)?;
         let mut reader = crate::bytes::Reader::new(body);
         if usize::from(reader.byte()?) != at {
@@ -637,7 +614,6 @@ impl ClockTree {
     /// `Paths.encode` in `packages/embedded/src/merge/clock.ts` writes them, so a learner opens it
     /// from the bytes the deployment would have filed. `None` for a trie no store can spell.
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn stored_form(&self) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
         let Some(root) = self.0.as_ref() else {
             return Some((Vec::new(), Vec::new()));

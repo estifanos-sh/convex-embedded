@@ -1,9 +1,7 @@
 //! The incremental merge engine: materialized state that one operation extends.
 //!
 //! The engine keeps the answer instead of the derivation. A delivered group is folded into
-//! per-container state once, and a read renders that state. `tests/convergence/drawn.rs` holds it
-//! to one answer under every delivery order of a drawn history, and the package's
-//! `tests/storage/hegel-parity.ts` to the TypeScript engine's answer.
+//! per-container state once, and a read renders that state.
 
 use crate::hash::HashSet;
 use std::sync::Arc;
@@ -11,8 +9,6 @@ use std::sync::Arc;
 use imbl::Vector as PersistentVector;
 
 use crate::hash::{PersistentMap, PersistentSet};
-#[cfg(feature = "testkit")]
-use serde_json::Value;
 
 use crate::protocol::{
     Address, CanonicalValue, ContainerKind, Group, MarkBoundaryAffinity, Operation,
@@ -30,8 +26,6 @@ mod fold;
 mod later;
 pub use later::Later;
 mod materialized;
-#[cfg(feature = "testkit")]
-pub use materialized::{Discard, MaterializedDiscard};
 pub use materialized::{
     Materialized, MaterializedMapEntry, MaterializedSequenceEntry, MaterializedTextMark,
     MaterializedTextScalar, MaterializedTreeEntry, TextProjectionChanges,
@@ -50,20 +44,10 @@ mod text_marks;
 mod text_order;
 mod text_scalars;
 mod text_walk;
-#[cfg(any(test, feature = "testkit"))]
-mod text_work;
-#[cfg(any(test, feature = "testkit"))]
-pub use text_work::Spent as Work;
-#[cfg(feature = "testkit")]
-pub mod testkit;
 mod transaction;
 pub use transaction::EngineTxn;
 mod tree;
-#[cfg(feature = "testkit")]
-mod tree_read;
 pub use tree::{TreeList, TreeView};
-#[cfg(feature = "testkit")]
-pub use tree_read::TreeRead;
 mod view;
 
 use context::ContextClock;
@@ -82,7 +66,6 @@ pub enum ContainerActivity {
 /// The priority order of the rule: height, then the group's identity (its actor's bytes, then
 /// its counter), then the ordinal.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct Priority {
     height: usize,
     group: GroupId,
@@ -94,14 +77,12 @@ struct Priority {
 /// A chain of groups each standing on the one before it has the same closure as "everything
 /// promoted earlier", so the common single-writer history needs no per-group set at all. Any
 /// other group names its closure as one counter per actor, which is what its author's clock was.
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 enum Closure {
     Prefix,
     /// The author's context, shared with every group authored on the same clock.
     Clock(clock_tree::ClockTree),
 }
 
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct GroupRecord {
     pub identity: GroupId,
     pub height: usize,
@@ -148,7 +129,6 @@ enum Wait {
 type OpKey = (GroupId, usize);
 
 #[derive(Clone)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct OpRef {
     pub group: Arc<GroupRecord>,
     pub ordinal: usize,
@@ -160,7 +140,6 @@ impl OpRef {
     }
 
     #[must_use]
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     fn priority(&self) -> Priority {
         self.group.priority(self.ordinal)
     }
@@ -273,19 +252,6 @@ impl KindState {
         }
     }
 
-    #[cfg(feature = "testkit")]
-    fn observe(&self) -> Value {
-        match self {
-            Self::Cell(state) => state.observe(),
-            Self::Count(state) => state.observe(),
-            Self::Set(state) => state.observe(),
-            Self::Map(state) => state.observe(),
-            Self::Sequence(state) => state.observe(),
-            Self::Text(state) => state.observe(),
-            Self::Tree(state) => state.observe(),
-        }
-    }
-
     /// Whether `id` is an operation this container renders.
     fn is_materialized(&self, id: OperationId) -> bool {
         match self {
@@ -374,9 +340,6 @@ pub struct Engine {
     /// The children of each container whose create was taken back; activation always re-examines
     /// them, so they go dormant with their create.
     uncreated: PersistentMap<Address, PersistentSet<OperationId>>,
-    /// Children activation examined, so cost gates count work rather than time.
-    #[cfg(feature = "testkit")]
-    activation_visits: Arc<std::sync::atomic::AtomicUsize>,
     /// Containers whose operations changed since activation was last brought in line with them.
     activity_dirty: PersistentSet<Address>,
     admitted: PersistentSet<OpKey>,
@@ -385,9 +348,6 @@ pub struct Engine {
     /// The last delivery of each id admission turned away, with why; none of its operations ever
     /// folds, and a later delivery of the id is judged afresh.
     refused: PersistentMap<GroupId, Refusal>,
-    /// Groups admission has examined: the work a cost gate counts.
-    #[cfg(any(test, feature = "testkit"))]
-    examined: std::cell::Cell<usize>,
 }
 
 impl Engine {
@@ -417,15 +377,11 @@ impl Engine {
             owned: PersistentMap::default(),
             created_by: PersistentMap::default(),
             uncreated: PersistentMap::default(),
-            #[cfg(feature = "testkit")]
-            activation_visits: Arc::default(),
             activity_dirty: PersistentSet::default(),
             admitted: PersistentSet::default(),
             rendered: PersistentSet::default(),
             chain_intact: true,
             refused: PersistentMap::default(),
-            #[cfg(any(test, feature = "testkit"))]
-            examined: std::cell::Cell::new(0),
         };
         engine.ensure_slot(Address::Root, kind);
         engine.active.insert(Address::Root);
@@ -527,7 +483,7 @@ impl Engine {
     ) -> Result<(), Refusal> {
         let mut stored =
             clock_tree::Stored::new(nodes.iter().copied()).ok_or(Refusal::NonCanonical)?;
-        let scope = self.context.scope(&self.lineage);
+        let scope = ContextClock::scope(&self.lineage);
         for (root, summary) in contexts {
             let tree = clock_tree::ClockTree::stored(summary, &mut stored)
                 .ok_or(Refusal::ContextMismatch)?;
@@ -559,45 +515,11 @@ impl Engine {
         EngineTxn::new(self)
     }
 
-    /// How many context roots this engine has digested, verifying groups or answering
-    /// [`Self::context_root`]: a replay of groups already verified digests none.
-    #[must_use]
-    pub fn roots_derived(&self) -> usize {
-        self.context.digests()
-    }
-
     /// The causal-context root a group authored against this engine's state commits to, bound to
     /// the lineage this field is scoped to.
     #[must_use]
     pub fn context_root(&self) -> [u8; 32] {
         self.context.root(&self.lineage)
-    }
-
-    /// How many groups admission has examined: each delivery judged and each withheld group
-    /// scheduled.
-    #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn groups_examined(&self) -> usize {
-        self.examined.get()
-    }
-
-    /// The read work a sequence, text or tree container has spent since last asked, clearing it:
-    /// what a cost gate counts in place of time.
-    #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn work(&self, container_id: Address) -> Option<Work> {
-        match &self.slots.get(&container_id)?.out {
-            KindState::Text(state) => Some(state.work().take()),
-            KindState::Tree(state) => Some(Work {
-                visits: state.take_work(),
-                ..Work::default()
-            }),
-            KindState::Sequence(state) => Some(Work {
-                visits: state.take_work(),
-                ..Work::default()
-            }),
-            _ => None,
-        }
     }
 
     /// The witness of [`Self::context_root`] a group `actor` authors here carries: against the
@@ -665,7 +587,7 @@ impl Engine {
         // delivery is judged on its own bytes and answers only for itself.
         self.refused.remove(&group.id);
         let verdict = if group.lineage == self.lineage {
-            self.judge_delivery(group, (actor, counter), later)
+            Self::judge_delivery(group, (actor, counter), later)
         } else {
             Err(Refusal::ForeignField)
         };
@@ -705,24 +627,6 @@ impl Engine {
             .then(|| self.slots.get(&id))
             .flatten()
             .map(|slot| slot.out.observed())
-    }
-
-    /// The materialized value of every active container.
-    #[cfg(feature = "testkit")]
-    #[must_use]
-    pub fn observe(&self) -> Value {
-        let mut output = serde_json::Map::new();
-        output.insert(String::new(), self.slots[&Address::Root].out.observe());
-        for id in self.creates.keys() {
-            let address = Address::Created(*id);
-            if !self.active.contains(&address) {
-                continue;
-            }
-            if let Some(slot) = self.slots.get(&address) {
-                output.insert(id.to_string(), slot.out.observe());
-            }
-        }
-        Value::Object(output)
     }
 
     fn ensure_slot(&mut self, container_id: Address, kind: ContainerKind) {

@@ -8,29 +8,15 @@ use crate::types::{Origin, OriginDisposition};
 
 /// Where a candidate queue policy pass resumes: the originated record it reached, and how many of
 /// that record's associations it already marked.
-#[cfg_attr(
-    not(feature = "testkit"),
-    expect(
-        unreachable_pub,
-        reason = "reached from tests/ through the testkit feature"
-    )
-)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct QueuePolicyCursor {
+pub(crate) struct QueuePolicyCursor {
     pub origin: OriginCursor,
     pub association_offset: Option<usize>,
 }
 
-#[cfg_attr(
-    not(feature = "testkit"),
-    expect(
-        unreachable_pub,
-        reason = "reached from tests/ through the testkit feature"
-    )
-)]
 impl QueuePolicyCursor {
     #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut bytes = self.origin.encode();
         bytes.extend(
             Record::default()
@@ -43,7 +29,7 @@ impl QueuePolicyCursor {
         bytes
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let origin = OriginCursor::read(&mut values)?;
         let association_offset = values

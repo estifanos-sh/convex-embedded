@@ -11,10 +11,6 @@ use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 
-/// How a test rewrites each value of a table.
-#[cfg(feature = "testkit")]
-type Rewrite<'r> = dyn FnMut(&[u8]) -> Result<Vec<u8>, StorageError> + 'r;
-
 /// A projection root as stored: version, layout and root.
 pub(crate) type Root = (i64, String, String);
 
@@ -90,65 +86,5 @@ impl Keys<'_> {
     pub(crate) fn projection_pages_clear(&mut self, place: Place<'_>) {
         let pages = self.place_key(Table::ProjectionPages, place);
         self.clear(&pages);
-    }
-
-    /// Rewrites every projection root's version and layout, so a test can stale them.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn projection_roots_rewrite(
-        &mut self,
-        rewrite: &dyn Fn(i64, &str) -> (i64, String),
-    ) -> Result<(), StorageError> {
-        self.table_rewrite(Table::ProjectionRoots, &mut |bytes| {
-            let mut values = Values::new(bytes);
-            let (version, layout) = rewrite(values.int()?, values.text_ref()?);
-            let root = values.text_ref()?;
-            Ok(Record::default()
-                .int(version)
-                .text(&layout)
-                .text(root)
-                .into_bytes())
-        })
-    }
-
-    /// Rewrites every projection page's bytes, so a test can corrupt them.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn projection_pages_rewrite(
-        &mut self,
-        rewrite: &dyn Fn(&[u8]) -> Vec<u8>,
-    ) -> Result<(), StorageError> {
-        self.table_rewrite(Table::ProjectionPages, &mut |bytes| Ok(rewrite(bytes)))
-    }
-
-    #[cfg(feature = "testkit")]
-    fn table_rewrite(
-        &mut self,
-        table: Table,
-        rewrite: &mut Rewrite<'_>,
-    ) -> Result<(), StorageError> {
-        let prefix = self.table(table);
-        let mut rewritten = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |fields, value| {
-                let mut key = prefix.as_bytes().to_vec();
-                key.extend_from_slice(fields.rest());
-                rewritten.push((key, rewrite(value)?));
-                Ok(true)
-            },
-        )?;
-        for (key, value) in rewritten {
-            self.write(key, value);
-        }
-        Ok(())
-    }
-
-    /// How many projection pages the active generation holds.
-    #[cfg(feature = "testkit")]
-    pub(crate) fn projection_pages_count(&mut self) -> Result<usize, StorageError> {
-        let prefix = self.table(Table::ProjectionPages);
-        self.count(&prefix)
     }
 }

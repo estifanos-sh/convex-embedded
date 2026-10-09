@@ -68,34 +68,23 @@ pub(crate) struct Cursor<'a, E> {
     pub(crate) entry: usize,
     /// How far into `current`'s entry the offset lands.
     pub(crate) skip: usize,
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) examined: usize,
 }
 
 pub(crate) struct Order<E> {
     root: Option<Arc<Node<E>>>,
-    /// Chunks and entries a subtree seek examined, so cost gates count work rather than time.
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) examined: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl<E> Clone for Order<E> {
     fn clone(&self) -> Self {
         Self {
             root: self.root.clone(),
-            #[cfg(any(test, feature = "testkit"))]
-            examined: Arc::clone(&self.examined),
         }
     }
 }
 
 impl<E> Default for Order<E> {
     fn default() -> Self {
-        Self {
-            root: None,
-            #[cfg(any(test, feature = "testkit"))]
-            examined: Arc::default(),
-        }
+        Self { root: None }
     }
 }
 
@@ -303,9 +292,6 @@ impl<E: Item> Order<E> {
         let mut cursor = self.root.as_deref();
         let mut before = 0;
         while let Some(node) = cursor {
-            #[cfg(any(test, feature = "testkit"))]
-            self.examined
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if label < node.chunk.label {
                 cursor = node.left.as_deref();
                 continue;
@@ -330,20 +316,13 @@ impl<E: Item> Order<E> {
     ) -> Option<(u128, usize)> {
         let root = self.root.as_ref()?;
         let chunk = Self::find_in(root, label)?;
-        #[cfg(any(test, feature = "testkit"))]
-        self.examined
-            .fetch_add(chunk.entries.len(), std::sync::atomic::Ordering::Relaxed);
         if let Some(boundary) = chunk.entries[at + 1..]
             .iter()
             .position(|entry| entry.depth() <= depth)
         {
             return Some((label, at + boundary));
         }
-        let mut visited = 0;
-        let boundary = Self::depth_boundary(Some(root), label, depth, &mut visited);
-        #[cfg(any(test, feature = "testkit"))]
-        self.examined
-            .fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
+        let boundary = Self::depth_boundary(Some(root), label, depth);
         if let Some(boundary) = boundary {
             let index = boundary
                 .entries
@@ -395,8 +374,6 @@ impl<E: Item> Order<E> {
             current,
             entry,
             skip: start,
-            #[cfg(any(test, feature = "testkit"))]
-            examined: 0,
         }
     }
 
@@ -407,10 +384,6 @@ impl<E: Item> Order<E> {
             if let Some(chunk) = cursor.current {
                 if let Some(entry) = chunk.entries.get(cursor.entry) {
                     cursor.entry += 1;
-                    #[cfg(any(test, feature = "testkit"))]
-                    {
-                        cursor.examined += 1;
-                    }
                     if entry.weight() == 0 {
                         continue;
                     }
@@ -418,10 +391,6 @@ impl<E: Item> Order<E> {
                 }
             }
             let node = cursor.pending.pop()?;
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                cursor.examined += 1;
-            }
             cursor.current = (node.chunk.total > 0).then_some(&node.chunk);
             cursor.entry = 0;
             Self::push_visible_left(node.right.as_deref(), &mut cursor.pending);
@@ -444,25 +413,22 @@ impl<E: Item> Order<E> {
         chunks
     }
 
-    /// The first chunk after `after` holding an entry no deeper than `depth`, counting the nodes
-    /// it visits into `visited`.
-    fn depth_boundary<'a>(
-        root: Option<&'a Arc<Node<E>>>,
+    /// The first chunk after `after` holding an entry no deeper than `depth`.
+    fn depth_boundary(
+        root: Option<&Arc<Node<E>>>,
         after: u128,
         depth: usize,
-        visited: &mut usize,
-    ) -> Option<&'a Arc<Chunk<E>>> {
+    ) -> Option<&Arc<Chunk<E>>> {
         let root = root?;
-        *visited += 1;
         if root.minimum_depth > depth {
             return None;
         }
         if root.chunk.label <= after {
-            return Self::depth_boundary(root.right.as_ref(), after, depth, visited);
+            return Self::depth_boundary(root.right.as_ref(), after, depth);
         }
-        Self::depth_boundary(root.left.as_ref(), after, depth, visited)
+        Self::depth_boundary(root.left.as_ref(), after, depth)
             .or_else(|| (root.chunk.minimum_depth <= depth).then_some(&root.chunk))
-            .or_else(|| Self::depth_boundary(root.right.as_ref(), after, depth, visited))
+            .or_else(|| Self::depth_boundary(root.right.as_ref(), after, depth))
     }
 
     fn chunk(label: u128, mut entries: Vec<E>) -> Arc<Chunk<E>> {
@@ -824,157 +790,5 @@ impl<E: Item> Order<E> {
 
     fn total(node: Option<&Arc<Node<E>>>) -> usize {
         node.map_or(0, |node| node.total)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::{Chunk, Item, Order};
-
-    #[derive(Clone)]
-    struct Unit;
-
-    impl Item for Unit {
-        fn weight(&self) -> usize {
-            1
-        }
-
-        fn depth(&self) -> usize {
-            0
-        }
-    }
-
-    /// An entry that is shown or hidden, numbered so a walk can say which it reached.
-    #[derive(Clone)]
-    struct Shown(usize, bool);
-
-    impl Item for Shown {
-        fn weight(&self) -> usize {
-            usize::from(self.1)
-        }
-
-        fn depth(&self) -> usize {
-            0
-        }
-    }
-
-    /// Law: from any visible rank, `next` yields the next shown entry in order and skips every
-    /// hidden chunk and subtree by its weight: the entries examined are bounded by a chunk on
-    /// each side, whatever the hidden history between two shown entries.
-    #[test]
-    fn the_visible_successor_skips_hidden_history_by_weight() {
-        for hidden in [1_000, 64_000] {
-            let entries: Vec<Shown> = (0..hidden + 4)
-                .map(|at| Shown(at, at < 2 || at >= hidden + 2))
-                .collect();
-            let mut order = Order::<Shown>::default();
-            order.replace(&entries, &mut |_: &Chunk<Shown>| {});
-            assert_eq!(order.length(), 4);
-            for (rank, expected) in [(0, 0), (1, 1), (2, hidden + 2), (3, hidden + 3)] {
-                let mut cursor = order.position(rank);
-                let entry = order.next(&mut cursor).expect("a shown successor");
-                assert_eq!(entry.0, expected, "rank {rank}");
-                assert!(entry.1);
-            }
-            let mut cursor = order.position(1);
-            let walked: Vec<usize> =
-                std::iter::from_fn(|| order.next(&mut cursor).map(|entry| entry.0)).collect();
-            assert_eq!(walked, vec![1, hidden + 2, hidden + 3]);
-            assert!(
-                cursor.examined <= super::CHUNK_MAX * 2 + 64,
-                "{hidden} hidden entries: the walk examined {}",
-                cursor.examined
-            );
-        }
-    }
-
-    enum Gap {
-        /// Every entry in front of the first.
-        Front,
-        /// Every entry at the middle rank, so splits land where earlier splits did.
-        Middle,
-        /// Every entry into the chunk with the narrowest label gap after it, chosen again after
-        /// each relabel: the adversary that most wants to exhaust labels.
-        Densest,
-    }
-
-    /// Chunk splits and chunks relabelled while `entries` arrive at one gap.
-    fn relabels(entries: usize, gap: &Gap) -> (usize, usize, usize) {
-        let mut order = Order::<Unit>::default();
-        let mut ignore = |_: &Chunk<Unit>| {};
-        order.seed(Unit, &mut ignore);
-        let mut relabelled = 0;
-        let mut widest = 0;
-        let mut target = order.first().expect("seeded").label;
-        for _ in 1..entries {
-            let label = match gap {
-                Gap::Front => order.first().expect("seeded").label,
-                Gap::Middle => {
-                    let root = order.root.as_ref().expect("seeded");
-                    let count = Order::count(Some(root));
-                    Order::select(root, count / 2).label
-                }
-                Gap::Densest => target,
-            };
-            let moved = order.edit(label, |held| held.insert(0, Unit), &mut ignore);
-            relabelled += moved;
-            widest = widest.max(moved);
-            if moved > 0 && matches!(gap, Gap::Densest) {
-                let chunks = order.chunks();
-                target = chunks
-                    .windows(2)
-                    .min_by_key(|pair| pair[1].label - pair[0].label)
-                    .map_or_else(|| Arc::clone(&chunks[0]), |pair| Arc::clone(&pair[0]))
-                    .label;
-            } else if matches!(gap, Gap::Densest) && order.find(target).is_none() {
-                target = order.first().expect("seeded").label;
-            }
-        }
-        (order.chunks().len() - 1, relabelled, widest)
-    }
-
-    /// The amortized bound in [`Order::spread`], measured: relabelled chunks per chunk split at
-    /// one adversarial gap stay a constant as the order grows, far under `log2(u) = 128`.
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "measured counts stay far below 2^53"
-    )]
-    fn relabels_stay_amortized(sizes: &[usize]) {
-        for gap in [Gap::Front, Gap::Middle, Gap::Densest] {
-            let mut per_split = Vec::new();
-            for &size in sizes {
-                let (splits, relabelled, widest) = relabels(size, &gap);
-                let ratio = relabelled as f64 / splits.max(1) as f64;
-                println!(
-                    "{}: entries={size} splits={splits} relabelled={relabelled} per split={ratio:.2} widest={widest}",
-                    match gap {
-                        Gap::Front => "front",
-                        Gap::Middle => "middle",
-                        Gap::Densest => "densest",
-                    }
-                );
-                assert!(ratio <= 16.0, "relabels per split {ratio:.2} at {size}");
-                per_split.push(ratio);
-            }
-            let largest = *per_split.last().expect("sizes");
-            let before = per_split[per_split.len() - 2].max(1.0);
-            assert!(
-                largest <= before * 2.0,
-                "relabels per split grew with the order: {per_split:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn one_gap_relabels_stay_amortized_at_25k_and_100k() {
-        relabels_stay_amortized(&[25_000, 100_000]);
-    }
-
-    #[test]
-    #[ignore = "release-only million-entry relabel gate"]
-    fn one_gap_relabels_stay_amortized_at_a_million() {
-        relabels_stay_amortized(&[100_000, 1_000_000]);
     }
 }

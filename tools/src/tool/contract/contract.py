@@ -101,7 +101,7 @@ class Contract:
     def format(workspace: Workspace, shell: Shell, declaration: Declaration) -> dict[str, str]:
         sources = {"crates/binding/src/call.rs": Rust(declaration.binding).source()}
         for name, (record, _) in declaration.records.items():
-            sources[Declaration.RECORDS[name][0]] = Rust(record, drawn=False).record()
+            sources[Declaration.RECORDS[name][0]] = Rust(record).record()
         with workspace.temporary("embedded-binding-") as out:
             paths = {name: Path(out) / Path(name).name for name in sources}
             for name, path in paths.items():
@@ -134,7 +134,6 @@ class Contract:
                 "contract": name,
                 "declared": declared,
                 "compiled": Canonical.mask(compiled),
-                "frames": self.surfaces.frames if name == "wire" else None,
             },
         )
 

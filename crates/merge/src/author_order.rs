@@ -8,7 +8,6 @@ use imbl::OrdMap as PersistentOrdMap;
 
 use crate::hash::PersistentMap;
 
-use crate::author::visit;
 use crate::engine::order::{Chunk, Item, Order, CHUNK_MAX};
 
 /// An identity as the run it was written in and its offset there. The scalars one text insert
@@ -156,7 +155,6 @@ impl<K: Located> AuthorOrder<K> {
     pub(crate) fn get(&self, index: usize) -> Option<K> {
         let mut cursor = self.order.position(index);
         let skip = cursor.skip;
-        visit(1);
         let stretch = self.order.next(&mut cursor)?;
         Some(K::at(stretch.run, stretch.from + u16::try_from(skip).ok()?))
     }
@@ -187,7 +185,6 @@ impl<K: Located> AuthorOrder<K> {
                     return false;
                 }
                 between -= 1;
-                visit(1);
                 let Ok(offset) = u16::try_from(offset) else {
                     return false;
                 };
@@ -232,7 +229,6 @@ impl<K: Located> AuthorOrder<K> {
             let last = K::at(last.run, last.from + (last.len - 1));
             let Self { order, locations } = self;
             let mut index = |chunk: &Chunk<Stretch<K::Run>>| {
-                visit(chunk.entries.len());
                 // A rewritten chunk keeps most of its stretches where they were; writing those
                 // again would path-copy the run index once per stretch on every edit.
                 for stretch in &chunk.entries {
@@ -298,7 +294,6 @@ impl<K: Located> AuthorOrder<K> {
             .entries
             .iter()
             .position(|stretch| stretch.holds(&run, offset))?;
-        visit(at + 1);
         Some((label, at, usize::from(offset - chunk.entries[at].from)))
     }
 }

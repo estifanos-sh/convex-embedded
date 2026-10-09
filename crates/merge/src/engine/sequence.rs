@@ -17,8 +17,6 @@ use crate::hash::HashSet;
 use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
 
 use crate::hash::PersistentMap;
-#[cfg(feature = "testkit")]
-use serde_json::{json, Value};
 
 use super::order::{Chunk, Item, Order};
 use super::{MaterializedSequenceEntry, OpRef, Operation, Priority};
@@ -360,14 +358,6 @@ impl SequenceState {
         self.order.subtree_end(label, at, depth)
     }
 
-    /// Chunks, tree nodes and entries the order's walks and seeks examined since last asked.
-    #[cfg(any(test, feature = "testkit"))]
-    pub(super) fn take_work(&self) -> usize {
-        self.order
-            .examined
-            .swap(0, std::sync::atomic::Ordering::Relaxed)
-    }
-
     /// Whether the insert `id` introduces an element that renders.
     pub(super) fn is_materialized(&self, id: OperationId) -> bool {
         self.visible.contains(&id)
@@ -385,18 +375,6 @@ impl SequenceState {
                 .map(|entry| (*entry.element_id.operation(), entry.value))
                 .collect(),
         )
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(super) fn observe(&self) -> Value {
-        let elements: Vec<_> = self
-            .entries()
-            .into_iter()
-            .map(|entry| {
-                json!({ "id": entry.element_id.operation().to_string(), "value": entry.value.observe() })
-            })
-            .collect();
-        json!({ "kind": "sequence", "elements": elements })
     }
 
     pub(super) fn length(&self) -> usize {
@@ -423,10 +401,6 @@ impl SequenceState {
                 };
                 entries.extend(self.shown(slot.placement));
             }
-            #[cfg(any(test, feature = "testkit"))]
-            self.order
-                .examined
-                .fetch_add(cursor.examined, std::sync::atomic::Ordering::Relaxed);
         }
         (length, entries)
     }

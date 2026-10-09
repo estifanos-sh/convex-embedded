@@ -27,8 +27,6 @@ pub(crate) struct Driver {
     ended: AtomicBool,
     /// Whether a commit returns only once it is durable: a FULL commit.
     full: AtomicBool,
-    /// Engine keys the store read and wrote: the work a cost gate counts.
-    work: std::sync::atomic::AtomicU64,
 }
 
 struct Open {
@@ -124,7 +122,6 @@ impl Driver {
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
             full: AtomicBool::new(false),
-            work: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -294,13 +291,11 @@ impl Driver {
         if let Some(txn) = txn {
             let mut keys = Keys::new(txn, names, generation);
             let done = work(&mut keys);
-            self.work.fetch_add(keys.work, Ordering::Relaxed);
             return done;
         }
         let mut alone = self.engine.transaction();
         let mut keys = Keys::new(&mut alone, names, generation);
         let done = work(&mut keys);
-        self.work.fetch_add(keys.work, Ordering::Relaxed);
         let committed = done.and_then(|()| {
             alone
                 .commit(self.durable())
@@ -311,31 +306,5 @@ impl Driver {
             Err(_) => names.rollback(),
         }
         committed
-    }
-
-    /// Counts `rows` a commit examined outside the engine, such as a batch's rows it looked
-    /// through, as work a cost gate counts.
-    pub(crate) fn note(&self, rows: u64) {
-        self.work.fetch_add(rows, Ordering::Relaxed);
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(crate) fn memory(&self) -> Result<lsm::Memory, StorageError> {
-        self.engine.memory().map_err(engine)
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(crate) fn stored(&self) -> Result<lsm::Stored, StorageError> {
-        self.engine.stored().map_err(engine)
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(crate) fn decoded(&self) -> usize {
-        self.engine.decoded()
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(crate) fn work(&self) -> u64 {
-        self.work.load(Ordering::Relaxed)
     }
 }

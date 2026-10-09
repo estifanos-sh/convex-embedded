@@ -4,37 +4,6 @@ use super::{Engine, KindState, Slot, TextState};
 use crate::protocol::{Address, CanonicalValue, ContainerKind};
 use crate::{ElementId, NodeId, OperationId, PositionId, ScalarId};
 
-/// Why a tree operation holds no place.
-#[cfg(feature = "testkit")]
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Discard {
-    /// The move names a node that is retracted or was never introduced.
-    StructuralIdentityNotLive,
-    /// The cycle law refused the placement; the node renders at its next candidate.
-    TreeCycle,
-    /// The mark's named run skips a scalar its author held, so it applies nothing.
-    InvalidTextMarkRange,
-}
-
-#[cfg(feature = "testkit")]
-impl std::fmt::Display for Discard {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::StructuralIdentityNotLive => "structuralIdentityNotLive",
-            Self::TreeCycle => "treeCycle",
-            Self::InvalidTextMarkRange => "invalidTextMarkRange",
-        })
-    }
-}
-
-/// One tree operation that holds no place, and why.
-#[cfg(feature = "testkit")]
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedDiscard {
-    pub operation_id: OperationId,
-    pub reason: Discard,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedMapEntry {
     pub key: String,
@@ -87,32 +56,6 @@ pub struct Materialized<'a> {
 }
 
 impl<'a> Materialized<'a> {
-    /// Every counted operation whose container is not active: an edit that landed in a container
-    /// a concurrent group retired. It stays held and renders nothing. Sorted by identity bytes, so
-    /// every replica holding the same operations names them in the same order.
-    #[cfg(feature = "testkit")]
-    #[must_use]
-    pub fn dormant(self) -> Vec<OperationId> {
-        let engine = self.engine;
-        let mut dormant: Vec<OperationId> = engine
-            .admitted
-            .iter()
-            .filter_map(|(group, ordinal)| {
-                let op = super::OpRef {
-                    group: engine.reachable.get(group)?.clone(),
-                    ordinal: *ordinal,
-                };
-                let container = op.operation().container_id()?;
-                if engine.active.contains(&container) {
-                    return None;
-                }
-                Some(op.id())
-            })
-            .collect();
-        dormant.sort_unstable();
-        dormant
-    }
-
     /// Every active text container a create published: the texts a paged field projects.
     #[must_use]
     pub fn texts(self) -> Vec<crate::ContainerId> {
@@ -163,47 +106,6 @@ impl<'a> Materialized<'a> {
             unreachable!("the slot kind was checked")
         };
         Some(state.page(offset, limit))
-    }
-
-    /// Every tree operation of an active container that holds no place, and every mark of an active
-    /// text container that applies nothing, in identity order.
-    #[cfg(feature = "testkit")]
-    #[must_use]
-    pub fn discarded(self) -> Vec<MaterializedDiscard> {
-        let mut discarded: Vec<MaterializedDiscard> = self
-            .engine
-            .slots
-            .iter()
-            .filter_map(|(id, _)| self.slot(*id, ContainerKind::Tree))
-            .flat_map(|slot| {
-                let KindState::Tree(state) = &slot.out else {
-                    unreachable!("the slot kind was checked")
-                };
-                state
-                    .discarded()
-                    .into_iter()
-                    .map(|(op, reason)| MaterializedDiscard {
-                        operation_id: op.id(),
-                        reason,
-                    })
-            })
-            .collect();
-        discarded.extend(
-            self.engine
-                .skipped
-                .values()
-                .filter(|op| {
-                    op.operation().container_id().is_some_and(|container| {
-                        self.slot(container, ContainerKind::Text).is_some()
-                    })
-                })
-                .map(|op| MaterializedDiscard {
-                    operation_id: op.id(),
-                    reason: Discard::InvalidTextMarkRange,
-                }),
-        );
-        discarded.sort_by_key(|discard| discard.operation_id);
-        discarded
     }
 
     #[must_use]

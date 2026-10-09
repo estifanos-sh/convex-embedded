@@ -14,16 +14,7 @@
 
 use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
-#[cfg(any(test, feature = "testkit"))]
-use std::sync::Arc;
-#[cfg(feature = "testkit")]
-use std::sync::OnceLock;
 
-#[cfg(feature = "testkit")]
-use serde_json::{Map, Value};
-
-#[cfg(feature = "testkit")]
-use super::{Discard, TreeRead};
 use super::{MaterializedTreeEntry, OpRef, Operation, Priority};
 use crate::OperationId;
 
@@ -37,49 +28,27 @@ pub use view::{TreeList, TreeView};
 
 #[path = "tree_membership.rs"]
 mod membership;
-#[cfg(feature = "testkit")]
-pub use membership::CycleWork;
 use membership::{Membership, Parent, Placed, Siblings};
 
 /// Every placement, insert, and retraction the container holds, keyed by the priority that both
 /// orders siblings and identifies the operation for retraction.
 #[derive(Default, Clone)]
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct TreeState {
     pub operations: imbl::OrdMap<Priority, OpRef>,
-    /// The whole tree derived from scratch, the oracle the incremental membership is held to.
-    #[cfg(feature = "testkit")]
-    rendered: OnceLock<Arc<TreeRead>>,
     pub membership: Membership,
-    /// Placements and nodes a read walked, so cost gates count work rather than time.
-    #[cfg(any(test, feature = "testkit"))]
-    pub work: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// One derived view of the container: which placement each node renders at, and the resulting
 /// parent-ordered topology.
-#[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct Topology<'a> {
     pub roots: Vec<OperationId>,
     pub children: HashMap<OperationId, Vec<OperationId>>,
     pub inserts: HashMap<OperationId, &'a OpRef>,
-    #[cfg(feature = "testkit")]
-    pub placements: HashMap<OperationId, &'a OpRef>,
 }
 
 impl TreeState {
-    #[cfg(any(test, feature = "testkit"))]
-    pub(super) fn take_work(&self) -> usize {
-        self.work.swap(0, std::sync::atomic::Ordering::Relaxed)
-    }
-
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn add(&mut self, op: &OpRef) {
         self.operations.insert(op.priority(), op.clone());
-        #[cfg(feature = "testkit")]
-        {
-            self.rendered = OnceLock::new();
-        }
         self.membership.add(op);
     }
 
@@ -126,154 +95,11 @@ impl TreeState {
         super::Observed::Tree(tree)
     }
 
-    #[cfg(feature = "testkit")]
-    pub(super) fn observe(&self) -> Value {
-        let topology = self.topology();
-        let mut built = HashMap::<OperationId, Value>::default();
-        let mut pending: Vec<_> = topology
-            .roots
-            .iter()
-            .rev()
-            .map(|node| (*node, false))
-            .collect();
-        while let Some((node, expanded)) = pending.pop() {
-            if !expanded {
-                pending.push((node, true));
-                if let Some(children) = topology.children.get(&node) {
-                    pending.extend(children.iter().rev().map(|child| (*child, false)));
-                }
-                continue;
-            }
-            let Operation::TreeInsert { value, .. } = topology.inserts[&node].operation() else {
-                continue;
-            };
-            let children = topology
-                .children
-                .get(&node)
-                .into_iter()
-                .flatten()
-                .filter_map(|child| built.remove(child))
-                .collect::<Vec<_>>();
-            let mut observed = Map::new();
-            observed.insert("id".to_owned(), Value::String(node.to_string()));
-            observed.insert("value".to_owned(), value.observe());
-            observed.insert("children".to_owned(), Value::Array(children));
-            built.insert(node, Value::Object(observed));
-        }
-        let roots = topology
-            .roots
-            .iter()
-            .filter_map(|node| built.remove(node))
-            .collect::<Vec<_>>();
-        let mut observed = Map::new();
-        observed.insert("kind".to_owned(), Value::String("tree".to_owned()));
-        observed.insert("roots".to_owned(), Value::Array(roots));
-        Value::Object(observed)
-    }
-
-    /// Every tree operation that holds no place: a move of a node retracted or never introduced,
-    /// and a placement the cycle law refused, read off membership.
-    #[cfg(feature = "testkit")]
-    pub(super) fn discarded(&self) -> Vec<(&OpRef, Discard)> {
-        let mut inserts = HashSet::<OperationId>::default();
-        let mut removed = HashSet::<OperationId>::default();
-        for op in self.operations.values() {
-            match op.operation() {
-                Operation::TreeInsert { id, .. } => {
-                    inserts.insert(*id);
-                }
-                Operation::TreeRetract { node_id, .. } => {
-                    removed.insert(*node_id);
-                }
-                _ => {}
-            }
-        }
-        let selected = |node: OperationId| -> Option<Option<Priority>> {
-            self.membership
-                .nodes
-                .get(&node)
-                .map(|index| self.membership.records[*index].selected.clone())
-        };
-        let mut discarded = Vec::new();
-        for op in self.operations.values() {
-            let (node, moves) = match op.operation() {
-                Operation::TreeMove { node_id, .. } => (*node_id, true),
-                Operation::TreeInsert { id, .. } => (*id, false),
-                _ => continue,
-            };
-            if !inserts.contains(&node) || removed.contains(&node) {
-                if moves {
-                    discarded.push((op, Discard::StructuralIdentityNotLive));
-                }
-                continue;
-            }
-            let Some(selected) = selected(node) else {
-                continue;
-            };
-            if selected.is_none_or(|selected| op.priority() > selected) {
-                discarded.push((op, Discard::TreeCycle));
-            }
-        }
-        discarded
-    }
-
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn view(&self) -> TreeView<'_> {
         TreeView { state: self }
     }
 
-    #[cfg(feature = "testkit")]
-    pub fn read(&self) -> &TreeRead {
-        self.rendered
-            .get_or_init(|| Arc::new(self.derive_read()))
-            .as_ref()
-    }
-
-    #[cfg(feature = "testkit")]
-    pub fn derive_read(&self) -> TreeRead {
-        let mut visits = 0;
-        let topology = self.topology_counted(&mut visits);
-        #[cfg(any(test, feature = "testkit"))]
-        self.work
-            .fetch_add(visits, std::sync::atomic::Ordering::Relaxed);
-        let mut entries = Vec::with_capacity(topology.inserts.len());
-        let mut pending: Vec<(Option<OperationId>, OperationId)> = topology
-            .roots
-            .iter()
-            .rev()
-            .map(|node| (None, *node))
-            .collect();
-        while let Some((parent, node)) = pending.pop() {
-            if let Some(children) = topology.children.get(&node) {
-                pending.extend(children.iter().rev().map(|child| (Some(node), *child)));
-            }
-            let Operation::TreeInsert { value, .. } = topology.inserts[&node].operation() else {
-                unreachable!("a node is introduced by its insert")
-            };
-            // A node whose every placement lost to cycle resolution stands at the top; the
-            // insert that introduced it is the placement it is addressed by there.
-            let placement = topology
-                .placements
-                .get(&node)
-                .copied()
-                .unwrap_or(topology.inserts[&node]);
-            entries.push(MaterializedTreeEntry {
-                node_id: crate::NodeId::from_operation(node),
-                parent_node_id: parent.map(crate::NodeId::from_operation),
-                position_id: crate::PositionId::from_operation(placement.id()),
-                value: value.clone(),
-            });
-        }
-        TreeRead::new(entries)
-    }
-
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     fn topology(&self) -> Topology<'_> {
-        self.topology_counted(&mut 0)
-    }
-
-    #[cfg_attr(feature = "testkit", visibility::make(pub))]
-    fn topology_counted(&self, visits: &mut usize) -> Topology<'_> {
         let mut inserts = HashMap::<OperationId, &OpRef>::default();
         let mut removed = HashSet::<OperationId>::default();
         for op in self.operations.values() {
@@ -302,7 +128,6 @@ impl TreeState {
             if !nodes.contains(&node_id) {
                 continue;
             }
-            *visits += 1;
             candidates.entry(node_id).or_default().push(op);
             by_gap
                 .entry((parent_of(op), after_of(op)))
@@ -316,7 +141,7 @@ impl TreeState {
             placements.sort_by_key(|op| Reverse(op.priority()));
         }
 
-        let indexes = resolve_cycles(&nodes, &candidates, &self.operations, visits);
+        let indexes = resolve_cycles(&nodes, &candidates, &self.operations);
         let selected = |node: OperationId| -> Option<&OpRef> {
             candidates
                 .get(&node)
@@ -332,7 +157,6 @@ impl TreeState {
                 if let Some(&hidden) = hidden_nodes.get(&current) {
                     break hidden;
                 }
-                *visits += 1;
                 path.push(current);
                 if removed.contains(&current) {
                     break true;
@@ -367,11 +191,6 @@ impl TreeState {
             roots,
             children,
             inserts,
-            #[cfg(feature = "testkit")]
-            placements: nodes
-                .iter()
-                .filter_map(|node| selected(*node).map(|placement| (*node, placement)))
-                .collect(),
         }
     }
 }
@@ -411,7 +230,6 @@ fn resolve_cycles(
     nodes: &HashSet<OperationId>,
     candidates: &HashMap<OperationId, Vec<&OpRef>>,
     operations: &imbl::OrdMap<Priority, OpRef>,
-    visits: &mut usize,
 ) -> HashMap<OperationId, usize> {
     let ids: HashMap<OperationId, usize> = nodes
         .iter()
@@ -431,10 +249,9 @@ fn resolve_cycles(
         if indexes.contains_key(&node) {
             continue;
         }
-        *visits += 1;
         if parent_of(op)
             .and_then(|parent| ids.get(&parent).copied())
-            .is_some_and(|parent| !forest.connect(node_index, parent, visits))
+            .is_some_and(|parent| !forest.connect(node_index, parent))
         {
             *rejected.entry(node).or_default() += 1;
             continue;

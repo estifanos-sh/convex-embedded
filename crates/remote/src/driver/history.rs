@@ -16,10 +16,10 @@ use crate::{
 };
 
 /// The page's write for one merge field, or `None` for a field the manifest already holds.
-pub type PreparedMerge = Option<storage::RemoteMergeChange>;
+pub(super) type PreparedMerge = Option<storage::RemoteMergeChange>;
 
 /// What the durable manifest read decided for one merge field, before any round trip.
-pub enum MergePlan {
+pub(super) enum MergePlan {
     Converged,
     /// The field arrived on the result itself; no round trip is needed.
     Inline(storage::RemoteMergeChange),
@@ -28,7 +28,7 @@ pub enum MergePlan {
 
 /// One field's in-progress history transfer: the manifest it is installing, the continuation cursor
 /// its next request carries, and everything assembled so far.
-pub struct MergeFetch {
+pub(super) struct MergeFetch {
     pub checkpoint: Option<pull::PullCheckpoint>,
     pub cursor: Option<String>,
     pub bytes: Vec<u8>,
@@ -40,7 +40,7 @@ pub struct MergeFetch {
 
 /// The arguments that distinguish one merge history request from another within a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeRequestKey {
+pub(crate) struct MergeRequestKey {
     table: String,
     row_id: String,
     field: String,
@@ -69,23 +69,21 @@ impl Window {
 
 /// The page the history belongs to: every history request names it, and the deployment answers
 /// only for a row the page holds.
-pub type Query<'a> = pull::HeldBy<'a>;
+pub(super) type Query<'a> = pull::HeldBy<'a>;
 
 /// The merge history lane: the bounded window of hosted history pulls a page holds open.
 #[derive(Default)]
-pub struct History {
+pub(crate) struct History {
     /// Held here rather than local to the window so a close or a scope clear can retire a window
     /// whose page was abandoned.
     pub inflight: BTreeMap<SubscriberId, Vec<MergeRequestKey>>,
-    #[cfg(feature = "testkit")]
-    pub window_trace: Vec<(usize, usize)>,
 }
 
 impl History {
     /// Fetch the merge history a page needs: the fields it is behind on read together, up to
     /// [`WIRE_HISTORY_FIELDS`] a request, and each image it installs on its own, keeping at most
     /// [`MAX_CONCURRENT_HISTORY_REQUESTS`] hosted requests outstanding.
-    pub async fn prepare_page(
+    pub(crate) async fn prepare_page(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
@@ -230,9 +228,6 @@ impl History {
         for index in deferred.into_iter().rev() {
             window.queue.push_front(index);
         }
-        #[cfg(feature = "testkit")]
-        self.window_trace
-            .push((window.open.len(), window.queue.len()));
         Ok(())
     }
 
@@ -301,7 +296,7 @@ impl History {
         Ok(!ready.is_empty())
     }
 
-    pub fn retire_window(&mut self, session: &mut Session) {
+    pub(crate) fn retire_window(&mut self, session: &mut Session) {
         for subscriber_id in std::mem::take(&mut self.inflight).into_keys() {
             session.base.unsubscribe(subscriber_id);
         }
@@ -361,7 +356,7 @@ fn manifests(
 
 /// What the durable manifest `local` settles for one field before any round trip: a field the
 /// replica has already accepted costs no hosted round trip.
-pub fn plan(
+pub(super) fn plan(
     merge: &pull::PullMerge,
     local: Option<&storage::MergeFieldManifest>,
 ) -> RemoteResult<MergePlan> {
@@ -412,7 +407,7 @@ fn merge_request_key(merge: &pull::PullMerge, fetch: &MergeFetch) -> MergeReques
 }
 
 /// Fold one field's causal answer into its fetch, reporting whether its transfer is complete.
-pub fn apply_causal_answer(
+pub(super) fn apply_causal_answer(
     fetch: &mut MergeFetch,
     answer: pull::CausalAnswer,
 ) -> RemoteResult<bool> {
@@ -468,7 +463,10 @@ pub fn apply_causal_answer(
 }
 
 /// Fold one page of an image transfer into its fetch, reporting whether it is complete.
-pub fn apply_checkpoint_page(fetch: &mut MergeFetch, result: FunctionResult) -> RemoteResult<bool> {
+pub(super) fn apply_checkpoint_page(
+    fetch: &mut MergeFetch,
+    result: FunctionResult,
+) -> RemoteResult<bool> {
     let FunctionResult::Value(value) = result else {
         return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
     };
@@ -594,7 +592,7 @@ fn change(
 
 /// Appends a page's chunks of a checkpoint of `size` bytes: each in sequence, hash-verified, and
 /// never past the size the checkpoint declares.
-pub fn append_checkpoint_chunks(
+pub(super) fn append_checkpoint_chunks(
     chunks: Vec<pull::CheckpointChunk>,
     size: usize,
     bytes: &mut Vec<u8>,
@@ -621,7 +619,7 @@ pub fn append_checkpoint_chunks(
 
 /// Appends a page's effects of a field's tail: each hash-verified, in cursor order, and none
 /// reusing an id `ids` already holds.
-pub fn append_causal_effects(
+pub(super) fn append_causal_effects(
     incoming: Vec<pull::PullEffect>,
     effects: &mut Vec<storage::RemoteMergeEffect>,
     ids: &mut BTreeSet<String>,

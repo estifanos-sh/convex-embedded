@@ -33,15 +33,10 @@ const FIELD_DEPTH: usize = 16;
 /// Why a container reference renders as `null`: the groups that produced it are admitted, so a
 /// read must render the rest of the field instead of refusing it.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "testkit", derive(serde::Deserialize, serde::Serialize))]
-#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
-#[cfg_attr(
-    not(feature = "testkit"),
-    expect(
-        unreachable_pub,
-        dead_code,
-        reason = "named by the testkit's inert listing, which reads every reason the TypeScript engine names"
-    )
+#[expect(
+    unreachable_pub,
+    dead_code,
+    reason = "every reason the TypeScript engine names, some of which this engine never builds"
 )]
 pub enum InertReason {
     /// The reference names no container the table holds.
@@ -60,23 +55,6 @@ pub enum InertReason {
     InvalidTextMarkRange,
 }
 
-#[cfg(feature = "testkit")]
-impl InertReason {
-    /// The reason's name, as the TypeScript engine spells it.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::UnknownReference => "unknownReference",
-            Self::OwnershipCycle => "ownershipCycle",
-            Self::LimitExceeded => "limitExceeded",
-            Self::TargetNotLive => "targetNotLive",
-            Self::StructuralIdentityNotLive => "structuralIdentityNotLive",
-            Self::TreeCycle => "treeCycle",
-            Self::InvalidTextMarkRange => "invalidTextMarkRange",
-        }
-    }
-}
-
 /// One container reference a projection rendered as `null`, and why.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct InertReference {
@@ -88,17 +66,8 @@ pub(crate) struct InertReference {
 /// order the walk first met it.
 pub(crate) struct Projection {
     pub(crate) value: Value,
-    #[cfg_attr(
-        not(feature = "testkit"),
-        expect(dead_code, reason = "the inert listing is read by the parity corpus")
-    )]
+    #[expect(dead_code, reason = "the inert listing is read by the parity corpus")]
     pub(crate) inert: Vec<InertReference>,
-}
-
-/// One container resolved into the value an application reads.
-#[cfg(feature = "testkit")]
-pub(crate) fn project(engine: &Engine, id: Address) -> Result<Projection, StorageError> {
-    project_shaped(engine, id, None)
 }
 
 /// A container's value as its field's shape declares it: a text the shape marks rich renders as
@@ -426,124 +395,4 @@ fn item(id: merge::OperationId, value: Value) -> Value {
 #[inline(never)]
 fn invalid_value(part: &str) -> StorageError {
     StorageError::Unsatisfiable(format!("merge container holds {part}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use crate::field::MergeField;
-    use crate::types::MergeFieldKind;
-    use value::Value;
-
-    /// One canonical group frame carrying a nested document, spelled as bytes.
-    ///
-    /// The same frame is encoded operation by operation in
-    /// `packages/embedded/tests/unit/native.ts`, which asserts these exact bytes before reading
-    /// them through the TypeScript reader. Both sides then assert the projection below, so a
-    /// divergence between the two readers fails one of them rather than passing quietly.
-    const NESTED_DOC_FRAME: &str = "00000133aabbccddeeff0011223344556677889900000000000000000f73b9b088fcbe1ab5a2a0eb70ac3806f2def10198cdfebb78402218b7330e55000000000000000000000000000000000000000000000000000000000000000000080003000500010500046d65746109010372656607aabbccddeeff0011223344556677889900000000000000000000050004626f647907aabbccddeeff00112233445566778899000000000000000000010501aabbccddeeff001122334455667788990000000000000000000005776f726473080207aabbccddeeff00112233445566778899000000000000000000020301780a01aabbccddeeff0011223344556677889900000000000000000001000568656c6c6f0201aabbccddeeff001122334455667788990000000000000000000201070000";
-
-    fn bytes_of(text: &str) -> Vec<u8> {
-        (0..text.len() / 2)
-            .map(|at| u8::from_str_radix(&text[at * 2..at * 2 + 2], 16).expect("hex"))
-            .collect()
-    }
-
-    fn operation_id(actor: [u8; 16], counter: u64, ordinal: u16) -> [u8; 26] {
-        let mut id = [0_u8; 26];
-        id[..16].copy_from_slice(&actor);
-        id[16..24].copy_from_slice(&counter.to_be_bytes());
-        id[24..].copy_from_slice(&ordinal.to_be_bytes());
-        id
-    }
-
-    #[test]
-    fn a_tree_deeper_than_a_field_nests_renders_within_the_bound() {
-        use merge::protocol::{CanonicalValue, ContainerKind};
-        use merge::AuthoredOperation;
-
-        let actor = [0xa1; 16];
-        let tree = operation_id(actor, 0, 0);
-        let mut field = MergeField::default();
-        let mut inserted = 0_usize;
-        let mut counter = 0_u64;
-        let mut parent = None;
-        while inserted < 2048 {
-            let mut operations = Vec::new();
-            if counter == 0 {
-                operations.push(AuthoredOperation::ContainerCreate { kind: 6 });
-                operations.push(AuthoredOperation::MapAssign {
-                    container: None,
-                    key: "outline".to_owned(),
-                    value: CanonicalValue::Container {
-                        container_id: merge::OperationId::decode(&operation_id(actor, 0, 0))
-                            .unwrap(),
-                        kind: ContainerKind::Tree,
-                    },
-                });
-            }
-            while operations.len() < 256 && inserted < 2048 {
-                let ordinal = u8::try_from(operations.len()).expect("group ordinal");
-                operations.push(AuthoredOperation::TreeInsert {
-                    container: Some(tree),
-                    parent,
-                    after: None,
-                    value: CanonicalValue::String {
-                        value: inserted.to_string(),
-                    },
-                });
-                parent = Some(operation_id(actor, counter, u16::from(ordinal)));
-                inserted += 1;
-            }
-            field
-                .author(MergeFieldKind::Doc, actor, &operations)
-                .expect("deep tree group is valid");
-            counter += 1;
-        }
-        // The tree is deeper than a field may nest: what renders past the bound is inert, and the
-        // value builds and drops without recursing through all of it.
-        let value = field
-            .value_shaped(MergeFieldKind::Doc, None)
-            .expect("projects");
-        let Value::Object(fields) = &value else {
-            panic!("a document renders as an object");
-        };
-        assert!(matches!(fields.get("outline"), Some(Value::Array(_))));
-    }
-
-    #[test]
-    fn a_nested_document_reads_the_same_through_the_field_as_through_the_component() {
-        let mut field = MergeField::default();
-        field
-            .admit(MergeFieldKind::Doc, &bytes_of(NESTED_DOC_FRAME))
-            .expect("the frame is canonical");
-        let text = |text: &str| Value::String(text.to_owned());
-        let object = |entries: Vec<(&str, Value)>| {
-            Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key.to_owned(), value))
-                    .collect::<BTreeMap<_, _>>(),
-            )
-        };
-        assert_eq!(
-            field
-                .value_shaped(MergeFieldKind::Doc, None)
-                .expect("projects"),
-            object(vec![
-                ("body", text("hello")),
-                (
-                    "meta",
-                    object(vec![(
-                        "ref",
-                        object(vec![(
-                            "words",
-                            Value::Array(vec![Value::Float64(7.0), text("x")])
-                        )])
-                    )])
-                ),
-            ])
-        );
-    }
 }

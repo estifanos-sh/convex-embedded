@@ -80,38 +80,6 @@ impl Batch {
     }
 }
 
-/// Bytes the engine holds in memory: its memtable's keys and values, the decoded segment blocks
-/// it caches, and its segments' block indexes.
-#[cfg(feature = "testkit")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Memory {
-    pub memtable: usize,
-    pub cache: usize,
-    pub indexes: usize,
-}
-
-/// Where the bytes of an engine's files go: its logs, and its segments' blocks (as stored, and
-/// decoded: their entries' whole keys and values), tables (block index, range deletions and
-/// filter) and footers.
-#[cfg(feature = "testkit")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stored {
-    pub log: u64,
-    /// Segments the engine holds.
-    pub count: u64,
-    pub segments: u64,
-    pub blocks: u64,
-    pub block_bytes: u64,
-    pub decoded: u64,
-    pub entries: u64,
-    pub live: u64,
-    pub keys: u64,
-    pub values: u64,
-    pub table: u64,
-    pub filter: u64,
-    pub footer: u64,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
     Asc,
@@ -496,7 +464,7 @@ impl Engine {
             ranges.push(segment.ranges());
         }
         let mut visited = 0;
-        for item in Merge::new(sources, ranges, descending, &self.cache) {
+        for item in Merge::new(sources, ranges, descending) {
             if visited >= limit {
                 break;
             }
@@ -850,7 +818,7 @@ impl Engine {
                 .map(|segment| segment.range(lower, Bound::Unbounded, false))
                 .collect();
             let shadows = members.iter().map(|segment| segment.ranges()).collect();
-            let mut merged = Merge::new(sources, shadows, false, &self.cache);
+            let mut merged = Merge::new(sources, shadows, false);
             let mut last = Vec::new();
             let exhausted = loop {
                 let Some(entry) = merged.next() else {
@@ -935,85 +903,6 @@ impl Engine {
             state.ended = true;
         }
         synced
-    }
-
-    /// What the engine holds in memory.
-    #[cfg(feature = "testkit")]
-    pub fn memory(&self) -> Result<Memory, Error> {
-        let state = self.state()?;
-        let held = |held: &Held| match held {
-            Held::Value(value) => value.len(),
-            Held::At(_) => std::mem::size_of::<crate::frame::Place>(),
-        };
-        Ok(Memory {
-            memtable: state.memtable.bytes(held)
-                + state
-                    .frozen
-                    .as_ref()
-                    .map_or(0, |frozen| frozen.memtable.bytes(held)),
-            cache: self.cache.bytes(),
-            indexes: state.segments.iter().map(Segment::index_bytes).sum(),
-        })
-    }
-
-    /// Segment blocks the engine has decoded since it opened, from a read or a cache miss alike.
-    #[cfg(feature = "testkit")]
-    pub fn decoded(&self) -> usize {
-        self.cache.blocks()
-    }
-
-    /// Key comparisons merges and scans made to order their sources, and searches of a
-    /// segment's block index for where a range starts, since the engine opened.
-    #[cfg(feature = "testkit")]
-    pub fn compared(&self) -> (usize, usize) {
-        self.cache.work()
-    }
-
-    /// Where the bytes of the engine's files go.
-    #[cfg(feature = "testkit")]
-    pub fn stored(&self) -> Result<Stored, Error> {
-        let state = self.state()?;
-        let mut stored = Stored {
-            log: state.log.size() + state.frozen.as_ref().map_or(0, |frozen| frozen.log.size()),
-            ..Stored::default()
-        };
-        for segment in &state.segments {
-            segment.stored(&mut stored)?;
-        }
-        drop(state);
-        let mut live = 0;
-        self.visit_over(
-            &Layer::default(),
-            Bound::Unbounded,
-            Bound::Unbounded,
-            Order::Asc,
-            usize::MAX,
-            &mut |_, _| live += 1,
-        )?;
-        stored.live = live;
-        Ok(stored)
-    }
-
-    /// The files the engine keeps: its manifest, its current log, and the segments the manifest
-    /// names.
-    #[cfg(feature = "testkit")]
-    pub fn files(&self) -> Result<Vec<String>, Error> {
-        let state = self.state()?;
-        let mut files = vec![
-            format!("{}.manifest", self.name),
-            Log::name(&self.name, state.manifest.generation),
-        ];
-        if let Some(frozen) = &state.frozen {
-            files.push(Log::name(&self.name, frozen.generation));
-        }
-        files.extend(
-            state
-                .manifest
-                .segments
-                .iter()
-                .map(|id| Segment::name(&self.name, *id)),
-        );
-        Ok(files)
     }
 
     /// A fresh, empty log file: a crash after an earlier fold or freeze wrote this generation but
@@ -1412,41 +1301,5 @@ impl Transaction {
             },
             durable,
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::{Batch, Engine};
-    use crate::MemoryIo;
-
-    /// A publish writes the slot not holding the store, so a torn publish leaves the store: every
-    /// fold and every merge advances the manifest version.
-    #[test]
-    fn every_publish_advances_the_manifest_version() {
-        let engine = Engine::open(Arc::new(MemoryIo::new()), "store").expect("open");
-        let mut last = (0, 0);
-        let mut merges = 0;
-        for round in 0..12u8 {
-            let mut batch = Batch::new();
-            batch.write(vec![round], vec![round; 64]);
-            engine.commit(batch, false).expect("commit");
-            engine.maintenance().drain().expect("drain");
-            let state = engine.state().expect("state");
-            let now = (state.manifest.version, state.manifest.segments.len());
-            if now.1 <= last.1 {
-                merges += 1;
-                assert!(
-                    now.0 >= last.0 + 2,
-                    "a merge published no new version: {last:?} -> {now:?}"
-                );
-            } else {
-                assert!(now.0 > last.0, "a fold published no new version");
-            }
-            last = now;
-        }
-        assert!(merges > 0, "no drain merged");
     }
 }

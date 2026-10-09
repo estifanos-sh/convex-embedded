@@ -154,21 +154,11 @@ impl Engine {
 
     /// The laws a group's own context proves before it waits on anything: it names no group its
     /// update carries later, not itself, and it stands on its actor's previous group.
-    #[cfg_attr(
-        not(any(test, feature = "testkit")),
-        expect(
-            clippy::unused_self,
-            reason = "only the testkit examined counter reads self"
-        )
-    )]
     pub(super) fn judge_delivery(
-        &self,
         group: &Group,
         (actor, counter): ([u8; 16], u64),
         later: super::Later<'_>,
     ) -> Result<(), Refusal> {
-        #[cfg(any(test, feature = "testkit"))]
-        self.examined.set(self.examined.get() + 1);
         let named: Vec<([u8; 16], u64)> =
             super::context::ContextClock::named(&group.witness).collect();
         if named

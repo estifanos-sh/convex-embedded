@@ -4,7 +4,7 @@
 //! and one encoded reply out, and call their host back through the table's host operations.
 
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod addon;
@@ -12,7 +12,5 @@ pub mod addon;
 pub mod lane;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
-#[cfg(feature = "testkit")]
-pub mod testkit;
 #[cfg(target_arch = "wasm32")]
 pub mod web;

@@ -21,14 +21,6 @@ const NAN: u64 = 0x7ff8_0000_0000_0000;
 /// only an internal wrapper of a row (a revision's value, say) nests past that.
 pub const MAX_DEPTH: usize = 64;
 
-#[cfg(feature = "testkit")]
-thread_local! {
-    /// Every value and row this thread has materialized, for the gates that a read path makes
-    /// none. Per thread, as `testkit::Heap` counts, so a gate counts its own reads beside the
-    /// tests a harness runs on other threads.
-    pub(crate) static MATERIALIZED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 /// A Convex value, and the one encoding the product carries it in: a tag byte, then the payload.
 ///
 /// An integer is a zigzag varint, a float its eight little-endian bytes (every NaN as one), text
@@ -102,8 +94,6 @@ impl Value {
     }
 
     pub fn read(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        #[cfg(feature = "testkit")]
-        MATERIALIZED.with(|count| count.set(count.get() + 1));
         Self::nested(input, 0)
     }
 

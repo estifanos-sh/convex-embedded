@@ -27,7 +27,7 @@ use crate::{
 /// window means the window already drained; and a window is never invalidated under a wait, because
 /// a wait forbids strictly more than an invalidation does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ReplayLane {
+pub(crate) enum ReplayLane {
     /// Nothing retained. Hosted results settle normally and dispatch may extend the window.
     #[default]
     Ready,
@@ -48,23 +48,17 @@ pub enum ReplayLane {
 
 impl ReplayLane {
     #[must_use]
-    pub fn is_discarding(self) -> bool {
+    pub(crate) fn is_discarding(self) -> bool {
         matches!(self, Self::Discarding | Self::RebaseWaitDiscarding)
     }
 
     #[must_use]
-    pub fn is_waiting_for_remote_write(self) -> bool {
+    pub(crate) fn is_waiting_for_remote_write(self) -> bool {
         matches!(self, Self::RebaseWait | Self::RebaseWaitDiscarding)
     }
 
-    #[cfg(feature = "testkit")]
     #[must_use]
-    pub fn is_invalidated(self) -> bool {
-        matches!(self, Self::Invalidated)
-    }
-
-    #[must_use]
-    pub fn discard_window(self) -> Self {
+    pub(crate) fn discard_window(self) -> Self {
         match self {
             Self::Ready | Self::Invalidated | Self::Discarding => Self::Discarding,
             Self::RebaseWait | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
@@ -74,7 +68,7 @@ impl ReplayLane {
     /// A retained or discarded window already forbids everything an invalidation would, so those
     /// states absorb it unchanged rather than growing a variant that no read could distinguish.
     #[must_use]
-    pub fn invalidate_window(self) -> Self {
+    pub(crate) fn invalidate_window(self) -> Self {
         match self {
             Self::Ready | Self::Invalidated => Self::Invalidated,
             Self::Discarding => Self::Discarding,
@@ -84,7 +78,7 @@ impl ReplayLane {
     }
 
     #[must_use]
-    pub fn wait_for_remote_write(self) -> Self {
+    pub(crate) fn wait_for_remote_write(self) -> Self {
         match self {
             Self::Ready | Self::Invalidated | Self::RebaseWait => Self::RebaseWait,
             Self::Discarding | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
@@ -92,7 +86,7 @@ impl ReplayLane {
     }
 
     #[must_use]
-    pub fn release_remote_write_wait(self) -> Self {
+    pub(crate) fn release_remote_write_wait(self) -> Self {
         match self {
             Self::Ready | Self::RebaseWait => Self::Ready,
             Self::Invalidated => Self::Invalidated,
@@ -110,7 +104,7 @@ impl ReplayLane {
     }
 }
 
-pub struct InflightPush {
+pub(crate) struct InflightPush {
     pub envelope: Arc<PushEnvelope>,
     pub request_id: SessionRequestSeqNumber,
     pub result: oneshot::Receiver<FunctionResult>,
@@ -124,7 +118,7 @@ pub struct InflightPush {
 }
 
 /// A consumed-progress report on the wire, settled by a later receive like a push is.
-pub struct InflightProgress {
+pub(crate) struct InflightProgress {
     consumed_seq: i64,
     request_id: SessionRequestSeqNumber,
     result: oneshot::Receiver<FunctionResult>,
@@ -142,7 +136,7 @@ enum PushDispatch {
 }
 
 #[derive(Default)]
-pub struct PushLane {
+pub(crate) struct PushLane {
     pub inflight: VecDeque<InflightPush>,
     pub replay: ReplayLane,
     /// The rows a rebase verdict witnessed merge fields of, while a watching replica has yet to
@@ -161,12 +155,10 @@ pub struct PushLane {
 }
 
 impl PushLane {
-    pub fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+    pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         self.settle_progress(session)?;
         while let Some((mut inflight, result)) = self.result_read()? {
-            #[cfg(feature = "testkit")]
-            session.trace("settlement");
             if self.replay.is_discarding() {
                 continue;
             }
@@ -297,11 +289,11 @@ impl PushLane {
     }
 
     /// Whether a replay is on the wire or still durable in the store, counted without hydrating any.
-    pub fn has_pending(&self, session: &Session) -> RemoteResult<bool> {
+    pub(crate) fn has_pending(&self, session: &Session) -> RemoteResult<bool> {
         Ok(!self.inflight.is_empty() || Self::queued_mutations(session)? > 0)
     }
 
-    pub fn queued_mutations(session: &Session) -> RemoteResult<usize> {
+    pub(crate) fn queued_mutations(session: &Session) -> RemoteResult<usize> {
         Ok(session
             .store
             .read(|store| Ok(store.remote().pending().read()?))?
@@ -368,7 +360,7 @@ impl PushLane {
         Ok(PushDispatch::Send(ready))
     }
 
-    pub async fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+    pub(crate) async fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let ready = match self.arbitrate(session)? {
             PushDispatch::Hold => return Ok(tick),
@@ -442,7 +434,7 @@ impl PushLane {
     /// Pushes carry the sequence themselves, so this is only needed once the push lane is idle,
     /// and it goes out the way a push does: written to the socket here and settled by whichever
     /// later receive brings its response. An actor turn never waits on the deployment for it.
-    pub fn dispatch_progress(
+    pub(crate) fn dispatch_progress(
         &mut self,
         session: &mut Session,
         idle_only: bool,
@@ -507,7 +499,7 @@ impl PushLane {
 
     /// Report the consumed sequence and wait for the deployment to take it. Only `close` affords
     /// this wait; a resident actor turn dispatches and moves on.
-    pub async fn await_progress(&mut self, session: &mut Session) -> RemoteResult<()> {
+    pub(crate) async fn await_progress(&mut self, session: &mut Session) -> RemoteResult<()> {
         session.ensure_connected().await?;
         self.dispatch_progress(session, false)?;
         session.flush_outbound().await?;
@@ -659,7 +651,7 @@ fn refresh_merge_witnesses(
     Ok(())
 }
 
-pub fn queued_envelope(store: &EmbeddedStore) -> RemoteResult<Option<PushEnvelope>> {
+pub(super) fn queued_envelope(store: &EmbeddedStore) -> RemoteResult<Option<PushEnvelope>> {
     store
         .remote()
         .envelope()
@@ -709,7 +701,7 @@ fn uploading(store: &EmbeddedStore, args: &Value, paths: &[String]) -> RemoteRes
 
 /// The hosted id a local `table|suffix` id maps to, or `None` when the string
 /// is not an id-map entry (fresh insert, opaque scalar, non-id text).
-pub fn hosted_id_of(store: &EmbeddedStore, text: &str) -> RemoteResult<Option<String>> {
+pub(super) fn hosted_id_of(store: &EmbeddedStore, text: &str) -> RemoteResult<Option<String>> {
     let Some((table, suffix)) = text.split_once('|') else {
         return Ok(None);
     };
@@ -785,7 +777,7 @@ fn mutation_reuse_prior_outcome(result: &FunctionResult) -> Option<PushOutcome> 
     PushOutcome::decode(outcome)
 }
 
-pub fn mutation_push_response(
+pub(super) fn mutation_push_response(
     envelope: &PushEnvelope,
     result: &FunctionResult,
 ) -> RemoteResult<PushResponse> {

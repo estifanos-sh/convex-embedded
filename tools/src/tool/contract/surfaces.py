@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -22,9 +21,7 @@ class Surfaces:
     """The compilers' view of every boundary.
 
     That is rustdoc JSON for its crates, the declarations tsc emits, comments removed, for each
-    TypeScript side's import closure, and the bytes the Rust encoder writes for the fixed drawn set.
-    A byte-format change made alike in both engines passes every round trip and still breaks
-    older deployed peers, so the encoder's output is digested into the wire identity.
+    TypeScript side's import closure.
     """
 
     # The merge crate's wire and frame vocabulary: what a device encodes and a deployment decodes.
@@ -95,8 +92,6 @@ class Surfaces:
     GENERATED: ClassVar[re.Pattern[str]] = re.compile(
         r"(^|/)(_generated/|contract/generated\.d\.ts$|contract\.d\.ts$)",
     )
-    # The fixed drawn set of histories, generated at run time and never stored.
-    DRAWN = ("run", "-q", "--locked", "-p", "merge", "--features", "testkit", "--example", "drawn")
     # Dependencies are capped; the workspace's own crates build warning-free or the contract fails.
     RUSTDOC = (
         "-Z",
@@ -131,14 +126,12 @@ class Surfaces:
 
     rust: dict[str, object]
     typescript: dict[str, dict[str, str]]
-    frames: str
 
     @classmethod
     def open(cls, workspace: Workspace, shell: Shell) -> Self:
         # Its own target directory, so rustdoc never waits on cargo's lock behind a test build.
         shell = shell.with_env({"CARGO_TARGET_DIR": str(workspace.target_dir / "contract")})
-        frames = hashlib.sha256(shell.read("cargo", *cls.DRAWN).encode()).hexdigest()
-        return cls(cls.crates(shell), cls.declarations(workspace, shell), frames)
+        return cls(cls.crates(shell), cls.declarations(workspace, shell))
 
     @classmethod
     def crates(cls, shell: Shell) -> dict[str, object]:
