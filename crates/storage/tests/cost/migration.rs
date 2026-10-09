@@ -115,14 +115,19 @@ fn migrate(shape: &Shape) -> Work {
             .expect("copy")
             .done
     });
-    let policy = r#"{"collectComplete":true,"thresholds":[{"identityKey":"unauthenticated","commitSeq":1}]}"#;
+    let policy = storage::QueuePolicy {
+        collect_complete: true,
+        cursor: None,
+        thresholds: vec![("unauthenticated".to_owned(), 1)],
+    };
+    let complete = storage::QueuePolicy {
+        collect_complete: true,
+        cursor: None,
+        thresholds: Vec::new(),
+    };
     let mut first = true;
     step(&store, &mut steps.policy, &mut || {
-        let written = if first {
-            policy
-        } else {
-            r#"{"collectComplete":true,"thresholds":[]}"#
-        };
+        let written = if first { &policy } else { &complete };
         first = false;
         store
             .migration()

@@ -10,9 +10,9 @@ use crate::{
     FileStore, Handler, IdMapping, IdentityState, LedgerDelete, MaintenanceStep, MaintenanceWake,
     Manifest, MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef, MergeValue,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage,
-    Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, ResultMember, ResultRow, Row, Scalar,
-    ScalarId, ScheduledJob, Schema, SearchPage, SearchSpec, SequenceEntry, TextScalar, Token,
-    TreeEntry, WriteBatch,
+    Page, PendingUpload, QueuePolicy, QueuePolicyState, ReadAnswer, ReadSpec, ResultEntry,
+    ResultMember, ResultRow, Row, Scalar, ScalarId, ScheduledJob, Schema, SearchPage, SearchSpec,
+    SequenceEntry, TextScalar, Token, TreeEntry, WriteBatch,
 };
 use storage::json;
 
@@ -772,6 +772,26 @@ fn call(call: MutationCall) -> storage::MutationCall {
     }
 }
 
+impl From<OriginCursor> for storage::OriginCursor {
+    fn from(cursor: OriginCursor) -> Self {
+        Self {
+            identity_key: cursor.identity_key,
+            kind: cursor.kind,
+            record_key: cursor.record_key,
+        }
+    }
+}
+
+impl From<storage::OriginCursor> for OriginCursor {
+    fn from(cursor: storage::OriginCursor) -> Self {
+        Self {
+            identity_key: cursor.identity_key,
+            kind: cursor.kind,
+            record_key: cursor.record_key,
+        }
+    }
+}
+
 fn job(job: Option<storage::ScheduledJob>) -> Result<Option<ScheduledJob>, Failure> {
     job.map(TryInto::try_into).transpose()
 }
@@ -854,11 +874,29 @@ impl Handler for EmbeddedStore {
         Ok(step(self.migration().delete().step(generation)?))
     }
 
-    fn migration_policy_read(&self, generation: i64) -> Result<String, Failure> {
-        Ok(self.migration().policy().read(generation)?)
+    fn migration_policy_read(&self, generation: i64) -> Result<QueuePolicyState, Failure> {
+        let state = self.migration().policy().read(generation)?;
+        Ok(QueuePolicyState {
+            done: state.done,
+            state: state.state,
+            cursor: state.cursor.map(Into::into),
+        })
     }
 
-    fn migration_policy_write(&self, generation: i64, policy: String) -> Result<bool, Failure> {
+    fn migration_policy_write(
+        &self,
+        generation: i64,
+        policy: QueuePolicy,
+    ) -> Result<bool, Failure> {
+        let policy = storage::QueuePolicy {
+            collect_complete: policy.collect_complete,
+            cursor: policy.cursor.map(Into::into),
+            thresholds: policy
+                .thresholds
+                .into_iter()
+                .map(|threshold| (threshold.identity_key, threshold.commit_seq))
+                .collect(),
+        };
         Ok(self.migration().policy().write(generation, &policy)?)
     }
 
@@ -880,11 +918,7 @@ impl Handler for EmbeddedStore {
         cursor: Option<OriginCursor>,
         page_size: u32,
     ) -> Result<OriginPage, Failure> {
-        let cursor = cursor.map(|cursor| storage::OriginCursor {
-            identity_key: cursor.identity_key,
-            kind: cursor.kind,
-            record_key: cursor.record_key,
-        });
+        let cursor = cursor.map(storage::OriginCursor::from);
         let page_size = usize::try_from(page_size).map_err(|_| invalid("origin page size"))?;
         let page = self
             .origin()
@@ -903,11 +937,7 @@ impl Handler for EmbeddedStore {
                     payload_hash: record.payload_hash,
                 })
                 .collect(),
-            cursor: page.cursor.map(|cursor| OriginCursor {
-                identity_key: cursor.identity_key,
-                kind: cursor.kind,
-                record_key: cursor.record_key,
-            }),
+            cursor: page.cursor.map(Into::into),
         })
     }
 

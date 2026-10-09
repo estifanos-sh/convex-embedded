@@ -47,12 +47,11 @@ fn a_queue_policy_write_answers_false_then_true_as_collection_completes() {
         store.call(
             &StoreCall::MigrationPolicyWrite {
                 generation,
-                policy: serde_json::json!({
-                    "collectComplete": collect_complete,
-                    "cursor": null,
-                    "thresholds": [],
-                })
-                .to_string(),
+                policy: binding::QueuePolicy {
+                    collect_complete,
+                    cursor: None,
+                    thresholds: Vec::new(),
+                },
             },
             &mut |input| input.bool(),
         )

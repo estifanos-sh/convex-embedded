@@ -120,17 +120,19 @@ describe("Expo native bridge", () => {
   });
 
   test("preserves bounded queue-policy completion booleans", async () => {
+    const collecting = { collectComplete: false, thresholds: [] };
+    const asked = Codec.call("migration.policyWrite", [7, collecting]);
     const { native } = bridge({
       "migration.policyWrite": (request) =>
-        new TextDecoder().decode(request).includes("false") ? FALSE : TRUE,
+        request.length === asked.length && request.every((byte, at) => byte === asked[at])
+          ? FALSE
+          : TRUE,
     });
     const migration = new ExpoBinding(native, new Host()).migration();
-    await expect(
-      migration.policyWrite(7, JSON.stringify({ collectComplete: false, thresholds: [] })),
-    ).resolves.toBe(false);
-    await expect(
-      migration.policyWrite(7, JSON.stringify({ collectComplete: true, thresholds: [] })),
-    ).resolves.toBe(true);
+    await expect(migration.policyWrite(7, collecting)).resolves.toBe(false);
+    await expect(migration.policyWrite(7, { collectComplete: true, thresholds: [] })).resolves.toBe(
+      true,
+    );
   });
 
   test("admits the linked module and rejects a missing or stale one", async () => {

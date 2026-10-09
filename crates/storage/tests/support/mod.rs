@@ -461,7 +461,14 @@ pub(crate) fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64
     assert!(store
         .migration()
         .policy()
-        .write(generation, r#"{"collectComplete":true,"thresholds":[]}"#,)
+        .write(
+            generation,
+            &storage::QueuePolicy {
+                collect_complete: true,
+                cursor: None,
+                thresholds: Vec::new()
+            },
+        )
         .unwrap());
 }
 

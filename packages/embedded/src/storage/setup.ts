@@ -1,11 +1,8 @@
 import type { ValidatorJSON } from "convex/values";
 
-import { base64, unbase64 } from "../lib/base64";
 import { EmbeddedError, errorMessage, storageError } from "../lib/error";
-import { record } from "../lib/record";
 import { validateJson } from "../runtime/validate";
 import type { StoreBinding } from "./binding";
-import type { OriginCursor } from "./call";
 import { decodePush, type Push } from "./push";
 import type { StoreSchema, StoredDoc, TableDef } from "./types";
 
@@ -154,19 +151,14 @@ export class Setup<R> {
   private async policy(generation: number): Promise<CandidateStep> {
     const { policy } = this.store.migration;
     const tables = new Map(this.options.schema.tables.map((table) => [table.name, table]));
-    const state = record(JSON.parse(await policy.read(generation)));
-    if (state === undefined)
-      throw new EmbeddedError("EMBEDDED_STORAGE", "storage queue policy state is not an object");
-    if (state.done === true) return { done: true, records: 0 };
+    const state = await policy.read(generation);
+    if (state.done) return { done: true, records: 0 };
     if (state.state !== "collecting") {
-      const done = await policy.write(
-        generation,
-        JSON.stringify({ collectComplete: true, cursor: null, thresholds: [] }),
-      );
+      const done = await policy.write(generation, { collectComplete: true, thresholds: [] });
       return { done, records: 0 };
     }
     const thresholds = new Map<string, number>();
-    const page = await this.store.origin.page.read(generation, originCursor(state.cursor), 256);
+    const page = await this.store.origin.page.read(generation, state.cursor, 256);
     for (const entry of page.records) {
       if (
         entry.kind !== PUSH_ENVELOPE_ORIGIN ||
@@ -189,33 +181,17 @@ export class Setup<R> {
         );
       }
     }
-    const done = await policy.write(
-      generation,
-      JSON.stringify({
-        collectComplete: page.cursor === undefined,
-        cursor:
-          page.cursor === undefined
-            ? null
-            : { ...page.cursor, recordKey: base64(page.cursor.recordKey) },
-        thresholds: [...thresholds].map(([identityKey, commitSeq]) => ({ commitSeq, identityKey })),
-      }),
-    );
+    const done = await policy.write(generation, {
+      collectComplete: page.cursor === undefined,
+      ...(page.cursor === undefined ? {} : { cursor: page.cursor }),
+      thresholds: [...thresholds].map(([identityKey, commitSeq]) => ({ identityKey, commitSeq })),
+    });
     return { done, records: page.records.length };
   }
 }
 
 const PUSH_ENVELOPE_ORIGIN = 5;
 const ORIGIN_QUARANTINED_OR_DISCARDED = 3;
-
-/** The origin cursor the policy state carries, its record key in base64, or none at the start. */
-function originCursor(value: unknown): OriginCursor | undefined {
-  const cursor = record(value);
-  if (cursor === undefined) return undefined;
-  const { identityKey, kind, recordKey } = cursor;
-  if (typeof identityKey !== "string" || typeof kind !== "number" || typeof recordKey !== "string")
-    throw new EmbeddedError("EMBEDDED_STORAGE", "storage origin cursor is invalid");
-  return { identityKey, kind, recordKey: unbase64(recordKey) };
-}
 
 /**
  * The byte strings an origin record's payload holds, in the store's record codec: each a LEB128 length

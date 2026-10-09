@@ -10,10 +10,10 @@ use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
 use crate::store::migration::policy::{Disposition, QUEUE_POLICY_PAGE_SIZE};
 use crate::store::{
-    decode_base64_field, json_decode, json_i64, json_str, origin_cursor_json, Arc, BTreeMap,
-    MigrationCandidate, MigrationStep, OriginCursor, OriginKind, StorageError, StoreContract,
-    StoreSchema, Txn,
+    Arc, BTreeMap, MigrationCandidate, MigrationStep, OriginCursor, OriginKind, StorageError,
+    StoreContract, StoreSchema, Txn,
 };
+use crate::types::{QueuePolicy, QueuePolicyState};
 
 scoped! { Migration, CopyPhase, MaterializePhase, DeletePhase, RecordDisposition, Policy }
 
@@ -341,48 +341,17 @@ impl RecordDisposition<'_> {
 }
 
 impl Policy<'_> {
-    pub fn write(&self, generation: i64, policy_json: &str) -> Result<bool, StorageError> {
+    pub fn write(&self, generation: i64, policy: &QueuePolicy) -> Result<bool, StorageError> {
         self.store.read(|txn| {
         txn.ensure_candidate(generation)?;
-        let policy: serde_json::Value =
-            serde_json::from_str(policy_json).map_err(|error| StorageError::Decode {
-                expected: "candidate queue policy JSON",
-                index: 0,
-                got: error.to_string(),
-            })?;
-        let threshold_values = policy
-            .get("thresholds")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| json_decode("candidate queue policy thresholds"))?;
-        if threshold_values.len() > QUEUE_POLICY_PAGE_SIZE {
+        if policy.thresholds.len() > QUEUE_POLICY_PAGE_SIZE {
             return Err(StorageError::Unsatisfiable(format!(
                 "candidate queue policy accepts at most {QUEUE_POLICY_PAGE_SIZE} thresholds per call"
             )));
         }
-        let thresholds = threshold_values
-            .iter()
-            .map(|entry| {
-                Ok((
-                    json_str(entry, "identityKey")?.to_owned(),
-                    json_i64(entry, "commitSeq")?,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>, StorageError>>()?;
-        let collect_complete = policy
-            .get("collectComplete")
-            .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| json_decode("candidate queue policy collection state"))?;
-        let collection_cursor = policy
-            .get("cursor")
-            .filter(|cursor| !cursor.is_null())
-            .map(|cursor| -> Result<OriginCursor, StorageError> {
-                Ok(OriginCursor {
-                    identity_key: json_str(cursor, "identityKey")?.to_owned(),
-                    kind: json_i64(cursor, "kind")?,
-                    record_key: decode_base64_field(cursor, "recordKey")?,
-                })
-            })
-            .transpose()?;
+        let thresholds = policy.thresholds.iter().cloned().collect::<BTreeMap<_, _>>();
+        let collect_complete = policy.collect_complete;
+        let collection_cursor = &policy.cursor;
         let state = txn
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
             .and_then(|value| String::from_utf8(value).ok())
@@ -429,7 +398,7 @@ impl Policy<'_> {
         })
     }
 
-    pub fn read(&self, generation: i64) -> Result<String, StorageError> {
+    pub fn read(&self, generation: i64) -> Result<QueuePolicyState, StorageError> {
         self.store.read(|txn| {
             txn.ensure_candidate(generation)?;
             let state = txn
@@ -437,13 +406,11 @@ impl Policy<'_> {
                 .and_then(|value| String::from_utf8(value).ok())
                 .unwrap_or_else(|| "collecting".to_owned());
             let cursor = txn.queue_policy_cursor_read()?;
-            serde_json::to_string(&serde_json::json!({
-                "done": state == "complete",
-                "state": state,
-                "cursor": (cursor.origin != OriginCursor::default())
-                    .then(|| origin_cursor_json(&cursor.origin)),
-            }))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
+            Ok(QueuePolicyState {
+                done: state == "complete",
+                cursor: (cursor.origin != OriginCursor::default()).then_some(cursor.origin),
+                state,
+            })
         })
     }
 }

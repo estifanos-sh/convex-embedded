@@ -254,6 +254,15 @@ export const BINDING_DECLARATION = {
       },
     },
     OriginPage: { fields: { records: "OriginRecord[]", cursor: "OriginCursor?" } },
+    QueueThreshold: { fields: { identityKey: "str", commitSeq: "i64" } },
+    QueuePolicy: {
+      fields: {
+        collectComplete: "bool",
+        cursor: "OriginCursor?",
+        thresholds: "QueueThreshold[]",
+      },
+    },
+    QueuePolicyState: { fields: { done: "bool", state: "str", cursor: "OriginCursor?" } },
     MutationCall: { fields: { args: "value", mutationId: "str", name: "str" } },
     MutationStatus: { values: ["accepted", "committed", "failed", "rejected"] },
     MutationRecord: {
@@ -482,8 +491,11 @@ export const BINDING_DECLARATION = {
     "migration.finalize": { args: { schema: "Schema", generation: "i64" } },
     "migration.cutover": { args: { schema: "Schema", generation: "i64" } },
     "migration.delete": { args: { generation: "i64" }, returns: "MigrationStep" },
-    "migration.policyRead": { args: { generation: "i64" }, returns: "json" },
-    "migration.policyWrite": { args: { generation: "i64", policy: "json" }, returns: "bool" },
+    "migration.policyRead": { args: { generation: "i64" }, returns: "QueuePolicyState" },
+    "migration.policyWrite": {
+      args: { generation: "i64", policy: "QueuePolicy" },
+      returns: "bool",
+    },
     "migration.dispositionWrite": { args: { write: "DispositionWrite" } },
     "origin.pageRead": {
       args: { generation: "i64", cursor: "OriginCursor?", pageSize: "u32" },

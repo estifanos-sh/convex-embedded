@@ -264,7 +264,11 @@ fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing(
         .policy()
         .write(
             generation,
-            r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
+            &storage::QueuePolicy {
+                collect_complete: true,
+                cursor: None,
+                thresholds: Vec::new(),
+            },
         )
         .expect("queue policy");
     store
@@ -356,7 +360,11 @@ fn gain_title(store: &EmbeddedStore) {
         .policy()
         .write(
             generation,
-            r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
+            &storage::QueuePolicy {
+                collect_complete: true,
+                cursor: None,
+                thresholds: Vec::new(),
+            },
         )
         .expect("queue policy");
     store
@@ -438,7 +446,11 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
         .policy()
         .write(
             generation,
-            r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
+            &storage::QueuePolicy {
+                collect_complete: true,
+                cursor: None,
+                thresholds: Vec::new(),
+            },
         )
         .expect("queue policy");
     store

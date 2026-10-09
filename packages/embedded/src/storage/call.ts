@@ -249,6 +249,20 @@ export interface OriginPage {
   records: OriginRecord[];
   cursor?: OriginCursor;
 }
+export interface QueueThreshold {
+  identityKey: string;
+  commitSeq: number;
+}
+export interface QueuePolicy {
+  collectComplete: boolean;
+  cursor?: OriginCursor;
+  thresholds: QueueThreshold[];
+}
+export interface QueuePolicyState {
+  done: boolean;
+  state: string;
+  cursor?: OriginCursor;
+}
 export interface MutationCall {
   args: ConvexValue;
   mutationId: string;
@@ -1769,6 +1783,53 @@ function readOriginPage(input: Reader): OriginPage {
   if ($cursor !== undefined) result.cursor = $cursor;
   return result;
 }
+function writeQueueThreshold(out: Writer, value: QueueThreshold): void {
+  out.str(value.identityKey);
+  out.i64(value.commitSeq);
+}
+function readQueueThreshold(input: Reader): QueueThreshold {
+  const $identityKey = input.str();
+  const $commitSeq = input.i64();
+  const result: QueueThreshold = { identityKey: $identityKey, commitSeq: $commitSeq };
+  return result;
+}
+function writeQueuePolicy(out: Writer, value: QueuePolicy): void {
+  out.bool(value.collectComplete);
+  if (value.cursor === undefined || value.cursor === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeOriginCursor(out, value.cursor);
+  }
+  out.count(value.thresholds.length);
+  for (const v0 of value.thresholds) {
+    writeQueueThreshold(out, v0);
+  }
+}
+function readQueuePolicy(input: Reader): QueuePolicy {
+  const $collectComplete = input.bool();
+  const $cursor = input.bool() ? readOriginCursor(input) : undefined;
+  const $thresholds = input.list(() => readQueueThreshold(input));
+  const result: QueuePolicy = { collectComplete: $collectComplete, thresholds: $thresholds };
+  if ($cursor !== undefined) result.cursor = $cursor;
+  return result;
+}
+function writeQueuePolicyState(out: Writer, value: QueuePolicyState): void {
+  out.bool(value.done);
+  out.str(value.state);
+  if (value.cursor === undefined || value.cursor === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeOriginCursor(out, value.cursor);
+  }
+}
+function readQueuePolicyState(input: Reader): QueuePolicyState {
+  const $done = input.bool();
+  const $state = input.str();
+  const $cursor = input.bool() ? readOriginCursor(input) : undefined;
+  const result: QueuePolicyState = { done: $done, state: $state };
+  if ($cursor !== undefined) result.cursor = $cursor;
+  return result;
+}
 function writeMutationCall(out: Writer, value: MutationCall): void {
   out.value(value.args);
   out.str(value.mutationId);
@@ -3074,10 +3135,10 @@ function requestMigrationPolicyRead(out: Writer, generation: number): void {
   out.u32(14);
   out.i64(generation);
 }
-function requestMigrationPolicyWrite(out: Writer, generation: number, policy: string): void {
+function requestMigrationPolicyWrite(out: Writer, generation: number, policy: QueuePolicy): void {
   out.u32(15);
   out.i64(generation);
-  out.str(policy);
+  writeQueuePolicy(out, policy);
 }
 function requestMigrationDispositionWrite(out: Writer, write: DispositionWrite): void {
   out.u32(16);
@@ -3415,8 +3476,8 @@ export interface NativeMigration {
   finalize(schema: Schema, generation: number): Promise<void>;
   cutover(schema: Schema, generation: number): Promise<void>;
   delete(generation: number): Promise<MigrationStep>;
-  policyRead(generation: number): Promise<string>;
-  policyWrite(generation: number, policy: string): Promise<boolean>;
+  policyRead(generation: number): Promise<QueuePolicyState>;
+  policyWrite(generation: number, policy: QueuePolicy): Promise<boolean>;
   dispositionWrite(write: DispositionWrite): Promise<void>;
 }
 
@@ -3470,12 +3531,14 @@ class MigrationCalls implements NativeMigration {
       readMigrationStep(input),
     );
   }
-  async policyRead(generation: number): Promise<string> {
+  async policyRead(generation: number): Promise<QueuePolicyState> {
     const out = new Writer();
     requestMigrationPolicyRead(out, generation);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => input.str());
+    return Reader.reply(await this.transport.call(out.finish()), (input) =>
+      readQueuePolicyState(input),
+    );
   }
-  async policyWrite(generation: number, policy: string): Promise<boolean> {
+  async policyWrite(generation: number, policy: QueuePolicy): Promise<boolean> {
     const out = new Writer();
     requestMigrationPolicyWrite(out, generation, policy);
     return Reader.reply(await this.transport.call(out.finish()), (input) => input.bool());
@@ -4196,6 +4259,9 @@ export interface Types {
   OriginCursor: OriginCursor;
   OriginRecord: OriginRecord;
   OriginPage: OriginPage;
+  QueueThreshold: QueueThreshold;
+  QueuePolicy: QueuePolicy;
+  QueuePolicyState: QueuePolicyState;
   MutationCall: MutationCall;
   MutationStatus: MutationStatus;
   MutationRecord: MutationRecord;
@@ -4259,7 +4325,7 @@ export interface Operations {
   "migration.cutover": [schema: Schema, generation: number];
   "migration.delete": [generation: number];
   "migration.policyRead": [generation: number];
-  "migration.policyWrite": [generation: number, policy: string];
+  "migration.policyWrite": [generation: number, policy: QueuePolicy];
   "migration.dispositionWrite": [write: DispositionWrite];
   "origin.pageRead": [generation: number, cursor: OriginCursor | undefined, pageSize: number];
   "mutation.cacheRead": [call: MutationCall];
@@ -4369,6 +4435,9 @@ const CODECS: Codecs = {
   OriginCursor: [writeOriginCursor, readOriginCursor],
   OriginRecord: [writeOriginRecord, readOriginRecord],
   OriginPage: [writeOriginPage, readOriginPage],
+  QueueThreshold: [writeQueueThreshold, readQueueThreshold],
+  QueuePolicy: [writeQueuePolicy, readQueuePolicy],
+  QueuePolicyState: [writeQueuePolicyState, readQueuePolicyState],
   MutationCall: [writeMutationCall, readMutationCall],
   MutationStatus: [writeMutationStatus, readMutationStatus],
   MutationRecord: [writeMutationRecord, readMutationRecord],

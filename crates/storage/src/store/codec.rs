@@ -1,10 +1,9 @@
 use super::{
-    hex, ColValue, CommitMutation, CommitOptions, Digest, FieldAt, MergeOperation, OriginCursor,
-    OriginKind, OriginRecord, Sha256, StorageError, WriteBatch, ORIGIN_FLAGS_NONE,
-    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    hex, ColValue, CommitMutation, CommitOptions, Digest, FieldAt, MergeOperation, OriginKind,
+    OriginRecord, Sha256, StorageError, WriteBatch, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED,
 };
 use crate::types::{Origin, OriginDisposition};
-use base64::Engine as _;
 
 pub(super) fn resolve_pending_commit_ts(
     batch: &mut WriteBatch,
@@ -306,54 +305,6 @@ pub(super) fn json_decode(got: &str) -> StorageError {
         index: 0,
         got: got.to_owned(),
     }
-}
-
-pub(super) fn json_value<'a>(
-    value: &'a serde_json::Value,
-    field: &str,
-) -> Result<&'a serde_json::Value, StorageError> {
-    value.get(field).ok_or_else(|| json_decode(field))
-}
-
-pub(super) fn json_str<'a>(
-    value: &'a serde_json::Value,
-    field: &str,
-) -> Result<&'a str, StorageError> {
-    json_value(value, field)?
-        .as_str()
-        .ok_or_else(|| json_decode(field))
-}
-
-pub(super) fn json_i64(value: &serde_json::Value, field: &str) -> Result<i64, StorageError> {
-    json_value(value, field)?
-        .as_i64()
-        .ok_or_else(|| json_decode(field))
-}
-
-/// The queued references to a commit's effects.
-pub(super) fn decode_base64_field(
-    value: &serde_json::Value,
-    field: &str,
-) -> Result<Vec<u8>, StorageError> {
-    base64::engine::general_purpose::STANDARD
-        .decode(json_str(value, field)?)
-        .map_err(|error| json_decode(&error.to_string()))
-}
-
-pub(super) fn origin_cursor_json(
-    cursor: &OriginCursor,
-) -> serde_json::Map<String, serde_json::Value> {
-    serde_json::Map::from_iter([
-        (
-            "identityKey".to_owned(),
-            serde_json::json!(cursor.identity_key),
-        ),
-        ("kind".to_owned(), serde_json::json!(cursor.kind)),
-        (
-            "recordKey".to_owned(),
-            serde_json::json!(base64::engine::general_purpose::STANDARD.encode(&cursor.record_key)),
-        ),
-    ])
 }
 
 /// A queued push record's bytes.

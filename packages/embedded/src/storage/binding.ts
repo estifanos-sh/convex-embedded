@@ -1,7 +1,14 @@
 import type { UserIdentity } from "convex/server";
 
 import type { CandidateStep, StoreSetupCandidate } from "./setup";
-import type { DispositionWrite, NativeBinding, OriginCursor, OriginPage } from "./call";
+import type {
+  DispositionWrite,
+  NativeBinding,
+  OriginCursor,
+  OriginPage,
+  QueuePolicy,
+  QueuePolicyState,
+} from "./call";
 import type {
   BlobSurface,
   ClockSurface,
@@ -67,8 +74,8 @@ export interface MigrationSurface {
   cutover(schema: StoreSchema, generation: number): Promise<void>;
   delete(generation: number): Promise<CandidateStep>;
   policy: {
-    read(generation: number): Promise<string>;
-    write(generation: number, policyJson: string): Promise<boolean>;
+    read(generation: number): Promise<QueuePolicyState>;
+    write(generation: number, policy: QueuePolicy): Promise<boolean>;
   };
   disposition: { write(write: DispositionWrite): Promise<void> };
 }

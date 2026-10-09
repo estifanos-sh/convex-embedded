@@ -28,19 +28,18 @@ fn schema(hash: char) -> StoreSchema {
     }
 }
 
-fn complete_queue_policy(store: &EmbeddedStore, generation: i64, policy: &str) {
-    let mut request = policy.to_owned();
-    loop {
-        if store
-            .migration()
-            .policy()
-            .write(generation, &request)
-            .unwrap()
-        {
-            return;
-        }
-        r#"{"collectComplete":true,"thresholds":[]}"#.clone_into(&mut request);
-    }
+fn complete_queue_policy(store: &EmbeddedStore, generation: i64) {
+    let complete = storage::QueuePolicy {
+        collect_complete: true,
+        cursor: None,
+        thresholds: Vec::new(),
+    };
+    while !store
+        .migration()
+        .policy()
+        .write(generation, &complete)
+        .unwrap()
+    {}
 }
 
 /// The stored form of a retained entry the page transaction owned: the addresses the pull carried,
@@ -63,11 +62,7 @@ fn commit_candidate(
     schema: &StoreSchema,
     generation: i64,
 ) -> Result<(), storage::StorageError> {
-    complete_queue_policy(
-        store,
-        generation,
-        r#"{"collectComplete":true,"thresholds":[]}"#,
-    );
+    complete_queue_policy(store, generation);
     support::cutover_migration(store, schema, generation)
 }
 
@@ -356,23 +351,18 @@ fn queue_policy_rejects_an_oversized_threshold_page_at_the_store_boundary() {
     let target = schema('1');
     let candidate = support::prepare_migration(&store, &target).unwrap();
     let thresholds = (0..257)
-        .map(|ordinal| {
-            serde_json::json!({
-                "identityKey": format!("identity:{ordinal}"),
-                "commitSeq": ordinal,
-            })
-        })
-        .collect::<Vec<_>>();
+        .map(|ordinal| (format!("identity:{ordinal}"), ordinal))
+        .collect();
     let error = store
         .migration()
         .policy()
         .write(
             candidate.candidate_generation,
-            &serde_json::json!({
-                "collectComplete": false,
-                "thresholds": thresholds,
-            })
-            .to_string(),
+            &storage::QueuePolicy {
+                collect_complete: false,
+                cursor: None,
+                thresholds,
+            },
         )
         .unwrap_err();
     assert!(error.to_string().contains("at most 256 thresholds"));
@@ -652,17 +642,20 @@ fn queue_policy_cleanup_deletes_every_policy_record_a_full_page_a_step() {
         .unwrap()
         .candidate_generation;
     let policy = |complete: bool, identities: &[String]| {
-        let thresholds: Vec<_> = identities
+        let thresholds = identities
             .iter()
-            .map(|identity| serde_json::json!({"identityKey": identity, "commitSeq": 1}))
+            .map(|identity| (identity.clone(), 1))
             .collect();
         store
             .migration()
             .policy()
             .write(
                 generation,
-                &serde_json::json!({"collectComplete": complete, "thresholds": thresholds})
-                    .to_string(),
+                &storage::QueuePolicy {
+                    collect_complete: complete,
+                    cursor: None,
+                    thresholds,
+                },
             )
             .unwrap()
     };

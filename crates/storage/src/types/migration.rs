@@ -95,6 +95,24 @@ impl OriginCursor {
     }
 }
 
+/// One step of the candidate's queue policy: the thresholds a page of origin records found, the
+/// cursor past that page, and whether collection has read the last page.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QueuePolicy {
+    pub collect_complete: bool,
+    pub cursor: Option<OriginCursor>,
+    /// Each identity's first queued commit the target cannot accept.
+    pub thresholds: Vec<(String, i64)>,
+}
+
+/// Where the candidate's queue policy stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuePolicyState {
+    pub done: bool,
+    pub state: String,
+    pub cursor: Option<OriginCursor>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginPage {
     pub records: Vec<OriginRecord>,

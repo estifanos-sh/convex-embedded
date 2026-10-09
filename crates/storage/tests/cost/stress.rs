@@ -123,7 +123,11 @@ fn run_candidate_cold_migration(
         .policy()
         .write(
             candidate.candidate_generation,
-            r#"{"collectComplete":true,"thresholds":[]}"#,
+            &storage::QueuePolicy {
+                collect_complete: true,
+                cursor: None,
+                thresholds: Vec::new()
+            },
         )
         .unwrap());
     store

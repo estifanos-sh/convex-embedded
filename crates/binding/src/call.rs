@@ -2140,6 +2140,106 @@ impl OriginPage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct QueueThreshold {
+    pub identity_key: String,
+    pub commit_seq: i64,
+}
+
+impl QueueThreshold {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.identity_key);
+        out.i64(self.commit_seq);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            identity_key: input.str()?,
+            commit_seq: input.i64()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            identity_key: tc.draw(gs::text().max_size(12)),
+            commit_seq: tc.draw(gs::integers::<i64>()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuePolicy {
+    pub collect_complete: bool,
+    pub cursor: Option<OriginCursor>,
+    pub thresholds: Vec<QueueThreshold>,
+}
+
+impl QueuePolicy {
+    pub fn encode(&self, out: &mut Writer) {
+        out.bool(self.collect_complete);
+        out.option(self.cursor.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.thresholds, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            collect_complete: input.bool()?,
+            cursor: input.option(&mut |input| OriginCursor::decode(input))?,
+            thresholds: input.list(&mut |input| QueueThreshold::decode(input))?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            collect_complete: tc.draw(gs::booleans()),
+            cursor: tc.draw(gs::booleans()).then(|| OriginCursor::draw(tc)),
+            thresholds: (0..tc.draw(count()))
+                .map(|_| QueueThreshold::draw(tc))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuePolicyState {
+    pub done: bool,
+    pub state: String,
+    pub cursor: Option<OriginCursor>,
+}
+
+impl QueuePolicyState {
+    pub fn encode(&self, out: &mut Writer) {
+        out.bool(self.done);
+        out.str(&self.state);
+        out.option(self.cursor.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            done: input.bool()?,
+            state: input.str()?,
+            cursor: input.option(&mut |input| OriginCursor::decode(input))?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            done: tc.draw(gs::booleans()),
+            state: tc.draw(gs::text().max_size(12)),
+            cursor: tc.draw(gs::booleans()).then(|| OriginCursor::draw(tc)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct MutationCall {
     pub args: Value,
     pub mutation_id: String,
@@ -4321,8 +4421,9 @@ pub trait Handler {
     fn migration_finalize(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
     fn migration_cutover(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
     fn migration_delete(&self, generation: i64) -> Result<MigrationStep, Failure>;
-    fn migration_policy_read(&self, generation: i64) -> Result<String, Failure>;
-    fn migration_policy_write(&self, generation: i64, policy: String) -> Result<bool, Failure>;
+    fn migration_policy_read(&self, generation: i64) -> Result<QueuePolicyState, Failure>;
+    fn migration_policy_write(&self, generation: i64, policy: QueuePolicy)
+        -> Result<bool, Failure>;
     fn migration_disposition_write(&self, write: DispositionWrite) -> Result<(), Failure>;
     fn origin_page_read(
         &self,
@@ -4681,7 +4782,7 @@ fn answer_migration_policy_read<H: Handler>(
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
-            out.str(&value);
+            value.encode(out);
             reply.finish()
         }
         Err(failure) => Reply::failed(failure),
@@ -4694,7 +4795,7 @@ fn answer_migration_policy_write<H: Handler>(
     input: &mut Reader<'_>,
 ) -> Result<Vec<u8>, Refusal> {
     let generation = input.i64()?;
-    let policy = input.str()?;
+    let policy = QueuePolicy::decode(input)?;
     input.finish()?;
     Ok(match handler.migration_policy_write(generation, policy) {
         Ok(value) => {
@@ -5741,8 +5842,8 @@ mod calls {
     use super::{
         AuthorRequest, CommitOptions, CountSpec, DispositionWrite, DocReadRequest, FieldRef,
         FileStore, IdMapping, MaintenanceWake, MergeOp, MergeRead, MutationCall, OriginCursor,
-        ReadSpec, Reader, Refusal, RemoteCall, RemoteOptions, ResultEntry, ScheduledJob, Schema,
-        Scope, SearchSpec, Tick, Upload, WriteBatch, Writer,
+        QueuePolicy, ReadSpec, Reader, Refusal, RemoteCall, RemoteOptions, ResultEntry,
+        ScheduledJob, Schema, Scope, SearchSpec, Tick, Upload, WriteBatch, Writer,
     };
 
     #[cfg(feature = "testkit")]
@@ -5792,7 +5893,7 @@ mod calls {
         },
         MigrationPolicyWrite {
             generation: i64,
-            policy: String,
+            policy: QueuePolicy,
         },
         MigrationDispositionWrite {
             write: DispositionWrite,
@@ -6005,7 +6106,7 @@ mod calls {
                 Self::MigrationPolicyWrite { generation, policy } => {
                     out.u64(15);
                     out.i64(*generation);
-                    out.str(policy);
+                    policy.encode(out);
                 }
                 Self::MigrationDispositionWrite { write } => {
                     out.u64(16);
@@ -6265,7 +6366,7 @@ mod calls {
                 },
                 15 => Self::MigrationPolicyWrite {
                     generation: input.i64()?,
-                    policy: input.str()?,
+                    policy: QueuePolicy::decode(input)?,
                 },
                 16 => Self::MigrationDispositionWrite {
                     write: DispositionWrite::decode(input)?,
@@ -6450,7 +6551,7 @@ mod calls {
                 },
                 15 => Self::MigrationPolicyWrite {
                     generation: tc.draw(gs::integers::<i64>()),
-                    policy: tc.draw(gs::text().max_size(12)),
+                    policy: QueuePolicy::draw(tc),
                 },
                 16 => Self::MigrationDispositionWrite {
                     write: DispositionWrite::draw(tc),
@@ -6891,6 +6992,9 @@ macro_rules! types {
             OriginCursor,
             OriginRecord,
             OriginPage,
+            QueueThreshold,
+            QueuePolicy,
+            QueuePolicyState,
             MutationCall,
             MutationStatus,
             MutationRecord,

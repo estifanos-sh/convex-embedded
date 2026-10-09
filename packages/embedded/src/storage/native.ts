@@ -153,7 +153,7 @@ export class NativeStore implements StoreBinding {
       delete: async (generation) => migration.delete(generation),
       policy: {
         read: async (generation) => migration.policyRead(generation),
-        write: async (generation, policyJson) => migration.policyWrite(generation, policyJson),
+        write: async (generation, policy) => migration.policyWrite(generation, policy),
       },
       disposition: { write: async (write) => migration.dispositionWrite(write) },
     };

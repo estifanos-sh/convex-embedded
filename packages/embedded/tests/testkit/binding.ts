@@ -48,6 +48,9 @@ import type {
   OriginCursor,
   OriginRecord,
   OriginPage,
+  QueueThreshold,
+  QueuePolicy,
+  QueuePolicyState,
   MutationCall,
   MutationStatus,
   MutationRecord,
@@ -717,6 +720,28 @@ export function drawOriginPage(tc: TestCase): OriginPage {
   if ($cursor !== undefined) result.cursor = $cursor;
   return result;
 }
+export function drawQueueThreshold(tc: TestCase): QueueThreshold {
+  const $identityKey = tc.draw(TEXT);
+  const $commitSeq = tc.draw(SAFE);
+  const result: QueueThreshold = { identityKey: $identityKey, commitSeq: $commitSeq };
+  return result;
+}
+export function drawQueuePolicy(tc: TestCase): QueuePolicy {
+  const $collectComplete = tc.draw(gs.booleans());
+  const $cursor = tc.draw(gs.booleans()) ? drawOriginCursor(tc) : undefined;
+  const $thresholds = Array.from({ length: tc.draw(COUNT) }, () => drawQueueThreshold(tc));
+  const result: QueuePolicy = { collectComplete: $collectComplete, thresholds: $thresholds };
+  if ($cursor !== undefined) result.cursor = $cursor;
+  return result;
+}
+export function drawQueuePolicyState(tc: TestCase): QueuePolicyState {
+  const $done = tc.draw(gs.booleans());
+  const $state = tc.draw(TEXT);
+  const $cursor = tc.draw(gs.booleans()) ? drawOriginCursor(tc) : undefined;
+  const result: QueuePolicyState = { done: $done, state: $state };
+  if ($cursor !== undefined) result.cursor = $cursor;
+  return result;
+}
 export function drawMutationCall(tc: TestCase): MutationCall {
   const $args = drawValue(tc, 2);
   const $mutationId = tc.draw(TEXT);
@@ -1370,6 +1395,9 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   OriginCursor: drawOriginCursor,
   OriginRecord: drawOriginRecord,
   OriginPage: drawOriginPage,
+  QueueThreshold: drawQueueThreshold,
+  QueuePolicy: drawQueuePolicy,
+  QueuePolicyState: drawQueuePolicyState,
   MutationCall: drawMutationCall,
   MutationStatus: drawMutationStatus,
   MutationRecord: drawMutationRecord,
@@ -1436,7 +1464,7 @@ export const OPERATIONS: {
   "migration.cutover": (tc) => [drawSchema(tc), tc.draw(SAFE)],
   "migration.delete": (tc) => [tc.draw(SAFE)],
   "migration.policyRead": (tc) => [tc.draw(SAFE)],
-  "migration.policyWrite": (tc) => [tc.draw(SAFE), tc.draw(TEXT)],
+  "migration.policyWrite": (tc) => [tc.draw(SAFE), drawQueuePolicy(tc)],
   "migration.dispositionWrite": (tc) => [drawDispositionWrite(tc)],
   "origin.pageRead": (tc) => [
     tc.draw(SAFE),
