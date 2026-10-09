@@ -376,6 +376,7 @@ export function drawWriteBatch(tc: TestCase): WriteBatch {
   const $idMappings = Array.from({ length: tc.draw(COUNT) }, () => drawIdMapping(tc));
   const $schedules = Array.from({ length: tc.draw(COUNT) }, () => drawScheduledJob(tc));
   const $completes = tc.draw(gs.booleans()) ? drawJobCompletion(tc) : undefined;
+  const $cancels = Array.from({ length: tc.draw(COUNT) }, () => drawJobCompletion(tc));
   const result: WriteBatch = {
     docWrites: $docWrites,
     deletes: $deletes,
@@ -385,6 +386,7 @@ export function drawWriteBatch(tc: TestCase): WriteBatch {
     dataOnlyIds: $dataOnlyIds,
     idMappings: $idMappings,
     schedules: $schedules,
+    cancels: $cancels,
   };
   if ($completes !== undefined) result.completes = $completes;
   return result;

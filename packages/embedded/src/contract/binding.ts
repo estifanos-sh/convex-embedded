@@ -134,6 +134,7 @@ export const BINDING_DECLARATION = {
         idMappings: "IdMapping[]",
         schedules: "ScheduledJob[]",
         completes: "JobCompletion?",
+        cancels: "JobCompletion[]",
       },
     },
     JobCompletion: { fields: { jobId: "str", nowMs: "i64" } },

@@ -17,6 +17,27 @@ impl Txn<'_> {
         })
     }
 
+    /// Cancels a job of a device-only function before it runs. A device-only function's scheduler
+    /// holds no other job: one of the deployment would still run there, so cancelling it, or an
+    /// id the device holds no job for, is refused.
+    pub(super) fn schedule_cancel_local(
+        &self,
+        job_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<ScheduledJob>, StorageError> {
+        if !self.schedule_read(job_id)?.is_some_and(|job| job.local()) {
+            return Err(StorageError::InvalidArgument(format!(
+                "A local function's scheduler cancels only local jobs; {job_id} is not one."
+            )));
+        }
+        self.schedule_transition(
+            job_id,
+            ScheduledState::PENDING,
+            ScheduledState::Canceled,
+            now_ms,
+        )
+    }
+
     /// Completes the job a commit is the mutation of. It must be running under this store
     /// instance: a job another instance took is not this commit's to complete, and running it
     /// would run it twice.

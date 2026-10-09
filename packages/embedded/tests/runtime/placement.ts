@@ -291,6 +291,34 @@ describe("device-only function modules", () => {
     }
   });
 
+  test("a local mutation schedules local functions with its commit and is refused a job of the deployment", async () => {
+    const ping = device.mutation({ args: {}, handler: async () => null });
+    const module = {
+      ping,
+      later: device.mutation({
+        args: {},
+        handler: async (ctx) => {
+          const jobId = await ctx.scheduler.runAfter(60_000, ping, {});
+          await ctx.scheduler.cancel(jobId);
+          return jobId;
+        },
+      }),
+      cancel: device.mutation({
+        args: { jobId: v.id("_scheduled_functions") },
+        handler: async (ctx, args) => {
+          await ctx.scheduler.cancel(args.jobId);
+        },
+      }),
+    };
+    const runner = await localRunner({ "local/jobs": () => Promise.resolve(module) });
+    const hosted = await runner.mutation("docs:later", { title: "later" });
+
+    await expect(runner.mutation(module.later, {})).resolves.toEqual(expect.any(String));
+    await expect(runner.mutation(module.cancel, { jobId: hosted })).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+    );
+  });
+
   test("a local action cancelling a job of the deployment is refused", async () => {
     const module = {
       cancel: device.action({

@@ -8,7 +8,12 @@ import {
   storeReopen,
 } from "../lib/error";
 import type { Core } from "./core";
-import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
+import type {
+  JobCompletion,
+  RuntimeStorageWriter,
+  ScheduleSurface,
+  ScheduledJob,
+} from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import type { Ids } from "./doc";
 import type { FunctionReference } from "./functions";
@@ -33,6 +38,8 @@ interface SchedulerOptions {
   pending?: Array<() => Promise<void>>;
   scheduled?: string[];
   pendingRows?: ScheduledJob[];
+  /** Cancels that ride the mutation's commit, refused there unless each names a device-only job. */
+  pendingCancels?: JobCompletion[];
 }
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
@@ -87,12 +94,21 @@ export class Scheduler {
   async cancel(jobId: string): Promise<void> {
     const schedule = this.host.store.schedule;
     if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
+    const { pending, pendingCancels } = this.options;
+    if (pending && pendingCancels) {
+      pendingCancels.push({ jobId, nowMs: this.host.now() });
+      pending.push(async () => {
+        jobSpan(this.host.trace);
+        this.options.wake?.(0);
+      });
+      return;
+    }
     const apply = async () => {
       const job = await schedule.cancel(jobId, this.host.now(), this.options.local === true);
       if (job) jobSpan(this.host.trace);
       this.options.wake?.(0);
     };
-    if (this.options.pending) this.options.pending.push(apply);
+    if (pending) pending.push(apply);
     else await apply();
   }
 

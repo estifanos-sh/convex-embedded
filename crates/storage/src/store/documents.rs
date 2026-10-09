@@ -94,7 +94,7 @@ impl EmbeddedStore {
                 || !batch.fresh_ids.is_empty()
                 || !batch.data_only_ids.is_empty()
                 || !batch.id_mappings.is_empty()
-                || !batch.schedules.is_empty())
+                || batch.schedules.iter().any(|job| !job.local()))
         {
             return Err(StorageError::Unsatisfiable(
                 "device commits cannot contain replication metadata".to_owned(),
@@ -752,6 +752,9 @@ impl Txn<'_> {
         }
         if let Some(completion) = &batch.completes {
             self.schedule_complete_held(completion)?;
+        }
+        for cancel in &batch.cancels {
+            self.schedule_cancel_local(&cancel.job_id, cancel.now_ms)?;
         }
         let written = batch
             .doc_writes

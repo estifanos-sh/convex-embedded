@@ -24,6 +24,7 @@ fn batch(data: Value) -> WriteBatch {
         id_mappings: vec![],
         schedules: vec![],
         completes: None,
+        cancels: Vec::new(),
     }
 }
 

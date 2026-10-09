@@ -105,6 +105,8 @@ export interface WriteBatch {
   schedules?: ScheduledJob[];
   /** The scheduled job this batch is the mutation of, completed in the batch's own commit. */
   completes?: JobCompletion;
+  /** Jobs of device-only functions this batch cancels before they run. */
+  cancels?: JobCompletion[];
   pendingCommitTs?: boolean;
 }
 

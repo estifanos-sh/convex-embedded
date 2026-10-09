@@ -88,6 +88,7 @@ fn a_batch_across_the_call_table_completes_the_job_it_runs() {
                     job_id: "job:1".into(),
                     now_ms: 9,
                 }),
+                cancels: vec![],
             },
             options(),
         )

@@ -291,6 +291,7 @@ fn seeded_vals(rows: usize) -> EmbeddedStore {
                 fresh_ids: vec![],
                 data_only_ids: vec![],
                 completes: None,
+                cancels: Vec::new(),
                 commit_ts_doc_writes: vec![],
                 id_mappings: vec![],
                 schedules: vec![],

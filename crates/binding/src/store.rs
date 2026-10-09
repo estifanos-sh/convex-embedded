@@ -356,6 +356,14 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                 job_id: completion.job_id,
                 now_ms: completion.now_ms,
             }),
+            cancels: batch
+                .cancels
+                .into_iter()
+                .map(|cancel| storage::JobCompletion {
+                    job_id: cancel.job_id,
+                    now_ms: cancel.now_ms,
+                })
+                .collect(),
             commit_ts_doc_writes,
         })
     }

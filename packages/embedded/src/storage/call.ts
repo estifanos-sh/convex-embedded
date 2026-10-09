@@ -118,6 +118,7 @@ export interface WriteBatch {
   idMappings: IdMapping[];
   schedules: ScheduledJob[];
   completes?: JobCompletion;
+  cancels: JobCompletion[];
 }
 export interface JobCompletion {
   jobId: string;
@@ -1069,6 +1070,10 @@ function writeWriteBatch(out: Writer, value: WriteBatch): void {
     out.byte(1);
     writeJobCompletion(out, value.completes);
   }
+  out.count(value.cancels.length);
+  for (const v0 of value.cancels) {
+    writeJobCompletion(out, v0);
+  }
 }
 function readWriteBatch(input: Reader): WriteBatch {
   const $docWrites = input.list(() => readDocWrite(input));
@@ -1080,6 +1085,7 @@ function readWriteBatch(input: Reader): WriteBatch {
   const $idMappings = input.list(() => readIdMapping(input));
   const $schedules = input.list(() => readScheduledJob(input));
   const $completes = input.bool() ? readJobCompletion(input) : undefined;
+  const $cancels = input.list(() => readJobCompletion(input));
   const result: WriteBatch = {
     docWrites: $docWrites,
     deletes: $deletes,
@@ -1089,6 +1095,7 @@ function readWriteBatch(input: Reader): WriteBatch {
     dataOnlyIds: $dataOnlyIds,
     idMappings: $idMappings,
     schedules: $schedules,
+    cancels: $cancels,
   };
   if ($completes !== undefined) result.completes = $completes;
   return result;

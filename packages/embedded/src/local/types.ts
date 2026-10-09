@@ -9,6 +9,7 @@ import type { GenericValidator, PropertyValidators } from "convex/values";
 
 import type {
   ActionCtx as RuntimeActionCtx,
+  ActionScheduler,
   FunctionVisibility,
   MutationCtx as RuntimeMutationCtx,
   QueryCtx as RuntimeQueryCtx,
@@ -20,11 +21,16 @@ export type LocalQueryCtx<DataModel extends GenericDataModel> = Omit<
   "storage"
 >;
 
-/** Local-mutation context without host scheduling or storage. @typeParam DataModel Application data model. */
+/**
+ * Local-mutation context without host storage; its scheduler schedules device-only functions with
+ * the mutation's commit.
+ *
+ * @typeParam DataModel Application data model.
+ */
 export type LocalMutationCtx<DataModel extends GenericDataModel> = Omit<
   RuntimeMutationCtx<DataModel>,
   "scheduler" | "storage"
->;
+> & { scheduler: ActionScheduler };
 
 /**
  * Local-action context: Convex's action context on the device. Each `runQuery` and `runMutation`

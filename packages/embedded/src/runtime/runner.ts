@@ -233,7 +233,7 @@ export class LocalRunner implements Runner {
     this.mutations = new Mutations(core, {
       query: this.queries,
       watch: this.watches,
-      kind: (ref) => this.kind(ref, "replicated"),
+      kind: (ref, caller) => this.kind(ref, caller),
       wake: {
         scheduler: (delayMs) => this.pump.wake(delayMs),
         remote: () => this.wakes.write(),
@@ -461,7 +461,7 @@ export class LocalRunner implements Runner {
     }
     if (caller === "local" && fn.placement !== "local") {
       throw new EmbeddedInvalidArgumentError(
-        `${Registry.describe(ref)} is not a local function: a local action schedules local functions.`,
+        `${Registry.describe(ref)} is not a local function: a local function schedules local functions.`,
       );
     }
     if (fn.kind === "action" && fn.placement !== "local" && !this.core.remoteEnabled) {

@@ -22,7 +22,7 @@ export interface MutationCtx<DM extends GenericDataModel> {
   storage: Record<string, unknown>;
 }
 
-/** `ctx.scheduler` in an action: Convex's, over the runtime's references. */
+/** `ctx.scheduler` in an action or a local mutation: Convex's, over the runtime's references. */
 export interface ActionScheduler {
   runAfter(
     delayMs: number,

@@ -879,6 +879,7 @@ pub struct WriteBatch {
     pub id_mappings: Vec<IdMapping>,
     pub schedules: Vec<ScheduledJob>,
     pub completes: Option<JobCompletion>,
+    pub cancels: Vec<JobCompletion>,
 }
 
 impl WriteBatch {
@@ -910,6 +911,9 @@ impl WriteBatch {
         out.option(self.completes.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
+        out.list(&self.cancels, &mut |out, v0| {
+            v0.encode(out);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -923,6 +927,7 @@ impl WriteBatch {
             id_mappings: input.list(&mut |input| IdMapping::decode(input))?,
             schedules: input.list(&mut |input| ScheduledJob::decode(input))?,
             completes: input.option(&mut |input| JobCompletion::decode(input))?,
+            cancels: input.list(&mut |input| JobCompletion::decode(input))?,
         })
     }
 
@@ -940,6 +945,9 @@ impl WriteBatch {
                 .map(|_| ScheduledJob::draw(tc))
                 .collect(),
             completes: tc.draw(gs::booleans()).then(|| JobCompletion::draw(tc)),
+            cancels: (0..tc.draw(count()))
+                .map(|_| JobCompletion::draw(tc))
+                .collect(),
         }
     }
 }

@@ -264,6 +264,7 @@ export function encodeBatch(batch: WriteBatch): {
     dataOnlyIds: batch.dataOnlyIds ?? [],
     idMappings: (batch.idMappings ?? []).map((entry) => encodeMapping(entry)),
     schedules: batch.schedules ?? [],
+    cancels: batch.cancels ?? [],
     ...(batch.completes === undefined ? {} : { completes: batch.completes }),
   };
   return { shape, pendingCommitTs: pending };

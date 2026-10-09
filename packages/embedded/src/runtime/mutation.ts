@@ -12,7 +12,12 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { encodePush } from "../storage/push";
 import { record, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
-import type { CommitOptions, ScheduledFunctionKind, ScheduledJob } from "../storage/types";
+import type {
+  CommitOptions,
+  JobCompletion,
+  ScheduledFunctionKind,
+  ScheduledJob,
+} from "../storage/types";
 import { mapped, type Writer } from "./database";
 import { owner } from "./doc";
 import { Pointer } from "../lib/pointer";
@@ -81,7 +86,11 @@ interface MutationRun extends RunMutationOptions {
 interface MutationDeps {
   query: Queries;
   watch: Pick<Watch, "invalidate" | "observed">;
-  kind(this: void, ref: FunctionReference): Promise<ScheduledFunctionKind>;
+  kind(
+    this: void,
+    ref: FunctionReference,
+    caller: "replicated" | "local",
+  ): Promise<ScheduledFunctionKind>;
   wake: { scheduler(this: void, delayMs: number): void; remote(this: void): void };
 }
 
@@ -233,6 +242,7 @@ export class Mutations {
     let validated: unknown;
     const pendingEffects: Array<() => Promise<void>> = [];
     const pendingScheduleRows: ScheduledJob[] = [];
+    const pendingCancels: JobCompletion[] = [];
     const scheduledJobs: string[] = [];
     const generatedUploadUrls: string[] = [];
     let schedulerService: Scheduler | undefined;
@@ -260,12 +270,14 @@ export class Mutations {
       const scheduler = (): Scheduler =>
         (schedulerService ??= new Scheduler(
           core,
-          { kind: deps.kind },
+          { kind: (ref) => deps.kind(ref, device ? "local" : "replicated") },
           {
+            local: device,
             wake: wake.scheduler,
             pending: tx ? undefined : pendingEffects,
             scheduled: scheduledJobs,
-            pendingRows: core.remoteEnabled ? undefined : pendingScheduleRows,
+            pendingRows: device || !core.remoteEnabled ? pendingScheduleRows : undefined,
+            pendingCancels: device ? pendingCancels : undefined,
           },
         ));
       const runHandler = () =>
@@ -289,9 +301,6 @@ export class Mutations {
                     revisionReplay,
                   }),
             get scheduler(): Scheduler {
-              if (fn.placement === "local") {
-                throw new EmbeddedUnsupportedError("Local functions cannot schedule functions.");
-              }
               return scheduler();
             },
             get storage(): FileWriter {
@@ -354,7 +363,7 @@ export class Mutations {
     if (tx) return validated;
     try {
       const watching = watch.observed;
-      const localSchedules = !core.remoteEnabled && pendingScheduleRows.length > 0;
+      const localSchedules = (device || !core.remoteEnabled) && pendingScheduleRows.length > 0;
       const batchInfo = root.batch(watching);
       const resultHasCommitTs = Value.pending(validated);
       const batchHasCommitTs = batchInfo.batch.pendingCommitTs === true;
@@ -451,6 +460,7 @@ export class Mutations {
                   ...(push === undefined ? {} : { push }),
                 };
       if (localSchedules) batchInfo.batch.schedules = pendingScheduleRows;
+      if (pendingCancels.length > 0) batchInfo.batch.cancels = pendingCancels;
       if (options.job !== undefined)
         batchInfo.batch.completes = { jobId: options.job, nowMs: core.now() };
       const commit = await core.trace.commit(
