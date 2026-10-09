@@ -502,16 +502,6 @@ impl<'k, 't> Search<'k, 't> {
         totals
     }
 
-    /// Moves `id` to `head`, keeping the terms and length it holds; `false` when it holds none.
-    pub(crate) fn rehead(&mut self, id: &str, mut head: Head) -> Result<bool, StorageError> {
-        let Some(stored) = self.head(id)? else {
-            return Ok(false);
-        };
-        head.length = stored.length;
-        self.change(id, Some(&stored), Some(&head), &[], &[])?;
-        Ok(true)
-    }
-
     /// Moves each term of `id` by its count in `delta` and its length by `length`, reading only
     /// those terms; `id` unindexed stays so.
     pub(crate) fn adjust(
@@ -544,23 +534,21 @@ impl<'k, 't> Search<'k, 't> {
         self.change(id, Some(&stored), Some(&head), &before, &after)
     }
 
-    /// Makes the index hold `entry` for `id`, or nothing once it is `None`; only the terms whose
-    /// frequency changes move.
-    pub(crate) fn write(&mut self, id: &str, entry: Option<&Entry>) -> Result<(), StorageError> {
-        let stored = self.head(id)?;
+    /// Makes the index hold `entry` for `id`, whose head it holds as `stored`, or nothing once it
+    /// is `None`; only the terms whose frequency changes move.
+    pub(crate) fn write(
+        &mut self,
+        id: &str,
+        stored: Option<&Head>,
+        entry: Option<&Entry>,
+    ) -> Result<(), StorageError> {
         let before = if stored.is_some() {
             self.terms(id)?
         } else {
             Vec::new()
         };
         let terms = entry.map_or(&[][..], |entry| entry.terms.as_slice());
-        self.change(
-            id,
-            stored.as_ref(),
-            entry.map(|entry| &entry.head),
-            &before,
-            terms,
-        )
+        self.change(id, stored, entry.map(|entry| &entry.head), &before, terms)
     }
 
     /// Moves `id` from `before` (its terms under `was`) to `terms` under `head`: each term whose

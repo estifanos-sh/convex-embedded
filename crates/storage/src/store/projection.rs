@@ -207,7 +207,10 @@ impl Txn<'_> {
         });
         let store = StoredPages::new(self, manifest, text);
         let mut pages = HashMap::default();
-        let mut located = Located::default();
+        let mut located = Located {
+            windows: searched.then(Vec::new),
+            ..Located::default()
+        };
         let mut full = true;
         let mut changed = None;
         let root = doc.with_materialized_engine(manifest.kind, |engine| {
@@ -237,8 +240,8 @@ impl Txn<'_> {
                         &mut located,
                     )?;
                     full = located.whole;
-                    if searched && !full {
-                        changed = Some(changes(&located.windows, &store, &scalars)?);
+                    if let Some(windows) = located.windows.as_deref().filter(|_| !full) {
+                        changed = Some(changes(windows, &store, &scalars)?);
                     }
                     Ok(root)
                 }

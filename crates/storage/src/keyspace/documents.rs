@@ -920,13 +920,17 @@ impl Documents<'_, '_> {
                 .zip(fields.as_ref())
                 .map(|(doc, fields)| index.entry(fields, doc.creation_time));
             let mut search = super::search::Search::new(self.keys, base, self.table);
+            let stored = search.head(id)?;
             // A collaborative text's terms follow its edits; a write of its row moves the head.
-            if let Some(entry) = entry.as_ref().filter(|_| index.merged) {
-                if search.rehead(id, entry.head.clone())? {
-                    continue;
-                }
+            if let (Some(entry), Some(stored), true) = (&entry, &stored, index.merged) {
+                let head = super::search::Head {
+                    length: stored.length,
+                    ..entry.head.clone()
+                };
+                search.change(id, Some(stored), Some(&head), &[], &[])?;
+                continue;
             }
-            search.write(id, entry.as_ref())?;
+            search.write(id, stored.as_ref(), entry.as_ref())?;
         }
         Ok(())
     }
@@ -953,17 +957,23 @@ impl Documents<'_, '_> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(());
         };
-        let mut delta: Vec<(String, i64)> = Vec::new();
-        let mut length = 0i64;
+        let mut words: Vec<(String, i64)> = Vec::new();
         for (before, after) in changed {
-            for (words, sign) in [(before, -1i64), (after, 1)] {
-                for word in super::search::tokens(words) {
-                    length += sign;
-                    match delta.binary_search_by(|(held, _)| held.as_str().cmp(&word)) {
-                        Ok(at) => delta[at].1 += sign,
-                        Err(at) => delta.insert(at, (word, sign)),
-                    }
-                }
+            for (text, sign) in [(before, -1i64), (after, 1)] {
+                words.extend(
+                    super::search::tokens(text)
+                        .into_iter()
+                        .map(|word| (word, sign)),
+                );
+            }
+        }
+        let length = words.iter().map(|(_, sign)| sign).sum::<i64>();
+        words.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let mut delta: Vec<(String, i64)> = Vec::new();
+        for (word, sign) in words {
+            match delta.last_mut() {
+                Some((last, by)) if *last == word => *by += sign,
+                _ => delta.push((word, sign)),
             }
         }
         delta.retain(|(_, by)| *by != 0);
@@ -1023,8 +1033,9 @@ impl Documents<'_, '_> {
             };
             let mut search = super::search::Search::new(self.keys, base, self.table);
             if let Some(head) = search.head(id)? {
-                let entry = super::search::Entry::new(text, head.creation_time, head.filters);
-                search.write(id, Some(&entry))?;
+                let entry =
+                    super::search::Entry::new(text, head.creation_time, head.filters.clone());
+                search.write(id, Some(&head), Some(&entry))?;
             }
         }
         Ok(())
