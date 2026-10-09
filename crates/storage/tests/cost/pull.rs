@@ -192,13 +192,13 @@ fn import(shape: &Shape) -> Work {
     store
         .remote()
         .page()
-        .write(&page(lineage, logged))
+        .write(page(lineage, logged))
         .expect("history page");
     let started = allocations();
     store
         .remote()
         .page()
-        .write(&page(lineage, effects))
+        .write(page(lineage, effects))
         .expect("effect page");
     let per_effect = (allocations() - started) / EFFECTS as u64;
     println!("cost matrix: pull import effect history={size} allocations_per_effect={per_effect}");
@@ -222,7 +222,7 @@ fn keystroke(shape: &Shape) -> Work {
     store
         .remote()
         .page()
-        .write(&page(lineage, logged))
+        .write(page(lineage, logged))
         .expect("history page");
     let rows = parse_docs(
         &store
@@ -296,7 +296,7 @@ fn pulled_history(count: usize) -> Vec<RemoteMergeEffect> {
     source
         .remote()
         .page()
-        .write(&page(PULLED, Vec::new()))
+        .write(page(PULLED, Vec::new()))
         .expect("the row");
     let local_id = source
         .id()
@@ -360,13 +360,13 @@ fn pending(shape: &Shape) -> Work {
     store
         .remote()
         .page()
-        .write(&page(PULLED, Vec::new()))
+        .write(page(PULLED, Vec::new()))
         .expect("the row");
     for chunk in effects.chunks(100) {
         store
             .remote()
             .page()
-            .write(&page(PULLED, chunk.to_vec()))
+            .write(page(PULLED, chunk.to_vec()))
             .expect("effect page");
     }
     let local_id = store
@@ -388,7 +388,7 @@ fn pending(shape: &Shape) -> Work {
     store
         .remote()
         .page()
-        .write(&page(PULLED, vec![last]))
+        .write(page(PULLED, vec![last]))
         .expect("one more group");
     Work::new()
         .with("asked", asked)
@@ -489,14 +489,14 @@ fn disclose(shape: &Shape) -> Work {
         store
             .remote()
             .page()
-            .write(&disclosed(revision))
+            .write(disclosed(revision))
             .expect("held revision");
     }
     let started = allocations();
     store
         .remote()
         .page()
-        .write(&disclosed(held))
+        .write(disclosed(held))
         .expect("disclosed revision");
     Work::new().with("allocations", allocations() - started)
 }
@@ -542,13 +542,13 @@ fn a_pulled_effect_is_digested_and_decoded_once() {
         store
             .remote()
             .page()
-            .write(&page(lineage, logged))
+            .write(page(lineage, logged))
             .expect("history page");
         let (digests, decodes, ()) = checked(|| {
             store
                 .remote()
                 .page()
-                .write(&page(lineage, effects[..count].to_vec()))
+                .write(page(lineage, effects[..count].to_vec()))
                 .expect("effect page");
         });
         assert_eq!(

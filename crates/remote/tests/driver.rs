@@ -709,7 +709,7 @@ fn minted_initial(name: &str) -> Vec<u8> {
     let mint = documents_merge_store(name);
     mint.remote()
         .page()
-        .write(&documents_page_write("srv1"))
+        .write(documents_page_write("srv1"))
         .unwrap();
     let local_id = mint
         .id()
@@ -736,7 +736,7 @@ fn minted_chain(name: &str, count: usize) -> Vec<Vec<u8>> {
     let mint = documents_merge_store(name);
     mint.remote()
         .page()
-        .write(&documents_page_write("srv1"))
+        .write(documents_page_write("srv1"))
         .unwrap();
     let local_id = mint
         .id()
@@ -1050,13 +1050,13 @@ fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
     store
         .remote()
         .page()
-        .write(&documents_page_write("srv1"))
+        .write(documents_page_write("srv1"))
         .unwrap();
     let payload = minted_initial(&format!("{name}-mint"));
     store
         .remote()
         .page()
-        .write(&documents_merge_effect_pull(
+        .write(documents_merge_effect_pull(
             "srv1",
             vec![remote_effect("remote:initial", "cursor-1", &payload)],
         ))

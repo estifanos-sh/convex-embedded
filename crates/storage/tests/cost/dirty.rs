@@ -62,13 +62,13 @@ fn pending(shape: &Shape) -> Work {
     store
         .remote()
         .page()
-        .write(&page("first", hosted, 1.0))
+        .write(page("first", hosted, 1.0))
         .expect("page");
     let before = store.work();
     store
         .remote()
         .page()
-        .write(&page("first", hosted, 2.0))
+        .write(page("first", hosted, 2.0))
         .expect("page");
     let written = store.work() - before;
     let before = store.work();

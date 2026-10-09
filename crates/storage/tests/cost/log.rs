@@ -94,7 +94,7 @@ fn seeded(path: &str, pages: &Pages, rows: usize) -> EmbeddedStore {
         store
             .remote()
             .page()
-            .write(&page(pages, first, pages.page.min(rows - first)))
+            .write(page(pages, first, pages.page.min(rows - first)))
             .expect("seed");
     }
     store
@@ -162,7 +162,7 @@ fn held(pages: usize, outbox: usize) -> String {
         store
             .remote()
             .page()
-            .write(&page(&layout, at * 5, 5))
+            .write(page(&layout, at * 5, 5))
             .expect("page");
     }
     for row in 0..outbox {

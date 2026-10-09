@@ -123,7 +123,7 @@ fn reset(rows: usize, width: usize, checkpointed: bool) -> Reset {
             store
                 .remote()
                 .page()
-                .write(&page(first, width))
+                .write(page(first, width))
                 .expect("seed");
         }
         if checkpointed {

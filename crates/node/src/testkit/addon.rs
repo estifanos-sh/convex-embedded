@@ -559,7 +559,7 @@ impl Store {
             result: None,
         };
         let store = self.lane.store()?;
-        let written = store.remote().page().write(&write).map_err(storage_error)?;
+        let written = store.remote().page().write(write).map_err(storage_error)?;
         Ok(written
             .merge
             .into_iter()
@@ -632,7 +632,7 @@ impl Store {
             received_time: 1,
             result: None,
         };
-        store.remote().page().write(&write).map_err(storage_error)?;
+        store.remote().page().write(write).map_err(storage_error)?;
         Ok(())
     }
 }

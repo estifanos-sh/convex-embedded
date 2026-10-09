@@ -530,7 +530,7 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
     store
         .remote()
         .page()
-        .write(&RemotePageWrite {
+        .write(RemotePageWrite {
             subscription: "issues:list".to_owned(),
             members,
             projections,
@@ -620,7 +620,7 @@ fn pulled_store(name: &str) -> (EmbeddedStore, String) {
     store
         .remote()
         .page()
-        .write(&pulled_page(Vec::new()))
+        .write(pulled_page(Vec::new()))
         .expect("the row");
     let local_id = store
         .id()
@@ -663,7 +663,7 @@ fn pulled_title(store: &EmbeddedStore) -> String {
     store
         .remote()
         .page()
-        .write(&storage::RemotePageWrite {
+        .write(storage::RemotePageWrite {
             subscription: "issues:list".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "issues".to_owned(),
@@ -849,7 +849,7 @@ fn assert_refused(store: &EmbeddedStore, page: &storage::RemotePageWrite, image:
         refused.merge[0].lineage = lineage;
         refused.merge[0].effects.clear();
         assert!(
-            store.remote().page().write(&refused).is_err(),
+            store.remote().page().write(refused).is_err(),
             "a foreign or malformed image landed"
         );
     }
@@ -859,7 +859,7 @@ fn assert_refused(store: &EmbeddedStore, page: &storage::RemotePageWrite, image:
         refused.merge[0].lineage = [0x1d; 32];
         refused.merge[0].effects = vec![effect.clone()];
         assert!(
-            store.remote().page().write(&refused).is_err(),
+            store.remote().page().write(refused).is_err(),
             "a tail frame of another lineage landed"
         );
     }
@@ -902,7 +902,7 @@ fn a_pulled_state_image_and_its_tail_read_as_the_history() {
         replayed
             .remote()
             .page()
-            .write(&pulled_page(effects))
+            .write(pulled_page(effects))
             .expect("the whole history pulls");
         let path = storage::testkit::Scratch::path(&format!("image-installed-{case}.db"));
         let installed = document_store_as(&path, MergeFieldKind::Text, "installed");
@@ -920,7 +920,7 @@ fn a_pulled_state_image_and_its_tail_read_as_the_history() {
         installed
             .remote()
             .page()
-            .write(&page)
+            .write(page)
             .expect("the image and its tail pull");
         assert_eq!(pulled_body(&installed), pulled_body(&replayed));
         let before = pulled_version(&installed);
@@ -936,7 +936,7 @@ fn a_pulled_state_image_and_its_tail_read_as_the_history() {
         installed
             .remote()
             .page()
-            .write(&restored)
+            .write(restored)
             .expect("a newer image restores a held field");
         assert_eq!(
             pulled_version(&installed) > before,
@@ -964,7 +964,7 @@ fn a_page_member_without_a_mapping_is_adopted_from_its_carried_row() {
     bare.projections.clear();
     bare.merge.clear();
     assert!(
-        store.remote().page().write(&bare).is_err(),
+        store.remote().page().write(bare).is_err(),
         "a member without its row was adopted"
     );
     let mut adopting = pulled_page(Vec::new());
@@ -973,7 +973,7 @@ fn a_page_member_without_a_mapping_is_adopted_from_its_carried_row() {
     store
         .remote()
         .page()
-        .write(&adopting)
+        .write(adopting)
         .expect("the member is adopted from its carried row");
     assert!(
         store

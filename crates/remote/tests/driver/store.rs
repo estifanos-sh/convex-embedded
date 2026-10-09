@@ -55,7 +55,7 @@ fn a_job_the_host_never_ran_fails_instead_of_hanging() {
             result: None,
         };
         assert!(boxed
-            .queue_write(move |store| store.remote().page().write(&page))
+            .queue_write(move |store| store.remote().page().write(page))
             .await
             .is_err());
 

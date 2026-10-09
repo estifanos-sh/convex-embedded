@@ -500,7 +500,7 @@ fn a_reopened_text_hydrates_flat_in_its_writers_as_it_scales() {
                 .store
                 .remote()
                 .page()
-                .write(&pulled(written(shape.count("writers"), groups)))
+                .write(pulled(written(shape.count("writers"), groups)))
                 .expect("pull");
             let fixture = fixture.reopen();
             let row = pulled_id();

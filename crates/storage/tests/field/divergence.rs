@@ -664,7 +664,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
         doc: Vec::new(),
     };
     for store in &stores {
-        store.remote().page().write(&page(&base, &empty)).unwrap();
+        store.remote().page().write(page(&base, &empty)).unwrap();
     }
     let row = row_of(&stores[0])["_id"].as_str().unwrap().to_owned();
     let middle = commits / 2;
@@ -866,7 +866,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     let groups = order.body.len() + order.doc.len();
     let before = HEAP.process().blocks;
     for store in &stores {
-        store.remote().page().write(&page(&HELD, &order)).unwrap();
+        store.remote().page().write(page(&HELD, &order)).unwrap();
     }
     let allocations = HEAP.process().blocks - before;
 
@@ -1027,7 +1027,7 @@ fn import_cost(size: usize) -> (u64, u64, u64) {
         body: Vec::new(),
         doc: Vec::new(),
     };
-    source.remote().page().write(&page(&base, &empty)).unwrap();
+    source.remote().page().write(page(&base, &empty)).unwrap();
     let row = row_of(&source)["_id"].as_str().unwrap().to_owned();
     let list = list(&source, &row);
     let tree = container(&source, &row, "tree");
@@ -1085,9 +1085,9 @@ fn import_cost(size: usize) -> (u64, u64, u64) {
     }
     let measure = |order: Order, name: &str| {
         let target = store(&format!("divergence_import_{name}_{size}.db"));
-        target.remote().page().write(&page(&base, &empty)).unwrap();
+        target.remote().page().write(page(&base, &empty)).unwrap();
         let before = HEAP.process().blocks;
-        target.remote().page().write(&page(&HELD, &order)).unwrap();
+        target.remote().page().write(page(&HELD, &order)).unwrap();
         (HEAP.process().blocks - before) / u64::try_from(size).unwrap()
     };
     let body_cost = measure(

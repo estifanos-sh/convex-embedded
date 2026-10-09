@@ -107,7 +107,7 @@ fn one_moved(shape: &Shape) -> Work {
         .db()
         .remote()
         .page()
-        .write(&storage::RemotePageWrite {
+        .write(storage::RemotePageWrite {
             subscription: keys[0].clone(),
             members: (0..rows)
                 .map(|row| storage::RemoteMember {
@@ -148,7 +148,7 @@ fn one_moved(shape: &Shape) -> Work {
         let RemoteWrite::Held(held) = prepare(&driver, page, Vec::new(), &keys[0]).write else {
             panic!("a pulled page prepares a page write");
         };
-        driver.db().remote().page().write(&held.page).unwrap();
+        driver.db().remote().page().write(held.page).unwrap();
     });
     let moved = format!("plain:srv{}:moved", rows / 2);
     let server_id = format!("srv{}", rows / 2);

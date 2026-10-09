@@ -100,7 +100,7 @@ impl World {
             .unwrap();
         remote
             .held()
-            .write(&page, &receipt, &held_record(&page.subscription))
+            .write(page.clone(), &receipt, &held_record(&page.subscription))
             .unwrap();
         store.close().unwrap();
         drop(store);

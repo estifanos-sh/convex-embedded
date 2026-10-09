@@ -105,7 +105,7 @@ fn reopened(shape: &Shape) -> Work {
     let store = EmbeddedStore::open(&path, "", "").expect("open");
     store.setup(&schema()).expect("setup");
     for first in (0..rows).step_by(PAGE_ROWS) {
-        store.remote().page().write(&page(first)).expect("seed");
+        store.remote().page().write(page(first)).expect("seed");
     }
     let local_id = store
         .id()

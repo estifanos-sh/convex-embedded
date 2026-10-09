@@ -85,7 +85,7 @@ fn fail_second_page(
         .page()
         .receipt()
         .write(
-            first,
+            first.clone(),
             &RemotePageReceipt {
                 page_id: first_id.to_owned(),
             },
@@ -108,7 +108,7 @@ fn fail_second_page(
         .page()
         .receipt()
         .write(
-            &invalid,
+            invalid,
             &RemotePageReceipt {
                 page_id: second_id.to_owned()
             }
@@ -185,7 +185,7 @@ fn resolve_failed_page(
         .page()
         .receipt()
         .write(
-            first,
+            first.clone(),
             &RemotePageReceipt {
                 page_id: second_id.to_owned()
             }
@@ -241,7 +241,7 @@ fn recover_page(path: &std::path::Path) {
         .remote()
         .page()
         .receipt()
-        .write(&recovered, &recovered_receipt)
+        .write(recovered, &recovered_receipt)
         .unwrap();
     drop(reopened);
     let completed = reopen(path);
@@ -297,7 +297,7 @@ fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
         .remote()
         .page()
         .receipt()
-        .write(&page, &first)
+        .write(page.clone(), &first)
         .unwrap();
     assert_eq!(
         store.remote().page().attempt().unresolved().read().unwrap(),
@@ -318,7 +318,7 @@ fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
         .remote()
         .page()
         .receipt()
-        .write(&page, &second)
+        .write(page, &second)
         .unwrap();
     drop(store);
 
@@ -384,7 +384,7 @@ fn page_receipt_is_absent_when_page_effects_roll_back() {
         .remote()
         .page()
         .receipt()
-        .write(&page, &receipt)
+        .write(page, &receipt)
         .is_err());
     drop(store);
 
@@ -446,7 +446,7 @@ fn page_receipt_and_projection_survive_reopen_together() {
         .remote()
         .page()
         .receipt()
-        .write(&page, &receipt)
+        .write(page, &receipt)
         .unwrap();
     drop(store);
 
@@ -488,9 +488,9 @@ fn an_untracked_page_clears_the_previous_receipt() {
         .remote()
         .page()
         .receipt()
-        .write(&page, &receipt)
+        .write(page.clone(), &receipt)
         .unwrap();
-    store.remote().page().write(&page).unwrap();
+    store.remote().page().write(page).unwrap();
     assert_eq!(
         store.remote().page().receipt().read("issues:list").unwrap(),
         None
@@ -596,7 +596,7 @@ fn text_increment(history: &[RemoteMergeEffect]) -> RemoteMergeEffect {
     source
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, history, 1.0))
+        .write(merge_pull(SERVER_ID, history, 1.0))
         .unwrap();
     let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
     let committed = source
@@ -646,7 +646,7 @@ fn text_increment_pair(history: &[RemoteMergeEffect]) -> [RemoteMergeEffect; 2] 
     source
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, history, 1.0))
+        .write(merge_pull(SERVER_ID, history, 1.0))
         .unwrap();
     let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
     let commit = |index: i64, insert: String| {
@@ -704,7 +704,7 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &history, 1.0))
+        .write(merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
 
     let [mut first, mut second] = text_increment_pair(&history);
@@ -714,7 +714,7 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
     let mut page = merge_pull(SERVER_ID, &history, 1.0);
     page.merge[0].effects = vec![first, second];
     page.merge[0].accepted_cursor = Some("cursor:incremental:2".to_owned());
-    store.remote().page().write(&page).unwrap();
+    store.remote().page().write(page).unwrap();
 
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let manifest = store
@@ -744,7 +744,7 @@ fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &history, 1.0))
+        .write(merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
 
     let [mut first, mut second] = text_increment_pair(&history);
@@ -753,7 +753,7 @@ fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
     let mut page = merge_pull(SERVER_ID, &history, 1.0);
     page.merge[0].effects = vec![first, second];
     page.merge[0].accepted_cursor = Some("cursor:commit".to_owned());
-    store.remote().page().write(&page).unwrap();
+    store.remote().page().write(page).unwrap();
 
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let manifest = store
@@ -810,7 +810,7 @@ fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &history, 1.0))
+        .write(merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
 
     let rows = rows(&store);
@@ -840,7 +840,7 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &history, 1.0))
+        .write(merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
 
@@ -865,7 +865,7 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
     );
 
     let repeated = merge_pull(SERVER_ID, &history, 2.0);
-    store.remote().page().write(&repeated).unwrap();
+    store.remote().page().write(repeated).unwrap();
 
     assert!(
         rows(&store).is_empty(),
@@ -929,7 +929,7 @@ fn a_lazy_manifest_refuses_reads_and_writes_until_a_disclosing_page_brings_its_e
         accepted_cursor: None,
         lazy: true,
     }];
-    store.remote().page().write(&lazy).unwrap();
+    store.remote().page().write(lazy.clone()).unwrap();
     let local_id = store
         .id()
         .local()
@@ -980,7 +980,7 @@ fn a_lazy_manifest_refuses_reads_and_writes_until_a_disclosing_page_brings_its_e
         accepted_cursor: Some("cursor:incremental".to_owned()),
         lazy: false,
     }];
-    store.remote().page().write(&disclosed).unwrap();
+    store.remote().page().write(disclosed).unwrap();
     assert_eq!(rows(&store)[0]["body"], "remoteA");
     assert!(
         store
@@ -995,7 +995,7 @@ fn a_lazy_manifest_refuses_reads_and_writes_until_a_disclosing_page_brings_its_e
 
     let mut again = lazy;
     again.received_time = 30;
-    store.remote().page().write(&again).unwrap();
+    store.remote().page().write(again).unwrap();
     assert_eq!(rows(&store)[0]["body"], "remoteA");
 }
 
@@ -1030,7 +1030,7 @@ fn a_pulled_checkpoint_of_frames_is_refused_and_lands_nothing() {
     let refused = store
         .remote()
         .page()
-        .write(&page)
+        .write(page)
         .expect_err("a checkpoint of frames is no state image");
     assert!(refused.to_string().contains("malformed"), "{refused}");
     assert_eq!(rows(&store), Vec::<serde_json::Value>::new());
@@ -1050,7 +1050,7 @@ fn first_remote_merge_cursor_is_written_with_its_manifest() {
     store.setup(&merge_schema()).unwrap();
     let mut pull = merge_pull(SERVER_ID, &history, 1.0);
     pull.merge[0].accepted_cursor = Some("cursor:accepted".into());
-    store.remote().page().write(&pull).unwrap();
+    store.remote().page().write(pull).unwrap();
 
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let manifest = store
@@ -1082,7 +1082,7 @@ fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
         .remote()
         .page()
         .receipt()
-        .write(&first, &RemotePageReceipt { page_id: first_id })
+        .write(first.clone(), &RemotePageReceipt { page_id: first_id })
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let before = store
@@ -1106,7 +1106,7 @@ fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
         .remote()
         .page()
         .receipt()
-        .write(&invalid, &RemotePageReceipt { page_id: second_id })
+        .write(invalid, &RemotePageReceipt { page_id: second_id })
         .is_err());
     drop(store);
 
@@ -1137,7 +1137,7 @@ fn clear_removes_durable_subscription_memberships() {
     store
         .remote()
         .page()
-        .write(&snapshot(
+        .write(snapshot(
             "issues:list:{}",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "kept", 1.0, 1)],
@@ -1200,7 +1200,7 @@ fn a_pulled_field_adopts_the_disclosed_canonical_lineage_across_reopen() {
         store
             .remote()
             .page()
-            .write(&merge_pull(SERVER_ID, &history, 1.0))
+            .write(merge_pull(SERVER_ID, &history, 1.0))
             .unwrap();
         let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
         assert_eq!(authored_lineage(&store, &local_id).unwrap(), [0x1c; 32]);
@@ -1255,7 +1255,7 @@ fn a_non_creator_writes_a_history_less_field_first_under_its_disclosed_canonical
         accepted_cursor: None,
         lazy: false,
     }];
-    store.remote().page().write(&page).unwrap();
+    store.remote().page().write(page).unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     assert_eq!(authored_lineage(&store, &local_id).unwrap(), [0x2d; 32]);
 }
@@ -1278,7 +1278,7 @@ fn a_reconciled_row_keeps_the_lineage_its_field_adopted() {
     store
         .remote()
         .page()
-        .write(&merge_pull(SERVER_ID, &history, 1.0))
+        .write(merge_pull(SERVER_ID, &history, 1.0))
         .unwrap();
     let generated = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let proposed = "issues|000000000000400080000000000000ff";
@@ -1288,7 +1288,7 @@ fn a_reconciled_row_keeps_the_lineage_its_field_adopted() {
     store
         .remote()
         .page()
-        .write(&snapshot(
+        .write(snapshot(
             "issues:merge:{}",
             vec![member(SERVER_ID)],
             vec![reconciled],
@@ -1322,14 +1322,14 @@ fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
     store
         .remote()
         .page()
-        .write(&snapshot(
+        .write(snapshot(
             subscription,
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "first", 1.0, 1)],
             1,
         ))
         .unwrap();
-    let refused = store.remote().page().write(&snapshot(
+    let refused = store.remote().page().write(snapshot(
         subscription,
         vec![member(SERVER_ID), member(OTHER)],
         Vec::new(),
@@ -1344,7 +1344,7 @@ fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
     store
         .remote()
         .page()
-        .write(&snapshot(
+        .write(snapshot(
             subscription,
             vec![member(SERVER_ID), member(OTHER)],
             vec![projection(OTHER, "second", 1.0, 3)],
@@ -1355,7 +1355,7 @@ fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
     store
         .remote()
         .page()
-        .write(&snapshot(subscription, vec![member(OTHER)], Vec::new(), 4))
+        .write(snapshot(subscription, vec![member(OTHER)], Vec::new(), 4))
         .unwrap();
     assert_eq!(listed(&store), vec![OTHER.to_owned()]);
     drop(store);
@@ -1423,7 +1423,7 @@ fn a_leaving_row_is_kept_exactly_while_another_retained_result_discloses_it() {
     )
     .unwrap();
     store.setup(&schema()).unwrap();
-    let write = |page: &RemotePageWrite| store.remote().page().write(page).unwrap();
+    let write = |page: &RemotePageWrite| store.remote().page().write(page.clone()).unwrap();
 
     write(&owning("issues:list", &[A, B], None, 1));
     assert!(store
@@ -1463,7 +1463,7 @@ fn a_member_that_leaves_every_page_leaves_its_projection() {
     store
         .remote()
         .page()
-        .write(&snapshot(
+        .write(snapshot(
             "issues:exit",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "held", 1.0, 1)],
@@ -1479,7 +1479,7 @@ fn a_member_that_leaves_every_page_leaves_its_projection() {
     store
         .remote()
         .page()
-        .write(&snapshot("issues:exit", Vec::new(), Vec::new(), 2))
+        .write(snapshot("issues:exit", Vec::new(), Vec::new(), 2))
         .unwrap();
     assert_eq!(rows(&store), Vec::<serde_json::Value>::new());
     assert_eq!(
@@ -1581,7 +1581,7 @@ fn a_page_read_before_the_replicas_settled_delete_is_stale_and_the_next_one_land
         // next attempt can be staged.
         let write = |pull: &RemotePageWrite, page_id: &str| {
             if !receipted {
-                return store.remote().page().write(pull);
+                return store.remote().page().write(pull.clone());
             }
             store
                 .remote()
@@ -1590,7 +1590,7 @@ fn a_page_read_before_the_replicas_settled_delete_is_stale_and_the_next_one_land
                 .write(subscription, page_id)
                 .unwrap();
             store.remote().page().receipt().write(
-                pull,
+                pull.clone(),
                 &RemotePageReceipt {
                     page_id: page_id.to_owned(),
                 },
@@ -1723,7 +1723,7 @@ fn a_settled_row_no_held_query_lists_leaves_once_every_page_answered_after_it() 
         store
             .remote()
             .page()
-            .write(&snapshot(
+            .write(snapshot(
                 "issues:list:{}",
                 ids.iter().map(|id| member(id)).collect(),
                 ids.iter()

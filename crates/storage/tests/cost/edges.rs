@@ -87,7 +87,7 @@ fn exits(shape: &Shape) -> Work {
     store
         .remote()
         .page()
-        .write(&page(members, (0..members).map(projection).collect()))
+        .write(page(members, (0..members).map(projection).collect()))
         .expect("first page");
     for at in 0..results {
         store
@@ -99,18 +99,14 @@ fn exits(shape: &Shape) -> Work {
     let exited = store
         .remote()
         .page()
-        .write(&page(MEMBERS, Vec::new()))
+        .write(page(MEMBERS, Vec::new()))
         .expect("an exit");
     let released = store.work() - before;
     assert_eq!(exited.projection_deleted, left);
     let mut kept = page(MEMBERS, Vec::new());
     kept.members.remove(0);
     let before = store.work();
-    let exited = store
-        .remote()
-        .page()
-        .write(&kept)
-        .expect("a disclosed exit");
+    let exited = store.remote().page().write(kept).expect("a disclosed exit");
     let disclosed = store.work() - before;
     assert_eq!(exited.projection_deleted, 0);
     Work::new()

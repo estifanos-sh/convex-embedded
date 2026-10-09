@@ -125,7 +125,7 @@ fn batched_page_sidecars_match_every_per_row_read() {
     store
         .remote()
         .page()
-        .write(&RemotePageWrite {
+        .write(RemotePageWrite {
             subscription: "notes:list".into(),
             members: vec![
                 RemoteMember {

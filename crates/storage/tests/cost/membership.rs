@@ -59,7 +59,11 @@ fn open(name: &str) -> EmbeddedStore {
 
 fn write(store: &EmbeddedStore, page: &RemotePageWrite) -> u64 {
     let before = store.work();
-    store.remote().page().write(page).expect("page write");
+    store
+        .remote()
+        .page()
+        .write(page.clone())
+        .expect("page write");
     store.work() - before
 }
 

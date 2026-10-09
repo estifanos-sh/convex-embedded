@@ -255,7 +255,7 @@ fn a_reopened_driver_accepts_the_exact_committed_page_receipt() {
         .remote()
         .page()
         .receipt()
-        .write(&page, &receipt)
+        .write(page, &receipt)
         .unwrap();
     drop(store);
 

@@ -61,7 +61,7 @@ fn a_tick_maps_a_revision_produced_by_real_rejection_settlement() {
     let server_id = "j575pnjjhzf95ze91djp5v26b188xreb";
 
     store
-        .remote().page().write(&pull(
+        .remote().page().write(pull(
             vec![AuthoritativeRow {
                 current_node_id: Some("node:server-current".into()),
                 current_root_id: Some("root:server-current".into()),

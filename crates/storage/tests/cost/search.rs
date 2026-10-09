@@ -706,14 +706,14 @@ fn a_pulled_group_of_a_searched_text_is_indexed_at_its_own_cost_as_it_scales() {
             store
                 .remote()
                 .page()
-                .write(&pulled(effects))
+                .write(pulled(effects))
                 .expect("history");
             let before = storage::testkit::TEXT_INDEX_WORK.with(std::cell::Cell::get);
             let last = text.append(0, &format!(" {}", MATCHED[word]));
             store
                 .remote()
                 .page()
-                .write(&pulled(vec![last]))
+                .write(pulled(vec![last]))
                 .expect("a group");
             let indexed = storage::testkit::TEXT_INDEX_WORK.with(std::cell::Cell::get) - before;
             assert!(indexed > 0, "the group moves the index");

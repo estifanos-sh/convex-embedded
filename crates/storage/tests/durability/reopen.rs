@@ -97,7 +97,7 @@ fn inert_anchor_and_cycle_state_survive_a_reopen_for_every_kind() {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let store = open_merge(&dir);
-        store.remote().page().write(&pull(&frames)).unwrap();
+        store.remote().page().write(pull(&frames)).unwrap();
         let before = state(&store);
         if tc.draw(gs::booleans()) {
             store.close().unwrap();

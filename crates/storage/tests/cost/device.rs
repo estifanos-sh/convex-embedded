@@ -114,7 +114,7 @@ fn a_text_reads_and_takes_an_edit_flat_in_its_writers_as_it_scales() {
                 .store
                 .remote()
                 .page()
-                .write(&pulled(written(shape.count("writers"), groups)))
+                .write(pulled(written(shape.count("writers"), groups)))
                 .expect("pull");
             let row = pulled_id();
             let at = FieldAt::new("notes", &row, "t0");
@@ -141,7 +141,7 @@ fn a_text_takes_an_edit_allocating_flat_in_its_writers_as_it_scales() {
                 .store
                 .remote()
                 .page()
-                .write(&pulled(written(shape.count("writers"), groups)))
+                .write(pulled(written(shape.count("writers"), groups)))
                 .expect("pull");
             let row = pulled_id();
             let at = FieldAt::new("notes", &row, "t0");

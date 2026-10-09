@@ -113,7 +113,7 @@ fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
     store
         .remote()
         .page()
-        .write(&pull(vec![pull_projection(SERVER_ID, "open", 41.0)], 5))
+        .write(pull(vec![pull_projection(SERVER_ID, "open", 41.0)], 5))
         .unwrap();
 
     let page = store
@@ -162,12 +162,12 @@ fn a_higher_seq_pull_change_wins_over_a_lower_one() {
     store
         .remote()
         .page()
-        .write(&pull(vec![pull_projection(SERVER_ID, "old", 10.0)], 5))
+        .write(pull(vec![pull_projection(SERVER_ID, "old", 10.0)], 5))
         .unwrap();
     store
         .remote()
         .page()
-        .write(&pull(vec![pull_projection(SERVER_ID, "new", 20.0)], 6))
+        .write(pull(vec![pull_projection(SERVER_ID, "new", 20.0)], 6))
         .unwrap();
 
     let page = store
@@ -199,10 +199,10 @@ fn a_complete_membership_exit_removes_the_row() {
     store
         .remote()
         .page()
-        .write(&pull(vec![pull_projection(SERVER_ID, "open", 10.0)], 5))
+        .write(pull(vec![pull_projection(SERVER_ID, "open", 10.0)], 5))
         .unwrap();
 
-    store.remote().page().write(&pull(Vec::new(), 6)).unwrap();
+    store.remote().page().write(pull(Vec::new(), 6)).unwrap();
 
     let page = store
         .doc()

@@ -237,12 +237,7 @@ fn a_pull_refuses_a_group_this_store_bound_to_another_field() {
     let store = store("reference_pull_own.db");
     let update = group(commit(&store, "list-1", &published("text"), "own").unwrap());
     assert!(
-        foreign(
-            &store
-                .remote()
-                .page()
-                .write(&pulled("list-2", &update, "c1"))
-        ),
+        foreign(&store.remote().page().write(pulled("list-2", &update, "c1"))),
         "a pull imported this store's list-1 group into list-2",
     );
 
@@ -252,14 +247,14 @@ fn a_pull_refuses_a_group_this_store_bound_to_another_field() {
     other
         .remote()
         .page()
-        .write(&pulled("list-1", &received, "c1"))
+        .write(pulled("list-1", &received, "c1"))
         .unwrap();
     assert!(
         foreign(
             &other
                 .remote()
                 .page()
-                .write(&pulled("list-2", &received, "c2"))
+                .write(pulled("list-2", &received, "c2"))
         ),
         "a pull imported a group received for list-1 into list-2",
     );
@@ -277,14 +272,14 @@ fn a_group_delivered_to_another_field_before_its_own_is_refused() {
             &pulled_first
                 .remote()
                 .page()
-                .write(&pulled("list-2", &update, "c1"))
+                .write(pulled("list-2", &update, "c1"))
         ),
         "a group for list-1 pulled first into list-2 was admitted",
     );
     pulled_first
         .remote()
         .page()
-        .write(&pulled("list-1", &update, "c2"))
+        .write(pulled("list-1", &update, "c2"))
         .unwrap();
 }
 
@@ -420,7 +415,7 @@ fn reclaimed(shape: &::testkit::Shape, every: usize, limit: usize) -> ::testkit:
         store
             .remote()
             .page()
-            .write(&pulled(&id, &update, &format!("c{index}")))
+            .write(pulled(&id, &update, &format!("c{index}")))
             .unwrap();
     }
     let held = row_ids(&store);
@@ -483,7 +478,7 @@ fn a_deleted_rows_field_is_reclaimed_in_bounded_resumable_slices() {
         store
             .remote()
             .page()
-            .write(&pulled(id, &update, &format!("c{index}")))
+            .write(pulled(id, &update, &format!("c{index}")))
             .unwrap();
         let held = row_ids(&store);
         ids.push(held.into_iter().find(|held| !ids.contains(held)).unwrap());
@@ -658,7 +653,7 @@ fn an_unpublished_container_or_a_wrong_kind_reference_is_refused_when_pulled() {
         match store
             .remote()
             .page()
-            .write(&pulled("list-1", &frame, "forged"))
+            .write(pulled("list-1", &frame, "forged"))
         {
             Err(StorageError::Inadmissible(refusal)) => {
                 assert_eq!(refusal.code(), expected, "{forgery:?} {kind:?}");
@@ -939,7 +934,7 @@ fn a_refused_cell_and_set_group_lands_nothing() {
             store
                 .remote()
                 .page()
-                .write(&pulled("list-1", update, name))
+                .write(pulled("list-1", update, name))
                 .map(drop)
         };
         deliver(&held[0], "c0").unwrap();
@@ -1060,7 +1055,7 @@ impl Partitions {
             self.store
                 .remote()
                 .page()
-                .write(&page)
+                .write(page)
                 .unwrap_or_else(|error| self.failed("pulling", row, &error));
             self.held[self.identity][row] = at + 1;
         }

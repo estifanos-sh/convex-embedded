@@ -304,7 +304,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
         store
             .remote()
             .page()
-            .write(&RemotePageWrite {
+            .write(RemotePageWrite {
                 subscription: "issues:result-only".to_owned(),
                 members: (0..rows)
                     .map(|index| RemoteMember {
@@ -326,7 +326,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
         store
             .remote()
             .page()
-            .write(&RemotePageWrite {
+            .write(RemotePageWrite {
                 subscription: "issues:result-only".to_owned(),
                 members: vec![],
                 projections: vec![],
@@ -346,7 +346,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
             store
                 .remote()
                 .page()
-                .write(&RemotePageWrite {
+                .write(RemotePageWrite {
                     subscription: "issues:result-only".to_owned(),
                     members: vec![],
                     projections: vec![],

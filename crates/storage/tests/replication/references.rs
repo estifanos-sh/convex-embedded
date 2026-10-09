@@ -327,7 +327,7 @@ impl Delivered {
             store
                 .remote()
                 .page()
-                .write(&RemotePageWrite {
+                .write(RemotePageWrite {
                     subscription: format!("page{page}"),
                     members,
                     projections,

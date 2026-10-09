@@ -152,7 +152,7 @@ fn exchanged(shape: &Shape, runs: &[(u8, String)]) -> Work {
         .expect("body");
     let target = open("history-target");
     let effects = support::logged(&body.bytes, [0x1c; 32]);
-    let (import, written) = spent(&target, || target.remote().page().write(&page(effects)));
+    let (import, written) = spent(&target, || target.remote().page().write(page(effects)));
     written.expect("history page");
     Work::new()
         .with("export work", export.0)

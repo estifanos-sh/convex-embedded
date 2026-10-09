@@ -584,7 +584,7 @@ fn disclose_others(store: &EmbeddedStore, hosted_row: &str, count: usize) {
         store
             .remote()
             .page()
-            .write(&answered("__e_revisions", &server_id, &revision, at))
+            .write(answered("__e_revisions", &server_id, &revision, at))
             .unwrap();
     }
 }
@@ -627,7 +627,7 @@ fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
             store
                 .remote()
                 .page()
-                .write(&answered("issues", hosted_row, &issue, 2))
+                .write(answered("issues", hosted_row, &issue, 2))
                 .unwrap();
         }
         for (at, status) in (10..).zip(&statuses) {
@@ -648,7 +648,7 @@ fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
             store
                 .remote()
                 .page()
-                .write(&answered(
+                .write(answered(
                     "__e_revisions",
                     "k57hostedrevision000000000000000",
                     &revision,
@@ -661,7 +661,7 @@ fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
             store
                 .remote()
                 .page()
-                .write(&answered("issues", hosted_row, &issue, 20))
+                .write(answered("issues", hosted_row, &issue, 20))
                 .unwrap();
         }
         let local_row = held_id(&store, "hosted");
@@ -699,7 +699,7 @@ fn disclosed(store: &EmbeddedStore, rev_id: &str, title: &str, status: &str, at:
     store
         .remote()
         .page()
-        .write(&answered(
+        .write(answered(
             "__e_revisions",
             "k57restoredrevision0000000000000",
             &revision,
@@ -1090,7 +1090,7 @@ fn a_queued_write_stands_over_a_page_until_its_settlement_replaces_it() {
             let mut page = answered("issues", SERVER, &theirs, 5);
             page.projections[0].plain_hash = "plain:theirs".into();
             page.projections[0].projection_hash = "projection:theirs".into();
-            store.remote().page().write(&page).unwrap();
+            store.remote().page().write(page).unwrap();
             assert_eq!(
                 title(&store),
                 "mine",

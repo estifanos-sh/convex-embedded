@@ -124,7 +124,7 @@ fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_wire() 
         store
             .remote()
             .page()
-            .write(&documents_page_write("srv1"))
+            .write(documents_page_write("srv1"))
             .unwrap();
         let local_id = storage::testkit::parse_docs(
             &store
@@ -213,7 +213,7 @@ fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
         store
             .remote()
             .page()
-            .write(&documents_page_write("srv1"))
+            .write(documents_page_write("srv1"))
             .unwrap();
         let local_id = storage::testkit::parse_docs(
             &store
@@ -372,7 +372,7 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
         store
             .remote()
             .page()
-            .write(&documents_page_write("srv1"))
+            .write(documents_page_write("srv1"))
             .unwrap();
         let page = store
             .doc()
@@ -567,7 +567,7 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
         store
             .remote()
             .page()
-            .write(&documents_page_write("srv1"))
+            .write(documents_page_write("srv1"))
             .unwrap();
         let local_id = storage::testkit::parse_docs(
             &store
@@ -587,7 +587,7 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
         store
             .remote()
             .page()
-            .write(&documents_merge_effect_pull(
+            .write(documents_merge_effect_pull(
                 "srv1",
                 vec![remote_effect(
                     "remote:initial",
@@ -629,7 +629,7 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
         store
             .remote()
             .page()
-            .write(&documents_merge_effect_pull(
+            .write(documents_merge_effect_pull(
                 "srv1",
                 vec![remote_effect("edit:effect", "cursor-2", &pending.payload)],
             ))

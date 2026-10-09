@@ -208,7 +208,7 @@ impl Exchange {
     /// Pulls what the source holds that the target lacks.
     fn pull(&mut self) {
         let page = self.page();
-        self.target.remote().page().write(&page).expect("pull");
+        self.target.remote().page().write(page).expect("pull");
     }
 
     /// What pulling the source's newest groups spends on the target.
@@ -216,7 +216,7 @@ impl Exchange {
         let page = self.page();
         assert!(!page.merge.is_empty(), "a group to pull");
         let before = self.target.work();
-        let (usage, written) = HEAP.measure(|| self.target.remote().page().write(&page));
+        let (usage, written) = HEAP.measure(|| self.target.remote().page().write(page));
         written.expect("pull");
         Work::new()
             .with("keys", self.target.work() - before)

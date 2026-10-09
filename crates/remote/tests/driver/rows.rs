@@ -336,7 +336,7 @@ fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
             .unwrap();
         remote
             .held()
-            .write(&page, &receipt, &held_record(&id, &entry))
+            .write(page, &receipt, &held_record(&id, &entry))
             .unwrap();
         scope.push(entry);
     }

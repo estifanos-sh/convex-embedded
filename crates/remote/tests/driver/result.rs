@@ -16,7 +16,7 @@ fn a_page_result_writes_a_retained_entry_inside_the_page_transaction() {
             .result
             .clone()
             .expect("the page carries a result entry");
-        driver.db().remote().page().write(&pull).unwrap();
+        driver.db().remote().page().write(pull).unwrap();
 
         let stored = driver.db().result().read(&entry.key).unwrap().unwrap();
         // The page transaction owns the entry's edges, so the stored blob carries the page
@@ -61,13 +61,13 @@ fn re_delivering_the_same_skeleton_hash_is_a_zero_write_skip() {
         );
         let pull = assemble_result_pull(&mut driver, value);
         let entry = *pull.result.clone().unwrap();
-        driver.db().remote().page().write(&pull).unwrap();
+        driver.db().remote().page().write(pull.clone()).unwrap();
 
         let mut replay = pull;
         let mut later = entry.clone();
         later.clock = 999.0;
         replay.result = Some(Box::new(later));
-        driver.db().remote().page().write(&replay).unwrap();
+        driver.db().remote().page().write(replay).unwrap();
 
         let stored = driver.db().result().read(&entry.key).unwrap().unwrap();
         assert_eq!(
@@ -90,7 +90,7 @@ fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
             ),
         );
         let first_entry = *first.result.clone().unwrap();
-        driver.db().remote().page().write(&first).unwrap();
+        driver.db().remote().page().write(first).unwrap();
 
         let second = assemble_result_pull(
             &mut driver,
@@ -112,7 +112,7 @@ fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
             first_entry.skeleton_hash, second_entry.skeleton_hash,
             "a paths-only change moves the skeleton hash",
         );
-        driver.db().remote().page().write(&second).unwrap();
+        driver.db().remote().page().write(second).unwrap();
 
         let stored = driver
             .db()
@@ -156,7 +156,7 @@ fn a_plain_only_pull_writes_no_results_row() {
             .unwrap()
             .result_cache_key
             .clone();
-        driver.db().remote().page().write(&pull).unwrap();
+        driver.db().remote().page().write(pull).unwrap();
         assert_eq!(driver.db().result().read(&key).unwrap(), None);
     });
 }
@@ -186,7 +186,7 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
         "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
     })).unwrap();
         let initial_pull = assemble_result_pull(&mut driver, initial_result);
-        driver.db().remote().page().write(&initial_pull).unwrap();
+        driver.db().remote().page().write(initial_pull).unwrap();
         let local_id = driver
             .db()
             .id()
@@ -207,7 +207,7 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
             pull2.members.is_empty(),
             "the re-pull discloses the row only through the result channel",
         );
-        driver.db().remote().page().write(&pull2).unwrap();
+        driver.db().remote().page().write(pull2).unwrap();
 
         let page = driver
             .db()
@@ -261,7 +261,7 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
             "an emptied store must re-accept a delivered change its memory still calls accepted",
         );
 
-        driver.db().remote().page().write(&pull).unwrap();
+        driver.db().remote().page().write(pull).unwrap();
         let local_id = driver
             .db()
             .id()
@@ -285,7 +285,7 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
                 .db()
                 .remote()
                 .page()
-                .write(&steady)
+                .write(steady)
                 .unwrap()
                 .projection
                 .committed
@@ -300,7 +300,7 @@ fn a_page_that_cannot_resolve_its_own_disclosure_fails_at_the_write_site() {
     crate::task::block_on(async move {
         let (mut driver, _key) = undisclosed_member_driver("remote-page-commit-invariant.db");
         let pull = assemble_result_pull(&mut driver, undisclosed_member_page());
-        let error = driver.db().remote().page().write(&pull).unwrap_err();
+        let error = driver.db().remote().page().write(pull).unwrap_err();
         assert!(
             matches!(error, storage::StorageError::Desync { .. }),
             "an unresolvable disclosure is its own failure, not a generic storage fault: {error}",
@@ -480,7 +480,7 @@ fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skeleton()
             1,
             "first pull discloses the member row"
         );
-        driver.db().remote().page().write(&pull).unwrap();
+        driver.db().remote().page().write(pull).unwrap();
         assert!(
             driver
                 .db()
@@ -520,7 +520,7 @@ fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_ac
         "a member edge keeps its projection even when the change repeats the accepted plain hash",
     );
 
-        store.remote().page().write(&pull).unwrap();
+        store.remote().page().write(pull).unwrap();
         assert!(
             store
                 .id()
@@ -536,7 +536,7 @@ fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_ac
             store
                 .remote()
                 .page()
-                .write(&steady)
+                .write(steady)
                 .unwrap()
                 .projection
                 .committed
@@ -649,10 +649,11 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
 
         let mut later = write.clone();
         later.projections = settled;
-        store.remote().page().write(&later).unwrap();
+        let received_time = later.received_time;
+        store.remote().page().write(later).unwrap();
         let mut earlier = write.clone();
-        earlier.received_time = later.received_time + 1;
-        store.remote().page().write(&earlier).unwrap();
+        earlier.received_time = received_time + 1;
+        store.remote().page().write(earlier).unwrap();
         let rows = storage::testkit::parse_docs(
             &store
                 .doc()
@@ -679,13 +680,13 @@ fn a_row_released_between_a_page_s_prepare_and_its_commit_still_lands() {
     crate::task::block_on(async move {
         let (mut driver, key) = undisclosed_member_driver("remote-page-held-race.db");
         let first = assemble_result_pull(&mut driver, point_get_page("srv1", true));
-        driver.db().remote().page().write(&first).unwrap();
+        driver.db().remote().page().write(first).unwrap();
         let page = remote::pull::PullPage::decode(point_get_page("srv1", true)).unwrap();
         let RemoteWrite::Held(held) = prepare(&driver, page, Vec::new(), "page:other").write else {
             panic!("a pulled page prepares a page write");
         };
         driver.db().remote().subscription().delete(&key, 2).unwrap();
-        driver.db().remote().page().write(&held.page).unwrap();
+        driver.db().remote().page().write(held.page).unwrap();
         let local_id = driver
             .db()
             .id()

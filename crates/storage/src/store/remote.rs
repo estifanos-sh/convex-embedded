@@ -11,7 +11,7 @@ use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
 use crate::push::{Image, Push};
-use crate::types::{FieldKey, QueuedPush, RowKey};
+use crate::types::{FieldKey, QueuedPush, RemoteBlob, RowKey};
 use std::sync::Arc;
 use value::Value;
 
@@ -1718,9 +1718,13 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// Writes `pull`, whose blobs and result entry its owner hands over apart, so their bytes move
+    /// into the store instead of being copied.
     pub(super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
+        blobs: Vec<RemoteBlob>,
+        result: Option<Box<ResultEntry>>,
     ) -> Result<RemotePageWriteResult, StorageError> {
         // Whether the store already holds a carried row is judged here, in the page's own
         // transaction: a write that committed after the page was prepared may have released it.
@@ -1760,21 +1764,11 @@ impl Txn<'_> {
         }
         let mut projection = self.remote_doc_page_write(&fresh)?;
 
-        let owning = pull
-            .result
-            .as_deref()
+        let owning = result
             .map(|entry| {
-                Ok::<_, StorageError>(ResultEntry {
-                    key: entry.key.clone(),
-                    function: entry.function.clone(),
-                    args: entry.args.clone(),
-                    schema_hash: entry.schema_hash.clone(),
-                    module_hash: entry.module_hash.clone(),
-                    skeleton: entry.skeleton.clone(),
-                    paths: result_paths_encode(&entry.paths, &pull.members)?,
-                    skeleton_hash: entry.skeleton_hash.clone(),
-                    clock: entry.clock,
-                })
+                let mut entry = *entry;
+                entry.paths = result_paths_encode(&entry.paths, &pull.members)?;
+                Ok::<_, StorageError>(entry)
             })
             .transpose()?;
         let retained = result_disclosed_rows(owning.as_ref())?;
@@ -1810,9 +1804,13 @@ impl Txn<'_> {
         }
         let merge = self.remote_pull_merge(&pull.merge, pull.received_time)?;
 
-        for blob in &pull.blobs {
+        if !blobs.is_empty() {
+            let identity = self.identity_key.read();
+            let mut blobs = blobs.into_iter();
             self.driver.keys(&mut |keys| {
-                keys.blob_write(&self.identity_key.read(), &blob.key, blob.bytes.clone());
+                for blob in blobs.by_ref() {
+                    keys.blob_write(&identity, &blob.key, blob.bytes);
+                }
                 Ok(())
             })?;
         }

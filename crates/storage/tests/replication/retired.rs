@@ -97,7 +97,7 @@ fn a_held_page_keeps_its_record_and_epoch_until_its_subscription_is_deleted() {
         .remote()
         .held()
         .write(
-            &page,
+            page,
             &RemotePageReceipt {
                 page_id: RECEIPT.into(),
             },

@@ -106,7 +106,7 @@ impl HeldPage<'_> {
     /// by, in one transaction; deleting its subscription forgets both.
     pub fn write(
         &self,
-        pull: &RemotePageWrite,
+        pull: RemotePageWrite,
         receipt: &RemotePageReceipt,
         page: &RemoteHeldPage,
     ) -> Result<RemotePageWriteResult, StorageError> {
@@ -331,13 +331,13 @@ impl ProjectionHead<'_> {
 }
 
 impl RemotePage<'_> {
-    pub fn write(&self, pull: &RemotePageWrite) -> Result<RemotePageWriteResult, StorageError> {
+    pub fn write(&self, pull: RemotePageWrite) -> Result<RemotePageWriteResult, StorageError> {
         self.apply(pull, None, None)
     }
 
     fn apply(
         &self,
-        pull: &RemotePageWrite,
+        mut pull: RemotePageWrite,
         receipt: Option<&RemotePageReceipt>,
         held: Option<&RemoteHeldPage>,
     ) -> Result<RemotePageWriteResult, StorageError> {
@@ -350,7 +350,9 @@ impl RemotePage<'_> {
             if let Some(receipt) = receipt {
                 receipt.decode()?;
             }
-            txn.validate_remote_pull(pull)?;
+            txn.validate_remote_pull(&pull)?;
+            let blobs = std::mem::take(&mut pull.blobs);
+            let entry = pull.result.take();
             let result = txn.atomic(|| {
                 if let Some(receipt) = receipt {
                     let attempt = txn.page_attempt_read(&pull.subscription)?.ok_or_else(|| {
@@ -374,7 +376,7 @@ impl RemotePage<'_> {
                         ));
                     }
                 }
-                let result = txn.remote_page_write(pull)?;
+                let result = txn.remote_page_write(&pull, blobs, entry)?;
                 if result.stale {
                     if receipt.is_some() {
                         let identity = txn.identity_key.read();
@@ -424,7 +426,7 @@ impl PageReceipt<'_> {
 
     pub fn write(
         &self,
-        pull: &RemotePageWrite,
+        pull: RemotePageWrite,
         receipt: &RemotePageReceipt,
     ) -> Result<RemotePageWriteResult, StorageError> {
         RemotePage { store: self.store }.apply(pull, Some(receipt), None)

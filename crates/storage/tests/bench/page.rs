@@ -58,7 +58,7 @@ fn write_pages(store: &EmbeddedStore, clock: f64, label: &str) -> u64 {
         store
             .remote()
             .page()
-            .write(&page(index, clock))
+            .write(page(index, clock))
             .expect("page write");
         page_steps.push(store.work() - before);
     }
@@ -132,10 +132,10 @@ fn page_attempt_staging_cost_at_one_and_four_page_units() {
                         .remote()
                         .page()
                         .receipt()
-                        .write(&pull, &receipt)
+                        .write(pull, &receipt)
                         .expect("apply");
                 } else {
-                    store.remote().page().write(&pull).expect("apply");
+                    store.remote().page().write(pull).expect("apply");
                 }
             }
             println!(
@@ -277,10 +277,10 @@ fn a_page_write_leaves_the_same_rows() {
         .collect();
     pages[1].projections[3].local_document_id = Some(format!("issues|{}", "b".repeat(32)));
     for page in &pages {
-        store.remote().page().write(page).expect("cold");
+        store.remote().page().write(page.clone()).expect("cold");
     }
     for page in &pages {
-        store.remote().page().write(page).expect("warm");
+        store.remote().page().write(page.clone()).expect("warm");
     }
     for (index, page) in pages.iter_mut().enumerate() {
         for (row, record) in page.projections.iter_mut().enumerate() {
@@ -290,7 +290,7 @@ fn a_page_write_leaves_the_same_rows() {
     pages[2].projections.remove(5);
     pages[2].members.remove(5);
     for page in &pages {
-        store.remote().page().write(page).expect("changed");
+        store.remote().page().write(page.clone()).expect("changed");
     }
     store.maintenance().drain().expect("drain");
     drop(store);

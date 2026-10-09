@@ -70,7 +70,7 @@ fn write(store: &EmbeddedStore, subscription: &str, projections: Vec<Authoritati
     store
         .remote()
         .page()
-        .write(&RemotePageWrite {
+        .write(RemotePageWrite {
             subscription: subscription.into(),
             members,
             projections,

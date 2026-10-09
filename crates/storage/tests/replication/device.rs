@@ -76,7 +76,7 @@ fn placement_is_enforced_at_the_transaction_boundary() {
     assert!(store
         .remote()
         .page()
-        .write(&RemotePageWrite {
+        .write(RemotePageWrite {
             subscription: "preferences:list".into(),
             members: vec![RemoteMember {
                 table: "preferences".into(),

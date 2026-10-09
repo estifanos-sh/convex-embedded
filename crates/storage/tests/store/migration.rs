@@ -75,7 +75,7 @@ fn write_remote_view(store: &EmbeddedStore, local_id: &str, server_id: &str, res
     store
         .remote()
         .page()
-        .write(&storage::RemotePageWrite {
+        .write(storage::RemotePageWrite {
             subscription: "issues:list:{}".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "issues".to_owned(),
@@ -205,7 +205,7 @@ fn deleting_remote_subscription_deletes_its_carried_membership_and_projection() 
     store
         .remote()
         .page()
-        .write(&storage::RemotePageWrite {
+        .write(storage::RemotePageWrite {
             subscription: "issues:deleted".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "issues".to_owned(),
@@ -251,7 +251,7 @@ fn a_carried_membership_cannot_publish_without_its_projection_and_source_stays_a
     store
         .remote()
         .page()
-        .write(&storage::RemotePageWrite {
+        .write(storage::RemotePageWrite {
             subscription: "issues:guard".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "issues".to_owned(),
@@ -329,7 +329,7 @@ fn result_paths_are_cache_only_and_do_not_claim_projection_dependencies() {
     store
         .remote()
         .page()
-        .write(&storage::RemotePageWrite {
+        .write(storage::RemotePageWrite {
             subscription: "issues:cursorless-result".to_owned(),
             members: vec![],
             projections: vec![],

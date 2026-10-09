@@ -10,7 +10,7 @@ fn a_field_is_fetched_from_the_cursor_this_replica_accepted_through() {
     store
         .remote()
         .page()
-        .write(&documents_page_write("srv1"))
+        .write(documents_page_write("srv1"))
         .unwrap();
     let local_id = storage::testkit::parse_docs(
         &store
@@ -79,7 +79,7 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
     store
         .remote()
         .page()
-        .write(&documents_page_write("srv1"))
+        .write(documents_page_write("srv1"))
         .unwrap();
     let local_id = storage::testkit::parse_docs(
         &store
@@ -147,7 +147,7 @@ fn a_history_less_manifest_is_taken_inline_and_never_fetched() {
     store
         .remote()
         .page()
-        .write(&documents_page_write("srv1"))
+        .write(documents_page_write("srv1"))
         .unwrap();
     let hosted = pull::PullMerge {
         table: "documents".to_owned(),
@@ -183,7 +183,7 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
     store
         .remote()
         .page()
-        .write(&documents_page_write("srv1"))
+        .write(documents_page_write("srv1"))
         .unwrap();
     let local_id = storage::testkit::parse_docs(
         &store

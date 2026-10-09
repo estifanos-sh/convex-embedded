@@ -271,11 +271,11 @@ impl PullLane {
                     .page()
                     .attempt()
                     .write(&page.subscription, &receipt.page_id)?;
-                store.remote().held().write(&page, &receipt, &record)
+                store.remote().held().write(page, &receipt, &record)
             }),
             RemoteWrite::Result(page) => session
                 .store
-                .queue_write(move |store| store.remote().page().write(&page)),
+                .queue_write(move |store| store.remote().page().write(*page)),
             RemoteWrite::SubscriptionDelete { now_ms } => session.store.queue_write(move |store| {
                 store.remote().subscription().delete(&subscription, now_ms)
             }),

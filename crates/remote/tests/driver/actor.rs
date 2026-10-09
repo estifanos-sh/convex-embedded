@@ -104,7 +104,7 @@ fn gated_page_write(
                 .write(&page.subscription, &receipt.page_id)
                 .unwrap();
             if gated.recv().unwrap() {
-                let applied = store.remote().page().receipt().write(&page, &receipt);
+                let applied = store.remote().page().receipt().write(page, &receipt);
                 written.send(applied).ok();
             }
         })
