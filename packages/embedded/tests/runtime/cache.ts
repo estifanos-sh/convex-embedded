@@ -1156,10 +1156,10 @@ describe("hosted ids in typed v.id arguments", () => {
     });
   });
 
-  test("a local-only runtime still rejects a hosted id at route validation", async () => {
+  test("a local-only runtime still rejects a hosted id at argument validation", async () => {
     const store = new CacheStore(false);
     const r = runner(store);
-    await expect(r.route("cache:point", { id: hostedIdNamed("R") }, "query")).rejects.toThrow(
+    await expect(r.query("cache:point", { id: hostedIdNamed("R") })).rejects.toThrow(
       /must be an id for table/,
     );
   });

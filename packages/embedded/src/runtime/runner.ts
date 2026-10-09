@@ -1,4 +1,3 @@
-import { Value } from "./value";
 import type { UserIdentity } from "convex/server";
 import type {
   MergeFieldPort,
@@ -288,7 +287,6 @@ export class LocalRunner implements Runner {
     kind: "query" | "mutation" | "action",
   ): Promise<RunnerRoute> {
     const { core, store } = this;
-    const detached = Value.object(args);
     if (kind !== "action") {
       const resolved = core.registry.address(ref, core.scope);
       const local = resolved.name.startsWith(LOCAL_FUNCTION_PREFIX);
@@ -313,7 +311,7 @@ export class LocalRunner implements Runner {
           );
         }
         if (declared.placement === "remote") {
-          const hosted = await core.registry.hosted(store, detached);
+          const hosted = await core.registry.hosted(store, args);
           return hosted === undefined
             ? { execution: "blocked" }
             : { execution: "hosted", args: hosted };
@@ -321,17 +319,16 @@ export class LocalRunner implements Runner {
       }
       const fn = await core.registry.resolve(resolved.scope, resolved.name);
       fn.callable(ref, kind, {});
-      await fn.resolve(store, detached, { query: true });
       if (fn.placement === "replicated" || fn.placement === "local") {
         return { execution: "local", placement: fn.placement };
       }
     }
-    const hosted = await core.registry.hosted(store, detached);
+    const hosted = await core.registry.hosted(store, args);
     return hosted === undefined ? { execution: "blocked" } : { execution: "hosted", args: hosted };
   }
 
   async query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    return this.queries.run(ref, Value.object(args), { ...options, argsChecked: true });
+    return this.queries.run(ref, args, { ...options, argsChecked: true });
   }
 
   async mutation(
@@ -339,9 +336,8 @@ export class LocalRunner implements Runner {
     args = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    const detached = Value.object(args);
     const result = await this.core.queue(() =>
-      this.mutations.run(ref, detached, { ...options, argsChecked: true }),
+      this.mutations.run(ref, args, { ...options, argsChecked: true }),
     );
     // A write resolves only once every watch it changed has answered at or after it.
     await this.watches.fresh();
@@ -350,7 +346,7 @@ export class LocalRunner implements Runner {
 
   /** Runs a local action. */
   async action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    return this.act(ref, Value.object(args), this.core.scope, options);
+    return this.act(ref, args, this.core.scope, options);
   }
 
   async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
