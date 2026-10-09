@@ -71,11 +71,10 @@ export class Intervals<T> {
   }
 
   /** Adds to `into` every reader whose range holds `key`, and to `examined` each it looked at. */
-  stab(key: readonly unknown[], into: Set<T>, examined?: T[]): void {
+  stab(key: readonly unknown[], into: Set<T>): void {
     const pending: Node<T>[] = [];
     if (this.#root !== undefined) pending.push(this.#root);
     for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-      examined?.push(node.reader);
       if (!Intervals.after(node.reach, key)) continue;
       if (node.left !== undefined) pending.push(node.left);
       if (Intervals.after(node.lower, key)) continue;

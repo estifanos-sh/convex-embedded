@@ -184,6 +184,7 @@ export class WorkerRunner implements EmbeddedRunner {
    * and no browser can hand a module to another tab. Resolves `undefined` once a compile failed.
    */
   private compiled: Promise<Program | undefined> | undefined;
+  private readonly global: BrowserGlobal = globalThis;
   /**
    * An offline hint is damped: browsers report `offline` while a connection still works, so the
    * hint holds until the device reports online, a probe sees it online, or a release timer ends.
@@ -195,28 +196,11 @@ export class WorkerRunner implements EmbeddedRunner {
   constructor(
     private readonly init: WorkerRunnerInit,
     private readonly auth?: EmbeddedAuthState,
-    private readonly global: BrowserGlobal = globalThis,
-    // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
-    private readonly source: () => EmbeddedWorker = () => {
-      if (typeof Worker === "undefined") {
-        throw new EmbeddedError(
-          "EMBEDDED_RUNTIME",
-          "ConvexEmbeddedClient browser runtime requires Dedicated Worker support. This browser cannot run @estifanos-sh/convex-embedded/browser.",
-        );
-      }
-      return new Worker(new URL("./browser-embedded.mjs", import.meta.url), {
-        name: "convex-embedded",
-        type: "module",
-      });
-    },
-    // A page that holds storage compiles the artifact off its worker's thread and hands the
-    // module over; `null` leaves the worker to compile it.
-    private readonly compile: (() => Promise<Program>) | null = () => Program.open(),
   ) {
     // The worker starts with the client, so an open finds its script loaded; it touches no origin
     // storage. A worker that cannot start is reported by `open`.
     try {
-      this.started = source();
+      this.started = WorkerRunner.source();
     } catch {}
     this.initTimeoutMs = init.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
     const suspend = () => this.suspend();
@@ -239,7 +223,7 @@ export class WorkerRunner implements EmbeddedRunner {
         if (this.damped) return;
         this.damped = {
           probe: setInterval(() => {
-            if (global.navigator?.onLine !== false) release();
+            if (this.global.navigator?.onLine !== false) release();
           }, OFFLINE_HINT_PROBE_MS),
           release: setTimeout(release, OFFLINE_HINT_RELEASE_MS),
         };
@@ -532,7 +516,7 @@ export class WorkerRunner implements EmbeddedRunner {
     const { runtime: identity } = this;
     if (identity === undefined)
       throw new EmbeddedNotOpenError("ConvexEmbeddedClient has not been opened.");
-    const worker = this.started ?? this.source();
+    const worker = this.started ?? WorkerRunner.source();
     this.started = undefined;
     const runnerId = randomId("runner");
     const onMessage = (event: { data: WorkerResponse }) => {
@@ -663,10 +647,27 @@ export class WorkerRunner implements EmbeddedRunner {
       });
   }
 
-  /** The artifact this page compiles once it holds storage, or `undefined` when it compiles none. */
-  private program(): Promise<Program | undefined> | undefined {
-    this.compiled ??= this.compile?.().catch(() => undefined);
+  /**
+   * The artifact this page compiles once it holds storage, off its worker's thread, to hand the
+   * module over; `undefined` when the compile failed.
+   */
+  private program(): Promise<Program | undefined> {
+    this.compiled ??= Program.open().catch(() => undefined);
     return this.compiled;
+  }
+
+  // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
+  private static source(): EmbeddedWorker {
+    if (typeof Worker === "undefined") {
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        "ConvexEmbeddedClient browser runtime requires Dedicated Worker support. This browser cannot run @estifanos-sh/convex-embedded/browser.",
+      );
+    }
+    return new Worker(new URL("./browser-embedded.mjs", import.meta.url), {
+      name: "convex-embedded",
+      type: "module",
+    });
   }
 
   /** Posts the compiled module, or none when the compile failed; the worker answers nothing. */

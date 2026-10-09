@@ -697,7 +697,8 @@ export class State {
    * Grown to a fixpoint because a container published inside another only becomes reachable once
    * its owner is, so one pass would miss a chain.
    */
-  active(delivered: readonly Located[], coverage: Coverage = this.coverage): ReadonlySet<string> {
+  active(delivered: readonly Located[]): ReadonlySet<string> {
+    const { coverage } = this;
     const kinds = this.#kinds(delivered);
     const owned = byContainer(delivered);
     const creates = new Map<string, string[]>();

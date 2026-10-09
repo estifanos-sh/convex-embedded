@@ -34,8 +34,8 @@ pub use store::{
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,
-    CommitResult, CountSpec, DeleteIn, DeleteResult, Disposition, DocAnswer, DocRead, DocWrite,
-    FieldKey, FileMetadata, FileStore, HeldRow, HostedFile, IdMapping, IdMappingContent, IndexDef,
+    CommitResult, CountSpec, DeleteIn, Disposition, DocAnswer, DocRead, DocWrite, FieldKey,
+    FileMetadata, FileStore, HeldRow, HostedFile, IdMapping, IdMappingContent, IndexDef,
     JobCompletion, MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus,
     MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeOp, MergeOperation, MergeRemoteWrite,
     MergeRepositoryIntent, MergeRepositoryIntentKind, MergeSeed, MergeWireOp, MigrationCandidate,

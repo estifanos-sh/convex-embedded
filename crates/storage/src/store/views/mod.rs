@@ -8,7 +8,6 @@ pub(crate) mod fence;
 pub(crate) mod file;
 pub(crate) mod id;
 pub(crate) mod identity;
-pub(crate) mod ledger;
 pub(crate) mod maintenance;
 pub(crate) mod merge;
 pub(crate) mod migration;
@@ -77,7 +76,6 @@ receivers! {
     blob: blob::Blob,
     mutation: mutation::Mutation,
     result: result::Results,
-    ledger: ledger::Ledger,
     migration: migration::Migration,
     identity: identity::Identity,
     clock: clock::Clock,

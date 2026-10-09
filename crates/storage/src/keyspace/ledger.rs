@@ -174,45 +174,6 @@ impl Keys<'_> {
         Ok(high)
     }
 
-    /// Deletes the commits at or below `bound`; answers how many.
-    pub(crate) fn commits_delete(
-        &mut self,
-        identity: &str,
-        bound: i64,
-    ) -> Result<i64, StorageError> {
-        let prefix = self.key(Table::Commits, &[identity]);
-        let mut doomed = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let seq = fields.int()?;
-                if seq > bound {
-                    return Ok(false);
-                }
-                let mut values = Values::new(value);
-                values.text_ref()?;
-                doomed.push((seq, values.opt_text()?));
-                Ok(true)
-            },
-        )?;
-        for (seq, mutation_id) in &doomed {
-            if let Some(mutation_id) = mutation_id {
-                let index = self
-                    .table(Table::CommitsByMutation)
-                    .text(identity)
-                    .text(mutation_id)
-                    .int(*seq);
-                self.delete(index.into_bytes());
-            }
-            let key = prefix.clone().int(*seq);
-            self.delete(key.into_bytes());
-        }
-        Ok(i64::try_from(doomed.len()).unwrap_or(i64::MAX))
-    }
-
     fn mutation_key(&self, identity: &str, mutation_id: &str) -> Key {
         self.key(Table::Mutations, &[identity, mutation_id])
     }
@@ -328,37 +289,6 @@ impl Keys<'_> {
             Ok(false)
         })?;
         Ok(high)
-    }
-
-    /// Deletes the mutations committed at or below `bound`; answers how many.
-    pub(crate) fn mutations_delete(
-        &mut self,
-        identity: &str,
-        bound: i64,
-    ) -> Result<i64, StorageError> {
-        let prefix = self.key(Table::MutationsBySeq, &[identity]);
-        let mut doomed = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                let seq = fields.int()?;
-                if seq > bound {
-                    return Ok(false);
-                }
-                doomed.push((seq, fields.text()?));
-                Ok(true)
-            },
-        )?;
-        for (seq, mutation_id) in &doomed {
-            let index = self.mutation_seq_key(identity, *seq, mutation_id);
-            self.delete(index);
-            let key = self.mutation_key(identity, mutation_id);
-            self.delete(key.into_bytes());
-        }
-        Ok(i64::try_from(doomed.len()).unwrap_or(i64::MAX))
     }
 
     fn blob_key(&self, identity: &str, key: &str) -> Vec<u8> {

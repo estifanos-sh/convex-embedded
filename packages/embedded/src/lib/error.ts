@@ -215,10 +215,11 @@ export class EmbeddedOfflineError extends EmbeddedError {
 
 /** @internal */
 export class EmbeddedHostedDependencyError extends EmbeddedError {
-  constructor(
-    message = "A local document ID was not mapped to Convex before the operation deadline.",
-  ) {
-    super("EMBEDDED_DEPENDENCY_FAILED", message);
+  constructor() {
+    super(
+      "EMBEDDED_DEPENDENCY_FAILED",
+      "A local document ID was not mapped to Convex before the operation deadline.",
+    );
     this.name = "ConvexEmbeddedHostedDependencyError";
   }
 }
@@ -240,8 +241,8 @@ export class EmbeddedUnsupportedError extends EmbeddedError {
  * @internal
  */
 export class EmbeddedInvalidArgumentError extends EmbeddedError {
-  constructor(message: string, options?: ErrorOptions) {
-    super("EMBEDDED_INVALID_ARGUMENT", message, options);
+  constructor(message: string) {
+    super("EMBEDDED_INVALID_ARGUMENT", message);
     this.name = "ConvexEmbeddedInvalidArgumentError";
   }
 }
@@ -365,8 +366,8 @@ export class MutationRejectedError extends EmbeddedError {
 
 /** @internal */
 export class EmbeddedHostedWriteIndeterminateError extends EmbeddedError {
-  constructor(message: string, options?: ErrorOptions) {
-    super("EMBEDDED_HOSTED_INDETERMINATE", message, options);
+  constructor(message: string) {
+    super("EMBEDDED_HOSTED_INDETERMINATE", message);
     this.name = "ConvexEmbeddedHostedWriteIndeterminateError";
   }
 }

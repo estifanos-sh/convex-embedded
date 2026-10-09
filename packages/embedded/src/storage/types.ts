@@ -220,11 +220,6 @@ export interface DocPage {
   cost?: number;
 }
 
-export interface DeleteResult {
-  commitsDeleted: number;
-  mutationsDeleted: number;
-}
-
 type IdMappingBase = {
   table: string;
   localId: string;
@@ -357,15 +352,7 @@ export interface FieldRef {
 }
 
 export interface MergeManifest {
-  table: string;
-  rowId: string;
-  field: string;
-  kind: MergeFieldKind;
-  version: number;
   acceptedCursor?: string;
-  checkpoint?: { hash: string; throughCursor?: string };
-  /** Whether this replica holds the field's history, rather than a manifest disclosed without it. */
-  held: boolean;
 }
 
 export interface MergeReads {
@@ -435,10 +422,6 @@ export interface MaintenanceSurface {
   step(frames: number): Promise<MaintenanceStep>;
   /** The last commit's wake, taken once, for a host whose commit returns only its sequence. */
   due(): number;
-}
-
-export interface LedgerSurface {
-  delete(upToSeq: number): Promise<DeleteResult>;
 }
 
 export interface BlobSurface {

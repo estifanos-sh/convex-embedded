@@ -96,7 +96,6 @@ export class NativeStore implements StoreBinding {
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
   readonly merge: StoreBinding["merge"];
-  readonly ledger: StoreBinding["ledger"];
   readonly wal: StoreBinding["wal"];
   readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
@@ -211,7 +210,6 @@ export class NativeStore implements StoreBinding {
       field: (at) => new NativeMergeField(merge, at),
       wal: this.wal,
     };
-    this.ledger = native.ledger();
     this.blob = native.blob();
     this.result = {
       read: async (key) => maybe(await result.read(key)),

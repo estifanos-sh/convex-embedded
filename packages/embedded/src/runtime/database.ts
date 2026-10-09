@@ -16,14 +16,7 @@ import type {
   WithoutSystemFields,
 } from "convex/server";
 import type { GenericId as Id, ValidatorJSON } from "convex/values";
-import type {
-  ColEntries,
-  MergeOp,
-  FileSurface,
-  StoreSchema,
-  StoredDoc,
-  TableDef,
-} from "../storage/types";
+import type { ColEntries, MergeOp, StoreSchema, StoredDoc, TableDef } from "../storage/types";
 import { fileMetadata, sha256Base64 } from "../storage/file";
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
@@ -64,8 +57,6 @@ export function tables(schema: StoreSchema): Schema {
 }
 
 type StoreView = "replicated" | "device";
-type ReaderStore = StoreBinding & Partial<{ file: FileSurface }>;
-type WriterStore = ReaderStore & Pick<StoreBinding, "clock">;
 type MergeKind = "count" | "doc" | "set" | "text";
 type Intent = MergeOp extends infer Op
   ? Op extends MergeOp
@@ -154,7 +145,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
   private readonly bases = new Map<string, Promise<StoredDoc | undefined>>();
 
   constructor(
-    protected readonly store: ReaderStore,
+    protected readonly store: StoreBinding,
     protected readonly schema: Schema,
     protected readonly tracker?: ReadTracker,
     protected readonly view: StoreView = "replicated",
@@ -361,11 +352,6 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
   private async metadata<T extends TableNamesInDataModel<DM>>(
     id: string,
   ): Promise<Doc<DM, T> | null> {
-    if (!this.store.file) {
-      throw new EmbeddedUnsupportedError(
-        "Convex embedded runtime storage backend does not support file metadata.",
-      );
-    }
     this.tracker?.table("_storage");
     const local = (owner(id) === undefined ? await mapped(this.store, "_storage", id) : id) ?? id;
     const metadata = await this.store.file.read(local);
@@ -393,10 +379,10 @@ export class Writer<DM extends GenericDataModel>
   extends Reader<DM>
   implements GenericDatabaseWriter<DM>
 {
-  declare protected readonly store: WriterStore;
+  declare protected readonly store: StoreBinding;
   readonly vars = { commitTs: commitTsPlaceholder };
   constructor(
-    store: WriterStore,
+    store: StoreBinding,
     schema: Schema,
     private readonly ids: Ids,
     private readonly writes: Staged = new Staged(),

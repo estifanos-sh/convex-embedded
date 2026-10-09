@@ -10,11 +10,6 @@ export const RECOVERY_POLL_MS = 1_000;
 
 export type RecoveryLane = "pull" | "remote-start" | "wal-write";
 
-export interface RecoveryOptions {
-  idleMs?: number;
-  pollMs?: number;
-}
-
 interface Lane {
   /** Whether a silent transport already reconnected once for this hold. */
   reconnected: boolean;
@@ -76,8 +71,6 @@ function trapped(event: unknown): Error | undefined {
 export class Recovery {
   state: RecoveryState = { kind: "idle" };
   private readonly lanes: { [L in RecoveryLane]?: Lane } = {};
-  private readonly idleMs: number;
-  private readonly pollMs: number;
   /** Whether a run of maintenance steps is under way, and whether the store changed since. */
   private pacing = false;
   private changedSince = false;
@@ -87,10 +80,7 @@ export class Recovery {
   constructor(
     private readonly worker: Worker,
     private readonly abandon: (error: Error) => void,
-    options: RecoveryOptions = {},
   ) {
-    this.idleMs = options.idleMs ?? RECOVERY_IDLE_MS;
-    this.pollMs = options.pollMs ?? RECOVERY_POLL_MS;
     this.lastTransportActivityAt = getTimerTime();
     this.unwatch = this.watch();
   }
@@ -128,7 +118,7 @@ export class Recovery {
     const held: Lane = { reconnected: false };
     this.lanes[lane] = held;
     if (this.state.kind === "idle") {
-      this.state = { kind: "armed", poll: setInterval(() => this.check(), this.pollMs) };
+      this.state = { kind: "armed", poll: setInterval(() => this.check(), RECOVERY_POLL_MS) };
     }
     return () => {
       if (this.lanes[lane] !== held) return;
@@ -205,7 +195,7 @@ export class Recovery {
   /** Closes a socket silent for the idle interval under a held hosted lane, once per hold. */
   private check(): void {
     if (this.state.kind !== "armed") return;
-    if (getTimerTime() - this.lastTransportActivityAt < this.idleMs) return;
+    if (getTimerTime() - this.lastTransportActivityAt < RECOVERY_IDLE_MS) return;
     for (const lane of LANES) {
       const held = this.lanes[lane];
       if (held === undefined || lane === "wal-write" || held.reconnected) continue;

@@ -17,25 +17,10 @@ const INITIAL = [
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-/**
- * A SHA-256 that can stop at a block boundary and resume there: the 32-byte `state` after a
- * prefix whose length is a multiple of 64, and the prefix's length, are all a later digest over a
- * longer input needs of that prefix.
- */
 export class Sha256 {
-  readonly #words: number[];
+  readonly #words = [...INITIAL];
   readonly #schedule = new Uint32Array(64);
-  #length: number;
-
-  constructor(state?: Uint8Array, length = 0) {
-    if (length % 64 !== 0 || (state !== undefined && state.length !== 32)) {
-      throw new EmbeddedInvariantError("sha256 resumes only at a block boundary.");
-    }
-    const view = state === undefined ? undefined : new DataView(state.buffer, state.byteOffset, 32);
-    this.#words =
-      view === undefined ? [...INITIAL] : INITIAL.map((_, index) => view.getUint32(index * 4));
-    this.#length = length;
-  }
+  #length = 0;
 
   /** The state after every block absorbed so far. */
   get state(): Uint8Array {

@@ -36,19 +36,12 @@ function present(children: Child[]): Array<HTMLElement | Text | string> {
   });
 }
 
-export function button(
-  label: string,
-  onClick: () => void,
-  className = "",
-  disabled = false,
-): HTMLButtonElement {
-  const node = el("button", {
+export function button(label: string, onClick: () => void, className = ""): HTMLButtonElement {
+  return el("button", {
     className: `ce-button ${className}`.trim(),
     on: { click: onClick },
     text: label,
   });
-  node.disabled = disabled;
-  return node;
 }
 
 export function badge(label: string, tone = "neutral"): HTMLElement {

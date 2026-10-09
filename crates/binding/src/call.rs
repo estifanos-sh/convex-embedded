@@ -1760,65 +1760,20 @@ impl MutationRecord {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Checkpoint {
-    pub hash: String,
-    pub through_cursor: Option<String>,
-}
-
-impl Checkpoint {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.hash);
-        out.option(self.through_cursor.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            hash: input.str()?,
-            through_cursor: input.option(&mut |input| input.str())?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: MergeFieldKind,
-    pub version: i64,
     pub accepted_cursor: Option<String>,
-    pub checkpoint: Option<Checkpoint>,
-    pub held: bool,
 }
 
 impl Manifest {
     pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.row_id);
-        out.str(&self.field);
-        self.kind.encode(out);
-        out.i64(self.version);
         out.option(self.accepted_cursor.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
-        out.option(self.checkpoint.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.bool(self.held);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            table: input.str()?,
-            row_id: input.str()?,
-            field: input.str()?,
-            kind: MergeFieldKind::decode(input)?,
-            version: input.i64()?,
             accepted_cursor: input.option(&mut |input| input.str())?,
-            checkpoint: input.option(&mut |input| Checkpoint::decode(input))?,
-            held: input.bool()?,
         })
     }
 }
@@ -2415,26 +2370,6 @@ impl FieldWriter {
         Ok(Self {
             group: input.bytes()?,
             lineage: input.bytes()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct LedgerDelete {
-    pub commits_deleted: i64,
-    pub mutations_deleted: i64,
-}
-
-impl LedgerDelete {
-    pub fn encode(&self, out: &mut Writer) {
-        out.i64(self.commits_deleted);
-        out.i64(self.mutations_deleted);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            commits_deleted: input.i64()?,
-            mutations_deleted: input.i64()?,
         })
     }
 }
@@ -3264,7 +3199,6 @@ pub trait Handler {
         requests: Vec<MergeRead>,
     ) -> Result<Vec<ReadAnswer>, Failure>;
     fn merge_field_writer(&self, request: AuthorRequest) -> Result<FieldWriter, Failure>;
-    fn ledger_delete(&self, up_to_seq: i64) -> Result<LedgerDelete, Failure>;
     fn wal_fence_write(&self) -> Result<(), Failure>;
     fn maintenance_wake(&self, reason: MaintenanceWake) -> Result<u32, Failure>;
     fn maintenance_step(&self, frames: u32) -> Result<MaintenanceStep, Failure>;
@@ -3321,9 +3255,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=36 | 38..=56 => Mode::Lane,
-        3 | 37 => Mode::Sync,
-        57..=66 => Mode::Remote,
+        0..=2 | 4..=35 | 37..=55 => Mode::Lane,
+        3 | 36 => Mode::Sync,
+        56..=65 => Mode::Remote,
         _ => return None,
     })
 }
@@ -3367,30 +3301,29 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             30 => answer_merge_field_has(handler, &mut input),
             31 => answer_merge_field_read_batch(handler, &mut input),
             32 => answer_merge_field_writer(handler, &mut input),
-            33 => answer_ledger_delete(handler, &mut input),
-            34 => answer_wal_fence_write(handler, &mut input),
-            35 => answer_maintenance_wake(handler, &mut input),
-            36 => answer_maintenance_step(handler, &mut input),
-            37 => answer_maintenance_due(handler, &mut input),
-            38 => answer_blob_read(handler, &mut input),
-            39 => answer_result_read(handler, &mut input),
-            40 => answer_result_delete(handler, &mut input),
-            41 => answer_id_write(handler, &mut input),
-            42 => answer_id_read(handler, &mut input),
-            43 => answer_id_hosted_read(handler, &mut input),
-            44 => answer_id_list(handler, &mut input),
-            45 => answer_file_write(handler, &mut input),
-            46 => answer_file_read(handler, &mut input),
-            47 => answer_file_delete(handler, &mut input),
-            48 => answer_upload_list(handler, &mut input),
-            49 => answer_schedule_write(handler, &mut input),
-            50 => answer_schedule_list(handler, &mut input),
-            51 => answer_schedule_wake_read(handler, &mut input),
-            52 => answer_schedule_lease_write(handler, &mut input),
-            53 => answer_schedule_complete(handler, &mut input),
-            54 => answer_schedule_fail(handler, &mut input),
-            55 => answer_schedule_cancel(handler, &mut input),
-            56 => answer_fence_write(handler, &mut input),
+            33 => answer_wal_fence_write(handler, &mut input),
+            34 => answer_maintenance_wake(handler, &mut input),
+            35 => answer_maintenance_step(handler, &mut input),
+            36 => answer_maintenance_due(handler, &mut input),
+            37 => answer_blob_read(handler, &mut input),
+            38 => answer_result_read(handler, &mut input),
+            39 => answer_result_delete(handler, &mut input),
+            40 => answer_id_write(handler, &mut input),
+            41 => answer_id_read(handler, &mut input),
+            42 => answer_id_hosted_read(handler, &mut input),
+            43 => answer_id_list(handler, &mut input),
+            44 => answer_file_write(handler, &mut input),
+            45 => answer_file_read(handler, &mut input),
+            46 => answer_file_delete(handler, &mut input),
+            47 => answer_upload_list(handler, &mut input),
+            48 => answer_schedule_write(handler, &mut input),
+            49 => answer_schedule_list(handler, &mut input),
+            50 => answer_schedule_wake_read(handler, &mut input),
+            51 => answer_schedule_lease_write(handler, &mut input),
+            52 => answer_schedule_complete(handler, &mut input),
+            53 => answer_schedule_fail(handler, &mut input),
+            54 => answer_schedule_cancel(handler, &mut input),
+            55 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3936,24 +3869,6 @@ fn answer_merge_field_writer<H: Handler>(
 }
 
 #[inline(never)]
-fn answer_ledger_delete<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
-    let up_to_seq = input.i64()?;
-    input.finish()?;
-    Ok(match handler.ledger_delete(up_to_seq) {
-        Ok(value) => {
-            let mut reply = Reply::ok();
-            let out = &mut reply;
-            value.encode(out);
-            reply.finish()
-        }
-        Err(failure) => Reply::failed(failure),
-    })
-}
-
-#[inline(never)]
 fn answer_wal_fence_write<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
@@ -4367,29 +4282,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            57 => Self::RemoteStart {
+            56 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            58 => Self::RemoteClose,
-            59 => Self::RemotePull {
+            57 => Self::RemoteClose,
+            58 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            60 => Self::RemoteIdentity,
-            61 => Self::RemoteScopeWrite {
+            59 => Self::RemoteIdentity,
+            60 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            62 => Self::RemoteNext,
-            63 => Self::RemoteAnswer {
+            61 => Self::RemoteNext,
+            62 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            64 => Self::RemoteFrame {
+            63 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            65 => Self::RemoteClosed {
+            64 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            66 => Self::RemoteWake,
+            65 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;

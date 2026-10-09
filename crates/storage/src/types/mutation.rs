@@ -586,13 +586,6 @@ pub enum Disposition {
     Rejected { commit_seq: i64, error: String },
 }
 
-/// Rows removed by `ledger_delete`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct DeleteResult {
-    pub commits_deleted: i64,
-    pub mutations_deleted: i64,
-}
-
 /// The lowercase hex SHA-256 of a merge payload or checkpoint, as its record names it.
 pub(crate) fn payload_digest(bytes: &[u8]) -> String {
     merge::bytes::hex(&Sha256::digest(bytes))

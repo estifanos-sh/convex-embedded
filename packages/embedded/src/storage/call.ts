@@ -281,19 +281,8 @@ export interface MutationRecord {
   result?: ConvexValue;
   status: MutationStatus;
 }
-export interface Checkpoint {
-  hash: string;
-  throughCursor?: string;
-}
 export interface Manifest {
-  table: string;
-  rowId: string;
-  field: string;
-  kind: MergeFieldKind;
-  version: number;
   acceptedCursor?: string;
-  checkpoint?: Checkpoint;
-  held: boolean;
 }
 export interface Token {
   bytes: Uint8Array;
@@ -369,10 +358,6 @@ export interface AuthorRequest {
 export interface FieldWriter {
   group: Uint8Array;
   lineage: Uint8Array;
-}
-export interface LedgerDelete {
-  commitsDeleted: number;
-  mutationsDeleted: number;
 }
 export type MaintenanceWake = "commit" | "idle";
 export interface MaintenanceStep {
@@ -697,18 +682,6 @@ function writeMergeFieldKind(out: Writer, value: MergeFieldKind): void {
     case "set":
       out.u32(3);
       return;
-  }
-}
-function readMergeFieldKind(input: Reader): MergeFieldKind {
-  switch (input.tag(4)) {
-    case 0:
-      return "text";
-    case 1:
-      return "count";
-    case 2:
-      return "doc";
-    default:
-      return "set";
   }
 }
 function writeMergeOp(out: Writer, value: MergeOp): void {
@@ -1324,32 +1297,10 @@ function readMutationRecord(input: Reader): MutationRecord {
   if ($result !== undefined) result.result = $result;
   return result;
 }
-function readCheckpoint(input: Reader): Checkpoint {
-  const $hash = input.str();
-  const $throughCursor = input.bool() ? input.str() : undefined;
-  const result: Checkpoint = { hash: $hash };
-  if ($throughCursor !== undefined) result.throughCursor = $throughCursor;
-  return result;
-}
 function readManifest(input: Reader): Manifest {
-  const $table = input.str();
-  const $rowId = input.str();
-  const $field = input.str();
-  const $kind = readMergeFieldKind(input);
-  const $version = input.i64();
   const $acceptedCursor = input.bool() ? input.str() : undefined;
-  const $checkpoint = input.bool() ? readCheckpoint(input) : undefined;
-  const $held = input.bool();
-  const result: Manifest = {
-    table: $table,
-    rowId: $rowId,
-    field: $field,
-    kind: $kind,
-    version: $version,
-    held: $held,
-  };
+  const result: Manifest = {};
   if ($acceptedCursor !== undefined) result.acceptedCursor = $acceptedCursor;
-  if ($checkpoint !== undefined) result.checkpoint = $checkpoint;
   return result;
 }
 function writeToken(out: Writer, value: Token): void {
@@ -1630,15 +1581,6 @@ function readFieldWriter(input: Reader): FieldWriter {
   const $group = input.bytes();
   const $lineage = input.bytes();
   const result: FieldWriter = { group: $group, lineage: $lineage };
-  return result;
-}
-function readLedgerDelete(input: Reader): LedgerDelete {
-  const $commitsDeleted = input.i64();
-  const $mutationsDeleted = input.i64();
-  const result: LedgerDelete = {
-    commitsDeleted: $commitsDeleted,
-    mutationsDeleted: $mutationsDeleted,
-  };
   return result;
 }
 function writeMaintenanceWake(out: Writer, value: MaintenanceWake): void {
@@ -2164,52 +2106,48 @@ function requestMergeFieldWriter(out: Writer, request: AuthorRequest): void {
   out.u32(32);
   writeAuthorRequest(out, request);
 }
-function requestLedgerDelete(out: Writer, upToSeq: number): void {
-  out.u32(33);
-  out.i64(upToSeq);
-}
 function requestWalFenceWrite(out: Writer): void {
-  out.u32(34);
+  out.u32(33);
 }
 function requestMaintenanceWake(out: Writer, reason: MaintenanceWake): void {
-  out.u32(35);
+  out.u32(34);
   writeMaintenanceWake(out, reason);
 }
 function requestMaintenanceStep(out: Writer, frames: number): void {
-  out.u32(36);
+  out.u32(35);
   out.u32(frames);
 }
 function requestMaintenanceDue(out: Writer): void {
-  out.u32(37);
+  out.u32(36);
 }
 function requestBlobRead(out: Writer, key: string): void {
-  out.u32(38);
+  out.u32(37);
   out.str(key);
 }
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(39);
+  out.u32(38);
   out.str(key);
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(40);
+  out.u32(39);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(41);
+  out.u32(40);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(42);
+  out.u32(41);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(43);
+  out.u32(42);
   out.str(table);
   out.str(convexId);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(44);
+  out.u32(43);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -2219,19 +2157,19 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestFileWrite(out: Writer, input: FileStore): void {
-  out.u32(45);
+  out.u32(44);
   writeFileStore(out, input);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(46);
+  out.u32(45);
   out.str(storageId);
 }
 function requestFileDelete(out: Writer, storageId: string): void {
-  out.u32(47);
+  out.u32(46);
   out.str(storageId);
 }
 function requestUploadList(out: Writer, after: string | undefined, limit: number): void {
-  out.u32(48);
+  out.u32(47);
   if (after === undefined || after === null) out.byte(0);
   else {
     out.byte(1);
@@ -2240,11 +2178,11 @@ function requestUploadList(out: Writer, after: string | undefined, limit: number
   out.u32(limit);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(49);
+  out.u32(48);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer, after: string | undefined, limit: number): void {
-  out.u32(50);
+  out.u32(49);
   if (after === undefined || after === null) out.byte(0);
   else {
     out.byte(1);
@@ -2253,69 +2191,69 @@ function requestScheduleList(out: Writer, after: string | undefined, limit: numb
   out.u32(limit);
 }
 function requestScheduleWakeRead(out: Writer, local: boolean): void {
-  out.u32(51);
+  out.u32(50);
   out.bool(local);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number, local: boolean): void {
-  out.u32(52);
+  out.u32(51);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(53);
+  out.u32(52);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(54);
+  out.u32(53);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local: boolean): void {
-  out.u32(55);
+  out.u32(54);
   out.str(jobId);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestFenceWrite(out: Writer): void {
-  out.u32(56);
+  out.u32(55);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(57);
+  out.u32(56);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(58);
+  out.u32(57);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(59);
+  out.u32(58);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(60);
+  out.u32(59);
 }
 function requestRemoteScopeWrite(out: Writer, scope: Scope): void {
-  out.u32(61);
+  out.u32(60);
   writeScope(out, scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(62);
+  out.u32(61);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(63);
+  out.u32(62);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(64);
+  out.u32(63);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(65);
+  out.u32(64);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(66);
+  out.u32(65);
 }
 
 export interface NativeClock {
@@ -2590,21 +2528,6 @@ class MergeCalls implements NativeMerge {
     const out = new Writer();
     requestMergeFieldWriter(out, request);
     return Reader.reply(await this.transport.call(out.finish()), (input) => readFieldWriter(input));
-  }
-}
-
-export interface NativeLedger {
-  delete(upToSeq: number): Promise<LedgerDelete>;
-}
-
-class LedgerCalls implements NativeLedger {
-  constructor(private readonly transport: Transport) {}
-  async delete(upToSeq: number): Promise<LedgerDelete> {
-    const out = new Writer();
-    requestLedgerDelete(out, upToSeq);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      readLedgerDelete(input),
-    );
   }
 }
 
@@ -2921,7 +2844,6 @@ export interface NativeBinding {
   mutation(): NativeMutation;
   doc(): NativeDoc;
   merge(): NativeMerge;
-  ledger(): NativeLedger;
   wal(): NativeWal;
   maintenance(): NativeMaintenance;
   blob(): NativeBlob;
@@ -2977,9 +2899,6 @@ export class CallBinding implements NativeBinding {
   }
   merge(): NativeMerge {
     return new MergeCalls(this.transport);
-  }
-  ledger(): NativeLedger {
-    return new LedgerCalls(this.transport);
   }
   wal(): NativeWal {
     return new WalCalls(this.transport);

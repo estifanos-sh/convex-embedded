@@ -7,8 +7,8 @@ use crate::Value;
 use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, ContainerKind, CountSpec,
     DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata,
-    FileStore, Handler, IdMapping, IdentityState, LedgerDelete, MaintenanceStep, MaintenanceWake,
-    Manifest, MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef, MergeValue,
+    FileStore, Handler, IdMapping, IdentityState, MaintenanceStep, MaintenanceWake, Manifest,
+    MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef, MergeValue,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage,
     Page, PendingUpload, QueuePolicy, QueuePolicyState, ReadAnswer, ReadSpec, ResultEntry,
     ResultMember, ResultRow, Row, Scalar, ScalarId, ScheduledJob, Schema, SearchRanked, SearchSpec,
@@ -53,15 +53,6 @@ fn document(data: Value) -> Result<Value, Failure> {
 
 fn kind(kind: crate::MergeFieldKind) -> Result<storage::MergeFieldKind, Failure> {
     storage::MergeFieldKind::decode(kind.text()).ok_or_else(|| invalid("merge field kind"))
-}
-
-fn named(kind: storage::MergeFieldKind) -> crate::MergeFieldKind {
-    match kind {
-        storage::MergeFieldKind::Count => crate::MergeFieldKind::Count,
-        storage::MergeFieldKind::Doc => crate::MergeFieldKind::Doc,
-        storage::MergeFieldKind::Set => crate::MergeFieldKind::Set,
-        storage::MergeFieldKind::Text => crate::MergeFieldKind::Text,
-    }
 }
 
 fn row(table: String, id: String) -> storage::RowKey {
@@ -980,17 +971,7 @@ impl Handler for EmbeddedStore {
             .manifest()
             .read(&field.at())?
             .map(|manifest| Manifest {
-                table: manifest.table,
-                row_id: manifest.row_id,
-                field: manifest.field,
-                kind: named(manifest.kind),
-                version: manifest.version,
                 accepted_cursor: manifest.accepted_cursor,
-                checkpoint: manifest.checkpoint.map(|checkpoint| crate::Checkpoint {
-                    hash: checkpoint.hash,
-                    through_cursor: checkpoint.through_cursor,
-                }),
-                held: manifest.held,
             }))
     }
 
@@ -1031,14 +1012,6 @@ impl Handler for EmbeddedStore {
         Ok(FieldWriter {
             group: writer.group,
             lineage: writer.lineage.to_vec(),
-        })
-    }
-
-    fn ledger_delete(&self, up_to_seq: i64) -> Result<LedgerDelete, Failure> {
-        let deleted = self.ledger().delete(up_to_seq)?;
-        Ok(LedgerDelete {
-            commits_deleted: deleted.commits_deleted,
-            mutations_deleted: deleted.mutations_deleted,
         })
     }
 
