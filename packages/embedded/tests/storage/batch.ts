@@ -31,11 +31,6 @@ class Counted implements Addon {
     return this.addon.call(request);
   }
 
-  callSync(request: Uint8Array): Uint8Array {
-    this.calls += 1;
-    return this.addon.callSync(request);
-  }
-
   close(): Promise<void> | void {
     return this.addon.close();
   }

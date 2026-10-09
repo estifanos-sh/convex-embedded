@@ -86,7 +86,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_call<'local>(
         let request = env.convert_byte_array(&request).map_err(|error| {
             BridgeError::Protocol(format!("request bytes are invalid: {error}")).to_string()
         })?;
-        let response = request_bytes(store(handle), &request);
+        let response = request_bytes(store(handle), request);
         env.byte_array_from_slice(&response)
             .map(JByteArray::into_raw)
             .map_err(|error| {

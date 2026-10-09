@@ -1,4 +1,4 @@
-import { storageError } from "../lib/error";
+import { EmbeddedInvariantError, storageError } from "../lib/error";
 import type { StoreBinding } from "./binding";
 import {
   CallBinding,
@@ -46,13 +46,12 @@ import type {
 export type * from "./call";
 
 /**
- * A loaded addon's store: the one call its table answers every operation through, the sync call
- * for the operations that never touch the database, and the one function it calls its host back
- * through. The Node, Bun and browser artifacts all export it.
+ * A loaded addon's store: the one call its table answers every operation through, on the calling
+ * thread for the operations that never touch the database, and the one function it calls its
+ * host back through. The Node, Bun and browser artifacts all export it.
  */
 export interface Addon {
   call(request: Uint8Array): Promise<Uint8Array> | Uint8Array;
-  callSync(request: Uint8Array): Uint8Array;
   close(): Promise<void> | void;
   host(handler: (request: Uint8Array) => Promise<Uint8Array>): void;
 }
@@ -80,7 +79,10 @@ export class AddonTransport {
   }
 
   callSync(request: Uint8Array): Uint8Array {
-    return plain(this.addon.callSync(request));
+    const reply = this.addon.call(request);
+    if (reply instanceof Promise)
+      throw new EmbeddedInvariantError("a synchronous store call was answered later");
+    return plain(reply);
   }
 
   async close(): Promise<void> {

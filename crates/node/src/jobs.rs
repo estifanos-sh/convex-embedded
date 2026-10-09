@@ -44,17 +44,20 @@ impl LaneStore {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn post(&self, _blocking: bool, work: Job) -> Result<(), StorageError> {
+    fn post(&self, work: Job) -> Result<(), StorageError> {
         self.jobs.send(work).map_err(|_| lane_terminated())?;
         self.job_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
-    /// The job queued for the browser worker that owns the store; `blocking` is moot there, since
-    /// the queue never refuses one.
+    /// The job queued for the browser worker that owns the store.
     #[cfg(target_arch = "wasm32")]
     #[inline(never)]
-    fn post(&self, _blocking: bool, work: Job) -> Result<(), StorageError> {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the native lane's post fails once its storage thread ends; both share callers"
+    )]
+    fn post(&self, work: Job) -> Result<(), StorageError> {
         let store = Arc::clone(&self.store);
         crate::web::host::Queue::job(Box::new(move || work(&store)));
         self.job_count.fetch_add(1, Ordering::Relaxed);
@@ -89,12 +92,9 @@ impl RemoteStore for LaneStore {
     fn run(&self, job: StoreJob) -> Result<(), StorageError> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
         let started = Instant::now();
-        self.post(
-            true,
-            self.lane_job(job, move || {
-                tx.send(()).ok();
-            }),
-        )?;
+        self.post(self.lane_job(job, move || {
+            tx.send(()).ok();
+        }))?;
         let received = rx.recv();
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.wait_ms.fetch_add(elapsed, Ordering::Relaxed);
@@ -103,12 +103,9 @@ impl RemoteStore for LaneStore {
 
     fn queue(&self, job: StoreJob) -> remote::RemoteStoreFuture<()> {
         let (tx, rx) = futures_channel::oneshot::channel::<()>();
-        if let Err(error) = self.post(
-            false,
-            self.lane_job(job, move || {
-                tx.send(()).ok();
-            }),
-        ) {
+        if let Err(error) = self.post(self.lane_job(job, move || {
+            tx.send(()).ok();
+        })) {
             return Box::pin(std::future::ready(Err(error)));
         }
         Box::pin(async move { rx.await.map_err(|_| lane_terminated()) })

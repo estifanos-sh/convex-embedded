@@ -91,19 +91,20 @@ pub unsafe extern "C" fn cem_open_path(
     .unwrap_or(0)
 }
 
-/// Dispatch one JSON request envelope and return its JSON response envelope.
+/// Dispatch one encoded call and return its encoded reply.
 ///
 /// # Safety
 ///
 /// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes. The input only
-/// needs to remain valid for this synchronous call because it is copied before dispatch.
+/// needs to remain valid for this synchronous call because it is copied before dispatch, and the
+/// copy is the request a store job owns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) -> CemBuffer {
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: this exported function's contract requires `bytes` to describe `len`
         // initialized bytes for this synchronous call. Copying immediately prevents a borrowed
         // foreign lifetime from escaping into the Rust host.
-        unsafe { owned_bytes(bytes, len) }.map(|bytes| request_bytes(handle, &bytes))
+        unsafe { owned_bytes(bytes, len) }.map(|bytes| request_bytes(handle, bytes))
     }));
     match result {
         Ok(Ok(bytes)) => CemBuffer::from_vec(bytes),

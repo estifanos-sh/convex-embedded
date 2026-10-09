@@ -76,16 +76,10 @@ impl RemoteEvents {
         self.host().notify(&Tick::from(tick));
     }
 
-    /// Report a driver exit, but only a failing one.
-    ///
-    /// A background driver failure has no other route to the device: command errors travel back on
-    /// their own response channel, so an actor that dies between commands is silent otherwise.
-    /// A clean exit must stay silent here, because `pull_diagnostics` means a pull result was
-    /// permanently unapplicable and the device latches that as a blocked pull lane.
-    fn actor_exit(&self, error: Option<String>) {
-        let Some(error) = error else {
-            return;
-        };
+    /// Reports a failing driver exit, the one `Resident::open` hands its exit: a background
+    /// driver failure has no other route to the device, since command errors travel back on their
+    /// own response channel, so an actor that dies between commands is silent otherwise.
+    fn actor_exit(&self, error: String) {
         self.notify(RemoteTick {
             pull_diagnostics: 1,
             pull_error: Some(error),
@@ -180,7 +174,7 @@ impl RemoteHost {
                 job_count: Arc::new(AtomicUsize::new(0)),
             },
             events.clone(),
-            move |error| exit.actor_exit(Some(error.to_string())),
+            move |error| exit.actor_exit(error.to_string()),
         )?;
         Ok(Self { resident, events })
     }
@@ -580,25 +574,10 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_actor_exit_reports_no_permanently_blocked_pull() {
-        let events = super::RemoteEvents::new();
-
-        events.actor_exit(None);
-        events.notify(remote::RemoteTick {
-            sent: 1,
-            ..remote::RemoteTick::default()
-        });
-
-        let drained = events.next();
-        assert_eq!(drained.len(), 1);
-        assert_eq!(tick(&drained[0].call).sent, 1);
-    }
-
-    #[test]
     fn a_failed_actor_exit_still_reports_its_error() {
         let events = super::RemoteEvents::new();
 
-        events.actor_exit(Some("remote transport died".to_owned()));
+        events.actor_exit("remote transport died".to_owned());
 
         let drained = events.next();
         let exit = tick(&drained[0].call);

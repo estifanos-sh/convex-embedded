@@ -73,7 +73,7 @@ pub(crate) fn close_handle(handle: u64) -> BridgeResult<()> {
     host::close(handle)
 }
 
-pub(crate) fn request_bytes(handle: u64, bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn request_bytes(handle: u64, bytes: Vec<u8>) -> Vec<u8> {
     match host::read(handle) {
         Ok(host) => host.call(bytes),
         Err(error) => binding::Reply::failed(binding::Failure(error.marker())),

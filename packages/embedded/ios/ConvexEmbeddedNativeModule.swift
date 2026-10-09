@@ -118,12 +118,19 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     let buffer = request.withUnsafeBytes { raw in
       cem_request(handle, raw.bindMemory(to: UInt8.self).baseAddress, UInt(raw.count))
     }
-    defer { cem_buffer_free(buffer) }
-    guard buffer.len == 0 || buffer.ptr != nil else {
-      throw NativeStoreException("Rust storage returned an invalid response buffer.")
+    guard buffer.len > 0, let pointer = buffer.ptr else {
+      cem_buffer_free(buffer)
+      guard buffer.len == 0 else {
+        throw NativeStoreException("Rust storage returned an invalid response buffer.")
+      }
+      return Data()
     }
-    guard buffer.len > 0, let pointer = buffer.ptr else { return Data() }
-    return Data(bytes: pointer, count: Int(buffer.len))
+    // The reply is handed to JavaScript in place; Rust frees it when the Data is released.
+    return Data(
+      bytesNoCopy: pointer,
+      count: Int(buffer.len),
+      deallocator: .custom { _, _ in cem_buffer_free(buffer) }
+    )
   }
 
   func clockRead() throws -> Double {

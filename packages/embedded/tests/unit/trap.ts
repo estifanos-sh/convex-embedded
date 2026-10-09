@@ -88,15 +88,13 @@ class Module {
   }
 }
 
-type Call = "call" | "sync" | "frame" | "wake" | "close";
-const CALLS: readonly Call[] = ["call", "sync", "frame", "wake", "close"];
+type Call = "call" | "frame" | "wake" | "close";
+const CALLS: readonly Call[] = ["call", "frame", "wake", "close"];
 
 async function run(addon: WasmAddon, kind: Call): Promise<unknown> {
   switch (kind) {
     case "call":
       return addon.call(new Uint8Array([1]));
-    case "sync":
-      return addon.callSync(new Uint8Array([1]));
     case "frame":
       return addon.transportFrame("{}");
     case "wake":
@@ -120,7 +118,7 @@ test("a trap answers its call as an invariant and every other call as ended", as
     const module = new Module();
     const instance = module.instance();
     const addon = WasmAddon.open(instance, "store");
-    for (const kind of tc.draw(gs.arrays(gs.sampledFrom(CALLS.slice(0, 4)), { maxSize: 4 }))) {
+    for (const kind of tc.draw(gs.arrays(gs.sampledFrom(CALLS.slice(0, 3)), { maxSize: 4 }))) {
       expect(await code(() => run(addon, kind))).toBe("ok");
     }
     const running = code(() => addon.remoteRun());
@@ -135,7 +133,7 @@ test("a trap answers its call as an invariant and every other call as ended", as
       module.armed = panic;
       let message = "";
       try {
-        addon.callSync(new Uint8Array([1]));
+        void addon.call(new Uint8Array([1]));
       } catch (error) {
         expect(error instanceof EmbeddedError && error.code).toBe("EMBEDDED_INVARIANT");
         message = error instanceof Error ? error.message : "";

@@ -52,15 +52,6 @@ impl Store {
         }
     }
 
-    /// A sync call, answered on this thread.
-    #[napi]
-    pub fn call_sync(&self, request: Uint8Array) -> napi::Result<Uint8Array> {
-        Ok(Uint8Array::from(binding::run(
-            &*self.lane.store()?,
-            &request,
-        )))
-    }
-
     /// The function the store calls its host through: an encoded host call in, the encoded reply
     /// (or nothing, for a posted one) out.
     #[napi]

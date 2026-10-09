@@ -130,11 +130,11 @@ impl StoreHost {
 
     /// The reply to one encoded call: a store job on the storage thread, a sync call on this one,
     /// or the replication client's.
-    pub(crate) fn call(&self, request: &[u8]) -> Vec<u8> {
-        match binding::route(request) {
-            Some(Mode::Lane) => self.lane(request.to_vec()),
-            Some(Mode::Sync) => binding::run(&self.store, request),
-            Some(Mode::Remote) => match binding::RemoteCall::decode(request) {
+    pub(crate) fn call(&self, request: Vec<u8>) -> Vec<u8> {
+        match binding::route(&request) {
+            Some(Mode::Lane) => self.lane(request),
+            Some(Mode::Sync) => binding::run(&self.store, &request),
+            Some(Mode::Remote) => match binding::RemoteCall::decode(&request) {
                 // Every remote operation settles before its future is first polled.
                 Ok(call) => call
                     .answer(self)
