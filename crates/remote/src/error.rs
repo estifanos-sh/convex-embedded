@@ -29,14 +29,6 @@ pub enum RemoteError {
     Transport(String),
 }
 
-impl From<serde_json::Error> for RemoteError {
-    #[cold]
-    #[inline(never)]
-    fn from(error: serde_json::Error) -> Self {
-        Self::Protocol(error.to_string())
-    }
-}
-
 impl RemoteError {
     /// Every refusal the driver authors is built here, out of line, so a call site passes a
     /// pointer and a length rather than inlining the allocation and copy.

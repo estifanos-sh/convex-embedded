@@ -30,7 +30,6 @@ dependencies = [
  "futures-util",
  "hegeltest",
  "remote",
- "serde_json",
  "storage",
  "testkit",
  "uuid",

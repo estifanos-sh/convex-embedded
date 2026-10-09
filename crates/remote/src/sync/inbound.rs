@@ -1,4 +1,4 @@
-use serde_json::{Map, Value as JsonValue};
+use storage::json::{Json as JsonValue, Map};
 
 use super::{
     result::FunctionResult,
@@ -193,7 +193,9 @@ impl Fields {
 impl ServerMessage {
     /// One text frame from the sync endpoint.
     pub fn decode(raw: &str) -> RemoteResult<Self> {
-        let mut fields = Fields::open(serde_json::from_str(raw)?)?;
+        let mut fields = Fields::open(
+            storage::json::read(raw).map_err(|error| RemoteError::protocol(&error.to_string()))?,
+        )?;
         let kind = fields.string("type")?;
         Ok(match kind.as_str() {
             "Transition" => {

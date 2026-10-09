@@ -1,13 +1,13 @@
 //! The one codec between the binary [`Value`] the store keeps and Convex JSON, whose tagged objects
-//! carry what JSON cannot (`$integer`, `$float`, `$bytes`, `$commitTs`). Only what speaks JSON by
-//! contract reaches for it: the sync edge, merge projections and seeds, and the records migration
-//! and revisions keep as JSON.
+//! carry what JSON cannot (`$integer`, `$float`, `$bytes`, `$commitTs`), and the one JSON reader
+//! and writer: only the Convex sync protocol's frames speak JSON by contract.
 
 use std::fmt::Write as _;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use serde_json::{Map, Number, Value as Json};
+use serde_json::Number;
+pub use serde_json::{Map, Value as Json};
 use value::Value;
 
 use crate::StorageError;
@@ -28,6 +28,11 @@ fn eight(text: &str) -> Result<[u8; 8], StorageError> {
         .ok()
         .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
         .ok_or_else(|| invalid("a tagged number is not eight base64 bytes"))
+}
+
+/// The JSON `text` spells, its Convex JSON tags left as they are: a sync frame's envelope.
+pub fn read(text: &str) -> Result<Json, StorageError> {
+    serde_json::from_str(text).map_err(|_| invalid("not JSON"))
 }
 
 /// The settled value Convex JSON text encodes; a pending commit timestamp is refused.

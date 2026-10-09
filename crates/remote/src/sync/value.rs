@@ -1,4 +1,4 @@
-use serde_json::Value as JsonValue;
+use storage::json::Json as JsonValue;
 
 pub use ::value::Value;
 

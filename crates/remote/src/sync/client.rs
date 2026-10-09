@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use futures_channel::oneshot;
-use serde_json::Value as JsonValue;
+use storage::json::Json as JsonValue;
 
 use super::{
     inbound::{ServerMessage, StateModification},

@@ -1,7 +1,9 @@
+#[cfg(feature = "testkit")]
 use serde::{ser::SerializeMap, Serialize, Serializer};
 use storage::RetainedRevision;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "testkit", derive(Serialize))]
 pub struct RemotePending {
     pub inflight: usize,
     pub mutations: usize,
@@ -80,9 +82,10 @@ const CAUSE_MESSAGE_MAX: usize = 512;
 /// settlement wire shape, which stays closed to `code` alone (see `push::decode_push_failure`) —
 /// the durable disposition remains `EMBEDDED_REJECTED`. Without it a thrown hosted error is
 /// indistinguishable from every other rejection once it reaches the device.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "testkit", derive(Serialize))]
 pub struct RemoteMutationCause {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "testkit", serde(skip_serializing_if = "Option::is_none"))]
     pub code: Option<String>,
     /// Bounded by [`CAUSE_MESSAGE_MAX`] at construction.
     pub message: String,
@@ -132,8 +135,10 @@ pub struct RemoteMutationSettlement {
 }
 
 /// A retained revision as every host reads it: the local row and the revision that displaced it.
+#[cfg(feature = "testkit")]
 struct Reroot<'a>(&'a RetainedRevision);
 
+#[cfg(feature = "testkit")]
 impl Serialize for Reroot<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(3))?;
@@ -144,6 +149,7 @@ impl Serialize for Reroot<'_> {
     }
 }
 
+#[cfg(feature = "testkit")]
 fn reroots<S: Serializer>(
     revisions: &[RetainedRevision],
     serializer: S,
@@ -151,6 +157,7 @@ fn reroots<S: Serializer>(
     serializer.collect_seq(revisions.iter().map(Reroot))
 }
 
+#[cfg(feature = "testkit")]
 impl Serialize for RemoteMutationSettlement {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
@@ -181,18 +188,20 @@ impl Serialize for RemoteMutationSettlement {
 
 /// A replicated query refused on its own, or cleared of its refusal: reported on that query's
 /// watch, never as the connection's state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "testkit", derive(Serialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct QueryRefusal {
     pub result_cache_key: String,
     /// Why it is refused, or `None` once it answers again.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "testkit", serde(skip_serializing_if = "Option::is_none"))]
     pub message: Option<String>,
 }
 
 /// A row one turn changed: the whole row when `fields` is empty, else only those collaborative
 /// fields of it, which moves none of its index keys.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "testkit", derive(Serialize))]
 pub struct ChangedRow {
     pub table: String,
     pub id: String,
@@ -211,11 +220,12 @@ impl ChangedRow {
 }
 
 /// What one driver turn did, reported to the host once the turn's durable work has committed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "testkit", derive(Serialize))]
+#[cfg_attr(feature = "testkit", serde(rename_all = "camelCase"))]
 pub struct RemoteTick {
     /// Transport connectivity transition observed by the native actor.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "testkit", serde(skip_serializing_if = "Option::is_none"))]
     pub connected: Option<bool>,
     /// The rows the turn changed, each named so a reader of others is not run again.
     pub changed_rows: Vec<ChangedRow>,
@@ -237,7 +247,7 @@ pub struct RemoteTick {
     /// Push calls whose merge witness must be refreshed before replay can continue.
     pub push_rebases: usize,
     /// Local after-images retained because an authoritative row displaced them.
-    #[serde(serialize_with = "reroots")]
+    #[cfg_attr(feature = "testkit", serde(serialize_with = "reroots"))]
     pub retained_revisions: Vec<RetainedRevision>,
     /// Ordered terminal mutation settlements produced by durable local transactions this tick.
     pub settlements: Vec<RemoteMutationSettlement>,
@@ -274,10 +284,10 @@ pub struct RemoteTick {
     /// (the remote protocol "reports a diagnostic, and does not silently choose or delete either").
     pub pull_diagnostics: usize,
     /// First permanent pull-application failure observed in this merged tick.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "testkit", serde(skip_serializing_if = "Option::is_none"))]
     pub pull_error: Option<String>,
     /// First rejected replay cause observed in this merged tick, as `code: message`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "testkit", serde(skip_serializing_if = "Option::is_none"))]
     pub push_error: Option<String>,
     /// Retained-result cache keys whose entry this tick durably rewrote (Cut 7 §5). These watches
     /// are table-invisible by construction — a scalar/aggregate/transformed result changed server-side
@@ -286,7 +296,7 @@ pub struct RemoteTick {
     /// Replicated queries whose refusal this tick began or ended, the latest per query last.
     pub refusals: Vec<QueryRefusal>,
     /// Authoritative durable and actor-owned work remaining after this turn.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "testkit", serde(skip_serializing_if = "Option::is_none"))]
     pub pending: Option<RemotePending>,
 }
 
