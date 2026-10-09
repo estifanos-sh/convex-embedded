@@ -13,7 +13,6 @@
 //! strands the rest of that subtree under their anchors, so a placement brought back restores it.
 
 use crate::hash::HashSet;
-use std::sync::Arc;
 
 use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
 
@@ -23,13 +22,14 @@ use serde_json::{json, Value};
 
 use super::order::{Chunk, Item, Order};
 use super::{MaterializedSequenceEntry, OpRef, Operation, Priority};
+use crate::OperationId;
 
-type Siblings = PersistentVector<(Priority, Arc<str>)>;
+type Siblings = PersistentVector<(Priority, OperationId)>;
 
 /// One placement in the walk, weighted by whether its element renders there.
 #[derive(Clone)]
 struct Slot {
-    placement: Arc<str>,
+    placement: OperationId,
     depth: usize,
     visible: bool,
 }
@@ -46,16 +46,16 @@ impl Item for Slot {
 
 #[derive(Clone, Default)]
 struct Element {
-    inserts: PersistentOrdMap<Priority, Arc<str>>,
-    placements: PersistentOrdMap<Priority, Arc<str>>,
+    inserts: PersistentOrdMap<Priority, OperationId>,
+    placements: PersistentOrdMap<Priority, OperationId>,
     retractions: usize,
     /// The placement it renders at now.
-    shown: Option<Arc<str>>,
+    shown: Option<OperationId>,
 }
 
 impl Element {
     /// The insert supplying the element's value: the last, as the walk reads them.
-    fn insert(&self) -> Option<&Arc<str>> {
+    fn insert(&self) -> Option<&OperationId> {
         self.inserts.get_max().map(|(_, insert)| insert)
     }
 }
@@ -64,44 +64,40 @@ impl Element {
 /// orders siblings and identifies the operation for retraction.
 #[derive(Default, Clone)]
 pub(super) struct SequenceState {
-    placements: PersistentMap<Arc<str>, OpRef>,
-    elements: PersistentMap<Arc<str>, Element>,
+    placements: PersistentMap<OperationId, OpRef>,
+    elements: PersistentMap<OperationId, Element>,
     /// Each placed anchor's placed placements, in descending priority.
-    children: PersistentMap<Option<Arc<str>>, Siblings>,
+    children: PersistentMap<Option<OperationId>, Siblings>,
     order: Order<Slot>,
-    locations: PersistentMap<Arc<str>, u128>,
+    locations: PersistentMap<OperationId, u128>,
     /// Placements waiting for an anchor that is not in the walk.
-    stranded: PersistentMap<Arc<str>, PersistentVector<Arc<str>>>,
+    stranded: PersistentMap<OperationId, PersistentVector<OperationId>>,
     /// The inserts of the rendered elements.
-    visible: crate::hash::PersistentSet<Arc<str>>,
+    visible: crate::hash::PersistentSet<OperationId>,
     /// Inserts whose element's rendering flipped since activation last asked.
-    moved: HashSet<Arc<str>>,
+    moved: HashSet<OperationId>,
 }
 
 impl SequenceState {
     pub(super) fn add(&mut self, op: &OpRef) {
         match op.operation() {
             Operation::SequenceInsert {
-                element_id,
-                after_position_id,
-                ..
+                after_position_id, ..
             }
             | Operation::SequenceMove {
-                element_id,
-                after_position_id,
-                ..
+                after_position_id, ..
             } => {
-                let placement: Arc<str> = Arc::from(op.id());
-                let element: Arc<str> = Arc::from(element_id.as_str());
-                self.placements.insert(Arc::clone(&placement), op.clone());
-                let held = self.elements.entry(Arc::clone(&element)).or_default();
-                held.placements
-                    .insert(op.priority(), Arc::clone(&placement));
+                let placement = op.id();
+                let Some(element) = op.operation().element() else {
+                    return;
+                };
+                self.placements.insert(placement, op.clone());
+                let held = self.elements.entry(element).or_default();
+                held.placements.insert(op.priority(), placement);
                 if matches!(op.operation(), Operation::SequenceInsert { .. }) {
-                    held.inserts.insert(op.priority(), Arc::clone(&placement));
+                    held.inserts.insert(op.priority(), placement);
                 }
-                let anchor = after_position_id.as_deref().map(Arc::<str>::from);
-                match anchor {
+                match *after_position_id {
                     Some(anchor) if !self.locations.contains_key(&anchor) => {
                         self.stranded
                             .entry(anchor)
@@ -113,11 +109,8 @@ impl SequenceState {
                 }
             }
             Operation::SequenceRetract { element_id, .. } => {
-                let element: Arc<str> = Arc::from(element_id.as_str());
-                self.elements
-                    .entry(Arc::clone(&element))
-                    .or_default()
-                    .retractions += 1;
+                let element = *element_id;
+                self.elements.entry(element).or_default().retractions += 1;
                 self.render(&element);
             }
             _ => {}
@@ -127,17 +120,15 @@ impl SequenceState {
     pub(super) fn remove(&mut self, op: &OpRef) {
         match op.operation() {
             Operation::SequenceInsert {
-                element_id,
-                after_position_id,
-                ..
+                after_position_id, ..
             }
             | Operation::SequenceMove {
-                element_id,
-                after_position_id,
-                ..
+                after_position_id, ..
             } => {
-                let placement: Arc<str> = Arc::from(op.id());
-                let element: Arc<str> = Arc::from(element_id.as_str());
+                let placement = op.id();
+                let Some(element) = op.operation().element() else {
+                    return;
+                };
                 if self.placements.remove(&placement).is_none() {
                     return;
                 }
@@ -146,14 +137,13 @@ impl SequenceState {
                     held.inserts.remove(&op.priority());
                 }
                 if self.locations.contains_key(&placement) {
-                    let anchor = after_position_id.as_deref().map(Arc::<str>::from);
-                    if let Some(siblings) = self.children.get_mut(&anchor) {
+                    if let Some(siblings) = self.children.get_mut(after_position_id) {
                         siblings.retain(|(_, sibling)| *sibling != placement);
                     }
-                    for touched in self.cut(&placement) {
+                    for touched in self.cut(placement) {
                         self.render(&touched);
                     }
-                } else if let Some(anchor) = after_position_id.as_deref() {
+                } else if let Some(anchor) = after_position_id {
                     if let Some(waiting) = self.stranded.get_mut(anchor) {
                         waiting.retain(|held| *held != placement);
                     }
@@ -161,7 +151,7 @@ impl SequenceState {
                 self.render(&element);
             }
             Operation::SequenceRetract { element_id, .. } => {
-                let element: Arc<str> = Arc::from(element_id.as_str());
+                let element = *element_id;
                 if let Some(held) = self.elements.get_mut(&element) {
                     held.retractions = held.retractions.saturating_sub(1);
                 }
@@ -173,7 +163,7 @@ impl SequenceState {
 
     /// Put a placement into the walk, then everything that was waiting for it, breadth first so a
     /// long chain of anchors never deepens the call stack.
-    fn arrive(&mut self, placement: Arc<str>) {
+    fn arrive(&mut self, placement: OperationId) {
         let mut pending = std::collections::VecDeque::from([placement]);
         let mut touched = Vec::new();
         while let Some(placement) = pending.pop_front() {
@@ -181,24 +171,16 @@ impl SequenceState {
                 continue;
             };
             let (Operation::SequenceInsert {
-                element_id,
-                after_position_id,
-                ..
+                after_position_id, ..
             }
             | Operation::SequenceMove {
-                element_id,
-                after_position_id,
-                ..
+                after_position_id, ..
             }) = op.operation()
             else {
                 continue;
             };
-            self.place(
-                after_position_id.as_deref().map(Arc::from),
-                &placement,
-                op.priority(),
-            );
-            touched.push(Arc::<str>::from(element_id.as_str()));
+            self.place(*after_position_id, placement, op.priority());
+            touched.extend(op.operation().element());
             if let Some(waiting) = self.stranded.remove(&placement) {
                 pending.extend(waiting);
             }
@@ -208,24 +190,24 @@ impl SequenceState {
         }
     }
 
-    fn place(&mut self, anchor: Option<Arc<str>>, placement: &Arc<str>, priority: Priority) {
+    fn place(&mut self, anchor: Option<OperationId>, placement: OperationId, priority: Priority) {
         let siblings = self.children.get(&anchor).cloned().unwrap_or_default();
         let at = siblings
             .binary_search_by(|(held, _)| priority.cmp(held))
             .unwrap_or_else(|at| at);
         let depth = anchor
             .as_ref()
-            .and_then(|anchor| self.slot(anchor))
+            .and_then(|anchor| self.slot(*anchor))
             .map_or(0, |slot| slot.depth + 1);
         let predecessor = if at == 0 {
-            anchor.as_ref().and_then(|anchor| self.locate(anchor))
+            anchor.and_then(|anchor| self.locate(anchor))
         } else {
-            self.subtree_end(&siblings[at - 1].1)
+            self.subtree_end(siblings[at - 1].1)
         };
         self.insert_after(
             predecessor,
             Slot {
-                placement: Arc::clone(placement),
+                placement,
                 depth,
                 visible: false,
             },
@@ -233,12 +215,12 @@ impl SequenceState {
         self.children
             .entry(anchor)
             .or_default()
-            .insert(at, (priority, Arc::clone(placement)));
+            .insert(at, (priority, placement));
     }
 
     /// Take `placement`'s subtree out of the walk, stranding each placement below it under its
     /// anchor, and answer the elements whose placements left.
-    fn cut(&mut self, placement: &str) -> Vec<Arc<str>> {
+    fn cut(&mut self, placement: OperationId) -> Vec<OperationId> {
         let (Some(from), Some(to)) = (self.locate(placement), self.subtree_end(placement)) else {
             return Vec::new();
         };
@@ -251,30 +233,26 @@ impl SequenceState {
         let mut touched = Vec::with_capacity(removed.len());
         for (at, slot) in removed.iter().enumerate() {
             self.locations.remove(&slot.placement);
-            self.children.remove(&Some(Arc::clone(&slot.placement)));
+            self.children.remove(&Some(slot.placement));
             let Some(op) = self.placements.get(&slot.placement) else {
                 continue;
             };
             let (Operation::SequenceInsert {
-                element_id,
-                after_position_id,
-                ..
+                after_position_id, ..
             }
             | Operation::SequenceMove {
-                element_id,
-                after_position_id,
-                ..
+                after_position_id, ..
             }) = op.operation()
             else {
                 continue;
             };
-            touched.push(Arc::<str>::from(element_id.as_str()));
+            touched.extend(op.operation().element());
             if at > 0 {
-                if let Some(anchor) = after_position_id.as_deref() {
+                if let Some(anchor) = after_position_id {
                     self.stranded
-                        .entry(Arc::from(anchor))
+                        .entry(*anchor)
                         .or_default()
-                        .push_back(Arc::clone(&slot.placement));
+                        .push_back(slot.placement);
                 }
             }
         }
@@ -282,7 +260,7 @@ impl SequenceState {
     }
 
     /// Show the element at the one placement it should render at, if any.
-    fn render(&mut self, element: &Arc<str>) {
+    fn render(&mut self, element: &OperationId) {
         let Some(held) = self.elements.get(element) else {
             return;
         };
@@ -290,26 +268,26 @@ impl SequenceState {
             .insert()
             .filter(|_| held.retractions == 0)
             .and(held.placements.get_max())
-            .map(|(_, placement)| Arc::clone(placement))
+            .map(|(_, placement)| *placement)
             .filter(|placement| self.locations.contains_key(placement));
-        let shown = held.shown.clone();
-        let insert = held.insert().cloned();
+        let shown = held.shown;
+        let insert = held.insert().copied();
         if desired == shown {
             return;
         }
-        if let Some(shown) = &shown {
+        if let Some(shown) = shown {
             self.show(shown, false);
         }
-        if let Some(desired) = &desired {
+        if let Some(desired) = desired {
             self.show(desired, true);
         }
         if let Some(held) = self.elements.get_mut(element) {
-            held.shown.clone_from(&desired);
+            held.shown = desired;
         }
         if shown.is_some() != desired.is_some() {
             if let Some(insert) = insert {
                 if desired.is_some() {
-                    self.visible.insert(Arc::clone(&insert));
+                    self.visible.insert(insert);
                 } else {
                     self.visible.remove(&insert);
                 }
@@ -318,8 +296,8 @@ impl SequenceState {
         }
     }
 
-    fn show(&mut self, placement: &str, visible: bool) {
-        let Some(label) = self.locations.get(placement).copied() else {
+    fn show(&mut self, placement: OperationId, visible: bool) {
+        let Some(label) = self.locations.get(&placement).copied() else {
             return;
         };
         let Self {
@@ -328,10 +306,7 @@ impl SequenceState {
         order.edit(
             label,
             |entries| {
-                if let Some(slot) = entries
-                    .iter_mut()
-                    .find(|slot| slot.placement.as_ref() == placement)
-                {
+                if let Some(slot) = entries.iter_mut().find(|slot| slot.placement == placement) {
                     slot.visible = visible;
                 }
             },
@@ -355,31 +330,31 @@ impl SequenceState {
         order.edit(label, |entries| entries.insert(at, slot), &mut index);
     }
 
-    fn index(locations: &mut PersistentMap<Arc<str>, u128>, chunk: &Chunk<Slot>) {
+    fn index(locations: &mut PersistentMap<OperationId, u128>, chunk: &Chunk<Slot>) {
         for slot in &chunk.entries {
-            locations.insert(Arc::clone(&slot.placement), chunk.label);
+            locations.insert(slot.placement, chunk.label);
         }
     }
 
     /// The chunk and index of a placement in the walk.
-    fn locate(&self, placement: &str) -> Option<(u128, usize)> {
-        let label = *self.locations.get(placement)?;
+    fn locate(&self, placement: OperationId) -> Option<(u128, usize)> {
+        let label = *self.locations.get(&placement)?;
         let at = self
             .order
             .find(label)?
             .entries
             .iter()
-            .position(|slot| slot.placement.as_ref() == placement)?;
+            .position(|slot| slot.placement == placement)?;
         Some((label, at))
     }
 
-    fn slot(&self, placement: &str) -> Option<&Slot> {
+    fn slot(&self, placement: OperationId) -> Option<&Slot> {
         let (label, at) = self.locate(placement)?;
         self.order.find(label)?.entries.get(at)
     }
 
     /// The last placement of the subtree `placement` heads.
-    fn subtree_end(&self, placement: &str) -> Option<(u128, usize)> {
+    fn subtree_end(&self, placement: OperationId) -> Option<(u128, usize)> {
         let (label, at) = self.locate(placement)?;
         let depth = self.order.find(label)?.entries[at].depth;
         self.order.subtree_end(label, at, depth)
@@ -394,12 +369,12 @@ impl SequenceState {
     }
 
     /// Whether the insert `id` introduces an element that renders.
-    pub(super) fn is_materialized(&self, id: &str) -> bool {
-        self.visible.contains(id)
+    pub(super) fn is_materialized(&self, id: OperationId) -> bool {
+        self.visible.contains(&id)
     }
 
     /// The inserts whose rendering flipped since the last time activation asked.
-    pub(super) fn take_moved(&mut self) -> HashSet<Arc<str>> {
+    pub(super) fn take_moved(&mut self) -> HashSet<OperationId> {
         std::mem::take(&mut self.moved)
     }
 
@@ -407,7 +382,7 @@ impl SequenceState {
         super::Observed::Sequence(
             self.entries()
                 .into_iter()
-                .map(|entry| (entry.element_id, entry.value))
+                .map(|entry| (*entry.element_id.operation(), entry.value))
                 .collect(),
         )
     }
@@ -417,7 +392,9 @@ impl SequenceState {
         let elements: Vec<_> = self
             .entries()
             .into_iter()
-            .map(|entry| json!({ "id": entry.element_id, "value": entry.value.observe() }))
+            .map(|entry| {
+                json!({ "id": entry.element_id.operation().to_string(), "value": entry.value.observe() })
+            })
             .collect();
         json!({ "kind": "sequence", "elements": elements })
     }
@@ -444,7 +421,7 @@ impl SequenceState {
                 let Some(slot) = self.order.next(&mut cursor) else {
                     break;
                 };
-                entries.extend(self.shown(&slot.placement));
+                entries.extend(self.shown(slot.placement));
             }
             #[cfg(any(test, feature = "testkit"))]
             self.order
@@ -454,35 +431,21 @@ impl SequenceState {
         (length, entries)
     }
 
-    fn shown(&self, placement: &str) -> Option<MaterializedSequenceEntry> {
-        let placed = self.placements.get(placement)?;
-        let (Operation::SequenceInsert { element_id, .. }
-        | Operation::SequenceMove { element_id, .. }) = placed.operation()
-        else {
-            return None;
-        };
-        let insert = self.elements.get(element_id.as_str())?.insert()?;
-        Some(sequence_entry(
-            element_id,
-            self.placements.get(insert)?,
-            placed,
-        ))
+    fn shown(&self, placement: OperationId) -> Option<MaterializedSequenceEntry> {
+        let placed = self.placements.get(&placement)?;
+        let element = placed.operation().element()?;
+        let insert = self.elements.get(&element)?.insert()?;
+        Some(sequence_entry(self.placements.get(insert)?, placed))
     }
 }
 
-fn sequence_entry(
-    element_id: &str,
-    insert: &OpRef,
-    placement: &OpRef,
-) -> MaterializedSequenceEntry {
+fn sequence_entry(insert: &OpRef, placement: &OpRef) -> MaterializedSequenceEntry {
     let Operation::SequenceInsert { value, .. } = insert.operation() else {
         unreachable!("an element's entry pairs it with its insert")
     };
     MaterializedSequenceEntry {
-        element_id: element_id.to_owned(),
-        production_element_id: crate::ElementId::from_operation(insert.production_id()),
-        position_id: placement.id().to_owned(),
-        production_position_id: crate::PositionId::from_operation(placement.production_id()),
+        element_id: crate::ElementId::from_operation(insert.id()),
+        position_id: crate::PositionId::from_operation(placement.id()),
         value: value.clone(),
     }
 }

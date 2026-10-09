@@ -7,7 +7,7 @@ use merge::protocol::{CanonicalValue, Operation};
 use merge::testkit::{Closure, GroupRecord, OpRef, TreeState};
 use merge::token::PositionAffinity;
 
-use crate::forest::{insert, live_op, movement, op_at};
+use crate::forest::{id, insert, live_op, movement, node, op_at, position, tree};
 
 fn measure<R>(run: impl FnOnce() -> R) -> (std::time::Duration, R) {
     let started = Instant::now();
@@ -20,9 +20,8 @@ fn retained_tree(nodes: usize, placements: usize) -> TreeState {
     let moves = placements - nodes;
     let mut operations = (0..nodes)
         .map(|index| Operation::TreeInsert {
-            id: format!("node:{index}"),
-            container_id: "tree".into(),
-            node_id: format!("node:{index}"),
+            id: id(&format!("node:{index}")),
+            container_id: tree(),
             parent_node_id: None,
             after_position_id: None,
             value: CanonicalValue::Null,
@@ -30,18 +29,18 @@ fn retained_tree(nodes: usize, placements: usize) -> TreeState {
         .collect::<Vec<_>>();
     for index in 0..moves - 1 {
         operations.push(Operation::TreeMove {
-            id: format!("move:{index}"),
-            container_id: "tree".into(),
-            node_id: "node:0".into(),
-            parent_node_id: Some("node:1".into()),
-            after_position_id: (index > 0).then(|| format!("move:{}", index - 1)),
+            id: id(&format!("move:{index}")),
+            container_id: tree(),
+            node_id: id("node:0"),
+            parent_node_id: Some(id("node:1")),
+            after_position_id: (index > 0).then(|| id(&format!("move:{}", index - 1))),
         });
     }
     operations.push(Operation::TreeMove {
-        id: "move:keeper".into(),
-        container_id: "tree".into(),
-        node_id: "node:1".into(),
-        parent_node_id: Some("node:0".into()),
+        id: id("move:keeper"),
+        container_id: tree(),
+        node_id: id("node:1"),
+        parent_node_id: Some(id("node:0")),
         after_position_id: None,
     });
     let actor = merge::testkit::ActorId::decode(&[1; 16]).unwrap();
@@ -83,18 +82,18 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
         drop(topology);
         let (cold_time, read) = measure(|| state.read());
         let root_count = read.list(None, 0).len();
-        let node = read
+        let first = read
             .entries()
             .iter()
-            .find(|entry| entry.node_id == "node:0")
+            .find(|entry| entry.node_id == node("node:0"))
             .unwrap()
-            .production_node_id;
-        let anchor = format!("move:{}", (placements - nodes - 1) / 2);
+            .node_id;
+        let anchor = position(&format!("move:{}", (placements - nodes - 1) / 2));
 
         read.visits().store(0, Ordering::Relaxed);
         let (get_time, ()) = measure(|| {
             for _ in 0..1_024 {
-                black_box(read.get(&node).unwrap());
+                black_box(read.get(&first).unwrap());
             }
         });
         assert_eq!(read.visits().load(Ordering::Relaxed), 1_024);
@@ -110,7 +109,7 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
         read.visits().store(0, Ordering::Relaxed);
         let (child_page_time, ()) = measure(|| {
             for _ in 0..1_024 {
-                black_box(read.list(Some("node:0"), 0).next().unwrap());
+                black_box(read.list(Some(node("node:0")), 0).next().unwrap());
             }
         });
         assert_eq!(read.visits().load(Ordering::Relaxed), 1_024);
@@ -126,27 +125,31 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
         assert_eq!(read.visits().load(Ordering::Relaxed), root_count);
 
         assert_eq!(
-            state
-                .view()
-                .position(Some("node:0"), "move:keeper", PositionAffinity::Right),
+            state.view().position(
+                Some(node("node:0")),
+                position("move:keeper"),
+                PositionAffinity::Right
+            ),
             Some(0)
         );
         assert_eq!(
-            state
-                .view()
-                .position(Some("node:0"), "move:keeper", PositionAffinity::Left),
+            state.view().position(
+                Some(node("node:0")),
+                position("move:keeper"),
+                PositionAffinity::Left
+            ),
             Some(1)
         );
         assert_eq!(
             state
                 .view()
-                .position(Some("node:1"), &anchor, PositionAffinity::Right),
+                .position(Some(node("node:1")), anchor, PositionAffinity::Right),
             Some(0)
         );
         assert_eq!(
             state
                 .view()
-                .position(Some("node:1"), &anchor, PositionAffinity::Left),
+                .position(Some(node("node:1")), anchor, PositionAffinity::Left),
             Some(0)
         );
 
@@ -155,7 +158,7 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
                 black_box(
                     state
                         .view()
-                        .position(Some("node:1"), &anchor, PositionAffinity::Right)
+                        .position(Some(node("node:1")), anchor, PositionAffinity::Right)
                         .unwrap(),
                 );
             }
@@ -172,21 +175,20 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
 fn live_tree(nodes: usize, placements: usize) -> TreeState {
     let mut operations = (0..nodes)
         .map(|index| Operation::TreeInsert {
-            id: format!("node:{index}"),
-            container_id: "tree".into(),
-            node_id: format!("node:{index}"),
+            id: id(&format!("node:{index}")),
+            container_id: tree(),
             parent_node_id: None,
-            after_position_id: (index > 0).then(|| format!("node:{}", index - 1)),
+            after_position_id: (index > 0).then(|| id(&format!("node:{}", index - 1))),
             value: CanonicalValue::Null,
         })
         .collect::<Vec<_>>();
     for index in 0..placements - nodes {
         operations.push(Operation::TreeMove {
-            id: format!("move:{index}"),
-            container_id: "tree".into(),
-            node_id: "node:0".into(),
-            parent_node_id: Some("node:1".into()),
-            after_position_id: (index > 0).then(|| format!("move:{}", index - 1)),
+            id: id(&format!("move:{index}")),
+            container_id: tree(),
+            node_id: id("node:0"),
+            parent_node_id: Some(id("node:1")),
+            after_position_id: (index > 0).then(|| id(&format!("move:{}", index - 1))),
         });
     }
     let mut state = TreeState::default();
@@ -201,31 +203,30 @@ fn live_tree(nodes: usize, placements: usize) -> TreeState {
 fn work_after_root_edit(nodes: usize, placements: usize) -> usize {
     let mut state = live_tree(nodes, placements);
     let view = state.view();
-    let warm = view.list(Some("node:1"), 0).len();
+    let warm = view.list(Some(node("node:1")), 0).len();
     assert_eq!(warm, 1);
     state.add(&live_op(
         placements,
         Operation::TreeInsert {
-            id: "edit".into(),
-            container_id: "tree".into(),
-            node_id: "edit".into(),
+            id: id("edit"),
+            container_id: tree(),
             parent_node_id: None,
-            after_position_id: Some(format!("node:{}", nodes - 1)),
+            after_position_id: Some(id(&format!("node:{}", nodes - 1))),
             value: CanonicalValue::Null,
         },
     ));
     state.work.store(0, Ordering::Relaxed);
     let started = Instant::now();
     let view = state.view();
-    let node = view
+    let middle = view
         .list(None, nodes / 2)
         .next()
-        .map(|entry| entry.production_node_id)
+        .map(|entry| entry.node_id)
         .unwrap();
-    black_box(view.get(&node).unwrap());
+    black_box(view.get(&middle).unwrap());
     assert_eq!(
-        view.list(Some("node:1"), 0).next().unwrap().node_id,
-        "node:0"
+        view.list(Some(node("node:1")), 0).next().unwrap().node_id,
+        node("node:0")
     );
     assert_eq!(view.list(None, 0).len(), nodes);
     eprintln!(
@@ -324,8 +325,12 @@ fn work_beside_cycles(nodes: usize, cycles: usize) -> (usize, merge::testkit::Cy
             .list(None, view.list(None, 0).len() / 2)
             .next()
             .unwrap();
-        black_box(view.get(&entry.production_node_id).unwrap());
-        black_box(view.position(Some(&right), &format!("e:{edit}"), PositionAffinity::Left));
+        black_box(view.get(&entry.node_id).unwrap());
+        black_box(view.position(
+            Some(node(&right)),
+            position(&format!("e:{edit}")),
+            PositionAffinity::Left,
+        ));
     }
     let _ = setup;
     (spent(&state), state.membership.cycles.clone())
@@ -373,7 +378,7 @@ fn work_among_exhausted(exhausted: usize) -> usize {
     for offset in [1, size / 2, size - 1] {
         let entry = view.list(None, offset).next().unwrap();
         assert_eq!(entry.parent_node_id, None);
-        black_box(view.get(&entry.production_node_id).unwrap());
+        black_box(view.get(&entry.node_id).unwrap());
     }
     spent(&state)
 }

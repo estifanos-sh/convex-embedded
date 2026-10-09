@@ -164,8 +164,9 @@ impl MergeField {
 }
 
 /// How many runs a leaf of `scalars` holds.
-pub fn page_runs(scalars: &[MaterializedTextScalar]) -> Result<usize, StorageError> {
-    runs(scalars).map(|runs| runs.len())
+#[must_use]
+pub fn page_runs(scalars: &[MaterializedTextScalar]) -> usize {
+    runs(scalars).len()
 }
 
 impl crate::MergeToken {

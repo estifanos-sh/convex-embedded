@@ -1,3 +1,4 @@
+use merge::protocol::Address;
 use std::hint::black_box;
 
 use merge::protocol::MarkBoundaryAffinity;
@@ -33,7 +34,7 @@ fn page(doc: &Doc, start: usize, take: usize) -> (usize, usize) {
             .writer
             .engine
             .materialized()
-            .text_scalars("", start)
+            .text_scalars(Address::Root, start)
             .unwrap()
             .take(take)
             .collect::<Vec<_>>();

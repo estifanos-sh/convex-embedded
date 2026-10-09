@@ -1,8 +1,9 @@
+use merge::protocol::Address;
 use std::hint::black_box;
 
 use merge::protocol::{CanonicalValue, ContainerKind};
 use merge::token::PositionAffinity;
-use merge::{AuthoredOperation, Engine, NodeId};
+use merge::{AuthoredOperation, Engine, NodeId, PositionId};
 
 use crate::{replica::Replica, HEAP};
 
@@ -16,9 +17,9 @@ fn measure(run: impl FnOnce()) -> (usize, usize) {
 
 /// `left` and `right` at the root; one author moves `left` under `right` sixteen times, each move
 /// after the last, while a concurrent one moves `right` under `left`, which wins the cycle.
-fn fixture() -> (Engine, NodeId, String, String, String, String) {
+fn fixture() -> (Engine, NodeId, NodeId, PositionId, PositionId) {
     let mut seed = Replica::new(0x01, ContainerKind::Tree);
-    let (group, (left, right)) = seed.write(|author| {
+    let (_, (left, right)) = seed.write(|author| {
         let mut node = || {
             let start = author
                 .position_capture(None, None, 0, PositionAffinity::Left)
@@ -29,10 +30,6 @@ fn fixture() -> (Engine, NodeId, String, String, String, String) {
         };
         (node(), node())
     });
-    let names = (
-        group.operations[0].id().to_owned(),
-        group.operations[1].id().to_owned(),
-    );
     let raw = |node: NodeId| *node.operation().as_bytes();
     let mut alice = seed.fork(0x02);
     let placement = |ordinal: u16| {
@@ -66,60 +63,54 @@ fn fixture() -> (Engine, NodeId, String, String, String, String) {
     (
         engine,
         left,
-        names.0,
-        names.1,
-        moves.operations[7].id().to_owned(),
-        concurrent.operations[0].id().to_owned(),
+        right,
+        PositionId::from_operation(moves.operations[7].id()),
+        PositionId::from_operation(concurrent.operations[0].id()),
     )
 }
 
 #[test]
 fn borrowed_tree_parent_reads_do_not_allocate() {
-    let (engine, node, left, right, anchor, visible_anchor) = fixture();
-    let read = engine.materialized().tree_read("").unwrap();
+    let (engine, left, right, anchor, visible_anchor) = fixture();
+    let left_at = PositionId::from_operation(*left.operation());
+    let read = engine.materialized().tree_read(Address::Root).unwrap();
     let root = read.list(None, 0).next().unwrap();
     assert_eq!(root.node_id, left);
-    assert_eq!(read.list(Some(&left), 0).next().unwrap().node_id, right);
-    assert_eq!(read.list(Some(&right), 0).len(), 0);
+    assert_eq!(read.list(Some(left), 0).next().unwrap().node_id, right);
+    assert_eq!(read.list(Some(right), 0).len(), 0);
     let get = measure(|| {
         for _ in 0..1_024 {
-            black_box(read.get(&node).unwrap());
+            black_box(read.get(&left).unwrap());
         }
     });
     let child_page = measure(|| {
         for _ in 0..1_024 {
-            black_box(read.list(Some(&left), 0).next().unwrap());
+            black_box(read.list(Some(left), 0).next().unwrap());
         }
     });
     let position_at = |parent, anchor, affinity| read.position(parent, anchor, affinity).unwrap();
-    assert_eq!(position_at(None, &left, PositionAffinity::Right), 0);
-    assert_eq!(position_at(None, &left, PositionAffinity::Left), 1);
+    assert_eq!(position_at(None, left_at, PositionAffinity::Right), 0);
+    assert_eq!(position_at(None, left_at, PositionAffinity::Left), 1);
     assert_eq!(
-        position_at(Some(&left), &visible_anchor, PositionAffinity::Right),
+        position_at(Some(left), visible_anchor, PositionAffinity::Right),
         0
     );
     assert_eq!(
-        position_at(Some(&left), &visible_anchor, PositionAffinity::Left),
+        position_at(Some(left), visible_anchor, PositionAffinity::Left),
         1
     );
-    assert_eq!(
-        position_at(Some(&right), &anchor, PositionAffinity::Right),
-        0
-    );
-    assert_eq!(
-        position_at(Some(&right), &anchor, PositionAffinity::Left),
-        0
-    );
+    assert_eq!(position_at(Some(right), anchor, PositionAffinity::Right), 0);
+    assert_eq!(position_at(Some(right), anchor, PositionAffinity::Left), 0);
     let position = measure(|| {
         for _ in 0..1_024 {
-            black_box(position_at(Some(&right), &anchor, PositionAffinity::Right));
+            black_box(position_at(Some(right), anchor, PositionAffinity::Right));
         }
     });
     let visible_position = measure(|| {
         for _ in 0..1_024 {
             black_box(position_at(
-                Some(&left),
-                &visible_anchor,
+                Some(left),
+                visible_anchor,
                 PositionAffinity::Right,
             ));
         }

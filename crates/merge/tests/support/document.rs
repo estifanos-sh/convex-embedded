@@ -4,6 +4,7 @@
 )]
 
 use merge::engine::Work as Spent;
+use merge::protocol::Address;
 use merge::protocol::{CanonicalValue, ContainerKind, Group, MarkBoundaryAffinity};
 use merge::testkit::TextState;
 use merge::ScalarId;
@@ -54,7 +55,7 @@ impl Doc {
     }
 
     pub(crate) fn state(&self) -> &TextState {
-        let Some(state) = self.writer.engine.text_state("") else {
+        let Some(state) = self.writer.engine.text_state(Address::Root) else {
             panic!("text state");
         };
         state

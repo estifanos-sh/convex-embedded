@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use merge::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
-use merge::protocol::{CanonicalValue, Container, ContainerKind, Group, ObjectEntry};
+use merge::protocol::{CanonicalValue, ContainerKind, Group, ObjectEntry};
 use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader, Refusal};
 
 const A: [u8; 16] = [0xaa; 16];
@@ -16,15 +16,6 @@ fn operation(actor: [u8; 16], counter: u64, ordinal: u16) -> [u8; 26] {
     id[16..24].copy_from_slice(&counter.to_be_bytes());
     id[24..].copy_from_slice(&ordinal.to_be_bytes());
     id
-}
-
-fn text(id: [u8; 26]) -> String {
-    format!(
-        "{}:{}:{}",
-        merge::bytes::hex(&id[..16]),
-        u64::from_be_bytes(id[16..24].try_into().expect("counter")),
-        u16::from_be_bytes([id[24], id[25]])
-    )
 }
 
 fn leaf(actor: [u8; 16], counter: u64, height: u64) -> ActorClockLeaf {
@@ -60,10 +51,7 @@ fn group(
 }
 
 fn engine(kind: ContainerKind) -> Engine {
-    Engine::new(&[Container {
-        id: String::new(),
-        kind,
-    }])
+    Engine::new(kind)
 }
 
 fn verdict(engine: &mut Engine, group: &Group) -> Option<Refusal> {
@@ -73,7 +61,7 @@ fn verdict(engine: &mut Engine, group: &Group) -> Option<Refusal> {
 
 fn map_value(container: [u8; 26]) -> CanonicalValue {
     CanonicalValue::Container {
-        container_id: text(container),
+        container_id: merge::OperationId::decode(&container).expect("an operation"),
         kind: ContainerKind::Map,
     }
 }
@@ -431,10 +419,7 @@ fn an_operation_into_a_root_of_another_kind_is_a_kind_mismatch() {
             .expect("a write of the root authors a group");
         let group = decode_group(&frame).expect("an authored frame decodes");
         for held in KINDS {
-            let mut engine = Engine::new(&[Container {
-                id: String::new(),
-                kind: held,
-            }]);
+            let mut engine = Engine::new(held);
             engine.deliver(&group);
             let expected = (held != written).then_some(Refusal::ContainerKindMismatch);
             assert_eq!(

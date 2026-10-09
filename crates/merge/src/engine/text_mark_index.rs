@@ -56,7 +56,7 @@ impl MarkIndex {
         if self.marks.insert(priority.clone(), entry).is_some() {
             return;
         }
-        for target in window.targets.iter().filter_map(|id| ScalarKey::decode(id)) {
+        for target in window.targets.iter().map(|id| ScalarKey::of(*id)) {
             self.named
                 .entry(target)
                 .or_default()
@@ -111,8 +111,7 @@ impl MarkIndex {
                 };
                 Some(MaterializedTextMark {
                     key: (*key).to_owned(),
-                    operation_id: winner.op.id().to_owned(),
-                    production_operation_id: winner.op.production_id(),
+                    operation_id: winner.op.id(),
                     value: value.clone(),
                 })
             })

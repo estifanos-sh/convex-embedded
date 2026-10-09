@@ -253,7 +253,7 @@ impl Txn<'_> {
         crate::field::apply_repository_intent(
             &mut doc,
             kind,
-            crate::field::SEED_ACTOR_ID,
+            crate::field::SEED_ACTOR,
             None,
             &crate::types::MergeRepositoryIntentKind::Initializer {
                 value: seed,
@@ -279,7 +279,7 @@ impl Txn<'_> {
         row_id: &str,
         field: &crate::types::MergeFieldDef,
         ops: &[MergeOp],
-        replica_id: &str,
+        replica_id: [u8; 16],
     ) -> Result<Option<MergeField>, StorageError> {
         let field_ops = ops.iter().filter(|op| {
             op.row.table == table && op.row.document_id == row_id && op.field == field.field
@@ -325,13 +325,13 @@ impl Txn<'_> {
                 crate::types::MergeOperation::Plan {
                     group: Some(group), ..
                 } if group.len() == 24 => (
-                    merge::bytes::hex(&group[..16]),
+                    group[..16].try_into().unwrap_or(replica_id),
                     group[16..].try_into().ok().map(u64::from_be_bytes),
                 ),
-                crate::types::MergeOperation::Plan { .. } => (replica_id.to_owned(), None),
+                crate::types::MergeOperation::Plan { .. } => (replica_id, None),
             };
             let _ = crate::field::apply_repository_intent(
-                &mut doc, field.kind, &actor, counter, &intent,
+                &mut doc, field.kind, actor, counter, &intent,
             )?;
             wrote = true;
         }

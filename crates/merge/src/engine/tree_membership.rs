@@ -18,31 +18,29 @@
 use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use super::super::order::{Chunk, Item, Order};
 use super::{after_of, CycleForest, MaterializedTreeEntry, OpRef, Operation, Priority};
+use crate::OperationId;
 
 #[derive(Default, Clone)]
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(in crate::engine) struct Membership {
     /// Every node named so far, by id, as an index into `records`.
-    pub(super) nodes: HashMap<String, usize>,
+    pub(super) nodes: HashMap<OperationId, usize>,
     pub(super) records: Vec<Node>,
     /// The parent each reachable placement places under: an anchor is a gap under that parent.
-    placements: HashMap<String, Parent>,
+    placements: HashMap<OperationId, Parent>,
     /// Placements whose anchor is not a reachable placement under their parent.
-    unreachable: HashSet<Arc<str>>,
+    unreachable: HashSet<OperationId>,
     /// The insert operations of the rendered nodes.
-    pub(super) visible: HashSet<Arc<str>>,
+    pub(super) visible: HashSet<OperationId>,
     /// Insert operations whose node's rendering flipped since activation last asked.
-    pub(super) moved: HashSet<Arc<str>>,
-    /// Nodes by their wire identity, for a point read.
-    pub(super) production: HashMap<crate::NodeId, usize>,
+    pub(super) moved: HashSet<OperationId>,
     /// Every reachable placement by the gap it names, highest priority first.
-    gaps: HashMap<(Parent, Option<Arc<str>>), Gap>,
+    gaps: HashMap<(Parent, Option<OperationId>), Gap>,
     /// Unreachable placements by the parent and anchor they wait on.
-    stranded: HashMap<(Parent, Arc<str>), Vec<Waiting>>,
+    stranded: HashMap<(Parent, OperationId), Vec<Waiting>>,
     /// Each parent's reachable placements in walk order.
     pub(super) siblings: HashMap<Parent, Siblings>,
     /// Nodes every candidate of which the cycle law refused, unretracted: they render at the top,
@@ -72,9 +70,9 @@ type Gap = Vec<(Reverse<Priority>, OpRef, usize)>;
 /// A placement waiting on its anchor, with the node it places.
 type Waiting = (OpRef, usize);
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub(super) struct Node {
-    pub(super) id: Arc<str>,
+    pub(super) id: OperationId,
     pub(super) insert: Option<OpRef>,
     /// Every placement by priority, each naming the parent it places under.
     pub(super) candidates: BTreeMap<Priority, (Parent, OpRef)>,
@@ -94,6 +92,22 @@ pub(super) struct Node {
 }
 
 impl Node {
+    fn new(id: OperationId) -> Self {
+        Self {
+            id,
+            insert: None,
+            candidates: BTreeMap::new(),
+            selected: None,
+            parent: Parent::default(),
+            children: HashSet::default(),
+            retracts: 0,
+            rendered: false,
+            entry: None,
+            demoted: false,
+            demoted_below: 0,
+        }
+    }
+
     pub(super) fn removed(&self) -> bool {
         self.retracts > 0
     }
@@ -126,12 +140,12 @@ pub(super) enum Parent {
 #[derive(Clone, Default)]
 pub(super) struct Siblings {
     pub(super) order: Order<Placed>,
-    locations: crate::hash::PersistentMap<Arc<str>, u128>,
+    locations: crate::hash::PersistentMap<OperationId, u128>,
 }
 
 #[derive(Clone)]
 pub(super) struct Placed {
-    id: Arc<str>,
+    id: OperationId,
     pub(super) node: usize,
     depth: usize,
     visible: bool,
@@ -156,7 +170,8 @@ pub(super) struct Fallback {
 
 #[derive(Clone)]
 pub(super) struct Fallen {
-    id: Arc<str>,
+    /// The node's name, which the fallen nodes are ordered by in both engines.
+    name: String,
     pub(super) node: usize,
 }
 
@@ -171,31 +186,37 @@ impl Item for Fallen {
 }
 
 impl Fallback {
-    fn insert(&mut self, id: &Arc<str>, node: usize) {
+    fn insert(&mut self, id: OperationId, node: usize) {
         if !self.held.insert(node) {
             return;
         }
-        let fallen = Fallen {
-            id: Arc::clone(id),
-            node,
-        };
-        match self.order.seek(|held| held.id.as_ref().cmp(id.as_ref())) {
-            None => self.order.seed(fallen, &mut |_: &Chunk<Fallen>| {}),
+        let name = id.to_string();
+        match self
+            .order
+            .seek(|held| held.name.as_str().cmp(name.as_str()))
+        {
+            None => self
+                .order
+                .seed(Fallen { name, node }, &mut |_: &Chunk<Fallen>| {}),
             Some((label, at)) => {
                 self.order.edit(
                     label,
-                    |entries| entries.insert(at, fallen),
+                    |entries| entries.insert(at, Fallen { name, node }),
                     &mut |_: &Chunk<Fallen>| {},
                 );
             }
         }
     }
 
-    fn remove(&mut self, id: &str, node: usize) {
+    fn remove(&mut self, id: OperationId, node: usize) {
         if !self.held.remove(&node) {
             return;
         }
-        if let Some((label, at)) = self.order.seek(|held| held.id.as_ref().cmp(id)) {
+        let name = id.to_string();
+        if let Some((label, at)) = self
+            .order
+            .seek(|held| held.name.as_str().cmp(name.as_str()))
+        {
             self.order.edit(
                 label,
                 |entries| {
@@ -208,33 +229,30 @@ impl Fallback {
 }
 
 impl Siblings {
-    fn locate(&self, id: &str) -> Option<(u128, usize, &Placed)> {
-        let label = *self.locations.get(id)?;
+    fn locate(&self, id: OperationId) -> Option<(u128, usize, &Placed)> {
+        let label = *self.locations.get(&id)?;
         let chunk = self.order.find(label)?;
-        let at = chunk
-            .entries
-            .iter()
-            .position(|entry| entry.id.as_ref() == id)?;
+        let at = chunk.entries.iter().position(|entry| entry.id == id)?;
         Some((label, at, &chunk.entries[at]))
     }
 
-    fn depth(&self, id: &str) -> Option<usize> {
+    fn depth(&self, id: OperationId) -> Option<usize> {
         self.locate(id).map(|(_, _, placed)| placed.depth)
     }
 
     /// The last placement of the subtree `id` starts: its own chain and every later sibling's.
-    fn end(&self, id: &str) -> Option<Arc<str>> {
+    fn end(&self, id: OperationId) -> Option<OperationId> {
         let (label, at, placed) = self.locate(id)?;
         let (label, at) = self.order.subtree_end(label, at, placed.depth)?;
-        Some(Arc::clone(&self.order.find(label)?.entries[at].id))
+        Some(self.order.find(label)?.entries[at].id)
     }
 
-    fn insert(&mut self, after: Option<&str>, placed: Placed) {
+    fn insert(&mut self, after: Option<OperationId>, placed: Placed) {
         let target = after.map(|after| self.locate(after).map(|(label, at, _)| (label, at + 1)));
         let Self { order, locations } = self;
         let mut index = |chunk: &Chunk<Placed>| {
             for entry in &chunk.entries {
-                locations.insert(Arc::clone(&entry.id), chunk.label);
+                locations.insert(entry.id, chunk.label);
             }
         };
         if order.is_empty() {
@@ -249,7 +267,7 @@ impl Siblings {
         order.edit(label, |entries| entries.insert(at, placed), &mut index);
     }
 
-    fn show(&mut self, id: &str, visible: bool) {
+    fn show(&mut self, id: OperationId, visible: bool) {
         let Some((label, at, placed)) = self.locate(id) else {
             return;
         };
@@ -262,14 +280,14 @@ impl Siblings {
             |entries| entries[at].visible = visible,
             &mut |chunk: &Chunk<Placed>| {
                 for entry in &chunk.entries {
-                    locations.insert(Arc::clone(&entry.id), chunk.label);
+                    locations.insert(entry.id, chunk.label);
                 }
             },
         );
     }
 
     /// How many rendered placements precede `id`, and whether it renders itself.
-    pub(super) fn before(&self, id: &str) -> Option<(usize, bool)> {
+    pub(super) fn before(&self, id: OperationId) -> Option<(usize, bool)> {
         let (label, at, placed) = self.locate(id)?;
         let chunk = self.order.find(label)?;
         let within = chunk.entries[..at].iter().map(Item::weight).sum::<usize>();
@@ -281,15 +299,11 @@ impl Membership {
     pub(super) fn add(&mut self, op: &OpRef) {
         match op.operation() {
             Operation::TreeInsert {
-                node_id,
-                parent_node_id,
-                ..
+                id, parent_node_id, ..
             } => {
-                let node = self.node(node_id);
+                let node = self.node(*id);
                 self.records[node].insert = Some(op.clone());
-                self.production
-                    .insert(crate::NodeId::from_operation(op.production_id()), node);
-                let parent = self.under(parent_node_id.as_deref());
+                let parent = self.under(*parent_node_id);
                 self.records[node]
                     .candidates
                     .insert(op.priority(), (parent, op.clone()));
@@ -312,8 +326,8 @@ impl Membership {
                 parent_node_id,
                 ..
             } => {
-                let node = self.node(node_id);
-                let parent = self.under(parent_node_id.as_deref());
+                let node = self.node(*node_id);
+                let parent = self.under(*parent_node_id);
                 self.records[node]
                     .candidates
                     .insert(op.priority(), (parent, op.clone()));
@@ -325,7 +339,7 @@ impl Membership {
                 self.settle_candidate(node, parent, &op.priority());
             }
             Operation::TreeRetract { node_id, .. } => {
-                let node = self.node(node_id);
+                let node = self.node(*node_id);
                 self.records[node].retracts += 1;
                 if self.records[node].retracts == 1 {
                     self.repaint(node);
@@ -336,20 +350,17 @@ impl Membership {
         }
     }
 
-    fn node(&mut self, id: &str) -> usize {
-        if let Some(&node) = self.nodes.get(id) {
+    fn node(&mut self, id: OperationId) -> usize {
+        if let Some(&node) = self.nodes.get(&id) {
             return node;
         }
-        self.records.push(Node {
-            id: Arc::from(id),
-            ..Node::default()
-        });
+        self.records.push(Node::new(id));
         let node = self.records.len() - 1;
-        self.nodes.insert(id.to_owned(), node);
+        self.nodes.insert(id, node);
         node
     }
 
-    fn under(&mut self, parent: Option<&str>) -> Parent {
+    fn under(&mut self, parent: Option<OperationId>) -> Parent {
         parent.map_or(Parent::Root, |parent| Parent::Node(self.node(parent)))
     }
 
@@ -357,25 +368,25 @@ impl Membership {
     /// is reachable there — bringing back every placement stranded on it — or stranded on its
     /// anchor until that is.
     fn enter(&mut self, op: &OpRef, node: usize, parent: Parent) {
-        let id: Arc<str> = Arc::from(op.id());
-        if self.placements.contains_key(op.id()) || self.unreachable.contains(&id) {
+        let id = op.id();
+        if self.placements.contains_key(&id) || self.unreachable.contains(&id) {
             return;
         }
         match after_of(op) {
-            Some(anchor) if self.placements.get(anchor) != Some(&parent) => {
-                self.unreachable.insert(Arc::clone(&id));
+            Some(anchor) if self.placements.get(&anchor) != Some(&parent) => {
+                self.unreachable.insert(id);
                 self.stranded
-                    .entry((parent, Arc::from(anchor)))
+                    .entry((parent, anchor))
                     .or_default()
                     .push((op.clone(), node));
             }
             _ => {
                 let mut pending = vec![(op.clone(), node)];
                 while let Some((op, node)) = pending.pop() {
-                    let id: Arc<str> = Arc::from(op.id());
+                    let id = op.id();
                     self.unreachable.remove(&id);
                     self.reach(&op, node, parent);
-                    if let Some(waiting) = self.stranded.remove(&(parent, Arc::clone(&id))) {
+                    if let Some(waiting) = self.stranded.remove(&(parent, id)) {
                         pending.extend(waiting);
                     }
                     if self.records[node].selected.as_ref() == Some(&op.priority()) {
@@ -390,27 +401,24 @@ impl Membership {
 
     /// Put a reachable placement in its gap and its parent's walk order.
     fn reach(&mut self, op: &OpRef, node: usize, parent: Parent) {
-        let id: Arc<str> = Arc::from(op.id());
-        self.placements.insert(op.id().to_owned(), parent);
-        let anchor = after_of(op).map(Arc::from);
-        let gap = self.gaps.entry((parent, anchor.clone())).or_default();
+        let id = op.id();
+        self.placements.insert(id, parent);
+        let anchor = after_of(op);
+        let gap = self.gaps.entry((parent, anchor)).or_default();
         let priority = Reverse(op.priority());
         let at = gap.partition_point(|(held, _, _)| *held < priority);
-        let sibling = at
-            .checked_sub(1)
-            .map(|before| Arc::from(gap[before].1.id()));
+        let sibling = at.checked_sub(1).map(|before| gap[before].1.id());
         gap.insert(at, (priority, op.clone(), node));
         let siblings = self.siblings.entry(parent).or_default();
         let depth = anchor
-            .as_deref()
             .and_then(|anchor| siblings.depth(anchor))
             .map_or(0, |depth| depth + 1);
         let after = match sibling {
-            Some(sibling) => siblings.end(&sibling),
+            Some(sibling) => siblings.end(sibling),
             None => anchor,
         };
         siblings.insert(
-            after.as_deref(),
+            after,
             Placed {
                 id,
                 node,
@@ -822,15 +830,15 @@ impl Membership {
 
     fn refresh_fallback(&mut self, node: usize) {
         let record = &self.records[node];
-        let id = Arc::clone(&record.id);
+        let id = record.id;
         let exhausted = record.selected.is_none()
             && !record.candidates.is_empty()
             && record.insert.is_some()
             && !record.removed();
         if exhausted {
-            self.fallback.insert(&id, node);
+            self.fallback.insert(id, node);
         } else {
-            self.fallback.remove(&id, node);
+            self.fallback.remove(id, node);
         }
     }
 
@@ -886,9 +894,9 @@ impl Membership {
         let Some((parent, placement)) = record.candidates.get(selected) else {
             return;
         };
-        let (parent, id) = (*parent, Arc::<str>::from(placement.id()));
+        let (parent, id) = (*parent, placement.id());
         if let Some(siblings) = self.siblings.get_mut(&parent) {
-            siblings.show(&id, visible);
+            siblings.show(id, visible);
         }
     }
 
@@ -909,7 +917,7 @@ impl Membership {
             None => !record.candidates.is_empty(),
             Some(selected) => {
                 let placement = &record.candidates[selected].1;
-                !self.unreachable.contains(placement.id())
+                !self.unreachable.contains(&placement.id())
                     && match record.parent {
                         Parent::Unplaced => false,
                         Parent::Root => true,
@@ -946,9 +954,9 @@ impl Membership {
 
     fn flip(&mut self, node: usize, rendered: bool) {
         if let Some(insert) = &self.records[node].insert {
-            let insert: Arc<str> = Arc::from(insert.id());
+            let insert = insert.id();
             if rendered {
-                self.visible.insert(Arc::clone(&insert));
+                self.visible.insert(insert);
             } else {
                 self.visible.remove(&insert);
             }
@@ -980,23 +988,18 @@ impl Membership {
             Parent::Root | Parent::Unplaced => None,
         };
         MaterializedTreeEntry {
-            node_id: record.id.to_string(),
-            production_node_id: crate::NodeId::from_operation(insert.production_id()),
-            parent_node_id: parent.map(|parent| parent.id.to_string()),
-            production_parent_node_id: parent
-                .and_then(|parent| parent.insert.as_ref())
-                .map(|insert| crate::NodeId::from_operation(insert.production_id())),
-            position_id: placement.id().to_owned(),
-            production_position_id: crate::PositionId::from_operation(placement.production_id()),
+            node_id: crate::NodeId::from_operation(insert.id()),
+            parent_node_id: parent.map(|parent| crate::NodeId::from_operation(parent.id)),
+            position_id: crate::PositionId::from_operation(placement.id()),
             value: value.clone(),
         }
     }
 
     /// The parent a reader names: the root, a node this state holds, or none it knows.
-    pub(super) fn parent(&self, parent: Option<&str>) -> Option<Parent> {
+    pub(super) fn parent(&self, parent: Option<OperationId>) -> Option<Parent> {
         match parent {
             None => Some(Parent::Root),
-            Some(name) => self.nodes.get(name).map(|node| Parent::Node(*node)),
+            Some(id) => self.nodes.get(&id).map(|node| Parent::Node(*node)),
         }
     }
 

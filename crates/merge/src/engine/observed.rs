@@ -1,6 +1,7 @@
 //! What one active container renders, read off its folded state as a projection consumes it.
 
 use crate::protocol::CanonicalValue;
+use crate::OperationId;
 
 /// One active container's rendered state.
 #[derive(Clone, Debug, PartialEq)]
@@ -12,8 +13,8 @@ pub enum Observed {
     Set(Vec<CanonicalValue>),
     /// Each live key and its winning value, in key order.
     Map(Vec<(String, CanonicalValue)>),
-    /// Each rendered element: its engine name and value, in order.
-    Sequence(Vec<(String, CanonicalValue)>),
+    /// Each rendered element: its insert and value, in order.
+    Sequence(Vec<(OperationId, CanonicalValue)>),
     Text(ObservedText),
     Tree(ObservedTree),
 }
@@ -43,7 +44,7 @@ pub struct ObservedTree {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObservedNode {
-    pub id: String,
+    pub id: OperationId,
     pub value: CanonicalValue,
     pub children: Vec<usize>,
 }

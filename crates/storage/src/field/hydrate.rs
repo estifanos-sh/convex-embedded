@@ -8,7 +8,7 @@
 use serde_json::Value as JsonValue;
 
 use crate::error::StorageError;
-use crate::field::state::{actor_id_bytes, empty_shaped, MergeField, SEED_ACTOR};
+use crate::field::state::{empty_shaped, MergeField, SEED_ACTOR};
 use crate::field::MergeAuthorPlan;
 use crate::types::{
     MergeCheckpoint, MergeFieldKind, MergeFieldManifest, MergeOperation, MergeRepositoryIntentKind,
@@ -201,15 +201,10 @@ fn authored_operation(
 pub(crate) fn apply_repository_intent(
     field: &mut MergeField,
     kind: MergeFieldKind,
-    actor_id: &str,
+    actor: [u8; 16],
     reserved_counter: Option<u64>,
     intent: &MergeRepositoryIntentKind,
 ) -> Result<Option<Vec<u8>>, StorageError> {
-    let actor = actor_id_bytes(actor_id).ok_or_else(|| {
-        StorageError::Unsatisfiable(
-            "merge actor ID must be a nonzero lowercase 32-hex string".to_owned(),
-        )
-    })?;
     match intent {
         MergeRepositoryIntentKind::Initializer { value, plan } => {
             if actor != SEED_ACTOR || !field.is_empty() {
@@ -315,9 +310,16 @@ mod field_tests {
     use crate::types::MergeRepositoryIntentKind;
     use merge::bytes::hex;
 
-    const ACTOR_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
-    const ACTOR_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
-    const ACTOR_BELOW_SEED: &str = "00000000000000000000000000000001";
+    const ACTOR_A: [u8; 16] = actor(0xaa, 0xa1);
+    const ACTOR_B: [u8; 16] = actor(0xbb, 0xb2);
+    const ACTOR_BELOW_SEED: [u8; 16] = actor(0x00, 0x01);
+
+    /// Fifteen `fill` bytes, then `last`.
+    const fn actor(fill: u8, last: u8) -> [u8; 16] {
+        let mut actor = [fill; 16];
+        actor[15] = last;
+        actor
+    }
 
     fn plan(commands: &JsonValue) -> MergeOperation {
         MergeOperation::Plan {
@@ -340,13 +342,13 @@ mod field_tests {
     fn apply(
         field: &mut MergeField,
         kind: MergeFieldKind,
-        actor_id: &str,
+        actor: [u8; 16],
         operation: MergeOperation,
     ) -> Result<Vec<u8>, StorageError> {
         Ok(apply_repository_intent(
             field,
             kind,
-            actor_id,
+            actor,
             None,
             &MergeRepositoryIntentKind::Operation(operation),
         )?
@@ -364,7 +366,7 @@ mod field_tests {
         let update = apply_repository_intent(
             &mut field,
             MergeFieldKind::Text,
-            &hex(&SEED_ACTOR),
+            SEED_ACTOR,
             None,
             &MergeRepositoryIntentKind::Initializer {
                 value: JsonValue::from(text.clone()),
@@ -405,7 +407,7 @@ mod field_tests {
         apply_repository_intent(
             &mut field,
             MergeFieldKind::Text,
-            crate::field::SEED_ACTOR_ID,
+            SEED_ACTOR,
             None,
             &MergeRepositoryIntentKind::Initializer {
                 value: JsonValue::from("history"),
@@ -452,16 +454,13 @@ mod field_tests {
 
     #[test]
     fn sixty_four_inserts_at_the_start_accumulate_at_the_front() {
-        assert!(
-            actor_id_bytes(ACTOR_BELOW_SEED).unwrap() < SEED_ACTOR
-                && SEED_ACTOR < actor_id_bytes(ACTOR_A).unwrap()
-        );
-        for actor_id in [ACTOR_BELOW_SEED, ACTOR_A] {
+        assert!(ACTOR_BELOW_SEED < SEED_ACTOR && SEED_ACTOR < ACTOR_A);
+        for actor in [ACTOR_BELOW_SEED, ACTOR_A] {
             let mut field = MergeField::default();
             apply_repository_intent(
                 &mut field,
                 MergeFieldKind::Text,
-                crate::field::SEED_ACTOR_ID,
+                SEED_ACTOR,
                 None,
                 &MergeRepositoryIntentKind::Initializer {
                     value: JsonValue::from("history"),
@@ -473,7 +472,7 @@ mod field_tests {
                 apply(
                     &mut field,
                     MergeFieldKind::Text,
-                    actor_id,
+                    actor,
                     insert("start", "x"),
                 )
                 .expect("insert at the start");
@@ -481,7 +480,8 @@ mod field_tests {
             assert_eq!(
                 value(&field, MergeFieldKind::Text),
                 JsonValue::from(format!("{}history", "x".repeat(64))),
-                "actor {actor_id}"
+                "actor {}",
+                hex(&actor)
             );
         }
     }
@@ -596,7 +596,7 @@ mod field_tests {
         let refused = apply(
             &mut field,
             MergeFieldKind::Text,
-            crate::field::SEED_ACTOR_ID,
+            SEED_ACTOR,
             insert("start", "x"),
         );
         assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));

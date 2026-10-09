@@ -1,5 +1,5 @@
 use crate::document::{covered, page, Doc};
-use crate::replica::{insert, name, Replica};
+use crate::replica::{insert, Replica};
 use merge::engine::Work as Spent;
 use merge::protocol::ContainerKind;
 
@@ -49,7 +49,7 @@ fn marked_pages_cost_their_output_and_covering_marks_not_the_text() {
                 let start = size / 2;
                 let (spent, scalars) = page(doc.state(), start, take);
                 assert_eq!(scalars.len(), take);
-                assert_eq!(scalars[0].scalar_id, name(&interior[start - 1]));
+                assert_eq!(scalars[0].scalar_id, interior[start - 1]);
                 assert_eq!(scalars[0].marks.len(), marks.min(4));
                 rows.push((size, marks, take, spent));
             }
@@ -74,7 +74,7 @@ fn marked_pages_skip_hidden_retained_history() {
                 for take in [1, 64] {
                     let (spent, scalars) = page(doc.state(), 1, take);
                     assert_eq!(scalars.len(), take);
-                    assert_eq!(scalars[0].scalar_id, name(&interior[middle]));
+                    assert_eq!(scalars[0].scalar_id, interior[middle]);
                     rows.push((size, marks, take, spent));
                 }
             }
@@ -99,7 +99,7 @@ fn a_retained_mark_keeps_repeated_appends_and_reads_local() {
             after = doc.insert(Some(&after), "y")[0];
             let (spent, scalars) = page(doc.state(), size + step - 62, 64);
             assert_eq!(scalars.len(), 64);
-            assert_eq!(scalars[63].scalar_id, name(&after));
+            assert_eq!(scalars[63].scalar_id, after);
             assert_eq!(scalars[63].marks.len(), 1);
             total.visits += spent.visits;
             total.predicates += spent.predicates;

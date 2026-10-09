@@ -9,7 +9,7 @@ use hegel::generators as gs;
 use hegel::{Generator, Hegel, TestCase};
 use merge::{
     decode_group,
-    protocol::{Container, ContainerKind, Group, Operation},
+    protocol::{ContainerKind, Group, Operation},
     testkit::{Edit, History, Step},
     Engine,
 };
@@ -29,10 +29,7 @@ fn delivered(
     groups: &[Group],
     order: &[usize],
 ) -> (serde_json::Value, Vec<String>) {
-    let mut engine = Engine::new(&[Container {
-        id: String::new(),
-        kind: root,
-    }]);
+    let mut engine = Engine::new(root);
     for index in order {
         engine.deliver(&groups[*index]);
     }
@@ -50,12 +47,12 @@ fn delivered(
 
 /// Whether a group creates a tree or a map, publishes it under a key, and then retracts that key.
 fn publishes_then_retracts(group: &Group) -> bool {
-    let published = |id: &str| {
+    let published = |id: &merge::OperationId| {
         group.operations.iter().any(|operation| {
             matches!(
                 operation,
                 Operation::ContainerCreate { kind: ContainerKind::Tree | ContainerKind::Map, owner, .. }
-                    if owner.operation_id == id
+                    if owner == id
             )
         })
     };

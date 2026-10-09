@@ -20,8 +20,7 @@ use serde::Deserialize;
 use crate::{
     decode_group,
     protocol::{
-        CanonicalValue, Container, ContainerKind, Group, MarkBoundaryAffinity, ObjectEntry,
-        TextMarkAffinity,
+        CanonicalValue, ContainerKind, Group, MarkBoundaryAffinity, ObjectEntry, TextMarkAffinity,
     },
     token::PositionAffinity,
     Author, AuthorHistory, ContainerId, ElementId, EncodeError, Engine, GroupHeader, NodeId,
@@ -82,10 +81,7 @@ pub struct History {
 }
 
 fn engine(root: ContainerKind) -> Engine {
-    Engine::new(&[Container {
-        id: String::new(),
-        kind: root,
-    }])
+    Engine::new(root)
 }
 
 /// A plain value from one byte, reaching every canonical kind: the float specials and object keys

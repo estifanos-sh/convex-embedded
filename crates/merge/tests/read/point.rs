@@ -1,9 +1,10 @@
+use merge::protocol::Address;
 use std::hint::black_box;
 
 use hegel::{generators as gs, Hegel, TestCase};
 use merge::{
     decode_group, encode_group,
-    protocol::{CanonicalValue, Container, ContainerKind},
+    protocol::{CanonicalValue, ContainerKind},
     AuthoredOperation, Engine, GroupHeader,
 };
 
@@ -14,10 +15,7 @@ fn allocated(run: impl FnOnce()) -> usize {
 }
 
 fn engine(kind: ContainerKind) -> Engine {
-    Engine::new(&[Container {
-        id: String::new(),
-        kind,
-    }])
+    Engine::new(kind)
 }
 
 fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> String {
@@ -90,10 +88,17 @@ fn a_page_allocates_only_its_own_entries() {
     let measure = |size: usize| {
         let map = map_of(size);
         let whole = allocated(|| {
-            black_box(map.materialized().map_page("", 0, usize::MAX).unwrap());
+            black_box(
+                map.materialized()
+                    .map_page(Address::Root, 0, usize::MAX)
+                    .unwrap(),
+            );
         });
         let map_page = allocated(|| {
-            let (length, page) = map.materialized().map_page("", size / 2, 64).unwrap();
+            let (length, page) = map
+                .materialized()
+                .map_page(Address::Root, size / 2, 64)
+                .unwrap();
             assert_eq!((length, page.len()), (size, 64));
             black_box(page);
         });
@@ -106,8 +111,14 @@ fn a_page_allocates_only_its_own_entries() {
          map page 1k={map_small} 16k={map_large}"
     );
     let map = map_of(16_000);
-    let (_, whole) = map.materialized().map_page("", 0, usize::MAX).unwrap();
-    let (_, page) = map.materialized().map_page("", 8_000, 64).unwrap();
+    let (_, whole) = map
+        .materialized()
+        .map_page(Address::Root, 0, usize::MAX)
+        .unwrap();
+    let (_, page) = map
+        .materialized()
+        .map_page(Address::Root, 8_000, 64)
+        .unwrap();
     assert_eq!(page, whole[8_000..8_064]);
     assert!(
         map_large < map_small * 2,
@@ -119,11 +130,16 @@ fn a_page_allocates_only_its_own_entries() {
 fn a_warm_sequence_page_costs_its_output_not_the_sequence() {
     let measure = |size: usize| {
         let (sequence, _) = sequence_of(size);
-        black_box(sequence.materialized().sequence_page("", 0, 1).unwrap());
+        black_box(
+            sequence
+                .materialized()
+                .sequence_page(Address::Root, 0, 1)
+                .unwrap(),
+        );
         point(|| {
             let (length, page) = sequence
                 .materialized()
-                .sequence_page("", size / 2, 64)
+                .sequence_page(Address::Root, size / 2, 64)
                 .unwrap();
             assert_eq!((length, page.len()), (size, 64));
             black_box(page);
@@ -135,11 +151,11 @@ fn a_warm_sequence_page_costs_its_output_not_the_sequence() {
     let (sequence, _) = sequence_of(2_000);
     let (_, whole) = sequence
         .materialized()
-        .sequence_page("", 0, usize::MAX)
+        .sequence_page(Address::Root, 0, usize::MAX)
         .unwrap();
     let (_, page) = sequence
         .materialized()
-        .sequence_page("", 1_000, 64)
+        .sequence_page(Address::Root, 1_000, 64)
         .unwrap();
     assert_eq!(page, whole[1_000..1_064]);
     assert!(

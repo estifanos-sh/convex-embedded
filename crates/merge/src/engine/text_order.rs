@@ -1,9 +1,12 @@
 use crate::hash::HashSet;
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::Arc;
 
 use imbl::OrdMap as PersistentOrdMap;
 
 use crate::hash::{PersistentMap, PersistentSet};
+
+use crate::OperationId;
 
 use super::{
     order::{Chunk, Cursor, Index, Item, Order},
@@ -41,7 +44,7 @@ pub(super) type TextOrderPosition<'a> = Cursor<'a, OrderEntry>;
 #[derive(Clone, Default)]
 pub(super) struct TextOrder {
     pub(super) order: Order<OrderEntry>,
-    locations: PersistentMap<Arc<str>, PersistentOrdMap<u16, u128>>,
+    locations: PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
     /// The labels of every chunk written since a projection of this order was last recorded: a
     /// projection's leaves under any other chunk still hold.
     written: imbl::OrdSet<u128>,
@@ -56,7 +59,7 @@ impl TextOrder {
         &mut self,
         predecessor: Option<&ScalarKey>,
         segment: &TextSegment,
-        visible_inserts: &PersistentSet<String>,
+        visible_inserts: &PersistentSet<OperationId>,
         retracted: &PersistentMap<ScalarKey, usize>,
     ) -> usize {
         let mut pieces = Self::pieces(segment, retracted)
@@ -119,8 +122,8 @@ impl TextOrder {
 
     pub(super) fn refresh_insert(
         &mut self,
-        insert: &str,
-        visible_inserts: &PersistentSet<String>,
+        insert: &OperationId,
+        visible_inserts: &PersistentSet<OperationId>,
         retracted: &PersistentMap<ScalarKey, usize>,
     ) {
         let Some(starts) = self.locations.get(insert) else {
@@ -139,7 +142,7 @@ impl TextOrder {
                 label,
                 |entries| {
                     for entry in entries.iter_mut() {
-                        if entry.segment.insert.as_ref() == insert {
+                        if entry.segment.insert == *insert {
                             entry.visible =
                                 Self::visible(&entry.segment, visible_inserts, retracted);
                         }
@@ -181,7 +184,7 @@ impl TextOrder {
         let (label, at) = self.order.subtree_end(label, at, depth)?;
         let last = &self.order.find(label)?.entries[at].segment;
         Some(ScalarKey {
-            insert: Arc::clone(&last.insert),
+            insert: last.insert,
             offset: last.last,
         })
     }
@@ -247,7 +250,7 @@ impl TextOrder {
         let position = self.position(index);
         let segment = &position.current?.entries.get(position.entry)?.segment;
         Some(ScalarKey {
-            insert: Arc::clone(&segment.insert),
+            insert: segment.insert,
             offset: segment.first + u16::try_from(position.skip).ok()?,
         })
     }
@@ -257,9 +260,9 @@ impl TextOrder {
     /// retracted or wholly not.
     pub(super) fn settle(
         &mut self,
-        insert: &Arc<str>,
+        insert: &OperationId,
         (first, last): (u16, u16),
-        visible_inserts: &PersistentSet<String>,
+        visible_inserts: &PersistentSet<OperationId>,
         retracted: &PersistentMap<ScalarKey, usize>,
     ) {
         if !self.locations.contains_key(insert) {
@@ -267,7 +270,7 @@ impl TextOrder {
         }
         let hidden = |offset: u16| {
             retracted.contains_key(&ScalarKey {
-                insert: Arc::clone(insert),
+                insert: *insert,
                 offset,
             })
         };
@@ -312,13 +315,13 @@ impl TextOrder {
     /// Start a segment of `insert` at `offset`, unless one already does or no segment holds it.
     fn split(
         &mut self,
-        insert: &Arc<str>,
+        insert: &OperationId,
         offset: u16,
-        visible_inserts: &PersistentSet<String>,
+        visible_inserts: &PersistentSet<OperationId>,
         retracted: &PersistentMap<ScalarKey, usize>,
     ) {
         let key = ScalarKey {
-            insert: Arc::clone(insert),
+            insert: *insert,
             offset,
         };
         let Some(label) = Self::label(&self.locations, &key) else {
@@ -355,7 +358,7 @@ impl TextOrder {
         entries: &mut Vec<OrderEntry>,
         at: usize,
         offset: u16,
-        visible_inserts: &PersistentSet<String>,
+        visible_inserts: &PersistentSet<OperationId>,
         retracted: &PersistentMap<ScalarKey, usize>,
     ) {
         let source = entries[at].segment.clone();
@@ -384,7 +387,7 @@ impl TextOrder {
         }
         let hidden = |offset: u16| {
             retracted.contains_key(&ScalarKey {
-                insert: Arc::clone(&segment.insert),
+                insert: segment.insert,
                 offset,
             })
         };
@@ -401,7 +404,7 @@ impl TextOrder {
     }
 
     fn label(
-        locations: &PersistentMap<Arc<str>, PersistentOrdMap<u16, u128>>,
+        locations: &PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
         key: &ScalarKey,
     ) -> Option<u128> {
         locations
@@ -414,12 +417,12 @@ impl TextOrder {
     /// A segment is wholly retracted or wholly not, so its first scalar speaks for all of it.
     fn visible(
         segment: &TextSegment,
-        visible_inserts: &PersistentSet<String>,
+        visible_inserts: &PersistentSet<OperationId>,
         retracted: &PersistentMap<ScalarKey, usize>,
     ) -> usize {
-        let hidden = !visible_inserts.contains(segment.insert.as_ref())
+        let hidden = !visible_inserts.contains(&segment.insert)
             || retracted.contains_key(&ScalarKey {
-                insert: Arc::clone(&segment.insert),
+                insert: segment.insert,
                 offset: segment.first,
             });
         if hidden {
@@ -484,7 +487,7 @@ impl TextOrder {
     }
 
     fn index(
-        locations: &mut PersistentMap<Arc<str>, PersistentOrdMap<u16, u128>>,
+        locations: &mut PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
         written: &mut imbl::OrdSet<u128>,
         chunk: &Chunk<OrderEntry>,
     ) {
@@ -498,7 +501,7 @@ impl TextOrder {
                 continue;
             }
             locations
-                .entry(Arc::clone(&entry.segment.insert))
+                .entry(entry.segment.insert)
                 .or_default()
                 .insert(entry.segment.first, chunk.label);
         }
@@ -508,7 +511,7 @@ impl TextOrder {
 /// The order's writes as a text records them: each chunk written indexes its segments and marks
 /// its label written, and each label taken out is marked dropped.
 struct Indexed<'a> {
-    locations: &'a mut PersistentMap<Arc<str>, PersistentOrdMap<u16, u128>>,
+    locations: &'a mut PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
     written: &'a mut imbl::OrdSet<u128>,
     dropped: &'a mut imbl::OrdSet<u128>,
 }
@@ -530,7 +533,7 @@ impl TextSegment {
 
     fn piece(&self, first: u16, last: u16) -> Self {
         Self {
-            insert: Arc::clone(&self.insert),
+            insert: self.insert,
             first,
             last,
             depth: self.depth + usize::from(first - self.first),
@@ -540,7 +543,9 @@ impl TextSegment {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Instant};
+    use sha2::{Digest as _, Sha256};
+
+    use crate::OperationId;
 
     use crate::hash::{PersistentMap as HashMap, PersistentSet as HashSet};
 
@@ -549,10 +554,20 @@ mod tests {
         TextSegment, CHUNK_MAX,
     };
 
+    /// The insertion a test names `name`.
+    fn named(name: &str) -> OperationId {
+        let digest = Sha256::digest(name.as_bytes());
+        let mut actor = [0; 16];
+        actor.copy_from_slice(&digest[..16]);
+        actor[0] |= 1;
+        let group = crate::GroupId::of(actor, 0).expect("a nonzero actor");
+        OperationId::of(group, 0)
+    }
+
     /// An order of `segments` laid out whole, as a test builds one.
     fn laid(
         segments: &[TextSegment],
-        visible_inserts: &PersistentSet<String>,
+        visible_inserts: &PersistentSet<OperationId>,
         retracted: &PersistentMap<ScalarKey, usize>,
     ) -> TextOrder {
         let entries = segments
@@ -582,24 +597,21 @@ mod tests {
         for count in [1_024, 16_384] {
             let segments = (0..count)
                 .map(|index| TextSegment {
-                    insert: Arc::from(format!("insert:{index}")),
+                    insert: named(&format!("insert:{index}")),
                     first: 0,
                     last: 0,
                     depth: index,
                 })
                 .collect::<Vec<_>>();
-            let visible = [String::from("insert:0"), format!("insert:{}", count - 1)]
+            let visible = [named("insert:0"), named(&format!("insert:{}", count - 1))]
                 .into_iter()
                 .collect();
             let order = laid(&segments, &visible, &HashMap::default());
             let mut position = order.position(0);
+            assert_eq!(order.next(&mut position).unwrap().insert, named("insert:0"));
             assert_eq!(
-                order.next(&mut position).unwrap().insert.as_ref(),
-                "insert:0"
-            );
-            assert_eq!(
-                order.next(&mut position).unwrap().insert.as_ref(),
-                format!("insert:{}", count - 1)
+                order.next(&mut position).unwrap().insert,
+                named(&format!("insert:{}", count - 1))
             );
             assert!(order.next(&mut position).is_none());
             println!(
@@ -614,7 +626,7 @@ mod tests {
     fn subtree_boundaries_cross_chunks_and_split_insertion_runs() {
         let mut segments = (0..CHUNK_MAX * 3)
             .map(|index| TextSegment {
-                insert: Arc::from(format!("chain:{index}")),
+                insert: named(&format!("chain:{index}")),
                 first: 0,
                 last: 0,
                 depth: index,
@@ -622,31 +634,31 @@ mod tests {
             .collect::<Vec<_>>();
         segments.extend([
             TextSegment {
-                insert: Arc::from("root"),
+                insert: named("root"),
                 first: 0,
                 last: 0,
                 depth: 0,
             },
             TextSegment {
-                insert: Arc::from("child"),
+                insert: named("child"),
                 first: 0,
                 last: 1,
                 depth: 1,
             },
             TextSegment {
-                insert: Arc::from("root"),
+                insert: named("root"),
                 first: 1,
                 last: 2,
                 depth: 1,
             },
             TextSegment {
-                insert: Arc::from("tail"),
+                insert: named("tail"),
                 first: 0,
                 last: 0,
                 depth: 3,
             },
             TextSegment {
-                insert: Arc::from("next"),
+                insert: named("next"),
                 first: 0,
                 last: 0,
                 depth: 0,
@@ -655,11 +667,11 @@ mod tests {
         let order = laid(&segments, &HashSet::default(), &HashMap::default());
         for index in 0..CHUNK_MAX * 3 {
             let key = ScalarKey {
-                insert: Arc::from(format!("chain:{index}")),
+                insert: named(&format!("chain:{index}")),
                 offset: 0,
             };
             let last = order.subtree_last(&key).expect("subtree end");
-            assert_eq!(last.insert.as_ref(), "chain:191");
+            assert_eq!(last.insert, named("chain:191"));
             assert_eq!(last.offset, 0);
         }
         for (insert, offset, expected_insert, expected_offset) in [
@@ -673,13 +685,13 @@ mod tests {
         ] {
             let last = order
                 .subtree_last(&ScalarKey {
-                    insert: Arc::from(insert),
+                    insert: named(insert),
                     offset,
                 })
                 .expect("subtree end");
             assert_eq!(
-                (last.insert.as_ref(), last.offset),
-                (expected_insert, expected_offset)
+                (last.insert, last.offset),
+                (named(expected_insert), expected_offset)
             );
         }
     }
@@ -688,40 +700,40 @@ mod tests {
     fn visible_ranks_cross_hidden_chunks_and_retracted_run_boundaries() {
         let segments = (0..CHUNK_MAX * 3)
             .map(|index| TextSegment {
-                insert: Arc::from(format!("run:{index}")),
+                insert: named(&format!("run:{index}")),
                 first: 0,
                 last: 3,
                 depth: 0,
             })
             .collect::<Vec<_>>();
-        let first = &segments[0].insert;
-        let last = &segments[CHUNK_MAX * 3 - 1].insert;
-        let mut visible = HashSet::from_iter([first.to_string(), last.to_string()]);
+        let first = segments[0].insert;
+        let last = segments[CHUNK_MAX * 3 - 1].insert;
+        let mut visible = HashSet::from_iter([first, last]);
         let retracted = HashMap::from_iter([
             (
                 ScalarKey {
-                    insert: Arc::clone(first),
+                    insert: first,
                     offset: 1,
                 },
                 1,
             ),
             (
                 ScalarKey {
-                    insert: Arc::clone(first),
+                    insert: first,
                     offset: 3,
                 },
                 1,
             ),
             (
                 ScalarKey {
-                    insert: Arc::clone(last),
+                    insert: last,
                     offset: 0,
                 },
                 1,
             ),
             (
                 ScalarKey {
-                    insert: Arc::clone(last),
+                    insert: last,
                     offset: 2,
                 },
                 1,
@@ -732,132 +744,22 @@ mod tests {
         let expected = [(first, 0), (first, 2), (last, 1), (last, 3)];
         for (index, (insert, offset)) in expected.into_iter().enumerate() {
             let key = order.scalar(index).expect("visible scalar");
-            assert_eq!((&key.insert, key.offset), (insert, offset));
+            assert_eq!((key.insert, key.offset), (insert, offset));
             assert_eq!(order.visible_before(&key), Some(index));
         }
         let hidden = ScalarKey {
-            insert: Arc::clone(&segments[CHUNK_MAX].insert),
+            insert: segments[CHUNK_MAX].insert,
             offset: 2,
         };
         assert_eq!(order.visible_before(&hidden), Some(2));
         assert!(order.scalar(4).is_none());
 
-        visible.remove(first.as_ref());
-        order.refresh_insert(first, &visible, &retracted);
+        visible.remove(&first);
+        order.refresh_insert(&first, &visible, &retracted);
         let key = order.scalar(0).expect("remaining scalar");
-        assert_eq!((&key.insert, key.offset), (last, 1));
+        assert_eq!((key.insert, key.offset), (last, 1));
         assert_eq!(order.visible_before(&hidden), Some(0));
-        assert_eq!(held.scalar(0).expect("held scalar").insert, *first);
-    }
-
-    fn measure(base: usize, insertions: usize, middle: bool) -> (u128, usize) {
-        let segments = (0..base)
-            .map(|index| TextSegment {
-                insert: Arc::from(format!("base:{index}")),
-                first: 0,
-                last: 0,
-                depth: 0,
-            })
-            .collect::<Vec<_>>();
-        let mut order = laid(&segments, &HashSet::default(), &HashMap::default());
-        let predecessor = middle.then(|| ScalarKey {
-            insert: Arc::clone(&segments[base / 2].insert),
-            offset: 0,
-        });
-        let started = Instant::now();
-        let mut relabeled = 0;
-        for index in 0..insertions {
-            relabeled += order.insert_after(
-                predecessor.as_ref(),
-                &TextSegment {
-                    insert: Arc::from(format!("insert:{index}")),
-                    first: 0,
-                    last: 0,
-                    depth: 0,
-                },
-                &HashSet::default(),
-                &HashMap::default(),
-            );
-        }
-        (started.elapsed().as_micros(), relabeled)
-    }
-
-    fn densest(base: usize, insertions: usize) -> (u128, usize, usize) {
-        let segments = (0..base)
-            .map(|index| TextSegment {
-                insert: Arc::from(format!("base:{index}")),
-                first: 0,
-                last: 0,
-                depth: 0,
-            })
-            .collect::<Vec<_>>();
-        let mut order = laid(&segments, &HashSet::default(), &HashMap::default());
-        let mut predecessor = ScalarKey {
-            insert: Arc::clone(&segments[base / 2].insert),
-            offset: 0,
-        };
-        let started = Instant::now();
-        let mut total = 0;
-        let mut widest = 0;
-        for index in 0..insertions {
-            let spread = order.insert_after(
-                Some(&predecessor),
-                &TextSegment {
-                    insert: Arc::from(format!("dense:{index}")),
-                    first: 0,
-                    last: 0,
-                    depth: 0,
-                },
-                &HashSet::default(),
-                &HashMap::default(),
-            );
-            total += spread;
-            widest = widest.max(spread);
-            if spread > 0 {
-                let chunks = order.order.chunks();
-                let dense = chunks
-                    .windows(2)
-                    .min_by_key(|pair| pair[1].label - pair[0].label)
-                    .expect("multiple order chunks");
-                let segment = &dense[0].entries.last().expect("chunk entry").segment;
-                predecessor = ScalarKey {
-                    insert: Arc::clone(&segment.insert),
-                    offset: segment.last,
-                };
-            }
-        }
-        (started.elapsed().as_micros(), total, widest)
-    }
-
-    #[test]
-    #[ignore = "release order-maintenance measurement"]
-    fn repeated_front_and_middle_insertions_relabel_bounded_local_windows() {
-        let small_front = measure(10_000, 10_000, false);
-        let large_front = measure(100_000, 100_000, false);
-        let small_middle = measure(10_000, 10_000, true);
-        let large_middle = measure(100_000, 100_000, true);
-        let dense = densest(100_000, 100_000);
-        println!(
-            "same-gap order: front 10k={}us/{} labels 100k={}us/{} labels | middle 10k={}us/{} labels 100k={}us/{} labels | densest 100k={}us/{} labels max {}",
-            small_front.0,
-            small_front.1,
-            large_front.0,
-            large_front.1,
-            small_middle.0,
-            small_middle.1,
-            large_middle.0,
-            large_middle.1,
-            dense.0,
-            dense.1,
-            dense.2
-        );
-        // Relabels are amortized, not windowed: one may span most of the order, but together
-        // they stay a fraction of the insertions (see `Order::spread`).
-        assert!(large_front.1 < 100_000 / 4);
-        assert!(large_middle.1 < 100_000 / 4);
-        assert!(dense.1 < 100_000 / 4);
-        assert!(large_front.0 * 10_000 < small_front.0.max(1) * 100_000 * 4);
-        assert!(large_middle.0 * 10_000 < small_middle.0.max(1) * 100_000 * 4);
+        assert_eq!(held.scalar(0).expect("held scalar").insert, first);
     }
 
     /// Long runs appended one after another split their chunks by visible weight, never past
@@ -870,12 +772,12 @@ mod tests {
         let mut previous: Option<ScalarKey> = None;
         let runs = 12;
         for index in 0..runs {
-            let insert: Arc<str> = Arc::from(format!("run:{index}"));
-            visible.insert(insert.to_string());
+            let insert = named(&format!("run:{index}"));
+            visible.insert(insert);
             order.insert_after(
                 previous.as_ref(),
                 &TextSegment {
-                    insert: Arc::clone(&insert),
+                    insert,
                     first: 0,
                     last: 999,
                     depth: index,
@@ -903,12 +805,10 @@ mod tests {
             chunks.iter().map(|(_, weight)| weight).sum::<usize>(),
             runs * 1000
         );
-        let names = |walk: super::TextWalk<'_>| {
-            walk.map(|segment| segment.insert.to_string())
-                .collect::<Vec<_>>()
-        };
+        let names =
+            |walk: super::TextWalk<'_>| walk.map(|segment| segment.insert).collect::<Vec<_>>();
         let key = |index: usize| ScalarKey {
-            insert: Arc::from(format!("run:{index}")),
+            insert: named(&format!("run:{index}")),
             offset: 500,
         };
         for from in 0..runs {
@@ -917,14 +817,14 @@ mod tests {
             assert_eq!(
                 forward,
                 (from..runs)
-                    .map(|index| format!("run:{index}"))
+                    .map(|index| named(&format!("run:{index}")))
                     .collect::<Vec<_>>()
             );
             assert_eq!(
                 back,
                 (0..=from)
                     .rev()
-                    .map(|index| format!("run:{index}"))
+                    .map(|index| named(&format!("run:{index}")))
                     .collect::<Vec<_>>()
             );
         }

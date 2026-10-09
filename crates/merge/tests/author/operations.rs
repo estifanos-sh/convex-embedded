@@ -17,7 +17,7 @@ fn author() -> Author {
             witness: merge::witness::Witness::default(),
         },
         ContainerKind::Map,
-        std::sync::Arc::new(author::Observed::default()),
+        std::sync::Arc::new(author::Observed),
     )
     .expect("group author")
 }
@@ -78,15 +78,14 @@ fn a_scalar_selection_travels_as_runs_and_is_bounded() {
             _ => None,
         })
         .collect();
-    let insert = serde_json::to_value(&decoded.operations[decoded.operations.len() - 3])
-        .expect("operation json")["id"]
-        .as_str()
-        .expect("insert id")
-        .to_owned();
+    let insert = decoded.operations[decoded.operations.len() - 3].id();
     let named = |offsets: &[u16]| {
         offsets
             .iter()
-            .map(|offset| format!("{insert}/{offset}"))
+            .map(|&scalar_offset| merge::ScalarId {
+                operation_id: insert,
+                scalar_offset,
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(retracts, [&named(&[3]), &named(&[0, 1, 2, 4, 5])]);

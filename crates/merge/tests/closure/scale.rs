@@ -5,7 +5,7 @@
 //! its base already holds, does not resolve.
 
 use merge::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
-use merge::protocol::{CanonicalValue, Container, ContainerKind};
+use merge::protocol::{CanonicalValue, ContainerKind};
 use merge::witness::{Base, Change, Witness};
 use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader, Refusal};
 
@@ -21,11 +21,7 @@ fn actor(index: u64) -> [u8; 16] {
 }
 
 fn engine() -> Engine {
-    Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }])
-    .scoped(LINEAGE)
+    Engine::new(ContainerKind::Map).scoped(LINEAGE)
 }
 
 /// The group of actor `index` in `round`, on every actor's group of the round before.

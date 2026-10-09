@@ -1,7 +1,6 @@
+use merge::protocol::Address;
 use merge::{
-    decode_group, encode_group,
-    protocol::{Container, ContainerKind},
-    AuthoredOperation, Engine, GroupHeader,
+    decode_group, encode_group, protocol::ContainerKind, AuthoredOperation, Engine, GroupHeader,
 };
 
 use crate::HEAP;
@@ -10,10 +9,7 @@ use crate::HEAP;
 #[cfg(feature = "testkit")]
 fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
     let measure = |count: u64| {
-        let mut engine = Engine::new(&[Container {
-            id: String::new(),
-            kind: ContainerKind::Text,
-        }]);
+        let mut engine = Engine::new(ContainerKind::Text);
         let late = decode_group(
             &encode_group(
                 &GroupHeader {
@@ -59,9 +55,9 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
         let mut peaks = Vec::new();
         for _ in 0..9 {
             let mut trial = engine.clone();
-            trial.work("").expect("text work");
+            trial.work(Address::Root).expect("text work");
             let (usage, ()) = HEAP.measure(|| trial.deliver(&late));
-            let spent = trial.work("").expect("text work");
+            let spent = trial.work(Address::Root).expect("text work");
             samples.push(spent.visits + spent.predicates + spent.schedule);
             peaks.push(usage.peak);
         }

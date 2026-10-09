@@ -15,12 +15,11 @@ use crate::hash::{PersistentMap, PersistentSet};
 use serde_json::Value;
 
 use crate::protocol::{
-    CanonicalValue, Container, ContainerKind, Group, MarkBoundaryAffinity, Operation,
+    Address, CanonicalValue, ContainerKind, Group, MarkBoundaryAffinity, Operation,
 };
-use crate::{ContainerId, GroupId, OperationId};
+use crate::{GroupId, OperationId};
 
 mod admission;
-mod group;
 pub use admission::Refusal;
 mod bind;
 mod clock_tree;
@@ -38,7 +37,6 @@ pub use materialized::{
     MaterializedTextScalar, MaterializedTreeEntry, TextProjectionChanges,
 };
 pub use text_scalars::MarkedScalars;
-mod names;
 mod observed;
 pub use observed::{Observed, ObservedMark, ObservedNode, ObservedText, ObservedTree};
 pub(crate) mod order;
@@ -82,7 +80,7 @@ pub enum ContainerActivity {
 }
 
 fn canonical_key(value: &CanonicalValue) -> String {
-    serde_json::to_string(value).expect("canonical values serialize")
+    value.observe().to_string()
 }
 
 /// The priority order of the rule: height, then the group's identity (its actor's bytes, then
@@ -139,21 +137,8 @@ impl GroupRecord {
         reason = "a group holds at most 256 operations"
     )]
     fn operation_id(&self, ordinal: usize) -> OperationId {
-        OperationId::from_parts(self.identity, ordinal as u16)
+        OperationId::of(self.identity, ordinal as u16)
     }
-}
-
-/// The group and ordinal an operation's name spells.
-fn operation_key(id: &str) -> Option<OpKey> {
-    let (group, ordinal) = id.rsplit_once(':')?;
-    let (actor, counter) = group.split_once(':')?;
-    let actor =
-        crate::identity::ActorId::decode(&crate::bytes::decode_hex_array::<16>(actor).ok()?)
-            .ok()?;
-    Some((
-        GroupId::from_parts(actor, counter.parse().ok()?),
-        ordinal.parse().ok()?,
-    ))
 }
 
 /// What a withheld group waits on: a group not yet placed, or the facts of one an installed
@@ -188,11 +173,7 @@ impl OpRef {
         (self.group.identity, self.ordinal)
     }
 
-    fn id(&self) -> &str {
-        self.operation().id()
-    }
-
-    fn production_id(&self) -> OperationId {
+    fn id(&self) -> OperationId {
         self.group.operation_id(self.ordinal)
     }
 
@@ -204,9 +185,9 @@ impl OpRef {
     }
 }
 
-fn collect_value_containers(value: &CanonicalValue, into: &mut Vec<String>) {
+fn collect_value_containers(value: &CanonicalValue, into: &mut Vec<OperationId>) {
     match value {
-        CanonicalValue::Container { container_id, .. } => into.push(container_id.clone()),
+        CanonicalValue::Container { container_id, .. } => into.push(*container_id),
         CanonicalValue::Array { items } => {
             for item in items {
                 collect_value_containers(item, into);
@@ -221,11 +202,8 @@ fn collect_value_containers(value: &CanonicalValue, into: &mut Vec<String>) {
     }
 }
 
-fn referenced_containers(operation: &Operation) -> Vec<String> {
-    let mut result = Vec::new();
-    if let Some(container_id) = operation.container_id() {
-        result.push(container_id.to_owned());
-    }
+fn referenced_containers(operation: &Operation) -> Vec<Address> {
+    let mut published = Vec::new();
     if let Operation::CellAssign { value, .. }
     | Operation::SetAdd { value, .. }
     | Operation::MapAssign { value, .. }
@@ -233,9 +211,13 @@ fn referenced_containers(operation: &Operation) -> Vec<String> {
     | Operation::TextMarkAssign { value, .. }
     | Operation::TreeInsert { value, .. } = operation
     {
-        collect_value_containers(value, &mut result);
+        collect_value_containers(value, &mut published);
     }
-    result
+    operation
+        .container_id()
+        .into_iter()
+        .chain(published.into_iter().map(Address::Created))
+        .collect()
 }
 
 fn implied_kind(operation: &Operation) -> Option<ContainerKind> {
@@ -309,7 +291,7 @@ impl KindState {
     }
 
     /// Whether `id` is an operation this container renders.
-    fn is_materialized(&self, id: &str) -> bool {
+    fn is_materialized(&self, id: OperationId) -> bool {
         match self {
             Self::Cell(state) => state.is_materialized(id),
             Self::Set(state) => state.is_materialized(id),
@@ -322,7 +304,7 @@ impl KindState {
 
     /// The operations whose rendering flipped since activation last asked; a kind that owns
     /// nothing answers `None`.
-    fn take_moved(&mut self) -> Option<HashSet<Arc<str>>> {
+    fn take_moved(&mut self) -> Option<HashSet<OperationId>> {
         match self {
             Self::Cell(state) => Some(state.take_moved()),
             Self::Set(state) => Some(state.take_moved()),
@@ -356,8 +338,7 @@ impl Slot {
 #[derive(Clone)]
 struct CreateRecord {
     kind: ContainerKind,
-    owner: String,
-    identity: ContainerId,
+    owner: OperationId,
     /// The level the container renders at, fixed by its one publication; `None` when an owner's
     /// own depth was not known when it was created.
     depth: Option<usize>,
@@ -367,7 +348,7 @@ struct CreateRecord {
 #[derive(Clone)]
 pub struct Engine {
     lineage: [u8; 32],
-    root_kinds: PersistentMap<String, ContainerKind>,
+    root_kind: ContainerKind,
     withheld: PersistentMap<GroupId, Group>,
     blocked: PersistentMap<GroupId, HashSet<Wait>>,
     waiters: PersistentMap<Wait, Vec<GroupId>>,
@@ -379,32 +360,29 @@ pub struct Engine {
     ready: Vec<GroupId>,
     reachable: PersistentMap<GroupId, Arc<GroupRecord>>,
     order: PersistentVector<Arc<GroupRecord>>,
-    coverage: PersistentMap<String, Vec<String>>,
-    windows: PersistentMap<String, Arc<MarkWindow>>,
+    coverage: PersistentMap<OperationId, Vec<OperationId>>,
+    windows: PersistentMap<OperationId, Arc<MarkWindow>>,
     /// Marks whose named run skips a scalar their author held: admitted, applying nothing.
-    skipped: PersistentMap<String, OpRef>,
-    slots: PersistentMap<String, Slot>,
-    creates: PersistentMap<String, CreateRecord>,
-    /// Each bound create's name by its production identity, so a read resolves a container token
-    /// without scanning every create.
-    container_names: PersistentMap<crate::ContainerId, String>,
-    op_container: PersistentMap<String, String>,
-    references: PersistentMap<String, PersistentSet<OpKey>>,
-    active: PersistentSet<String>,
+    skipped: PersistentMap<OperationId, OpRef>,
+    slots: PersistentMap<Address, Slot>,
+    creates: PersistentMap<OperationId, CreateRecord>,
+    op_container: PersistentMap<OperationId, Address>,
+    references: PersistentMap<Address, PersistentSet<OpKey>>,
+    active: PersistentSet<Address>,
     /// The dynamic containers each container's operations publish, by the owner's container. A
     /// container whose create was taken back stays listed: activation reads it as dormant.
-    owned: PersistentMap<String, PersistentSet<String>>,
+    owned: PersistentMap<Address, PersistentSet<OperationId>>,
     /// The dynamic containers each owner operation publishes, so activation re-examines only the
     /// children of the owners a write moved.
-    created_by: PersistentMap<String, PersistentSet<String>>,
+    created_by: PersistentMap<OperationId, PersistentSet<OperationId>>,
     /// The children of each container whose create was taken back; activation always re-examines
     /// them, so they go dormant with their create.
-    uncreated: PersistentMap<String, PersistentSet<String>>,
+    uncreated: PersistentMap<Address, PersistentSet<OperationId>>,
     /// Children activation examined, so cost gates count work rather than time.
     #[cfg(feature = "testkit")]
     activation_visits: Arc<std::sync::atomic::AtomicUsize>,
     /// Containers whose operations changed since activation was last brought in line with them.
-    activity_dirty: PersistentSet<String>,
+    activity_dirty: PersistentSet<Address>,
     admitted: PersistentSet<OpKey>,
     rendered: PersistentSet<OpKey>,
     chain_intact: bool,
@@ -417,15 +395,12 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// A field with the declared root containers and no history.
+    /// A field whose root is of `kind`, with no history.
     #[must_use]
-    pub fn new(containers: &[Container]) -> Self {
+    pub fn new(kind: ContainerKind) -> Self {
         let mut engine = Self {
             lineage: [0; 32],
-            root_kinds: containers
-                .iter()
-                .map(|container| (container.id.clone(), container.kind))
-                .collect(),
+            root_kind: kind,
             withheld: PersistentMap::default(),
             blocked: PersistentMap::default(),
             waiters: PersistentMap::default(),
@@ -440,7 +415,6 @@ impl Engine {
             skipped: PersistentMap::default(),
             slots: PersistentMap::default(),
             creates: PersistentMap::default(),
-            container_names: PersistentMap::default(),
             op_container: PersistentMap::default(),
             references: PersistentMap::default(),
             active: PersistentSet::default(),
@@ -457,20 +431,18 @@ impl Engine {
             #[cfg(any(test, feature = "testkit"))]
             examined: std::cell::Cell::new(0),
         };
-        for container in containers {
-            engine.ensure_slot(&container.id, container.kind);
-            engine.active.insert(container.id.clone());
-        }
+        engine.ensure_slot(Address::Root, kind);
+        engine.active.insert(Address::Root);
         engine
     }
 
-    /// The field a state image describes, with the declared root containers: its groups placed
+    /// The field a state image describes, with a root of `kind`: its groups placed
     /// at the heights it gives them, its clock at the cut it names, and every context that clock
     /// names interned, each checked against the root it is filed under. Install costs what the
     /// image carries, never the history behind it.
-    pub fn install(containers: &[Container], bytes: &[u8]) -> Result<Self, Refusal> {
+    pub fn install(kind: ContainerKind, bytes: &[u8]) -> Result<Self, Refusal> {
         let image = crate::image::Image::decode(bytes).map_err(|error| error.refusal())?;
-        let mut engine = Self::new(containers).scoped(image.lineage);
+        let mut engine = Self::new(kind).scoped(image.lineage);
         engine.learn_clock(&image.contexts, &image.nodes)?;
         engine.context.install(&image.clock);
         for fact in &image.learned {
@@ -481,7 +453,7 @@ impl Engine {
             engine.install_group(kept);
         }
         for (container, sum) in &image.counts {
-            engine.ensure_slot(container, ContainerKind::Count);
+            engine.ensure_slot(*container, ContainerKind::Count);
             if let Some(slot) = engine.slots.get_mut(container) {
                 for state in [&mut slot.raw, &mut slot.out] {
                     if let KindState::Count(state) = state {
@@ -617,8 +589,8 @@ impl Engine {
     /// what a cost gate counts in place of time.
     #[cfg(any(test, feature = "testkit"))]
     #[must_use]
-    pub fn work(&self, container_id: &str) -> Option<Work> {
-        match &self.slots.get(container_id)?.out {
+    pub fn work(&self, container_id: Address) -> Option<Work> {
+        match &self.slots.get(&container_id)?.out {
             KindState::Text(state) => Some(state.work().take()),
             KindState::Tree(state) => Some(Work {
                 visits: state.take_work(),
@@ -632,12 +604,6 @@ impl Engine {
         }
     }
 
-    /// One applied group by its wire identity.
-    #[must_use]
-    pub fn group<'a>(&'a self, id: &'a GroupId) -> group::Group<'a> {
-        group::Group { engine: self, id }
-    }
-
     /// The witness of [`Self::context_root`] a group `actor` authors here carries: against the
     /// nearest base this engine holds, so its size is what changed since, not the clock's width.
     #[must_use]
@@ -645,9 +611,9 @@ impl Engine {
         self.context.witness(actor)
     }
 
-    /// One root or created container by its name.
+    /// One root or created container.
     #[must_use]
-    pub fn container<'a>(&'a self, id: &'a str) -> container::Container<'a> {
+    pub const fn container(&self, id: Address) -> container::Container<'_> {
         container::Container { engine: self, id }
     }
 
@@ -655,12 +621,6 @@ impl Engine {
     #[must_use]
     pub const fn materialized(&self) -> Materialized<'_> {
         Materialized { engine: self }
-    }
-
-    /// The text name of a production identity in the applied history.
-    #[must_use]
-    pub const fn names(&self) -> names::Names<'_> {
-        names::Names { engine: self }
     }
 
     /// Fold one delivered group into the materialized state.
@@ -673,8 +633,8 @@ impl Engine {
     /// on this replica and another on one that could resolve it.
     /// Record that a projection of the text `container_id` as it stands has been written, so
     /// [`Materialized::text_unprojected`] reports only changes after it.
-    pub fn text_projected(&mut self, container_id: &str) {
-        if let Some(slot) = self.slots.get_mut(container_id) {
+    pub fn text_projected(&mut self, container_id: Address) {
+        if let Some(slot) = self.slots.get_mut(&container_id) {
             if let KindState::Text(state) = &mut slot.out {
                 state.projected();
             }
@@ -738,11 +698,15 @@ impl Engine {
 
     /// What the active container `id` renders, or `None` when no active container has that id.
     #[must_use]
-    pub fn observed(&self, id: &str) -> Option<Observed> {
-        let rendered = self.root_kinds.contains_key(id)
-            || (self.creates.contains_key(id) && self.active.contains(id));
+    pub fn observed(&self, id: Address) -> Option<Observed> {
+        let rendered = match id {
+            Address::Root => true,
+            Address::Created(created) => {
+                self.creates.contains_key(&created) && self.active.contains(&id)
+            }
+        };
         rendered
-            .then(|| self.slots.get(id))
+            .then(|| self.slots.get(&id))
             .flatten()
             .map(|slot| slot.out.observed())
     }
@@ -752,24 +716,23 @@ impl Engine {
     #[must_use]
     pub fn observe(&self) -> Value {
         let mut output = serde_json::Map::new();
-        for id in self.root_kinds.keys() {
-            output.insert(id.clone(), self.slots[id].out.observe());
-        }
+        output.insert(String::new(), self.slots[&Address::Root].out.observe());
         for id in self.creates.keys() {
-            if self.root_kinds.contains_key(id) || !self.active.contains(id) {
+            let address = Address::Created(*id);
+            if !self.active.contains(&address) {
                 continue;
             }
-            if let Some(slot) = self.slots.get(id) {
-                output.insert(id.clone(), slot.out.observe());
+            if let Some(slot) = self.slots.get(&address) {
+                output.insert(id.to_string(), slot.out.observe());
             }
         }
         Value::Object(output)
     }
 
-    fn ensure_slot(&mut self, container_id: &str, kind: ContainerKind) {
-        if self.slots.contains_key(container_id) {
+    fn ensure_slot(&mut self, container_id: Address, kind: ContainerKind) {
+        if self.slots.contains_key(&container_id) {
             return;
         }
-        self.slots.insert(container_id.to_owned(), Slot::new(kind));
+        self.slots.insert(container_id, Slot::new(kind));
     }
 }

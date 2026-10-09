@@ -9,14 +9,22 @@ use std::collections::BTreeMap;
 use merge::{
     checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope},
     engine::Engine,
-    protocol::{Container, ContainerKind, Group, Operation},
+    protocol::{Address, ContainerKind, Group, Operation},
+    GroupId, OperationId, ScalarId,
 };
 
 const A: [u8; 16] = [0xaa; 16];
 const B: [u8; 16] = [0xbb; 16];
 
-fn actor_id(actor: [u8; 16]) -> String {
-    merge::bytes::hex(&actor)
+fn op(actor: [u8; 16], counter: u64) -> OperationId {
+    OperationId::of(GroupId::of(actor, counter).expect("an actor"), 0)
+}
+
+fn scalar(actor: [u8; 16], counter: u64, scalar_offset: u16) -> ScalarId {
+    ScalarId {
+        operation_id: op(actor, counter),
+        scalar_offset,
+    }
 }
 
 fn root(leaves: &[ActorClockLeaf]) -> [u8; 32] {
@@ -42,34 +50,32 @@ fn leaf(actor: [u8; 16], counter: u64, height: u64) -> ActorClockLeaf {
 fn group(
     actor: [u8; 16],
     counter: u64,
-    after: Option<&str>,
+    after: Option<ScalarId>,
     text: &str,
     seen: &[ActorClockLeaf],
 ) -> Group {
-    let id = format!("{}:{counter}", actor_id(actor));
     authored(
         actor,
         counter,
         seen,
         Operation::TextInsert {
-            id: format!("{id}:0"),
-            container_id: "text".to_owned(),
-            after_scalar_id: after.map(str::to_owned),
+            id: op(actor, counter),
+            container_id: Address::Root,
+            after_scalar_id: after,
             text: text.to_owned(),
         },
     )
 }
 
-fn retract(actor: [u8; 16], counter: u64, scalar: &str, seen: &[ActorClockLeaf]) -> Group {
-    let id = format!("{}:{counter}", actor_id(actor));
+fn retract(actor: [u8; 16], counter: u64, scalar: ScalarId, seen: &[ActorClockLeaf]) -> Group {
     authored(
         actor,
         counter,
         seen,
         Operation::TextRetract {
-            id: format!("{id}:0"),
-            container_id: "text".to_owned(),
-            scalar_ids: vec![scalar.to_owned()],
+            id: op(actor, counter),
+            container_id: Address::Root,
+            scalar_ids: vec![scalar],
         },
     )
 }
@@ -85,40 +91,35 @@ fn authored(actor: [u8; 16], counter: u64, seen: &[ActorClockLeaf], operation: O
 }
 
 fn materialize(order: &[&Group]) -> String {
-    let mut engine = Engine::new(&[Container {
-        id: "text".to_owned(),
-        kind: ContainerKind::Text,
-    }]);
+    let mut engine = Engine::new(ContainerKind::Text);
     for group in order {
         engine.deliver(group);
     }
     engine
         .materialized()
-        .text_string("text")
+        .text_string(Address::Root)
         .unwrap_or_default()
 }
 
 #[test]
 fn concurrent_rooted_groups_merge_the_same_in_every_delivery_order() {
-    let a_id = actor_id(A);
-    let b_id = actor_id(B);
     let a0 = group(A, 0, None, "A", &[]);
     let b0 = group(B, 0, None, "B", &[]);
     let both = [leaf(A, 0, 1), leaf(B, 0, 1)];
-    let a1 = group(A, 1, Some(&format!("{a_id}:0:0/0")), "a", &both);
-    let b1 = group(B, 1, Some(&format!("{b_id}:0:0/0")), "b", &both);
+    let a1 = group(A, 1, Some(scalar(A, 0, 0)), "a", &both);
+    let b1 = group(B, 1, Some(scalar(B, 0, 0)), "b", &both);
     // Each actor applied its own second group before seeing the other's.
     let a2 = group(
         A,
         2,
-        Some(&format!("{a_id}:1:0/0")),
+        Some(scalar(A, 1, 0)),
         "a",
         &[leaf(A, 1, 2), leaf(B, 0, 1)],
     );
     let b2 = group(
         B,
         2,
-        Some(&format!("{b_id}:1:0/0")),
+        Some(scalar(B, 1, 0)),
         "b",
         &[leaf(A, 0, 1), leaf(B, 1, 2)],
     );
@@ -141,28 +142,26 @@ fn concurrent_rooted_groups_merge_the_same_in_every_delivery_order() {
 /// run first and the other's afterwards, which is exactly the order a live replica sees.
 #[test]
 fn concurrent_tail_deletes_and_appends_merge_the_same_in_every_delivery_order() {
-    let a_id = actor_id(A);
-    let b_id = actor_id(B);
     let seed = group(A, 0, None, "xyz", &[]);
     let seen_seed = [leaf(A, 0, 1)];
-    let b0 = group(B, 0, Some(&format!("{a_id}:0:0/2")), "1", &seen_seed);
+    let b0 = group(B, 0, Some(scalar(A, 0, 2)), "1", &seen_seed);
     let b1 = group(
         B,
         1,
-        Some(&format!("{b_id}:0:0/0")),
+        Some(scalar(B, 0, 0)),
         "2",
         &[leaf(A, 0, 1), leaf(B, 0, 2)],
     );
     let b2 = group(
         B,
         2,
-        Some(&format!("{b_id}:1:0/0")),
+        Some(scalar(B, 1, 0)),
         "3",
         &[leaf(A, 0, 1), leaf(B, 1, 3)],
     );
-    let a1 = retract(A, 1, &format!("{a_id}:0:0/2"), &seen_seed);
-    let a2 = retract(A, 2, &format!("{a_id}:0:0/1"), &[leaf(A, 1, 2)]);
-    let a3 = retract(A, 3, &format!("{a_id}:0:0/0"), &[leaf(A, 2, 3)]);
+    let a1 = retract(A, 1, scalar(A, 0, 2), &seen_seed);
+    let a2 = retract(A, 2, scalar(A, 0, 1), &[leaf(A, 1, 2)]);
+    let a3 = retract(A, 3, scalar(A, 0, 0), &[leaf(A, 2, 3)]);
 
     let server = materialize(&[&seed, &b0, &a1, &b1, &a2, &b2, &a3]);
     let replica_a = materialize(&[&seed, &a1, &a2, &a3, &b0, &b1, &b2]);
@@ -198,20 +197,20 @@ fn siblings_released_together_do_not_know_each_other() {
 
     let c = [0xcc; 16];
     let operation = |actor, retract| {
-        let id = format!("{}:0:0", actor_id(actor));
+        let id = op(actor, 0);
         let value = CanonicalValue::String {
             value: "v".to_owned(),
         };
         if retract {
             Operation::SetRetract {
                 id,
-                container_id: "set".to_owned(),
+                container_id: Address::Root,
                 value,
             }
         } else {
             Operation::SetAdd {
                 id,
-                container_id: "set".to_owned(),
+                container_id: Address::Root,
                 value,
             }
         }
@@ -220,10 +219,7 @@ fn siblings_released_together_do_not_know_each_other() {
     let b = authored(B, 0, &[leaf(A, 0, 1)], operation(B, true));
     let c = authored(c, 0, &[leaf(A, 0, 1)], operation(c, false));
     let observe = |groups: [&Group; 3]| {
-        let mut engine = Engine::new(&[Container {
-            id: "set".to_owned(),
-            kind: ContainerKind::Set,
-        }]);
+        let mut engine = Engine::new(ContainerKind::Set);
         for group in groups {
             engine.deliver(group);
         }
@@ -236,16 +232,13 @@ fn siblings_released_together_do_not_know_each_other() {
 #[cfg(feature = "testkit")]
 fn admitting_work_does_not_revisit_irreparable_contexts() {
     let measure = |rejected: u64| {
-        let mut engine = Engine::new(&[Container {
-            id: "text".to_owned(),
-            kind: ContainerKind::Text,
-        }]);
+        let mut engine = Engine::new(ContainerKind::Text);
         let mut invalid = group(A, 0, None, "?", &[]);
         invalid.context_root[0] ^= 1;
         for counter in 0..rejected {
             invalid.id = merge::GroupId::of(A, counter).expect("an actor");
             if let Operation::TextInsert { id, .. } = &mut invalid.operations[0] {
-                *id = format!("{}:0", invalid.id);
+                *id = OperationId::of(invalid.id, 0);
             }
             engine.deliver(&invalid);
         }

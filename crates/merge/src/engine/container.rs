@@ -1,39 +1,29 @@
-//! One container of the field, addressed by its name.
+//! One container of the field: the root or one a group created.
 
 use super::{ContainerActivity, ContainerKind, Engine};
-use crate::ContainerId;
+use crate::protocol::Address;
 
-/// `engine.container(id).activity()`: a root or created container's kind, activity, and identity.
+/// `engine.container(id).activity()`: a root or created container's kind and activity.
 #[derive(Clone, Copy)]
 pub struct Container<'a> {
     pub(super) engine: &'a Engine,
-    pub(super) id: &'a str,
+    pub(super) id: Address,
 }
 
 impl Container<'_> {
     #[must_use]
     pub fn kind(&self) -> Option<ContainerKind> {
-        self.engine
-            .root_kinds
-            .get(self.id)
-            .copied()
-            .or_else(|| self.engine.creates.get(self.id).map(|record| record.kind))
+        match self.id {
+            Address::Root => Some(self.engine.root_kind),
+            Address::Created(id) => self.engine.creates.get(&id).map(|record| record.kind),
+        }
     }
 
     #[must_use]
     pub fn activity(&self) -> Option<ContainerActivity> {
-        if self.engine.active.contains(self.id) {
+        if self.engine.active.contains(&self.id) {
             return Some(ContainerActivity::Active);
         }
         self.kind().map(|_| ContainerActivity::Dormant)
-    }
-
-    /// The wire identity of a created container.
-    #[must_use]
-    pub fn identity(&self) -> Option<ContainerId> {
-        self.engine
-            .creates
-            .get(self.id)
-            .map(|record| record.identity)
     }
 }

@@ -2,9 +2,10 @@
 //! children weigh nothing, so neither their count nor the subtrees under them reach a
 //! read's work.
 
+use merge::protocol::Address;
 use merge::protocol::{CanonicalValue, ContainerKind};
 use merge::token::PositionAffinity;
-use merge::NodeId;
+use merge::{NodeId, PositionId};
 
 use crate::{replica::Replica, HEAP};
 
@@ -16,8 +17,8 @@ const BATCH: usize = 128;
 /// One writer's tree, written a group at a time.
 struct Forest {
     writer: Replica,
-    /// Each insert's node and its name, by creation.
-    nodes: Vec<(NodeId, String)>,
+    /// Each insert's node, by creation.
+    nodes: Vec<NodeId>,
 }
 
 impl Forest {
@@ -32,7 +33,7 @@ impl Forest {
     fn insert(&mut self, parent: Option<NodeId>, count: usize) {
         for base in (0..count).step_by(BATCH) {
             let size = BATCH.min(count - base);
-            let (group, nodes) = self.writer.write(|author| {
+            let (_, nodes) = self.writer.write(|author| {
                 (0..size)
                     .map(|_| {
                         let start = author
@@ -44,24 +45,23 @@ impl Forest {
                     })
                     .collect::<Vec<_>>()
             });
-            for (node, operation) in nodes.into_iter().zip(&group.operations) {
-                self.nodes.push((node, operation.id().to_owned()));
-            }
+            self.nodes.extend(nodes);
         }
     }
 
-    fn retract(&mut self, nodes: &[(NodeId, String)]) {
+    fn retract(&mut self, nodes: &[NodeId]) {
         for batch in nodes.chunks(BATCH) {
             self.writer.write(|author| {
-                for (node, _) in batch {
+                for node in batch {
                     author.tree_retract(None, node).expect("a retraction");
                 }
             });
         }
     }
 
-    fn name(&self, created: usize) -> &str {
-        &self.nodes[created].1
+    /// The stable position of the node created `created`th.
+    fn position(&self, created: usize) -> PositionId {
+        PositionId::from_operation(*self.nodes[created].operation())
     }
 }
 
@@ -72,7 +72,12 @@ fn across(size: usize, remove: fn(&mut Forest, usize), middle: usize) -> (usize,
     let mut forest = Forest::new();
     forest.insert(None, size);
     remove(&mut forest, size);
-    let read = forest.writer.engine.materialized().tree_read("").unwrap();
+    let read = forest
+        .writer
+        .engine
+        .materialized()
+        .tree_read(Address::Root)
+        .unwrap();
     assert_eq!(read.list(None, 0).len(), 2 * EDGE);
     // Children inserted at the start render newest first.
     let expected = [
@@ -86,20 +91,21 @@ fn across(size: usize, remove: fn(&mut Forest, usize), middle: usize) -> (usize,
         .measure(|| {
             let page = read.list(None, EDGE / 2).take(EDGE).collect::<Vec<_>>();
             assert_eq!(page.len(), EDGE);
-            assert_eq!(page[EDGE / 2].node_id, forest.name(EDGE - 1));
+            assert_eq!(page[EDGE / 2].node_id, forest.nodes[EDGE - 1]);
             for (created, before, visible) in expected {
-                let anchor = forest.name(created);
+                let anchor = forest.position(created);
                 assert_eq!(
                     read.position(None, anchor, PositionAffinity::Right),
                     Some(before),
-                    "{anchor}"
+                    "{anchor:?}"
                 );
                 assert_eq!(
                     read.position(None, anchor, PositionAffinity::Left),
                     Some(before + usize::from(visible))
                 );
                 if visible {
-                    assert_eq!(read.get(&forest.nodes[created].0).unwrap().node_id, anchor);
+                    let node = forest.nodes[created];
+                    assert_eq!(read.get(&node).unwrap().node_id, node);
                 }
             }
         })
@@ -152,25 +158,30 @@ fn a_retracted_subtree_weighs_nothing() {
         let mut forest = Forest::new();
         forest.insert(None, EDGE);
         forest.insert(None, 1);
-        let parent = forest.nodes[EDGE].clone();
-        forest.insert(Some(parent.0), size);
+        let parent = forest.nodes[EDGE];
+        forest.insert(Some(parent), size);
         forest.insert(None, EDGE);
         forest.retract(std::slice::from_ref(&parent));
-        let parent = parent.1;
-        let read = forest.writer.engine.materialized().tree_read("").unwrap();
+        let placed = forest.position(EDGE);
+        let read = forest
+            .writer
+            .engine
+            .materialized()
+            .tree_read(Address::Root)
+            .unwrap();
         read.work().store(0, std::sync::atomic::Ordering::Relaxed);
         let usage = HEAP
             .measure(|| {
                 let page = read.list(None, 0).collect::<Vec<_>>();
                 assert_eq!(page.len(), 2 * EDGE);
                 assert_eq!(
-                    read.position(None, &parent, PositionAffinity::Left),
+                    read.position(None, placed, PositionAffinity::Left),
                     Some(EDGE)
                 );
-                assert_eq!(read.list(Some(&parent), 0).len(), 0);
-                let child = forest.name(EDGE + 1 + size / 2);
+                assert_eq!(read.list(Some(parent), 0).len(), 0);
+                let child = forest.position(EDGE + 1 + size / 2);
                 assert_eq!(
-                    read.position(Some(&parent), child, PositionAffinity::Left),
+                    read.position(Some(parent), child, PositionAffinity::Left),
                     Some(0)
                 );
             })

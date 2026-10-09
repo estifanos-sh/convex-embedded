@@ -22,7 +22,7 @@ impl<'a> TreeView<'a> {
     #[must_use]
     pub fn get(self, node: &crate::NodeId) -> Option<Cow<'a, MaterializedTreeEntry>> {
         let membership = &self.state.membership;
-        let node = *membership.production.get(node)?;
+        let node = *membership.nodes.get(node.operation())?;
         let entry = membership.records[node].entry.as_ref().map(Cow::Borrowed);
         #[cfg(any(test, feature = "testkit"))]
         self.state.returned(entry.is_some());
@@ -30,10 +30,10 @@ impl<'a> TreeView<'a> {
     }
 
     #[must_use]
-    pub fn list(self, parent: Option<&str>, start: usize) -> TreeList<'a> {
+    pub fn list(self, parent: Option<crate::NodeId>, start: usize) -> TreeList<'a> {
         let membership = &self.state.membership;
         let Some(parent) = membership
-            .parent(parent)
+            .parent(parent.map(|parent| *parent.operation()))
             .filter(|parent| !membership.hidden(*parent))
         else {
             return TreeList {
@@ -71,19 +71,19 @@ impl<'a> TreeView<'a> {
     #[must_use]
     pub fn position(
         self,
-        parent: Option<&str>,
-        anchor: &str,
+        parent: Option<crate::NodeId>,
+        anchor: crate::PositionId,
         affinity: PositionAffinity,
     ) -> Option<usize> {
         let membership = &self.state.membership;
-        let parent = membership.parent(parent)?;
+        let parent = membership.parent(parent.map(|parent| *parent.operation()))?;
         let siblings = membership.siblings_of(parent)?;
         #[cfg(any(test, feature = "testkit"))]
         let seeks = siblings
             .order
             .examined
             .load(std::sync::atomic::Ordering::Relaxed);
-        let (before, visible) = siblings.before(anchor)?;
+        let (before, visible) = siblings.before(*anchor.operation())?;
         #[cfg(any(test, feature = "testkit"))]
         self.state.work.fetch_add(
             1 + siblings

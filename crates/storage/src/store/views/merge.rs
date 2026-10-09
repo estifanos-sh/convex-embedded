@@ -168,7 +168,7 @@ impl Author<'_> {
                 let scope = txn.merge_lineage_ensure(&field.at())?;
                 let reservation = txn.merge_writer_reserve_at(&field.at())?;
                 Ok(MergeWriter {
-                    group: reservation.group()?,
+                    group: reservation.group().to_vec(),
                     lineage: scope.lineage_key,
                 })
             })
@@ -195,7 +195,7 @@ impl ProjectedValue<'_> {
                 )));
             };
             let replica_id = txn.merge_fork_replica()?;
-            txn.merge_forked_field(at.table, at.row_id, definition, ops, &replica_id)?
+            txn.merge_forked_field(at.table, at.row_id, definition, ops, replica_id)?
                 .map(|doc| {
                     let mut value = crate::field::merge_doc_value(
                         &doc,

@@ -1,7 +1,7 @@
 //! The materialized value of each active container, read off the folded state.
 
 use super::{Engine, KindState, Slot, TextState};
-use crate::protocol::{CanonicalValue, ContainerKind};
+use crate::protocol::{Address, CanonicalValue, ContainerKind};
 use crate::{ElementId, NodeId, OperationId, PositionId, ScalarId};
 
 /// Why a tree operation holds no place.
@@ -31,44 +31,36 @@ impl std::fmt::Display for Discard {
 #[cfg(feature = "testkit")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedDiscard {
-    pub operation_id: String,
-    pub production_operation_id: OperationId,
+    pub operation_id: OperationId,
     pub reason: Discard,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedMapEntry {
     pub key: String,
-    pub operation_id: String,
-    pub production_operation_id: OperationId,
+    pub operation_id: OperationId,
     pub value: CanonicalValue,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedSequenceEntry {
-    pub element_id: String,
-    pub production_element_id: ElementId,
-    pub position_id: String,
-    pub production_position_id: PositionId,
+    pub element_id: ElementId,
+    pub position_id: PositionId,
     pub value: CanonicalValue,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedTreeEntry {
-    pub node_id: String,
-    pub production_node_id: NodeId,
-    pub parent_node_id: Option<String>,
-    pub production_parent_node_id: Option<NodeId>,
-    pub position_id: String,
-    pub production_position_id: PositionId,
+    pub node_id: NodeId,
+    pub parent_node_id: Option<NodeId>,
+    pub position_id: PositionId,
     pub value: CanonicalValue,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedTextMark {
     pub key: String,
-    pub operation_id: String,
-    pub production_operation_id: OperationId,
+    pub operation_id: OperationId,
     pub value: CanonicalValue,
 }
 
@@ -83,8 +75,7 @@ pub struct TextProjectionChanges {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedTextScalar {
-    pub scalar_id: String,
-    pub production_scalar_id: ScalarId,
+    pub scalar_id: ScalarId,
     pub value: char,
     pub marks: Vec<MaterializedTextMark>,
 }
@@ -112,35 +103,33 @@ impl<'a> Materialized<'a> {
                     ordinal: *ordinal,
                 };
                 let container = op.operation().container_id()?;
-                let live =
-                    engine.root_kinds.contains_key(container) || engine.active.contains(container);
-                if live {
+                if engine.active.contains(&container) {
                     return None;
                 }
-                Some(op.production_id())
+                Some(op.id())
             })
             .collect();
-        dormant.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+        dormant.sort_unstable();
         dormant
     }
 
-    /// Every active text container a create published, by name with its production identity:
-    /// the texts a paged field projects.
+    /// Every active text container a create published: the texts a paged field projects.
     #[must_use]
-    pub fn texts(self) -> Vec<(&'a str, crate::ContainerId)> {
+    pub fn texts(self) -> Vec<crate::ContainerId> {
         let engine = self.engine;
         engine
             .creates
             .iter()
-            .filter(|(name, record)| {
-                record.kind == ContainerKind::Text && engine.active.contains(name.as_str())
+            .filter(|(id, record)| {
+                record.kind == ContainerKind::Text
+                    && engine.active.contains(&Address::Created(**id))
             })
-            .map(|(name, record)| (name.as_str(), record.identity))
+            .map(|(id, _)| crate::ContainerId::from_operation(*id))
             .collect()
     }
 
     #[must_use]
-    pub fn count(self, container_id: &str) -> Option<String> {
+    pub fn count(self, container_id: Address) -> Option<String> {
         let slot = self.slot(container_id, ContainerKind::Count)?;
         let KindState::Count(state) = &slot.out else {
             unreachable!("the slot kind was checked")
@@ -151,7 +140,7 @@ impl<'a> Materialized<'a> {
     #[must_use]
     pub fn map_page(
         self,
-        container_id: &str,
+        container_id: Address,
         offset: usize,
         limit: usize,
     ) -> Option<(usize, Vec<MaterializedMapEntry>)> {
@@ -165,7 +154,7 @@ impl<'a> Materialized<'a> {
     #[must_use]
     pub fn sequence_page(
         self,
-        container_id: &str,
+        container_id: Address,
         offset: usize,
         limit: usize,
     ) -> Option<(usize, Vec<MaterializedSequenceEntry>)> {
@@ -185,7 +174,7 @@ impl<'a> Materialized<'a> {
             .engine
             .slots
             .iter()
-            .filter_map(|(id, _)| self.slot(id, ContainerKind::Tree))
+            .filter_map(|(id, _)| self.slot(*id, ContainerKind::Tree))
             .flat_map(|slot| {
                 let KindState::Tree(state) = &slot.out else {
                     unreachable!("the slot kind was checked")
@@ -194,8 +183,7 @@ impl<'a> Materialized<'a> {
                     .discarded()
                     .into_iter()
                     .map(|(op, reason)| MaterializedDiscard {
-                        operation_id: op.id().to_owned(),
-                        production_operation_id: op.production_id(),
+                        operation_id: op.id(),
                         reason,
                     })
             })
@@ -210,17 +198,16 @@ impl<'a> Materialized<'a> {
                     })
                 })
                 .map(|op| MaterializedDiscard {
-                    operation_id: op.id().to_owned(),
-                    production_operation_id: op.production_id(),
+                    operation_id: op.id(),
                     reason: Discard::InvalidTextMarkRange,
                 }),
         );
-        discarded.sort_by_key(|discard| discard.production_operation_id);
+        discarded.sort_by_key(|discard| discard.operation_id);
         discarded
     }
 
     #[must_use]
-    pub fn tree_read(self, container_id: &str) -> Option<super::TreeView<'a>> {
+    pub fn tree_read(self, container_id: Address) -> Option<super::TreeView<'a>> {
         let slot = self.slot(container_id, ContainerKind::Tree)?;
         let KindState::Tree(state) = &slot.out else {
             unreachable!("the slot kind was checked")
@@ -230,7 +217,7 @@ impl<'a> Materialized<'a> {
 
     /// The text's order chunks holding visible scalars, label and visible count, in order.
     #[must_use]
-    pub fn text_chunks(self, container_id: &str) -> Option<Vec<(u128, usize)>> {
+    pub fn text_chunks(self, container_id: Address) -> Option<Vec<(u128, usize)>> {
         Some(self.text_state(container_id)?.all_chunks())
     }
 
@@ -240,21 +227,21 @@ impl<'a> Materialized<'a> {
     #[must_use]
     pub fn text_projection_changes(
         self,
-        container_id: &str,
+        container_id: Address,
     ) -> Option<Option<TextProjectionChanges>> {
         Some(self.text_state(container_id)?.projection_changes())
     }
 
     /// The rendered text of `container_id` as one string, without naming its scalars.
     #[must_use]
-    pub fn text_string(self, container_id: &str) -> Option<String> {
+    pub fn text_string(self, container_id: Address) -> Option<String> {
         Some(self.text_state(container_id)?.plain_string())
     }
 
     #[must_use]
     pub fn text_scalar_at(
         self,
-        container_id: &str,
+        container_id: Address,
         index: usize,
     ) -> Option<Option<MaterializedTextScalar>> {
         Some(self.text_state(container_id)?.scalar_at(index))
@@ -264,13 +251,13 @@ impl<'a> Materialized<'a> {
     #[must_use]
     pub fn text_scalars(
         self,
-        container_id: &str,
+        container_id: Address,
         start: usize,
     ) -> Option<super::MarkedScalars<'a>> {
         Some(self.text_state(container_id)?.marked(start))
     }
 
-    fn text_state(self, container_id: &str) -> Option<&'a TextState> {
+    fn text_state(self, container_id: Address) -> Option<&'a TextState> {
         let slot = self.slot(container_id, ContainerKind::Text)?;
         let KindState::Text(state) = &slot.out else {
             unreachable!("the slot kind was checked")
@@ -278,10 +265,10 @@ impl<'a> Materialized<'a> {
         Some(state)
     }
 
-    fn slot(self, container_id: &str, kind: ContainerKind) -> Option<&'a Slot> {
+    fn slot(self, container_id: Address, kind: ContainerKind) -> Option<&'a Slot> {
         let container = self.engine.container(container_id);
         (container.activity() == Some(super::ContainerActivity::Active)
             && container.kind() == Some(kind))
-        .then(|| &self.engine.slots[container_id])
+        .then(|| &self.engine.slots[&container_id])
     }
 }

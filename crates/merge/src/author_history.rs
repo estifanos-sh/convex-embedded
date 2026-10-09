@@ -1,8 +1,9 @@
 use imbl::OrdMap as PersistentOrdMap;
 
 use crate::{
-    protocol::{ContainerKind, Group, Operation as ProtocolOperation},
-    AuthorSource,
+    identity::EncodedScalarId,
+    protocol::{Address, ContainerKind, Group, Operation as ProtocolOperation},
+    AuthorSource, OperationId, ScalarId,
 };
 
 /// Every container ever created and, for the ordered kinds, every placement ever authored in
@@ -11,10 +12,10 @@ use crate::{
 /// out as its position.
 #[derive(Clone)]
 pub struct AuthorHistory {
-    kinds: PersistentOrdMap<String, ContainerKind>,
-    sequences: PersistentOrdMap<String, crate::AuthorSequence>,
-    scalars: PersistentOrdMap<String, crate::AuthorText>,
-    trees: PersistentOrdMap<String, crate::AuthorTree>,
+    kinds: PersistentOrdMap<OperationId, ContainerKind>,
+    sequences: PersistentOrdMap<Address, crate::AuthorSequence>,
+    scalars: PersistentOrdMap<Address, crate::AuthorText>,
+    trees: PersistentOrdMap<Address, crate::AuthorTree>,
 }
 
 impl AuthorHistory {
@@ -34,34 +35,32 @@ impl AuthorHistory {
     }
 
     pub fn record(&mut self, operation: &ProtocolOperation) {
-        let position = |id: &Option<String>| id.as_deref().and_then(crate::raw_position);
+        let raw = |id: &OperationId| *id.as_bytes();
+        let scalar = |id: &ScalarId| *EncodedScalarId::from_scalar_id(id).as_bytes();
         match operation {
             ProtocolOperation::ContainerCreate { id, kind, .. } => {
-                self.kinds.insert(id.clone(), *kind);
+                self.kinds.insert(*id, *kind);
             }
             ProtocolOperation::SequenceInsert {
                 id,
                 container_id,
-                element_id,
                 after_position_id,
                 ..
             }
             | ProtocolOperation::SequenceMove {
                 id,
                 container_id,
-                element_id,
                 after_position_id,
                 ..
             } => {
-                let (Some(placement), Some(element)) =
-                    (crate::raw_position(id), crate::raw_position(element_id))
-                else {
+                let Some(element) = operation.element() else {
                     return;
                 };
-                self.sequences
-                    .entry(container_id.clone())
-                    .or_default()
-                    .place(position(after_position_id).as_ref(), placement, element);
+                self.sequences.entry(*container_id).or_default().place(
+                    after_position_id.as_ref().map(raw).as_ref(),
+                    raw(id),
+                    raw(&element),
+                );
             }
             ProtocolOperation::TextInsert {
                 id,
@@ -69,23 +68,16 @@ impl AuthorHistory {
                 after_scalar_id,
                 text,
             } => {
-                let Some(operation) = crate::raw_position(id) else {
-                    return;
-                };
-                let inserted = text
-                    .chars()
-                    .enumerate()
-                    .filter_map(|(offset, _)| crate::author::raw_scalar_at(&operation, offset));
+                let inserted = (0..text.chars().count()).filter_map(|offset| {
+                    Some(scalar(&ScalarId {
+                        operation_id: *id,
+                        scalar_offset: u16::try_from(offset).ok()?,
+                    }))
+                });
                 self.scalars
-                    .entry(container_id.clone())
+                    .entry(*container_id)
                     .or_default()
-                    .insert(
-                        after_scalar_id
-                            .as_deref()
-                            .and_then(crate::author::raw_scalar)
-                            .as_ref(),
-                        inserted,
-                    );
+                    .insert(after_scalar_id.as_ref().map(scalar).as_ref(), inserted);
             }
             ProtocolOperation::TextRetract {
                 container_id,
@@ -93,18 +85,13 @@ impl AuthorHistory {
                 ..
             } => {
                 self.scalars
-                    .entry(container_id.clone())
+                    .entry(*container_id)
                     .or_default()
-                    .retract(
-                        scalar_ids
-                            .iter()
-                            .filter_map(|scalar| crate::author::raw_scalar(scalar)),
-                    );
+                    .retract(scalar_ids.iter().map(scalar));
             }
             ProtocolOperation::TreeInsert {
                 id,
                 container_id,
-                node_id,
                 parent_node_id,
                 after_position_id,
                 ..
@@ -112,21 +99,18 @@ impl AuthorHistory {
             | ProtocolOperation::TreeMove {
                 id,
                 container_id,
-                node_id,
                 parent_node_id,
                 after_position_id,
                 ..
             } => {
-                let (Some(placement), Some(node)) =
-                    (crate::raw_position(id), crate::raw_position(node_id))
-                else {
+                let Some(node) = operation.element() else {
                     return;
                 };
-                self.trees.entry(container_id.clone()).or_default().place(
-                    position(parent_node_id),
-                    position(after_position_id).as_ref(),
-                    placement,
-                    node,
+                self.trees.entry(*container_id).or_default().place(
+                    parent_node_id.as_ref().map(raw),
+                    after_position_id.as_ref().map(raw).as_ref(),
+                    raw(id),
+                    raw(&node),
                 );
             }
             _ => {}
@@ -135,19 +119,19 @@ impl AuthorHistory {
 }
 
 impl AuthorSource for AuthorHistory {
-    fn container_kind(&self, container: &str) -> Option<ContainerKind> {
-        self.kinds.get(container).copied()
+    fn container_kind(&self, container: OperationId) -> Option<ContainerKind> {
+        self.kinds.get(&container).copied()
     }
 
-    fn scalars(&self, container: &str) -> Option<crate::AuthorText> {
-        self.scalars.get(container).cloned()
+    fn scalars(&self, container: Address) -> Option<crate::AuthorText> {
+        self.scalars.get(&container).cloned()
     }
 
-    fn sequence(&self, container: &str) -> Option<crate::AuthorSequence> {
-        self.sequences.get(container).cloned()
+    fn sequence(&self, container: Address) -> Option<crate::AuthorSequence> {
+        self.sequences.get(&container).cloned()
     }
 
-    fn tree(&self, container: &str) -> Option<crate::AuthorTree> {
-        self.trees.get(container).cloned()
+    fn tree(&self, container: Address) -> Option<crate::AuthorTree> {
+        self.trees.get(&container).cloned()
     }
 }

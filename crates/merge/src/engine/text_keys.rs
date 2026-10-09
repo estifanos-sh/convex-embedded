@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use super::{text::ScalarKey, text_order::TextOrderPosition, TextSegment, TextState};
 
 /// The visible scalars from one visible rank onward, read off the order's chunks: every weighted
@@ -28,7 +26,7 @@ impl Iterator for VisibleKeys<'_> {
         #[cfg(any(test, feature = "testkit"))]
         self.state.work().visit(1);
         Some(ScalarKey {
-            insert: Arc::clone(&segment.insert),
+            insert: segment.insert,
             offset,
         })
     }

@@ -1,10 +1,12 @@
 use merge::engine::Engine;
 use merge::testkit::{Closure, GroupRecord, OpRef, TreeState};
 use merge::{
-    protocol::{CanonicalValue, Container, ContainerKind, Operation},
+    protocol::{Address, CanonicalValue, ContainerKind},
     token::PositionAffinity,
+    NodeId,
 };
 
+use crate::forest::{id, insert, movement};
 use crate::replica::Replica;
 use std::{
     sync::{atomic::Ordering, Arc},
@@ -57,10 +59,7 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
     use merge::testkit::History;
     hegel::Hegel::new(|tc: TestCase| {
         let steps = drawn(&tc);
-        let mut engine = Engine::new(&[Container {
-            id: String::new(),
-            kind: ContainerKind::Tree,
-        }]);
+        let mut engine = Engine::new(ContainerKind::Tree);
         for frame in History::new(ContainerKind::Tree)
             .author(&steps)
             .into_iter()
@@ -71,30 +70,34 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
                 let topology = state.topology();
                 let read = state.read();
                 let view = state.view();
-                for parent in
-                    std::iter::once(None).chain(topology.inserts.keys().copied().map(Some))
-                {
+                let parents = || {
+                    std::iter::once(None).chain(
+                        topology
+                            .inserts
+                            .keys()
+                            .map(|insert| Some(NodeId::from_operation(*insert))),
+                    )
+                };
+                for parent in parents() {
                     for (index, entry) in read.list(parent, 0).enumerate() {
-                        let anchor = entry.position_id.as_str();
+                        let anchor = entry.position_id;
                         assert_eq!(
                             view.position(parent, anchor, PositionAffinity::Right),
                             Some(index),
-                            "{anchor}"
+                            "{anchor:?}"
                         );
                         assert_eq!(
                             view.position(parent, anchor, PositionAffinity::Left),
                             Some(index + 1),
-                            "{anchor}"
+                            "{anchor:?}"
                         );
                     }
                 }
-                for parent in
-                    std::iter::once(None).chain(topology.inserts.keys().copied().map(Some))
-                {
+                for parent in parents() {
                     let expected: Vec<_> = read
                         .entries()
                         .iter()
-                        .filter(|entry| entry.parent_node_id.as_deref() == parent)
+                        .filter(|entry| entry.parent_node_id == parent)
                         .collect();
                     assert_eq!(
                         read.list(parent, 0).collect::<Vec<_>>(),
@@ -102,7 +105,7 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
                         "{parent:?}"
                     );
                     for entry in &expected {
-                        assert_eq!(read.get(&entry.production_node_id), Some(*entry));
+                        assert_eq!(read.get(&entry.node_id), Some(*entry));
                     }
                 }
             }
@@ -126,13 +129,9 @@ fn identity() -> merge::GroupId {
 fn cold_deep_chain_topology_visits_scale_with_nodes_in_release() {
     for size in [4_000, 100_000] {
         let operations = (0..size)
-            .map(|index| Operation::TreeInsert {
-                id: format!("node:{index}"),
-                container_id: "tree".into(),
-                node_id: format!("node:{index}"),
-                parent_node_id: (index > 0).then(|| format!("node:{}", index - 1)),
-                after_position_id: None,
-                value: CanonicalValue::Null,
+            .map(|index| {
+                let parent = (index > 0).then(|| format!("node:{}", index - 1));
+                insert(&format!("node:{index}"), parent.as_deref(), None)
             })
             .collect();
         let group = Arc::new(GroupRecord {
@@ -153,7 +152,7 @@ fn cold_deep_chain_topology_visits_scale_with_nodes_in_release() {
         let mut visits = 0;
         let started = Instant::now();
         let topology = state.topology_counted(&mut visits);
-        assert_eq!(topology.roots, ["node:0"]);
+        assert_eq!(topology.roots, [id("node:0")]);
         assert_eq!(topology.children.len(), size);
         assert!(visits <= 4 * size + 2, "{size} nodes took {visits} walks");
         eprintln!(
@@ -165,34 +164,25 @@ fn cold_deep_chain_topology_visits_scale_with_nodes_in_release() {
 
 fn disjoint_cycle_state(size: usize, cycles: usize, retries: usize) -> TreeState {
     let mut operations = (0..size)
-        .map(|index| Operation::TreeInsert {
-            id: format!("node:{index}"),
-            container_id: "tree".into(),
-            node_id: format!("node:{index}"),
-            parent_node_id: None,
-            after_position_id: None,
-            value: CanonicalValue::Null,
-        })
+        .map(|index| insert(&format!("node:{index}"), None, None))
         .collect::<Vec<_>>();
     for pair in 0..cycles {
         let left = 2 * pair;
         let right = left + 1;
         for retry in 0..retries {
-            operations.push(Operation::TreeMove {
-                id: format!("move:{pair}:{retry}"),
-                container_id: "tree".into(),
-                node_id: format!("node:{left}"),
-                parent_node_id: Some(format!("node:{right}")),
-                after_position_id: None,
-            });
+            operations.push(movement(
+                &format!("move:{pair}:{retry}"),
+                &format!("node:{left}"),
+                Some(&format!("node:{right}")),
+                None,
+            ));
         }
-        operations.push(Operation::TreeMove {
-            id: format!("move:{pair}:right"),
-            container_id: "tree".into(),
-            node_id: format!("node:{right}"),
-            parent_node_id: Some(format!("node:{left}")),
-            after_position_id: None,
-        });
+        operations.push(movement(
+            &format!("move:{pair}:right"),
+            &format!("node:{right}"),
+            Some(&format!("node:{left}")),
+            None,
+        ));
     }
     let group = Arc::new(GroupRecord {
         identity: identity(),
@@ -260,14 +250,14 @@ fn warm_tree_reads_visit_only_the_requested_entries_at_4k_and_100k() {
         }
         let engine = writer.engine;
         let started = Instant::now();
-        let read = engine.materialized().tree_read("").unwrap();
+        let read = engine.materialized().tree_read(Address::Root).unwrap();
         assert_eq!(read.list(None, 0).len(), size);
         let cold = started.elapsed();
         read.work().store(0, Ordering::Relaxed);
         let started = Instant::now();
         for index in [0, size / 2, size - 1] {
             let entry = read.list(None, index).next().unwrap();
-            assert_eq!(read.get(&entry.production_node_id), Some(entry));
+            assert_eq!(read.get(&entry.node_id), Some(entry));
         }
         assert_eq!(read.work().load(Ordering::Relaxed), 9);
         let single = started.elapsed();

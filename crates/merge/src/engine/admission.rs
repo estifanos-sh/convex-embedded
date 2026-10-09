@@ -12,7 +12,8 @@ use std::fmt;
 use super::{
     collect_value_containers, implied_kind, ContainerKind, Engine, Group, OpRef, Operation,
 };
-use crate::protocol::CanonicalValue;
+use crate::protocol::{Address, CanonicalValue};
+use crate::{OperationId, ScalarId};
 
 /// Why an append was refused: a law a group broke, a frame no decoder reads, or bytes the
 /// application did not authorize. One vocabulary, so every ingest path and every settlement spells
@@ -221,11 +222,7 @@ impl Engine {
     /// where that reference sits and a later group reads it from the create's record alone.
     /// `packages/embedded/src/component/merge/depth.ts` is the same law.
     pub(super) fn nesting(&self, operations: &[Operation]) -> Nesting {
-        let own: HashMap<&str, &Operation> = operations
-            .iter()
-            .map(|operation| (operation.id(), operation))
-            .collect();
-        let mut publications: HashMap<&str, (&Operation, usize)> = HashMap::default();
+        let mut publications: HashMap<OperationId, (&Operation, usize)> = HashMap::default();
         for operation in operations {
             if let Some(value) = published_value(operation) {
                 reference_offsets(value, 0, &mut |container, offset| {
@@ -233,16 +230,14 @@ impl Engine {
                 });
             }
         }
+        let own = Own {
+            operations,
+            publications: &publications,
+        };
         let mut nesting = Nesting::default();
         for operation in operations {
             if let Operation::ContainerCreate { id, .. } = operation {
-                self.create_depth(
-                    id,
-                    &own,
-                    &publications,
-                    &mut nesting.creates,
-                    &mut HashSet::default(),
-                );
+                self.create_depth(*id, &own, &mut nesting.creates, &mut HashSet::default());
             }
         }
         for operation in operations {
@@ -252,7 +247,7 @@ impl Engine {
                 continue;
             };
             let at = self
-                .container_depth(container, &own, &publications, &mut nesting.creates)
+                .container_depth(container, &own, &mut nesting.creates)
                 .and_then(|depth| item_depth(operation, depth));
             // Every container an admitted group writes has a create record holding its depth, so
             // the engine, which holds them all, always knows where a write lands.
@@ -262,54 +257,43 @@ impl Engine {
         }
         nesting
     }
-
     fn container_depth(
         &self,
-        container: &str,
-        own: &HashMap<&str, &Operation>,
-        publications: &HashMap<&str, (&Operation, usize)>,
-        creates: &mut HashMap<String, usize>,
+        container: Address,
+        own: &Own<'_>,
+        creates: &mut HashMap<OperationId, usize>,
     ) -> Option<usize> {
-        if self.root_kinds.contains_key(container) {
+        let Address::Created(container) = container else {
             return Some(1);
+        };
+        if own.creates(container) {
+            return self.create_depth(container, own, creates, &mut HashSet::default());
         }
-        if matches!(own.get(container), Some(Operation::ContainerCreate { .. })) {
-            return self.create_depth(
-                container,
-                own,
-                publications,
-                creates,
-                &mut HashSet::default(),
-            );
-        }
-        self.creates.get(container).and_then(|record| record.depth)
+        self.creates.get(&container).and_then(|record| record.depth)
     }
-
     fn create_depth(
         &self,
-        container: &str,
-        own: &HashMap<&str, &Operation>,
-        publications: &HashMap<&str, (&Operation, usize)>,
-        creates: &mut HashMap<String, usize>,
-        resolving: &mut HashSet<String>,
+        container: OperationId,
+        own: &Own<'_>,
+        creates: &mut HashMap<OperationId, usize>,
+        resolving: &mut HashSet<OperationId>,
     ) -> Option<usize> {
-        if let Some(depth) = creates.get(container) {
+        if let Some(depth) = creates.get(&container) {
             return Some(*depth);
         }
-        let (publisher, offset) = publications.get(container)?;
-        if !resolving.insert(container.to_owned()) {
+        let (publisher, offset) = own.publications.get(&container)?;
+        if !resolving.insert(container) {
             return None;
         }
-        let owner = publisher.container_id()?;
-        let base = if self.root_kinds.contains_key(owner) {
-            Some(1)
-        } else if matches!(own.get(owner), Some(Operation::ContainerCreate { .. })) {
-            self.create_depth(owner, own, publications, creates, resolving)
-        } else {
-            self.creates.get(owner).and_then(|record| record.depth)
+        let base = match publisher.container_id()? {
+            Address::Root => Some(1),
+            Address::Created(owner) if own.creates(owner) => {
+                self.create_depth(owner, own, creates, resolving)
+            }
+            Address::Created(owner) => self.creates.get(&owner).and_then(|record| record.depth),
         };
         let depth = item_depth(publisher, base?)? + offset;
-        creates.insert(container.to_owned(), depth);
+        creates.insert(container, depth);
         Some(depth)
     }
 
@@ -324,62 +308,56 @@ impl Engine {
             let mut containers = Vec::new();
             collect_value_containers(value, &mut containers);
             for container in containers {
-                self.judge_publication(source, &container)?;
+                self.judge_publication(source, container)?;
             }
         }
         match operation {
             Operation::SequenceInsert {
                 after_position_id, ..
-            } => self.judge_sequence_anchor(source, after_position_id.as_deref()),
+            } => self.judge_sequence_anchor(source, *after_position_id),
             Operation::SequenceMove {
                 element_id,
                 after_position_id,
                 ..
             } => {
-                self.within(source, element_id, Accepts::Element, false)?;
-                self.judge_sequence_anchor(source, after_position_id.as_deref())
+                self.within(source, *element_id, Accepts::Element, false)?;
+                self.judge_sequence_anchor(source, *after_position_id)
             }
             Operation::SequenceRetract { element_id, .. } => self
-                .within(source, element_id, Accepts::Element, false)
+                .within(source, *element_id, Accepts::Element, false)
                 .map(drop),
             Operation::TreeInsert {
                 parent_node_id,
                 after_position_id,
                 ..
-            } => self.judge_tree_placement(
-                source,
-                parent_node_id.as_deref(),
-                after_position_id.as_deref(),
-            ),
+            } => self.judge_tree_placement(source, *parent_node_id, *after_position_id),
             Operation::TreeMove {
                 node_id,
                 parent_node_id,
                 after_position_id,
                 ..
             } => {
-                self.within(source, node_id, Accepts::Node, false)?;
-                self.judge_tree_placement(
-                    source,
-                    parent_node_id.as_deref(),
-                    after_position_id.as_deref(),
-                )
+                self.within(source, *node_id, Accepts::Node, false)?;
+                self.judge_tree_placement(source, *parent_node_id, *after_position_id)
             }
-            Operation::TreeRetract { node_id, .. } => {
-                self.within(source, node_id, Accepts::Node, false).map(drop)
-            }
+            Operation::TreeRetract { node_id, .. } => self
+                .within(source, *node_id, Accepts::Node, false)
+                .map(drop),
             Operation::TextInsert {
                 after_scalar_id, ..
             } => after_scalar_id.iter().try_for_each(|scalar| {
-                let (insert, offset) = split_scalar(scalar);
-                within_insert(offset, self.insert_length(source, insert, true)?)
+                within_insert(
+                    scalar,
+                    self.insert_length(source, scalar.operation_id, true)?,
+                )
             }),
             Operation::TextRetract { scalar_ids, .. }
             | Operation::TextMarkAssign { scalar_ids, .. }
             | Operation::TextMarkRetract { scalar_ids, .. } => {
                 // The wire lists a run's scalars together, so each insertion is judged once.
-                let mut judged: Option<(&str, usize)> = None;
+                let mut judged: Option<(OperationId, usize)> = None;
                 for scalar in scalar_ids {
-                    let (insert, offset) = split_scalar(scalar);
+                    let insert = scalar.operation_id;
                     let length = match judged {
                         Some((held, length)) if held == insert => length,
                         _ => {
@@ -388,7 +366,7 @@ impl Engine {
                             length
                         }
                     };
-                    within_insert(offset, length)?;
+                    within_insert(scalar, length)?;
                 }
                 Ok(())
             }
@@ -403,7 +381,7 @@ impl Engine {
     fn site<'a>(
         &'a self,
         source: &'a OpRef,
-        id: &str,
+        id: OperationId,
         accepts: Accepts,
         anchor: bool,
     ) -> Result<&'a Operation, Refusal> {
@@ -414,9 +392,7 @@ impl Engine {
                 Refusal::UnknownReference
             })
         };
-        let Some((group, ordinal)) = super::operation_key(id) else {
-            return unknown();
-        };
+        let (group, ordinal) = (id.group(), usize::from(id.ordinal()));
         let (operation, causal) = if group == source.group.identity {
             (
                 source.group.operations.get(ordinal),
@@ -449,7 +425,7 @@ impl Engine {
     fn within<'a>(
         &'a self,
         source: &'a OpRef,
-        id: &str,
+        id: OperationId,
         accepts: Accepts,
         anchor: bool,
     ) -> Result<&'a Operation, Refusal> {
@@ -469,14 +445,14 @@ impl Engine {
     fn judge_target(
         &self,
         source: &OpRef,
-        container: &str,
+        container: Address,
         kind: ContainerKind,
     ) -> Result<(), Refusal> {
-        if let Some(root) = self.root_kinds.get(container) {
-            return (*root == kind)
+        let Address::Created(container) = container else {
+            return (self.root_kind == kind)
                 .then_some(())
                 .ok_or(Refusal::ContainerKindMismatch);
-        }
+        };
         let Operation::ContainerCreate { kind: created, .. } =
             self.site(source, container, Accepts::Create, false)?
         else {
@@ -492,19 +468,23 @@ impl Engine {
     /// A dynamic container is published exactly once, by the group that creates it. The wire carries
     /// a reference without its kind, and the decoder takes it from that create, so a published kind
     /// cannot disagree with the created one.
-    fn judge_publication(&self, source: &OpRef, container: &str) -> Result<(), Refusal> {
+    fn judge_publication(&self, source: &OpRef, container: OperationId) -> Result<(), Refusal> {
         let Operation::ContainerCreate { .. } =
             self.site(source, container, Accepts::Create, false)?
         else {
             return Err(Refusal::ReferenceKindMismatch);
         };
-        if !same_group(source, container) {
+        if container.group() != source.group.identity {
             return Err(Refusal::OwnerNotUnique);
         }
         Ok(())
     }
 
-    fn judge_sequence_anchor(&self, source: &OpRef, anchor: Option<&str>) -> Result<(), Refusal> {
+    fn judge_sequence_anchor(
+        &self,
+        source: &OpRef,
+        anchor: Option<OperationId>,
+    ) -> Result<(), Refusal> {
         anchor.map_or(Ok(()), |anchor| {
             self.within(source, anchor, Accepts::SequencePlacement, true)
                 .map(drop)
@@ -515,8 +495,8 @@ impl Engine {
     fn judge_tree_placement(
         &self,
         source: &OpRef,
-        parent: Option<&str>,
-        anchor: Option<&str>,
+        parent: Option<OperationId>,
+        anchor: Option<OperationId>,
     ) -> Result<(), Refusal> {
         if let Some(parent) = parent {
             self.within(source, parent, Accepts::Node, false)?;
@@ -526,7 +506,7 @@ impl Engine {
         };
         let anchor_parent = match self.within(source, anchor, Accepts::TreePlacement, true)? {
             Operation::TreeInsert { parent_node_id, .. }
-            | Operation::TreeMove { parent_node_id, .. } => parent_node_id.as_deref(),
+            | Operation::TreeMove { parent_node_id, .. } => *parent_node_id,
             _ => None,
         };
         if anchor_parent == parent {
@@ -537,7 +517,12 @@ impl Engine {
     }
 
     /// The scalars of an insertion of this text a scalar may name an offset inside.
-    fn insert_length(&self, source: &OpRef, insert: &str, anchor: bool) -> Result<usize, Refusal> {
+    fn insert_length(
+        &self,
+        source: &OpRef,
+        insert: OperationId,
+        anchor: bool,
+    ) -> Result<usize, Refusal> {
         let Operation::TextInsert { text, .. } =
             self.within(source, insert, Accepts::TextInsert, anchor)?
         else {
@@ -547,15 +532,29 @@ impl Engine {
     }
 }
 
-/// A scalar's insertion and offset, `insert/offset`.
-fn split_scalar(scalar: &str) -> (&str, &str) {
-    scalar.rsplit_once('/').unwrap_or((scalar, ""))
+fn within_insert(scalar: &ScalarId, length: usize) -> Result<(), Refusal> {
+    if usize::from(scalar.scalar_offset) < length {
+        Ok(())
+    } else {
+        Err(Refusal::ScalarOutOfRange)
+    }
 }
 
-fn within_insert(offset: &str, length: usize) -> Result<(), Refusal> {
-    match offset.parse::<usize>() {
-        Ok(offset) if offset < length => Ok(()),
-        _ => Err(Refusal::ScalarOutOfRange),
+/// The group being judged: where each container it publishes is first named.
+struct Own<'a> {
+    operations: &'a [Operation],
+    publications: &'a HashMap<OperationId, (&'a Operation, usize)>,
+}
+
+impl Own<'_> {
+    /// Whether `container` is created by an operation of this group: its identity names this
+    /// group's create at its ordinal.
+    fn creates(&self, container: OperationId) -> bool {
+        self.operations
+            .get(usize::from(container.ordinal()))
+            .is_some_and(|operation| {
+                matches!(operation, Operation::ContainerCreate { id, .. } if *id == container)
+            })
     }
 }
 
@@ -612,7 +611,7 @@ pub(super) const FIELD_DEPTH: usize = 16;
 #[derive(Default)]
 pub(super) struct Nesting {
     /// The render depth of each container the group creates and publishes.
-    pub(super) creates: HashMap<String, usize>,
+    pub(super) creates: HashMap<OperationId, usize>,
     /// Whether something the group writes would nest past [`FIELD_DEPTH`].
     pub(super) exceeds: bool,
 }
@@ -630,13 +629,13 @@ fn item_depth(operation: &Operation, depth: usize) -> Option<usize> {
 }
 
 /// Each container reference in `value`, with how many arrays and objects enclose it.
-fn reference_offsets<'a>(
-    value: &'a CanonicalValue,
+fn reference_offsets(
+    value: &CanonicalValue,
     offset: usize,
-    visit: &mut impl FnMut(&'a str, usize),
+    visit: &mut impl FnMut(OperationId, usize),
 ) {
     match value {
-        CanonicalValue::Container { container_id, .. } => visit(container_id, offset),
+        CanonicalValue::Container { container_id, .. } => visit(*container_id, offset),
         CanonicalValue::Array { items } => {
             for item in items {
                 reference_offsets(item, offset + 1, visit);
@@ -687,23 +686,13 @@ fn published_value(operation: &Operation) -> Option<&CanonicalValue> {
     }
 }
 
-fn same_group(source: &OpRef, id: &str) -> bool {
-    super::operation_key(id).is_some_and(|(group, _)| group == source.group.identity)
-}
-
 /// Every container a group creates is owned by exactly one of its own publications, and no chain
 /// of owners returns to where it started.
 fn owners(operations: &[Operation]) -> Result<(), Refusal> {
-    let by_id: HashMap<&str, &Operation> = operations
-        .iter()
-        .map(|operation| (operation.id(), operation))
-        .collect();
-    let creates: HashMap<&str, &str> = operations
+    let creates: HashMap<OperationId, OperationId> = operations
         .iter()
         .filter_map(|operation| match operation {
-            Operation::ContainerCreate { id, owner, .. } => {
-                Some((id.as_str(), owner.operation_id.as_str()))
-            }
+            Operation::ContainerCreate { id, owner, .. } => Some((*id, *owner)),
             _ => None,
         })
         .collect();
@@ -713,13 +702,14 @@ fn owners(operations: &[Operation]) -> Result<(), Refusal> {
         }
         let mut cursor = *create;
         let mut seen = HashSet::default();
-        while let Some(owner) = creates.get(cursor) {
+        while let Some(owner) = creates.get(&cursor) {
             if !seen.insert(cursor) {
                 return Err(Refusal::OwnershipCycle);
             }
-            let Some(container) = by_id
-                .get(owner)
-                .and_then(|operation| operation.container_id())
+            let Some(Address::Created(container)) = operations
+                .get(usize::from(owner.ordinal()))
+                .filter(|_| owner.group() == create.group())
+                .and_then(Operation::container_id)
             else {
                 break;
             };

@@ -11,10 +11,9 @@
 use std::sync::Arc;
 
 use crate::{
-    author::{operation_text, scalar_bytes},
     decode_group,
     protocol::{
-        CanonicalValue, Container, ContainerKind, Group, MarkBoundaryAffinity, TextMarkAffinity,
+        Address, CanonicalValue, ContainerKind, Group, MarkBoundaryAffinity, TextMarkAffinity,
     },
     Author, AuthorHistory, AuthoredGroup, ContainerId, EncodeError, Engine, GroupHeader, GroupId,
     ScalarId,
@@ -115,11 +114,7 @@ impl Regions {
     /// An empty field's engine, as a reader holds it.
     #[must_use]
     pub fn engine(root: ContainerKind, lineage: [u8; 32]) -> Engine {
-        Engine::new(&[Container {
-            id: String::new(),
-            kind: root,
-        }])
-        .scoped(lineage)
+        Engine::new(root).scoped(lineage)
     }
 
     /// Every frame, in the order it was written.
@@ -133,23 +128,18 @@ impl Regions {
         &self.written
     }
 
-    /// The engine's name for the text container: the root, or the container the map publishes.
+    /// The text container: the root, or the container the map publishes.
     #[must_use]
-    pub fn container(&self) -> String {
-        self.text
-            .map_or_default(|container| operation_text(container.operation()))
+    pub fn container(&self) -> Address {
+        self.text.map_or(Address::Root, |container| {
+            Address::Created(*container.operation())
+        })
     }
 
     /// The text container's identity when the map publishes it.
     #[must_use]
     pub fn text(&self) -> Option<ContainerId> {
         self.text
-    }
-
-    /// The engine's name for `scalar`.
-    #[must_use]
-    pub fn name(scalar: &ScalarId) -> String {
-        crate::author::scalar_text(&scalar_bytes(scalar)).expect("an authored scalar has a name")
     }
 
     /// Insert one scalar at the end of region `region`'s base run, after every frame so far: a

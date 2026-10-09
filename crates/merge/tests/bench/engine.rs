@@ -9,9 +9,10 @@ use std::time::Instant;
 use merge::{
     engine::Engine,
     protocol::{
-        CanonicalValue, Container, ContainerKind, ContainerOwner, Group, MarkBoundaryAffinity,
-        Operation, TextMarkAffinity,
+        Address, CanonicalValue, ContainerKind, Group, MarkBoundaryAffinity, Operation,
+        TextMarkAffinity,
     },
+    GroupId, OperationId, ScalarId,
 };
 
 use crate::HEAP;
@@ -25,6 +26,16 @@ fn counted<R>(run: impl FnOnce() -> R) -> ((u64, u64), R) {
 const A: [u8; 16] = [0xaa; 16];
 const B: [u8; 16] = [0xbb; 16];
 
+/// Operation `ordinal` of `group`.
+fn op(group: GroupId, ordinal: usize) -> OperationId {
+    OperationId::of(group, u16::try_from(ordinal).expect("an ordinal"))
+}
+
+/// The identity an operation carries until `Writer::group` names it.
+fn unnamed() -> OperationId {
+    op(GroupId::of(A, u64::MAX).expect("an actor"), 0)
+}
+
 struct Writer {
     actor: [u8; 16],
     counter: u64,
@@ -32,8 +43,7 @@ struct Writer {
 
 impl Writer {
     fn group(&mut self, engine: &Engine, operations: Vec<Operation>) -> Group {
-        let identity = merge::GroupId::of(self.actor, self.counter).expect("an actor");
-        let id = identity.to_string();
+        let identity = GroupId::of(self.actor, self.counter).expect("an actor");
         let group = Group {
             lineage: [0; 32],
             id: identity,
@@ -42,7 +52,7 @@ impl Writer {
             operations: operations
                 .into_iter()
                 .enumerate()
-                .map(|(ordinal, operation)| with_id(operation, &format!("{id}:{ordinal}")))
+                .map(|(ordinal, operation)| with_id(operation, op(identity, ordinal)))
                 .collect(),
         };
         self.counter += 1;
@@ -50,20 +60,18 @@ impl Writer {
     }
 }
 
-fn with_id(operation: Operation, id: &str) -> Operation {
+fn with_id(operation: Operation, id: OperationId) -> Operation {
     match operation {
-        Operation::ContainerCreate { kind, owner, .. } => Operation::ContainerCreate {
-            id: id.to_owned(),
-            kind,
-            owner,
-        },
+        Operation::ContainerCreate { kind, owner, .. } => {
+            Operation::ContainerCreate { id, kind, owner }
+        }
         Operation::MapAssign {
             container_id,
             key,
             value,
             ..
         } => Operation::MapAssign {
-            id: id.to_owned(),
+            id,
             container_id,
             key,
             value,
@@ -71,7 +79,7 @@ fn with_id(operation: Operation, id: &str) -> Operation {
         Operation::MapRetract {
             container_id, key, ..
         } => Operation::MapRetract {
-            id: id.to_owned(),
+            id,
             container_id,
             key,
         },
@@ -81,7 +89,7 @@ fn with_id(operation: Operation, id: &str) -> Operation {
             text,
             ..
         } => Operation::TextInsert {
-            id: id.to_owned(),
+            id,
             container_id,
             after_scalar_id,
             text,
@@ -94,7 +102,7 @@ fn with_id(operation: Operation, id: &str) -> Operation {
             affinity,
             ..
         } => Operation::TextMarkAssign {
-            id: id.to_owned(),
+            id,
             container_id,
             scalar_ids,
             key,
@@ -106,10 +114,7 @@ fn with_id(operation: Operation, id: &str) -> Operation {
 }
 
 fn engine() -> Engine {
-    Engine::new(&[Container {
-        id: "root".to_owned(),
-        kind: ContainerKind::Map,
-    }])
+    Engine::new(ContainerKind::Map)
 }
 
 /// A document of `blocks` paragraphs of `chars` scalars each, written by `a` alone.
@@ -119,30 +124,27 @@ fn document(
     blocks: usize,
     chars: usize,
     history: &mut Vec<Group>,
-) -> Vec<String> {
+) -> Vec<Address> {
     let mut paragraphs = Vec::new();
     for block in 0..blocks {
         let create = a.group(
             engine,
             vec![Operation::ContainerCreate {
-                id: String::new(),
+                id: unnamed(),
                 kind: ContainerKind::Text,
-                owner: ContainerOwner {
-                    operation_id: format!("{}:{}:1", merge::bytes::hex(&A), a.counter),
-                    path: Vec::new(),
-                },
+                owner: op(GroupId::of(A, a.counter).expect("an actor"), 1),
             }],
         );
-        let container = create.operations[0].id().to_owned();
+        let container = create.operations[0].id();
         let create = Group {
             operations: vec![
                 create.operations[0].clone(),
                 Operation::MapAssign {
-                    id: format!("{}:1", create.id),
-                    container_id: "root".to_owned(),
+                    id: op(create.id, 1),
+                    container_id: Address::Root,
                     key: format!("block-{block}"),
                     value: CanonicalValue::Container {
-                        container_id: container.clone(),
+                        container_id: container,
                         kind: ContainerKind::Text,
                     },
                 },
@@ -154,15 +156,15 @@ fn document(
         let text = a.group(
             engine,
             vec![Operation::TextInsert {
-                id: String::new(),
-                container_id: container.clone(),
+                id: unnamed(),
+                container_id: Address::Created(container),
                 after_scalar_id: None,
                 text: "x".repeat(chars),
             }],
         );
         engine.deliver(&text);
         history.push(text);
-        paragraphs.push(container);
+        paragraphs.push(Address::Created(container));
     }
     paragraphs
 }
@@ -187,8 +189,8 @@ fn concurrent_marks_cost(blocks: usize, chars: usize) -> u128 {
         counter: 0,
     };
     let paragraphs = document(&mut engine, &mut a, blocks, chars, &mut Vec::new());
-    let last = paragraphs.last().expect("a paragraph").clone();
-    let first_scalar = |engine: &Engine, container: &str| {
+    let last = *paragraphs.last().expect("a paragraph");
+    let first_scalar = |engine: &Engine, container: Address| {
         engine
             .materialized()
             .text_scalars(container, 0)
@@ -202,33 +204,33 @@ fn concurrent_marks_cost(blocks: usize, chars: usize) -> u128 {
         let typed = a.group(
             &engine,
             vec![Operation::TextInsert {
-                id: String::new(),
-                container_id: paragraphs[0].clone(),
-                after_scalar_id: Some(first_scalar(&engine, &paragraphs[0])),
+                id: unnamed(),
+                container_id: paragraphs[0],
+                after_scalar_id: Some(first_scalar(&engine, paragraphs[0])),
                 text: "y".to_owned(),
             }],
         );
         engine.deliver(&typed);
-        let target = first_scalar(&b_engine, &last);
+        let target = first_scalar(&b_engine, last);
         let marked = b.group(
             &b_engine,
             vec![
                 Operation::TextMarkAssign {
-                    id: String::new(),
-                    container_id: last.clone(),
+                    id: unnamed(),
+                    container_id: last,
                     scalar_ids: vec![target],
                     key: "bold".to_owned(),
                     value: CanonicalValue::Boolean {
                         value: round % 2 == 0,
                     },
-                    affinity: Some(TextMarkAffinity {
+                    affinity: TextMarkAffinity {
                         start: MarkBoundaryAffinity::Expand,
                         end: MarkBoundaryAffinity::Expand,
-                    }),
+                    },
                 },
                 Operation::MapRetract {
-                    id: String::new(),
-                    container_id: "root".to_owned(),
+                    id: unnamed(),
+                    container_id: Address::Root,
                     key: format!("missing-{round}"),
                 },
             ],
@@ -267,7 +269,7 @@ fn replaying_a_history_costs_its_groups() {
     let paragraphs = document(&mut engine, &mut a, 1, 1, &mut groups);
     let mut anchor = engine
         .materialized()
-        .text_scalars(&paragraphs[0], 0)
+        .text_scalars(paragraphs[0], 0)
         .and_then(|mut scalars| scalars.next())
         .expect("a scalar")
         .scalar_id;
@@ -275,14 +277,17 @@ fn replaying_a_history_costs_its_groups() {
         let typed = a.group(
             &engine,
             vec![Operation::TextInsert {
-                id: String::new(),
-                container_id: paragraphs[0].clone(),
-                after_scalar_id: Some(anchor.clone()),
+                id: unnamed(),
+                container_id: paragraphs[0],
+                after_scalar_id: Some(anchor),
                 text: "y".to_owned(),
             }],
         );
         engine.deliver(&typed);
-        anchor = format!("{}/0", typed.operations[0].id());
+        anchor = ScalarId {
+            operation_id: typed.operations[0].id(),
+            scalar_offset: 0,
+        };
         groups.push(typed);
     }
     // A fresh thread has none of the trie chains this thread derived while authoring: what a
@@ -309,63 +314,57 @@ fn replaying_a_history_costs_its_groups() {
 
 /// The operations that write one editor block: a node whose map owns the block's text.
 fn editor_block(
-    group_id: &str,
-    tree: &str,
-    anchor: Option<&str>,
+    group: GroupId,
+    tree: OperationId,
+    anchor: Option<OperationId>,
     ordinal: usize,
     line: usize,
 ) -> Vec<Operation> {
-    let map = format!("{group_id}:{ordinal}");
-    let insert = format!("{group_id}:{}", ordinal + 1);
-    let text = format!("{group_id}:{}", ordinal + 2);
+    let map = op(group, ordinal);
+    let insert = op(group, ordinal + 1);
+    let text = op(group, ordinal + 2);
+    let content = op(group, ordinal + 3);
     vec![
         Operation::ContainerCreate {
-            id: map.clone(),
+            id: map,
             kind: ContainerKind::Map,
-            owner: ContainerOwner {
-                operation_id: insert.clone(),
-                path: Vec::new(),
-            },
+            owner: insert,
         },
         Operation::TreeInsert {
-            id: insert.clone(),
-            container_id: tree.to_owned(),
-            node_id: insert,
+            id: insert,
+            container_id: Address::Created(tree),
             parent_node_id: None,
-            after_position_id: anchor.map(str::to_owned),
+            after_position_id: anchor,
             value: CanonicalValue::Container {
-                container_id: map.clone(),
+                container_id: map,
                 kind: ContainerKind::Map,
             },
         },
         Operation::ContainerCreate {
-            id: text.clone(),
+            id: text,
             kind: ContainerKind::Text,
-            owner: ContainerOwner {
-                operation_id: format!("{group_id}:{}", ordinal + 3),
-                path: Vec::new(),
-            },
+            owner: content,
         },
         Operation::MapAssign {
-            id: format!("{group_id}:{}", ordinal + 3),
-            container_id: map.clone(),
+            id: content,
+            container_id: Address::Created(map),
             key: "content".to_owned(),
             value: CanonicalValue::Container {
-                container_id: text.clone(),
+                container_id: text,
                 kind: ContainerKind::Text,
             },
         },
         Operation::MapAssign {
-            id: format!("{group_id}:{}", ordinal + 4),
-            container_id: map,
+            id: op(group, ordinal + 4),
+            container_id: Address::Created(map),
             key: "type".to_owned(),
             value: CanonicalValue::String {
                 value: "paragraph".to_owned(),
             },
         },
         Operation::TextInsert {
-            id: format!("{group_id}:{}", ordinal + 5),
-            container_id: text,
+            id: op(group, ordinal + 5),
+            container_id: Address::Created(text),
             after_scalar_id: None,
             text: format!("line {line} of the pasted document"),
         },
@@ -381,56 +380,45 @@ fn editor_history(blocks: usize, per_group: usize) -> Vec<Group> {
         counter: 0,
     };
     let mut history = Vec::new();
-    let actor = merge::bytes::hex(&A);
-    let first = format!("{actor}:0");
-    let tree = format!("{first}:0");
+    let first = GroupId::of(A, 0).expect("an actor");
+    let tree = op(first, 0);
     let mut operations = vec![
         Operation::ContainerCreate {
-            id: tree.clone(),
+            id: tree,
             kind: ContainerKind::Tree,
-            owner: ContainerOwner {
-                operation_id: format!("{first}:1"),
-                path: Vec::new(),
-            },
+            owner: op(first, 1),
         },
         Operation::MapAssign {
-            id: format!("{first}:1"),
-            container_id: "root".to_owned(),
+            id: op(first, 1),
+            container_id: Address::Root,
             key: "blocks".to_owned(),
             value: CanonicalValue::Container {
-                container_id: tree.clone(),
+                container_id: tree,
                 kind: ContainerKind::Tree,
             },
         },
     ];
-    let mut anchor: Option<String> = None;
+    let mut anchor = None;
     let mut written = 0;
-    let mut group_id = first;
+    let mut current = first;
     while written < blocks {
-        let block = editor_block(
-            &group_id,
-            &tree,
-            anchor.as_deref(),
-            operations.len(),
-            written,
-        );
-        let insert = block[1].id().to_owned();
+        let block = editor_block(current, tree, anchor, operations.len(), written);
+        let insert = block[1].id();
         operations.extend(block);
         anchor = Some(insert);
         written += 1;
         if written % per_group == 0 || written == blocks {
             let group = Group {
                 lineage: [0; 32],
-                id: merge::GroupId::of(a.actor, a.counter).expect("an actor"),
+                id: GroupId::of(a.actor, a.counter).expect("an actor"),
                 context_root: engine.context_root(),
-                witness: engine
-                    .context_witness(&merge::bytes::decode_hex_array(&actor).expect("an actor")),
+                witness: engine.context_witness(&A),
                 operations: std::mem::take(&mut operations),
             };
             engine.deliver(&group);
             history.push(group);
             a.counter += 1;
-            group_id = format!("{actor}:{}", a.counter);
+            current = GroupId::of(A, a.counter).expect("an actor");
         }
     }
     history

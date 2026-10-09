@@ -3,12 +3,7 @@
 use libfuzzer_sys::fuzz_target;
 use merge::checkpoint::Checkpoint;
 use merge::hashing::sha256;
-use merge::protocol::{Container, ContainerKind};
-
-const ROOT: [Container; 1] = [Container {
-    id: String::new(),
-    kind: ContainerKind::Map,
-}];
+use merge::protocol::ContainerKind;
 
 /// What a publication stores beside a checkpoint's bytes: their digest and the clock root the
 /// fold reached. Both are derived; neither is trusted over the bytes.
@@ -31,8 +26,7 @@ fn restore(published: &Published) -> Option<merge::Engine> {
         .map(|frame| merge::decode_group(frame).ok())
         .collect::<Option<_>>()?;
     let first = groups.first()?;
-    let mut engine = merge::Engine::new(&ROOT)
-        .scoped(first.lineage);
+    let mut engine = merge::Engine::new(ContainerKind::Map).scoped(first.lineage);
     for group in &groups {
         engine.deliver_trusted(group);
     }
@@ -57,7 +51,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((_, first)) = groups.first() else {
         return;
     };
-    let mut canonical = merge::Engine::new(&ROOT).scoped(first.lineage);
+    let mut canonical = merge::Engine::new(ContainerKind::Map).scoped(first.lineage);
     let mut admitted = Vec::new();
     for (frame, group) in &groups {
         canonical.deliver(group);
@@ -68,8 +62,7 @@ fuzz_target!(|data: &[u8]| {
     if admitted.is_empty() {
         return;
     }
-    let mut canonical = merge::Engine::new(&ROOT)
-        .scoped(first.lineage);
+    let mut canonical = merge::Engine::new(ContainerKind::Map).scoped(first.lineage);
     for frame in &admitted {
         let group = merge::decode_group(frame).expect("admitted frame decodes");
         canonical.deliver(&group);

@@ -5,28 +5,28 @@
 use std::sync::Arc;
 
 use merge::decode_group;
-use merge::protocol::{CanonicalValue, ContainerKind, Operation};
+use merge::protocol::{Address, CanonicalValue, ContainerKind, Operation};
 use merge::token::{PositionAffinity, PositionKind};
-use merge::{Author, ContainerId, NodeId, PositionId};
+use merge::{Author, ContainerId, NodeId, OperationId, PositionId};
 use merge::{AuthorSequence, AuthorSource, AuthorText, AuthorTree};
 use merge::{EncodeError, GroupHeader};
 
 struct Empty;
 
 impl AuthorSource for Empty {
-    fn container_kind(&self, _: &str) -> Option<ContainerKind> {
+    fn container_kind(&self, _: OperationId) -> Option<ContainerKind> {
         None
     }
 
-    fn scalars(&self, _: &str) -> Option<AuthorText> {
+    fn scalars(&self, _: Address) -> Option<AuthorText> {
         None
     }
 
-    fn sequence(&self, _: &str) -> Option<AuthorSequence> {
+    fn sequence(&self, _: Address) -> Option<AuthorSequence> {
         None
     }
 
-    fn tree(&self, _: &str) -> Option<AuthorTree> {
+    fn tree(&self, _: Address) -> Option<AuthorTree> {
         None
     }
 }

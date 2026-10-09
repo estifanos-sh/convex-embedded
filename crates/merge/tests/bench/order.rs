@@ -1,5 +1,6 @@
 use crate::sequence::{fork, same_gap, Sequence};
 use crate::HEAP;
+use merge::protocol::Address;
 
 fn allocated(run: impl FnOnce()) -> usize {
     usize::try_from(HEAP.measure(run).0.allocated).expect("bytes")
@@ -23,9 +24,9 @@ fn million_element_sequences_read_their_output_after_an_edit() {
         let mut measured = [4_000, 1_000_000].map(|size| {
             let mut sequence = build(size);
             sequence.edit();
-            assert!(sequence.engine.work("").is_some());
+            assert!(sequence.engine.work(Address::Root).is_some());
             let bytes = allocated(|| sequence.read(size));
-            (sequence.engine.work("").unwrap().visits, bytes)
+            (sequence.engine.work(Address::Root).unwrap().visits, bytes)
         });
         let [(small_work, small_bytes), (large_work, large_bytes)] = &mut measured;
         println!(

@@ -4,6 +4,8 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 
+use crate::{OperationId, ScalarId};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProtocolError(String);
 
@@ -21,11 +23,32 @@ impl fmt::Display for ProtocolError {
 
 impl std::error::Error for ProtocolError {}
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Container {
-    pub id: String,
-    pub kind: ContainerKind,
+/// Where an operation writes: the field's root, or a container a group created, named by the
+/// operation that created it.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Address {
+    Root,
+    Created(OperationId),
+}
+
+impl Address {
+    /// The container `id` names, where `None` is the root.
+    #[must_use]
+    pub const fn of(id: Option<OperationId>) -> Self {
+        match id {
+            None => Self::Root,
+            Some(id) => Self::Created(id),
+        }
+    }
+
+    /// The operation that created this container; `None` for the root.
+    #[must_use]
+    pub const fn created(self) -> Option<OperationId> {
+        match self {
+            Self::Root => None,
+            Self::Created(id) => Some(id),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -100,125 +123,116 @@ pub struct Group {
     pub operations: Vec<Operation>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Operation {
     ContainerCreate {
-        id: String,
+        id: OperationId,
         kind: ContainerKind,
-        owner: ContainerOwner,
+        /// The operation of the group that publishes the container, which owns it; the create
+        /// itself when no single operation does.
+        owner: OperationId,
     },
     CellAssign {
-        id: String,
-        container_id: String,
+        id: OperationId,
+        container_id: Address,
         value: CanonicalValue,
     },
     CountAdd {
-        id: String,
-        container_id: String,
+        id: OperationId,
+        container_id: Address,
         delta: String,
     },
     SetAdd {
-        id: String,
-        container_id: String,
+        id: OperationId,
+        container_id: Address,
         value: CanonicalValue,
     },
     SetRetract {
-        id: String,
-        container_id: String,
+        id: OperationId,
+        container_id: Address,
         value: CanonicalValue,
     },
     MapAssign {
-        id: String,
-        container_id: String,
+        id: OperationId,
+        container_id: Address,
         key: String,
         value: CanonicalValue,
     },
     MapRetract {
-        id: String,
-        container_id: String,
+        id: OperationId,
+        container_id: Address,
         key: String,
     },
     SequenceInsert {
-        id: String,
-        container_id: String,
-        element_id: String,
-        after_position_id: Option<String>,
+        id: OperationId,
+        container_id: Address,
+        after_position_id: Option<OperationId>,
         value: CanonicalValue,
     },
     SequenceMove {
-        id: String,
-        container_id: String,
-        element_id: String,
-        after_position_id: Option<String>,
+        id: OperationId,
+        container_id: Address,
+        element_id: OperationId,
+        after_position_id: Option<OperationId>,
     },
     SequenceRetract {
-        id: String,
-        container_id: String,
-        element_id: String,
+        id: OperationId,
+        container_id: Address,
+        element_id: OperationId,
     },
     TextInsert {
-        id: String,
-        container_id: String,
-        after_scalar_id: Option<String>,
+        id: OperationId,
+        container_id: Address,
+        after_scalar_id: Option<ScalarId>,
         text: String,
     },
     TextRetract {
-        id: String,
-        container_id: String,
-        scalar_ids: Vec<String>,
+        id: OperationId,
+        container_id: Address,
+        scalar_ids: Vec<ScalarId>,
     },
     TextMarkAssign {
-        id: String,
-        container_id: String,
-        scalar_ids: Vec<String>,
+        id: OperationId,
+        container_id: Address,
+        scalar_ids: Vec<ScalarId>,
         key: String,
         value: CanonicalValue,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        affinity: Option<TextMarkAffinity>,
+        affinity: TextMarkAffinity,
     },
     TextMarkRetract {
-        id: String,
-        container_id: String,
-        scalar_ids: Vec<String>,
+        id: OperationId,
+        container_id: Address,
+        scalar_ids: Vec<ScalarId>,
         key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        affinity: Option<TextMarkAffinity>,
+        affinity: TextMarkAffinity,
     },
     TreeInsert {
-        id: String,
-        container_id: String,
-        node_id: String,
-        parent_node_id: Option<String>,
-        after_position_id: Option<String>,
+        id: OperationId,
+        container_id: Address,
+        parent_node_id: Option<OperationId>,
+        after_position_id: Option<OperationId>,
         value: CanonicalValue,
     },
     TreeMove {
-        id: String,
-        container_id: String,
-        node_id: String,
-        parent_node_id: Option<String>,
-        after_position_id: Option<String>,
+        id: OperationId,
+        container_id: Address,
+        node_id: OperationId,
+        parent_node_id: Option<OperationId>,
+        after_position_id: Option<OperationId>,
     },
     TreeRetract {
-        id: String,
-        container_id: String,
-        node_id: String,
+        id: OperationId,
+        container_id: Address,
+        node_id: OperationId,
     },
     /// An operation a state image does not carry: a contribution its field had covered, or a
     /// retraction whose coverage is already settled. It holds its ordinal and renders nothing.
-    #[serde(skip)]
-    Elided { id: String },
+    Elided { id: OperationId },
 }
 
 impl Operation {
     #[must_use]
-    pub fn id(&self) -> &str {
+    pub const fn id(&self) -> OperationId {
         match self {
             Self::ContainerCreate { id, .. }
             | Self::CellAssign { id, .. }
@@ -237,12 +251,26 @@ impl Operation {
             | Self::TreeInsert { id, .. }
             | Self::TreeMove { id, .. }
             | Self::TreeRetract { id, .. }
-            | Self::Elided { id } => id,
+            | Self::Elided { id } => *id,
+        }
+    }
+
+    /// The element an insert places or a move or retraction names: an insert's own identity.
+    #[must_use]
+    pub const fn element(&self) -> Option<OperationId> {
+        match self {
+            Self::SequenceInsert { id, .. }
+            | Self::TreeInsert { id, .. }
+            | Self::SequenceMove { element_id: id, .. }
+            | Self::SequenceRetract { element_id: id, .. }
+            | Self::TreeMove { node_id: id, .. }
+            | Self::TreeRetract { node_id: id, .. } => Some(*id),
+            _ => None,
         }
     }
 
     #[must_use]
-    pub fn container_id(&self) -> Option<&str> {
+    pub const fn container_id(&self) -> Option<Address> {
         match self {
             Self::CellAssign { container_id, .. }
             | Self::CountAdd { container_id, .. }
@@ -259,7 +287,7 @@ impl Operation {
             | Self::TextMarkRetract { container_id, .. }
             | Self::TreeInsert { container_id, .. }
             | Self::TreeMove { container_id, .. }
-            | Self::TreeRetract { container_id, .. } => Some(container_id),
+            | Self::TreeRetract { container_id, .. } => Some(*container_id),
             Self::ContainerCreate { .. } | Self::Elided { .. } => None,
         }
     }
@@ -286,13 +314,7 @@ impl Operation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CanonicalValue {
     Null,
     Boolean {
@@ -311,7 +333,7 @@ pub enum CanonicalValue {
         base64: String,
     },
     Container {
-        container_id: String,
+        container_id: OperationId,
         kind: ContainerKind,
     },
     Array {
@@ -323,9 +345,7 @@ pub enum CanonicalValue {
 }
 
 impl CanonicalValue {
-    /// The value as an observation spells it: the JSON its serde form writes, built directly so
-    /// the derive is compiled for one output, the canonical text a set keys its members by.
-    #[cfg(feature = "testkit")]
+    /// The value as an observation spells it, the canonical text a set keys its members by.
     #[must_use]
     pub fn observe(&self) -> serde_json::Value {
         use serde_json::{Map, Value};
@@ -340,7 +360,7 @@ impl CanonicalValue {
             Self::Container { container_id, kind } => (
                 "container",
                 vec![
-                    ("containerId", text(container_id)),
+                    ("containerId", text(&container_id.to_string())),
                     ("kind", text(kind.name())),
                 ],
             ),
@@ -383,9 +403,9 @@ impl CanonicalValue {
 impl CanonicalValue {
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
-            Self::Null | Self::Boolean { .. } | Self::String { .. } => Ok(()),
-            Self::Container { container_id, .. } if !container_id.is_empty() => Ok(()),
-            Self::Container { .. } => Err(ProtocolError::new("container reference is empty")),
+            Self::Null | Self::Boolean { .. } | Self::String { .. } | Self::Container { .. } => {
+                Ok(())
+            }
             Self::Integer { value } if canonical_integer(value) => Ok(()),
             Self::Integer { .. } => Err(ProtocolError::new("integer value is not canonical")),
             Self::Float { bits } => {
@@ -429,34 +449,7 @@ impl CanonicalValue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ContainerOwner {
-    pub operation_id: String,
-    pub path: Vec<ValuePathSegment>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ValuePathSegment {
-    Key(ValuePathKey),
-    Index(ValuePathIndex),
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ValuePathKey {
-    pub key: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ValuePathIndex {
-    pub index: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ObjectEntry {
     pub key: String,
     pub value: CanonicalValue,

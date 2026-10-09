@@ -89,9 +89,10 @@ fn value(record: Record, value: &CanonicalValue) -> Record {
         CanonicalValue::Integer { value } => record.int(3).text(value),
         CanonicalValue::Float { bits } => record.int(4).text(bits),
         CanonicalValue::Bytes { base64 } => record.int(5).text(base64),
-        CanonicalValue::Container { container_id, kind } => {
-            record.int(6).text(container_id).int(kind_tag(*kind))
-        }
+        CanonicalValue::Container { container_id, kind } => record
+            .int(6)
+            .text(&container_id.to_string())
+            .int(kind_tag(*kind)),
         CanonicalValue::Array { items } => {
             let mut record = record.int(7).int(len(items.len()));
             for item in items {
@@ -128,7 +129,8 @@ fn read_value(values: &mut Values<'_>, depth: usize) -> Result<CanonicalValue, S
             base64: values.text()?,
         },
         6 => CanonicalValue::Container {
-            container_id: values.text()?,
+            container_id: container(&values.text()?)
+                .ok_or_else(|| corrupt("container reference"))?,
             kind: read_kind(values)?,
         },
         7 | 8 if depth >= DEPTH => return Err(corrupt("canonical value depth")),
@@ -149,4 +151,13 @@ fn read_value(values: &mut Values<'_>, depth: usize) -> Result<CanonicalValue, S
         },
         _ => return Err(corrupt("canonical value")),
     })
+}
+
+/// The container a stored reference names, spelled `actor:counter:ordinal`.
+fn container(text: &str) -> Option<merge::OperationId> {
+    let raw = merge::raw_position(text)?;
+    let (group, ordinal) = raw.split_last_chunk::<2>()?;
+    let (actor, counter) = group.split_first_chunk::<16>()?;
+    let group = merge::GroupId::of(*actor, u64::from_be_bytes(counter.try_into().ok()?))?;
+    Some(merge::OperationId::of(group, u16::from_be_bytes(*ordinal)))
 }

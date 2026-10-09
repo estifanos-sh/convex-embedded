@@ -5,12 +5,17 @@
 mod authoring {
     use merge::{
         decode_group, encode_group,
-        protocol::{
-            CanonicalValue, Container, ContainerKind, ObjectEntry, Operation, ValuePathIndex,
-            ValuePathKey, ValuePathSegment,
-        },
-        AuthoredOperation, EncodeError, GroupHeader, WireError,
+        protocol::{CanonicalValue, ContainerKind, ObjectEntry, Operation},
+        AuthoredOperation, EncodeError, GroupHeader, OperationId, WireError,
     };
+
+    /// The create at ordinal 0 of the group `header` writes at `counter`.
+    fn created(counter: u64) -> OperationId {
+        OperationId::of(
+            merge::GroupId::of([0x11; 16], counter).expect("an actor"),
+            0,
+        )
+    }
 
     fn header() -> GroupHeader {
         GroupHeader {
@@ -198,7 +203,7 @@ mod authoring {
                 container: None,
                 key: "body".to_owned(),
                 value: CanonicalValue::Container {
-                    container_id: "11111111111111111111111111111111:7:0".to_owned(),
+                    container_id: created(7),
                     kind: ContainerKind::Text,
                 },
             },
@@ -209,12 +214,11 @@ mod authoring {
             panic!("the first operation is the create");
         };
         assert_eq!(
-            owner.operation_id,
+            *owner,
             decoded.operations[1].id(),
             "the create must name the assignment that published it, not itself"
         );
-        assert_ne!(&owner.operation_id, id);
-        assert_eq!(owner.path, Vec::new());
+        assert_ne!(owner, id);
     }
 
     /// Two references to one create inside a single value are two publications, not one.
@@ -223,9 +227,8 @@ mod authoring {
     /// inside an array would count this as one and hand the create an owner the law refuses.
     #[test]
     fn two_references_in_one_value_are_not_a_single_publication() {
-        let container = "11111111111111111111111111111111:7:0".to_owned();
         let reference = CanonicalValue::Container {
-            container_id: container,
+            container_id: created(7),
             kind: ContainerKind::Text,
         };
         let operations = vec![
@@ -244,12 +247,12 @@ mod authoring {
             panic!("the first operation is the create");
         };
         assert_eq!(
-            &owner.operation_id, id,
+            owner, id,
             "two occurrences are not one publication, so the create keeps no derived owner"
         );
     }
 
-    /// Which operation published the ref, and where inside its value the ref sits.
+    /// Which operation published the ref, wherever inside its value the ref sits.
     ///
     /// `a_create_takes_its_owner_from_the_operation_that_publishes_it` puts the ref at the top of
     /// the only value in the group, where the first entry, the first item, and the last operation
@@ -260,37 +263,27 @@ mod authoring {
     #[test]
     fn a_create_takes_the_position_its_reference_actually_sits_at() {
         let reference = CanonicalValue::Container {
-            container_id: "11111111111111111111111111111111:7:0".to_owned(),
+            container_id: created(7),
             kind: ContainerKind::Text,
         };
         let published = [
-            (
-                CanonicalValue::Array {
-                    items: vec![CanonicalValue::Null, reference.clone()],
-                },
-                ValuePathSegment::Index(ValuePathIndex {
-                    index: "1".to_owned(),
-                }),
-            ),
-            (
-                CanonicalValue::Object {
-                    entries: vec![
-                        ObjectEntry {
-                            key: "a".to_owned(),
-                            value: CanonicalValue::Null,
-                        },
-                        ObjectEntry {
-                            key: "b".to_owned(),
-                            value: reference,
-                        },
-                    ],
-                },
-                ValuePathSegment::Key(ValuePathKey {
-                    key: "b".to_owned(),
-                }),
-            ),
+            CanonicalValue::Array {
+                items: vec![CanonicalValue::Null, reference.clone()],
+            },
+            CanonicalValue::Object {
+                entries: vec![
+                    ObjectEntry {
+                        key: "a".to_owned(),
+                        value: CanonicalValue::Null,
+                    },
+                    ObjectEntry {
+                        key: "b".to_owned(),
+                        value: reference,
+                    },
+                ],
+            },
         ];
-        for (value, position) in published {
+        for value in published {
             let operations = vec![
                 AuthoredOperation::ContainerCreate { kind: 5 },
                 AuthoredOperation::MapAssign {
@@ -309,8 +302,7 @@ mod authoring {
             let Operation::ContainerCreate { owner, .. } = &decoded.operations[0] else {
                 panic!("the first operation is the create");
             };
-            assert_eq!(owner.operation_id, decoded.operations[1].id());
-            assert_eq!(owner.path, vec![position]);
+            assert_eq!(*owner, decoded.operations[1].id());
         }
     }
 
@@ -321,7 +313,7 @@ mod authoring {
     /// whole path a real frame takes: authored, encoded, decoded, then evaluated by the engine.
     #[test]
     fn a_published_container_materializes_after_a_round_trip_through_the_wire() {
-        let container = "11111111111111111111111111111111:0:0".to_owned();
+        let container = created(0);
         let operations = vec![
             AuthoredOperation::ContainerCreate { kind: 5 },
             AuthoredOperation::MapAssign {
@@ -341,10 +333,7 @@ mod authoring {
         let decoded = decode_group(&frame).expect("decodes");
         // The header's context root is a placeholder no clock resolves; the round trip is about
         // ownership, so the root is taken as already verified.
-        let mut engine = merge::Engine::new(&[Container {
-            id: String::new(),
-            kind: ContainerKind::Map,
-        }]);
+        let mut engine = merge::Engine::new(ContainerKind::Map);
         engine.deliver_trusted(&decoded);
         let observed = engine.observe();
         let entries = observed
@@ -483,15 +472,18 @@ mod authoring {
             panic!("the first operation is a text insert");
         };
         assert_eq!(
-            after_scalar_id.as_deref(),
+            after_scalar_id.map(|scalar| scalar.to_string()).as_deref(),
             Some("00000000000000000000000000000009:5:263/258")
         );
         let Operation::TextRetract { scalar_ids, .. } = &decoded.operations[1] else {
             panic!("the second operation is a text retraction");
         };
         assert_eq!(
-            scalar_ids,
-            &[
+            scalar_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            [
                 "00000000000000000000000000000009:5:263/258".to_owned(),
                 "00000000000000000000000000000009:5:263/65535".to_owned(),
             ]

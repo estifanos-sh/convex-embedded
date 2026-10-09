@@ -238,6 +238,20 @@ impl fmt::Display for GroupId {
     }
 }
 
+/// `actor:counter:ordinal`, the name an observation spells an operation by.
+impl fmt::Display for OperationId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.group(), self.ordinal())
+    }
+}
+
+/// `actor:counter:ordinal/offset`, the name an observation spells a scalar by.
+impl fmt::Display for ScalarId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.operation_id, self.scalar_offset)
+    }
+}
+
 impl OperationId {
     /// Returns the operation's zero-based group ordinal.
     #[must_use]
@@ -263,7 +277,9 @@ impl OperationId {
         })?))
     }
 
-    pub(crate) fn from_parts(group: GroupId, ordinal: u16) -> Self {
+    /// Operation `ordinal` of `group`.
+    #[must_use]
+    pub fn of(group: GroupId, ordinal: u16) -> Self {
         let mut bytes = [0; OPERATION_BYTES];
         bytes[..GROUP_BYTES].copy_from_slice(group.as_bytes());
         bytes[GROUP_BYTES..].copy_from_slice(&ordinal.to_be_bytes());
@@ -487,8 +503,8 @@ mod tests {
                 groups.0.as_bytes().cmp(groups.1.as_bytes())
             );
             let operations = (
-                OperationId::from_parts(groups.0, ordinals.0),
-                OperationId::from_parts(groups.1, ordinals.1),
+                OperationId::of(groups.0, ordinals.0),
+                OperationId::of(groups.1, ordinals.1),
             );
             assert_eq!(operations.0.ordinal(), ordinals.0);
             assert_eq!(operations.0.group(), groups.0);
@@ -520,7 +536,7 @@ mod tests {
     #[test]
     fn scalar_identities_round_trip_every_offset() {
         Hegel::new(|tc: TestCase| {
-            let operation = OperationId::from_parts(
+            let operation = OperationId::of(
                 GroupId::from_parts(actor(&tc), tc.draw(gs::integers::<u64>())),
                 tc.draw(gs::integers::<u16>()),
             );

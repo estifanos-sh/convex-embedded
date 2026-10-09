@@ -7,7 +7,7 @@ pub struct TreeRead {
     pub(super) entries: Vec<MaterializedTreeEntry>,
     nodes: HashMap<crate::NodeId, usize>,
     roots: Vec<usize>,
-    children: HashMap<String, Vec<usize>>,
+    children: HashMap<crate::NodeId, Vec<usize>>,
     #[cfg(any(test, feature = "testkit"))]
     pub(super) visits: std::sync::atomic::AtomicUsize,
 }
@@ -16,11 +16,11 @@ impl TreeRead {
     pub(super) fn new(entries: Vec<MaterializedTreeEntry>) -> Self {
         let mut nodes = HashMap::default();
         let mut roots = Vec::new();
-        let mut children: HashMap<String, Vec<usize>> = HashMap::default();
+        let mut children: HashMap<crate::NodeId, Vec<usize>> = HashMap::default();
         for (index, entry) in entries.iter().enumerate() {
-            nodes.insert(entry.production_node_id, index);
-            match entry.parent_node_id.as_deref() {
-                Some(parent) => children.entry(parent.to_owned()).or_default().push(index),
+            nodes.insert(entry.node_id, index);
+            match entry.parent_node_id {
+                Some(parent) => children.entry(parent).or_default().push(index),
                 None => roots.push(index),
             }
         }
@@ -44,11 +44,11 @@ impl TreeRead {
 
     pub fn list(
         &self,
-        parent: Option<&str>,
+        parent: Option<crate::NodeId>,
         start: usize,
     ) -> impl ExactSizeIterator<Item = &MaterializedTreeEntry> + DoubleEndedIterator {
         let children = match parent {
-            Some(parent) => self.children.get(parent).map_or(&[][..], Vec::as_slice),
+            Some(parent) => self.children.get(&parent).map_or(&[][..], Vec::as_slice),
             None => self.roots.as_slice(),
         };
         children

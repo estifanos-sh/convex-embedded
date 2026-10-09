@@ -2,7 +2,7 @@
 //! group of this field can carry, on every ingest path.
 
 use merge::checkpoint::{actor_clock_root, context_digest, CausalScope};
-use merge::protocol::{CanonicalValue, Container, ContainerKind};
+use merge::protocol::{CanonicalValue, ContainerKind};
 use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader, Refusal};
 
 const FIELD: [u8; 32] = [0x5a; 32];
@@ -30,11 +30,7 @@ fn frame(root_lineage: [u8; 32]) -> Vec<u8> {
 }
 
 fn engine() -> Engine {
-    Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }])
-    .scoped(FIELD)
+    Engine::new(ContainerKind::Map).scoped(FIELD)
 }
 
 #[test]

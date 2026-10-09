@@ -4,11 +4,7 @@
 use crate::history;
 
 use hegel::{generators as gs, Generator, Hegel, TestCase};
-use merge::{
-    decode_group,
-    protocol::{Container, ContainerKind},
-    Engine, Refusal,
-};
+use merge::{decode_group, protocol::ContainerKind, Engine, Refusal};
 
 /// Any drawn history authored for one field is refused by every other as `foreignField`, group
 /// by group, and changes nothing there; its own field applies it. The lineage a frame names is
@@ -21,13 +17,7 @@ fn a_history_authored_for_one_field_is_refused_by_another() {
         let own: [u8; 32] = std::array::from_fn(|_| tc.draw(gs::integers::<u8>()));
         let other = own.map(|byte| byte ^ tc.draw(gs::integers::<u8>().min_value(1)));
         let frames = history::frames_in(&tc, root, own);
-        let field = |lineage| {
-            Engine::new(&[Container {
-                id: String::new(),
-                kind: root,
-            }])
-            .scoped(lineage)
-        };
+        let field = |lineage| Engine::new(root).scoped(lineage);
         let empty = field(other).observe();
         let mut home = field(own);
         let mut away = field(other);

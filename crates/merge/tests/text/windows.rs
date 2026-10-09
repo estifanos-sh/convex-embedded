@@ -2,10 +2,11 @@
 //! covered, ones outside it are not, and a window that names a run its author did not hold whole
 //! covers nothing.
 
+use merge::protocol::Address;
 use merge::{
     protocol::{CanonicalValue, ContainerKind, Group, MarkBoundaryAffinity, TextMarkAffinity},
     testkit::scalar_bytes,
-    AuthoredOperation, Engine, ScalarId,
+    AuthoredOperation, Engine, OperationId, ScalarId,
 };
 
 use crate::{
@@ -14,17 +15,13 @@ use crate::{
 };
 
 /// Each visible scalar's character and the mark operations rendered on it, from `start`.
-fn rendered(engine: &Engine, start: usize) -> Vec<(char, Vec<String>)> {
+fn rendered(engine: &Engine, start: usize) -> Vec<(char, Vec<OperationId>)> {
     engine
-        .text_state("")
+        .text_state(Address::Root)
         .expect("the root text")
         .marked(start)
         .map(|scalar| {
-            let marks = scalar
-                .marks
-                .iter()
-                .map(|mark| mark.operation_id.clone())
-                .collect();
+            let marks = scalar.marks.iter().map(|mark| mark.operation_id).collect();
             (scalar.value, marks)
         })
         .collect()
@@ -59,7 +56,7 @@ fn mark(writer: &mut Replica, scalars: &[ScalarId], key: &str, ends: TextMarkAff
 fn late_scalars_render_exactly_the_windows_over_them() {
     let (mut writer, scalars) = base("0123456789");
     let windows = [(1, 4), (0, 9), (3, 3), (5, 8), (2, 6), (7, 9), (4, 5)];
-    let marks: Vec<String> = windows
+    let marks: Vec<OperationId> = windows
         .iter()
         .enumerate()
         .map(|(index, (from, to))| {
@@ -69,7 +66,7 @@ fn late_scalars_render_exactly_the_windows_over_them() {
                 &format!("k{index}"),
                 affinity(MarkBoundaryAffinity::Fixed),
             );
-            group.operations[0].id().to_owned()
+            group.operations[0].id()
         })
         .collect();
     for scalar in &scalars {
@@ -79,7 +76,7 @@ fn late_scalars_render_exactly_the_windows_over_them() {
     assert_eq!(whole.len(), 20);
     for (at, (value, held)) in whole.iter().enumerate() {
         let base = at / 2;
-        let mut expected: Vec<String> = windows
+        let mut expected: Vec<OperationId> = windows
             .iter()
             .zip(&marks)
             .filter(|((from, to), _)| {
@@ -89,7 +86,7 @@ fn late_scalars_render_exactly_the_windows_over_them() {
                     *from <= base && base < *to
                 }
             })
-            .map(|(_, mark)| mark.clone())
+            .map(|(_, mark)| *mark)
             .collect();
         expected.sort();
         let mut held = held.clone();
@@ -202,7 +199,7 @@ fn pages_agree_with_the_whole_render_at_every_prefix_of_a_drawn_history() {
         let mut engine = Replica::new(0x01, ContainerKind::Text).engine;
         for group in history::groups(&tc, ContainerKind::Text) {
             engine.deliver(&group);
-            let state = engine.text_state("").expect("the root text");
+            let state = engine.text_state(Address::Root).expect("the root text");
             let whole: Vec<_> = state.marked(0).collect();
             for start in 0..=whole.len() {
                 let page: Vec<_> = state.marked(start).take(3).collect();

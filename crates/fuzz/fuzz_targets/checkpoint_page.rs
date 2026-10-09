@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use merge::checkpoint::Checkpoint;
-use merge::protocol::{Container, ContainerKind};
+use merge::protocol::ContainerKind;
 
 /// The field one ordered list of frames renders, delivering each as a verified group.
 fn replay(frames: &[&[u8]]) -> Option<(Vec<Option<String>>, merge::Engine)> {
@@ -11,12 +11,7 @@ fn replay(frames: &[&[u8]]) -> Option<(Vec<Option<String>>, merge::Engine)> {
         .map(|frame| merge::decode_group(frame).ok())
         .collect::<Option<_>>()?;
     let first = groups.first()?;
-    let root = [Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }];
-    let mut engine = merge::Engine::new(&root)
-        .scoped(first.lineage);
+    let mut engine = merge::Engine::new(ContainerKind::Map).scoped(first.lineage);
     let verdicts = groups
         .iter()
         .map(|group| {

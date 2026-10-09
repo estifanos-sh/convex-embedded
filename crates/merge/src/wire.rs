@@ -5,19 +5,16 @@
 //! reach the same operations, because a divergence here is a group that merges one way on the
 //! device that wrote it and another way everywhere else.
 //!
-//! Identities are spelled the way the readable model spells them — `actor:counter:ordinal` — so the
-//! engine sees one vocabulary whichever side fed it. The actor is the raw 16 bytes as hex, which is
-//! what makes the two spellings the same string for the same identity.
+//! Identities stay the fixed-width bytes the frame carries: an operation is its group's 24 bytes and
+//! a 16-bit ordinal, a scalar that and a 16-bit offset.
 
 use crate::hash::HashMap;
 
 use base64::Engine as _;
 
-use crate::bytes::{self, hex, VarintError};
-use crate::protocol::{
-    CanonicalValue, ContainerKind, ContainerOwner, Group, Operation, ValuePathIndex, ValuePathKey,
-    ValuePathSegment,
-};
+use crate::bytes::{self, VarintError};
+use crate::protocol::{Address, CanonicalValue, ContainerKind, Group, Operation};
+use crate::{GroupId, OperationId, ScalarId};
 
 /// `declaredBytes 4 || groupId 24 || contextRoot 32 || fieldLineage 32 || count 2`,
 /// then `count` operations, then the witness of the context the root digests, which runs to the
@@ -27,8 +24,6 @@ const ACTOR_BYTES: usize = 16;
 const GROUP_ID_BYTES: usize = 24;
 const OPERATION_ID_BYTES: usize = crate::OPERATION_BYTES;
 const SCALAR_ID_BYTES: usize = crate::SCALAR_BYTES;
-/// A text scalar's offset is any `u16`: an insertion holds at most 65,536 scalars.
-const MAX_SCALAR_OFFSET: u16 = u16::MAX;
 /// The scalars one retract or mark may cover: the same bound as one insert may write.
 const MAX_REFERENCED_SCALARS: usize = 65_536;
 /// Arrays and objects nest at most this deep; a scalar may sit inside the deepest of them.
@@ -124,67 +119,39 @@ fn u64_be(bytes: &[u8]) -> u64 {
         .fold(0u64, |value, byte| (value << 8) | u64::from(*byte))
 }
 
-/// `actor:counter` — the same spelling the readable model uses for a group.
-fn group_text(bytes: &[u8]) -> String {
-    format!(
-        "{}:{}",
-        hex(&bytes[..ACTOR_BYTES]),
-        u64_be(&bytes[ACTOR_BYTES..])
-    )
-}
-
-/// `actor:counter:ordinal` for an operation, element, node, or position.
-fn operation_text(bytes: &[u8]) -> String {
-    format!(
-        "{}:{}",
-        group_text(&bytes[..GROUP_ID_BYTES]),
-        u16::from_be_bytes([bytes[GROUP_ID_BYTES], bytes[GROUP_ID_BYTES + 1]])
-    )
-}
-
-/// `actor:counter:ordinal/offset` for a text scalar.
-fn scalar_text(bytes: &[u8]) -> String {
-    let offset =
-        (u16::from(bytes[OPERATION_ID_BYTES]) << 8) | u16::from(bytes[OPERATION_ID_BYTES + 1]);
-    format!("{}/{offset}", operation_text(&bytes[..OPERATION_ID_BYTES]))
-}
-
-fn read_identity(reader: &mut Reader<'_>, width: usize) -> Result<Vec<u8>, WireError> {
-    let bytes = reader.take(width)?;
+fn read_operation_id(reader: &mut Reader<'_>) -> Result<OperationId, WireError> {
+    let bytes = reader.take(OPERATION_ID_BYTES)?;
     nonzero_actor(bytes)?;
-    Ok(bytes.to_vec())
+    OperationId::decode(bytes).map_err(|_| WireError::ZeroActor)
 }
 
-/// Root or one dynamic container. The root's address is the reserved empty container id, which is
-/// how the readable model names it.
-fn read_address(reader: &mut Reader<'_>, root: &str) -> Result<String, WireError> {
+/// Root or one dynamic container.
+fn read_address(reader: &mut Reader<'_>) -> Result<Address, WireError> {
     match reader.byte()? {
-        0x00 => Ok(root.to_owned()),
-        0x01 => {
-            let bytes = read_identity(reader, OPERATION_ID_BYTES)?;
-            Ok(operation_text(&bytes))
-        }
+        0x00 => Ok(Address::Root),
+        0x01 => Ok(Address::Created(read_operation_id(reader)?)),
         _ => Err(WireError::UnknownTag),
     }
 }
 
-fn read_optional_operation(reader: &mut Reader<'_>) -> Result<Option<String>, WireError> {
+fn read_optional_operation(reader: &mut Reader<'_>) -> Result<Option<OperationId>, WireError> {
     match reader.byte()? {
         0x00 => Ok(None),
-        0x01 => Ok(Some(operation_text(&read_identity(
-            reader,
-            OPERATION_ID_BYTES,
-        )?))),
+        0x01 => Ok(Some(read_operation_id(reader)?)),
         _ => Err(WireError::NonCanonical),
     }
 }
 
-fn read_optional_scalar(reader: &mut Reader<'_>) -> Result<Option<String>, WireError> {
+fn read_optional_scalar(reader: &mut Reader<'_>) -> Result<Option<ScalarId>, WireError> {
     match reader.byte()? {
         0x00 => Ok(None),
         0x01 => {
-            let bytes = read_identity(reader, SCALAR_ID_BYTES)?;
-            Ok(Some(scalar_text(&bytes)))
+            let operation_id = read_operation_id(reader)?;
+            let scalar_offset = u16::from_be_bytes([reader.byte()?, reader.byte()?]);
+            Ok(Some(ScalarId {
+                operation_id,
+                scalar_offset,
+            }))
         }
         _ => Err(WireError::NonCanonical),
     }
@@ -200,26 +167,25 @@ fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
 /// operation then offset with no two runs of one operation touching. Strictness is what rejects
 /// a duplicate, and refusing a touching pair is what gives one set of scalars exactly one
 /// encoding. The list expands to at most [`MAX_REFERENCED_SCALARS`] scalars.
-fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<String>, WireError> {
+fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<ScalarId>, WireError> {
     let runs = reader.vu32()?;
     if runs == 0 {
         return Err(WireError::NonCanonical);
     }
-    let mut previous: Option<(Vec<u8>, usize)> = None;
+    let mut previous: Option<(OperationId, usize)> = None;
     let mut ids = Vec::new();
     for _ in 0..runs {
-        let operation = read_identity(reader, OPERATION_ID_BYTES)?;
-        let offset = usize::from(u16::from_be_bytes([reader.byte()?, reader.byte()?]));
+        let operation = read_operation_id(reader)?;
+        let first = u16::from_be_bytes([reader.byte()?, reader.byte()?]);
+        let offset = usize::from(first);
         let count = reader.vu32()?;
         if count == 0 {
             return Err(WireError::NonCanonical);
         }
         let end = offset + count;
-        if end - 1 > usize::from(MAX_SCALAR_OFFSET) {
-            return Err(WireError::ScalarOffsetOverflow);
-        }
+        let last = u16::try_from(end - 1).map_err(|_| WireError::ScalarOffsetOverflow)?;
         if let Some((prior, prior_end)) = &previous {
-            match prior.as_slice().cmp(operation.as_slice()) {
+            match prior.cmp(&operation) {
                 std::cmp::Ordering::Less => {}
                 std::cmp::Ordering::Equal if *prior_end < offset => {}
                 _ => return Err(WireError::NonCanonical),
@@ -228,8 +194,10 @@ fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<String>, WireError> {
         if ids.len() + count > MAX_REFERENCED_SCALARS {
             return Err(WireError::LimitExceeded);
         }
-        let operation_text = operation_text(&operation);
-        ids.extend((offset..end).map(|offset| format!("{operation_text}/{offset}")));
+        ids.extend((first..=last).map(|scalar_offset| ScalarId {
+            operation_id: operation,
+            scalar_offset,
+        }));
         previous = Some((operation, end));
     }
     Ok(ids)
@@ -302,10 +270,9 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             })
         }
         0x07 => {
-            let bytes = read_identity(reader, OPERATION_ID_BYTES)?;
             // Resolved from the named `containerCreate` after the complete group has been decoded.
             Ok(CanonicalValue::Container {
-                container_id: operation_text(&bytes),
+                container_id: read_operation_id(reader)?,
                 kind: ContainerKind::Text,
             })
         }
@@ -377,15 +344,15 @@ fn derive_container_owners(operations: &mut [Operation]) {
     {
         return;
     }
-    let mut published: HashMap<String, (usize, ContainerOwner)> = HashMap::default();
+    let mut published: HashMap<OperationId, (usize, OperationId)> = HashMap::default();
     for operation in operations.iter() {
         if let Some(value) = operation_value(operation) {
-            publications_in(value, operation.id(), None, &mut published);
+            publications_in(value, operation.id(), &mut published);
         }
     }
     for operation in operations.iter_mut() {
         if let Operation::ContainerCreate { id, owner, .. } = operation {
-            if let Some((1, found)) = published.remove(id.as_str()) {
+            if let Some((1, found)) = published.remove(id) {
                 *owner = found;
             }
         }
@@ -393,10 +360,10 @@ fn derive_container_owners(operations: &mut [Operation]) {
 }
 
 fn resolve_container_kinds(operations: &mut [Operation]) {
-    let creates: HashMap<String, ContainerKind> = operations
+    let creates: HashMap<OperationId, ContainerKind> = operations
         .iter()
         .filter_map(|operation| match operation {
-            Operation::ContainerCreate { id, kind, .. } => Some((id.clone(), *kind)),
+            Operation::ContainerCreate { id, kind, .. } => Some((*id, *kind)),
             _ => None,
         })
         .collect();
@@ -407,7 +374,7 @@ fn resolve_container_kinds(operations: &mut [Operation]) {
     }
 }
 
-fn resolve_value_kinds(value: &mut CanonicalValue, creates: &HashMap<String, ContainerKind>) {
+fn resolve_value_kinds(value: &mut CanonicalValue, creates: &HashMap<OperationId, ContainerKind>) {
     match value {
         CanonicalValue::Container { container_id, kind } => {
             if let Some(created) = creates.get(container_id) {
@@ -458,54 +425,25 @@ fn operation_value_mut(operation: &mut Operation) -> Option<&mut CanonicalValue>
 }
 
 /// Records every container `value` names into `published`, in one walk of the group's values:
-/// how many times each is named, and where it was first. Each reference counts, so two inside one
-/// array are two publications and take no owner. An owner's path is the step from the published
-/// value to the item or entry holding the reference, one segment deep, as `frame.ts` records it.
+/// how many times each is named, and by which operation first. Each reference counts, so two
+/// inside one array are two publications and take no owner.
 fn publications_in(
     value: &CanonicalValue,
-    operation: &str,
-    step: Option<&ValuePathSegment>,
-    published: &mut HashMap<String, (usize, ContainerOwner)>,
+    operation: OperationId,
+    published: &mut HashMap<OperationId, (usize, OperationId)>,
 ) {
     match value {
         CanonicalValue::Container { container_id, .. } => {
-            if let Some((count, _)) = published.get_mut(container_id.as_str()) {
-                *count += 1;
-            } else {
-                published.insert(
-                    container_id.clone(),
-                    (
-                        1,
-                        ContainerOwner {
-                            operation_id: operation.to_owned(),
-                            path: step.into_iter().cloned().collect(),
-                        },
-                    ),
-                );
-            }
+            published.entry(*container_id).or_insert((0, operation)).0 += 1;
         }
         CanonicalValue::Array { items } => {
-            for (index, item) in items.iter().enumerate() {
-                if let Some(step) = step {
-                    publications_in(item, operation, Some(step), published);
-                } else {
-                    let here = ValuePathSegment::Index(ValuePathIndex {
-                        index: index.to_string(),
-                    });
-                    publications_in(item, operation, Some(&here), published);
-                }
+            for item in items {
+                publications_in(item, operation, published);
             }
         }
         CanonicalValue::Object { entries } => {
             for entry in entries {
-                if let Some(step) = step {
-                    publications_in(&entry.value, operation, Some(step), published);
-                } else {
-                    let here = ValuePathSegment::Key(ValuePathKey {
-                        key: entry.key.clone(),
-                    });
-                    publications_in(&entry.value, operation, Some(&here), published);
-                }
+                publications_in(&entry.value, operation, published);
             }
         }
         _ => {}
@@ -550,7 +488,6 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
 
     let group_bytes = &bytes[4..4 + GROUP_ID_BYTES];
     let id = crate::GroupId::decode(group_bytes).map_err(|_| WireError::ZeroActor)?;
-    let group_id = id.to_string();
     // Every frame commits to the clock its author held, the empty clock included. The codec reads
     // the digest structurally; whether any clock digests to it is the engine's question, and the
     // all-zero bytes are simply a root no clock produces.
@@ -567,12 +504,10 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
     if operation_count > bytes.len() - PRELUDE_BYTES {
         return Err(WireError::Truncated);
     }
-    let root = String::new();
     let mut reader = Reader::new(&bytes[PRELUDE_BYTES..]);
     let mut operations = Vec::with_capacity(operation_count);
     for ordinal in 0..operation_count {
-        let id = format!("{group_id}:{ordinal}");
-        operations.push(read_operation(&mut reader, &id, &root)?);
+        operations.push(read_operation(&mut reader, operation_at(id, ordinal)?)?);
     }
     // What follows the operations is the witness: how a receiver rebuilds the clock the root
     // digests. Whether it does is the engine's question, since only it holds the base and the
@@ -599,32 +534,34 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
 pub(crate) fn frame_operations(frame: &[u8]) -> Result<Vec<&[u8]>, WireError> {
     let (group, witness) = decode_frame(frame)?;
     let mut reader = Reader::new(&frame[PRELUDE_BYTES..witness]);
-    let root = String::new();
     let mut operations = Vec::with_capacity(group.operations.len());
     for operation in &group.operations {
         let start = reader.rest();
-        read_operation(&mut reader, operation.id(), &root)?;
+        read_operation(&mut reader, operation.id())?;
         operations.push(&start[..start.len() - reader.rest().len()]);
     }
     Ok(operations)
 }
 
-fn read_operation(reader: &mut Reader<'_>, id: &str, root: &str) -> Result<Operation, WireError> {
+/// The operation at `ordinal` of the group `id`.
+fn operation_at(id: GroupId, ordinal: usize) -> Result<OperationId, WireError> {
+    let ordinal = u16::try_from(ordinal).map_err(|_| WireError::LimitExceeded)?;
+    Ok(OperationId::of(id, ordinal))
+}
+
+fn read_operation(reader: &mut Reader<'_>, id: OperationId) -> Result<Operation, WireError> {
     let tag = reader.byte()?;
     match tag {
         0x00 => {
             let kind = reader.byte()?;
             let kind = container_kind(kind)?;
             Ok(Operation::ContainerCreate {
-                id: id.to_owned(),
+                id,
                 kind,
-                owner: ContainerOwner {
-                    operation_id: id.to_owned(),
-                    path: Vec::new(),
-                },
+                owner: id,
             })
         }
-        0x01..=0x10 => read_addressed(reader, id, root, tag),
+        0x01..=0x10 => read_addressed(reader, id, tag),
         _ => Err(WireError::UnknownTag),
     }
 }
@@ -644,12 +581,10 @@ fn container_kind(tag: u8) -> Result<ContainerKind, WireError> {
 
 fn read_addressed(
     reader: &mut Reader<'_>,
-    id: &str,
-    root: &str,
+    id: OperationId,
     tag: u8,
 ) -> Result<Operation, WireError> {
-    let container_id = read_address(reader, root)?;
-    let id = id.to_owned();
+    let container_id = read_address(reader)?;
     Ok(match tag {
         0x01 => Operation::CellAssign {
             id,
@@ -688,7 +623,6 @@ fn read_addressed(
         0x07 => {
             let after_position_id = read_optional_operation(reader)?;
             Operation::SequenceInsert {
-                element_id: id.clone(),
                 id,
                 container_id,
                 after_position_id,
@@ -696,7 +630,7 @@ fn read_addressed(
             }
         }
         0x08 => {
-            let element_id = operation_text(&read_identity(reader, OPERATION_ID_BYTES)?);
+            let element_id = read_operation_id(reader)?;
             Operation::SequenceMove {
                 id,
                 container_id,
@@ -707,7 +641,7 @@ fn read_addressed(
         0x09 => Operation::SequenceRetract {
             id,
             container_id,
-            element_id: operation_text(&read_identity(reader, OPERATION_ID_BYTES)?),
+            element_id: read_operation_id(reader)?,
         },
         _ => return read_text_or_tree(reader, id, container_id, tag),
     })
@@ -715,8 +649,8 @@ fn read_addressed(
 
 fn read_text_or_tree(
     reader: &mut Reader<'_>,
-    id: String,
-    container_id: String,
+    id: OperationId,
+    container_id: Address,
     tag: u8,
 ) -> Result<Operation, WireError> {
     Ok(match tag {
@@ -746,7 +680,7 @@ fn read_text_or_tree(
             let scalar_ids = read_scalar_ids(reader)?;
             let key = read_string(reader)?;
             let value = read_value(reader, 0)?;
-            let affinity = Some(affinity_of(read_affinity(reader)?));
+            let affinity = affinity_of(read_affinity(reader)?);
             Operation::TextMarkAssign {
                 id,
                 container_id,
@@ -759,7 +693,7 @@ fn read_text_or_tree(
         0x0d => {
             let scalar_ids = read_scalar_ids(reader)?;
             let key = read_string(reader)?;
-            let affinity = Some(affinity_of(read_affinity(reader)?));
+            let affinity = affinity_of(read_affinity(reader)?);
             Operation::TextMarkRetract {
                 id,
                 container_id,
@@ -772,7 +706,6 @@ fn read_text_or_tree(
             let parent_node_id = read_optional_operation(reader)?;
             let after_position_id = read_optional_operation(reader)?;
             Operation::TreeInsert {
-                node_id: id.clone(),
                 id,
                 container_id,
                 parent_node_id,
@@ -781,7 +714,7 @@ fn read_text_or_tree(
             }
         }
         0x0f => {
-            let node_id = operation_text(&read_identity(reader, OPERATION_ID_BYTES)?);
+            let node_id = read_operation_id(reader)?;
             Operation::TreeMove {
                 id,
                 container_id,
@@ -793,7 +726,7 @@ fn read_text_or_tree(
         0x10 => Operation::TreeRetract {
             id,
             container_id,
-            node_id: operation_text(&read_identity(reader, OPERATION_ID_BYTES)?),
+            node_id: read_operation_id(reader)?,
         },
         _ => return Err(WireError::UnknownTag),
     })
@@ -825,8 +758,6 @@ pub(crate) fn decode_kept(
     kept: &[(usize, &[u8])],
 ) -> Result<Group, WireError> {
     let id = crate::GroupId::decode(group).map_err(|_| WireError::ZeroActor)?;
-    let group_id = id.to_string();
-    let root = String::new();
     let mut operations = Vec::with_capacity(kept.last().map_or(0, |(ordinal, _)| ordinal + 1));
     for (ordinal, bytes) in kept {
         if *ordinal < operations.len() || *ordinal > 255 {
@@ -834,12 +765,11 @@ pub(crate) fn decode_kept(
         }
         while operations.len() < *ordinal {
             operations.push(Operation::Elided {
-                id: format!("{group_id}:{}", operations.len()),
+                id: operation_at(id, operations.len())?,
             });
         }
-        let id = format!("{group_id}:{ordinal}");
         let mut reader = Reader::new(bytes);
-        operations.push(read_operation(&mut reader, &id, &root)?);
+        operations.push(read_operation(&mut reader, operation_at(id, *ordinal)?)?);
         if !reader.rest().is_empty() {
             return Err(WireError::TrailingBytes);
         }
@@ -860,14 +790,16 @@ pub(crate) fn decode_kept(
     })
 }
 
-/// `actor:counter:ordinal/offset` for a scalar's 28 bytes, as the wire spells it everywhere.
-pub(crate) fn scalar_name(bytes: &[u8; SCALAR_ID_BYTES]) -> Result<String, WireError> {
+/// The scalar a state image names by its 28 bytes.
+pub(crate) fn scalar_name(bytes: &[u8; SCALAR_ID_BYTES]) -> Result<ScalarId, WireError> {
     nonzero_actor(bytes)?;
-    Ok(scalar_text(bytes))
+    crate::identity::EncodedScalarId::decode(bytes)
+        .map(|scalar| scalar.scalar_id())
+        .map_err(|_| WireError::ZeroActor)
 }
 
-/// `actor:counter:ordinal` for an operation's 26 bytes.
-pub(crate) fn operation_name(bytes: &[u8; OPERATION_ID_BYTES]) -> Result<String, WireError> {
+/// The operation a state image names by its 26 bytes.
+pub(crate) fn operation_name(bytes: &[u8; OPERATION_ID_BYTES]) -> Result<OperationId, WireError> {
     nonzero_actor(bytes)?;
-    Ok(operation_text(bytes))
+    OperationId::decode(bytes).map_err(|_| WireError::ZeroActor)
 }

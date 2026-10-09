@@ -261,7 +261,10 @@ impl Txn<'_> {
         let text = match changed {
             Some(_) => None,
             None => Some(doc.with_materialized_engine(manifest.kind, |engine| {
-                Ok(engine.materialized().text_string("").unwrap_or_default())
+                Ok(engine
+                    .materialized()
+                    .text_string(merge::protocol::Address::Root)
+                    .unwrap_or_default())
             })?),
         };
         let identity = self.identity_key.read();

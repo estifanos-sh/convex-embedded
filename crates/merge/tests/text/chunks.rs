@@ -1,10 +1,9 @@
+use merge::protocol::Address;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hegel::generators as gs;
 use merge::engine::MaterializedTextScalar;
-use merge::protocol::{
-    CanonicalValue, Container, ContainerKind, MarkBoundaryAffinity, TextMarkAffinity,
-};
+use merge::protocol::{CanonicalValue, ContainerKind, MarkBoundaryAffinity, TextMarkAffinity};
 use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader};
 
 use crate::history::{groups, order, settings};
@@ -14,9 +13,9 @@ fn rendered(engine: &Engine) -> BTreeMap<u128, Vec<MaterializedTextScalar>> {
     let materialized = engine.materialized();
     let mut rank = 0;
     let mut out = BTreeMap::new();
-    for (label, count) in materialized.text_chunks("").unwrap_or_default() {
+    for (label, count) in materialized.text_chunks(Address::Root).unwrap_or_default() {
         let scalars = materialized
-            .text_scalars("", rank)
+            .text_scalars(Address::Root, rank)
             .into_iter()
             .flatten()
             .take(count)
@@ -34,15 +33,13 @@ fn rendered(engine: &Engine) -> BTreeMap<u128, Vec<MaterializedTextScalar>> {
 fn every_chunk_a_delivery_renders_anew_is_reported_written() {
     hegel::Hegel::new(|tc| {
         let groups = groups(&tc, ContainerKind::Text);
-        let mut engine = Engine::new(&[Container {
-            id: String::new(),
-            kind: ContainerKind::Text,
-        }]);
+        let mut engine = Engine::new(ContainerKind::Text);
         for at in order(&tc, groups.len()) {
             let before = rendered(&engine);
-            engine.text_projected("");
+            engine.text_projected(Address::Root);
             engine.deliver(&groups[at]);
-            let Some(Some(changes)) = engine.materialized().text_projection_changes("") else {
+            let Some(Some(changes)) = engine.materialized().text_projection_changes(Address::Root)
+            else {
                 continue;
             };
             let written: BTreeSet<u128> =
@@ -108,10 +105,7 @@ fn a_mark_reports_every_chunk_between_its_ends_written() {
         let anchor = tc.draw(gs::integers::<usize>().min_value(1).max_value(pieces - 2));
         let first = tc.draw(gs::integers::<usize>().max_value(PIECE - 1));
         let last = tc.draw(gs::integers::<usize>().max_value(PIECE - 1));
-        let mut engine = Engine::new(&[Container {
-            id: String::new(),
-            kind: ContainerKind::Text,
-        }]);
+        let mut engine = Engine::new(ContainerKind::Text);
         let mut inserts: Vec<[u8; 26]> = Vec::new();
         for piece in 0..pieces {
             let author = engine.clone();
@@ -153,7 +147,7 @@ fn a_mark_reports_every_chunk_between_its_ends_written() {
             })
             .map(|(piece, offset)| scalar(&inserts[piece], offset))
             .collect();
-        engine.text_projected("");
+        engine.text_projected(Address::Root);
         let before = rendered(&engine);
         deliver(
             &mut engine,
@@ -171,7 +165,8 @@ fn a_mark_reports_every_chunk_between_its_ends_written() {
                 },
             },
         );
-        let Some(Some(changes)) = engine.materialized().text_projection_changes("") else {
+        let Some(Some(changes)) = engine.materialized().text_projection_changes(Address::Root)
+        else {
             panic!("a mark leaves the text's chunks to update");
         };
         let written: BTreeSet<u128> = changes.written.iter().map(|(label, ..)| *label).collect();

@@ -239,7 +239,7 @@ fn encode_value(value: &CanonicalValue, out: &mut Vec<u8>) {
         }
         CanonicalValue::Container { container_id, .. } => {
             out.push(0x07);
-            out.extend_from_slice(&identity_bytes(container_id));
+            out.extend_from_slice(container_id.as_bytes());
         }
         CanonicalValue::Array { items } => {
             out.push(0x08);
@@ -260,25 +260,6 @@ fn encode_value(value: &CanonicalValue, out: &mut Vec<u8>) {
 }
 
 /// `actor:counter:ordinal` back to its twenty-six bytes.
-fn identity_bytes(text: &str) -> [u8; OPERATION_ID_BYTES] {
-    let mut out = [0u8; OPERATION_ID_BYTES];
-    let mut parts = text.split(':');
-    if let Some(actor) = parts.next() {
-        for (at, byte) in out.iter_mut().enumerate().take(16) {
-            let start = at * 2;
-            *byte = actor
-                .get(start..start + 2)
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                .unwrap_or(0);
-        }
-    }
-    let counter: u64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    out[16..24].copy_from_slice(&counter.to_be_bytes());
-    let ordinal: u16 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    out[24..].copy_from_slice(&ordinal.to_be_bytes());
-    out
-}
-
 fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<(), EncodeError> {
     match operation {
         AuthoredOperation::ContainerCreate { kind } => {

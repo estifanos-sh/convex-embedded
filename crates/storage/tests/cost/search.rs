@@ -624,11 +624,7 @@ struct Written {
 impl Written {
     fn new() -> Self {
         Self {
-            engine: merge::Engine::new(&[merge::protocol::Container {
-                id: String::new(),
-                kind: merge::protocol::ContainerKind::Text,
-            }])
-            .scoped(PULLED_LINEAGE),
+            engine: merge::Engine::new(merge::protocol::ContainerKind::Text).scoped(PULLED_LINEAGE),
             counters: Vec::new(),
             last: None,
             effects: 0,

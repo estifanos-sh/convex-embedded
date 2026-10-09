@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use merge::protocol::{Container, ContainerKind};
+use merge::protocol::ContainerKind;
 
 // Every frame of one update is delivered, in order, to two engines built alike: admission never
 // panics, and both reach the same verdict for every group and render the same field.
@@ -17,11 +17,7 @@ fuzz_target!(|data: &[u8]| {
     let Some(first) = groups.first() else {
         return;
     };
-    let root = [Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }];
-    let mut left = merge::Engine::new(&root).scoped(first.lineage);
+    let mut left = merge::Engine::new(ContainerKind::Map).scoped(first.lineage);
     let mut right = left.clone();
     for group in &groups {
         left.deliver(group);

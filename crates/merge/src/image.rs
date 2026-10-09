@@ -53,9 +53,9 @@ pub enum Bound {
     /// The text's edge.
     Edge,
     /// Beside this scalar, which the window does not hold.
-    Beside(String),
+    Beside(crate::ScalarId),
     /// Through this scalar, which the window holds.
-    Holding(String),
+    Holding(crate::ScalarId),
 }
 
 /// A mark's window as its author held the text.
@@ -90,7 +90,7 @@ pub struct Image<'a> {
     pub nodes: Vec<&'a [u8]>,
     pub groups: Vec<Kept>,
     /// Each count's sum by container, the root as `""`.
-    pub counts: Vec<(String, String)>,
+    pub counts: Vec<(crate::protocol::Address, String)>,
     pub learned: Vec<Fact>,
     /// The groups and counts as they were spelled, which re-encoding carries over verbatim.
     body: &'a [u8],
@@ -235,8 +235,10 @@ impl<'a> Image<'a> {
         let mut counts = Vec::new();
         for _ in 0..cursor.count()? {
             let container = match cursor.byte()? {
-                0x00 => String::new(),
-                0x01 => crate::wire::operation_name(&cursor.array()?)?,
+                0x00 => crate::protocol::Address::Root,
+                0x01 => crate::protocol::Address::Created(crate::wire::operation_name(
+                    &cursor.array()?,
+                )?),
                 _ => return Err(WireError::UnknownTag),
             };
             let sum = std::str::from_utf8(cursor.framed()?).map_err(|_| WireError::InvalidUtf8)?;

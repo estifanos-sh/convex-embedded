@@ -18,19 +18,19 @@ struct Held {
 }
 
 impl AuthorSource for Held {
-    fn container_kind(&self, _: &str) -> Option<ContainerKind> {
+    fn container_kind(&self, _: merge::OperationId) -> Option<ContainerKind> {
         None
     }
 
-    fn scalars(&self, _: &str) -> Option<AuthorText> {
+    fn scalars(&self, _: merge::protocol::Address) -> Option<AuthorText> {
         Some(self.text.clone())
     }
 
-    fn sequence(&self, _: &str) -> Option<AuthorSequence> {
+    fn sequence(&self, _: merge::protocol::Address) -> Option<AuthorSequence> {
         None
     }
 
-    fn tree(&self, _: &str) -> Option<AuthorTree> {
+    fn tree(&self, _: merge::protocol::Address) -> Option<AuthorTree> {
         None
     }
 }
@@ -171,19 +171,19 @@ struct Placed {
 }
 
 impl AuthorSource for Placed {
-    fn container_kind(&self, _: &str) -> Option<ContainerKind> {
+    fn container_kind(&self, _: merge::OperationId) -> Option<ContainerKind> {
         None
     }
 
-    fn scalars(&self, _: &str) -> Option<AuthorText> {
+    fn scalars(&self, _: merge::protocol::Address) -> Option<AuthorText> {
         None
     }
 
-    fn sequence(&self, _: &str) -> Option<AuthorSequence> {
+    fn sequence(&self, _: merge::protocol::Address) -> Option<AuthorSequence> {
         (self.kind == ContainerKind::Sequence).then(|| self.sequence.clone())
     }
 
-    fn tree(&self, _: &str) -> Option<AuthorTree> {
+    fn tree(&self, _: merge::protocol::Address) -> Option<AuthorTree> {
         (self.kind == ContainerKind::Tree).then(|| self.tree.clone())
     }
 }

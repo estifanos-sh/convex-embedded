@@ -615,13 +615,9 @@ fn frame(
     row: &str,
     operations: &[merge::AuthoredOperation],
 ) -> Vec<u8> {
-    use merge::protocol::{Container, ContainerKind};
+    use merge::protocol::ContainerKind;
     let lineage = storage::testkit::final_lineage("lists", &format!("hosted-{row}"), "body");
-    let mut engine = merge::Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }])
-    .scoped(lineage);
+    let mut engine = merge::Engine::new(ContainerKind::Map).scoped(lineage);
     for frame in held {
         engine.deliver(&merge::decode_group(frame).unwrap());
     }
@@ -813,21 +809,6 @@ fn a_position_token_from_another_field_is_refused_at_authoring() {
     .run();
 }
 
-/// The 25 identity bytes of a decoded operation id, `actor:counter:ordinal`.
-fn identity(text: &str) -> [u8; 26] {
-    let mut parts = text.split(':');
-    let actor = parts.next().unwrap();
-    let mut out = [0; 26];
-    for (at, byte) in out.iter_mut().take(16).enumerate() {
-        *byte = u8::from_str_radix(&actor[at * 2..at * 2 + 2], 16).unwrap();
-    }
-    let counter: u64 = parts.next().unwrap().parse().unwrap();
-    out[16..24].copy_from_slice(&counter.to_be_bytes());
-    let ordinal: u16 = parts.next().unwrap().parse().unwrap();
-    out[24..].copy_from_slice(&ordinal.to_be_bytes());
-    out
-}
-
 /// What makes a group inadmissible after a valid run of cell and set writes.
 #[derive(Clone, Copy, Debug)]
 enum Poison {
@@ -855,7 +836,7 @@ fn cell_and_set(store: &EmbeddedStore) -> (Vec<u8>, [u8; 26], [u8; 26]) {
             .iter()
             .find_map(|operation| match operation {
                 Operation::ContainerCreate { id, kind, .. } if *kind == wanted => {
-                    Some(identity(id))
+                    Some(*id.as_bytes())
                 }
                 _ => None,
             })

@@ -2,7 +2,8 @@
 //! the container holds. The gate counts children activation examined; wall time is not asserted.
 
 use merge::engine::Engine;
-use merge::protocol::{CanonicalValue, Container, ContainerKind, ContainerOwner, Group, Operation};
+use merge::protocol::{Address, CanonicalValue, ContainerKind, Group, Operation};
+use merge::{GroupId, OperationId};
 
 struct Writer {
     actor: [u8; 16],
@@ -10,16 +11,19 @@ struct Writer {
 }
 
 impl Writer {
-    fn group(&mut self, engine: &Engine, operations: impl FnOnce(&str) -> Vec<Operation>) -> Group {
-        let group = merge::GroupId::of(self.actor, self.counter).expect("an actor");
-        let id = group.to_string();
+    fn group(
+        &mut self,
+        engine: &Engine,
+        operations: impl FnOnce(GroupId) -> Vec<Operation>,
+    ) -> Group {
+        let group = GroupId::of(self.actor, self.counter).expect("an actor");
         self.counter += 1;
         Group {
             lineage: [0; 32],
             id: group,
             context_root: engine.context_root(),
             witness: engine.context_witness(&self.actor),
-            operations: operations(&id),
+            operations: operations(group),
         }
     }
 }
@@ -27,10 +31,7 @@ impl Writer {
 /// Children examined when `b`, which saw only the first paragraph, retracts a root key of a
 /// document of `blocks` paragraphs published under the root map.
 fn visits(blocks: usize) -> usize {
-    let mut engine = Engine::new(&[Container {
-        id: "root".to_owned(),
-        kind: ContainerKind::Map,
-    }]);
+    let mut engine = Engine::new(ContainerKind::Map);
     let mut a = Writer {
         actor: [0xaa; 16],
         counter: 0,
@@ -44,19 +45,16 @@ fn visits(blocks: usize) -> usize {
         let group = a.group(&engine, |id| {
             vec![
                 Operation::ContainerCreate {
-                    id: format!("{id}:0"),
+                    id: OperationId::of(id, 0),
                     kind: ContainerKind::Text,
-                    owner: ContainerOwner {
-                        operation_id: format!("{id}:1"),
-                        path: Vec::new(),
-                    },
+                    owner: OperationId::of(id, 1),
                 },
                 Operation::MapAssign {
-                    id: format!("{id}:1"),
-                    container_id: "root".to_owned(),
+                    id: OperationId::of(id, 1),
+                    container_id: Address::Root,
                     key: format!("block-{block}"),
                     value: CanonicalValue::Container {
-                        container_id: format!("{id}:0"),
+                        container_id: OperationId::of(id, 0),
                         kind: ContainerKind::Text,
                     },
                 },
@@ -69,8 +67,8 @@ fn visits(blocks: usize) -> usize {
     }
     let retract = b.group(&view.expect("a paragraph"), |id| {
         vec![Operation::MapRetract {
-            id: format!("{id}:0"),
-            container_id: "root".to_owned(),
+            id: OperationId::of(id, 0),
+            container_id: Address::Root,
             key: "missing".to_owned(),
         }]
     });

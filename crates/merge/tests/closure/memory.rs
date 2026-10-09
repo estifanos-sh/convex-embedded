@@ -3,7 +3,7 @@
 
 use merge::{
     checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope},
-    protocol::{CanonicalValue, Container, ContainerKind, Group, Operation},
+    protocol::{Address, CanonicalValue, ContainerKind, Group, Operation},
     Engine,
 };
 
@@ -29,10 +29,7 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
     let actors: Vec<([u8; 16], String)> = (0..actors_count)
         .map(|index| (actor(index), merge::bytes::hex(&actor(index))))
         .collect();
-    let mut engine = Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }]);
+    let mut engine = Engine::new(ContainerKind::Map);
     let empty = live();
     let mut context: Vec<ActorClockLeaf> = Vec::new();
     for round in 0..rounds {
@@ -44,8 +41,11 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
                 context_root: root,
                 witness: merge::witness::Witness::full(&context),
                 operations: vec![Operation::MapAssign {
-                    id: format!("{id}:{round}:0"),
-                    container_id: String::new(),
+                    id: merge::OperationId::of(
+                        merge::GroupId::of(*actor, round).expect("an actor"),
+                        0,
+                    ),
+                    container_id: Address::Root,
                     key: id.clone(),
                     value: CanonicalValue::Null,
                 }],
@@ -126,16 +126,20 @@ fn offline_run(wide: u64) -> usize {
         context_root: context_digest(&scope, &actor_clock_root(context).expect("clock")),
         witness: merge::witness::Witness::full(context),
         operations: vec![Operation::MapAssign {
-            id: format!("{id}:{counter}:0"),
-            container_id: String::new(),
+            id: merge::OperationId::of(
+                merge::GroupId::of(
+                    merge::bytes::decode_hex_array(id).expect("an actor"),
+                    counter,
+                )
+                .expect("an actor"),
+                0,
+            ),
+            container_id: Address::Root,
             key: id.to_owned(),
             value: CanonicalValue::Null,
         }],
     };
-    let mut engine = Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }]);
+    let mut engine = Engine::new(ContainerKind::Map);
     for (_, id) in &actors {
         engine.deliver(&group(id, 0, &[]));
     }

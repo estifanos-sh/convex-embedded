@@ -867,11 +867,7 @@ fn assert_refused(store: &EmbeddedStore, page: &storage::RemotePageWrite, image:
 
 /// The text engine of `frames`, scoped to the pulled field's lineage.
 fn pulled_engine(frames: &[Vec<u8>]) -> merge::Engine {
-    let mut engine = merge::Engine::new(&[merge::protocol::Container {
-        id: String::new(),
-        kind: merge::protocol::ContainerKind::Text,
-    }])
-    .scoped([0x1c; 32]);
+    let mut engine = merge::Engine::new(merge::protocol::ContainerKind::Text).scoped([0x1c; 32]);
     for frame in frames {
         engine.deliver(&merge::decode_group(frame).expect("an authored frame decodes"));
     }

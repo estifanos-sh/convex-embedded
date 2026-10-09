@@ -13,51 +13,39 @@ use super::{
     referenced_containers, CreateRecord, Engine, KindState, MarkWindow, OpKey, OpRef, Operation,
     Slot,
 };
-use crate::protocol::ContainerKind;
+use crate::protocol::{Address, ContainerKind};
+use crate::OperationId;
 
 impl Engine {
     /// Count one operation of a group that is visible; `depths` are the render depths of the
     /// containers its group creates.
-    pub(super) fn bind(&mut self, op: &OpRef, depths: &HashMap<String, usize>) {
+    pub(super) fn bind(&mut self, op: &OpRef, depths: &HashMap<OperationId, usize>) {
         let operation = op.operation();
         if self.admitted.insert(op.key()).is_some() {
             return;
         }
         if let Operation::ContainerCreate { id, kind, owner } = operation {
-            let owner = owner.operation_id.as_str();
-            let identity = crate::ContainerId::from_operation(op.production_id());
-            if let Some(container) = self.owner_container(op, owner) {
-                self.owned
-                    .entry(container.clone())
-                    .or_default()
-                    .insert(id.clone());
+            if let Some(container) = self.owner_container(op, *owner) {
+                self.owned.entry(container).or_default().insert(*id);
                 if let Some(uncreated) = self.uncreated.get_mut(&container) {
                     uncreated.remove(id);
                 }
                 self.activity_dirty.insert(container);
             }
-            self.created_by
-                .entry(owner.to_owned())
-                .or_default()
-                .insert(id.clone());
-            let depth = depths.get(id).copied();
-            self.container_names.insert(identity, id.clone());
+            self.created_by.entry(*owner).or_default().insert(*id);
             self.creates.insert(
-                id.clone(),
+                *id,
                 CreateRecord {
                     kind: *kind,
-                    owner: owner.to_owned(),
-                    identity,
-                    depth,
+                    owner: *owner,
+                    depth: depths.get(id).copied(),
                 },
             );
-            self.ensure_slot(id, *kind);
+            self.ensure_slot(Address::Created(*id), *kind);
         } else if let Some(container) = operation.container_id() {
-            let container = container.to_owned();
-            let kind = self.slot_kind(&container, operation);
-            self.ensure_slot(&container, kind);
-            self.op_container
-                .insert(operation.id().to_owned(), container.clone());
+            let kind = self.slot_kind(container, operation);
+            self.ensure_slot(container, kind);
+            self.op_container.insert(operation.id(), container);
             let coverage = self.frozen_coverage(operation);
             if let Some(slot) = self.slots.get_mut(&container) {
                 add_raw(slot, op, &coverage);
@@ -83,7 +71,7 @@ impl Engine {
             ordinal: key.1,
         };
         let operation = op.operation();
-        let Some(container) = operation.container_id().map(str::to_owned) else {
+        let Some(container) = operation.container_id() else {
             return;
         };
         let wanted = self.admitted.contains(key)
@@ -116,20 +104,18 @@ impl Engine {
     /// the recomputation starts from the changed containers and follows the children whose
     /// activity flips — never the whole field.
     pub(super) fn sync_activity(&mut self) {
-        let mut pending: Vec<(String, bool)> = self
+        let mut pending: Vec<(Address, bool)> = self
             .activity_dirty
             .iter()
-            .cloned()
-            .map(|container| (container, false))
+            .map(|container| (*container, false))
             .collect();
         self.activity_dirty.clear();
-        let mut evaluated: HashSet<String> = HashSet::default();
-        let mut changed: Vec<String> = Vec::new();
+        let mut evaluated: HashSet<Address> = HashSet::default();
+        let mut changed: Vec<Address> = Vec::new();
         while let Some((container, flipped_below)) = pending.pop() {
             if evaluated.contains(&container) {
                 continue;
             }
-            let root = self.root_kinds.contains_key(&container);
             // Only activation reads which operations moved, and it reads `raw`'s; `out` notes its
             // own moves the same way and is drained here too, or it would keep every one for the
             // life of the field and copy them on every fork.
@@ -144,22 +130,23 @@ impl Engine {
                 active: &mut self.active,
                 changed: &mut changed,
             };
-            let flipped = flipped_below || (!root && activation.settle(&container));
+            let flipped = flipped_below
+                || matches!(container, Address::Created(created) if activation.settle(created));
             // The children to look at again: every child when the container's own activity just
             // moved or it owns nothing it can index, otherwise the children of the owners whose
             // rendering flipped since the last pass. A child whose create is gone is always
             // looked at, so it goes dormant with it.
             let moved = moved.filter(|_| !flipped && activation.active.contains(&container));
             let owned = self.owned.get(&container);
-            let children: Vec<String> = match &moved {
-                None => owned.into_iter().flatten().cloned().collect(),
+            let children: Vec<OperationId> = match &moved {
+                None => owned.into_iter().flatten().copied().collect(),
                 Some(moved) => moved
                     .iter()
-                    .filter_map(|owner| self.created_by.get(owner.as_ref()))
+                    .filter_map(|owner| self.created_by.get(owner))
                     .flatten()
                     .filter(|child| owned.is_some_and(|owned| owned.contains(*child)))
                     .chain(self.uncreated.get(&container).into_iter().flatten())
-                    .cloned()
+                    .copied()
                     .collect(),
             };
             for child in &children {
@@ -170,11 +157,11 @@ impl Engine {
                     activation
                         .creates
                         .get(child)
-                        .is_none_or(|record| moved.contains(record.owner.as_str()))
+                        .is_none_or(|record| moved.contains(&record.owner))
                 });
-                if follows && activation.settle(child) {
-                    evaluated.remove(child);
-                    pending.push((child.clone(), true));
+                if follows && activation.settle(*child) {
+                    evaluated.remove(&Address::Created(*child));
+                    pending.push((Address::Created(*child), true));
                 }
             }
             evaluated.insert(container);
@@ -199,33 +186,32 @@ impl Engine {
     /// own group — `wire.rs` derives it from exactly one publication there — so it is read off
     /// that group whether or not it is bound yet; an owner named from another group is known
     /// only once bound.
-    fn owner_container(&self, create: &OpRef, owner: &str) -> Option<String> {
+    fn owner_container(&self, create: &OpRef, owner: OperationId) -> Option<Address> {
         create
             .group
             .operations
-            .iter()
-            .find(|operation| operation.id() == owner)
+            .get(usize::from(owner.ordinal()))
+            .filter(|_| owner.group() == create.group.identity)
             .and_then(Operation::container_id)
-            .or_else(|| self.op_container.get(owner).map(String::as_str))
-            .map(str::to_owned)
+            .or_else(|| self.op_container.get(&owner).copied())
     }
 
-    fn slot_kind(&self, container_id: &str, operation: &Operation) -> ContainerKind {
+    fn slot_kind(&self, container_id: Address, operation: &Operation) -> ContainerKind {
         self.container(container_id)
             .kind()
             .or_else(|| super::implied_kind(operation))
             .unwrap_or(ContainerKind::Cell)
     }
 
-    fn frozen_coverage(&self, operation: &Operation) -> Vec<String> {
+    fn frozen_coverage(&self, operation: &Operation) -> Vec<OperationId> {
         self.coverage
-            .get(operation.id())
+            .get(&operation.id())
             .cloned()
             .unwrap_or_default()
     }
 
     fn frozen_mark(&self, operation: &Operation) -> Option<Arc<MarkWindow>> {
-        self.windows.get(operation.id()).cloned()
+        self.windows.get(&operation.id()).cloned()
     }
 }
 
@@ -234,43 +220,44 @@ impl Engine {
 /// its value's container going dormant — which is what retracting the element does — must not
 /// take the placement out of the rendered order with it. The value is not read while the element
 /// is hidden, and a visible element's own container is materialized by that very insert.
-fn rendering_references(operation: &Operation) -> Vec<String> {
+fn rendering_references(operation: &Operation) -> Vec<Address> {
     match operation {
         Operation::SequenceInsert { container_id, .. }
-        | Operation::TreeInsert { container_id, .. } => vec![container_id.clone()],
+        | Operation::TreeInsert { container_id, .. } => vec![*container_id],
         _ => referenced_containers(operation),
     }
 }
 
 /// The activity of dynamic containers, settled one at a time against the field's membership.
 struct Activation<'a> {
-    creates: &'a PersistentMap<String, CreateRecord>,
-    op_container: &'a PersistentMap<String, String>,
-    slots: &'a PersistentMap<String, Slot>,
-    active: &'a mut PersistentSet<String>,
-    changed: &'a mut Vec<String>,
+    creates: &'a PersistentMap<OperationId, CreateRecord>,
+    op_container: &'a PersistentMap<OperationId, Address>,
+    slots: &'a PersistentMap<Address, Slot>,
+    active: &'a mut PersistentSet<Address>,
+    changed: &'a mut Vec<Address>,
 }
 
 impl Activation<'_> {
     /// Bring one dynamic container's activity in line with its owner; whether it changed.
-    fn settle(&mut self, container: &str) -> bool {
+    fn settle(&mut self, container: OperationId) -> bool {
         let wanted = self.wanted(container);
-        if wanted == self.active.contains(container) {
+        let address = Address::Created(container);
+        if wanted == self.active.contains(&address) {
             return false;
         }
         if wanted {
-            self.active.insert(container.to_owned());
+            self.active.insert(address);
         } else {
-            self.active.remove(container);
+            self.active.remove(&address);
         }
-        self.changed.push(container.to_owned());
+        self.changed.push(address);
         true
     }
 
     /// Whether a dynamic container is active as the field stands: its owner operation is bound
     /// into an active container that renders it.
-    fn wanted(&self, container: &str) -> bool {
-        let Some(record) = self.creates.get(container) else {
+    fn wanted(&self, container: OperationId) -> bool {
+        let Some(record) = self.creates.get(&container) else {
             return false;
         };
         let Some(owner) = self.op_container.get(&record.owner) else {
@@ -280,11 +267,11 @@ impl Activation<'_> {
             && self
                 .slots
                 .get(owner)
-                .is_some_and(|slot| slot.raw.is_materialized(&record.owner))
+                .is_some_and(|slot| slot.raw.is_materialized(record.owner))
     }
 }
 
-fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &[String]) {
+fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &[OperationId]) {
     match &mut slot.raw {
         KindState::Cell(state) => state.add(op),
         KindState::Set(state) => state.add(op, coverage),
@@ -298,7 +285,7 @@ fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &[String]) {
 fn add_out(
     state: &mut KindState,
     op: &OpRef,
-    coverage: &[String],
+    coverage: &[OperationId],
     window: Option<Arc<MarkWindow>>,
 ) {
     match state {

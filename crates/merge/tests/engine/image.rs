@@ -11,7 +11,7 @@ use hegel::{tuples, Generator, Hegel, TestCase};
 use merge::{
     decode_group,
     image::{Bound, Fact, Image, Learned, Window, IMAGE_TAG},
-    protocol::{Container, ContainerKind},
+    protocol::{Address, ContainerKind},
     testkit::{Edit, History, Step},
     Engine, WireError,
 };
@@ -21,13 +21,6 @@ const ROOTS: [ContainerKind; 3] = [
     ContainerKind::Text,
     ContainerKind::Tree,
 ];
-
-fn root(kind: ContainerKind) -> [Container; 1] {
-    [Container {
-        id: String::new(),
-        kind,
-    }]
-}
 
 /// A drawn history whose every value is plain and whose text edits insert or retract, never mark:
 /// what an image keeps every operation of.
@@ -78,7 +71,7 @@ fn frames(tc: &TestCase, kind: ContainerKind) -> Vec<Vec<u8>> {
 }
 
 fn replayed(kind: ContainerKind, frames: &[Vec<u8>]) -> Engine {
-    let mut engine = Engine::new(&root(kind)).scoped([7; 32]);
+    let mut engine = Engine::new(kind).scoped([7; 32]);
     for frame in frames {
         engine.deliver(&decode_group(frame).expect("an authored frame decodes"));
     }
@@ -96,7 +89,7 @@ fn an_image_installs_the_field_its_history_renders() {
         let frames = frames(&tc, kind);
         let whole = replayed(kind, &frames);
         let image = whole.image(&carried(&frames), tc.draw(gs::booleans()));
-        let installed = Engine::install(&root(kind), &image).expect("an image installs");
+        let installed = Engine::install(kind, &image).expect("an image installs");
         assert_eq!(installed.observe(), whole.observe());
         assert_eq!(installed.lineage(), [7; 32]);
         let mut again = whole.clone();
@@ -125,7 +118,7 @@ fn an_image_at_a_cut_takes_the_rest_of_its_history() {
         let whole = replayed(kind, &frames);
         let prefix = replayed(kind, &frames[..cut]);
         let image = prefix.image(&carried(&frames[..cut]), carries);
-        let mut installed = Engine::install(&root(kind), &image).expect("an image installs");
+        let mut installed = Engine::install(kind, &image).expect("an image installs");
         let before = installed.observe();
         for frame in &frames[..cut] {
             let group = decode_group(frame).expect("an authored frame decodes");
@@ -190,7 +183,7 @@ fn a_group_below_the_cut_the_image_dropped_delivers_as_nothing() {
             .collect();
         let whole = replayed(kind, &frames);
         let image = whole.image(&carried(&kept), false);
-        let mut installed = Engine::install(&root(kind), &image).expect("an image installs");
+        let mut installed = Engine::install(kind, &image).expect("an image installs");
         let before = installed.observe();
         for (at, group) in groups.iter().enumerate().filter(|(at, _)| !latest(*at)) {
             assert!(installed.applied(&group.id), "{at} is not below the cut");
@@ -224,7 +217,7 @@ fn a_group_waits_for_the_facts_its_witness_names_below_the_cut() {
         };
         let prefix = replayed(kind, &frames[..cut]);
         let image = prefix.image(&carried(&frames[..cut]), false);
-        let mut installed = Engine::install(&root(kind), &image).expect("an image installs");
+        let mut installed = Engine::install(kind, &image).expect("an image installs");
         let group = decode_group(&frames[cut]).expect("an authored frame decodes");
         installed.deliver(&group);
         assert!(
@@ -452,7 +445,7 @@ fn an_image_decodes_every_window_bound_and_count_it_spells() {
             Window::Span {
                 start: Bound::Beside(name),
                 end: Bound::Edge,
-            } => name.clone(),
+            } => *name,
             other => panic!("{other:?}"),
         }
     };
@@ -494,7 +487,7 @@ fn an_image_decodes_every_window_bound_and_count_it_spells() {
     let counted = |counts: &[u8]| Image::decode(&spelled(&[], counts)).map(|image| image.counts);
     assert_eq!(
         counted(&[1, 0x00, 1, b'5']),
-        Ok(vec![(String::new(), "5".to_owned())])
+        Ok(vec![(Address::Root, "5".to_owned())])
     );
     let operation = [
         &[1, 0x01][..],
@@ -506,7 +499,14 @@ fn an_image_decodes_every_window_bound_and_count_it_spells() {
     .concat();
     let named = counted(&operation).expect("a container's count decodes");
     assert_eq!(named[0].1, "-4");
-    assert!(named[0].0.ends_with(":0:3"), "{}", named[0].0);
+    assert!(
+        named[0]
+            .0
+            .created()
+            .is_some_and(|id| id.to_string().ends_with(":0:3")),
+        "{:?}",
+        named[0].0
+    );
     assert_eq!(counted(&[1, 0x02]).err(), Some(WireError::UnknownTag));
     assert_eq!(
         counted(&[1, 0x00, 1, 0xff]).err(),
@@ -541,7 +541,7 @@ fn a_group_delivered_again_is_not_judged_again() {
             .iter()
             .map(|frame| decode_group(frame).expect("an authored frame decodes"))
             .collect();
-        let mut engine = Engine::new(&root(kind)).scoped([7; 32]);
+        let mut engine = Engine::new(kind).scoped([7; 32]);
         let last = groups.last().expect("a drawn history authors a group");
         engine.deliver(last);
         let examined = engine.groups_examined();
@@ -588,6 +588,6 @@ fn a_container_whose_publication_an_image_dropped_is_dormant() {
     let whole = replayed(ContainerKind::Map, &frames);
     let published = decode_group(&frames[0]).expect("an authored frame decodes");
     let image = whole.image_eliding(&carried(&frames), true, &[format!("{}:1", published.id)]);
-    let installed = Engine::install(&root(ContainerKind::Map), &image).expect("an image installs");
+    let installed = Engine::install(ContainerKind::Map, &image).expect("an image installs");
     assert_eq!(installed.observe(), whole.observe());
 }

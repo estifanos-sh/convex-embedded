@@ -1,38 +1,27 @@
-//! An author source held in memory: what a test says the field holds, container by container.
-
-use merge::hash::HashMap;
+//! An empty author source, and the product path's writes a test builds a field with.
 
 use merge::{
-    protocol::ContainerKind, AuthorSequence, AuthorSource, AuthorText, AuthorTree, RawPosition,
+    protocol::{Address, ContainerKind},
+    AuthorSequence, AuthorSource, AuthorText, AuthorTree, OperationId, RawPosition,
 };
 
-#[derive(Default)]
-pub(crate) struct Observed {
-    pub(crate) kinds: HashMap<String, ContainerKind>,
-    pub(crate) sequences: HashMap<String, Vec<RawPosition>>,
-}
+/// A source holding nothing beyond the root: what an author of a fresh field reads.
+pub(crate) struct Observed;
 
 impl AuthorSource for Observed {
-    fn container_kind(&self, container: &str) -> Option<ContainerKind> {
-        self.kinds.get(container).copied()
-    }
-
-    fn scalars(&self, _: &str) -> Option<AuthorText> {
+    fn container_kind(&self, _: OperationId) -> Option<ContainerKind> {
         None
     }
 
-    fn sequence(&self, container: &str) -> Option<AuthorSequence> {
-        let elements = self.sequences.get(container)?;
-        let mut sequence = AuthorSequence::default();
-        let mut after = None;
-        for element in elements {
-            sequence.place(after.as_ref(), *element, *element);
-            after = Some(*element);
-        }
-        Some(sequence)
+    fn scalars(&self, _: Address) -> Option<AuthorText> {
+        None
     }
 
-    fn tree(&self, _: &str) -> Option<AuthorTree> {
+    fn sequence(&self, _: Address) -> Option<AuthorSequence> {
+        None
+    }
+
+    fn tree(&self, _: Address) -> Option<AuthorTree> {
         None
     }
 }

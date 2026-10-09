@@ -12,10 +12,19 @@ use crate::support::codec::laws_by;
 use hegel::generators as gs;
 use hegel::{Hegel, TestCase};
 use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry};
+use merge::{GroupId, OperationId};
 use storage::testkit::Canonical;
 
 fn text(tc: &TestCase) -> String {
     tc.draw(gs::text().max_size(8))
+}
+
+/// The container `actor`'s group `counter` created first.
+fn created(actor: u8, counter: u64) -> OperationId {
+    OperationId::of(
+        GroupId::of([actor | 1; 16], counter).expect("a nonzero actor"),
+        0,
+    )
 }
 
 fn few(tc: &TestCase) -> usize {
@@ -46,7 +55,10 @@ fn value(tc: &TestCase, depth: usize) -> CanonicalValue {
         4 => CanonicalValue::Float { bits: text(tc) },
         5 => CanonicalValue::Bytes { base64: text(tc) },
         6 => CanonicalValue::Container {
-            container_id: text(tc),
+            container_id: created(
+                tc.draw(gs::integers::<u8>()),
+                tc.draw(gs::integers::<u64>()),
+            ),
             kind: kind(tc),
         },
         7 => CanonicalValue::Array {
@@ -75,10 +87,7 @@ fn a_mark_value_round_trips_and_refuses_damaged_bytes() {
             &Canonical::encode(&value),
             &Canonical::decode,
             &Canonical::encode,
-            &|left, right| {
-                serde_json::to_value(left).expect("value serializes")
-                    == serde_json::to_value(right).expect("value serializes")
-            },
+            &|left, right| left == right,
         );
     })
     .settings(crate::support::settings(100))
@@ -98,15 +107,11 @@ fn a_container_value_of_every_kind_round_trips() {
         ContainerKind::Tree,
     ] {
         let value = CanonicalValue::Container {
-            container_id: "c".to_owned(),
+            container_id: created(1, 0),
             kind,
         };
         let decoded = Canonical::decode(&Canonical::encode(&value)).expect("decodes");
-        assert_eq!(
-            serde_json::to_value(&decoded).expect("value serializes"),
-            serde_json::to_value(&value).expect("value serializes"),
-            "{kind:?}"
-        );
+        assert_eq!(decoded, value, "{kind:?}");
     }
 }
 

@@ -1,14 +1,10 @@
+use merge::protocol::Address;
 use merge::{
-    decode_group, encode_group,
-    protocol::{Container, ContainerKind},
-    AuthoredOperation, Engine, GroupHeader,
+    decode_group, encode_group, protocol::ContainerKind, AuthoredOperation, Engine, GroupHeader,
 };
 
 fn engine() -> Engine {
-    Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Text,
-    }])
+    Engine::new(ContainerKind::Text)
 }
 
 fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> [u8; 26] {
@@ -85,20 +81,20 @@ fn two_visible_scalars_skip_a_growing_retracted_interior() {
         let page = || {
             let value = text
                 .materialized()
-                .text_scalars("", 0)
+                .text_scalars(Address::Root, 0)
                 .unwrap()
                 .map(|scalar| scalar.value)
                 .collect::<String>();
             assert_eq!(value, "AB");
             std::hint::black_box(value);
         };
-        text.work("").expect("text work");
+        text.work(Address::Root).expect("text work");
         page();
-        let spent = text.work("").expect("text work");
+        let spent = text.work(Address::Root).expect("text work");
         let work = spent.visits + spent.predicates + spent.schedule;
         assert_eq!(
             text.materialized()
-                .text_scalars("", 1)
+                .text_scalars(Address::Root, 1)
                 .unwrap()
                 .next()
                 .unwrap()
@@ -120,7 +116,7 @@ fn two_visible_scalars_skip_a_growing_retracted_interior() {
 
 #[test]
 #[cfg(feature = "testkit")]
-fn select_identity_and_name_reads_follow_rank_indexes() {
+fn scalar_reads_follow_rank_indexes() {
     let measure = |size: u64| {
         let mut text = engine();
         let mut after = None;
@@ -137,26 +133,23 @@ fn select_identity_and_name_reads_follow_rank_indexes() {
             after = Some(scalar(operation, 0));
         }
         let raw = after.unwrap();
-        let name = text.names().scalar(&raw).unwrap();
-        let mut unknown = raw;
-        unknown[..16].fill(0x66);
         let last = usize::try_from(size - 1).unwrap();
-        text.materialized().text_scalar_at("", 0).expect("text");
-        text.work("").expect("text work");
-        {
-            assert!(text.names().scalar(&unknown).is_none());
-            assert_eq!(text.names().scalar(&raw).as_deref(), Some(name.as_str()));
-            assert_eq!(
-                text.materialized()
-                    .text_scalar_at("", last)
-                    .unwrap()
-                    .unwrap()
-                    .scalar_id
-                    .as_str(),
-                name
-            );
-        }
-        let spent = text.work("").expect("text work");
+        text.materialized()
+            .text_scalar_at(Address::Root, 0)
+            .expect("text");
+        text.work(Address::Root).expect("text work");
+        assert_eq!(
+            text.materialized()
+                .text_scalar_at(Address::Root, last)
+                .unwrap()
+                .unwrap()
+                .scalar_id,
+            merge::ScalarId {
+                operation_id: merge::OperationId::decode(&raw[..26]).unwrap(),
+                scalar_offset: u16::from_be_bytes([raw[26], raw[27]]),
+            }
+        );
+        let spent = text.work(Address::Root).expect("text work");
         spent.visits + spent.predicates + spent.schedule
     };
     let small = measure(1_000);
@@ -240,7 +233,7 @@ fn a_mark_at_the_last_offset_covers_what_it_names() {
         delivered(&mut marked, &frame);
         let read: Vec<_> = marked
             .materialized()
-            .text_scalars("", 65_533)
+            .text_scalars(Address::Root, 65_533)
             .unwrap()
             .map(|scalar| {
                 let keys: Vec<_> = scalar.marks.iter().map(|mark| mark.key.clone()).collect();

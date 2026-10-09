@@ -8,6 +8,7 @@
 //! root, and the pages the superseded root named and the new one does not are deleted with it.
 
 use merge::hash::HashMap;
+use merge::protocol::Address;
 
 use super::{StorageError, Txn};
 use crate::field::{changes, Located, MergeField, PageStore, TextRoot};
@@ -158,7 +159,7 @@ impl Txn<'_> {
             .merge_projection_root(manifest, Projected::Root)?
             .is_some()
         {
-            doc.text_projected(manifest.kind, &[String::new()], manifest.version)?;
+            doc.text_projected(manifest.kind, &[Address::Root], manifest.version)?;
         }
         Ok(())
     }
@@ -174,12 +175,12 @@ impl Txn<'_> {
         searched: bool,
     ) -> Result<Option<Vec<(String, String)>>, StorageError> {
         let texts = match manifest.kind {
-            MergeFieldKind::Text => vec![(String::new(), Projected::Root)],
+            MergeFieldKind::Text => vec![(Address::Root, Projected::Root)],
             _ => return Ok(None),
         };
         let mut changed = None;
         for (container, text) in &texts {
-            changed = self.merge_projection_text(manifest, doc, container, *text, searched)?;
+            changed = self.merge_projection_text(manifest, doc, *container, *text, searched)?;
         }
         let names = texts.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         doc.text_projected(manifest.kind, &names, manifest.version)?;
@@ -193,7 +194,7 @@ impl Txn<'_> {
         &self,
         manifest: &MergeFieldManifest,
         doc: &MergeField,
-        container: &str,
+        container: Address,
         text: Projected,
         searched: bool,
     ) -> Result<Option<Vec<(String, String)>>, StorageError> {

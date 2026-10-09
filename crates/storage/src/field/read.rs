@@ -6,9 +6,9 @@ use base64::Engine as _;
 use merge::{
     checkpoint::CausalScope,
     engine::Engine,
-    protocol::{CanonicalValue, ContainerKind},
+    protocol::{Address, CanonicalValue, ContainerKind},
     token::{IdentityKind, IdentityTokenValue},
-    ContainerId, OperationId, ScalarId,
+    OperationId, ScalarId,
 };
 
 const MAX_PAGE_ITEMS: usize = 64;
@@ -288,7 +288,7 @@ impl<'a> MergeMaterializedReader<'a> {
                         .ok_or_else(|| read_error("map is not active"))?;
                     Ok(entries
                         .into_iter()
-                        .map(|entry| self.map_entry(engine, entry))
+                        .map(|entry| self.map_entry(entry))
                         .collect())
                 },
             )
@@ -317,7 +317,7 @@ impl<'a> MergeMaterializedReader<'a> {
                         .ok_or_else(|| read_error("sequence is not active"))?;
                     Ok(entries
                         .into_iter()
-                        .map(|entry| self.sequence_entry(engine, entry))
+                        .map(|entry| self.sequence_entry(entry))
                         .collect())
                 },
             )
@@ -340,21 +340,11 @@ impl<'a> MergeMaterializedReader<'a> {
             .transpose()?;
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Tree)?;
-            let parent_name = parent
-                .as_ref()
-                .map(|parent| {
-                    engine
-                        .names()
-                        .node(parent)
-                        .map(str::to_owned)
-                        .ok_or_else(|| read_error("unknown tree parent"))
-                })
-                .transpose()?;
             let tree = engine
                 .materialized()
                 .tree_read(container)
                 .ok_or_else(|| read_error("tree is not active"))?;
-            let length = tree.list(parent_name.as_deref(), 0).len();
+            let length = tree.list(parent, 0).len();
             let selector = format!("{selector}:tree.list:{parent_selector}");
             let num_items = pagination.items()?;
             let offset = self.page_offset(&selector, pagination.cursor, length)?;
@@ -363,8 +353,8 @@ impl<'a> MergeMaterializedReader<'a> {
                 length,
                 offset,
                 num_items,
-                tree.list(parent_name.as_deref(), offset)
-                    .map(|entry| self.tree_entry(engine, entry.into_owned())),
+                tree.list(parent, offset)
+                    .map(|entry| self.tree_entry(entry.into_owned())),
             )
         })
     }
@@ -393,39 +383,36 @@ impl<'a> MergeMaterializedReader<'a> {
         self.field.with_materialized_engine(self.root_kind, read)
     }
 
-    fn resolve<'engine, 'address>(
+    fn resolve<'address>(
         &self,
-        engine: &'engine Engine,
+        engine: &Engine,
         address: &'address MergeReadContainer,
-    ) -> Result<(&'engine str, &'address str), StorageError> {
-        match address {
-            MergeReadContainer::Root { kind } => {
-                if engine.container("").kind() != Some(*kind) {
-                    return Err(read_error("container kind mismatch"));
-                }
-                Ok(("", "root"))
-            }
+    ) -> Result<(Address, &'address str), StorageError> {
+        let (container, kind, selector) = match address {
+            MergeReadContainer::Root { kind } => (Address::Root, *kind, "root"),
             MergeReadContainer::Dynamic { id, kind } => {
                 let identity = self.checked_identity(id, IdentityKind::Container)?;
                 let container = identity.container_id().map_err(read_error)?;
-                let name = engine
-                    .names()
-                    .container(&container)
-                    .ok_or_else(|| read_error("unknown container"))?;
-                if engine.container(name).kind() != Some(*kind) {
-                    return Err(read_error("container kind mismatch"));
-                }
-                Ok((name, id.key.as_str()))
+                (
+                    Address::Created(*container.operation()),
+                    *kind,
+                    id.key.as_str(),
+                )
             }
+        };
+        match engine.container(container).kind() {
+            None => Err(read_error("unknown container")),
+            Some(found) if found != kind => Err(read_error("container kind mismatch")),
+            Some(_) => Ok((container, selector)),
         }
     }
 
-    fn resolve_kind<'engine, 'address>(
+    fn resolve_kind<'address>(
         &self,
-        engine: &'engine Engine,
+        engine: &Engine,
         address: &'address MergeReadContainer,
         expected: ContainerKind,
-    ) -> Result<(&'engine str, &'address str), StorageError> {
+    ) -> Result<(Address, &'address str), StorageError> {
         let (container, selector) = self.resolve(engine, address)?;
         if engine.container(container).kind() != Some(expected) {
             return Err(read_error("container kind mismatch"));
@@ -441,13 +428,8 @@ impl<'a> MergeMaterializedReader<'a> {
         Ok(token.identity(self.scope, kind)?)
     }
 
-    /// A materialized value for the binding. A container reference needs the engine that names
-    /// it; without one the read refuses, and a projection-backed read falls back to hydrating.
-    fn value(
-        &self,
-        engine: Option<&Engine>,
-        value: CanonicalValue,
-    ) -> Result<MergeValue, StorageError> {
+    /// A materialized value for the binding.
+    fn value(&self, value: CanonicalValue) -> Result<MergeValue, StorageError> {
         let value = match value {
             CanonicalValue::Null => MergeValue::Null,
             CanonicalValue::Boolean { value } => MergeValue::Boolean { value },
@@ -455,25 +437,14 @@ impl<'a> MergeMaterializedReader<'a> {
             CanonicalValue::Integer { value } => MergeValue::Integer { value },
             CanonicalValue::Float { bits } => MergeValue::Float { bits },
             CanonicalValue::Bytes { base64 } => MergeValue::Bytes { base64 },
-            CanonicalValue::Container { container_id, kind } => {
-                let id = engine
-                    .ok_or_else(|| {
-                        read_error("a container reference needs the materialized field")
-                    })?
-                    .container(&container_id)
-                    .identity()
-                    .ok_or_else(|| {
-                        read_error("a container reference names no created container")
-                    })?;
-                MergeValue::Container {
-                    id: self.container_token(&id)?,
-                    kind,
-                }
-            }
+            CanonicalValue::Container { container_id, kind } => MergeValue::Container {
+                id: self.token(IdentityKind::Container, &container_id)?,
+                kind,
+            },
             CanonicalValue::Array { items } => MergeValue::Array {
                 items: items
                     .into_iter()
-                    .map(|item| self.value(engine, item))
+                    .map(|item| self.value(item))
                     .collect::<Result<_, _>>()?,
             },
             CanonicalValue::Object { entries } => MergeValue::Object {
@@ -482,7 +453,7 @@ impl<'a> MergeMaterializedReader<'a> {
                     .map(|entry| {
                         Ok(MergeObjectEntry {
                             key: entry.key,
-                            value: self.value(engine, entry.value)?,
+                            value: self.value(entry.value)?,
                         })
                     })
                     .collect::<Result<_, StorageError>>()?,
@@ -493,51 +464,39 @@ impl<'a> MergeMaterializedReader<'a> {
 
     fn map_entry(
         &self,
-        engine: &Engine,
         entry: merge::engine::MaterializedMapEntry,
     ) -> Result<MergeReadMapEntry, StorageError> {
         Ok(MergeReadMapEntry {
             key: entry.key,
-            operation_id: self.operation_token(&entry.production_operation_id)?,
-            value: self.value(Some(engine), entry.value)?,
+            operation_id: self.operation_token(&entry.operation_id)?,
+            value: self.value(entry.value)?,
         })
     }
 
     fn sequence_entry(
         &self,
-        engine: &Engine,
         entry: merge::engine::MaterializedSequenceEntry,
     ) -> Result<MergeReadSequenceEntry, StorageError> {
         Ok(MergeReadSequenceEntry {
-            id: self.token(
-                IdentityKind::Element,
-                entry.production_element_id.operation(),
-            )?,
-            position_id: self.token(
-                IdentityKind::Position,
-                entry.production_position_id.operation(),
-            )?,
-            value: self.value(Some(engine), entry.value)?,
+            id: self.token(IdentityKind::Element, entry.element_id.operation())?,
+            position_id: self.token(IdentityKind::Position, entry.position_id.operation())?,
+            value: self.value(entry.value)?,
         })
     }
 
     fn tree_entry(
         &self,
-        engine: &Engine,
         entry: merge::engine::MaterializedTreeEntry,
     ) -> Result<MergeReadTreeEntry, StorageError> {
         let parent_node_id = entry
-            .production_parent_node_id
+            .parent_node_id
             .map(|parent| self.token(IdentityKind::Node, parent.operation()))
             .transpose()?;
         Ok(MergeReadTreeEntry {
-            id: self.token(IdentityKind::Node, entry.production_node_id.operation())?,
+            id: self.token(IdentityKind::Node, entry.node_id.operation())?,
             parent_node_id,
-            position_id: self.token(
-                IdentityKind::Position,
-                entry.production_position_id.operation(),
-            )?,
-            value: self.value(Some(engine), entry.value)?,
+            position_id: self.token(IdentityKind::Position, entry.position_id.operation())?,
+            value: self.value(entry.value)?,
         })
     }
 
@@ -546,7 +505,7 @@ impl<'a> MergeMaterializedReader<'a> {
         scalar: &merge::engine::MaterializedTextScalar,
     ) -> Result<MergeReadTextScalar, StorageError> {
         Ok(MergeReadTextScalar {
-            id: self.scalar_id(scalar.production_scalar_id)?,
+            id: self.scalar_id(scalar.scalar_id)?,
             value: scalar.value.to_string(),
         })
     }
@@ -647,10 +606,6 @@ impl<'a> MergeMaterializedReader<'a> {
 
     fn operation_token(&self, id: &OperationId) -> Result<MergeToken, StorageError> {
         self.token(IdentityKind::Operation, id)
-    }
-
-    fn container_token(&self, id: &ContainerId) -> Result<MergeToken, StorageError> {
-        self.token(IdentityKind::Container, id.operation())
     }
 
     fn token(&self, kind: IdentityKind, id: &OperationId) -> Result<MergeToken, StorageError> {
@@ -893,8 +848,8 @@ mod tests {
         bytes
     }
 
-    fn operation_name(actor: [u8; 16], counter: u64, ordinal: u16) -> String {
-        format!("{}:{counter}:{ordinal}", merge::bytes::hex(&actor))
+    fn created(actor: [u8; 16], counter: u64, ordinal: u16) -> OperationId {
+        OperationId::decode(&operation(actor, counter, ordinal)).unwrap()
     }
 
     /// A sequence lists past a page's 64 items a page at a time, in order, each page at most 64.
@@ -907,7 +862,7 @@ mod tests {
                 container: None,
                 key: "items".into(),
                 value: CanonicalValue::Container {
-                    container_id: operation_name(actor, 0, 0),
+                    container_id: created(actor, 0, 0),
                     kind: ContainerKind::Sequence,
                 },
             },
@@ -926,14 +881,7 @@ mod tests {
         let reader =
             MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 13, [0x55; 32]);
         let id = reader
-            .with_engine(|engine| {
-                reader.container_token(
-                    &engine
-                        .container(&operation_name(actor, 0, 0))
-                        .identity()
-                        .unwrap(),
-                )
-            })
+            .token(IdentityKind::Container, &created(actor, 0, 0))
             .unwrap();
         let mut listed = Vec::new();
         let mut cursor = None;
@@ -977,7 +925,7 @@ mod tests {
                 container: None,
                 key: "tree".into(),
                 value: CanonicalValue::Container {
-                    container_id: operation_name(actor, 0, 0),
+                    container_id: created(actor, 0, 0),
                     kind: ContainerKind::Tree,
                 },
             },
@@ -997,14 +945,7 @@ mod tests {
         let reader =
             MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 11, [0x55; 32]);
         let id = reader
-            .with_engine(|engine| {
-                reader.container_token(
-                    &engine
-                        .container(&operation_name(actor, 0, 0))
-                        .identity()
-                        .unwrap(),
-                )
-            })
+            .token(IdentityKind::Container, &created(actor, 0, 0))
             .unwrap();
         let mut listed = Vec::new();
         let mut cursor = None;

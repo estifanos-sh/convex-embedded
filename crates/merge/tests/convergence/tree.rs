@@ -9,16 +9,13 @@ use hegel::generators as gs;
 use hegel::{tuples, Hegel, TestCase};
 use merge::{
     decode_group,
-    protocol::{Container, ContainerKind, Group},
+    protocol::{ContainerKind, Group},
     testkit::{Edit, History, Step},
     Engine,
 };
 
 fn delivered(groups: &[Group], order: &[usize]) -> (serde_json::Value, Vec<String>) {
-    let mut engine = Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Tree,
-    }]);
+    let mut engine = Engine::new(ContainerKind::Tree);
     for index in order {
         engine.deliver(&groups[*index]);
     }
@@ -123,10 +120,7 @@ fn a_dormant_tree_and_what_its_nodes_publish_render_again_together() {
         ];
         let mut observed: Vec<(usize, serde_json::Value)> = Vec::new();
         for order in orders {
-            let mut engine = Engine::new(&[Container {
-                id: String::new(),
-                kind: ContainerKind::Map,
-            }]);
+            let mut engine = Engine::new(ContainerKind::Map);
             for index in order {
                 engine.deliver(&groups[*index]);
             }

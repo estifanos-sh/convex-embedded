@@ -1,5 +1,5 @@
 use merge::engine::MaterializedTextScalar;
-use merge::protocol::ContainerKind;
+use merge::protocol::{Address, ContainerKind};
 use merge::Engine;
 
 use storage::testkit::field::{page_runs, MergeField};
@@ -9,10 +9,9 @@ use storage::MergeFieldKind;
 /// exactly when both belong to one insertion at consecutive offsets under the same marks.
 fn maximal_runs(scalars: &[MaterializedTextScalar]) -> usize {
     let located = |scalar: &MaterializedTextScalar| {
-        let (insert, offset) = scalar.scalar_id.rsplit_once('/').expect("an offset");
         (
-            insert.to_owned(),
-            offset.parse::<u32>().expect("a numeric offset"),
+            scalar.scalar_id.operation_id,
+            u32::from(scalar.scalar_id.scalar_offset),
         )
     };
     scalars
@@ -32,7 +31,7 @@ fn maximal_runs(scalars: &[MaterializedTextScalar]) -> usize {
 }
 
 /// Every leaf a text's projection writes holds maximal runs, from every rank its pages may start at.
-fn agree(engine: &Engine, container: &str) {
+fn agree(engine: &Engine, container: Address) {
     let materialized = engine.materialized();
     let length = materialized
         .text_scalars(container, 0)
@@ -44,9 +43,9 @@ fn agree(engine: &Engine, container: &str) {
             .expect("text is active")
             .collect::<Vec<_>>();
         assert_eq!(
-            page_runs(&read).expect("a leaf's runs"),
+            page_runs(&read),
             maximal_runs(&read),
-            "{container} runs from {start}"
+            "{container:?} runs from {start}"
         );
     }
 }
@@ -103,11 +102,11 @@ fn every_drawn_text_pages_in_maximal_runs() {
         }
         field
             .with_materialized_engine(kind, |engine| {
-                let observed = engine.observe();
-                for (container, state) in observed.as_object().expect("observation") {
-                    if state["kind"] == "text" {
-                        agree(engine, container);
-                    }
+                if engine.container(Address::Root).kind() == Some(ContainerKind::Text) {
+                    agree(engine, Address::Root);
+                }
+                for text in engine.materialized().texts() {
+                    agree(engine, Address::Created(*text.operation()));
                 }
                 Ok(())
             })
@@ -130,8 +129,7 @@ fn a_run_holds_one_insertion_s_consecutive_offsets() {
         let mut bytes = [insert; 26];
         bytes[16..].fill(0);
         MaterializedTextScalar {
-            scalar_id: format!("{}:0:0/{offset}", merge::bytes::hex(&bytes[..16])),
-            production_scalar_id: merge::ScalarId {
+            scalar_id: merge::ScalarId {
                 operation_id: merge::OperationId::try_from(bytes.as_slice()).expect("an operation"),
                 scalar_offset: offset,
             },
@@ -147,7 +145,7 @@ fn a_run_holds_one_insertion_s_consecutive_offsets() {
         (vec![(x, 1), (y, 0), (y, 1)], 2),
     ] {
         let scalars: Vec<_> = ids.iter().copied().map(scalar).collect();
-        assert_eq!(page_runs(&scalars).expect("a leaf's runs"), runs, "{ids:?}");
+        assert_eq!(page_runs(&scalars), runs, "{ids:?}");
         assert_eq!(maximal_runs(&scalars), runs, "{ids:?}");
     }
 }

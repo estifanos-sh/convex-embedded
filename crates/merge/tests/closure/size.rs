@@ -4,7 +4,7 @@
 //! work per group does not grow with either, as `testkit::Scaling` draws them.
 
 use merge::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
-use merge::protocol::{CanonicalValue, Container, ContainerKind};
+use merge::protocol::{CanonicalValue, ContainerKind};
 use merge::witness::{Base, Change, Witness, MAX_CHANGES};
 use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader};
 use testkit::{Dimension, Scaling, Shape, Work};
@@ -24,11 +24,7 @@ fn actor(index: u64) -> [u8; 16] {
 }
 
 fn engine() -> Engine {
-    Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }])
-    .scoped(LINEAGE)
+    Engine::new(ContainerKind::Map).scoped(LINEAGE)
 }
 
 /// The group `actor` authors at `counter` on everything `engine` holds.

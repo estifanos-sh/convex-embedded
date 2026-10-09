@@ -1,5 +1,5 @@
-use crate::forest::{insert, live_op, movement, op_at};
-use merge::protocol::{CanonicalValue, Operation};
+use crate::forest::{insert, live_op, movement, node, op_at, position, retraction};
+use merge::protocol::Operation;
 use merge::testkit::TreeState;
 use merge::token::PositionAffinity;
 use std::borrow::Cow;
@@ -13,7 +13,7 @@ use std::borrow::Cow;
 fn agree(state: &TreeState, nodes: &[String], placements: &[(Option<String>, String)], at: &str) {
     let derived = state.derive_read();
     let view = state.view();
-    for parent in nodes.iter().map(|node| Some(node.as_str())).chain([None]) {
+    for parent in nodes.iter().map(|name| Some(node(name))).chain([None]) {
         let live: Vec<_> = view.list(parent, 0).map(Cow::into_owned).collect();
         let whole: Vec<_> = derived.list(parent, 0).cloned().collect();
         assert_eq!(live, whole, "{at}: children of {parent:?}");
@@ -24,9 +24,9 @@ fn agree(state: &TreeState, nodes: &[String], placements: &[(Option<String>, Str
         }
     }
     for (under, placement) in placements {
-        let parent = under.as_deref();
-        let left = view.position(parent, placement, PositionAffinity::Left);
-        let right = view.position(parent, placement, PositionAffinity::Right);
+        let parent = under.as_deref().map(node);
+        let left = view.position(parent, position(placement), PositionAffinity::Left);
+        let right = view.position(parent, position(placement), PositionAffinity::Right);
         assert_eq!(
             left.is_some(),
             right.is_some(),
@@ -43,7 +43,7 @@ fn agree(state: &TreeState, nodes: &[String], placements: &[(Option<String>, Str
         }
         let renders = derived
             .list(parent, 0)
-            .any(|entry| entry.position_id == *placement);
+            .any(|entry| entry.position_id == position(placement));
         assert_eq!(
             right,
             Some(left - usize::from(renders)),
@@ -52,30 +52,19 @@ fn agree(state: &TreeState, nodes: &[String], placements: &[(Option<String>, Str
         let mut probed = state.clone();
         probed.add(&live_op(
             1_000_000,
-            Operation::TreeInsert {
-                id: "probe".into(),
-                container_id: "tree".into(),
-                node_id: "probe".into(),
-                parent_node_id: under.clone(),
-                after_position_id: Some(placement.clone()),
-                value: CanonicalValue::Null,
-            },
+            insert("probe", under.as_deref(), Some(placement)),
         ));
         assert_eq!(
             probed
                 .view()
                 .list(parent, 0)
-                .position(|entry| entry.node_id == "probe"),
+                .position(|entry| entry.node_id == node("probe")),
             Some(left),
             "{at}: an insert after {placement} under {parent:?}"
         );
     }
     for entry in derived.entries() {
-        assert_eq!(
-            view.get(&entry.production_node_id).as_deref(),
-            Some(entry),
-            "{at}"
-        );
+        assert_eq!(view.get(&entry.node_id).as_deref(), Some(entry), "{at}");
     }
 }
 
@@ -129,31 +118,14 @@ impl Mix {
             0..=4 => {
                 self.nodes.push(id.clone());
                 self.placements.push((parent.clone(), id.clone()));
-                Operation::TreeInsert {
-                    id: id.clone(),
-                    container_id: "tree".into(),
-                    node_id: id,
-                    parent_node_id: parent,
-                    after_position_id: after,
-                    value: CanonicalValue::Null,
-                }
+                insert(&id, parent.as_deref(), after.as_deref())
             }
             5..=8 => {
                 self.placements.push((parent.clone(), id.clone()));
-                let node = self.pick();
-                Operation::TreeMove {
-                    id,
-                    container_id: "tree".into(),
-                    node_id: node,
-                    parent_node_id: parent,
-                    after_position_id: after,
-                }
+                let moved = self.pick();
+                movement(&id, &moved, parent.as_deref(), after.as_deref())
             }
-            _ => Operation::TreeRetract {
-                id,
-                container_id: "tree".into(),
-                node_id: self.pick(),
-            },
+            _ => retraction(&id, &self.pick()),
         }
     }
 }
@@ -267,13 +239,7 @@ fn every_delivery_order_picks_the_same_placements() {
             .derive_read()
             .entries()
             .iter()
-            .map(|entry| {
-                (
-                    entry.node_id.clone(),
-                    entry.parent_node_id.clone(),
-                    entry.position_id.clone(),
-                )
-            })
+            .map(|entry| (entry.node_id, entry.parent_node_id, entry.position_id))
             .collect();
         match &expected {
             None => expected = Some(entries),
@@ -377,10 +343,9 @@ fn a_move_out_of_a_refused_cycle_unblocks_the_refused_placement() {
         add(&mut state, 3, movement("m", "a", Some("x"), None));
         let refused = state.derive_read();
         assert!(
-            refused
-                .entries()
-                .iter()
-                .any(|entry| entry.node_id == "a" && entry.parent_node_id.as_deref() == Some("top")),
+            refused.entries().iter().any(
+                |entry| entry.node_id == node("a") && entry.parent_node_id == Some(node("top"))
+            ),
             "depth {depth}: the move of a under x was not refused"
         );
         add(
@@ -419,13 +384,13 @@ fn a_move_out_of_a_refused_cycle_unblocks_the_refused_placement() {
         }
         agree(&state, &nodes, &placements, &format!("depth {depth}"));
         let read = state.derive_read();
-        let parent_of = |node: &str| {
+        let parent_of = |name: &str| {
             read.entries()
                 .iter()
-                .find(|entry| entry.node_id == node)
-                .and_then(|entry| entry.parent_node_id.clone())
+                .find(|entry| entry.node_id == node(name))
+                .and_then(|entry| entry.parent_node_id)
         };
-        assert_eq!(parent_of("x").as_deref(), Some("top"), "depth {depth}");
-        assert_eq!(parent_of("a").as_deref(), Some("x"), "depth {depth}");
+        assert_eq!(parent_of("x"), Some(node("top")), "depth {depth}");
+        assert_eq!(parent_of("a"), Some(node("x")), "depth {depth}");
     }
 }

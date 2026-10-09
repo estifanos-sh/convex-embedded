@@ -6,7 +6,7 @@
 //! image keeps.
 
 use merge::image::{Image, Learned};
-use merge::{decode_group, protocol::Container, protocol::ContainerKind, Engine, Refusal};
+use merge::{decode_group, protocol::ContainerKind, Engine, Refusal};
 use storage::testkit::field::MergeField;
 use storage::{MergeFieldKind, StorageError};
 
@@ -16,11 +16,7 @@ const LINEAGE: [u8; 32] = [3; 32];
 const TEXT: MergeFieldKind = MergeFieldKind::Text;
 
 fn replayed(frames: &[Vec<u8>]) -> Engine {
-    let mut engine = Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Text,
-    }])
-    .scoped(LINEAGE);
+    let mut engine = Engine::new(ContainerKind::Text).scoped(LINEAGE);
     for frame in frames {
         engine.deliver(&decode_group(frame).expect("an authored frame decodes"));
     }

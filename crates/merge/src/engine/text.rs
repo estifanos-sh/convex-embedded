@@ -11,7 +11,7 @@ use crate::hash::{PersistentMap, PersistentSet};
 use serde_json::{json, Value};
 
 use crate::protocol::TextMarkAffinity;
-use crate::ScalarId;
+use crate::{OperationId, ScalarId};
 
 use super::{
     text_keys::VisibleKeys,
@@ -25,28 +25,28 @@ use super::{
 };
 
 pub(super) enum StartBound {
-    At(String),
-    After(Option<String>),
+    At(ScalarId),
+    After(Option<ScalarId>),
 }
 
 pub(super) enum EndBound {
-    Through(String),
-    Before(Option<String>),
+    Through(ScalarId),
+    Before(Option<ScalarId>),
 }
 
 pub(super) struct MarkWindow {
-    pub(super) targets: HashSet<String>,
+    pub(super) targets: HashSet<ScalarId>,
     pub(super) start: StartBound,
     pub(super) end: EndBound,
 }
 
 impl MarkWindow {
     /// A window bounding nothing: the mark covers only the scalars it names.
-    pub(super) fn named(targets: &[String], first: &str) -> Self {
+    pub(super) fn named(targets: &[ScalarId], first: ScalarId) -> Self {
         Self {
-            targets: targets.iter().cloned().collect(),
-            start: StartBound::At(first.to_owned()),
-            end: EndBound::Through(first.to_owned()),
+            targets: targets.iter().copied().collect(),
+            start: StartBound::At(first),
+            end: EndBound::Through(first),
         }
     }
 
@@ -61,12 +61,12 @@ impl MarkWindow {
         else {
             return None;
         };
-        let first = scalar_ids.first().map_or("", String::as_str);
+        let first = *scalar_ids.first()?;
         match window {
             Window::Skip => None,
             Window::Named => Some(Self::named(scalar_ids, first)),
             Window::Span { start, end } => Some(Self {
-                targets: scalar_ids.iter().cloned().collect(),
+                targets: scalar_ids.iter().copied().collect(),
                 start: match start {
                     Bound::Holding(scalar) => StartBound::At(scalar),
                     Bound::Beside(scalar) => StartBound::After(Some(scalar)),
@@ -82,45 +82,46 @@ impl MarkWindow {
     }
 
     pub(super) fn frozen(
-        targets: &[String],
-        (first, last): (&str, &str),
+        targets: &[ScalarId],
+        (first, last): (ScalarId, ScalarId),
         affinity: TextMarkAffinity,
-        neighbours: (Option<String>, Option<String>),
+        neighbours: (Option<ScalarId>, Option<ScalarId>),
     ) -> Self {
         let start = match affinity.start {
-            MarkBoundaryAffinity::Fixed => StartBound::At(first.to_owned()),
+            MarkBoundaryAffinity::Fixed => StartBound::At(first),
             MarkBoundaryAffinity::Expand => StartBound::After(neighbours.0),
         };
         let end = match affinity.end {
-            MarkBoundaryAffinity::Fixed => EndBound::Through(last.to_owned()),
+            MarkBoundaryAffinity::Fixed => EndBound::Through(last),
             MarkBoundaryAffinity::Expand => EndBound::Before(neighbours.1),
         };
         Self {
-            targets: targets.iter().cloned().collect(),
+            targets: targets.iter().copied().collect(),
             start,
             end,
         }
     }
 }
 
-#[derive(Clone, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub(super) struct ScalarKey {
-    pub(super) insert: Arc<str>,
+    pub(super) insert: OperationId,
     pub(super) offset: u16,
 }
 
 impl ScalarKey {
-    pub(super) fn decode(value: &str) -> Option<Self> {
-        let (insert, raw) = value.rsplit_once('/')?;
-        let offset = raw.parse::<u16>().ok()?;
-        (offset.to_string() == raw).then(|| Self {
-            insert: Arc::from(insert),
-            offset,
-        })
+    pub(super) const fn of(scalar: ScalarId) -> Self {
+        Self {
+            insert: scalar.operation_id,
+            offset: scalar.scalar_offset,
+        }
     }
 
-    fn encode(&self) -> String {
-        format!("{}/{}", self.insert, self.offset)
+    pub(super) const fn scalar(self) -> ScalarId {
+        ScalarId {
+            operation_id: self.insert,
+            scalar_offset: self.offset,
+        }
     }
 }
 
@@ -187,24 +188,24 @@ struct TextInsert {
 
 #[derive(Clone)]
 pub(super) struct TextSegment {
-    pub(super) insert: Arc<str>,
+    pub(super) insert: OperationId,
     pub(super) first: u16,
     pub(super) last: u16,
     pub(super) depth: usize,
 }
 
-type Children = PersistentOrdMap<Priority, Arc<str>>;
+type Children = PersistentOrdMap<Priority, OperationId>;
 type AnchoredChildren = PersistentOrdMap<u16, Children>;
 
 #[derive(Clone, Default)]
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct TextState {
-    inserts: PersistentMap<Arc<str>, TextInsert>,
+    inserts: PersistentMap<OperationId, TextInsert>,
     root_children: Children,
-    children: PersistentMap<Arc<str>, AnchoredChildren>,
-    visible_inserts: PersistentSet<String>,
+    children: PersistentMap<OperationId, AnchoredChildren>,
+    visible_inserts: PersistentSet<OperationId>,
     retracted: PersistentMap<ScalarKey, usize>,
-    retracts: PersistentMap<String, Arc<[ScalarKey]>>,
+    retracts: PersistentMap<OperationId, Arc<[ScalarKey]>>,
     /// Every delivered retraction naming each scalar, shown or hidden, so an author's view can
     /// weigh the ones that author saw shown.
     retractors: PersistentMap<ScalarKey, PersistentVector<OpRef>>,
@@ -269,11 +270,11 @@ impl TextState {
         else {
             return;
         };
-        if self.inserts.contains_key(id.as_str()) {
+        if self.inserts.contains_key(id) {
             return;
         }
-        let insert: Arc<str> = Arc::from(id.as_str());
-        let anchor = after_scalar_id.as_deref().and_then(ScalarKey::decode);
+        let insert = *id;
+        let anchor = after_scalar_id.map(ScalarKey::of);
         let characters = Characters::new(text);
         // Admission holds an anchor to its author's context, which folds first, so an insertion
         // always lands after the one it anchors on.
@@ -289,10 +290,10 @@ impl TextState {
         }
         let priority = op.priority();
         self.inserts.insert(
-            Arc::clone(&insert),
+            insert,
             TextInsert {
                 characters,
-                anchor: anchor.clone(),
+                anchor,
                 priority: priority.clone(),
                 source: op.clone(),
                 depth,
@@ -300,24 +301,21 @@ impl TextState {
         );
         match &anchor {
             None => {
-                self.root_children.insert(priority, Arc::clone(&insert));
+                self.root_children.insert(priority, insert);
             }
             Some(anchor) => {
                 self.children
-                    .entry(Arc::clone(&anchor.insert))
+                    .entry(anchor.insert)
                     .or_default()
                     .entry(anchor.offset)
                     .or_default()
-                    .insert(priority, Arc::clone(&insert));
+                    .insert(priority, insert);
             }
         }
         self.changed();
         let last = u16::try_from(self.inserts[&insert].characters.len() - 1)
             .expect("validated text insertion scalar count");
-        let first = ScalarKey {
-            insert: Arc::clone(&insert),
-            offset: 0,
-        };
+        let first = ScalarKey { insert, offset: 0 };
         let predecessor = self.predecessor(&first);
         let moved = self.order.insert_after(
             predecessor.as_ref(),
@@ -341,14 +339,14 @@ impl TextState {
     /// boundary no insertion names.
     fn placement(&self, window: &MarkWindow) -> Option<(Point, Point)> {
         let start = match &window.start {
-            StartBound::At(id) => Point::At(self.bound(id)?, 0),
+            StartBound::At(id) => Point::At(self.bound(*id)?, 0),
             StartBound::After(None) => Point::First,
-            StartBound::After(Some(id)) => Point::At(self.bound(id)?, 1),
+            StartBound::After(Some(id)) => Point::At(self.bound(*id)?, 1),
         };
         let end = match &window.end {
-            EndBound::Through(id) => Point::At(self.bound(id)?, 0),
+            EndBound::Through(id) => Point::At(self.bound(*id)?, 0),
             EndBound::Before(None) => Point::Last,
-            EndBound::Before(Some(id)) => Point::At(self.bound(id)?, -1),
+            EndBound::Before(Some(id)) => Point::At(self.bound(*id)?, -1),
         };
         Some((start, end))
     }
@@ -357,18 +355,18 @@ impl TextState {
     /// those it names and those between its ends, so only those chunks render anew.
     fn touch(&mut self, window: &MarkWindow, placement: Option<&(Point, Point)>) {
         let end = |point: &Point| match point {
-            Point::At(key, _) => Some(key.clone()),
+            Point::At(key, _) => Some(*key),
             Point::First | Point::Last => None,
         };
         if let Some((start, last)) = placement {
             self.order.touch(end(start).as_ref(), end(last).as_ref());
         }
-        for target in window.targets.iter().filter_map(|id| ScalarKey::decode(id)) {
+        for target in window.targets.iter().map(|id| ScalarKey::of(*id)) {
             self.order.touch(Some(&target), Some(&target));
         }
     }
 
-    fn bound(&self, id: &str) -> Option<ScalarKey> {
+    fn bound(&self, id: ScalarId) -> Option<ScalarKey> {
         let key = self.key(id)?;
         self.order.place(&key)?;
         Some(key)
@@ -381,7 +379,7 @@ impl TextState {
         };
         let keys = scalar_ids
             .iter()
-            .filter_map(|id| self.key(id))
+            .filter_map(|id| self.key(*id))
             .collect::<Vec<_>>();
         for key in keys {
             let retractors = self.retractors.entry(key).or_default();
@@ -394,25 +392,21 @@ impl TextState {
     pub(super) fn add(&mut self, op: &OpRef, window: Option<Arc<MarkWindow>>) {
         match op.operation() {
             Operation::TextInsert { id, .. } => {
-                self.visible_inserts.insert(id.clone());
+                self.visible_inserts.insert(*id);
                 self.order
                     .refresh_insert(id, &self.visible_inserts, &self.retracted);
             }
             Operation::TextRetract { id, scalar_ids, .. } => {
                 let keys: Arc<[ScalarKey]> = scalar_ids
                     .iter()
-                    .filter_map(|id| self.key(id))
+                    .filter_map(|id| self.key(*id))
                     .collect::<Vec<_>>()
                     .into();
-                if self
-                    .retracts
-                    .insert(id.clone(), Arc::clone(&keys))
-                    .is_some()
-                {
+                if self.retracts.insert(*id, Arc::clone(&keys)).is_some() {
                     return;
                 }
                 for key in keys.iter() {
-                    *self.retracted.entry(key.clone()).or_insert(0) += 1;
+                    *self.retracted.entry(*key).or_insert(0) += 1;
                 }
                 self.settle(&keys);
             }
@@ -429,16 +423,16 @@ impl TextState {
 
     /// Re-weigh the runs of scalars whose retraction changed.
     fn settle(&mut self, keys: &[ScalarKey]) {
-        let mut offsets: BTreeMap<&Arc<str>, Vec<u16>> = BTreeMap::new();
+        let mut offsets: BTreeMap<OperationId, Vec<u16>> = BTreeMap::new();
         for key in keys {
-            offsets.entry(&key.insert).or_default().push(key.offset);
+            offsets.entry(key.insert).or_default().push(key.offset);
         }
         for (insert, mut offsets) in offsets {
             offsets.sort_unstable();
             offsets.dedup();
             for run in offsets.chunk_by(|left, right| left + 1 == *right) {
                 self.order.settle(
-                    insert,
+                    &insert,
                     (run[0], run[run.len() - 1]),
                     &self.visible_inserts,
                     &self.retracted,
@@ -447,30 +441,30 @@ impl TextState {
         }
     }
 
-    fn key(&self, value: &str) -> Option<ScalarKey> {
-        let key = ScalarKey::decode(value)?;
+    fn key(&self, value: ScalarId) -> Option<ScalarKey> {
+        let key = ScalarKey::of(value);
         let insert = self.inserts.get(&key.insert)?;
         (usize::from(key.offset) < insert.characters.len()).then_some(key)
     }
 
     pub(super) fn shown(&self, key: &ScalarKey) -> bool {
-        self.visible_inserts.contains(key.insert.as_ref()) && !self.retracted.contains_key(key)
+        self.visible_inserts.contains(&key.insert) && !self.retracted.contains_key(key)
     }
 
     fn parent(&self, key: &ScalarKey) -> Option<ScalarKey> {
         if key.offset > 0 {
             return Some(ScalarKey {
-                insert: Arc::clone(&key.insert),
+                insert: key.insert,
                 offset: key.offset - 1,
             });
         }
-        self.inserts[&key.insert].anchor.clone()
+        self.inserts[&key.insert].anchor
     }
 
     fn continuation(&self, key: &ScalarKey) -> Option<ScalarKey> {
         (usize::from(key.offset) + 1 < self.inserts[&key.insert].characters.len()).then(|| {
             ScalarKey {
-                insert: Arc::clone(&key.insert),
+                insert: key.insert,
                 offset: key.offset + 1,
             }
         })
@@ -504,7 +498,7 @@ impl TextState {
             (
                 priority,
                 ScalarKey {
-                    insert: Arc::clone(insert),
+                    insert: *insert,
                     offset: 0,
                 },
             )
@@ -540,9 +534,9 @@ impl TextState {
 
     pub(super) fn visible_neighbours(
         &self,
-        first: &str,
-        last: &str,
-    ) -> Option<(Option<String>, Option<String>)> {
+        first: ScalarId,
+        last: ScalarId,
+    ) -> Option<(Option<ScalarId>, Option<ScalarId>)> {
         let first = self.key(first)?;
         let last = self.key(last)?;
         let left = self.order.visible_before(&first)?;
@@ -551,7 +545,7 @@ impl TextState {
             .checked_sub(1)
             .and_then(|index| self.order.scalar(index));
         let right = self.order.scalar(right);
-        Some((left.map(|key| key.encode()), right.map(|key| key.encode())))
+        Some((left.map(ScalarKey::scalar), right.map(ScalarKey::scalar)))
     }
 
     /// Whether the author held this scalar: the state as it is when the author saw all of it, or
@@ -573,10 +567,10 @@ impl TextState {
 
     /// The named scalars earliest and latest in the text's order, hidden ones included, or `None`
     /// when the text holds none of them.
-    pub(super) fn ends<'a>(&self, scalar_ids: &'a [String]) -> Option<(&'a str, &'a str)> {
+    pub(super) fn ends(&self, scalar_ids: &[ScalarId]) -> Option<(ScalarId, ScalarId)> {
         let placed = scalar_ids
             .iter()
-            .filter_map(|id| Some((self.order.place(&self.key(id)?)?, id.as_str())));
+            .filter_map(|id| Some((self.order.place(&self.key(*id)?)?, *id)));
         let (mut first, mut last) = (None, None);
         for (place, id) in placed {
             if first.as_ref().is_none_or(|(at, _)| place < *at) {
@@ -597,14 +591,14 @@ impl TextState {
     /// passes over each insertion it never held whole, so hidden history costs its segments.
     pub(super) fn skips(
         &self,
-        scalar_ids: &[String],
-        (first, last): (&str, &str),
+        scalar_ids: &[ScalarId],
+        (first, last): (ScalarId, ScalarId),
         author: Option<Author<'_>>,
     ) -> bool {
         let (Some(from), Some(to)) = (self.key(first), self.key(last)) else {
             return false;
         };
-        let named: HashSet<ScalarKey> = scalar_ids.iter().filter_map(|id| self.key(id)).collect();
+        let named: HashSet<ScalarKey> = scalar_ids.iter().filter_map(|id| self.key(*id)).collect();
         let Some(author) = author else {
             let (Some(start), Some(end)) = (
                 self.order.visible_before(&from),
@@ -635,7 +629,7 @@ impl TextState {
             if let (true, Some(first), Some(last)) = (held, first, last) {
                 for offset in first..=last {
                     let key = ScalarKey {
-                        insert: Arc::clone(&segment.insert),
+                        insert: segment.insert,
                         offset,
                     };
                     if !named.contains(&key) && self.held(&key, Some(author)) {
@@ -655,10 +649,10 @@ impl TextState {
     /// held.
     pub(super) fn neighbours(
         &self,
-        first: &str,
-        last: &str,
+        first: ScalarId,
+        last: ScalarId,
         author: Option<Author<'_>>,
-    ) -> Option<(Option<String>, Option<String>)> {
+    ) -> Option<(Option<ScalarId>, Option<ScalarId>)> {
         let Some(author) = author else {
             return self.visible_neighbours(first, last);
         };
@@ -678,7 +672,7 @@ impl TextState {
                     (false, _) => (segment.first, segment.last),
                 };
                 let key = |offset| ScalarKey {
-                    insert: Arc::clone(&segment.insert),
+                    insert: segment.insert,
                     offset,
                 };
                 let held = |offset: &u16| self.held(&key(*offset), Some(author));
@@ -687,7 +681,7 @@ impl TextState {
                 } else {
                     (low..=high).rev().find(held)
                 }
-                .map(|offset| key(offset).encode())
+                .map(|offset| key(offset).scalar())
             })
         };
         Some((nearest(&first, false), nearest(&last, true)))
@@ -724,13 +718,13 @@ impl TextState {
         let text: String = scalars.iter().map(|scalar| scalar.value).collect();
         let ids = scalars
             .iter()
-            .map(|scalar| scalar.scalar_id.as_str())
+            .map(|scalar| scalar.scalar_id.to_string())
             .collect::<Vec<_>>();
         let marks = scalars
             .iter()
             .flat_map(|scalar| {
                 scalar.marks.iter().map(|mark| {
-                    json!({ "item": scalar.scalar_id.as_str(), "key": mark.key, "value": mark.value.observe() })
+                    json!({ "item": scalar.scalar_id.to_string(), "key": mark.key, "value": mark.value.observe() })
                 })
             })
             .collect::<Vec<_>>();
@@ -883,13 +877,8 @@ impl TextState {
     }
 
     pub(super) fn materialized_plain(&self, key: &ScalarKey) -> MaterializedTextScalar {
-        let insert = &self.inserts[&key.insert];
         MaterializedTextScalar {
-            scalar_id: key.encode(),
-            production_scalar_id: ScalarId {
-                operation_id: insert.source.production_id(),
-                scalar_offset: key.offset,
-            },
+            scalar_id: key.scalar(),
             value: self.character(key),
             marks: Vec::new(),
         }

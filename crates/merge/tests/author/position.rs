@@ -38,7 +38,7 @@ fn publish(author: &mut Author, container: &merge::ContainerId, key: &str) {
 
 #[test]
 fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
-    let mut first = author(80, author::Observed::default());
+    let mut first = author(80, author::Observed);
     let sequence = first
         .container_create(ContainerKind::Sequence)
         .expect("sequence");
@@ -78,7 +78,7 @@ fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
         )
         .is_err());
 
-    let mut second = author(81, author::Observed::default());
+    let mut second = author(81, author::Observed);
     let second_sequence = second
         .container_create(ContainerKind::Sequence)
         .expect("sequence");
@@ -89,7 +89,7 @@ fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
 
 #[test]
 fn text_marks_refuse_container_ownership_without_consuming_an_ordinal() {
-    let mut draft = author(90, author::Observed::default());
+    let mut draft = author(90, author::Observed);
     let text = draft
         .container_create(ContainerKind::Text)
         .expect("text container");

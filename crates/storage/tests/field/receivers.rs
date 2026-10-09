@@ -306,7 +306,7 @@ fn every_authoring_verb_costs_its_edit_as_it_scales() {
 /// whichever drawn keys the two touch.
 #[test]
 fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
-    use merge::protocol::{CanonicalValue, Container, ContainerKind};
+    use merge::protocol::{CanonicalValue, ContainerKind};
     use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader};
 
     let author = |engine: &Engine, actor: u8, operations: &[AuthoredOperation]| {
@@ -328,10 +328,7 @@ fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
         let mut create = [0xaa; 26];
         create[16..24].copy_from_slice(&0u64.to_be_bytes());
         create[24..].copy_from_slice(&0_u16.to_be_bytes());
-        let mut seen = Engine::new(&[Container {
-            id: String::new(),
-            kind: ContainerKind::Map,
-        }]);
+        let mut seen = Engine::new(ContainerKind::Map);
         let first = author(
             &seen,
             0xaa,
@@ -341,7 +338,7 @@ fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
                     container: None,
                     key: published.clone(),
                     value: CanonicalValue::Container {
-                        container_id: format!("{}:0:0", merge::bytes::hex(&[0xaa; 16])),
+                        container_id: merge::OperationId::decode(&create).unwrap(),
                         kind: ContainerKind::Map,
                     },
                 },

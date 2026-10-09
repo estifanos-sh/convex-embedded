@@ -656,12 +656,14 @@ impl EmbeddedStore {
             doc.materialize(manifest.kind)?;
             let built = doc.with_materialized_engine(manifest.kind, |engine| {
                 let materialized = engine.materialized();
-                let chunks = materialized.text_chunks("").unwrap_or_default();
+                let chunks = materialized
+                    .text_chunks(merge::protocol::Address::Root)
+                    .unwrap_or_default();
                 crate::field::TextRoot::build(
                     &chunks,
                     |start, count| {
                         materialized
-                            .text_scalars("", start)
+                            .text_scalars(merge::protocol::Address::Root, start)
                             .into_iter()
                             .flatten()
                             .take(count)
@@ -793,7 +795,7 @@ pub fn export(
         let replica_id = txn.merge_fork_replica()?;
         let mut values = Vec::with_capacity(definition.merge_fields.len());
         for field in &definition.merge_fields {
-            let Some(doc) = txn.merge_forked_field(table, row_id, field, ops, &replica_id)? else {
+            let Some(doc) = txn.merge_forked_field(table, row_id, field, ops, replica_id)? else {
                 continue;
             };
             if doc.image().is_some() {

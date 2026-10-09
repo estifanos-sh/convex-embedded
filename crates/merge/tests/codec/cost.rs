@@ -39,11 +39,13 @@ fn operation(kind: u8, text: &str, at: usize) -> AuthoredOperation {
 
 /// `pairs` maps, each created and published under its own root key, `nesting` arrays deep.
 fn published(pairs: usize, nesting: usize) -> Vec<AuthoredOperation> {
-    let actor = "11".repeat(16);
     let mut authored = Vec::new();
     for pair in 0..pairs {
         let mut value = CanonicalValue::Container {
-            container_id: format!("{actor}:9:{}", authored.len()),
+            container_id: merge::OperationId::of(
+                merge::GroupId::of([0x11; 16], 9).expect("an actor"),
+                u16::try_from(authored.len()).expect("an ordinal"),
+            ),
             kind: ContainerKind::Map,
         };
         for _ in 0..nesting {
@@ -106,7 +108,7 @@ fn spent(drawn: &Drawn, shape: &Shape) -> Work {
         .operations
         .iter()
         .filter(|operation| {
-            matches!(operation, Operation::ContainerCreate { id, owner, .. } if owner.operation_id != *id)
+            matches!(operation, Operation::ContainerCreate { id, owner, .. } if owner != id)
         })
         .count();
     assert_eq!(

@@ -5,10 +5,12 @@ use crate::author_order::AuthorOrder;
 use crate::author_sequence::AuthorSequence;
 use crate::author_text::AuthorText;
 use crate::author_tree::AuthorTree;
-use crate::bytes::{decode_hex_array, hex};
+use crate::bytes::decode_hex_array;
 use crate::encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader};
 use crate::identity::{ActorId, EncodedScalarId};
-use crate::protocol::{canonical_integer, CanonicalValue, ContainerKind, TextMarkAffinity};
+use crate::protocol::{
+    canonical_integer, Address, CanonicalValue, ContainerKind, TextMarkAffinity,
+};
 use crate::token::{
     PositionAffinity, PositionAnchor, PositionContainer, PositionKind, PositionTokenValue,
 };
@@ -83,14 +85,15 @@ pub struct AuthoredGroup {
 /// included: an author may anchor after a scalar another writer has since removed. Answering per
 /// container lets an edit to one paragraph cost that paragraph, not the document.
 pub trait AuthorSource: Send + Sync {
-    fn container_kind(&self, container: &str) -> Option<ContainerKind>;
+    /// The kind of the container the operation `container` created.
+    fn container_kind(&self, container: OperationId) -> Option<ContainerKind>;
     /// Every scalar in order, each with whether it is still visible: a mark or retraction names
     /// a run of what a reader lists, and a deleted span between two of them is not a gap.
-    fn scalars(&self, container: &str) -> Option<AuthorText>;
+    fn scalars(&self, container: Address) -> Option<AuthorText>;
     /// Every placement in order, superseded ones included: a position is a stable gap, so an
     /// author may anchor after a placement its element has since left.
-    fn sequence(&self, container: &str) -> Option<AuthorSequence>;
-    fn tree(&self, container: &str) -> Option<AuthorTree>;
+    fn sequence(&self, container: Address) -> Option<AuthorSequence>;
+    fn tree(&self, container: Address) -> Option<AuthorTree>;
 }
 
 /// One container as the group's author holds it: its kind, and for an ordered kind every
@@ -112,7 +115,7 @@ impl Container {
         }
     }
 
-    fn loaded(kind: ContainerKind, source: &dyn AuthorSource, id: &str) -> Self {
+    fn loaded(kind: ContainerKind, source: &dyn AuthorSource, id: Address) -> Self {
         match kind {
             ContainerKind::Sequence => Self::Sequence(source.sequence(id).unwrap_or_default()),
             ContainerKind::Text => Self::Text(source.scalars(id).unwrap_or_default()),
@@ -236,15 +239,13 @@ impl Author {
     fn container(&mut self, container: Option<&ContainerId>) -> Option<&mut Container> {
         let key = scope(container);
         if !self.containers.contains_key(&key) {
-            let text = container.map_or_else(String::new, |container| {
-                operation_text(container.operation())
-            });
+            let address = Address::of(container.map(|container| *container.operation()));
             let kind = match container {
                 None => self.root_kind,
-                Some(_) => self.source.container_kind(&text)?,
+                Some(container) => self.source.container_kind(*container.operation())?,
             };
             self.containers
-                .insert(key, Container::loaded(kind, self.source.as_ref(), &text));
+                .insert(key, Container::loaded(kind, self.source.as_ref(), address));
         }
         self.containers.get_mut(&key)
     }
@@ -262,7 +263,7 @@ impl Author {
     fn push(&mut self, operation: AuthoredOperation) -> Result<OperationId, EncodeError> {
         let ordinal =
             u16::try_from(self.operations.len()).map_err(|_| EncodeError::TooManyOperations)?;
-        let id = OperationId::from_parts(self.group_id, ordinal);
+        let id = OperationId::of(self.group_id, ordinal);
         self.operations.push(operation);
         self.operation_ids.push(id);
         Ok(id)
@@ -284,7 +285,7 @@ impl Author {
             return Err(EncodeError::InvalidReference);
         }
         Ok(CanonicalValue::Container {
-            container_id: operation_text(container.operation()),
+            container_id: *container.operation(),
             kind: self.containers[&Some(operation_bytes(container))].kind(),
         })
     }
@@ -929,9 +930,7 @@ impl Author {
     ) -> Result<(), EncodeError> {
         match value {
             CanonicalValue::Container { container_id, kind } => {
-                let created = OperationId::decode(&parse_operation_text(container_id)?)
-                    .map(ContainerId::from_operation)
-                    .map_err(|_| EncodeError::InvalidReference)?;
+                let created = ContainerId::from_operation(*container_id);
                 if !self.publications.contains_key(&created)
                     || self.containers[&Some(operation_bytes(&created))].kind() != *kind
                 {
@@ -1049,87 +1048,27 @@ fn sorted_scalars(scalars: &[ScalarId]) -> Vec<[u8; 28]> {
     encoded
 }
 
-pub(crate) fn operation_text(operation: &OperationId) -> String {
-    let group = operation.group();
-    format!(
-        "{}:{}:{}",
-        hex(&group.actor()),
-        group.counter(),
-        operation.ordinal()
-    )
-}
-
 /// The raw operation identity a position or node names in text form, if well formed.
 #[must_use]
 pub fn raw_position(value: &str) -> Option<RawPosition> {
-    parse_operation_text(value).ok()
-}
-
-/// The raw scalar identity `operation/offset` names in text form, if well formed.
-#[must_use]
-pub(crate) fn raw_scalar(value: &str) -> Option<RawScalar> {
-    let (operation, offset) = value.split_once('/')?;
-    let offset = offset.parse::<u16>().ok()?;
-    let raw = raw_scalar_at(&parse_operation_text(operation).ok()?, usize::from(offset))?;
-    (scalar_text(&raw)? == value).then_some(raw)
-}
-
-/// The raw scalar `offset` scalars into the text `operation` inserted, if the offset fits.
-#[must_use]
-pub(crate) fn raw_scalar_at(operation: &RawPosition, offset: usize) -> Option<RawScalar> {
-    let offset = u16::try_from(offset).ok()?;
-    let mut raw = [0; 28];
-    raw[..26].copy_from_slice(operation);
-    raw[26..].copy_from_slice(&offset.to_be_bytes());
-    Some(raw)
-}
-
-/// The text form of a raw scalar, `operation/offset`.
-#[must_use]
-pub(crate) fn scalar_text(raw: &RawScalar) -> Option<String> {
-    let operation = OperationId::decode(&raw[..26]).ok()?;
-    let offset = u16::from_be_bytes([raw[26], raw[27]]);
-    Some(format!("{}/{offset}", operation_text(&operation)))
-}
-
-pub(crate) fn parse_operation_text(value: &str) -> Result<RawPosition, EncodeError> {
     let mut parts = value.split(':');
     let (Some(actor), Some(counter), Some(ordinal), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        return Err(EncodeError::InvalidReference);
+        return None;
     };
-    let actor = decode_hex_array::<16>(actor).map_err(|_| EncodeError::InvalidReference)?;
-    if actor.iter().all(|byte| *byte == 0) {
-        return Err(EncodeError::InvalidReference);
-    }
-    let counter = counter
-        .parse::<u64>()
-        .map_err(|_| EncodeError::InvalidReference)?;
-    let ordinal = ordinal
-        .parse::<u16>()
-        .map_err(|_| EncodeError::InvalidReference)?;
-    let mut raw = [0; 26];
-    raw[..16].copy_from_slice(&actor);
-    raw[16..24].copy_from_slice(&counter.to_be_bytes());
-    raw[24..].copy_from_slice(&ordinal.to_be_bytes());
-    if operation_text(&OperationId::decode(&raw).map_err(|_| EncodeError::InvalidReference)?)
-        != value
-    {
-        return Err(EncodeError::InvalidReference);
-    }
-    Ok(raw)
+    let group = GroupId::of(decode_hex_array::<16>(actor).ok()?, counter.parse().ok()?)?;
+    let operation = OperationId::of(group, ordinal.parse().ok()?);
+    (operation.to_string() == value).then(|| *operation.as_bytes())
 }
 
 /// The opaque `_id` a list item or tree node renders with, as a Convex document carries its own:
 /// its creating operation's twenty-six bytes, base64url without padding. Nothing in it names the
 /// actor that wrote it, and an application holds it only to write the item back.
 #[must_use]
-pub fn item_id(operation: &str) -> Option<String> {
+pub fn item_id(operation: &OperationId) -> String {
     use base64::Engine as _;
-    parse_operation_text(operation)
-        .ok()
-        .map(|raw| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(operation.as_bytes())
 }
 
 fn capture_anchor<K: crate::author_order::Located>(

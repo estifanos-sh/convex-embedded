@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use merge::{
     decode_group, encode_group,
-    protocol::{Container, ContainerKind, Group, MarkBoundaryAffinity, TextMarkAffinity},
+    protocol::{ContainerKind, Group, MarkBoundaryAffinity, TextMarkAffinity},
     token::PositionAffinity,
     Author, AuthorHistory, AuthorSource, AuthoredOperation, ContainerId, Engine, GroupHeader,
     ScalarId, TextInsertion,
@@ -29,10 +29,7 @@ impl Replica {
     /// `actor` bytes.
     pub(crate) fn new(actor: u8, root: ContainerKind) -> Self {
         Self {
-            engine: Engine::new(&[Container {
-                id: String::new(),
-                kind: root,
-            }]),
+            engine: Engine::new(root),
             history: Arc::new(AuthorHistory::from_groups([])),
             actor: [actor; 16],
             counter: 0,
@@ -115,16 +112,4 @@ pub(crate) fn insert(
 /// The same affinity at both ends of a mark.
 pub(crate) const fn affinity(end: MarkBoundaryAffinity) -> TextMarkAffinity {
     TextMarkAffinity { start: end, end }
-}
-
-/// The name a read spells a scalar by: its insertion's `actor:counter:ordinal`, then its offset.
-pub(crate) fn name(scalar: &ScalarId) -> String {
-    let bytes = scalar.operation_id.as_bytes();
-    format!(
-        "{}:{}:{}/{}",
-        merge::bytes::hex(&bytes[..16]),
-        u64::from_be_bytes(bytes[16..24].try_into().expect("a counter")),
-        u16::from_be_bytes([bytes[24], bytes[25]]),
-        scalar.scalar_offset
-    )
 }

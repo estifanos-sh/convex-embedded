@@ -9,6 +9,7 @@ pub use super::text::TextState;
 pub use super::tree::{CycleWork, TreeState};
 pub use super::{Closure, GroupRecord, OpRef};
 use super::{Engine, KindState};
+use crate::protocol::Address;
 
 impl Engine {
     /// The causal-context work this engine has spent resolving witnesses.
@@ -25,8 +26,8 @@ impl Engine {
 
     /// The rendered state of text container `id`.
     #[must_use]
-    pub fn text_state(&self, id: &str) -> Option<&TextState> {
-        match &self.slots.get(id)?.out {
+    pub fn text_state(&self, id: Address) -> Option<&TextState> {
+        match &self.slots.get(&id)?.out {
             KindState::Text(state) => Some(state),
             _ => None,
         }
@@ -58,7 +59,7 @@ impl Engine {
     pub fn ranks(&self, queries: &[RankQuery]) -> Value {
         let materialized = self.materialized();
         let answer = |query: &RankQuery| -> Option<Value> {
-            let container = query.container.as_str();
+            let container = address(&query.container)?;
             let (length, pages) = if query.text {
                 let length = self.text_state(container)?.length();
                 let pages = query
@@ -75,7 +76,7 @@ impl Engine {
                             "text": scalars.iter().map(|scalar| scalar.value).collect::<String>(),
                             "scalars": scalars
                                 .iter()
-                                .map(|scalar| scalar.scalar_id.as_str())
+                                .map(|scalar| scalar.scalar_id.to_string())
                                 .collect::<Vec<_>>(),
                         })
                     })
@@ -92,7 +93,7 @@ impl Engine {
                             .unwrap_or_default();
                         json!(page
                             .iter()
-                            .map(|entry| entry.element_id.as_str())
+                            .map(|entry| entry.element_id.operation().to_string())
                             .collect::<Vec<_>>())
                     })
                     .collect::<Vec<_>>();
@@ -145,7 +146,7 @@ impl Engine {
                 .into_iter()
                 .enumerate()
                 .filter(|(ordinal, _)| {
-                    !elided.contains(&record.operations[*ordinal].id().to_owned())
+                    !elided.contains(&record.operations[*ordinal].id().to_string())
                 })
                 .collect();
             kept.push((record.height as u64, id, actor, counter, operations));
@@ -211,4 +212,13 @@ impl Engine {
         crate::image::write_facts(&mut out, &rest);
         out
     }
+}
+
+/// The container a parity query names: `""` for the root, else its create's `actor:counter:ordinal`.
+fn address(name: &str) -> Option<Address> {
+    if name.is_empty() {
+        return Some(Address::Root);
+    }
+    let raw = crate::raw_position(name)?;
+    crate::OperationId::decode(&raw).ok().map(Address::Created)
 }

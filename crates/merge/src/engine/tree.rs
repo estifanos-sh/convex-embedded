@@ -14,6 +14,7 @@
 
 use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::Arc;
 #[cfg(feature = "testkit")]
 use std::sync::OnceLock;
@@ -24,6 +25,7 @@ use serde_json::{Map, Value};
 #[cfg(feature = "testkit")]
 use super::{Discard, TreeRead};
 use super::{MaterializedTreeEntry, OpRef, Operation, Priority};
+use crate::OperationId;
 
 #[path = "tree_cycle.rs"]
 mod cycle;
@@ -58,11 +60,11 @@ pub(super) struct TreeState {
 /// parent-ordered topology.
 #[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct Topology<'a> {
-    pub roots: Vec<&'a str>,
-    pub children: HashMap<&'a str, Vec<&'a str>>,
-    pub inserts: HashMap<&'a str, &'a OpRef>,
+    pub roots: Vec<OperationId>,
+    pub children: HashMap<OperationId, Vec<OperationId>>,
+    pub inserts: HashMap<OperationId, &'a OpRef>,
     #[cfg(feature = "testkit")]
-    pub placements: HashMap<&'a str, &'a OpRef>,
+    pub placements: HashMap<OperationId, &'a OpRef>,
 }
 
 impl TreeState {
@@ -82,12 +84,12 @@ impl TreeState {
     }
 
     /// Whether the insert `id` introduces a node that renders.
-    pub(super) fn is_materialized(&self, id: &str) -> bool {
-        self.membership.visible.contains(id)
+    pub(super) fn is_materialized(&self, id: OperationId) -> bool {
+        self.membership.visible.contains(&id)
     }
 
     /// The inserts whose rendering flipped since the last time activation asked.
-    pub(super) fn take_moved(&mut self) -> HashSet<Arc<str>> {
+    pub(super) fn take_moved(&mut self) -> HashSet<OperationId> {
         std::mem::take(&mut self.membership.moved)
     }
 
@@ -97,19 +99,19 @@ impl TreeState {
         let mut tree = super::ObservedTree::default();
         // Each pending node is placed, then its parent learns its index; children are pushed
         // reversed so they are placed in order.
-        let mut pending: Vec<(&str, Option<usize>)> = topology
+        let mut pending: Vec<(OperationId, Option<usize>)> = topology
             .roots
             .iter()
             .rev()
             .map(|node| (*node, None))
             .collect();
         while let Some((node, parent)) = pending.pop() {
-            let Operation::TreeInsert { value, .. } = topology.inserts[node].operation() else {
+            let Operation::TreeInsert { value, .. } = topology.inserts[&node].operation() else {
                 continue;
             };
             let index = tree.nodes.len();
             tree.nodes.push(super::ObservedNode {
-                id: node.to_owned(),
+                id: node,
                 value: value.clone(),
                 children: Vec::new(),
             });
@@ -117,7 +119,7 @@ impl TreeState {
                 Some(parent) => tree.nodes[parent].children.push(index),
                 None => tree.roots.push(index),
             }
-            if let Some(children) = topology.children.get(node) {
+            if let Some(children) = topology.children.get(&node) {
                 pending.extend(children.iter().rev().map(|child| (*child, Some(index))));
             }
         }
@@ -127,7 +129,7 @@ impl TreeState {
     #[cfg(feature = "testkit")]
     pub(super) fn observe(&self) -> Value {
         let topology = self.topology();
-        let mut built = HashMap::<&str, Value>::default();
+        let mut built = HashMap::<OperationId, Value>::default();
         let mut pending: Vec<_> = topology
             .roots
             .iter()
@@ -137,23 +139,23 @@ impl TreeState {
         while let Some((node, expanded)) = pending.pop() {
             if !expanded {
                 pending.push((node, true));
-                if let Some(children) = topology.children.get(node) {
+                if let Some(children) = topology.children.get(&node) {
                     pending.extend(children.iter().rev().map(|child| (*child, false)));
                 }
                 continue;
             }
-            let Operation::TreeInsert { value, .. } = topology.inserts[node].operation() else {
+            let Operation::TreeInsert { value, .. } = topology.inserts[&node].operation() else {
                 continue;
             };
             let children = topology
                 .children
-                .get(node)
+                .get(&node)
                 .into_iter()
                 .flatten()
                 .filter_map(|child| built.remove(child))
                 .collect::<Vec<_>>();
             let mut observed = Map::new();
-            observed.insert("id".to_owned(), Value::String(node.to_owned()));
+            observed.insert("id".to_owned(), Value::String(node.to_string()));
             observed.insert("value".to_owned(), value.observe());
             observed.insert("children".to_owned(), Value::Array(children));
             built.insert(node, Value::Object(observed));
@@ -173,33 +175,33 @@ impl TreeState {
     /// and a placement the cycle law refused, read off membership.
     #[cfg(feature = "testkit")]
     pub(super) fn discarded(&self) -> Vec<(&OpRef, Discard)> {
-        let mut inserts = HashSet::<&str>::default();
-        let mut removed = HashSet::<&str>::default();
+        let mut inserts = HashSet::<OperationId>::default();
+        let mut removed = HashSet::<OperationId>::default();
         for op in self.operations.values() {
             match op.operation() {
-                Operation::TreeInsert { node_id, .. } => {
-                    inserts.insert(node_id);
+                Operation::TreeInsert { id, .. } => {
+                    inserts.insert(*id);
                 }
                 Operation::TreeRetract { node_id, .. } => {
-                    removed.insert(node_id);
+                    removed.insert(*node_id);
                 }
                 _ => {}
             }
         }
-        let selected = |node: &str| -> Option<Option<Priority>> {
+        let selected = |node: OperationId| -> Option<Option<Priority>> {
             self.membership
                 .nodes
-                .get(node)
+                .get(&node)
                 .map(|index| self.membership.records[*index].selected.clone())
         };
         let mut discarded = Vec::new();
         for op in self.operations.values() {
             let (node, moves) = match op.operation() {
-                Operation::TreeMove { node_id, .. } => (node_id.as_str(), true),
-                Operation::TreeInsert { node_id, .. } => (node_id.as_str(), false),
+                Operation::TreeMove { node_id, .. } => (*node_id, true),
+                Operation::TreeInsert { id, .. } => (*id, false),
                 _ => continue,
             };
-            if !inserts.contains(node) || removed.contains(node) {
+            if !inserts.contains(&node) || removed.contains(&node) {
                 if moves {
                     discarded.push((op, Discard::StructuralIdentityNotLive));
                 }
@@ -235,39 +237,30 @@ impl TreeState {
         self.work
             .fetch_add(visits, std::sync::atomic::Ordering::Relaxed);
         let mut entries = Vec::with_capacity(topology.inserts.len());
-        let mut pending: Vec<(Option<&str>, &str)> = topology
+        let mut pending: Vec<(Option<OperationId>, OperationId)> = topology
             .roots
             .iter()
             .rev()
             .map(|node| (None, *node))
             .collect();
         while let Some((parent, node)) = pending.pop() {
-            if let Some(children) = topology.children.get(node) {
+            if let Some(children) = topology.children.get(&node) {
                 pending.extend(children.iter().rev().map(|child| (Some(node), *child)));
             }
-            let Operation::TreeInsert { value, .. } = topology.inserts[node].operation() else {
+            let Operation::TreeInsert { value, .. } = topology.inserts[&node].operation() else {
                 unreachable!("a node is introduced by its insert")
             };
             // A node whose every placement lost to cycle resolution stands at the top; the
             // insert that introduced it is the placement it is addressed by there.
             let placement = topology
                 .placements
-                .get(node)
+                .get(&node)
                 .copied()
-                .unwrap_or(topology.inserts[node]);
+                .unwrap_or(topology.inserts[&node]);
             entries.push(MaterializedTreeEntry {
-                node_id: node.to_owned(),
-                production_node_id: crate::NodeId::from_operation(
-                    topology.inserts[node].production_id(),
-                ),
-                parent_node_id: parent.map(str::to_owned),
-                production_parent_node_id: parent.map(|parent| {
-                    crate::NodeId::from_operation(topology.inserts[parent].production_id())
-                }),
-                position_id: placement.id().to_owned(),
-                production_position_id: crate::PositionId::from_operation(
-                    placement.production_id(),
-                ),
+                node_id: crate::NodeId::from_operation(node),
+                parent_node_id: parent.map(crate::NodeId::from_operation),
+                position_id: crate::PositionId::from_operation(placement.id()),
                 value: value.clone(),
             });
         }
@@ -281,34 +274,32 @@ impl TreeState {
 
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     fn topology_counted(&self, visits: &mut usize) -> Topology<'_> {
-        let mut inserts = HashMap::<&str, &OpRef>::default();
-        let mut removed = HashSet::<&str>::default();
+        let mut inserts = HashMap::<OperationId, &OpRef>::default();
+        let mut removed = HashSet::<OperationId>::default();
         for op in self.operations.values() {
             match op.operation() {
-                Operation::TreeInsert { node_id, .. } => {
-                    inserts.insert(node_id, op);
+                Operation::TreeInsert { id, .. } => {
+                    inserts.insert(*id, op);
                 }
                 Operation::TreeRetract { node_id, .. } => {
-                    removed.insert(node_id);
+                    removed.insert(*node_id);
                 }
                 _ => {}
             }
         }
-        let nodes: HashSet<&str> = inserts.keys().copied().collect();
+        let nodes: HashSet<OperationId> = inserts.keys().copied().collect();
 
         // A placement for a node no insert introduced is not a candidate and anchors nothing: a
         // tree gap is identified by its parent as well as its anchor, so an unknown parent takes
         // its placements out of every rendered gap with it.
-        let mut candidates = HashMap::<&str, Vec<&OpRef>>::default();
-        let mut by_gap = HashMap::<(Option<&str>, Option<&str>), Vec<&OpRef>>::default();
+        let mut candidates = HashMap::<OperationId, Vec<&OpRef>>::default();
+        let mut by_gap =
+            HashMap::<(Option<OperationId>, Option<OperationId>), Vec<&OpRef>>::default();
         for op in self.operations.values() {
-            let node_id = match op.operation() {
-                Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
-                    node_id.as_str()
-                }
-                _ => continue,
+            let Some(node_id) = node_of(op) else {
+                continue;
             };
-            if !nodes.contains(node_id) {
+            if !nodes.contains(&node_id) {
                 continue;
             }
             *visits += 1;
@@ -326,36 +317,36 @@ impl TreeState {
         }
 
         let indexes = resolve_cycles(&nodes, &candidates, &self.operations, visits);
-        let selected = |node: &str| -> Option<&OpRef> {
+        let selected = |node: OperationId| -> Option<&OpRef> {
             candidates
-                .get(node)
-                .and_then(|items| items.get(*indexes.get(node).unwrap_or(&0)))
+                .get(&node)
+                .and_then(|items| items.get(*indexes.get(&node).unwrap_or(&0)))
                 .copied()
         };
-        let mut hidden_nodes = HashMap::<&str, bool>::default();
+        let mut hidden_nodes = HashMap::<OperationId, bool>::default();
         for node in &nodes {
             let mut path = Vec::new();
             let mut cursor = Some(*node);
             let hidden = loop {
                 let Some(current) = cursor else { break false };
-                if let Some(&hidden) = hidden_nodes.get(current) {
+                if let Some(&hidden) = hidden_nodes.get(&current) {
                     break hidden;
                 }
                 *visits += 1;
                 path.push(current);
-                if removed.contains(current) {
+                if removed.contains(&current) {
                     break true;
                 }
                 cursor = selected(current).and_then(parent_of);
             };
             hidden_nodes.extend(path.into_iter().map(|current| (current, hidden)));
         }
-        let hidden = |node: &str| hidden_nodes.get(node).copied().unwrap_or(false);
+        let hidden = |node: OperationId| hidden_nodes.get(&node).copied().unwrap_or(false);
 
         let mut children = HashMap::default();
         for parent in &nodes {
             let mut ordered = Vec::new();
-            order(Some(parent), &by_gap, &selected, &hidden, &mut ordered);
+            order(Some(*parent), &by_gap, &selected, &hidden, &mut ordered);
             children.insert(*parent, ordered);
         }
         let mut roots = Vec::new();
@@ -363,12 +354,13 @@ impl TreeState {
 
         // A node whose every candidate was exhausted by cycle resolution still exists. It renders
         // at the top rather than vanishing, in a stable order so two replicas agree.
-        let mut fallback: Vec<&str> = nodes
+        let mut fallback: Vec<OperationId> = nodes
             .iter()
             .copied()
-            .filter(|node| selected(node).is_none() && !hidden(node))
+            .filter(|node| selected(*node).is_none() && !hidden(*node))
             .collect();
-        fallback.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+        // The order both engines agree on is their names' text order.
+        fallback.sort_by_cached_key(ToString::to_string);
         roots.extend(fallback);
 
         Topology {
@@ -378,84 +370,80 @@ impl TreeState {
             #[cfg(feature = "testkit")]
             placements: nodes
                 .iter()
-                .filter_map(|node| selected(node).map(|placement| (*node, placement)))
+                .filter_map(|node| selected(*node).map(|placement| (*node, placement)))
                 .collect(),
         }
     }
 }
 
-fn parent_of(op: &OpRef) -> Option<&str> {
+fn parent_of(op: &OpRef) -> Option<OperationId> {
     match op.operation() {
         Operation::TreeInsert { parent_node_id, .. }
-        | Operation::TreeMove { parent_node_id, .. } => parent_node_id.as_deref(),
+        | Operation::TreeMove { parent_node_id, .. } => *parent_node_id,
         _ => None,
     }
 }
 
-fn after_of(op: &OpRef) -> Option<&str> {
+fn after_of(op: &OpRef) -> Option<OperationId> {
     match op.operation() {
         Operation::TreeInsert {
             after_position_id, ..
         }
         | Operation::TreeMove {
             after_position_id, ..
-        } => after_position_id.as_deref(),
+        } => *after_position_id,
         _ => None,
     }
 }
 
-fn node_of(op: &OpRef) -> &str {
+/// The node a tree placement places: an insert's own, a move's named one.
+fn node_of(op: &OpRef) -> Option<OperationId> {
     match op.operation() {
-        Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
-            node_id.as_str()
-        }
-        _ => unreachable!("only tree placements are indexed by gap"),
+        Operation::TreeInsert { .. } | Operation::TreeMove { .. } => op.operation().element(),
+        _ => None,
     }
 }
 
 /// A candidate closes a cycle precisely when its node and parent are already connected by
 /// higher-priority placements. Rejecting that candidate demotes the same edge the cycle walk
 /// would demote, while every accepted edge remains selected.
-fn resolve_cycles<'a>(
-    nodes: &HashSet<&'a str>,
-    candidates: &HashMap<&'a str, Vec<&'a OpRef>>,
-    operations: &'a imbl::OrdMap<Priority, OpRef>,
+fn resolve_cycles(
+    nodes: &HashSet<OperationId>,
+    candidates: &HashMap<OperationId, Vec<&OpRef>>,
+    operations: &imbl::OrdMap<Priority, OpRef>,
     visits: &mut usize,
-) -> HashMap<&'a str, usize> {
-    let ids: HashMap<&str, usize> = nodes
+) -> HashMap<OperationId, usize> {
+    let ids: HashMap<OperationId, usize> = nodes
         .iter()
         .enumerate()
         .map(|(index, node)| (*node, index))
         .collect();
     let mut forest = CycleForest::new(nodes.len());
     let mut indexes = HashMap::default();
-    let mut rejected = HashMap::<&str, usize>::default();
+    let mut rejected = HashMap::<OperationId, usize>::default();
     for op in operations.values().rev() {
-        let node = match op.operation() {
-            Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
-                node_id.as_str()
-            }
-            _ => continue,
-        };
-        let Some(&node_index) = ids.get(node) else {
+        let Some(node) = node_of(op) else {
             continue;
         };
-        if indexes.contains_key(node) {
+        let Some(&node_index) = ids.get(&node) else {
+            continue;
+        };
+        if indexes.contains_key(&node) {
             continue;
         }
         *visits += 1;
         if parent_of(op)
-            .and_then(|parent| ids.get(parent).copied())
+            .and_then(|parent| ids.get(&parent).copied())
             .is_some_and(|parent| !forest.connect(node_index, parent, visits))
         {
             *rejected.entry(node).or_default() += 1;
             continue;
         }
-        indexes.insert(node, *rejected.get(node).unwrap_or(&0));
+        indexes.insert(node, *rejected.get(&node).unwrap_or(&0));
     }
     for node in nodes {
         if !indexes.contains_key(node) {
-            indexes.insert(*node, candidates[*node].len());
+            indexes.insert(*node, candidates[node].len());
         }
     }
     indexes
@@ -466,24 +454,24 @@ fn resolve_cycles<'a>(
 /// Concurrent moves can anchor two placements at each other inside one parent, so the walk carries
 /// the path it is on and refuses to re-enter it.
 fn order<'a>(
-    parent: Option<&'a str>,
-    by_gap: &HashMap<(Option<&'a str>, Option<&'a str>), Vec<&'a OpRef>>,
-    selected: &impl Fn(&str) -> Option<&'a OpRef>,
-    hidden: &impl Fn(&str) -> bool,
-    output: &mut Vec<&'a str>,
+    parent: Option<OperationId>,
+    by_gap: &HashMap<(Option<OperationId>, Option<OperationId>), Vec<&'a OpRef>>,
+    selected: &impl Fn(OperationId) -> Option<&'a OpRef>,
+    hidden: &impl Fn(OperationId) -> bool,
+    output: &mut Vec<OperationId>,
 ) {
-    enum Step<'a> {
+    enum Step {
         /// The child at this index of this gap, and everything after it.
-        Children(Option<&'a str>, usize),
+        Children(Option<OperationId>, usize),
         /// This placement's chain is finished, so it stops being on the path.
-        Leave(&'a str),
+        Leave(OperationId),
     }
-    let mut visiting = HashSet::<&str>::default();
+    let mut visiting = HashSet::<OperationId>::default();
     let mut pending = vec![Step::Children(None, 0)];
     while let Some(step) = pending.pop() {
         match step {
             Step::Leave(id) => {
-                visiting.remove(id);
+                visiting.remove(&id);
             }
             Step::Children(anchor, index) => {
                 let Some(placement) = by_gap
@@ -498,7 +486,9 @@ fn order<'a>(
                 if !visiting.insert(id) {
                     continue;
                 }
-                let node = node_of(placement);
+                let Some(node) = node_of(placement) else {
+                    continue;
+                };
                 if selected(node).is_some_and(|winner| winner.id() == id) && !hidden(node) {
                     output.push(node);
                 }

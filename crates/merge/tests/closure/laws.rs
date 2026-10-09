@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use hegel::{generators as gs, tuples, Hegel, TestCase};
 use merge::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
-use merge::protocol::{CanonicalValue, Container, ContainerKind, Group};
+use merge::protocol::{CanonicalValue, ContainerKind, Group};
 use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader};
 
 const ACTORS: [[u8; 16]; 3] = [[0xa1; 16], [0xb2; 16], [0xc3; 16]];
@@ -78,10 +78,7 @@ fn groups(tc: &TestCase) -> Vec<Group> {
 }
 
 fn engine() -> Engine {
-    Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Map,
-    }])
+    Engine::new(ContainerKind::Map)
 }
 
 /// Delivers `order`, restarting after `restart` deliveries: what was placed replays as held

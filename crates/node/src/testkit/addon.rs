@@ -117,7 +117,7 @@ pub fn testkit_semantic_attempt(
 /// itself, since a refusal claims no identity; any other answers as its group ends up.
 #[napi(js_name = "testkitMergeApply")]
 pub fn testkit_merge_apply(kind: String, frames: Vec<String>) -> napi::Result<String> {
-    use merge::protocol::{Container, ContainerKind};
+    use merge::protocol::ContainerKind;
     let kind = match kind.as_str() {
         "text" => ContainerKind::Text,
         "count" => ContainerKind::Count,
@@ -125,10 +125,7 @@ pub fn testkit_merge_apply(kind: String, frames: Vec<String>) -> napi::Result<St
         "doc" => ContainerKind::Map,
         _ => return Err(napi::Error::from_reason("unknown field kind")),
     };
-    let mut engine = merge::Engine::new(&[Container {
-        id: String::new(),
-        kind,
-    }]);
+    let mut engine = merge::Engine::new(kind);
     let mut judged = Vec::with_capacity(frames.len());
     for frame in &frames {
         let bytes = merge::bytes::decode_hex(frame)
@@ -180,7 +177,7 @@ pub fn testkit_merge_install(
     learned: String,
     frames: Vec<String>,
 ) -> napi::Result<String> {
-    use merge::protocol::{Container, ContainerKind};
+    use merge::protocol::ContainerKind;
     let fail = |reason: &str| napi::Error::from_reason(reason.to_owned());
     let kind = match kind.as_str() {
         "text" => ContainerKind::Text,
@@ -205,14 +202,8 @@ pub fn testkit_merge_install(
         "contexts": carried.contexts.len(),
         "nodes": carried.nodes.len(),
     });
-    let mut engine = merge::Engine::install(
-        &[Container {
-            id: String::new(),
-            kind,
-        }],
-        &image,
-    )
-    .map_err(|refusal| napi::Error::from_reason(refusal.to_string()))?;
+    let mut engine = merge::Engine::install(kind, &image)
+        .map_err(|refusal| napi::Error::from_reason(refusal.to_string()))?;
     let learned = learned_hex(&learned)?;
     let learned = merge::image::Learned::decode(&learned)
         .map_err(|error| napi::Error::from_reason(error.refusal().to_string()))?;
@@ -263,7 +254,7 @@ pub fn testkit_merge_ranks(
     frames: Vec<String>,
     queries: String,
 ) -> napi::Result<String> {
-    use merge::protocol::{Container, ContainerKind};
+    use merge::protocol::ContainerKind;
     let kind = match kind.as_str() {
         "text" => ContainerKind::Text,
         "count" => ContainerKind::Count,
@@ -273,10 +264,7 @@ pub fn testkit_merge_ranks(
     };
     let queries: Vec<merge::testkit::RankQuery> = serde_json::from_str(&queries)
         .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-    let mut engine = merge::Engine::new(&[Container {
-        id: String::new(),
-        kind,
-    }]);
+    let mut engine = merge::Engine::new(kind);
     for frame in &frames {
         let bytes = merge::bytes::decode_hex(frame)
             .map_err(|_| napi::Error::from_reason("frames must be hex"))?;

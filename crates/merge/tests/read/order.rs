@@ -1,3 +1,4 @@
+use merge::protocol::Address;
 use std::hint::black_box;
 
 use merge::AuthoredOperation;
@@ -36,8 +37,7 @@ fn every_page_of_one_shows_the_entry_the_whole_order_holds_there() {
     for _ in 0..40 {
         sequence.edit();
     }
-    let element = sequence.placements[10].clone();
-    let raw = merge::raw_position(&element).unwrap();
+    let raw = *sequence.placements[10].as_bytes();
     sequence.push(&[
         AuthoredOperation::SequenceMove {
             container: None,
@@ -46,14 +46,16 @@ fn every_page_of_one_shows_the_entry_the_whole_order_holds_there() {
         },
         AuthoredOperation::SequenceRetract {
             container: None,
-            element: merge::raw_position(&sequence.placements[20]).unwrap(),
+            element: *sequence.placements[20].as_bytes(),
         },
     ]);
     let materialized = sequence.engine.materialized();
-    let (length, whole) = materialized.sequence_page("", 0, usize::MAX).unwrap();
+    let (length, whole) = materialized
+        .sequence_page(Address::Root, 0, usize::MAX)
+        .unwrap();
     assert_eq!(length, whole.len());
     for (index, entry) in whole.iter().enumerate() {
-        let (_, page) = materialized.sequence_page("", index, 1).unwrap();
+        let (_, page) = materialized.sequence_page(Address::Root, index, 1).unwrap();
         assert_eq!(page.as_slice(), std::slice::from_ref(entry));
     }
 }
@@ -82,7 +84,7 @@ fn adversarial_shapes_read_their_output_after_an_edit() {
 fn work(sequence: &Sequence) -> usize {
     sequence
         .engine
-        .work("")
+        .work(Address::Root)
         .expect("a sequence counts its work")
         .visits
 }
@@ -94,14 +96,16 @@ fn pages(sequence: &Sequence) -> (usize, usize) {
     const PAGE: usize = 32;
     const PAGES: usize = 8;
     let materialized = sequence.engine.materialized();
-    let (length, _) = materialized.sequence_page("", 0, 0).unwrap();
+    let (length, _) = materialized.sequence_page(Address::Root, 0, 0).unwrap();
     let _ = work(sequence);
     let bytes = allocated(|| {
-        let (_, prefix) = materialized.sequence_page("", 0, PAGE).unwrap();
+        let (_, prefix) = materialized.sequence_page(Address::Root, 0, PAGE).unwrap();
         assert_eq!(prefix.len(), PAGE.min(length));
         let mut offset = length / 2;
         for _ in 0..PAGES {
-            let (_, page) = materialized.sequence_page("", offset, PAGE).unwrap();
+            let (_, page) = materialized
+                .sequence_page(Address::Root, offset, PAGE)
+                .unwrap();
             offset += page.len();
             black_box(page);
         }
@@ -157,7 +161,7 @@ fn alternating_visibility_pages_cost_twice_their_output() {
         let (length, _) = sequence
             .engine
             .materialized()
-            .sequence_page("", 0, 0)
+            .sequence_page(Address::Root, 0, 0)
             .unwrap();
         assert_eq!(length, size / 2);
         pages(&sequence)
@@ -182,14 +186,16 @@ fn pages_skip_zero_weight_subtrees() {
         let mut sequence = Sequence::appended(size);
         sequence.retract(EDGE..size - EDGE);
         let materialized = sequence.engine.materialized();
-        let (length, _) = materialized.sequence_page("", 0, 0).unwrap();
+        let (length, _) = materialized.sequence_page(Address::Root, 0, 0).unwrap();
         assert_eq!(length, 2 * EDGE);
         let _ = work(&sequence);
         let bytes = allocated(|| {
-            let (_, across) = materialized.sequence_page("", EDGE / 2, EDGE).unwrap();
+            let (_, across) = materialized
+                .sequence_page(Address::Root, EDGE / 2, EDGE)
+                .unwrap();
             assert_eq!(across.len(), EDGE);
             assert_eq!(
-                across[EDGE / 2].position_id,
+                *across[EDGE / 2].position_id.operation(),
                 sequence.placements[size - EDGE]
             );
         });

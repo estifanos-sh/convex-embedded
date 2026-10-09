@@ -87,19 +87,17 @@ const ORIGIN_FLAGS_NONE: i64 = 0;
 type MergeManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::MergeFieldManifest>>;
 
 struct MergeWriterReservation {
-    actor_id: String,
+    actor: [u8; 16],
     counter: u64,
 }
 
 impl MergeWriterReservation {
     /// The id of the group this reservation authors: its actor, then its counter.
-    fn group(&self) -> Result<Vec<u8>, StorageError> {
-        let actor = crate::field::actor_id_bytes(&self.actor_id).ok_or_else(|| {
-            StorageError::Unsatisfiable("merge writer reservation actor is invalid".to_owned())
-        })?;
-        let mut group = actor.to_vec();
-        group.extend_from_slice(&self.counter.to_be_bytes());
-        Ok(group)
+    fn group(&self) -> [u8; 24] {
+        let mut group = [0; 24];
+        group[..16].copy_from_slice(&self.actor);
+        group[16..].copy_from_slice(&self.counter.to_be_bytes());
+        group
     }
 }
 

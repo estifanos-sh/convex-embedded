@@ -73,14 +73,12 @@ impl PageStore for HashMap<PageDigest, Vec<u8>> {
 struct Mark {
     key: String,
     operation: String,
-    production: Option<String>,
     value: CanonicalValue,
 }
 
 /// Scalars one insertion wrote at consecutive offsets under the same marks, stored once.
 pub(super) struct Run {
     insert: String,
-    production: Option<String>,
     first: u16,
     text: String,
     marks: Vec<Mark>,
@@ -411,13 +409,6 @@ impl Out {
         self.count(value.len());
         self.0.extend_from_slice(value);
     }
-
-    fn maybe(&mut self, value: Option<&str>) {
-        self.0.push(u8::from(value.is_some()));
-        if let Some(value) = value {
-            self.text(value);
-        }
-    }
 }
 
 /// What a page is read from; `None` is a page that does not decode.
@@ -440,14 +431,6 @@ impl In<'_> {
     fn text(&mut self) -> Option<String> {
         String::from_utf8(self.bytes()?.to_vec()).ok()
     }
-
-    /// Reads an optional text into `into`; `None` when the page does not decode.
-    fn maybe(&mut self, into: &mut Option<String>) -> Option<()> {
-        let (flag, rest) = self.0.split_first()?;
-        self.0 = rest;
-        *into = if *flag == 0 { None } else { Some(self.text()?) };
-        Some(())
-    }
 }
 
 /// One item of a page.
@@ -459,22 +442,18 @@ pub(super) trait Paged: Sized {
 impl Paged for Run {
     fn put(&self, out: &mut Out) {
         out.text(&self.insert);
-        out.maybe(self.production.as_deref());
         out.count(usize::from(self.first));
         out.text(&self.text);
         out.count(self.marks.len());
         for mark in &self.marks {
             out.text(&mark.key);
             out.text(&mark.operation);
-            out.maybe(mark.production.as_deref());
             out.bytes(&super::canonical::Canonical::encode(&mark.value));
         }
     }
 
     fn get(input: &mut In<'_>) -> Option<Self> {
         let insert = input.text()?;
-        let mut production = None;
-        input.maybe(&mut production)?;
         let first = u16::try_from(input.count()?).ok()?;
         let text = input.text()?;
         let count = input.count()?;
@@ -482,18 +461,14 @@ impl Paged for Run {
         for _ in 0..count {
             let key = input.text()?;
             let operation = input.text()?;
-            let mut production = None;
-            input.maybe(&mut production)?;
             marks.push(Mark {
                 key,
                 operation,
-                production,
                 value: super::canonical::Canonical::decode(input.bytes()?).ok()?,
             });
         }
         Some(Self {
             insert,
-            production,
             first,
             text,
             marks,
@@ -1199,16 +1174,16 @@ impl TextRoot {
                 let count = leaf.len();
                 leaves.push(Leaf {
                     count,
-                    digest: pages.put(encode(&runs(&std::mem::take(leaf))?)),
+                    digest: pages.put(encode(&runs(&std::mem::take(leaf)))),
                 });
             }
             Ok(())
         };
         for scalar in scalars {
             if first.is_empty() {
-                first.clone_from(&scalar.scalar_id);
+                first = scalar.scalar_id.to_string();
             }
-            let ends = leaf_boundary(&scalar.scalar_id);
+            let ends = leaf_boundary(&scalar.scalar_id.to_string());
             leaf.push(scalar);
             if ends || leaf.len() == LEAF_MOST {
                 flush(&mut leaf, &mut leaves, pages)?;
@@ -1271,35 +1246,28 @@ fn fetch<T: Paged>(store: &dyn PageStore, named: &str) -> Result<Vec<T>, Storage
 fn mark(mark: &MaterializedTextMark) -> Mark {
     Mark {
         key: mark.key.clone(),
-        operation: mark.operation_id.clone(),
-        production: Some(merge::bytes::hex(mark.production_operation_id.as_bytes())),
+        operation: merge::bytes::hex(mark.operation_id.as_bytes()),
         value: mark.value.clone(),
     }
 }
 
 /// A leaf's scalars as the runs they form: an insertion's consecutive offsets, under the same
 /// marks, share one run.
-pub(super) fn runs(scalars: &[MaterializedTextScalar]) -> Result<Vec<Run>, StorageError> {
+pub(super) fn runs(scalars: &[MaterializedTextScalar]) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     let mut last: Option<&MaterializedTextScalar> = None;
     for scalar in scalars {
-        let id = scalar.production_scalar_id;
+        let id = scalar.scalar_id;
         let continues = last.is_some_and(|previous| {
             previous.marks == scalar.marks
-                && previous.production_scalar_id.operation_id == id.operation_id
-                && previous.production_scalar_id.scalar_offset.checked_add(1)
-                    == Some(id.scalar_offset)
+                && previous.scalar_id.operation_id == id.operation_id
+                && previous.scalar_id.scalar_offset.checked_add(1) == Some(id.scalar_offset)
         });
         match runs.last_mut() {
             Some(run) if continues => run.text.push(scalar.value),
             _ => {
-                let (insert, _) = scalar
-                    .scalar_id
-                    .rsplit_once('/')
-                    .ok_or_else(|| corrupt("a scalar identity has no offset"))?;
                 runs.push(Run {
-                    insert: insert.to_owned(),
-                    production: Some(merge::bytes::hex(id.operation_id.as_bytes())),
+                    insert: merge::bytes::hex(id.operation_id.as_bytes()),
                     first: id.scalar_offset,
                     text: scalar.value.to_string(),
                     marks: scalar.marks.iter().map(mark).collect(),
@@ -1308,5 +1276,5 @@ pub(super) fn runs(scalars: &[MaterializedTextScalar]) -> Result<Vec<Run>, Stora
         }
         last = Some(scalar);
     }
-    Ok(runs)
+    runs
 }

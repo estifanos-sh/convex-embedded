@@ -5,12 +5,13 @@
 //! Sequences built in the shapes the order's cost gates read: appended chains, one crowded gap,
 //! a fork of concurrent writers, and retracted runs.
 
+use merge::protocol::Address;
 use std::hint::black_box;
 
 use merge::{
     decode_group, encode_group,
-    protocol::{CanonicalValue, Container, ContainerKind},
-    AuthoredOperation, Engine, GroupHeader,
+    protocol::{CanonicalValue, ContainerKind},
+    AuthoredOperation, Engine, GroupHeader, OperationId,
 };
 
 pub(crate) const BATCH: usize = 200;
@@ -18,16 +19,13 @@ pub(crate) const BATCH: usize = 200;
 pub(crate) struct Sequence {
     pub(crate) engine: Engine,
     counter: u64,
-    pub(crate) placements: Vec<String>,
+    pub(crate) placements: Vec<OperationId>,
 }
 
 impl Sequence {
     pub(crate) fn new() -> Self {
         Self {
-            engine: Engine::new(&[Container {
-                id: String::new(),
-                kind: ContainerKind::Sequence,
-            }]),
+            engine: Engine::new(ContainerKind::Sequence),
             counter: 0,
             placements: Vec::new(),
         }
@@ -58,7 +56,10 @@ impl Sequence {
                 operation,
                 AuthoredOperation::SequenceInsert { .. } | AuthoredOperation::SequenceMove { .. }
             ) {
-                self.placements.push(format!("{}:{ordinal}", group.id));
+                self.placements.push(OperationId::of(
+                    group.id,
+                    u16::try_from(ordinal).expect("an ordinal"),
+                ));
             }
         }
         group.id.to_string()
@@ -99,7 +100,7 @@ impl Sequence {
                 .iter()
                 .map(|&at| AuthoredOperation::SequenceRetract {
                     container: None,
-                    element: merge::raw_position(&self.placements[at]).unwrap(),
+                    element: *self.placements[at].as_bytes(),
                 })
                 .collect::<Vec<_>>();
             self.push(&operations);
@@ -108,7 +109,7 @@ impl Sequence {
 
     /// One element inserted in the middle of the sequence.
     pub(crate) fn edit(&mut self) {
-        let anchor = merge::raw_position(&self.placements[self.placements.len() / 2]).unwrap();
+        let anchor = *self.placements[self.placements.len() / 2].as_bytes();
         self.push(&[AuthoredOperation::SequenceInsert {
             container: None,
             after: Some(anchor),
@@ -122,10 +123,16 @@ impl Sequence {
     /// captured index resolves.
     pub(crate) fn read(&self, size: usize) {
         let materialized = self.engine.materialized();
-        let (length, page) = materialized.sequence_page("", size / 2, 1).unwrap();
+        let (length, page) = materialized
+            .sequence_page(Address::Root, size / 2, 1)
+            .unwrap();
         assert_eq!(page.len(), 1);
         black_box((length, page));
-        black_box(materialized.sequence_page("", size / 4, 1).unwrap());
+        black_box(
+            materialized
+                .sequence_page(Address::Root, size / 4, 1)
+                .unwrap(),
+        );
     }
 }
 
@@ -163,7 +170,7 @@ pub(crate) fn fork(size: usize) -> Sequence {
         after: None,
         value: value("seed".to_owned()),
     }]);
-    let anchor = merge::raw_position(&sequence.placements[0]).unwrap();
+    let anchor = *sequence.placements[0].as_bytes();
     let batches = (0..size).collect::<Vec<_>>();
     for (round, groups) in batches.chunks(FORK * WRITERS).enumerate() {
         let context_root = sequence.engine.context_root();

@@ -16,7 +16,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use merge::engine::{Observed, ObservedText, ObservedTree};
 use merge::hash::{HashMap, HashSet};
-use merge::protocol::CanonicalValue;
+use merge::protocol::{Address, CanonicalValue};
 use merge::Engine;
 use rustc_hash::FxHashSet;
 use serde_json::Value as JsonValue;
@@ -76,10 +76,9 @@ impl InertReason {
 }
 
 /// One container reference a projection rendered as `null`, and why.
-#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct InertReference {
-    pub(crate) container_id: String,
+    pub(crate) container_id: Address,
     pub(crate) reason: InertReason,
 }
 
@@ -96,7 +95,7 @@ pub(crate) struct Projection {
 
 /// One container resolved into the value an application reads.
 #[cfg(feature = "testkit")]
-pub(crate) fn project(engine: &Engine, id: &str) -> Result<Projection, StorageError> {
+pub(crate) fn project(engine: &Engine, id: Address) -> Result<Projection, StorageError> {
     project_shaped(engine, id, None)
 }
 
@@ -104,7 +103,7 @@ pub(crate) fn project(engine: &Engine, id: &str) -> Result<Projection, StorageEr
 /// `{ text, marks }`, every other one as its string.
 pub(crate) fn project_shaped(
     engine: &Engine,
-    id: &str,
+    id: Address,
     shape: Option<&JsonValue>,
 ) -> Result<Projection, StorageError> {
     let mut projector = Projector {
@@ -126,9 +125,9 @@ pub(crate) fn project_shaped(
 }
 
 /// The container `value` names, when it is a reference.
-fn referenced(value: &CanonicalValue) -> Option<&str> {
+fn referenced(value: &CanonicalValue) -> Option<Address> {
     match value {
-        CanonicalValue::Container { container_id, .. } => Some(container_id),
+        CanonicalValue::Container { container_id, .. } => Some(Address::Created(*container_id)),
         _ => None,
     }
 }
@@ -137,32 +136,32 @@ fn referenced(value: &CanonicalValue) -> Option<&str> {
 struct Projector<'a> {
     engine: &'a Engine,
     /// Each container the walk has read, so the shape's walk and the render read it once.
-    observed: HashMap<String, Option<Arc<Observed>>>,
-    path: Vec<String>,
+    observed: HashMap<Address, Option<Arc<Observed>>>,
+    path: Vec<Address>,
     inert: Vec<InertReference>,
     /// What `inert` holds, so recording a reference again costs one lookup, not a scan.
     seen: FxHashSet<InertReference>,
     /// The text containers the field's shape declares rich.
-    rich: HashSet<String>,
+    rich: HashSet<Address>,
 }
 
 impl Projector<'_> {
-    fn observed(&mut self, id: &str) -> Option<Arc<Observed>> {
-        if let Some(observed) = self.observed.get(id) {
+    fn observed(&mut self, id: Address) -> Option<Arc<Observed>> {
+        if let Some(observed) = self.observed.get(&id) {
             return observed.clone();
         }
         let observed = self.engine.observed(id).map(Arc::new);
-        self.observed.insert(id.to_owned(), observed.clone());
+        self.observed.insert(id, observed.clone());
         observed
     }
 
     /// Every text container the shape declares rich, found by walking from `root` beside the
     /// shape: a map's keys, a list's elements and a tree's nodes each carry their own.
-    fn rich_texts(&mut self, root: &str, shape: &JsonValue) -> HashSet<String> {
+    fn rich_texts(&mut self, root: Address, shape: &JsonValue) -> HashSet<Address> {
         let mut rich = HashSet::default();
-        let mut pending = vec![(root.to_owned(), shape)];
+        let mut pending = vec![(root, shape)];
         while let Some((id, shape)) = pending.pop() {
-            let Some(observed) = self.observed(&id) else {
+            let Some(observed) = self.observed(id) else {
                 continue;
             };
             match &*observed {
@@ -177,7 +176,7 @@ impl Projector<'_> {
                     for (key, value) in entries {
                         let child = shape.get("keys").and_then(|keys| keys.get(key));
                         if let (Some(child), Some(target)) = (child, referenced(value)) {
-                            pending.push((target.to_owned(), child));
+                            pending.push((target, child));
                         }
                     }
                 }
@@ -187,7 +186,7 @@ impl Projector<'_> {
                     };
                     for (_, value) in elements {
                         if let Some(target) = referenced(value) {
-                            pending.push((target.to_owned(), item));
+                            pending.push((target, item));
                         }
                     }
                 }
@@ -197,7 +196,7 @@ impl Projector<'_> {
                     };
                     for node in &tree.nodes {
                         if let Some(target) = referenced(&node.value) {
-                            pending.push((target.to_owned(), item));
+                            pending.push((target, item));
                         }
                     }
                 }
@@ -208,9 +207,9 @@ impl Projector<'_> {
     }
 
     /// `id` renders as `null` for `reason`, recorded once.
-    fn inert(&mut self, id: &str, reason: InertReason) -> Value {
+    fn inert(&mut self, id: Address, reason: InertReason) -> Value {
         let inert = InertReference {
-            container_id: id.to_owned(),
+            container_id: id,
             reason,
         };
         if !self.seen.contains(&inert) {
@@ -221,11 +220,11 @@ impl Projector<'_> {
     }
 
     /// `id` rendered at `depth`, the nesting level its own array or object would take.
-    fn container(&mut self, id: &str, depth: usize) -> Result<Value, StorageError> {
+    fn container(&mut self, id: Address, depth: usize) -> Result<Value, StorageError> {
         let Some(observed) = self.observed(id) else {
             return Ok(self.inert(id, InertReason::UnknownReference));
         };
-        if self.path.iter().any(|seen| seen == id) {
+        if self.path.contains(&id) {
             return Ok(self.inert(id, InertReason::OwnershipCycle));
         }
         let nests = matches!(
@@ -235,7 +234,7 @@ impl Projector<'_> {
         if nests && depth > FIELD_DEPTH {
             return Ok(self.inert(id, InertReason::LimitExceeded));
         }
-        self.path.push(id.to_owned());
+        self.path.push(id);
         let value = self.observe(id, &observed, depth);
         self.path.pop();
         value
@@ -243,13 +242,13 @@ impl Projector<'_> {
 
     fn observe(
         &mut self,
-        id: &str,
+        id: Address,
         observed: &Observed,
         depth: usize,
     ) -> Result<Value, StorageError> {
         Ok(match observed {
             Observed::Text(text) => {
-                if !self.rich.contains(id) {
+                if !self.rich.contains(&id) {
                     return Ok(Value::String(text.text.clone()));
                 }
                 let marks = self.marks(text, depth)?;
@@ -281,7 +280,7 @@ impl Projector<'_> {
                 let mut items = Vec::with_capacity(elements.len());
                 for (element, value) in elements {
                     let value = self.scalar(value, depth + 1)?;
-                    items.push(item(element, value));
+                    items.push(item(*element, value));
                 }
                 Value::Array(items)
             }
@@ -294,7 +293,7 @@ impl Projector<'_> {
     /// bound is what keeps this recursion shallow.
     fn nodes(
         &mut self,
-        id: &str,
+        id: Address,
         tree: &ObservedTree,
         nodes: &[usize],
         depth: usize,
@@ -307,10 +306,10 @@ impl Projector<'_> {
             }
             let node = &tree.nodes[*index];
             let value = self.scalar(&node.value, depth + 1)?;
-            let mut object = match item(&node.id, value) {
+            let mut object = match item(node.id, value) {
                 Value::Object(object) => object,
                 other => BTreeMap::from([
-                    ("_id".to_owned(), Value::String(item_id(&node.id))),
+                    ("_id".to_owned(), Value::String(merge::item_id(&node.id))),
                     ("value".to_owned(), other),
                 ]),
             };
@@ -366,12 +365,12 @@ impl Projector<'_> {
             CanonicalValue::Array { .. } | CanonicalValue::Object { .. }
         );
         if nests && depth > FIELD_DEPTH {
-            let owner = self.path.last().cloned().unwrap_or_default();
-            return Ok(self.inert(&owner, InertReason::LimitExceeded));
+            let owner = self.path.last().copied().unwrap_or(Address::Root);
+            return Ok(self.inert(owner, InertReason::LimitExceeded));
         }
         Ok(match value {
             CanonicalValue::Container { container_id, .. } => {
-                return self.container(container_id, depth)
+                return self.container(Address::Created(*container_id), depth)
             }
             CanonicalValue::Array { items } => {
                 let mut projected = Vec::with_capacity(items.len());
@@ -411,19 +410,13 @@ fn offset(at: usize) -> Value {
     Value::Float64(at as f64)
 }
 
-/// The opaque `_id` an item renders with; an engine name that is not an operation (a fixture's)
-/// renders as itself.
-fn item_id(id: &str) -> String {
-    merge::item_id(id).unwrap_or_else(|| id.to_owned())
-}
-
 /// A list item or tree node as it renders: an object value carries its engine identity under the
 /// reserved key `_id`, as a Convex document carries its own; any other value renders as itself.
-fn item(id: &str, value: Value) -> Value {
+fn item(id: merge::OperationId, value: Value) -> Value {
     let Value::Object(mut fields) = value else {
         return value;
     };
-    fields.insert("_id".to_owned(), Value::String(item_id(id)));
+    fields.insert("_id".to_owned(), Value::String(merge::item_id(&id)));
     Value::Object(fields)
 }
 
@@ -469,7 +462,6 @@ mod tests {
         use merge::AuthoredOperation;
 
         let actor = [0xa1; 16];
-        let actor_hex = merge::bytes::hex(&actor);
         let tree = operation_id(actor, 0, 0);
         let mut field = MergeField::default();
         let mut inserted = 0_usize;
@@ -483,7 +475,8 @@ mod tests {
                     container: None,
                     key: "outline".to_owned(),
                     value: CanonicalValue::Container {
-                        container_id: format!("{actor_hex}:0:0"),
+                        container_id: merge::OperationId::decode(&operation_id(actor, 0, 0))
+                            .unwrap(),
                         kind: ContainerKind::Tree,
                     },
                 });

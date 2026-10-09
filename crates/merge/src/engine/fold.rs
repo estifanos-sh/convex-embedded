@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use super::context::{ContextClock, Unresolved};
 use super::{Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation, Wait};
-use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
-use crate::GroupId;
+use crate::protocol::{Address, CanonicalValue, ContainerKind, Group, TextMarkAffinity};
+use crate::{GroupId, OperationId, ScalarId};
 
 impl Engine {
     pub(super) fn enqueue(&mut self, group: &Group, trusted: bool) {
@@ -191,7 +191,7 @@ impl Engine {
                 group: Arc::clone(&record),
                 ordinal,
             };
-            let id = op.id().to_owned();
+            let id = op.id();
             match super::MarkWindow::installed(op.operation(), window) {
                 Some(window) => {
                     self.windows.insert(id, Arc::new(window));
@@ -272,11 +272,11 @@ impl Engine {
 
     /// One operation, in the order its author wrote it.
     #[inline(never)]
-    fn fold(&mut self, op: &OpRef, frozen: Frozen, depths: &HashMap<String, usize>) {
+    fn fold(&mut self, op: &OpRef, frozen: Frozen, depths: &HashMap<OperationId, usize>) {
         let operation = op.operation();
         if let Operation::TextInsert { container_id, .. } = operation {
-            let container = container_id.clone();
-            self.ensure_slot(&container, ContainerKind::Text);
+            let container = *container_id;
+            self.ensure_slot(container, ContainerKind::Text);
             if let Some(KindState::Text(state)) = self.slots.get_mut(&container).map(|s| &mut s.out)
             {
                 state.insert(op);
@@ -305,8 +305,8 @@ impl Engine {
                 if self.coverage.contains_key(id) {
                     return;
                 }
-                let covered = self.set_members(container_id, value, frozen.of(op));
-                self.coverage.insert(id.clone(), covered);
+                let covered = self.set_members(*container_id, value, frozen.of(op));
+                self.coverage.insert(*id, covered);
             }
             Operation::MapRetract {
                 id,
@@ -316,8 +316,8 @@ impl Engine {
                 if self.coverage.contains_key(id) {
                     return;
                 }
-                let covered = self.map_members(container_id, key, frozen.of(op));
-                self.coverage.insert(id.clone(), covered);
+                let covered = self.map_members(*container_id, key, frozen.of(op));
+                self.coverage.insert(*id, covered);
             }
             Operation::TextMarkAssign {
                 id,
@@ -336,20 +336,17 @@ impl Engine {
                 if self.windows.contains_key(id) || self.skipped.contains_key(id) {
                     return;
                 }
-                let Some(affinity) = affinity.filter(|_| !scalar_ids.is_empty()) else {
-                    return;
-                };
                 let author = match frozen {
                     Frozen::Current => None,
                     Frozen::Known => Some(Author::new(op)),
                 };
-                let window = self.frozen_window(container_id, scalar_ids, affinity, author);
+                let window = self.frozen_window(*container_id, scalar_ids, *affinity, author);
                 match window {
                     Some(window) => {
-                        self.windows.insert(id.clone(), Arc::new(window));
+                        self.windows.insert(*id, Arc::new(window));
                     }
                     None => {
-                        self.skipped.insert(id.clone(), op.clone());
+                        self.skipped.insert(*id, op.clone());
                     }
                 }
             }
@@ -361,18 +358,23 @@ impl Engine {
     // renders now, and what renders now follows activation as delivered, not as the author saw it.
     fn set_members(
         &self,
-        container_id: &str,
+        container_id: Address,
         value: &CanonicalValue,
         known: Option<&OpRef>,
-    ) -> Vec<String> {
-        match self.slots.get(container_id).map(|slot| &slot.raw) {
+    ) -> Vec<OperationId> {
+        match self.slots.get(&container_id).map(|slot| &slot.raw) {
             Some(KindState::Set(state)) => state.members_of(value, known),
             _ => Vec::new(),
         }
     }
 
-    fn map_members(&self, container_id: &str, key: &str, known: Option<&OpRef>) -> Vec<String> {
-        match self.slots.get(container_id).map(|slot| &slot.raw) {
+    fn map_members(
+        &self,
+        container_id: Address,
+        key: &str,
+        known: Option<&OpRef>,
+    ) -> Vec<OperationId> {
+        match self.slots.get(&container_id).map(|slot| &slot.raw) {
             Some(KindState::Map(state)) => state.members_of(key, known),
             _ => Vec::new(),
         }
@@ -380,13 +382,13 @@ impl Engine {
 
     fn frozen_window(
         &self,
-        container_id: &str,
-        scalar_ids: &[String],
+        container_id: Address,
+        scalar_ids: &[ScalarId],
         affinity: TextMarkAffinity,
         author: Option<Author<'_>>,
     ) -> Option<super::MarkWindow> {
-        let listed = scalar_ids.first().map_or("", String::as_str);
-        let Some(KindState::Text(state)) = self.slots.get(container_id).map(|slot| &slot.out)
+        let listed = *scalar_ids.first()?;
+        let Some(KindState::Text(state)) = self.slots.get(&container_id).map(|slot| &slot.out)
         else {
             return Some(super::MarkWindow::named(scalar_ids, listed));
         };

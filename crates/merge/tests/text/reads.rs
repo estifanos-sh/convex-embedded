@@ -10,7 +10,7 @@ use std::hint::black_box;
 use hegel::{generators as gs, tuples, Hegel, TestCase};
 use merge::decode_group;
 use merge::engine::{Engine, Work};
-use merge::protocol::ContainerKind;
+use merge::protocol::{Address, ContainerKind};
 use merge::testkit::{Region, RegionStep, Regions, REGION_BASE};
 
 use testkit::{Dimension, Scaling, Shape, Work as Counted};
@@ -18,7 +18,7 @@ use testkit::{Dimension, Scaling, Shape, Work as Counted};
 use crate::{history, HEAP};
 
 /// A root text's container.
-const TEXT: &str = "";
+const TEXT: Address = Address::Root;
 const LINEAGE: [u8; 32] = [7; 32];
 
 /// A drawn round written `rounds` times, and the engine a reader holds it in.
@@ -80,7 +80,7 @@ fn read<R>(document: &mut Document, region: usize, run: impl FnOnce(&Engine) -> 
 /// The visible rank at which `region` starts, just past the sentinel of the round before it.
 fn located(engine: &Engine, regions: &[Region], region: usize) -> usize {
     region.checked_sub(1).map_or(0, |before| {
-        let sentinel = Regions::name(regions[before].sentinel());
+        let sentinel = *regions[before].sentinel();
         1 + engine
             .materialized()
             .text_scalars(TEXT, 0)
@@ -215,13 +215,10 @@ fn a_document_names_its_text_by_identity() {
         engine.deliver(&decode_group(frame).expect("a written frame decodes"));
     }
     let text = regions.text().expect("the map publishes a text");
-    let name = regions.container();
-    assert_eq!(engine.names().container(&text), Some(name.as_str()));
-    assert_eq!(engine.materialized().texts(), vec![(name.as_str(), text)]);
+    assert_eq!(regions.container(), Address::Created(*text.operation()));
+    assert_eq!(engine.materialized().texts(), vec![text]);
     let mut bytes = *text.operation().as_bytes();
     bytes[23] ^= 1;
-    let foreign = merge::ContainerId::from_operation(
-        merge::OperationId::decode(&bytes).expect("an operation identity"),
-    );
-    assert_eq!(engine.names().container(&foreign), None);
+    let foreign = merge::OperationId::decode(&bytes).expect("an operation identity");
+    assert_eq!(engine.container(Address::Created(foreign)).kind(), None);
 }

@@ -45,7 +45,7 @@ pub(crate) const SEED_ACTOR: [u8; 16] =
 pub const SEED_ACTOR_ID: &str = "73656564000000000000000000000001";
 
 /// The reserved address of a field's one schema-typed root container.
-const ROOT: &str = "";
+const ROOT: merge::protocol::Address = merge::protocol::Address::Root;
 
 /// A field's inert operations, each with why, in identity order.
 #[cfg(feature = "testkit")]
@@ -163,7 +163,7 @@ impl Base {
 
     /// An engine of `kind` standing on this image and what was learned beside it.
     fn engine(&self, kind: MergeFieldKind) -> Result<Engine, StorageError> {
-        let mut engine = Engine::install(&[root_container(kind)], &self.image.bytes)
+        let mut engine = Engine::install(root_kind(kind), &self.image.bytes)
             .map_err(StorageError::Inadmissible)?;
         engine
             .learn(&self.facts(), &self.contexts(), &self.nodes())
@@ -420,7 +420,7 @@ impl MergeField {
             return Ok(());
         }
         if self.is_empty() {
-            let engine = Engine::new(&[root_container(kind)]).scoped(self.lineage);
+            let engine = Engine::new(root_kind(kind)).scoped(self.lineage);
             *self.engine.get_mut() = Some((kind, Materialized::new(engine)));
         } else {
             self.materialized(kind)?;
@@ -797,7 +797,7 @@ impl MergeField {
         let mut engine = if let Some(base) = self.base.as_ref() {
             base.engine(kind)?
         } else {
-            Engine::new(&[root_container(kind)]).scoped(self.lineage)
+            Engine::new(root_kind(kind)).scoped(self.lineage)
         };
         for (at, group) in self.groups.iter().enumerate() {
             if self.unverified.borrow().contains(&at) {
@@ -825,13 +825,13 @@ impl MergeField {
     pub(crate) fn text_projected(
         &self,
         kind: MergeFieldKind,
-        containers: &[String],
+        containers: &[merge::protocol::Address],
         version: i64,
     ) -> Result<(), StorageError> {
         self.materialize(kind)?;
         if let Some((_, engine)) = self.engine.borrow_mut().as_mut() {
             for container in containers {
-                engine.text_projected(container);
+                engine.text_projected(*container);
             }
         }
         self.projected.set(Some(version));
@@ -886,7 +886,7 @@ impl MergeField {
                 .map_or(Ok(()), |refusal| Err(StorageError::Inadmissible(refusal)))
         };
         if self.is_empty() {
-            return judge(Engine::new(&[root_container(kind)]).scoped(self.lineage));
+            return judge(Engine::new(root_kind(kind)).scoped(self.lineage));
         }
         self.with_materialized_engine(kind, |engine| judge(engine.clone()))
     }
@@ -923,16 +923,16 @@ impl MergeField {
                 merge::engine::Discard::TreeCycle => InertReason::TreeCycle,
                 merge::engine::Discard::InvalidTextMarkRange => InertReason::InvalidTextMarkRange,
             };
-            (*entry.production_operation_id.as_bytes(), reason)
+            (*entry.operation_id.as_bytes(), reason)
         }));
         if engine.observed(ROOT).is_some() {
             for reference in project(&engine, ROOT)?.inert {
-                let raw = merge::raw_position(&reference.container_id).ok_or_else(|| {
+                let raw = reference.container_id.created().ok_or_else(|| {
                     StorageError::Unsatisfiable(
                         "an inert reference names no wire identity".to_owned(),
                     )
                 })?;
-                inert.push((raw, reference.reason));
+                inert.push((*raw.as_bytes(), reference.reason));
             }
         }
         drop(engine);
@@ -985,16 +985,13 @@ impl MergeField {
     }
 }
 
-fn root_container(kind: MergeFieldKind) -> merge::protocol::Container {
-    use merge::protocol::{Container, ContainerKind};
-    Container {
-        id: ROOT.to_owned(),
-        kind: match kind {
-            MergeFieldKind::Text => ContainerKind::Text,
-            MergeFieldKind::Count => ContainerKind::Count,
-            MergeFieldKind::Set => ContainerKind::Set,
-            MergeFieldKind::Doc => ContainerKind::Map,
-        },
+const fn root_kind(kind: MergeFieldKind) -> merge::protocol::ContainerKind {
+    use merge::protocol::ContainerKind;
+    match kind {
+        MergeFieldKind::Text => ContainerKind::Text,
+        MergeFieldKind::Count => ContainerKind::Count,
+        MergeFieldKind::Set => ContainerKind::Set,
+        MergeFieldKind::Doc => ContainerKind::Map,
     }
 }
 
@@ -1002,7 +999,7 @@ fn root_container(kind: MergeFieldKind) -> merge::protocol::Container {
 /// group creates. Admission does not ask this of a received group, whose author's view is not this
 /// replica's: rendering holds such an edit inert instead.
 fn authorable(engine: &Engine, group: &Group) -> Result<(), StorageError> {
-    let created: HashSet<&str> = group
+    let created: HashSet<merge::OperationId> = group
         .operations
         .iter()
         .filter(|operation| matches!(operation, ProtocolOperation::ContainerCreate { .. }))
@@ -1012,7 +1009,11 @@ fn authorable(engine: &Engine, group: &Group) -> Result<(), StorageError> {
         .operations
         .iter()
         .filter_map(ProtocolOperation::container_id)
-        .filter(|container| *container != ROOT && !created.contains(container))
+        .filter(|container| {
+            container
+                .created()
+                .is_some_and(|created_by| !created.contains(&created_by))
+        })
         .any(|container| {
             engine.container(container).activity() != Some(merge::engine::ContainerActivity::Active)
         });
@@ -1109,7 +1110,10 @@ mod tests {
                         container: None,
                         key: key.to_owned(),
                         value: merge::protocol::CanonicalValue::Container {
-                            container_id: format!("{}:{counter}:0", super::hex(&actor)),
+                            container_id: merge::OperationId::of(
+                                merge::GroupId::of(actor, counter).unwrap(),
+                                0,
+                            ),
                             kind: merge::protocol::ContainerKind::Map,
                         },
                     },

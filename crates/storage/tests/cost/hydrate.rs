@@ -401,11 +401,7 @@ pub(super) fn pulled_id() -> String {
 /// The effects of `groups` appended words, each group authored by the next of `writers` actors.
 pub(super) fn written(writers: usize, groups: usize) -> Vec<storage::RemoteMergeEffect> {
     use sha2::Digest as _;
-    let mut engine = merge::Engine::new(&[merge::protocol::Container {
-        id: String::new(),
-        kind: merge::protocol::ContainerKind::Text,
-    }])
-    .scoped(LINEAGE);
+    let mut engine = merge::Engine::new(merge::protocol::ContainerKind::Text).scoped(LINEAGE);
     let mut counters = vec![0_u64; writers];
     let mut last = None;
     (0..groups)

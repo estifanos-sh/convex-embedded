@@ -1,16 +1,16 @@
 use super::{hex, FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn};
 
 impl Txn<'_> {
-    pub(super) fn merge_fork_replica(&self) -> Result<String, StorageError> {
+    pub(super) fn merge_fork_replica(&self) -> Result<[u8; 16], StorageError> {
         if let Some(replica_id) = *self.store().replica_id.lock() {
-            return Ok(hex(&replica_id));
+            return Ok(replica_id);
         }
         let bytes = self.read_replica()?.ok_or_else(|| {
             StorageError::IncompatibleStore(
                 "durable replica identity is missing; the store was preserved".to_owned(),
             )
         })?;
-        Ok(hex(&replica_id_decode(&bytes)?))
+        replica_id_decode(&bytes)
     }
 
     pub(super) fn merge_writer_state_read(
@@ -41,7 +41,7 @@ impl Txn<'_> {
     pub(super) fn merge_writer_state_persist(
         &self,
         at: &FieldAt<'_>,
-        actor_id: &str,
+        actor: [u8; 16],
         counter: u64,
     ) -> Result<(), StorageError> {
         let identity_key = self.identity_key.read();
@@ -49,9 +49,7 @@ impl Txn<'_> {
         let Some(mut state) = self.merge_writer_state_keyed(&key)? else {
             return Ok(());
         };
-        if crate::field::actor_id_bytes(actor_id) != Some(state.actor)
-            || state.next_counter.is_some_and(|next| next > counter)
-        {
+        if actor != state.actor || state.next_counter.is_some_and(|next| next > counter) {
             return Ok(());
         }
         state.next_counter = counter.checked_add(1);
@@ -163,8 +161,10 @@ impl Txn<'_> {
         let counter = state.next_counter.ok_or_else(|| {
             StorageError::Unsatisfiable("merge actor counter exhausted".to_owned())
         })?;
-        let actor_id = hex(&state.actor);
-        Ok(MergeWriterReservation { actor_id, counter })
+        Ok(MergeWriterReservation {
+            actor: state.actor,
+            counter,
+        })
     }
 
     pub(super) fn read_replica_for_identity(

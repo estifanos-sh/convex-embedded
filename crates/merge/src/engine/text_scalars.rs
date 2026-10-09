@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use super::{
     text_keys::VisibleKeys,
     text_mark_index::{MarkIndex, Winners},
@@ -20,7 +18,7 @@ pub struct MarkedScalars<'a> {
 
 /// The winners last derived, and the source and covering generation they hold for.
 pub(super) struct Held<'a> {
-    insert: Arc<str>,
+    insert: crate::OperationId,
     generation: usize,
     winners: Winners<'a>,
     marks: Vec<MaterializedTextMark>,
@@ -44,7 +42,7 @@ impl Iterator for MarkedScalars<'_> {
         if derive {
             let winners = state.covering(&key, self.sweep.covering());
             self.winners = Some(Held {
-                insert: Arc::clone(&key.insert),
+                insert: key.insert,
                 generation: self.sweep.generation,
                 marks: MarkIndex::render(&winners),
                 winners,

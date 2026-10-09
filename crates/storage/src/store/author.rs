@@ -218,7 +218,7 @@ impl Txn<'_> {
         self.merge_lineage_ensure(at)?;
         let reservation = self.merge_writer_reserve_field(at, kind)?;
         if let Some(group) = group {
-            if group != reservation.group()?.as_slice() {
+            if group != reservation.group() {
                 return Err(StorageError::Unsatisfiable(
                     "the field's writer moved since the mutation named its edits".to_owned(),
                 ));
@@ -231,7 +231,6 @@ impl Txn<'_> {
     pub(super) fn capture_merge_wire_ops(
         &self,
         batch: &WriteBatch,
-        replica_id: [u8; 16],
         commit_seq: i64,
         seeds: &FxHashMap<(String, String, String), serde_json::Value>,
         ordinal_offset: usize,
@@ -250,7 +249,7 @@ impl Txn<'_> {
             let key = (table.clone(), id.clone(), op.field.clone());
             let at = FieldAt::new(table, id, &op.field);
             let crate::types::MergeOperation::Plan { group, .. } = &op.operation;
-            let reservation = Some(self.merge_plan_reservation(&at, kind, group.as_deref())?);
+            let reservation = self.merge_plan_reservation(&at, kind, group.as_deref())?;
             // A plan is seeded only where the field has none yet, as a field a schema change made
             // collaborative: its reads located the seed's scalars.
             let seed = if kind == crate::types::MergeFieldKind::Doc {
@@ -273,9 +272,7 @@ impl Txn<'_> {
                         &at,
                         &intent,
                     )?,
-                    actor_id: reservation
-                        .as_ref()
-                        .map_or_else(|| hex(&replica_id), |value| value.actor_id.clone()),
+                    actor_id: hex(&reservation.actor),
                     table: table.clone(),
                     row_id: id.clone(),
                     field: op.field.clone(),
@@ -283,7 +280,7 @@ impl Txn<'_> {
                     intent,
                     created_time: commit_seq,
                 },
-                reservation.as_ref(),
+                Some(&reservation),
             )?;
             // The apply took the field out of the cache to extend it; hand it back at the version
             // it now holds, or the next read, page, or settlement hydrates the whole history.
@@ -337,9 +334,7 @@ impl Txn<'_> {
             StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
         })?;
         require_held(&manifest)?;
-        let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
-            StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
-        })?;
+        let actor = reservation.actor;
         let (source, lineage, (context_root, witness)) =
             self.merge_field_current_read(&manifest, |doc| {
                 Ok((
@@ -409,13 +404,19 @@ impl Txn<'_> {
             .lock()
             .remove(&cache_key)
             .map_or_else(|| self.merge_repository_hydrate(&manifest), Ok)?;
-        let author_actor_id =
-            reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
+        let actor = match reservation {
+            Some(reservation) => reservation.actor,
+            None => crate::field::actor_id_bytes(&request.actor_id).ok_or_else(|| {
+                StorageError::Unsatisfiable(
+                    "merge actor ID must be a nonzero lowercase 32-hex string".to_owned(),
+                )
+            })?,
+        };
         let mut doc = doc;
         let payload = crate::field::apply_repository_intent(
             &mut doc,
             request.kind,
-            author_actor_id,
+            actor,
             reservation.map(|value| value.counter),
             &request.intent,
         )?;
@@ -475,11 +476,7 @@ impl Txn<'_> {
         // A plan authors under its reservation; an initializer authors as the seed actor, which
         // no writer is.
         if let Some(reservation) = reservation {
-            self.merge_writer_state_persist(
-                &effect.at(),
-                &reservation.actor_id,
-                reservation.counter,
-            )?;
+            self.merge_writer_state_persist(&effect.at(), reservation.actor, reservation.counter)?;
         }
         let mut next_manifest = manifest;
         next_manifest.advance()?;

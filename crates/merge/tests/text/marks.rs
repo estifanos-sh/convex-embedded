@@ -1,8 +1,9 @@
+use merge::protocol::Address;
 use std::hint::black_box;
 
 use merge::{
     decode_group, encode_group,
-    protocol::{CanonicalValue, Container, ContainerKind, MarkBoundaryAffinity, TextMarkAffinity},
+    protocol::{CanonicalValue, ContainerKind, MarkBoundaryAffinity, TextMarkAffinity},
     AuthoredOperation, Engine, GroupHeader,
 };
 
@@ -31,10 +32,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
 
 /// One insert of `size` scalars and `marks` marks each covering all of them.
 fn marked(size: usize, marks: usize) -> (Engine, Vec<[u8; 28]>) {
-    let mut text = Engine::new(&[Container {
-        id: String::new(),
-        kind: ContainerKind::Text,
-    }]);
+    let mut text = Engine::new(ContainerKind::Text);
     let insert = push(
         &mut text,
         0,
@@ -75,7 +73,7 @@ fn marked(size: usize, marks: usize) -> (Engine, Vec<[u8; 28]>) {
 fn page(text: &Engine, start: usize) {
     let scalars = text
         .materialized()
-        .text_scalars("", start)
+        .text_scalars(Address::Root, start)
         .unwrap()
         .take(64)
         .collect::<Vec<_>>();
