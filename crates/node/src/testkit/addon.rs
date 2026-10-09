@@ -275,6 +275,16 @@ pub fn testkit_merge_ranks(
     Ok(engine.ranks(&queries).to_string())
 }
 
+/// A value (hex, as a frame spells it) as a set keys it: Convex's index key, in hex.
+#[napi(js_name = "testkitMergeKey")]
+pub fn testkit_merge_key(value: String) -> napi::Result<String> {
+    let bytes = merge::bytes::decode_hex(&value)
+        .map_err(|_| napi::Error::from_reason("value must be hex"))?;
+    let value = merge::testkit::decode_value(&bytes)
+        .map_err(|error| napi::Error::from_reason(error.refusal().to_string()))?;
+    Ok(merge::bytes::hex(&value.key()))
+}
+
 /// Author a drawn history (`merge::testkit::Step`s as JSON) into a field of `kind`,
 /// answered per step as its frame (hex), or `None` for a step that authored nothing.
 #[napi(js_name = "testkitMergeAuthor")]

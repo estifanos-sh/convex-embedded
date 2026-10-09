@@ -1,5 +1,6 @@
 import { framed, u64be, u8, vu32, type ByteReader } from "./bytes.js";
-import { compareBytes, concat } from "./identity.js";
+import { compareBytes, concat, hex } from "./identity.js";
+import { record } from "../lib/record";
 import { refuse } from "./refusal.js";
 
 /**
@@ -195,3 +196,146 @@ export function encodeValue(value: MergeValue): Uint8Array {
       );
   }
 }
+
+/**
+ * One Convex value as the value currency, each type as itself: a float64 keeps its bits (NaN in
+ * its one canonical spelling, -0 apart from 0), an int64 is an integer, and bytes are bytes, as
+ * the device's seed spells them from the same value.
+ */
+export const mergeValue = (json: unknown): MergeValue => {
+  if (json === null || json === undefined) return { kind: "null" };
+  if (typeof json === "boolean") return { kind: "boolean", value: json };
+  if (typeof json === "string") return { kind: "string", value: json };
+  if (typeof json === "bigint") return { kind: "bigint", value: json };
+  if (typeof json === "number") {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, Number.isNaN(json) ? Number.NaN : json, false);
+    const bits = Number.isNaN(json) ? CANONICAL_NAN : view.getBigUint64(0, false);
+    return { kind: "number", bits };
+  }
+  if (json instanceof ArrayBuffer) return { kind: "bytes", value: new Uint8Array(json.slice(0)) };
+  if (Array.isArray(json)) return { kind: "array", items: json.map(mergeValue) };
+  const entries = Object.entries(record(json) ?? {})
+    .map(([key, value]) => ({ key, value: mergeValue(value) }))
+    // Ordered by the key's raw UTF-8 bytes, because that is the only order the decoder accepts and
+    // the order the client's own map gives it.
+    .sort((left, right) => compareBytes(encoder.encode(left.key), encoder.encode(right.key)));
+  return { kind: "object", entries };
+};
+
+/**
+ * Convex's index-key tags (convex-backend `crates/value/src/sorting.rs` at
+ * 306d92ae7c6dd52069ada3cf191f3688895a34a9), and two it never writes for the values a field holds
+ * that Convex has no type for: an integer outside int64 and a container reference.
+ */
+const KEY = {
+  null: 0x03,
+  zero: 0x08,
+  float: 0x0d,
+  false: 0x0e,
+  true: 0x0f,
+  string: 0x10,
+  bytes: 0x11,
+  array: 0x12,
+  object: 0x15,
+  wideInteger: 0x16,
+  container: 0x17,
+  terminator: 0x00,
+  escape: 0xff,
+} as const;
+
+const INT64_MIN = -(1n << 63n);
+const INT64_MAX = (1n << 63n) - 1n;
+const UINT64_MASK = (1n << 64n) - 1n;
+
+/**
+ * A value's key as Convex orders it in an index (`write_sort_key`), in hex: keys compare as Convex
+ * compares the values and are equal exactly when the values are. `crates/merge/src/protocol.rs`
+ * `CanonicalValue::key` writes the same bytes.
+ */
+export const valueKey = (value: MergeValue): string => {
+  const out: number[] = [];
+  writeKey(value, out);
+  return hex(Uint8Array.from(out));
+};
+
+const writeKey = (value: MergeValue, out: number[]): void => {
+  switch (value.kind) {
+    case "null":
+      out.push(KEY.null);
+      return;
+    case "boolean":
+      out.push(value.value ? KEY.true : KEY.false);
+      return;
+    case "bigint":
+      if (value.value >= INT64_MIN && value.value <= INT64_MAX) {
+        writeInteger(value.value, out);
+      } else {
+        out.push(KEY.wideInteger);
+        writeEscaped(encoder.encode(value.value.toString(10)), out);
+      }
+      return;
+    case "number":
+      out.push(KEY.float);
+      writeUnsigned(
+        value.bits >> 63n === 1n ? ~value.bits & UINT64_MASK : value.bits | (1n << 63n),
+        8,
+        out,
+      );
+      return;
+    case "string":
+      out.push(KEY.string);
+      writeEscaped(encoder.encode(value.value), out);
+      return;
+    case "bytes":
+      out.push(KEY.bytes);
+      writeEscaped(value.value, out);
+      return;
+    case "container":
+      out.push(KEY.container, ...value.operationId);
+      return;
+    case "array":
+      out.push(KEY.array);
+      for (const item of value.items) writeKey(item, out);
+      out.push(KEY.terminator);
+      return;
+    case "object":
+      out.push(KEY.object);
+      for (const entry of value.entries) {
+        writeEscaped(encoder.encode(entry.key), out);
+        // An empty field name is told apart from the object's end.
+        if (entry.key === "") out.push(KEY.escape);
+        writeKey(entry.value, out);
+      }
+      out.push(KEY.terminator);
+      return;
+  }
+};
+
+/** An int64 in the fewest of 1, 2, 4 or 8 big-endian bytes, its tag that many steps from zero's. */
+const writeInteger = (integer: bigint, out: number[]): void => {
+  if (integer === 0n) {
+    out.push(KEY.zero);
+    return;
+  }
+  const steps = fits(integer, 8n) ? 1 : fits(integer, 16n) ? 2 : fits(integer, 32n) ? 3 : 4;
+  out.push(integer < 0n ? KEY.zero - steps : KEY.zero + steps);
+  writeUnsigned(BigInt.asUintN(64, integer), 1 << (steps - 1), out);
+};
+
+const fits = (integer: bigint, bits: bigint): boolean =>
+  integer >= -(1n << (bits - 1n)) && integer < 1n << (bits - 1n);
+
+/** The low `width` bytes of `value`, big-endian. */
+const writeUnsigned = (value: bigint, width: number, out: number[]): void => {
+  for (let at = width - 1; at >= 0; at -= 1) out.push(Number((value >> BigInt(8 * at)) & 0xffn));
+};
+
+/** `bytes` with every terminator escaped, then a terminator. */
+const writeEscaped = (bytes: Uint8Array, out: number[]): void => {
+  for (const byte of bytes) {
+    out.push(byte);
+    if (byte === KEY.terminator) out.push(KEY.escape);
+  }
+  out.push(KEY.terminator);
+};

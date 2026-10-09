@@ -1,6 +1,7 @@
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { canonicalJson } from "../lib/hash";
 import { record } from "../lib/record";
+import { mergeValue, valueKey } from "./value.js";
 import type { FieldKind } from "./editor";
 
 /** A text window whose minimal diff needs more hunks than this is one hunk. */
@@ -92,7 +93,7 @@ export class Diff {
     for (const [key, value] of after)
       if (!before.has(key)) changes.push({ type: "member", add: true, value });
     return changes
-      .map((change) => ({ change, key: canonicalJson(change.value) }))
+      .map((change) => ({ change, key: valueKey(mergeValue(change.value)) }))
       .toSorted((left, right) => compare(left.key, right.key))
       .map(({ change }) => Object.freeze(change));
   }
@@ -238,7 +239,7 @@ function object(value: unknown, what: string): Record<string, unknown> {
 function members(value: unknown, what: string): Map<string, unknown> {
   if (!Array.isArray(value))
     throw new EmbeddedInvalidArgumentError(`A set field's ${what} value is an array.`);
-  return new Map(value.map((member: unknown) => [canonicalJson(member), member]));
+  return new Map(value.map((member: unknown) => [valueKey(mergeValue(member)), member]));
 }
 
 function compare(left: string, right: string): number {

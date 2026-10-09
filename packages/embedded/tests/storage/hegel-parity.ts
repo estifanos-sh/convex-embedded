@@ -7,11 +7,13 @@ import { Tree, type TreeRead } from "../../src/component/merge/tree";
 import { Lookup } from "../../src/component/merge/lookup";
 import { Order } from "../../src/component/merge/order";
 import { View } from "../../src/component/merge/view";
-import { State } from "../../src/merge/state";
+import { State, scalarKey } from "../../src/merge/state";
+import { scalar } from "../../src/merge/frame";
+import { encodeValue, type MergeValue } from "../../src/merge/value";
 import { FieldEngine, rootKind } from "../../src/component/merge/engine";
 import { record } from "../../src/lib/record";
 import { Frame, ROOT, Update } from "../../src/merge/frame";
-import { hex, unhex } from "../../src/merge/identity";
+import { compareBytes, hex, unhex } from "../../src/merge/identity";
 import { Refusal } from "../../src/merge/refusal";
 import { delivery, settings, type Kind } from "../testkit/merge/history";
 import * as gs from "@hegeldev/hegel/generators";
@@ -604,4 +606,154 @@ test.each([
     const cuts = Array.from({ length: folded.length + 1 }, (_, cut) => cut);
     expect((await certify("doc", folded, cuts))?.checked).toBeGreaterThan(0);
   }
+});
+
+const CANONICAL_NAN = 0x7ff8_0000_0000_0000n;
+const INT64 = 2n ** 63n;
+
+/** A value a field holds: every Convex type, an integer past int64, and a container reference. */
+const drawnValue = (tc: hegel.TestCase, depth: number): MergeValue => {
+  switch (tc.draw(gs.integers({ minValue: 0, maxValue: depth > 0 ? 8 : 6 }))) {
+    case 0:
+      return { kind: "null" };
+    case 1:
+      return { kind: "boolean", value: tc.draw(gs.booleans()) };
+    case 2:
+      return { kind: "string", value: tc.draw(gs.text({ maxSize: 4 })) };
+    case 3:
+      return {
+        kind: "bigint",
+        value: tc.draw(gs.bigIntegers({ minValue: -(2n ** 70n), maxValue: 2n ** 70n })),
+      };
+    case 4: {
+      const bits = tc.draw(gs.bigIntegers({ minValue: 0n, maxValue: 2n ** 64n - 1n }));
+      const nan =
+        (bits & 0x7ff0_0000_0000_0000n) === 0x7ff0_0000_0000_0000n &&
+        (bits & 0xf_ffff_ffff_ffffn) !== 0n;
+      return { kind: "number", bits: nan ? CANONICAL_NAN : bits };
+    }
+    case 5:
+      return { kind: "bytes", value: tc.draw(gs.binary({ maxSize: 4 })) };
+    case 6: {
+      const operationId = tc.draw(gs.binary({ minSize: 26, maxSize: 26 }));
+      operationId[0] = operationId[0]! | 1;
+      return { kind: "container", operationId };
+    }
+    case 7:
+      return {
+        kind: "array",
+        items: Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })) }, () =>
+          drawnValue(tc, depth - 1),
+        ),
+      };
+    default: {
+      const keys = [
+        ...new Set(tc.draw(gs.arrays(gs.text({ maxSize: 3 }), { maxSize: 3 }))),
+      ].toSorted((left, right) => compareBytes(utf8.encode(left), utf8.encode(right)));
+      return {
+        kind: "object",
+        entries: keys.map((key) => ({ key, value: drawnValue(tc, depth - 1) })),
+      };
+    }
+  }
+};
+
+const utf8 = new TextEncoder();
+
+/** Whether Convex has a type for `value`: no container reference, no integer past int64. */
+const convex = (value: MergeValue): boolean => {
+  switch (value.kind) {
+    case "container":
+      return false;
+    case "bigint":
+      return value.value >= -INT64 && value.value < INT64;
+    case "array":
+      return value.items.every(convex);
+    case "object":
+      return value.entries.every((entry) => convex(entry.value));
+    default:
+      return true;
+  }
+};
+
+/** Convex's own value order, `impl Ord for ConvexValue` in convex-backend `crates/value/src/sorting.rs`. */
+const RANK = {
+  null: 1,
+  bigint: 2,
+  number: 3,
+  boolean: 4,
+  string: 5,
+  bytes: 6,
+  array: 7,
+  object: 10,
+};
+const sign = (value: number | bigint): number => (value > 0 ? 1 : value < 0 ? -1 : 0);
+const float = (bits: bigint): number =>
+  new DataView(new BigUint64Array([bits]).buffer).getFloat64(0, true);
+const totalOrder = (left: number, right: number): number => {
+  if (Number.isNaN(left) || Number.isNaN(right))
+    return Number(Number.isNaN(left)) - Number(Number.isNaN(right));
+  if (left === 0 && right === 0)
+    return Number(!Object.is(left, -0)) - Number(!Object.is(right, -0));
+  return sign(left - right);
+};
+const ordered = (left: MergeValue, right: MergeValue): number => {
+  const rank = (value: MergeValue) => RANK[value.kind as keyof typeof RANK];
+  if (rank(left) !== rank(right)) return sign(rank(left) - rank(right));
+  switch (left.kind) {
+    case "bigint":
+      return sign(left.value - (right as typeof left).value);
+    case "number":
+      return totalOrder(float(left.bits), float((right as typeof left).bits));
+    case "boolean":
+      return Number(left.value) - Number((right as typeof left).value);
+    case "string":
+      return sign(compareBytes(utf8.encode(left.value), utf8.encode((right as typeof left).value)));
+    case "bytes":
+      return sign(compareBytes(left.value, (right as typeof left).value));
+    case "array": {
+      const other = (right as typeof left).items;
+      for (let at = 0; at < Math.min(left.items.length, other.length); at += 1) {
+        const order = ordered(left.items[at]!, other[at]!);
+        if (order !== 0) return order;
+      }
+      return sign(left.items.length - other.length);
+    }
+    case "object": {
+      const other = (right as typeof left).entries;
+      for (let at = 0; at < Math.min(left.entries.length, other.length); at += 1) {
+        const key = sign(
+          compareBytes(utf8.encode(left.entries[at]!.key), utf8.encode(other[at]!.key)),
+        );
+        if (key !== 0) return key;
+        const order = ordered(left.entries[at]!.value, other[at]!.value);
+        if (order !== 0) return order;
+      }
+      return sign(left.entries.length - other.length);
+    }
+    default:
+      return 0;
+  }
+};
+
+/**
+ * A set keys its members by Convex's index key: both engines spell the same bytes for any value,
+ * and for any two values Convex has a type for, the keys compare as Convex orders the values.
+ */
+test("both engines key a set member by Convex's index key, in Convex's value order", () => {
+  const key = (nativeModule() as unknown as { testkitMergeKey?: (value: string) => string })
+    .testkitMergeKey;
+  if (key === undefined) throw new Error("build the native artifact with testkit");
+  hegel.test((tc) => {
+    const [left, right] = [drawnValue(tc, 2), drawnValue(tc, 2)];
+    for (const value of [left, right]) {
+      expect(key(hex(encodeValue(value)))).toBe(scalarKey(scalar(value)));
+    }
+    if (convex(left) && convex(right)) {
+      const keys = sign(
+        compareBytes(unhex(scalarKey(scalar(left))), unhex(scalarKey(scalar(right)))),
+      );
+      expect(keys).toBe(ordered(left, right));
+    }
+  }, settings(300));
 });

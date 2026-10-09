@@ -79,10 +79,6 @@ pub enum ContainerActivity {
     Dormant,
 }
 
-fn canonical_key(value: &CanonicalValue) -> String {
-    value.observe().to_string()
-}
-
 /// The priority order of the rule: height, then the group's identity (its actor's bytes, then
 /// its counter), then the ordinal.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]

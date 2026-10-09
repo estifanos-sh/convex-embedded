@@ -474,6 +474,17 @@ pub fn decodes() -> usize {
     DECODES.with(std::cell::Cell::get)
 }
 
+/// One value spelled as a frame spells it, and nothing after it.
+#[cfg(feature = "testkit")]
+pub fn decode_value(bytes: &[u8]) -> Result<CanonicalValue, WireError> {
+    let mut reader = Reader::new(bytes);
+    let value = read_value(&mut reader, 0)?;
+    if !reader.rest().is_empty() {
+        return Err(WireError::TrailingBytes);
+    }
+    Ok(value)
+}
+
 /// The group, and where its witness starts.
 fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
     #[cfg(feature = "testkit")]

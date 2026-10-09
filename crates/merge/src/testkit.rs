@@ -13,7 +13,7 @@ pub use crate::author::{scalar_bytes, visited};
 pub use crate::engine::testkit::*;
 pub use crate::identity::{ActorId, EncodedScalarId, IdentityError, IdentityErrorCode};
 pub use crate::regions::{Region, RegionStep, Regions, REGION_BASE, REGION_HIDDEN};
-pub use crate::wire::decodes;
+pub use crate::wire::{decode_value, decodes};
 
 use serde::Deserialize;
 

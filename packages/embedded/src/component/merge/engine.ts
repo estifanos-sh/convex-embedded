@@ -27,7 +27,7 @@ import { type Held, type History, knownOf } from "./history.js";
 
 /** A group this field holds: the history entry, and the frame and group it renders from. */
 type Entry = Held & { readonly frame: Frame; readonly group: Group };
-import type { MergeValue } from "../../merge/value.js";
+import { mergeValue } from "../../merge/value.js";
 
 /** The transport's door into the merge toolkit: what a push or a fold hands the engine. */
 export { Update } from "../../merge/frame.js";
@@ -49,32 +49,6 @@ const actor = (actorId: string): Uint8Array | undefined => {
   if (!/^[0-9a-f]{32}$/.test(actorId)) return undefined;
   const bytes = unhex(actorId);
   return bytes.some((byte) => byte !== 0) ? bytes : undefined;
-};
-
-/**
- * One Convex value as the value currency, each type as itself: a float64 keeps its bits (NaN in
- * its one canonical spelling, -0 apart from 0), an int64 is an integer, and bytes are bytes, as
- * the device's seed spells them from the same value.
- */
-const mergeValue = (json: unknown): MergeValue => {
-  if (json === null || json === undefined) return { kind: "null" };
-  if (typeof json === "boolean") return { kind: "boolean", value: json };
-  if (typeof json === "string") return { kind: "string", value: json };
-  if (typeof json === "bigint") return { kind: "bigint", value: json };
-  if (typeof json === "number") {
-    const view = new DataView(new ArrayBuffer(8));
-    view.setFloat64(0, Number.isNaN(json) ? Number.NaN : json, false);
-    const bits = Number.isNaN(json) ? 0x7ff8_0000_0000_0000n : view.getBigUint64(0, false);
-    return { kind: "number", bits };
-  }
-  if (json instanceof ArrayBuffer) return { kind: "bytes", value: new Uint8Array(json.slice(0)) };
-  if (Array.isArray(json)) return { kind: "array", items: json.map(mergeValue) };
-  const entries = Object.entries(record(json) ?? {})
-    .map(([key, value]) => ({ key, value: mergeValue(value) }))
-    // Ordered by the key's raw UTF-8 bytes, because that is the only order the decoder accepts and
-    // the order the client's own map gives it.
-    .sort((left, right) => compareText(left.key, right.key));
-  return { kind: "object", entries };
 };
 
 /** Whether the candidate is exactly the derived operation, byte for byte. */

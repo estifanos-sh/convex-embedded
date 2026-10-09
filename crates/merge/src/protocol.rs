@@ -345,7 +345,8 @@ pub enum CanonicalValue {
 }
 
 impl CanonicalValue {
-    /// The value as an observation spells it, the canonical text a set keys its members by.
+    /// The value as an observation spells it.
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub fn observe(&self) -> serde_json::Value {
         use serde_json::{Map, Value};
@@ -400,7 +401,91 @@ impl CanonicalValue {
     }
 }
 
+/// Convex's index-key tags (convex-backend `crates/value/src/sorting.rs` at
+/// 306d92ae7c6dd52069ada3cf191f3688895a34a9), and two it never writes for the values a field holds
+/// that Convex has no type for: an integer outside int64 and a container reference.
+mod tag {
+    pub(super) const NULL: u8 = 0x03;
+    pub(super) const ZERO: u8 = 0x08;
+    pub(super) const FLOAT: u8 = 0x0d;
+    pub(super) const FALSE: u8 = 0x0e;
+    pub(super) const TRUE: u8 = 0x0f;
+    pub(super) const STRING: u8 = 0x10;
+    pub(super) const BYTES: u8 = 0x11;
+    pub(super) const ARRAY: u8 = 0x12;
+    pub(super) const OBJECT: u8 = 0x15;
+    pub(super) const WIDE_INTEGER: u8 = 0x16;
+    pub(super) const CONTAINER: u8 = 0x17;
+    pub(super) const TERMINATOR: u8 = 0x00;
+    pub(super) const ESCAPE: u8 = 0xff;
+}
+
 impl CanonicalValue {
+    /// The value's key as Convex orders it in an index (`write_sort_key`): bytes that compare as
+    /// Convex compares the values, equal exactly when the values are. A set keys its members by it.
+    #[must_use]
+    pub fn key(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write_key(&mut out);
+        out
+    }
+
+    fn write_key(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Null => out.push(tag::NULL),
+            Self::Boolean { value } => out.push(if *value { tag::TRUE } else { tag::FALSE }),
+            Self::Integer { value } => {
+                if let Ok(integer) = value.parse::<i64>() {
+                    write_integer(integer, out);
+                } else {
+                    out.push(tag::WIDE_INTEGER);
+                    write_escaped(value.as_bytes(), out);
+                }
+            }
+            Self::Float { bits } => {
+                let bits = u64::from_str_radix(bits, 16).unwrap_or_default();
+                let ordered = if bits >> 63 == 1 {
+                    !bits
+                } else {
+                    bits | 1 << 63
+                };
+                out.push(tag::FLOAT);
+                out.extend_from_slice(&ordered.to_be_bytes());
+            }
+            Self::String { value } => {
+                out.push(tag::STRING);
+                write_escaped(value.as_bytes(), out);
+            }
+            Self::Bytes { base64 } => {
+                out.push(tag::BYTES);
+                write_escaped(&BASE64.decode(base64).unwrap_or_default(), out);
+            }
+            Self::Container { container_id, .. } => {
+                out.push(tag::CONTAINER);
+                out.extend_from_slice(container_id.as_bytes());
+            }
+            Self::Array { items } => {
+                out.push(tag::ARRAY);
+                for item in items {
+                    item.write_key(out);
+                }
+                out.push(tag::TERMINATOR);
+            }
+            Self::Object { entries } => {
+                out.push(tag::OBJECT);
+                for entry in entries {
+                    write_escaped(entry.key.as_bytes(), out);
+                    // An empty field name is told apart from the object's end.
+                    if entry.key.is_empty() {
+                        out.push(tag::ESCAPE);
+                    }
+                    entry.value.write_key(out);
+                }
+                out.push(tag::TERMINATOR);
+            }
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
             Self::Null | Self::Boolean { .. } | Self::String { .. } | Self::Container { .. } => {
@@ -474,4 +559,36 @@ pub(crate) fn canonical_integer(value: &str) -> bool {
         && value
             .parse::<BigInt>()
             .is_ok_and(|value| value.to_bytes_be().1.len() <= 32)
+}
+
+/// An int64 in the fewest of 1, 2, 4 or 8 big-endian bytes, its tag that many steps from zero's.
+fn write_integer(value: i64, out: &mut Vec<u8>) {
+    let steps: u8 = match value {
+        0 => {
+            out.push(tag::ZERO);
+            return;
+        }
+        -128..=127 => 1,
+        -32_768..=32_767 => 2,
+        -2_147_483_648..=2_147_483_647 => 3,
+        _ => 4,
+    };
+    out.push(if value < 0 {
+        tag::ZERO - steps
+    } else {
+        tag::ZERO + steps
+    });
+    let width = 1_usize << (steps - 1);
+    out.extend_from_slice(&value.to_be_bytes()[8 - width..]);
+}
+
+/// `bytes` with every terminator escaped, then a terminator.
+fn write_escaped(bytes: &[u8], out: &mut Vec<u8>) {
+    for &byte in bytes {
+        out.push(byte);
+        if byte == tag::TERMINATOR {
+            out.push(tag::ESCAPE);
+        }
+    }
+    out.push(tag::TERMINATOR);
 }

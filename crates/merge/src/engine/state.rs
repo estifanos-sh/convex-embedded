@@ -11,7 +11,7 @@ use num_bigint::BigInt;
 #[cfg(feature = "testkit")]
 use serde_json::{json, Value};
 
-use super::{canonical_key, MaterializedMapEntry, OpRef, Operation, Priority};
+use super::{MaterializedMapEntry, OpRef, Operation, Priority};
 use crate::OperationId;
 
 /// Last writer wins by the canonical priority order, with every candidate retained so that hiding
@@ -132,9 +132,9 @@ pub(super) struct SetState {
     /// The retractions covering each contribution, so a concurrent author's view of one is
     /// answered by asking which of them it had seen.
     coverers: crate::hash::PersistentMap<OperationId, Vec<OpRef>>,
-    live: imbl::OrdMap<String, BTreeSet<OperationId>>,
+    live: imbl::OrdMap<Vec<u8>, BTreeSet<OperationId>>,
     /// Every contribution by value, covered or not.
-    held: imbl::OrdMap<String, BTreeSet<OperationId>>,
+    held: imbl::OrdMap<Vec<u8>, BTreeSet<OperationId>>,
     /// Contributions whose rendering flipped since activation last asked.
     moved: HashSet<OperationId>,
 }
@@ -144,7 +144,7 @@ impl SetState {
         match op.operation() {
             Operation::SetAdd { id, value, .. } => {
                 self.adds.insert(*id, op.clone());
-                let key = canonical_key(value);
+                let key = value.key();
                 self.held.entry(key.clone()).or_default().insert(*id);
                 if self.covered.get(id).copied().unwrap_or(0) == 0 {
                     self.live.entry(key).or_default().insert(*id);
@@ -170,7 +170,7 @@ impl SetState {
         match op.operation() {
             Operation::SetAdd { id, value, .. } => {
                 self.adds.remove(id);
-                let key = canonical_key(value);
+                let key = value.key();
                 drop_member(&mut self.held, &key, *id);
                 if self.covered.get(id).copied().unwrap_or(0) == 0 {
                     drop_member(&mut self.live, &key, *id);
@@ -210,7 +210,7 @@ impl SetState {
         let Operation::SetAdd { value, .. } = op.operation() else {
             return;
         };
-        drop_member(&mut self.live, &canonical_key(value), add_id);
+        drop_member(&mut self.live, &value.key(), add_id);
         self.moved.insert(add_id);
     }
 
@@ -221,10 +221,7 @@ impl SetState {
         let Operation::SetAdd { value, .. } = op.operation() else {
             return;
         };
-        self.live
-            .entry(canonical_key(value))
-            .or_default()
-            .insert(add_id);
+        self.live.entry(value.key()).or_default().insert(add_id);
         self.moved.insert(add_id);
     }
 
@@ -240,7 +237,7 @@ impl SetState {
         value: &super::CanonicalValue,
         known: Option<&OpRef>,
     ) -> Vec<OperationId> {
-        let key = canonical_key(value);
+        let key = value.key();
         let Some(author) = known else {
             return self
                 .live
@@ -285,7 +282,11 @@ impl SetState {
     }
 }
 
-fn drop_member(live: &mut imbl::OrdMap<String, BTreeSet<OperationId>>, key: &str, id: OperationId) {
+fn drop_member(
+    live: &mut imbl::OrdMap<Vec<u8>, BTreeSet<OperationId>>,
+    key: &[u8],
+    id: OperationId,
+) {
     let Some(members) = live.get_mut(key) else {
         return;
     };

@@ -24,6 +24,9 @@ import type {
   Priority,
   Scenario,
 } from "./model.js";
+import { decodeScalarText } from "./frame.js";
+import { type MergeValue, valueKey } from "./value.js";
+import { unbase64 } from "../lib/base64";
 import { EmbeddedInvariantError } from "../lib/error";
 
 export type Entry = { readonly key: string; readonly value: MergeScalar };
@@ -136,30 +139,40 @@ const byContainer = (operations: readonly Located[]): Map<string, Located[]> => 
 };
 
 /**
- * The rendering scalars are compared by; equality is by these bytes, not by reference. Strings and
- * object keys are JSON-quoted so a delimiter inside one cannot read as structure: the rendering must
- * be injective, or two distinct set members collapse into one.
+ * A scalar's key as Convex orders it in an index: what a set keys its members by, so equal values
+ * share a key and keys compare as Convex compares the values.
  */
-export const scalarKey = (value: MergeScalar): string => {
+export const scalarKey = (value: MergeScalar): string => valueKey(currency(value));
+
+/** The value currency a scalar spells. */
+const currency = (value: MergeScalar): MergeValue => {
   switch (value.type) {
     case "null":
-      return "null";
+      return { kind: "null" };
     case "boolean":
-      return `boolean:${String(value.value)}`;
+      return { kind: "boolean", value: value.value };
     case "string":
-      return `string:${JSON.stringify(value.value)}`;
+      return { kind: "string", value: value.value };
     case "integer":
-      return `integer:${value.value}`;
+      return { kind: "bigint", value: BigInt(value.value) };
     case "float":
-      return `float:${value.bits}`;
+      return { kind: "number", bits: BigInt(`0x${value.bits}`) };
     case "bytes":
-      return `bytes:${value.base64}`;
-    case "container":
-      return `container:${value.containerId}`;
+      return { kind: "bytes", value: unbase64(value.base64) };
+    case "container": {
+      const scalar = decodeScalarText(`${value.containerId}/0`);
+      if (scalar === undefined)
+        throw new EmbeddedInvariantError(`container ${value.containerId} names no operation`);
+      // The scalar's last two bytes are its offset; the rest is the operation.
+      return { kind: "container", operationId: scalar.subarray(0, -2) };
+    }
     case "array":
-      return `array:[${value.items.map(scalarKey).join(",")}]`;
+      return { kind: "array", items: value.items.map(currency) };
     case "object":
-      return `object:{${value.entries.map((e) => `${JSON.stringify(e.key)}=${scalarKey(e.value)}`).join(",")}}`;
+      return {
+        kind: "object",
+        entries: value.entries.map((entry) => ({ key: entry.key, value: currency(entry.value) })),
+      };
   }
 };
 
