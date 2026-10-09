@@ -1,5 +1,4 @@
 packages:
-  - apps/*
   - packages/*
   - demos/expo
   - demos/browser/*
@@ -24,10 +23,7 @@ catalog:
   "@types/ws": ^8.18.2
   convex: ^1.46.0
   unplugin: ^3.4.0
-  "@napi-rs/cli": ^3.10.5
-  # Required by @napi-rs/cli for the wasm32-wasip1-threads build; they arrived transitively before
-  # and vanished on a lockfile regeneration, taking the wasm artifact with them. Both packages
-  # must resolve to the same version or napi refuses the build, so their ranges stay equal.
+  # wasm-opt, which `tool build wasm` runs over the browser module.
   binaryen: ^132.0.0
   expo: ~57.0.26
   expo-crypto: ^57.0.3
@@ -64,7 +60,6 @@ catalog:
   "@convex-dev/migrations": ^0.3.5
   fallow: ^3.30.0
   prosemirror-model: ^1.25.12
-  prosemirror-state: ^1.4.4
   oxc-parser: ^0.152.0
   "@ast-grep/cli": ^0.45.3
   "@hegeldev/hegel": ^0.4.7

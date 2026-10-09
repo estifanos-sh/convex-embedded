@@ -13,8 +13,6 @@
     "@tailwindcss/vite": "catalog:",
     "convex": "catalog:",
     "lucide-react": "^1.49.0",
-    "prosemirror-model": "catalog:",
-    "prosemirror-state": "catalog:",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "tailwindcss": "catalog:"

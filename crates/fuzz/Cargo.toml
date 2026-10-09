@@ -9,8 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-merge = { path = "../merge" }
-storage = { path = "../storage", features = ["testkit"] }
+merge = { path = "../merge", features = ["testkit"] }
 value = { path = "../value" }
 
 [workspace]

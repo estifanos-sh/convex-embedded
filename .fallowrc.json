@@ -86,7 +86,6 @@
   },
   "ignoreExportsUsedInFile": true,
   "ignoreDependencies": [
-    "@napi-rs/cli",
     "binaryen",
     "@estifanos-sh/convex-embedded-darwin-arm64",
     "@estifanos-sh/convex-embedded-linux-arm64-gnu",
