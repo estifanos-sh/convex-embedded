@@ -11,16 +11,12 @@ catalog:
   vite: npm:@voidzero-dev/vite-plus-core@^1.0.0
   vitest: ^5.0.1
   vite-plus: ^1.0.0
-  # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the browser
-  # lane fails at config load without it.
+  # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the bench fails
+  # at config load without it.
   "@vitest/browser-playwright": ^5.0.1
   playwright: ^1.63.0
-  # A subject of the Linear bench alone (tests/bench); shipped code never imports it.
+  # A subject of the Linear bench alone (bench/); shipped code never imports it.
   "@tursodatabase/database-wasm": ^0.8.1
-  # Maps a test run's V8 coverage back to source lines for the mutant judges (tests/testkit).
-  "@jridgewell/trace-mapping": ^0.3.31
-  ws: ^8.22.0
-  "@types/ws": ^8.18.2
   convex: ^1.46.0
   unplugin: ^3.4.0
   # wasm-opt, which `tool build wasm` runs over the browser module.
@@ -46,7 +42,6 @@ catalog:
   react-native-web: ~0.21.3
   react-native-worklets: 0.10.1
   "@convex-dev/static-hosting": ^0.2.1
-  tsx: ^4.23.15
   tailwindcss: ^4.3.0
   "@tailwindcss/vite": ^4.3.0
   "@fontsource-variable/inter": ^5.2.8
@@ -56,20 +51,13 @@ catalog:
   "@codemirror/lang-json": ^6.0.2
   "@codemirror/lint": ^6.9.7
   solid-js: ^1.9.13
-  convex-test: ^0.0.60
-  "@convex-dev/migrations": ^0.3.5
   fallow: ^3.30.0
-  prosemirror-model: ^1.25.12
   oxc-parser: ^0.152.0
   "@ast-grep/cli": ^0.45.3
-  "@hegeldev/hegel": ^0.4.7
-  # Bundlers the unplugin adapter supports beside Vite; the surface lane builds through each.
-  esbuild: ^0.28.2
-  rollup: ^4.63.5
+  # The compiler types the unplugin adapter's webpack and Rspack hooks read.
   webpack: ^5.111.1
   "@rspack/core": ^2.2.8
 overrides:
-  prosemirror-model: "catalog:"
   vite: "catalog:"
   vitest: "catalog:"
   # Turso's browser build (a bench subject) is linked against emnapi 1.8.1, which its common
@@ -93,12 +81,7 @@ allowBuilds:
   "@ast-grep/cli": false
   "@convex-dev/static-hosting": true
   # esbuild's postinstall only verifies the platform binary its optional dependency already
-  # installed; the surface lane's esbuild build runs without it.
+  # installed.
   esbuild: false
-  # koffi (Hegel's FFI) ships prebuilt binaries for every platform we run, so its build script never runs.
-  koffi: false
 minimumReleaseAgeExclude:
   - convex
-  - "@hegeldev/hegel"
-patchedDependencies:
-  convex-test@0.0.60: patches/convex-test@0.0.60.patch

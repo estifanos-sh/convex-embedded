@@ -247,15 +247,6 @@ export class Value {
     return out;
   }
 
-  /** Replaces Convex's tagged JSON encodings inside a stored document with their values, in place. */
-  static revive(doc: Record<string, unknown>): void {
-    for (const key of Object.keys(doc)) {
-      const entry = doc[key];
-      const next = revived(entry);
-      if (next !== entry) Value.put(doc, key, next);
-    }
-  }
-
   static equal(a: unknown, b: unknown): boolean {
     return Value.compare(a, b) === 0;
   }
@@ -288,28 +279,6 @@ export class Value {
       ? fields
       : undefined;
   }
-}
-
-function revived(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) value[i] = revived(value[i]);
-    return value;
-  }
-  const fields = Value.plain(value);
-  if (fields === undefined) return value;
-  const keys = Object.keys(fields);
-  const [tag = ""] = keys;
-  const tagged = fields[tag];
-  // Convex's tagged encodings carry a string (`$integer`, `$float`, `$bytes`) or `null`.
-  if (keys.length === 1 && tag.startsWith("$") && (typeof tagged === "string" || tagged === null)) {
-    return jsonToConvex({ [tag]: tagged });
-  }
-  for (const key of keys) {
-    const entry = fields[key];
-    const next = revived(entry);
-    if (next !== entry) Value.put(fields, key, next);
-  }
-  return fields;
 }
 
 /** One traversal of a tree: what it found decides whether the tree can be shared as it is. */

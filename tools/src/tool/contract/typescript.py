@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class TypeScript:
-    """The TypeScript side of the binding: `src/storage/call.ts`, and its drawn values.
+    """The TypeScript side of the binding: `src/storage/call.ts`.
 
     Every declared type with its encoder and decoder; the receiver table as `NativeBinding` and
     its receivers, answered over a `Transport` by `CallBinding`; the host's operations as
@@ -53,17 +53,6 @@ class TypeScript:
         "str": "input.str()",
         "value": "input.value()",
         "bytes": "input.bytes()",
-    }
-    DRAW: ClassVar[dict[str, str]] = {
-        "bool": "tc.draw(gs.booleans())",
-        "flag": "tc.draw(gs.booleans())",
-        "u32": "tc.draw(U32)",
-        "i64": "tc.draw(SAFE)",
-        "bigint": "tc.draw(I64)",
-        "f64": "tc.draw(gs.floats())",
-        "str": "tc.draw(TEXT)",
-        "value": "drawValue(tc, 2)",
-        "bytes": "Uint8Array.from(tc.draw(BYTES))",
     }
     TRANSPORT: ClassVar[str] = """
 /** How a call reaches an artifact: its encoded request, answered by its encoded reply. */
@@ -143,51 +132,6 @@ export class HostCalls {
   }
 }
 """
-    DRAWN: ClassVar[str] = """
-const COUNT = gs.integers({ minValue: 0, maxValue: 3 });
-const TEXT = gs.text({ maxSize: 12 });
-const BYTES = gs.binary({ maxSize: 12 });
-const U32 = gs.integers({ minValue: 0, maxValue: 0xffffffff });
-const SAFE = gs.integers({ minValue: Number.MIN_SAFE_INTEGER, maxValue: Number.MAX_SAFE_INTEGER });
-const I64 = gs.bigIntegers({ minValue: -(2n ** 63n), maxValue: 2n ** 63n - 1n });
-const KIND = gs.integers({ minValue: 0, maxValue: 8 });
-const LEAF = gs.integers({ minValue: 0, maxValue: 6 });
-
-/** A drawn Convex value nesting at most `depth` levels, every kind reachable at each level. */
-function drawValue(tc: TestCase, depth: number): ConvexValue {
-  switch (tc.draw(depth === 0 ? LEAF : KIND)) {
-    case 0:
-      return null;
-    case 1:
-      return tc.draw(I64);
-    case 2:
-      return tc.draw(gs.floats());
-    case 3:
-      return tc.draw(gs.booleans());
-    case 4:
-      return tc.draw(TEXT);
-    case 5:
-      return Uint8Array.from(tc.draw(BYTES)).buffer;
-    case 6:
-      return commitTsPlaceholder;
-    case 7:
-      return Array.from({ length: tc.draw(COUNT) }, () => drawValue(tc, depth - 1));
-    default: {
-      const fields: Record<string, ConvexValue> = {};
-      for (let index = tc.draw(COUNT); index > 0; index--) {
-        Object.defineProperty(fields, tc.draw(TEXT), {
-          value: drawValue(tc, depth - 1),
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        });
-      }
-      return fields;
-    }
-  }
-}
-"""
-
     binding: Binding
 
     @staticmethod
@@ -282,12 +226,9 @@ function drawValue(tc: TestCase, depth: number): ConvexValue {
                 none = "undefined" if self.valued(expression) else absent
                 return f"input.bool() ? {self.read(expression.wrapped)} : {none}"
 
-    def build(self, fields: Fields, typed: str, head: str = "", render: str = "read") -> str:
+    def build(self, fields: Fields, typed: str, head: str = "") -> str:
         """Return the statements reading `fields` into `result`, leaving out absent options."""
-        lines = [
-            f"const ${name} = {self.read(e, 'undefined') if render == 'read' else self.draw(e)};"
-            for name, e in fields
-        ]
+        lines = [f"const ${name} = {self.read(e, 'undefined')};" for name, e in fields]
         required = [head] if head else []
         required += [f"{name}: ${name}" for name, e in fields if not self.optional(e)]
         lines.append(f"const result: {typed} = {{ {', '.join(required)} }};")
@@ -330,14 +271,14 @@ function drawValue(tc: TestCase, depth: number): ConvexValue {
                     f"default: return {json.dumps(shape.values[-1])};\n}}\n}}\n"
                 )
 
-    def cases(self, shape: Shape, render: str) -> str:
+    def cases(self, shape: Shape) -> str:
         cases = []
         last = len(shape.variants) - 1
         for index, (variant, fields) in enumerate(shape.variants):
             label = "default" if index == last else f"case {index}"
             tag = json.dumps(variant)
             typed = f"Extract<{shape.name}, {{ {shape.tag}: {tag} }}>"
-            body = self.build(fields, typed, f"{shape.tag}: {tag}", render)
+            body = self.build(fields, typed, f"{shape.tag}: {tag}")
             cases.append(f"{label}: {{\n{body}\n}}")
         return "\n".join(cases)
 
@@ -353,7 +294,7 @@ function drawValue(tc: TestCase, depth: number): ConvexValue {
             f"function write{name}(out: Writer, value: {name}): void {{\n"
             f"switch (value.{tag}) {{\n{writes}\n}}\n}}\n"
             f"function read{name}(input: Reader): {name} {{\n"
-            f"switch (input.tag({len(shape.variants)})) {{\n{self.cases(shape, 'read')}\n}}\n}}\n"
+            f"switch (input.tag({len(shape.variants)})) {{\n{self.cases(shape)}\n}}\n}}\n"
         )
 
     @staticmethod
@@ -541,70 +482,4 @@ function drawValue(tc: TestCase, depth: number): ConvexValue {
             f"\nexport function decode{root}(bytes: Uint8Array): {root} {{\n"
             f"const input = new Reader(bytes);\nconst value = read{root}(input);\n"
             "input.finish();\nreturn value;\n}\n"
-        )
-
-    def draw(self, expression: Expression) -> str:
-        inner = None if expression.inner is None else self.draw(expression.wrapped)
-        match expression.kind:
-            case "scalar":
-                return self.DRAW[expression.name]
-            case "named":
-                return f"draw{expression.name}(tc)"
-            case "list":
-                return f"Array.from({{ length: tc.draw(COUNT) }}, () => {inner})"
-            case "map":
-                pairs = f"Array.from({{ length: tc.draw(COUNT) }}, () => [tc.draw(TEXT), {inner}])"
-                return f"Object.fromEntries({pairs})"
-            case _:
-                return f"tc.draw(gs.booleans()) ? {inner} : undefined"
-
-    def generator(self, shape: Shape) -> str:
-        name = shape.name
-        head = f"export function draw{name}(tc: TestCase): {name} {{\n"
-        match shape.kind:
-            case "struct":
-                return f"{head}{self.build(shape.fields, name, render='draw')}\n}}\n"
-            case "union":
-                count = len(shape.variants) - 1
-                return (
-                    f"{head}switch (tc.draw(gs.integers({{ minValue: 0, maxValue: {count} }}))) "
-                    f"{{\n{self.cases(shape, 'draw')}\n}}\n}}\n"
-                )
-            case _:
-                values = ", ".join(map(json.dumps, shape.values))
-                return f"{head}return tc.draw(gs.sampledFrom([{values}] as const));\n}}\n"
-
-    def testkit(self) -> str:
-        shapes = self.binding.shapes
-
-        def drawn(ops: tuple[Operation, ...]) -> str:
-            return "".join(
-                f"{json.dumps(op.path)}: ({'tc' if op.args else ''}) => "
-                f"[{', '.join(self.draw(e) for _, e in op.args)}],\n"
-                for op in ops
-            )
-
-        names = "".join(f"  {shape.name},\n" for shape in shapes)
-        draws = "".join(f"{shape.name}: draw{shape.name},\n" for shape in shapes)
-        return (
-            f"{self.HEADER}"
-            'import * as gs from "@hegeldev/hegel/generators";\n'
-            'import type { TestCase } from "@hegeldev/hegel";\n'
-            'import type { Value as ConvexValue } from "convex/values";\n\n'
-            'import { commitTsPlaceholder } from "../../src/lib/commit";\n'
-            f"import type {{\n{names}  HostOperations,\n  Operations,\n  Types,\n}}"
-            ' from "../../src/storage/call";\n'
-            f"{self.DRAWN}\n"
-            + "".join(self.generator(shape) for shape in shapes)
-            + "\n/** A drawn value of every declared type, by name. */\n"
-            "export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = "
-            f"{{\n{draws}}};\n\n"
-            "/** Drawn arguments of every operation, by path. */\n"
-            "export const OPERATIONS: {\n"
-            "  [P in keyof Operations]: (tc: TestCase) => Operations[P];\n} = "
-            f"{{\n{drawn(self.binding.operations)}}};\n\n"
-            "/** Drawn arguments of every host operation, by path. */\n"
-            "export const HOST: {\n"
-            "  [P in keyof HostOperations]: (tc: TestCase) => HostOperations[P];\n"
-            f"}} = {{\n{drawn(self.binding.host)}}};\n"
         )

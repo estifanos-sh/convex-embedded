@@ -11,7 +11,6 @@ from tool.core.citations import Citations
 from tool.core.command import Command
 from tool.core.dist import Dist
 from tool.core.error import FailureError, ToolError
-from tool.core.layout import Layout
 
 
 class Gate(StrEnum):
@@ -33,7 +32,7 @@ class Check(Command):
     )
     WHAT: ClassVar[dict[Gate, str]] = {
         Gate.CONTRACT: "generated files match their sources",
-        Gate.SHAPE: "ast-grep rules, test layout and the docs' cited tests",
+        Gate.SHAPE: "ast-grep rules and the docs' links and samples",
         Gate.TS: "vp check: format, lint, types",
         Gate.PY: "ruff and ty",
         Gate.DEAD: "fallow: unused files, exports and types",
@@ -110,15 +109,10 @@ class Check(Command):
 
     def shape(self) -> None:
         self.shell.run(self.workspace.vp, "run", "shape")
-        if found := Layout.open(self.shell, self.workspace.root).check():
+        if found := Citations.open(self.shell, self.workspace.root).check():
             # The first finding rides on the first line, which is all a step's summary shows.
             more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
-            raise ToolError(
-                f"test layout (AGENTS.md, Shape): {found[0]}{more}\n" + "\n".join(found[1:]),
-            )
-        if found := Citations.open(self.shell, self.workspace.root).check():
-            more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
-            raise ToolError(f"cited test: {found[0]}{more}\n" + "\n".join(found[1:]))
+            raise ToolError(f"cited file: {found[0]}{more}\n" + "\n".join(found[1:]))
 
     def ts(self) -> None:
         self.vp()

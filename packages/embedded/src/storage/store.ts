@@ -162,10 +162,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     return this.binding.close();
   }
 
-  clearReadCacheForBench(): void {
-    this.readCache.clear();
-  }
-
   private startRemote(options: RemoteStartOptions): Promise<void> {
     const { notify, storeChanged, ...rest } = options;
     this.remoteStoreChanged = storeChanged;

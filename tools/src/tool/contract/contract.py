@@ -173,7 +173,6 @@ class Contract:
                 root / Declaration.RECORDS[name][1]: TypeScript(record).record(record_root)
                 for name, (record, record_root) in declaration.records.items()
             },
-            root / "packages/embedded/tests/testkit/binding.ts": typescript.testkit(),
             root / "packages/embedded/src/contract/generated.ts": (
                 f"{header}export const CURRENT_WIRE_CONTRACT_ID = {wire} as const;\n"
                 f"export const WIRE_BLOB_CHUNK_BYTES = {checkpoint['chunkBytes']};\n"

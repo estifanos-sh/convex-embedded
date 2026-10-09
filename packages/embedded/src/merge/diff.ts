@@ -42,18 +42,13 @@ export type Change = Splice | Delta | Member | Key;
 /**
  * What a write of one collaborative field changes: the value written, diffed against the field as
  * the mutation found it. Both engines compile the same changes, so the device authors and the
- * deployment verifies one group. `work` counts the comparisons the diff spent.
+ * deployment verifies one group.
  */
 export class Diff {
   readonly changes: readonly Change[];
-  #work = 0;
 
   constructor(kind: FieldKind, base: unknown, written: unknown) {
     this.changes = Object.freeze(this.#changes(kind, base, written));
-  }
-
-  get work(): number {
-    return this.#work;
   }
 
   get empty(): boolean {
@@ -85,7 +80,6 @@ export class Diff {
   #set(base: unknown, written: unknown): Change[] {
     const before = members(base, "base");
     const after = members(written, "written");
-    this.#work += before.size + after.size;
     const changes: Member[] = [];
     for (const [key, value] of before)
       if (!after.has(key)) changes.push({ type: "member", add: false, value });
@@ -101,7 +95,6 @@ export class Diff {
     const before = object(base, "base");
     const after = object(written, "written");
     const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].toSorted(compare);
-    this.#work += keys.length;
     const changes: Key[] = [];
     for (const key of keys) {
       const had = Object.hasOwn(before, key);
@@ -130,7 +123,6 @@ export class Diff {
       base.charCodeAt(base.length - 1 - suffix) === written.charCodeAt(written.length - 1 - suffix)
     )
       suffix += 1;
-    this.#work += prefix + suffix;
     if (prefix > 0 && high(base.charCodeAt(prefix - 1))) prefix -= 1;
     if (suffix > 0 && low(base.charCodeAt(base.length - suffix))) suffix -= 1;
     const removed = Array.from(base.slice(prefix, base.length - suffix));
@@ -178,16 +170,13 @@ export class Diff {
         spent += 1;
         v[k + max] = x;
         if (x >= n && y >= m) {
-          this.#work += spent;
           return this.#hunks(trace, removed, inserted, k);
         }
       }
       if (spent > budget) {
-        this.#work += spent;
         return undefined;
       }
     }
-    this.#work += spent;
     return undefined;
   }
 

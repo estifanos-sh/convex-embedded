@@ -187,8 +187,6 @@ export interface OrderUpdate {
   readonly pages: ReadonlyMap<string, Uint8Array>;
   readonly entries: ReadonlyMap<string, string | undefined>;
   readonly places: ReadonlyMap<string, string>;
-  /** The scalars `units` walked one by one. */
-  readonly walked: number;
 }
 
 const priorityOf = ([height, op]: Stamp): Priority => {
@@ -393,7 +391,6 @@ export class Order {
   /** Each container's top level, and the digest its top page was read at. */
   readonly #tops = new Map<string, Top | null>();
   readonly #names = new Map<string, { level: number; name: string }>();
-  #walked = 0;
   /** The windows of the marks this order placed, whose values entries are not written yet. */
   readonly #windows = new Map<string, Window>();
 
@@ -1565,7 +1562,6 @@ export class Order {
             for (let unit = Math.max(at, from); unit < Math.min(at + item.items, to); unit += 1) {
               const offset = run.start + unit - at;
               const retractions = retractionsOf(run, offset);
-              this.#walked += 1;
               out.push({
                 scalar: scalarText(run.op, offset),
                 op: run.op,
@@ -2015,6 +2011,6 @@ export class Order {
       child.digest = digest;
     }
     for (const [container, top] of tops) this.#entries.set(Order.#key("o", container), top);
-    return { pages, entries: this.#entries, places: this.#places, walked: this.#walked };
+    return { pages, entries: this.#entries, places: this.#places };
   }
 }

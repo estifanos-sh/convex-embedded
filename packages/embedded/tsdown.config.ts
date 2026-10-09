@@ -33,7 +33,6 @@ const entry = {
   "devtools/index": "src/devtools.ts",
   "expo/index": "src/expo.ts",
   "internal/local": "src/local/generated.ts",
-  "internal/storage": "src/storage/binding.ts",
   local: "src/local.ts",
   node: "src/node.ts",
   schema: "src/schema.ts",

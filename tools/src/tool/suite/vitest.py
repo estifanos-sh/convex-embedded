@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 class Vitest:
     """The package's vitest projects, each run with a JSON report."""
 
-    CONFIG = ("--config", "tests/vite.config.ts")
+    CONFIG = ("--config", "bench/vite.config.ts")
     # The lanes a change's paths can break, first matching prefix wins; a path in the package no
     # row names selects every node lane.
     NODE = ("unit", "storage", "runtime", "server", "surface")

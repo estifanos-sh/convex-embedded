@@ -23,7 +23,6 @@ import {
 } from "./identity.js";
 import { sha256Sync } from "./hash.js";
 import { refuse } from "./refusal.js";
-import { record } from "../lib/record";
 import { EmbeddedInvariantError } from "../lib/error";
 
 const DEPTH = ACTOR_BYTES * 8;
@@ -489,24 +488,17 @@ export class ClockTrie {
   }
 
   /**
-   * Whether every leaf here is held by `other` through at least its counter, counting the nodes
-   * compared; subtrees the two hold alike hash alike and are skipped.
+   * Whether every leaf here is held by `other` through at least its counter; subtrees the two
+   * hold alike hash alike and are skipped.
    */
-  within(other: ClockTrie, work?: ClosureWork): boolean {
-    return ClockTrie.#within(this.#root, other.#root, this.#paths, other.#paths, work);
+  within(other: ClockTrie): boolean {
+    return ClockTrie.#within(this.#root, other.#root, this.#paths, other.#paths);
   }
 
-  static #within(
-    small: Node | null,
-    large: Node | null,
-    mine: Paths,
-    theirs: Paths,
-    work?: ClosureWork,
-  ): boolean {
+  static #within(small: Node | null, large: Node | null, mine: Paths, theirs: Paths): boolean {
     if (small === null) return true;
     if (large === null) return false;
     if (compareBytes(small.hash, large.hash) === 0) return true;
-    if (work !== undefined) work.compared += 1;
     if (small.sole !== undefined) {
       const held = ClockTrie.#get(large, small.sole.actor, theirs);
       return held !== undefined && held.counter >= small.sole.counter;
@@ -523,13 +515,12 @@ export class ClockTrie {
         bit(small.actor, large.at) === 0 ? open.left : open.right,
         mine,
         theirs,
-        work,
       );
     }
     const own = mine.open(small);
     return (
-      ClockTrie.#within(own.left, open.left, mine, theirs, work) &&
-      ClockTrie.#within(own.right, open.right, mine, theirs, work)
+      ClockTrie.#within(own.left, open.left, mine, theirs) &&
+      ClockTrie.#within(own.right, open.right, mine, theirs)
     );
   }
 
@@ -861,12 +852,6 @@ export type ResolvedContext = {
 
 export type Resolution = ResolvedContext | { readonly refused: "contextMismatch" | "nonCanonical" };
 
-/** Closure work: distinct head cuts checked, and trie nodes those checks compared. */
-export interface ClosureWork {
-  heads: number;
-  compared: number;
-}
-
 /**
  * Rebuild the context `witness` describes and resolve it: every group it names placed (the
  * caller has checked), each change past its base, the result downward closed, and digesting to
@@ -882,7 +867,6 @@ export function resolveWitness(
   heightOf: (groupId: string) => bigint | undefined,
   cutOf: (groupId: string) => Context | undefined,
   paths: Paths,
-  work?: ClosureWork,
 ): Resolution {
   const mismatch = { refused: "contextMismatch" } as const;
   let base = ClockTrie.EMPTY;
@@ -923,16 +907,11 @@ export function resolveWitness(
     if (cut === undefined) return mismatch;
     if (joined.has(cut)) continue;
     joined.add(cut);
-    if (work !== undefined) work.heads += 1;
-    if (!cut.trie(paths).within(trie, work)) return mismatch;
+    if (!cut.trie(paths).within(trie)) return mismatch;
   }
   if (trie.root(scope.lineage).slice(3) !== rootHex) return mismatch;
   return { height: height + 1n, context: Context.of(trie) };
 }
-
-const malformed = (): never => {
-  throw new EmbeddedInvariantError("merge checkpoint clock is malformed.");
-};
 
 const actorBytes = (actor: string): Uint8Array | null =>
   actor.length !== ACTOR_BYTES * 2 || !/^[0-9a-f]+$/.test(actor) ? null : unhex(actor);
@@ -962,44 +941,11 @@ export class Clock {
   #pending: ContextLeaf[] = [];
   #root: string | undefined;
   #usable = true;
-  readonly work: ClosureWork = { heads: 0, compared: 0 };
 
   /** Every root this clock digests is bound to `lineage`, the field it is the clock of. */
   constructor(lineage: Uint8Array) {
     this.#lineage = lineage;
     this.#root = this.#trie.root(lineage).slice(3);
-  }
-
-  /**
-   * The clock a checkpoint was folded with, restored beside its frames. The bytes are the JSON
-   * `encode` stored; each placed frame's context is rebuilt from its witness in order, so every
-   * cut a later witness names is held again. Nothing the component stores withholds a group: a
-   * push standing on work not placed is deferred, and a restore refuses a snapshot any of whose
-   * groups would not place. Not a wire shape: a checkpoint without one still imports by replay.
-   */
-  static decode(
-    bytes: ArrayBuffer,
-    lineage: Uint8Array,
-    frames: readonly { readonly id: string; readonly root: string; readonly witness: Witness }[],
-  ): Clock {
-    const clock = Clock.#stored(bytes, lineage);
-    // The frames are in delivery order, and a frame withheld then released was placed after the
-    // frames it waited on: each is placed once every group its witness names is.
-    const early = (witness: Witness) => witness.named.some((id) => !clock.#cuts.has(id));
-    let pending = [...frames];
-    while (pending.length > 0) {
-      const waiting = pending.filter(({ witness }) => early(witness));
-      if (waiting.length === pending.length) return malformed();
-      for (const { id, root, witness } of pending) {
-        if (early(witness)) continue;
-        const resolved = clock.#resolve(root, witness);
-        if (resolved === undefined || "refused" in resolved) return malformed();
-        clock.#heights.set(id, resolved.height);
-        clock.#cut(id, root, resolved.context);
-      }
-      pending = waiting;
-    }
-    return clock;
   }
 
   /**
@@ -1011,49 +957,6 @@ export class Clock {
     clock.#trie = trie;
     clock.#paths = paths;
     clock.#root = trie.root(lineage).slice(3);
-    return clock;
-  }
-
-  /**
-   * A stored clock carried over the groups appended after its checkpoint, each at the height it
-   * was placed at, without the checkpoint's frames.
-   */
-  static extend(
-    stored: ArrayBuffer | undefined,
-    lineage: Uint8Array,
-    groups: readonly {
-      readonly group: ClockGroup;
-      readonly height: bigint;
-    }[],
-  ): ArrayBuffer {
-    const clock = stored === undefined ? new Clock(lineage) : Clock.#stored(stored, lineage);
-    for (const { group, height } of groups) clock.#place(group, height);
-    return clock.encode();
-  }
-
-  static #stored(bytes: ArrayBuffer, lineage: Uint8Array): Clock {
-    const { usable, root, leaves } = record(JSON.parse(new TextDecoder().decode(bytes))) ?? {};
-    if (typeof usable !== "boolean" || typeof root !== "string" || !Array.isArray(leaves))
-      return malformed();
-    const clock = new Clock(lineage);
-    const held: ContextLeaf[] = [];
-    for (const entry of leaves) {
-      const [actorId, counter, height] = Array.isArray(entry) ? entry : [];
-      if (typeof actorId !== "string" || typeof counter !== "string" || typeof height !== "string")
-        return malformed();
-      const actor = actorBytes(actorId);
-      if (actor === null) throw new EmbeddedInvariantError("clock snapshot names an invalid actor");
-      const leaf = { actor, counter: BigInt(counter), height: BigInt(height) };
-      clock.#leaves.set(actorId, leaf);
-      clock.#heights.set(groupText(actor, leaf.counter), leaf.height);
-      held.push(leaf);
-    }
-    clock.#trie = ClockTrie.of(held, clock.#paths);
-    // The stored root is digested for no field, so one stored clock checks wherever its field is
-    // read; a stored clock whose leaves were altered no longer digests to it.
-    if (usable && clock.#trie.root(UNSCOPED).slice(3) !== root) return malformed();
-    clock.#root = clock.#trie.root(clock.#lineage).slice(3);
-    clock.#usable = usable;
     return clock;
   }
 
@@ -1143,7 +1046,6 @@ export class Clock {
       (id) => this.#heights.get(id),
       (id) => this.#cuts.get(id),
       this.#paths,
-      this.work,
     );
   }
 

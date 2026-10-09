@@ -3,7 +3,6 @@ import type { UserIdentity } from "convex/server";
 import type { CandidateStep, StoreSetupCandidate } from "./setup";
 import type {
   DispositionWrite,
-  NativeBinding,
   OriginCursor,
   OriginPage,
   QueuePolicy,
@@ -93,19 +92,3 @@ export interface OriginSurface {
 export interface LeaderSurface {
   fence: { write(): Promise<string> };
 }
-
-type Leaf = Promise<unknown> | number | boolean | string | void;
-
-type Paths<T, P extends string = ""> = {
-  [K in keyof T & string]: NonNullable<T[K]> extends (...args: never[]) => infer R
-    ? R extends Leaf
-      ? `${P}${K}`
-      : Paths<R, `${P}${K}.`>
-    : Paths<T[K], `${P}${K}.`>;
-}[keyof T & string];
-
-/**
- * Every operation of the artifact table as its dotted receiver path: what a transport boundary
- * carries as `invoke(path, args)`. The nested port above is composed over this table once.
- */
-export type StorePath = Paths<NativeBinding>;

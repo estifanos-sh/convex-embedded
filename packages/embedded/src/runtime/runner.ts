@@ -128,8 +128,6 @@ export interface Runner {
 
 type Leaf = Promise<unknown>;
 
-// The storage port derives `StorePath` the same way; the mobile bridge identity hashes that
-// file's declarations, so the derivation is spelled here rather than shared with it.
 type Paths<T, P extends string = ""> = {
   [K in keyof T & string]: T[K] extends (...args: never[]) => infer R
     ? R extends Leaf

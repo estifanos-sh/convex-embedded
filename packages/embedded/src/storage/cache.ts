@@ -13,14 +13,7 @@ import type {
 } from "./types";
 import { Window } from "./window";
 
-type ReadCacheKind = "count" | "doc" | "page";
-
 /** What the cache holds. */
-export interface ReadCacheStats {
-  bytes: number;
-  entries: Record<ReadCacheKind, number>;
-}
-
 const READ_CACHE_LIMIT_BYTES = 64 * 1024 * 1024;
 
 export interface CachedValue<T> {
@@ -194,17 +187,6 @@ export class ReadCache {
     this.doc.clear();
     this.page.clear();
     this.cleared += 1;
-  }
-
-  stats(): ReadCacheStats {
-    return {
-      bytes: this.bytes,
-      entries: {
-        count: this.count.size,
-        doc: this.doc.size,
-        page: this.page.size,
-      },
-    };
   }
 
   private window(spec: ReadSpec, page: DocPage): Window | undefined {

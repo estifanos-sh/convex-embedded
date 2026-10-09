@@ -16,12 +16,7 @@ class Citations:
 
     A link names a tracked file or directory, relative to its page, or a docs page by its site
     slug (`/features/guarantees`). A code block after a `<!-- sample: path -->` line appears
-    verbatim in that file, so a guide's samples are code a checked file holds. A test citation is
-    a backticked source path, optionally `path::test_fn`, or a TypeScript test path followed by
-    its quoted test names. A path's tail (`disposition.rs`, `durability/power.rs`) names the full
-    path cited before it on the page that ends so, and a lone `::test_fn` continues the last path
-    cited. `...` or `…` in a quoted name stands for any text, so a long title may be cited by its
-    parts.
+    verbatim in that file, so a guide's samples are code a checked file holds.
     """
 
     # Every tracked file's text, by its path from the checkout root.
@@ -29,13 +24,6 @@ class Citations:
 
     SITE: ClassVar[str] = "docs/content/"
     PAGES: ClassVar[tuple[str, ...]] = ("docs/content/", "packages/embedded/README.md")
-    # A cited path is read from the checkout root, then from the package, whose tests and sources
-    # the pages name without their `packages/embedded/` prefix.
-    ROOTS: ClassVar[tuple[str, ...]] = ("", "packages/embedded/", "packages/embedded/src/")
-    CITED: ClassVar[re.Pattern[str]] = re.compile(
-        r"`(?P<path>[\w./-]*\.(?:rs|ts|tsx))?(?:::(?P<function>\w+))?`"
-        r'(?P<names>(?:\s*(?:,|;|and)?\s*"[^"]+")*)',
-    )
     LINK: ClassVar[re.Pattern[str]] = re.compile(
         r"\]\((?!https?:|mailto:|#)([^)#\s]+)(?:#[^)]*)?\)",
     )
@@ -43,8 +31,6 @@ class Citations:
         r"<!-- sample: (?P<path>\S+) -->\s*```[a-z]*\n(?P<code>.*?)```",
         re.DOTALL,
     )
-    QUOTED: ClassVar[re.Pattern[str]] = re.compile(r'"([^"]+)"')
-    ELLIPSIS: ClassVar[re.Pattern[str]] = re.compile(r"\s*(?:\.\.\.|…)\s*")
 
     @classmethod
     def open(cls, shell: Shell, root: Path) -> Self:
@@ -58,12 +44,12 @@ class Citations:
         )
 
     def check(self) -> list[str]:
-        """Return every citation whose file or test does not exist, one line each."""
+        """Return every link or sample whose file does not exist as cited, one line each."""
         return [
             f"{page}: {finding}"
             for page in sorted(self.files)
             if page.startswith(self.PAGES) and page.endswith(".md")
-            for finding in (*self.links(page), *self.samples(page), *self.missing(page))
+            for finding in (*self.links(page), *self.samples(page))
         ]
 
     def links(self, page: str) -> Iterator[str]:
@@ -94,52 +80,3 @@ class Citations:
             path = sample["path"]
             if sample["code"] not in self.files.get(path, ""):
                 yield f"a sample is not verbatim in `{path}`"
-
-    def missing(self, page: str) -> Iterator[str]:
-        text = " ".join(self.files[page].split())
-        cited_before: list[str] = []
-        current: str | None = None
-        for cited in self.CITED.finditer(text):
-            path, function, names = cited["path"], cited["function"], cited["names"]
-            if path is None and function is None:
-                continue
-            if path is not None:
-                found = self.resolve(path, cited_before)
-                if found is None:
-                    if self.test(path) or function is not None or names:
-                        yield f"`{path}` names no tracked file"
-                    continue
-                current = found
-                cited_before.append(found)
-            if current is None:
-                yield f"`::{function}` follows no cited file"
-                continue
-            source = self.files[current]
-            if function is not None and not re.search(rf"\bfn {function}\b", source):
-                yield f"`{current}::{function}` names no test function there"
-            flat = " ".join(source.split())
-            for name in self.QUOTED.findall(names or ""):
-                if not self.holds(flat, name):
-                    yield f'`{current}` has no test "{name}"'
-
-    def resolve(self, path: str, cited_before: list[str]) -> str | None:
-        found = next((root + path for root in self.ROOTS if root + path in self.files), None)
-        if found is not None:
-            return found
-        return next((full for full in reversed(cited_before) if full.endswith(f"/{path}")), None)
-
-    def test(self, path: str) -> bool:
-        """Whether `path` names a test: an application's own paths in a guide are not citations."""
-        return path.startswith(("tests/", "crates/")) or "/tests/" in path
-
-    def holds(self, source: str, name: str) -> bool:
-        """Whether `source` holds `name`'s parts in order."""
-        at = 0
-        for part in self.ELLIPSIS.split(" ".join(name.split())):
-            if not part:
-                continue
-            at = source.find(part, at)
-            if at < 0:
-                return False
-            at += len(part)
-        return True

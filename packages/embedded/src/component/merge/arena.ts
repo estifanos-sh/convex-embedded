@@ -44,8 +44,6 @@ export type ArenaTree = "values" | "order" | "root";
 export interface ArenaValues {
   readonly update: TreeUpdate;
   readonly order: ReadonlyMap<string, Uint8Array>;
-  /** The scalars the order walked one by one, which a scaling gate counts. */
-  readonly walked: number;
   /** What the slice changed in each container's tally, when it was asked to count. */
   readonly tallies?: ArenaTallies;
 }
@@ -541,7 +539,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         const { items, bytes } = await order.size(container);
         sizes.set(container, { keys: 0, items: sequence ? items : 0, bytes });
       }
-    const { pages, entries, places, walked } = await order.flush();
+    const { pages, entries, places } = await order.flush();
     for (const [id, place] of places) {
       step(["operation", id], (payload) => {
         if (payload === undefined) throw new Finding(`arena holds no ${id} to place`);
@@ -582,7 +580,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return {
       update,
       order: pages,
-      walked,
       ...(counting ? { tallies: { deltas, sizes } } : {}),
     };
   }

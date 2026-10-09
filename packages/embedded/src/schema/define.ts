@@ -764,7 +764,7 @@ function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
  *
  * @remarks
  * This answers the same question `validateJson` would, but the schema zone may not reach the
- * runtime one. `tests/unit/placement.ts` pins the two against each other so they cannot drift.
+ * runtime one, so the two change together.
  */
 function requiredPath(projection: ValidatorJSON, path: string): string | undefined {
   if (projection.type !== "object") return undefined;

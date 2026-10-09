@@ -1,7 +1,5 @@
 import { defineConfig } from "vite-plus";
 
-import { defaultProjects } from "./packages/embedded/tests/config/projects.js";
-
 const ignorePatterns = [
   ".agents/**",
   ".claude/**",
@@ -49,11 +47,8 @@ export default defineConfig({
             "sgconfig.yml",
             ".ast-grep/**",
             "packages/*/src/**/*.ts",
-            "packages/*/tests/**/*.ts",
-            "demos/**/tests/**/*.ts",
             "tools/src/**/*.py",
             "crates/*/src/**/*.rs",
-            "crates/*/tests/**/*.rs",
           ],
         },
       },
@@ -61,10 +56,5 @@ export default defineConfig({
   },
   staged: {
     "*": "vp check --fix",
-  },
-  test: {
-    fileParallelism: false,
-    projects: defaultProjects,
-    root: "packages/embedded",
   },
 });

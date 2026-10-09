@@ -47,14 +47,10 @@ export class WasmInstance {
   private scheduled = false;
   /** A view of linear memory, replaced once the memory grows past it. */
   private heap = new Uint8Array(0);
-  /** Bytes copied across the boundary, both ways: the work counter its cost gate reads. */
-  copied = 0;
 
   private constructor(
     bind: (owner: WasmInstance) => Exports,
     readonly memory: WebAssembly.Memory,
-    /** Every export, the testkit's hooks among them. */
-    readonly raw: WebAssembly.Instance,
     /** What the module last wrote to stderr: a panic's message, when one aborted it. */
     private readonly stderr: () => string,
   ) {
@@ -95,7 +91,7 @@ export class WasmInstance {
         binding_release: bind("binding_release"),
       };
     };
-    return new WasmInstance(exports, memory, instance, stderr);
+    return new WasmInstance(exports, memory, stderr);
   }
 
   /**
@@ -138,7 +134,6 @@ export class WasmInstance {
   put(bytes: Uint8Array): number {
     const block = this.exports.binding_alloc(bytes.length);
     this.view(block + bytes.length).set(bytes, block);
-    this.copied += bytes.length;
     return block;
   }
 
@@ -151,7 +146,6 @@ export class WasmInstance {
       0;
     heap = this.view(block + 4 + length);
     const reply = heap.slice(block + 4, block + 4 + length);
-    this.copied += length;
     this.exports.binding_release(block);
     return reply;
   }

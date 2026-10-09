@@ -36,9 +36,9 @@ const METRICS: readonly Metric[] = [
  */
 export class Budget {
   /**
-   * What a push reads after its replay to settle it refused: the failure settlement's commit
-   * (`tests/server/budget.ts` holds it within this). A refused replay's writes roll back, and its
-   * reads stay counted, so only reads are reserved.
+   * What a push reads after its replay to settle it refused: the failure settlement's commit,
+   * which stays within this. A refused replay's writes roll back, and its reads stay counted, so
+   * only reads are reserved.
    */
   static readonly RESERVE: Readonly<Record<Read, number>> = {
     documentsRead: 256,

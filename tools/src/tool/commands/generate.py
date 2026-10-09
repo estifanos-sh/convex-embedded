@@ -37,15 +37,9 @@ class Generate(Command):
         ),
         (
             "packages/embedded",
-            "packages/embedded/tests/browser/convex",
-            "packages/embedded/tests/browser/local",
-            "packages/embedded/tests/fixture/convex/schema.ts",
-        ),
-        (
-            "packages/embedded",
-            "packages/embedded/tests/bench/linear/convex",
-            "packages/embedded/tests/bench/linear/local",
-            "packages/embedded/tests/bench/linear/convex/schema.ts",
+            "packages/embedded/bench/linear/convex",
+            "packages/embedded/bench/linear/local",
+            "packages/embedded/bench/linear/convex/schema.ts",
         ),
     )
 
