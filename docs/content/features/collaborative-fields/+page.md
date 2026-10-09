@@ -57,6 +57,13 @@ rich text, keep the order in an `e.list(v.id("blocks"))`, and read the blocks wi
 paginated query. Offline, a mutation runs on the device and its change merges when it syncs; a
 scheduled or internal mutation writes the same way on the deployment.
 
+**The stale-view hazard.** The diff is taken against what the mutation read, not against what the
+caller last saw. A long-lived editor that sends its whole text, computed from a view older than
+the field, writes that old view back and removes what other writers added since. Send the edit
+instead (the text the editor started from and the text it shows now, rebased in the mutation onto
+the field as it stands), or apply incoming changes before writing. The demo's `editTitle`
+mutation (`demos/app/convex/documents.ts`) does the rebase.
+
 ## Limits
 
 Embedded states its limits and refuses a write past one with a typed error; it never splits,

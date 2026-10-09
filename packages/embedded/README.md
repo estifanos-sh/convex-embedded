@@ -9,6 +9,12 @@ instead of overwriting them.
 The browser runs the storage engine compiled to WASM in a dedicated worker over OPFS. Node, Bun
 and Expo run the same engine as a native library.
 
+The documentation covers each platform ([browser](../../docs/content/platform/browser/+page.md),
+[Expo](../../docs/content/platform/expo/+page.md), [Node and Bun](../../docs/content/platform/node/+page.md)),
+[collaborative fields](../../docs/content/features/collaborative-fields/+page.md) and the
+[guarantees](../../docs/content/features/guarantees/+page.md); this README is the quickstart and
+the API at a glance.
+
 ## Install
 
 ```sh
@@ -279,48 +285,11 @@ function that reads a table which is not replicated fails `EMBEDDED_UNSUPPORTED`
 
 ## Collaborative fields
 
-A collaborative field is a column. A query returns it as a plain value and a mutation writes it
-with `ctx.db.insert`, `ctx.db.patch` or `ctx.db.replace`. Its kind decides how two writers' edits
-merge: the engine diffs what the mutation writes against the field as the mutation read it, and
-merges that change with every concurrent one.
-
-| Kind                      | Value                                         | A write merges as                                 |
-| ------------------------- | --------------------------------------------- | ------------------------------------------------- |
-| `e.text()`                | a string                                      | character inserts and removals                    |
-| `e.text({ marks: true })` | `{ text, marks: { from, to, key, value }[] }` | characters, then marks                            |
-| `e.count()`               | a number                                      | the difference added                              |
-| `e.set(member)`           | an array of members                           | members added and removed                         |
-| `e.doc(projection)`       | an object                                     | key by key; nested kinds merge as theirs          |
-| `e.list(item)` in a doc   | items with `_id`, or plain values             | inserts, removals and moves                       |
-| `e.tree(node)` in a doc   | nodes with `_id` and `children`               | inserts, removals, moves and new parents          |
-| `e.cell(value)` in a doc  | any value                                     | replaced whole; concurrent writes converge on one |
-
-<!-- sample: demos/quickstart/convex/notes.ts -->
-
-```ts
-export const like = replicated.mutation({
-  args: { id: v.id("notes") },
-  handler: async (ctx, { id }) => {
-    const note = await ctx.db.get(id);
-    if (note === null) throw new Error("Note not found.");
-    await ctx.db.patch(id, { likes: note.likes + 1 });
-  },
-});
-```
-
-Two devices that each like a note offline end with both likes: each wrote `+1` against the count
-it read.
-
-**The stale-view hazard.** The diff is taken against what the mutation read, not against what the
-caller last saw. A long-lived editor that sends its whole text, computed from a view older than
-the field, writes that old view back and removes what other writers added since. Send the edit
-instead (the text the editor started from and the text it shows now, rebased in the mutation onto
-the field as it stands), or apply incoming changes before writing. The demo's `editTitle`
-mutation (`demos/app/convex/documents.ts`) does the rebase.
-
-Large documents are normalized the Convex way: one row per block, each with its own text, and the
-order in an `e.list(v.id("blocks"))`. [Collaborative fields](../../docs/content/features/collaborative-fields/+page.md)
-covers the kinds and the limits each write must respect.
+A collaborative field (`e.text()`, `e.count()`, `e.set()`, `e.doc()` with nested `e.list()`,
+`e.tree()` and `e.cell()`) is a column a query returns as a plain value and a mutation writes with
+`ctx.db.insert`, `ctx.db.patch` or `ctx.db.replace`; concurrent writes merge instead of
+overwriting. [Collaborative fields](../../docs/content/features/collaborative-fields/+page.md)
+covers each kind, how it merges, and the limits a write must respect.
 
 ## Functions
 
@@ -507,12 +476,10 @@ export async function write(note: Id<"notes">, body: string): Promise<void> {
 | `EMBEDDED_DEFINITION`                               | a schema or function definition the runtime cannot use                                               |
 | `EMBEDDED_INVARIANT`                                | a bug in Embedded, to report                                                                         |
 
-A write past a limit is refused whole and writes nothing: one text insertion or removal covers at
-most 65,536 characters, one mutation's write of one field at most 256 changes, and a field value or
-a row holds at most 1024 fields per object, 8192 items per array and 1 MiB of JSON. The
-[limits table](../../docs/content/features/collaborative-fields/+page.md#limits) gives each limit's
-code, and [Guarantees](../../docs/content/features/guarantees/+page.md) states what an
-acknowledged write means, with the test that proves each claim.
+A write past a limit is refused whole and writes nothing; the
+[limits table](../../docs/content/features/collaborative-fields/+page.md#limits) gives each limit
+and its code, and [Guarantees](../../docs/content/features/guarantees/+page.md) states what an
+acknowledged write means.
 
 ## Exports
 

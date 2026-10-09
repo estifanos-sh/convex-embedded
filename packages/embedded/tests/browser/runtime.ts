@@ -48,12 +48,11 @@ const getDocument = makeFunctionReference<"query", { id: string }, DocumentRow[]
 const generateUploadUrl = makeFunctionReference<"mutation", Record<string, never>, string>(
   "files:generateUploadUrl",
 );
-const storageMetadata = makeFunctionReference<
+const readFile = makeFunctionReference<
   "query",
   { storageId: string },
-  { contentType?: string; size: number } | null
->("files:metadata");
-const fileUrl = makeFunctionReference<"query", { storageId: string }, string | null>("files:url");
+  { file: { contentType?: string; size: number } | null; url: string | null }
+>("files:read");
 
 interface DocumentRow {
   _creationTime: number;
@@ -435,11 +434,10 @@ describe("browser runtime", () => {
       method: "POST",
     });
     expect(reused.status).toBe(404);
-    await expect(convex.query(storageMetadata, { storageId })).resolves.toMatchObject({
-      contentType: "text/plain",
-      size: 5,
+    await expect(convex.query(readFile, { storageId })).resolves.toMatchObject({
+      file: { contentType: "text/plain", size: 5 },
+      url: expect.stringMatching(/^blob:/),
     });
-    await expect(convex.query(fileUrl, { storageId })).resolves.toMatch(/^blob:/);
   });
 
   test("executes a device-only module through a direct import", async () => {

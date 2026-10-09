@@ -103,9 +103,12 @@ test("files stored offline reach the deployment byte for byte under one id", asy
         file.id = ((await response.json()) as { storageId: string }).storageId;
         if (file.attached) {
           await client.mutation(api.files.attach, {
+            contentType: "application/octet-stream",
             documentId: document._id,
-            storageId: file.id as Id<"_storage">,
             name: String(at),
+            size: file.bytes.length,
+            storageId: file.id as Id<"_storage">,
+            token: `${slug}-${at}`,
           });
         }
         const earlier = drawn[tc.draw(gs.integers({ minValue: 0, maxValue: at }))];

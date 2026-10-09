@@ -33,17 +33,32 @@ export const embeddedManifest = {
     },
   },
   files: {
+    attach: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     generateUploadUrl: {
       kind: "mutation",
       placement: "replicated",
       visibility: "public",
     },
-    metadata: {
+    list: {
       kind: "query",
       placement: "replicated",
       visibility: "public",
     },
-    url: {
+    read: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    remove: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    resolve: {
       kind: "query",
       placement: "replicated",
       visibility: "public",
