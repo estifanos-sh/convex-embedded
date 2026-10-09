@@ -510,7 +510,7 @@ export class Frame {
   readonly lineage: Uint8Array;
   readonly witness: Witness;
   readonly operations: readonly AuthoredOperation[];
-  readonly group: Group;
+  #group: Group | undefined;
   /** Where the witness starts in `bytes`. */
   readonly #witnessAt: number;
 
@@ -542,17 +542,24 @@ export class Frame {
     this.root = hex(header.authorContextRoot);
     this.lineage = header.lineage ?? UNSCOPED_LINEAGE;
     this.operations = operations;
-    const id = groupText(header.groupId);
-    this.group = {
-      id,
-      actorId: hex(this.actor),
-      counter: this.counter.toString(10),
-      dependencyGroupIds: [],
-      operations: Frame.readable(
+  }
+
+  /** The group as the fold reads it, spelled once, when a reader first asks. */
+  get group(): Group {
+    if (this.#group === undefined) {
+      const id = groupText(this.groupId);
+      this.#group = {
         id,
-        operations.map((authored, ordinal) => [ordinal, authored] as const),
-      ),
-    };
+        actorId: hex(this.actor),
+        counter: this.counter.toString(10),
+        dependencyGroupIds: [],
+        operations: Frame.readable(
+          id,
+          this.operations.map((authored, ordinal) => [ordinal, authored] as const),
+        ),
+      };
+    }
+    return this.#group;
   }
 
   /**
