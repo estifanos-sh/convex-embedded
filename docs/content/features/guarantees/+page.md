@@ -179,8 +179,23 @@ claimed for a document's map and text alone.
 
 ## Acknowledged writes are durable
 
-A local write the runtime acknowledges survives a crashed tab, a killed process, or a power
-cut. Reopening the store finds every acknowledged transaction whole, and never part of one.
+A local write is written to the store's files before the runtime acknowledges it, but it is
+synced only by `flush`, `close`, or a migration's cutover commit; every other commit runs without
+a sync. So an acknowledged write survives anything that leaves the operating system running, and
+survives a power cut only once a later `flush` or `close` has returned:
+
+- In the browser, a commit returns once its log frame is written through the OPFS sync access
+  handle, which sets the file's bytes outside the worker. An acknowledged write survives a crashed
+  tab, a closed tab, a terminated worker and a frozen or hidden page (bfcache), whose worker ends
+  without a close. `flush` and `close` call the handle's `flush()`.
+- Natively (the Node addon and the iOS and Android libraries), a commit returns once its frame is
+  written to the log file with `pwrite`, into the operating system's cache. An acknowledged write
+  survives a killed or crashed process. `flush` and `close` call `fdatasync` (`F_FULLFSYNC` on
+  Apple platforms, as Rust's `File::sync_data` does there), and a new file's directory is synced
+  when the file is created.
+
+A power cut before that fence may drop any acknowledged write since the previous one. Reopening
+the store, after any of these, finds a whole prefix of committed transactions, never part of one.
 
 This holds for rows across a cut after every file operation, natively and on OPFS. A field group
 commits in the same transaction as its rows and envelope, and its bytes are guaranteed across a
